@@ -566,9 +566,11 @@ fn only_file_reading_defaults_may_touch_a_read_only_workspace() {
     let workspace = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();
     let other_path = std::fs::canonicalize(other.path()).unwrap();
-    let read_root =
-        crate::agent::workspace_scope::ReadRoot::try_from(other_path.display().to_string())
-            .unwrap();
+    let read_root = crate::agent::workspace_scope::ReadRoot::resolve(
+        other_path.display().to_string(),
+        &crate::project::ClientEnv::default(),
+    )
+    .unwrap();
     let (permissions, _writer) = ShellPermissions::new(
         shell_rules(&["rm *", "git log *"]),
         shell_rules(&["touch *"]),

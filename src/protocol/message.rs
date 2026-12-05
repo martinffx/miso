@@ -1,0 +1,413 @@
+//! The typed messages: what a Client asks and what the daemon answers and announces. Each is
+//! parsed once from a line into one of these, so the server and the Client never see raw JSON.
+
+use super::codec::Incoming;
+use super::error::{Fault, RpcError};
+use crate::agent::protocol::{Action, Reply, RequestId};
+use crate::agent::types::LiveChange;
+use crate::agent::types::event::LiveDelta;
+use crate::agent::types::{RawSession, Session};
+use crate::project::SessionOrigin;
+use crate::session_store::log::{LogLine, Seq};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use uuid::Uuid;
+
+const JSONRPC: &str = "2.0";
+const UPDATE_METHOD: &str = "session/update";
+
+// ---- Client to daemon ----
+
+/// How `open` finds its Session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OpenStart {
+    New,
+    Continue,
+    Resume { id: Uuid },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelloParams {
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenParams {
+    pub start: OpenStart,
+    pub cwd: PathBuf,
+    /// The Client Environment, as names and values.
+    pub env: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachParams {
+    pub session_id: Uuid,
+    /// The last seq the Client holds; absent asks for a snapshot.
+    #[serde(default)]
+    pub since: Option<Seq>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetachParams {
+    pub session_id: Uuid,
+}
+
+/// A Session-changing request: the message's id is its Request Id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestParams {
+    pub session_id: Uuid,
+    pub action: Action,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesParams {
+    pub session_id: Uuid,
+    pub query: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitParams {
+    pub session_id: Uuid,
+}
+
+/// The method and its params; the serde names are the JSON-RPC method names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params", rename_all = "lowercase")]
+pub enum ClientCall {
+    Hello(HelloParams),
+    Open(OpenParams),
+    Attach(AttachParams),
+    Detach(DetachParams),
+    Request(RequestParams),
+    Files(FilesParams),
+    Git(GitParams),
+}
+
+impl ClientCall {
+    const METHODS: [&'static str; 7] = [
+        "hello", "open", "attach", "detach", "request", "files", "git",
+    ];
+}
+
+/// One call from a Client. Its `id` is echoed by the response; for a `request` it is the Request
+/// Id, so a retry resends the same message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientMessage {
+    pub id: RequestId,
+    pub call: ClientCall,
+}
+
+impl Serialize for ClientMessage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            jsonrpc: &'static str,
+            id: RequestId,
+            #[serde(flatten)]
+            call: &'a ClientCall,
+        }
+        Wire {
+            jsonrpc: JSONRPC,
+            id: self.id,
+            call: &self.call,
+        }
+        .serialize(serializer)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawRequest {
+    jsonrpc: String,
+    id: Option<RequestId>,
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+/// The line as JSON, and the request id it names when it names a usable one.
+fn json_line(line: &str) -> Result<(Value, Option<RequestId>), Fault> {
+    let value = serde_json::from_str::<Value>(line)
+        .map_err(|error| Fault::new(None, RpcError::Parse(error.to_string())))?;
+    let id = value
+        .get("id")
+        .and_then(|id| RequestId::deserialize(id).ok());
+    Ok((value, id))
+}
+
+fn check_version(version: &str, id: Option<RequestId>) -> Result<(), Fault> {
+    if version == JSONRPC {
+        return Ok(());
+    }
+    let message = format!("jsonrpc must be \"{JSONRPC}\"");
+    Err(Fault::new(id, RpcError::InvalidRequest(message)))
+}
+
+impl Incoming for ClientMessage {
+    fn parse(line: &str) -> Result<Self, Fault> {
+        let (value, named) = json_line(line)?;
+        let raw = serde_json::from_value::<RawRequest>(value)
+            .map_err(|error| Fault::new(named, RpcError::InvalidRequest(error.to_string())))?;
+        check_version(&raw.jsonrpc, named)?;
+        let id = raw.id.ok_or_else(|| {
+            Fault::new(
+                None,
+                RpcError::InvalidRequest("a request needs an id".into()),
+            )
+        })?;
+        if !ClientCall::METHODS.contains(&raw.method.as_str()) {
+            return Err(Fault::new(Some(id), RpcError::MethodNotFound(raw.method)));
+        }
+        let call = serde_json::json!({ "method": raw.method, "params": raw.params });
+        let call = serde_json::from_value(call)
+            .map_err(|error| Fault::new(Some(id), RpcError::InvalidParams(error.to_string())))?;
+        Ok(Self { id, call })
+    }
+}
+
+// ---- Daemon to Client ----
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelloResult {
+    pub version: String,
+    pub pid: u32,
+}
+
+/// What `open` returns.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Opened {
+    pub session_id: Uuid,
+    pub origin: SessionOrigin,
+    /// The startup catalogs (skills, agents, modes, the permission overview, the provider profile
+    /// and the model). Opaque here until the catalogs task defines their type.
+    pub catalogs: Value,
+}
+
+/// A Session as of `seq`, with the live state that rebuilds on it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub seq: Seq,
+    #[serde(deserialize_with = "parse_session")]
+    pub session: Session,
+    /// Applied to the Session in order with `Session::apply_live`.
+    pub live: Vec<LiveChange>,
+    pub children: Vec<ChildSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChildSnapshot {
+    pub session_id: Uuid,
+    pub seq: Seq,
+    #[serde(deserialize_with = "parse_session")]
+    pub session: Session,
+    pub live: Vec<LiveChange>,
+}
+
+/// A `Session` is not `Deserialize`: its stored form is parsed, then validated, as the log does.
+fn parse_session<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Session, D::Error> {
+    let raw = RawSession::deserialize(deserializer)?;
+    Session::try_from(raw).map_err(serde::de::Error::custom)
+}
+
+/// The lines after the Client's `since`, in order; empty when it is up to date.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Events {
+    pub lines: Vec<LogLine>,
+}
+
+/// What a request answers with. Self-describing, so a response parses without knowing which
+/// request it answers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ServerResult {
+    Hello(HelloResult),
+    Opened(Opened),
+    Snapshot(Box<Snapshot>),
+    Events(Events),
+    Detached,
+    Reply(Reply),
+    /// File candidates; opaque here until the file service defines their type.
+    Files(Vec<Value>),
+    /// The git snapshot, if any; opaque here until the git service defines its type.
+    Git(Option<Value>),
+}
+
+/// What `session/update` announces about one attached Session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Update {
+    Committed {
+        lines: Vec<LogLine>,
+    },
+    Delta {
+        after_seq: Seq,
+        delta: LiveDelta,
+    },
+    Live {
+        after_seq: Seq,
+        change: LiveChange,
+    },
+    /// The root's log was deleted or the root stopped: open or attach again.
+    Closed,
+    /// The Client fell behind: attach again for a snapshot.
+    Lagged,
+}
+
+/// One message from the daemon.
+#[derive(Debug, Clone)]
+pub enum ServerMessage {
+    /// The answer to a request. `id` is `None` only when the request's id could not be read.
+    Response {
+        id: Option<RequestId>,
+        outcome: Result<ServerResult, RpcError>,
+    },
+    /// The `session/update` notification.
+    SessionUpdate { session_id: Uuid, update: Update },
+}
+
+impl ServerMessage {
+    pub fn ok(id: RequestId, result: ServerResult) -> Self {
+        Self::Response {
+            id: Some(id),
+            outcome: Ok(result),
+        }
+    }
+
+    pub fn error(id: Option<RequestId>, error: RpcError) -> Self {
+        Self::Response {
+            id,
+            outcome: Err(error),
+        }
+    }
+}
+
+/// What the server answers a bad line with.
+impl From<Fault> for ServerMessage {
+    fn from(fault: Fault) -> Self {
+        Self::error(fault.id, fault.error)
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateParams {
+    session_id: Uuid,
+    update: Update,
+}
+
+impl Serialize for ServerMessage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct UpdateParamsRef<'a> {
+            session_id: Uuid,
+            update: &'a Update,
+        }
+        #[derive(Serialize)]
+        #[serde(untagged)]
+        enum Wire<'a> {
+            Result {
+                jsonrpc: &'static str,
+                id: RequestId,
+                result: &'a ServerResult,
+            },
+            Error {
+                jsonrpc: &'static str,
+                id: Option<RequestId>,
+                error: &'a RpcError,
+            },
+            Notification {
+                jsonrpc: &'static str,
+                method: &'static str,
+                params: UpdateParamsRef<'a>,
+            },
+        }
+        match self {
+            Self::Response {
+                id: Some(id),
+                outcome: Ok(result),
+            } => Wire::Result {
+                jsonrpc: JSONRPC,
+                id: *id,
+                result,
+            },
+            Self::Response {
+                id,
+                outcome: Err(error),
+            } => Wire::Error {
+                jsonrpc: JSONRPC,
+                id: *id,
+                error,
+            },
+            // A result with no id matches no request, so it has no wire form.
+            Self::Response {
+                id: None,
+                outcome: Ok(_),
+            } => return Err(serde::ser::Error::custom("a result needs a request id")),
+            Self::SessionUpdate { session_id, update } => Wire::Notification {
+                jsonrpc: JSONRPC,
+                method: UPDATE_METHOD,
+                params: UpdateParamsRef {
+                    session_id: *session_id,
+                    update,
+                },
+            },
+        }
+        .serialize(serializer)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawServerMessage {
+    jsonrpc: String,
+    #[serde(default)]
+    id: Option<RequestId>,
+    method: Option<String>,
+    params: Option<Value>,
+    result: Option<Value>,
+    error: Option<RpcError>,
+}
+
+impl Incoming for ServerMessage {
+    fn parse(line: &str) -> Result<Self, Fault> {
+        let (value, named) = json_line(line)?;
+        let invalid = |message: String| Fault::new(named, RpcError::InvalidRequest(message));
+        let raw = serde_json::from_value::<RawServerMessage>(value)
+            .map_err(|error| invalid(error.to_string()))?;
+        check_version(&raw.jsonrpc, named)?;
+        match raw {
+            RawServerMessage {
+                method: Some(method),
+                params,
+                ..
+            } => {
+                if method != UPDATE_METHOD {
+                    return Err(Fault::new(named, RpcError::MethodNotFound(method)));
+                }
+                let params = params.unwrap_or(Value::Null);
+                let UpdateParams { session_id, update } =
+                    serde_json::from_value(params).map_err(|error| {
+                        Fault::new(named, RpcError::InvalidParams(error.to_string()))
+                    })?;
+                Ok(Self::SessionUpdate { session_id, update })
+            }
+            RawServerMessage {
+                id,
+                error: Some(error),
+                result: None,
+                ..
+            } => Ok(Self::error(id, error)),
+            RawServerMessage {
+                id: Some(id),
+                error: None,
+                result: Some(result),
+                ..
+            } => {
+                let result = serde_json::from_value(result).map_err(|error| {
+                    Fault::new(Some(id), RpcError::InvalidParams(error.to_string()))
+                })?;
+                Ok(Self::ok(id, result))
+            }
+            _ => Err(invalid(
+                "a response carries an id and exactly one of result and error".into(),
+            )),
+        }
+    }
+}

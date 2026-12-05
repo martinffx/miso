@@ -1,3 +1,4 @@
+use crate::project::ClientEnv;
 use crate::prompt::canonicalize_prompt_body;
 
 use std::collections::BTreeSet;
@@ -118,11 +119,14 @@ pub fn discover_global_instruction_files(config_path: &Path) -> InstructionDisco
     discover_instruction_files_in_scope(config_root, config_root, InstructionScope::Global)
 }
 
+/// A relative `cwd` is read against the Client Environment's `PWD`, not the daemon's own
+/// directory; the Launch Directory a Session passes is already absolute.
 pub fn discover_project_instruction_files(
     cwd: &Path,
     repo_root: Option<&Path>,
+    env: &ClientEnv,
 ) -> InstructionDiscovery {
-    let startup_cwd = absolute_startup_path(cwd);
+    let startup_cwd = absolute_startup_path(cwd, env);
     if let Err(err) = startup_cwd.canonicalize() {
         return InstructionDiscovery {
             instructions: InstructionSet::default(),
@@ -320,13 +324,20 @@ fn nearest_instruction_dir(cwd: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-fn absolute_startup_path(path: &Path) -> PathBuf {
+/// `path` made absolute against the Client's `PWD` when it names one, else the process's own
+/// current directory (the in-process Client is the process).
+fn absolute_startup_path(path: &Path, env: &ClientEnv) -> PathBuf {
     if path.is_absolute() {
         return path.to_path_buf();
     }
-    std::env::current_dir()
+    let client_dir = env
+        .get("PWD")
+        .map(PathBuf::from)
+        .filter(|pwd| pwd.is_absolute());
+    client_dir
+        .or_else(|| std::env::current_dir().ok())
         .map(|cwd| cwd.join(path))
-        .unwrap_or_else(|_| path.to_path_buf())
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 fn append_unique_files(
@@ -346,9 +357,10 @@ pub fn load_instruction_set(
     config_path: &Path,
     launch_directory: &Path,
     git_root: Option<&Path>,
+    env: &ClientEnv,
 ) -> (InstructionSet, Vec<InstructionDiscoveryWarning>) {
     let global = discover_global_instruction_files(config_path);
-    let project = discover_project_instruction_files(launch_directory, git_root);
+    let project = discover_project_instruction_files(launch_directory, git_root, env);
 
     let warnings = global
         .warnings
@@ -476,7 +488,7 @@ mod tests {
         std::fs::create_dir(&nested).unwrap();
         std::fs::write(tempdir.path().join("AGENTS.md"), "local").unwrap();
 
-        let discovery = discover_project_instruction_files(&nested, None);
+        let discovery = discover_project_instruction_files(&nested, None, &ClientEnv::default());
 
         assert_eq!(discovery.instructions.files().len(), 1);
         assert_eq!(
@@ -494,7 +506,11 @@ mod tests {
         std::fs::create_dir(&nested).unwrap();
         std::fs::write(tempdir.path().join("AGENTS.md"), "repo").unwrap();
 
-        let discovery = discover_project_instruction_files(&nested, Some(tempdir.path()));
+        let discovery = discover_project_instruction_files(
+            &nested,
+            Some(tempdir.path()),
+            &ClientEnv::default(),
+        );
 
         assert_eq!(discovery.instructions.files().len(), 1);
         assert_eq!(
@@ -513,7 +529,8 @@ mod tests {
         init_git_repo(&repo);
         std::fs::write(tempdir.path().join("AGENTS.md"), "local").unwrap();
 
-        let discovery = discover_project_instruction_files(&nested, Some(&repo));
+        let discovery =
+            discover_project_instruction_files(&nested, Some(&repo), &ClientEnv::default());
 
         assert_eq!(discovery.instructions.files().len(), 1);
         assert_eq!(
@@ -534,7 +551,11 @@ mod tests {
         std::fs::write(tempdir.path().join("AGENTS.md"), "repo").unwrap();
         std::fs::write(src.join("AGENTS.md"), "local").unwrap();
 
-        let discovery = discover_project_instruction_files(&nested, Some(tempdir.path()));
+        let discovery = discover_project_instruction_files(
+            &nested,
+            Some(tempdir.path()),
+            &ClientEnv::default(),
+        );
         let scopes: Vec<InstructionScope> = discovery
             .instructions
             .files()
@@ -554,7 +575,11 @@ mod tests {
         init_git_repo(tempdir.path());
         std::fs::write(tempdir.path().join("AGENTS.md"), "repo").unwrap();
 
-        let discovery = discover_project_instruction_files(tempdir.path(), Some(tempdir.path()));
+        let discovery = discover_project_instruction_files(
+            tempdir.path(),
+            Some(tempdir.path()),
+            &ClientEnv::default(),
+        );
 
         assert_eq!(discovery.instructions.files().len(), 1);
         assert_eq!(
@@ -575,7 +600,11 @@ mod tests {
         std::fs::write(work.join("AGENTS.md"), "startup-path").unwrap();
         std::os::unix::fs::symlink(&actual, work.join("link")).unwrap();
 
-        let discovery = discover_project_instruction_files(&work.join("link").join("nested"), None);
+        let discovery = discover_project_instruction_files(
+            &work.join("link").join("nested"),
+            None,
+            &ClientEnv::default(),
+        );
 
         assert_eq!(discovery.instructions.files().len(), 1);
         assert_eq!(discovery.instructions.files()[0].body(), "startup-path\n");
@@ -593,7 +622,11 @@ mod tests {
         std::os::unix::fs::symlink(src.join("AGENTS.md"), tempdir.path().join("AGENTS.md"))
             .unwrap();
 
-        let discovery = discover_project_instruction_files(&nested, Some(tempdir.path()));
+        let discovery = discover_project_instruction_files(
+            &nested,
+            Some(tempdir.path()),
+            &ClientEnv::default(),
+        );
 
         assert_eq!(discovery.instructions.files().len(), 1);
         assert_eq!(
@@ -601,6 +634,20 @@ mod tests {
             InstructionScope::RepositoryRoot
         );
         assert_eq!(discovery.instructions.files()[0].body(), "shared\n");
+    }
+
+    #[test]
+    fn a_relative_directory_is_read_against_the_clients_pwd() {
+        let client_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(client_dir.path().join("nested")).unwrap();
+        std::fs::write(client_dir.path().join("nested/AGENTS.md"), "client rules").unwrap();
+        let env = ClientEnv::from_vars([("PWD", client_dir.path())]);
+
+        let discovery = discover_project_instruction_files(Path::new("nested"), None, &env);
+
+        assert!(discovery.warnings.is_empty(), "{:?}", discovery.warnings);
+        assert_eq!(discovery.instructions.files().len(), 1);
+        assert_eq!(discovery.instructions.files()[0].body(), "client rules\n");
     }
 
     fn init_git_repo(path: &Path) {

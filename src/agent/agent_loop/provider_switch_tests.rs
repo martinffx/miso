@@ -396,6 +396,24 @@ async fn shutdown_during_a_stalled_resolution_exits_with_the_session_unchanged()
     assert!(s.harness.store.read(s.harness.id).is_err());
 }
 
+#[cfg(feature = "daemon")]
+#[tokio::test]
+async fn a_client_attaches_to_the_feed_while_a_switch_is_suspended() {
+    use crate::agent::live_session::attach::Start;
+    let s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
+    s.harness
+        .send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
+    resolution_started(&s).await;
+
+    let attached = tokio::time::timeout(WAIT, s.harness.feed.attach(None))
+        .await
+        .expect("attach does not wait for the suspended loop")
+        .unwrap();
+
+    assert_eq!(attached.session_id, s.harness.id);
+    assert!(matches!(attached.start, Start::Snapshot { .. }));
+}
+
 #[tokio::test]
 async fn cancel_abandons_a_stalled_resolution_and_other_commands_are_refused_meanwhile() {
     let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());

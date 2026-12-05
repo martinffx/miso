@@ -7,11 +7,19 @@ pub mod auth;
 pub mod cli;
 pub(crate) mod command;
 pub mod config;
+pub mod daemon;
 pub mod identity;
 pub(crate) mod input_limits;
 pub mod instructions;
 pub mod project;
 pub mod prompt;
+#[cfg(feature = "daemon")]
+#[expect(
+    dead_code,
+    unused_imports,
+    reason = "the daemon server and Client consume it, not yet wired"
+)]
+pub(crate) mod protocol;
 pub mod provider;
 pub mod session_store;
 pub mod skills;

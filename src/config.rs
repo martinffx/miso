@@ -193,6 +193,7 @@ impl Serialize for ModelId {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize))]
 #[serde(default)]
 pub struct ToolLimits {
     pub arguments_bytes: NonZeroUsize,

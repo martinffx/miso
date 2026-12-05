@@ -110,7 +110,7 @@ fn a_second_live_session_on_the_same_session_fails_locked() {
         matches!(error, LiveSessionError::Locked { session_id } if session_id == root.id()),
         "{error:?}"
     );
-    let startup = crate::app::map_live_session_error(error);
+    let startup = crate::startup::map_live_session_error(error);
     assert!(
         startup.to_string().contains(&format!(
             "Session {} is open in another Miso process",

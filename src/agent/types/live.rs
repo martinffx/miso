@@ -1,7 +1,7 @@
 //! State that exists only while a Session is live. Never written to a Session Log.
 
 use crate::agent::protocol::{AgentError, PreparationFailure, SubmissionId};
-use crate::agent::types::{ItemId, Session};
+use crate::agent::types::{DelegationMetadata, ItemId, RunOutcome, Session};
 use crate::config::ConfigState;
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
 use crate::tool::context::ToolProgress;
@@ -11,6 +11,11 @@ use uuid::Uuid;
 /// A change to a Session's live state: emitted on a draft, applied by `Session::apply_live`,
 /// never logged. Children join as their writer converts.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    not(feature = "daemon"),
+    expect(dead_code, reason = "only followers read a child's start and end")
+)]
 pub(crate) enum LiveChange {
     /// The loop's active mode id.
     Mode(String),
@@ -25,6 +30,20 @@ pub(crate) enum LiveChange {
         submission_id: SubmissionId,
         failures: Vec<PreparationFailure>,
     },
+    /// A child started: its own feed follows. Root only. A follower learns of the child from
+    /// this; the in-process build lists it through the root's `children`, so applying it changes
+    /// nothing.
+    ChildStarted {
+        session_id: Uuid,
+        delegation: DelegationMetadata,
+    },
+    /// A child's loop has finished, with how it ended (a loop that ended with an error is
+    /// `Failed`). Distinct from the feed closing: the root's feed stays open and the settled
+    /// child stays listed. Applying it changes nothing.
+    ChildEnded {
+        session_id: Uuid,
+        outcome: RunOutcome,
+    },
 }
 
 impl LiveState {
@@ -37,6 +56,8 @@ impl LiveState {
                 submission_id,
                 failures,
             } => self.set_preparation_failures(*submission_id, failures.clone()),
+            // The child's own feed and the root's `children` carry these; see the variants.
+            LiveChange::ChildStarted { .. } | LiveChange::ChildEnded { .. } => {}
         }
     }
 }
@@ -341,6 +362,25 @@ mod tests {
     }
 
     #[test]
+    fn a_child_start_and_end_change_nothing_in_the_live_state() {
+        let parent = Session::default();
+        let child = child_session(&parent);
+        let started = LiveChange::ChildStarted {
+            session_id: child.id(),
+            delegation: child.delegation().unwrap().clone(),
+        };
+        let ended = LiveChange::ChildEnded {
+            session_id: child.id(),
+            outcome: RunOutcome::Completed {
+                response: "done".into(),
+            },
+        };
+
+        assert!(parent.apply_live(&started).same(&parent));
+        assert!(parent.apply_live(&ended).same(&parent));
+    }
+
+    #[test]
     fn an_emitted_live_change_reaches_the_draft_session_and_logs_nothing() {
         let mut draft = crate::agent::types::event::SessionDraft::new(Session::default());
 
@@ -479,5 +519,83 @@ mod tests {
         let (_, listed) = &live.children()[0];
         assert_eq!(listed.live().error().unwrap().to_string(), "boom");
         assert!(!listed.same(&child));
+    }
+}
+
+#[cfg(all(test, feature = "daemon"))]
+mod wire_tests {
+    use super::*;
+    use crate::agent::protocol::PreparationFailureReason;
+
+    /// `LiveChange` is not comparable, so compare what it writes.
+    fn assert_round_trips(change: LiveChange) {
+        let wire = serde_json::to_value(&change).unwrap();
+        let back: LiveChange = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&back).unwrap(), wire);
+    }
+
+    #[test]
+    fn live_changes_round_trip() {
+        assert_round_trips(LiveChange::Mode("plan".into()));
+        assert_round_trips(LiveChange::Config(test_config_state()));
+        assert_round_trips(LiveChange::Error(None));
+        assert_round_trips(LiveChange::Error(Some(AgentError::Other("oops".into()))));
+        assert_round_trips(LiveChange::PreparationFailed {
+            submission_id: Uuid::new_v4(),
+            failures: vec![PreparationFailure {
+                token: "@gone.md".into(),
+                reason: PreparationFailureReason::MissingFile,
+            }],
+        });
+        let child = Session::delegated(
+            Default::default(),
+            DelegationMetadata::new(
+                Uuid::new_v4(),
+                "spawn".into(),
+                "general".into(),
+                None,
+                crate::agent::types::DelegatedAssignment {
+                    provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
+                    text: "look".into(),
+                },
+                "label".into(),
+            ),
+        );
+        assert_round_trips(LiveChange::ChildStarted {
+            session_id: child.id(),
+            delegation: child.delegation().unwrap().clone(),
+        });
+        for outcome in [
+            RunOutcome::Completed {
+                response: "ok".into(),
+            },
+            RunOutcome::Failed {
+                error: "boom".into(),
+                incomplete_response: "half".into(),
+            },
+            RunOutcome::Cancelled {
+                incomplete_response: String::new(),
+            },
+        ] {
+            assert_round_trips(LiveChange::ChildEnded {
+                session_id: child.id(),
+                outcome,
+            });
+        }
+    }
+
+    #[test]
+    fn an_unknown_live_change_is_rejected() {
+        assert!(serde_json::from_str::<LiveChange>(r#"{"Teleport":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn a_config_change_keeps_its_value() {
+        let state = test_config_state();
+        let wire = serde_json::to_string(&LiveChange::Config(state.clone())).unwrap();
+        let LiveChange::Config(back) = serde_json::from_str(&wire).unwrap() else {
+            panic!("expected a config change");
+        };
+        assert_eq!(*back, *state);
     }
 }

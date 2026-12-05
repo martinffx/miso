@@ -7,8 +7,10 @@ use crate::agent::subagents::{
     ChildCommand, ChildEvent, ChildHandoff, LaunchContext, SubagentCoordinator,
 };
 use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding};
-use crate::agent::types::event::Rejection;
-use crate::agent::types::{CallSettings, ItemId, Session, SessionKind, Turn, TurnId};
+use crate::agent::types::event::{Rejection, SessionDraft};
+use crate::agent::types::{
+    CallSettings, ItemId, LiveChange, RunOutcome, Session, SessionKind, Turn, TurnId,
+};
 use crate::config::ModelId;
 use crate::prompt::PromptMode;
 use std::collections::HashMap;
@@ -418,6 +420,30 @@ pub(super) fn cancel_children(subagents: Option<&mut RootSubagents>, live: &mut 
     }
 }
 
+/// Tells followers of a child the root has not listed yet: its own feed follows.
+fn announce_child(draft: &mut SessionDraft, child: &Session) {
+    let listed = draft
+        .session()
+        .live()
+        .children()
+        .iter()
+        .any(|(id, _)| *id == child.id());
+    if let (false, Some(delegation)) = (listed, child.delegation()) {
+        draft.emit(LiveChange::ChildStarted {
+            session_id: child.id(),
+            delegation: delegation.clone(),
+        });
+    }
+}
+
+/// How a finished child ended, if its delegation settled. A child loop settles it before it
+/// returns a Session, so a missing outcome is a bug the root tolerates: it imports nothing.
+fn child_outcome(child: &Session) -> Option<RunOutcome> {
+    child
+        .delegation()
+        .and_then(|metadata| metadata.outcome().cloned())
+}
+
 pub(super) fn forward_child_event(
     event: ChildEvent,
     live: &mut LiveSession,
@@ -431,7 +457,10 @@ pub(super) fn forward_child_event(
             session,
         } => {
             if delegating_session_id == live.session().id() {
-                live.change(|draft| draft.live_mut().put_child(session));
+                live.change(|draft| {
+                    announce_child(draft, &session);
+                    draft.live_mut().put_child(session);
+                });
             }
             Ok(false)
         }
@@ -458,9 +487,22 @@ pub(super) fn forward_child_event(
             }
             match result {
                 Ok(child) => {
+                    let ended = child_outcome(&child);
+                    if ended.is_none() {
+                        tracing::warn!(child = %child.id(), "child finished without an outcome");
+                    }
                     let imported = live.change(|draft| {
+                        announce_child(draft, &child);
                         draft.live_mut().put_child(child.clone());
-                        draft.apply_certain_decider(|s| s.import_child_result(&child))
+                        let imported =
+                            draft.apply_certain_decider(|s| s.import_child_result(&child));
+                        if let Some(outcome) = ended {
+                            draft.emit(LiveChange::ChildEnded {
+                                session_id: child_session_id,
+                                outcome,
+                            });
+                        }
+                        imported
                     });
                     Ok(imported
                         && child.delegation().is_some_and(|metadata| {
@@ -474,7 +516,27 @@ pub(super) fn forward_child_event(
                         }))
                 }
                 Err(error) => {
-                    live.change(|draft| draft.live_mut().fail_child(child_session_id, error));
+                    let outcome = RunOutcome::Failed {
+                        error: error.to_string(),
+                        incomplete_response: String::new(),
+                    };
+                    live.change(|draft| {
+                        // A child the root never listed has no delegation to announce, so
+                        // followers see no end for it either.
+                        let listed = draft
+                            .session()
+                            .live()
+                            .children()
+                            .iter()
+                            .any(|(id, _)| *id == child_session_id);
+                        draft.live_mut().fail_child(child_session_id, error);
+                        if listed {
+                            draft.emit(LiveChange::ChildEnded {
+                                session_id: child_session_id,
+                                outcome,
+                            });
+                        }
+                    });
                     Ok(false)
                 }
             }
@@ -625,6 +687,240 @@ mod tests {
             tool_item_id: uuid::Uuid::new_v4(),
             decision: crate::agent::protocol::Decision::Approve { note: None },
         }
+    }
+
+    fn child_of(parent: uuid::Uuid) -> Session {
+        use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
+        Session::delegated(
+            Default::default(),
+            DelegationMetadata::new(
+                parent,
+                "spawn-1".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "look".into(),
+                },
+                "label".into(),
+            ),
+        )
+    }
+
+    fn finished(
+        root: uuid::Uuid,
+        child: &Session,
+        result: Result<Session, AgentError>,
+    ) -> ChildEvent {
+        ChildEvent::Finished {
+            delegating_session_id: root,
+            child_session_id: child.id(),
+            result,
+        }
+    }
+
+    /// The live changes waiting for a follower, with the feed's end seen as `None`.
+    #[cfg(feature = "daemon")]
+    async fn live_changes(
+        attached: &mut crate::agent::live_session::attach::Attachment,
+    ) -> Vec<Option<crate::agent::types::LiveChange>> {
+        use crate::agent::live_session::attach::SessionUpdate;
+        let mut got = Vec::new();
+        while let Ok(update) =
+            tokio::time::timeout(std::time::Duration::from_millis(50), attached.recv()).await
+        {
+            match update.unwrap() {
+                Some(SessionUpdate::Live { change, .. }) => got.push(Some(change)),
+                Some(_) => {}
+                None => got.push(None),
+            }
+        }
+        got
+    }
+
+    #[cfg(feature = "daemon")]
+    #[tokio::test]
+    async fn a_new_child_emits_started_once_and_a_finishing_child_emits_ended_not_closed() {
+        use crate::agent::types::LiveChange;
+        let (_dir, mut live) = live();
+        let root = live.session().id();
+        let mut attached = live.attach(None).await.unwrap();
+        let mut child = child_of(root);
+        let rules = LoopRules::None;
+
+        forward_child_event(
+            ChildEvent::Session {
+                delegating_session_id: root,
+                session: child.clone(),
+            },
+            &mut live,
+            &rules,
+        )
+        .unwrap();
+        forward_child_event(
+            ChildEvent::Session {
+                delegating_session_id: root,
+                session: child.clone(),
+            },
+            &mut live,
+            &rules,
+        )
+        .unwrap();
+        crate::agent::types::apply_decider(&mut child, |s| {
+            s.settle_delegation(crate::agent::types::RunOutcome::Completed {
+                response: "done".into(),
+            })
+        })
+        .unwrap();
+        forward_child_event(finished(root, &child, Ok(child.clone())), &mut live, &rules).unwrap();
+
+        let changes = live_changes(&mut attached).await;
+        assert_eq!(changes.len(), 2, "started once, then ended: {changes:?}");
+        assert!(matches!(
+            &changes[0],
+            Some(LiveChange::ChildStarted { session_id, delegation })
+                if *session_id == child.id() && delegation.label == "label"
+        ));
+        assert!(matches!(
+            &changes[1],
+            Some(LiveChange::ChildEnded { session_id, outcome: crate::agent::types::RunOutcome::Completed { response } })
+                if *session_id == child.id() && response == "done"
+        ));
+        assert!(
+            changes.iter().all(Option::is_some),
+            "the root's feed did not close with its child"
+        );
+        assert_eq!(
+            live.session().live().children().len(),
+            1,
+            "the child stays listed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_child_returned_without_an_outcome_is_tolerated_and_imports_nothing() {
+        let (_dir, mut live) = live();
+        let root = live.session().id();
+        let child = child_of(root);
+        let before = live.session().clone();
+
+        let wake = forward_child_event(
+            finished(root, &child, Ok(child.clone())),
+            &mut live,
+            &LoopRules::None,
+        )
+        .unwrap();
+
+        assert!(!wake, "no wake");
+        assert_eq!(
+            live.session().turns().len(),
+            before.turns().len(),
+            "no result is imported"
+        );
+    }
+
+    #[cfg(feature = "daemon")]
+    #[tokio::test]
+    async fn a_child_returned_without_an_outcome_emits_no_end() {
+        use crate::agent::types::LiveChange;
+        let (_dir, mut live) = live();
+        let root = live.session().id();
+        let child = child_of(root);
+        let mut attached = live.attach(None).await.unwrap();
+
+        forward_child_event(
+            finished(root, &child, Ok(child.clone())),
+            &mut live,
+            &LoopRules::None,
+        )
+        .unwrap();
+
+        let changes = live_changes(&mut attached).await;
+        assert!(
+            changes
+                .iter()
+                .all(|change| !matches!(change, Some(LiveChange::ChildEnded { .. }))),
+            "{changes:?}"
+        );
+    }
+
+    #[cfg(feature = "daemon")]
+    #[tokio::test]
+    async fn a_child_loop_that_ends_with_an_error_ends_as_failed_with_that_error() {
+        use crate::agent::types::{LiveChange, RunOutcome};
+        let (_dir, mut live) = live();
+        let root = live.session().id();
+        let child = child_of(root);
+        let mut attached = live.attach(None).await.unwrap();
+        forward_child_event(
+            ChildEvent::Session {
+                delegating_session_id: root,
+                session: child.clone(),
+            },
+            &mut live,
+            &LoopRules::None,
+        )
+        .unwrap();
+
+        forward_child_event(
+            finished(root, &child, Err(AgentError::Other("loop broke".into()))),
+            &mut live,
+            &LoopRules::None,
+        )
+        .unwrap();
+
+        let changes = live_changes(&mut attached).await;
+        let [
+            Some(LiveChange::ChildStarted { .. }),
+            Some(LiveChange::ChildEnded {
+                session_id,
+                outcome: RunOutcome::Failed { error, .. },
+            }),
+        ] = &changes[..]
+        else {
+            panic!("expected one failed end, got {changes:?}");
+        };
+        assert_eq!(*session_id, child.id());
+        assert!(error.contains("loop broke"));
+    }
+
+    #[cfg(feature = "daemon")]
+    #[tokio::test]
+    async fn a_child_loop_error_for_a_child_never_listed_ends_nothing() {
+        let (_dir, mut live) = live();
+        let root = live.session().id();
+        let child = child_of(root);
+        let mut attached = live.attach(None).await.unwrap();
+
+        forward_child_event(
+            finished(root, &child, Err(AgentError::Other("loop broke".into()))),
+            &mut live,
+            &LoopRules::None,
+        )
+        .unwrap();
+
+        assert!(live_changes(&mut attached).await.is_empty());
+    }
+
+    #[cfg(feature = "daemon")]
+    #[tokio::test]
+    async fn a_finished_child_of_another_session_ends_nothing() {
+        let (_dir, mut live) = live();
+        let child = child_of(uuid::Uuid::new_v4());
+        let mut attached = live.attach(None).await.unwrap();
+
+        forward_child_event(
+            finished(
+                child.delegation().unwrap().delegating_session_id,
+                &child,
+                Ok(child.clone()),
+            ),
+            &mut live,
+            &LoopRules::None,
+        )
+        .unwrap();
+
+        assert!(live_changes(&mut attached).await.is_empty());
     }
 
     #[test]

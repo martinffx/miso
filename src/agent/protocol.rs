@@ -14,12 +14,14 @@ pub type SubmissionId = Uuid;
 
 /// Identifies a questionnaire independently of the currently displayed Session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub struct QuestionId {
     pub session_id: Uuid,
     pub tool_item_id: ItemId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub struct QuestionResponse {
     pub id: QuestionId,
     pub reply: crate::agent::question::QuestionReply,
@@ -27,6 +29,7 @@ pub struct QuestionResponse {
 
 /// A concise user-context preparation failure safe to send to the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub struct PreparationFailure {
     pub token: String,
     pub reason: PreparationFailureReason,
@@ -34,6 +37,7 @@ pub struct PreparationFailure {
 
 /// The bounded set of preparation failures that may cross into the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub enum PreparationFailureReason {
     UnknownSkill,
     InvalidSkill,
@@ -64,6 +68,7 @@ pub type RequestId = Uuid;
 /// A request addressed to a child Session is answered by that child's loop on its effect; the
 /// root answers a Cancel to a child itself, and any request whose child is not running.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub enum Reply {
     /// The request took effect. `seqs` are the log lines the request committed, excluding the
     /// `Created` line when its commit created the log; empty when it changed nothing durable.
@@ -141,6 +146,7 @@ impl Command {
 
 /// What a request asks of its target Session.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub enum Action {
     QuestionResponse(QuestionResponse),
     /// Submit exactly what the Composer held; the Agent decides what it means.
@@ -186,6 +192,7 @@ pub enum Action {
 
 /// What the user decides for one waiting call. The optional note is delivered to the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub enum Decision {
     Approve {
         note: Option<ApprovalNote>,
@@ -203,6 +210,7 @@ pub enum Decision {
 /// One provider with its credential status: plain data the Client lists in its Providers picker
 /// and Config Panel; the UI never sees `crate::provider`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub struct ProviderStatus {
     pub kind: crate::config::ProviderKind,
     pub status: crate::auth::CredentialStatus,
@@ -241,6 +249,7 @@ pub enum SubmissionError {
 
 /// What an accepted submission became, or what a Cancel restored.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub enum Outcome {
     /// Ordinary input or a Skill request, enqueued as a User Turn.
     UserTurn,
@@ -258,6 +267,7 @@ pub enum Outcome {
 
 /// Errors that can occur in the agent loop.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub enum AgentError {
     /// An error originating from the provider layer.
     #[error("Provider error: {0}")]
@@ -405,5 +415,166 @@ mod tests {
             agent_err.to_string(),
             "Provider error: API error: bad request"
         );
+    }
+}
+
+#[cfg(all(test, feature = "daemon"))]
+mod wire_tests {
+    use super::*;
+    use crate::agent::question::QuestionReply;
+    use crate::config::{ProviderKind, Setting};
+    use serde::{Serialize, de::DeserializeOwned};
+    use std::fmt::Debug;
+
+    fn round_trip<T: Serialize + DeserializeOwned + PartialEq + Debug>(value: T) {
+        let wire = serde_json::to_string(&value).unwrap();
+        assert_eq!(serde_json::from_str::<T>(&wire).unwrap(), value, "{wire}");
+    }
+
+    fn status() -> ProviderStatus {
+        ProviderStatus {
+            kind: ProviderKind::OpenRouter,
+            status: crate::auth::CredentialStatus::Missing {
+                hint: "set a key".into(),
+            },
+            current: true,
+        }
+    }
+
+    fn note() -> Option<ApprovalNote> {
+        Some(ApprovalNote::parse("go ahead").unwrap())
+    }
+
+    #[test]
+    fn question_and_preparation_types_round_trip() {
+        let id = QuestionId {
+            session_id: Uuid::new_v4(),
+            tool_item_id: Uuid::new_v4(),
+        };
+        round_trip(id);
+        round_trip(QuestionResponse {
+            id,
+            reply: QuestionReply::Declined {},
+        });
+        round_trip(PreparationFailure {
+            token: "@missing.md".into(),
+            reason: PreparationFailureReason::MissingFile,
+        });
+    }
+
+    #[test]
+    fn decisions_round_trip() {
+        round_trip(Decision::Approve { note: note() });
+        round_trip(Decision::Deny { note: None });
+        round_trip(Decision::Remember { note: note() });
+    }
+
+    #[test]
+    fn provider_status_round_trips() {
+        round_trip(status());
+    }
+
+    #[test]
+    fn outcomes_round_trip() {
+        round_trip(Outcome::UserTurn);
+        round_trip(Outcome::NewSession);
+        round_trip(Outcome::Exit);
+        round_trip(Outcome::Providers(vec![status()]));
+        round_trip(Outcome::Config(vec![status()]));
+        round_trip(Outcome::Restored {
+            turn_ids: vec![Uuid::new_v4()],
+        });
+    }
+
+    #[test]
+    fn replies_round_trip() {
+        round_trip(Reply::Accepted {
+            seqs: 3..=5,
+            outcome: Some(Outcome::NewSession),
+        });
+        round_trip(Reply::Accepted {
+            seqs: 7..=7,
+            outcome: None,
+        });
+        round_trip(Reply::Rejected {
+            reason: Rejection::TurnMoved,
+        });
+        round_trip(Reply::Failed {
+            message: "disk full".into(),
+        });
+    }
+
+    #[test]
+    fn actions_round_trip() {
+        let rule =
+            crate::agent::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();
+        for action in [
+            Action::SubmitComposer {
+                submission_id: Uuid::new_v4(),
+                text: "hello".into(),
+            },
+            Action::AcknowledgeRestoration {
+                session_id: Uuid::new_v4(),
+                turn_ids: vec![Uuid::new_v4()],
+            },
+            Action::ToolResponse {
+                tool_item_id: Uuid::new_v4(),
+                response: UserMessage::new("yes"),
+            },
+            Action::ToolApproval {
+                tool_item_id: Uuid::new_v4(),
+                decision: Decision::Deny { note: note() },
+            },
+            Action::Cancel {
+                turn_id: Uuid::new_v4(),
+            },
+            Action::SetModel(ModelId::from_legacy(ProviderKind::OpenAi, "gpt-test")),
+            Action::SetMode("plan".into()),
+            Action::AddSessionShellRules(vec![rule.clone()]),
+            Action::RemoveSessionShellRule(rule),
+            Action::SetSetting(Setting::Theme("dracula".into())),
+        ] {
+            round_trip(action);
+        }
+    }
+
+    #[test]
+    fn agent_errors_round_trip() {
+        round_trip(AgentError::Config("bad".into()));
+        round_trip(AgentError::Other("oops".into()));
+        round_trip(AgentError::Provider(ProviderError::Network {
+            message: "reset".into(),
+            retryable: true,
+        }));
+    }
+
+    #[test]
+    fn an_unknown_action_is_rejected() {
+        assert!(serde_json::from_str::<Action>(r#"{"Explode":{}}"#).is_err());
+    }
+
+    #[test]
+    fn an_unknown_reply_is_rejected() {
+        assert!(serde_json::from_str::<Reply>(r#"{"Maybe":{}}"#).is_err());
+    }
+
+    #[test]
+    fn an_unknown_outcome_is_rejected() {
+        assert!(serde_json::from_str::<Outcome>(r#""Teleport""#).is_err());
+    }
+
+    #[test]
+    fn an_unknown_decision_is_rejected() {
+        assert!(serde_json::from_str::<Decision>(r#"{"Shrug":{"note":null}}"#).is_err());
+    }
+
+    #[test]
+    fn an_unknown_agent_error_is_rejected() {
+        assert!(serde_json::from_str::<AgentError>(r#"{"Panic":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn an_unknown_preparation_failure_reason_is_rejected() {
+        assert!(serde_json::from_str::<PreparationFailureReason>(r#""Haunted""#).is_err());
     }
 }

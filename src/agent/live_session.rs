@@ -17,8 +17,8 @@ use uuid::Uuid;
 
 // Nothing in the default flow calls it yet: the daemon (ADR-0015) is its consumer.
 #[cfg(feature = "daemon")]
-#[allow(dead_code, reason = "attach is consumed by the daemon, not yet wired")]
-mod attach;
+#[expect(dead_code, reason = "attach is consumed by the daemon, not yet wired")]
+pub(crate) mod attach;
 mod requests;
 mod write_failure;
 pub(crate) use requests::SharedReplies;
@@ -92,7 +92,7 @@ pub struct LiveSession {
     open_request: Option<OpenRequest>,
     /// What followers of this Session are sent.
     #[cfg(feature = "daemon")]
-    updates: Box<dyn attach::Followers>,
+    feed: attach::FeedHandle,
 }
 
 impl std::fmt::Debug for LiveSession {
@@ -325,6 +325,8 @@ impl LiveSession {
         // A log passed in here was opened at generation 1 (see `start_child` and `start_stored`);
         // a Live Session with no log starts at 0 and increments on its first open.
         let log_generation = u64::from(log.is_some());
+        #[cfg(feature = "daemon")]
+        let feed = attach::FeedHandle::new(flusher.clone(), log.as_ref(), &session);
         (
             Self {
                 store,
@@ -339,7 +341,7 @@ impl LiveSession {
                 requests: Arc::default(),
                 open_request: None,
                 #[cfg(feature = "daemon")]
-                updates: attach::followers(),
+                feed,
             },
             SessionView(receiver),
         )
@@ -380,7 +382,7 @@ impl LiveSession {
                 }
                 #[cfg(feature = "daemon")]
                 for held in &deltas {
-                    self.broadcast_delta(&held.delta);
+                    self.broadcast_update(&held.update);
                 }
                 Ok(())
             }
@@ -478,6 +480,8 @@ impl LiveSession {
     fn publish_if_changed(&self, before: &Session) {
         if !before.same(&self.session) {
             self.published.send_replace(self.session.clone());
+            #[cfg(feature = "daemon")]
+            self.sync_feed();
         }
     }
 
@@ -675,6 +679,8 @@ impl LiveSession {
         *fresh.live_mut() = live;
         let before = std::mem::replace(&mut self.session, fresh);
         self.publish_if_changed(&before);
+        #[cfg(feature = "daemon")]
+        self.sync_feed();
         if let Some(delivery) = delivery {
             delivery();
         }

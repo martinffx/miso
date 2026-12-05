@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub enum SettingKey {
     Theme,
     Model,
@@ -30,6 +31,7 @@ pub enum SettingKey {
 macro_rules! tool_limits {
     ($($variant:ident => $field:ident, $group:literal;)*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
         pub enum ToolLimit { $($variant),* }
 
         impl ToolLimit {
@@ -119,6 +121,7 @@ impl SettingKey {
 /// One change to a saved setting. Theme and log level stay strings: any tracing filter is a
 /// valid `log_level` today.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub enum Setting {
     Theme(String),
     Model(ModelId),
@@ -153,6 +156,7 @@ impl Setting {
 
 /// The Saved Defaults: what `miso.toml` holds, before any environment override.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub struct SavedDefaults {
     pub theme: String,
     pub model: ModelId,
@@ -235,6 +239,7 @@ fn default_max_concurrent() -> NonZeroUsize {
 
 /// An environment variable overriding a setting, with the effective value it sets.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize))]
 pub struct EnvLock {
     pub var: &'static str,
     pub value: String,
@@ -243,8 +248,10 @@ pub struct EnvLock {
 /// The config as published to the UI: Saved Defaults, the overrides that lock rows, and the
 /// outcome of the last save.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub struct ConfigState {
     pub saved: Arc<SavedDefaults>,
+    #[cfg_attr(feature = "daemon", serde(with = "wire::env_locks"))]
     pub env_locks: Arc<BTreeMap<SettingKey, EnvLock>>,
     pub path: Arc<Path>,
     pub save_error: Option<Arc<(SettingKey, String)>>,
@@ -294,6 +301,10 @@ impl Same for ConfigState {
     }
 }
 
+const THEME_VAR: &str = "MISO_THEME";
+const MODEL_VARS: [&str; 2] = ["MISO_PROVIDER", "MISO_MODEL"];
+const EFFORT_VAR: &str = "MISO_REASONING_EFFORT";
+
 /// Records each environment override that is set. `RUST_LOG` wins over `MISO_LOG_LEVEL`, as it
 /// does when tracing starts; `MISO_MODEL` is shown ahead of `MISO_PROVIDER`.
 pub(super) fn env_locks(
@@ -308,8 +319,8 @@ pub(super) fn env_locks(
             locks.insert(key, EnvLock { var, value });
         }
     };
-    lock(SettingKey::Theme, "MISO_THEME", get_env("MISO_THEME"));
-    for var in ["MISO_PROVIDER", "MISO_MODEL"] {
+    lock(SettingKey::Theme, THEME_VAR, get_env(THEME_VAR));
+    for var in MODEL_VARS {
         let value = get_env(var).map(|_| effective_model.to_string());
         lock(SettingKey::Model, var, value);
     }
@@ -317,11 +328,164 @@ pub(super) fn env_locks(
     if let Some(var) = set_by {
         lock(SettingKey::LogLevel, var, Some(filter));
     }
-    let effort = get_env("MISO_REASONING_EFFORT").and(effective_effort);
+    let effort = get_env(EFFORT_VAR).and(effective_effort);
     lock(
         SettingKey::ReasoningEffort,
-        "MISO_REASONING_EFFORT",
+        EFFORT_VAR,
         effort.map(|effort| effort.as_str().to_owned()),
     );
     locks
+}
+
+/// Serde for the parts of the config the wire cannot carry as derived.
+#[cfg(feature = "daemon")]
+mod wire {
+    use super::{EFFORT_VAR, MODEL_VARS, THEME_VAR};
+
+    /// An Env Lock names its variable by a static string, so the wire parses the name against the
+    /// variables the Agent sets and refuses any other.
+    #[derive(serde::Deserialize)]
+    struct RawEnvLock {
+        var: String,
+        value: String,
+    }
+
+    impl<'de> serde::Deserialize<'de> for super::EnvLock {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let raw = <RawEnvLock as serde::Deserialize>::deserialize(deserializer)?;
+            // The log variables are named by `effective_log_filter`; the test below keeps this
+            // list and `env_locks` in step.
+            let known = [THEME_VAR, EFFORT_VAR, "RUST_LOG", "MISO_LOG_LEVEL"]
+                .into_iter()
+                .chain(MODEL_VARS);
+            let var = known
+                .into_iter()
+                .find(|known| *known == raw.var)
+                .ok_or_else(|| {
+                    serde::de::Error::custom(format!("unknown env var `{}`", raw.var))
+                })?;
+            Ok(Self {
+                var,
+                value: raw.value,
+            })
+        }
+    }
+
+    /// JSON object keys must be strings and a `SettingKey` is not always one, so the locks travel
+    /// as a list of pairs.
+    pub(super) mod env_locks {
+        use super::super::{EnvLock, SettingKey};
+        use serde::Deserialize;
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        pub fn serialize<S: serde::Serializer>(
+            locks: &Arc<BTreeMap<SettingKey, EnvLock>>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(locks.iter())
+        }
+
+        pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Arc<BTreeMap<SettingKey, EnvLock>>, D::Error> {
+            Vec::<(SettingKey, EnvLock)>::deserialize(deserializer)
+                .map(|pairs| Arc::new(pairs.into_iter().collect()))
+        }
+    }
+}
+
+#[cfg(all(test, feature = "daemon"))]
+mod wire_tests {
+    use super::*;
+    use serde::{Serialize, de::DeserializeOwned};
+    use std::fmt::Debug;
+
+    fn round_trip<T: Serialize + DeserializeOwned + PartialEq + Debug>(value: T) {
+        let wire = serde_json::to_string(&value).unwrap();
+        assert_eq!(serde_json::from_str::<T>(&wire).unwrap(), value, "{wire}");
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let nz = NonZeroUsize::new(4).unwrap();
+        for setting in [
+            Setting::Theme("dracula".into()),
+            Setting::Model(super::super::default_model()),
+            Setting::Mode("plan".into()),
+            Setting::ReasoningEffort(Some(Effort::High)),
+            Setting::ReasoningEffort(None),
+            Setting::LogLevel("debug".into()),
+            Setting::MaxConcurrentAgents(nz),
+            Setting::GitTimeout(NonZeroU64::new(500).unwrap()),
+            Setting::ToolLimit(ToolLimit::ReadLines, nz),
+            Setting::ShellRules(vec!["ls *".into()]),
+            Setting::ReadRoots(vec!["/tmp".into()]),
+        ] {
+            round_trip(setting);
+        }
+    }
+
+    #[test]
+    fn config_state_round_trips_with_locks_and_a_save_error() {
+        let locks = BTreeMap::from([
+            (
+                SettingKey::Theme,
+                EnvLock {
+                    var: "MISO_THEME",
+                    value: "dracula".into(),
+                },
+            ),
+            (
+                SettingKey::ToolLimit(ToolLimit::ReadLines),
+                EnvLock {
+                    var: "RUST_LOG",
+                    value: "debug".into(),
+                },
+            ),
+        ]);
+        let mut state = ConfigState::for_test(locks, Path::new("/tmp/miso.toml"));
+        state.save_error = Some(Arc::new((SettingKey::Mode, "read-only".into())));
+        round_trip(state);
+    }
+
+    #[test]
+    fn an_unknown_setting_is_rejected() {
+        assert!(serde_json::from_str::<Setting>(r#"{"Volume":11}"#).is_err());
+    }
+
+    #[test]
+    fn an_unknown_setting_key_is_rejected() {
+        assert!(serde_json::from_str::<SettingKey>(r#""Volume""#).is_err());
+    }
+
+    #[test]
+    fn a_lock_for_a_variable_the_agent_never_sets_is_rejected() {
+        assert!(serde_json::from_str::<EnvLock>(r#"{"var":"HOME","value":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn every_lock_the_agent_can_record_parses_back() {
+        let locks = env_locks(
+            &super::super::default_model(),
+            Some(Effort::High),
+            "info",
+            |_| Some("set".to_owned()),
+        );
+        round_trip(locks.values().cloned().collect::<Vec<_>>());
+        let locked_vars: Vec<_> = locks.values().map(|lock| lock.var).collect();
+        assert!(locked_vars.contains(&"RUST_LOG"));
+    }
+
+    #[test]
+    fn the_miso_log_level_lock_parses_back() {
+        let locks = env_locks(&super::super::default_model(), None, "info", |var| {
+            (var == "MISO_LOG_LEVEL").then(|| "debug".to_owned())
+        });
+        let lock = locks
+            .get(&SettingKey::LogLevel)
+            .expect("the log level is locked");
+        assert_eq!(lock.var, "MISO_LOG_LEVEL");
+        round_trip(lock.clone());
+    }
 }
