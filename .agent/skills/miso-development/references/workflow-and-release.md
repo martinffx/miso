@@ -12,11 +12,15 @@ Substantial work lives in `docs/specs/<date>-<slug>/`: `design.md` (requirements
 
 ## Quality gates
 
-`make lint` (fmt check, clippy `-D warnings`, `--all-targets --all-features`), `make test` (`cargo test --locked`), `make fmt`. CI (`.github/workflows/rust.yml`) runs `make lint` and `make test` on pull requests. Run both before declaring work done.
+`make lint` (fmt check, clippy `-D warnings`, `--all-targets --all-features`), `make test` (`cargo test --locked --all-features`; clippy checks the default build), `make fmt`. CI (`.github/workflows/rust.yml`) runs `make lint` and `make test` on pull requests. Run both once before finishing a batch, a commit you will push, or a PR; while iterating, run focused tests.
 
 ## Commits
 
 Conventional Commits with a scope, for example `feat(ui): ...`, `refactor(agent)!: ...`, `docs(ui): ...`, `build(release): ...` (see `git log`). Use `!` or a `BREAKING CHANGE:` footer for any breaking change to config, the session format or CLI flags: release-plz derives the version and `CHANGELOG.md` from them, so a missed `!` ships a breaking change as a patch (ADR-0006). The `code-commit` skill validates the message.
+
+## Rebasing
+
+When the base moved (for example, an earlier PR on the branch merged), rebase onto `main` and `git push --force-with-lease`. After resolving conflicts, run `git range-diff` and re-check every branch-touched file that `main` deleted or moved, so no test or change from `main` is dropped.
 
 ## Session close (from AGENTS.md)
 
