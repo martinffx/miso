@@ -523,7 +523,7 @@ async fn a_clear_request_is_answered_after_the_fresh_session_is_published() {
         matches!(
             reply,
             Reply::Accepted {
-                outcome: Some(Outcome::NewSession),
+                outcome: Some(Outcome::NewSession { session_id: None }),
                 ..
             }
         ),

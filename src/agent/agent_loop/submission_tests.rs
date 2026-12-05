@@ -324,7 +324,10 @@ async fn assert_clear_acknowledged_under_new_root(forwarded: &mut Forwarded, old
             },
         })
         .unwrap();
-    assert_eq!(answer(sent).await, Ok(Outcome::NewSession));
+    assert_eq!(
+        answer(sent).await,
+        Ok(Outcome::NewSession { session_id: None })
+    );
     assert!(forwarded.view.wait_for(|s| s.id() != old).await);
     let fresh = forwarded.view.observe();
     assert_ne!(fresh.id(), old);

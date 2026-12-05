@@ -1,0 +1,423 @@
+use super::*;
+use crate::agent::protocol::Decision;
+use crate::daemon::test_support::{
+    Fixture, Gate, Script, answered, eventually, instant, until_session,
+};
+use crate::protocol::OpenParams;
+use crate::protocol::OpenStart;
+use crate::protocol::Update;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::time::Duration;
+use tokio::io::{ReadHalf, WriteHalf, duplex, split};
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+fn env() -> ClientEnv {
+    ClientEnv::from_vars([("SHELL", "/bin/sh")])
+}
+
+impl Fixture {
+    /// A Client on a duplex pipe to a task serving it.
+    fn connect(&self) -> Client {
+        self.connect_with(1 << 20)
+    }
+
+    /// A Client whose pipe holds `buffer` bytes each way, so a Client that does not read soon
+    /// holds the Server up.
+    fn connect_with(&self, buffer: usize) -> Client {
+        let (near, far) = duplex(buffer);
+        let ((client_in, client_out), (server_in, server_out)) = (split(near), split(far));
+        let server = Server::new(self.registry.clone());
+        Client {
+            writer: Writer::new(client_out),
+            reader: Reader::new(client_in),
+            served: tokio::spawn(async move { server.serve(server_in, server_out).await }),
+            launch: self.launch(),
+            updates: VecDeque::new(),
+        }
+    }
+
+    /// A Client that has said hello and opened `start`.
+    async fn open(&self, start: OpenStart) -> (Client, Uuid) {
+        let mut client = self.connect();
+        client.hello().await;
+        let id = client.open(start).await;
+        (client, id)
+    }
+
+    /// Follows a root without a connection, as a test's own eyes on it.
+    async fn probe(&self, id: Uuid) -> Attached {
+        self.registry
+            .open(OpenStart::Resume { id }, self.launch(), env())
+            .await
+            .unwrap()
+    }
+}
+
+struct Client {
+    writer: Writer<WriteHalf<tokio::io::DuplexStream>>,
+    reader: Reader<ReadHalf<tokio::io::DuplexStream>, ServerMessage>,
+    served: JoinHandle<io::Result<()>>,
+    launch: PathBuf,
+    /// The updates read while waiting for a response, in order.
+    updates: VecDeque<(Uuid, Update)>,
+}
+
+type Response = Result<ServerResult, RpcError>;
+
+impl Client {
+    async fn send(&mut self, id: Uuid, call: ClientCall) {
+        self.writer.send(&ClientMessage { id, call }).await.unwrap();
+    }
+
+    async fn read(&mut self) -> ServerMessage {
+        let next = tokio::time::timeout(Duration::from_secs(10), self.reader.next())
+            .await
+            .expect("the server answers");
+        next.unwrap().unwrap().unwrap()
+    }
+
+    /// The next response, split into its id and outcome; updates before it are kept.
+    async fn recv(&mut self) -> (Option<Uuid>, Response) {
+        loop {
+            match self.read().await {
+                ServerMessage::Response { id, outcome } => return (id, outcome),
+                ServerMessage::SessionUpdate { session_id, update } => {
+                    self.updates.push_back((session_id, update));
+                }
+            }
+        }
+    }
+
+    /// The next update, which may already have been read while waiting for a response.
+    async fn next_update(&mut self) -> (Uuid, Update) {
+        if let Some(update) = self.updates.pop_front() {
+            return update;
+        }
+        match self.read().await {
+            ServerMessage::SessionUpdate { session_id, update } => (session_id, update),
+            other => panic!("expected an update, got {other:?}"),
+        }
+    }
+
+    /// Asserts that nothing more is sent for `quiet`.
+    async fn assert_silent(&mut self, quiet: Duration) {
+        assert!(self.updates.is_empty(), "{:?}", self.updates);
+        if let Ok(next) = tokio::time::timeout(quiet, self.reader.next()).await {
+            panic!("expected silence, got {next:?}");
+        }
+    }
+
+    /// Sends `call` under `id` and reads its response.
+    async fn call_with(&mut self, id: Uuid, call: ClientCall) -> Response {
+        self.send(id, call).await;
+        let (answered, outcome) = self.recv().await;
+        assert_eq!(answered, Some(id));
+        outcome
+    }
+
+    async fn call(&mut self, call: ClientCall) -> Response {
+        self.call_with(Uuid::new_v4(), call).await
+    }
+
+    async fn hello(&mut self) {
+        let result = self
+            .call(ClientCall::Hello(HelloParams {
+                version: env!("CARGO_PKG_VERSION").into(),
+            }))
+            .await;
+        assert!(matches!(result, Ok(ServerResult::Hello(_))), "{result:?}");
+    }
+
+    async fn try_open(&mut self, start: OpenStart) -> Response {
+        let params = OpenParams {
+            start,
+            cwd: self.launch.clone(),
+            env: BTreeMap::from([("SHELL".into(), "/bin/sh".into())]),
+        };
+        self.call(ClientCall::Open(params)).await
+    }
+
+    async fn open(&mut self, start: OpenStart) -> Uuid {
+        match self.try_open(start).await {
+            Ok(ServerResult::Opened(opened)) => opened.session_id,
+            other => panic!("expected the Session to open, got {other:?}"),
+        }
+    }
+
+    /// A request under Request Id `id`, and its reply.
+    async fn request_with(&mut self, id: Uuid, session_id: Uuid, action: Action) -> Reply {
+        let params = RequestParams { session_id, action };
+        match self.call_with(id, ClientCall::Request(params)).await {
+            Ok(ServerResult::Reply(reply)) => reply,
+            other => panic!("expected a reply, got {other:?}"),
+        }
+    }
+
+    async fn request(&mut self, session_id: Uuid, action: Action) -> Reply {
+        self.request_with(Uuid::new_v4(), session_id, action).await
+    }
+
+    async fn submit(&mut self, session_id: Uuid, text: &str) -> Reply {
+        self.request(session_id, submission(text)).await
+    }
+
+    /// Hangs up and waits for the server to end the connection.
+    async fn hang_up(self) {
+        drop((self.writer, self.reader));
+        self.served.await.unwrap().unwrap();
+    }
+
+    /// Hangs up while updates may still be on their way: the Server's write to the closed pipe
+    /// may fail, and that is how it ends the connection.
+    async fn leave(self) {
+        drop((self.writer, self.reader));
+        if let Err(error) = self.served.await.unwrap() {
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe, "{error}");
+        }
+    }
+}
+
+fn submission(text: &str) -> Action {
+    Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: text.into(),
+    }
+}
+
+/// An `Accepted` reply's outcome.
+fn outcome(reply: &Reply) -> Option<&Outcome> {
+    match reply {
+        Reply::Accepted { outcome, .. } => outcome.as_ref(),
+        other => panic!("expected an accepted reply, got {other:?}"),
+    }
+}
+
+mod following;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_submit_is_accepted_as_a_user_turn() {
+    let f = Fixture::new(instant("hi there")).await;
+    let (mut client, id) = f.open(OpenStart::New).await;
+
+    let reply = client.submit(id, "hello").await;
+
+    assert_eq!(outcome(&reply), Some(&Outcome::UserTurn), "{reply:?}");
+    let probe = f.probe(id).await;
+    until_session(&probe, |session| answered(session, "hi there")).await;
+    drop(probe);
+    client.hang_up().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_with_the_same_id_gets_the_same_reply_and_acts_once() {
+    let f = Fixture::new(instant("hi there")).await;
+    let (mut client, id) = f.open(OpenStart::New).await;
+    let request_id = Uuid::new_v4();
+    let action = submission("hello");
+
+    let first = client.request_with(request_id, id, action.clone()).await;
+    let again = client.request_with(request_id, id, action.clone()).await;
+
+    assert_eq!(first, again);
+    // A reconnect retries with the same id and gets the same reply from the root's index.
+    let (mut second, same) = f.open(OpenStart::Resume { id }).await;
+    assert_eq!(same, id);
+    let retried = second.request_with(request_id, id, action).await;
+    assert_eq!(first, retried);
+
+    let probe = f.probe(id).await;
+    let session = until_session(&probe, |session| answered(session, "hi there")).await;
+    assert_eq!(session.turns().len(), 2, "one User Turn and its answer");
+    assert_eq!(f.model.received_requests().await.unwrap().len(), 1);
+    drop(probe);
+    client.hang_up().await;
+    second.hang_up().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_decision_wins_across_two_clients() {
+    let f = Fixture::new(Script::ShellCall).await;
+    let (mut first, id) = f.open(OpenStart::New).await;
+    let (mut second, same) = f.open(OpenStart::Resume { id }).await;
+    assert_eq!(same, id);
+    first.submit(id, "run it").await;
+    let probe = f.probe(id).await;
+    let parked = until_session(&probe, |session| !session.awaiting_approvals().is_empty()).await;
+    let tool_item_id = parked.awaiting_approvals()[0].id();
+    let decide = |decision| Action::ToolApproval {
+        tool_item_id,
+        decision,
+    };
+
+    let won = first
+        .request(id, decide(Decision::Deny { note: None }))
+        .await;
+    let lost = second
+        .request(id, decide(Decision::Approve { note: None }))
+        .await;
+
+    assert!(matches!(won, Reply::Accepted { .. }), "{won:?}");
+    assert!(matches!(lost, Reply::Rejected { .. }), "{lost:?}");
+    drop(probe);
+    first.hang_up().await;
+    second.hang_up().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clear_moves_only_the_caller_and_the_old_root_keeps_running() {
+    let f = Fixture::new(Script::Text {
+        text: "old turn done",
+        delay: Duration::from_millis(500),
+    })
+    .await;
+    let (mut caller, old) = f.open(OpenStart::New).await;
+    let (mut other, same) = f.open(OpenStart::Resume { id: old }).await;
+    assert_eq!(same, old);
+    caller.submit(old, "work").await;
+
+    let reply = caller.submit(old, "/clear").await;
+
+    let Some(Outcome::NewSession {
+        session_id: Some(fresh),
+    }) = outcome(&reply)
+    else {
+        panic!("expected a new Session, got {reply:?}");
+    };
+    assert_ne!(*fresh, old);
+    assert_eq!(f.roots().len(), 2, "the old root and the fresh one");
+    // The other connection is still on the old root, whose turn runs to its end.
+    let probe = f.probe(old).await;
+    until_session(&probe, |session| answered(session, "old turn done")).await;
+    let reply = other.submit(old, "again").await;
+    assert_eq!(outcome(&reply), Some(&Outcome::UserTurn), "{reply:?}");
+    // The caller drives the fresh root, and the old id no longer names its root.
+    let fresh = *fresh;
+    let on_fresh = caller.submit(fresh, "hello").await;
+    assert_eq!(outcome(&on_fresh), Some(&Outcome::UserTurn), "{on_fresh:?}");
+    let on_old = caller.submit(old, "stale").await;
+    assert!(matches!(on_old, Reply::Rejected { .. }), "{on_old:?}");
+    drop(probe);
+    caller.hang_up().await;
+    other.hang_up().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_clear_gets_the_same_reply_and_opens_one_root() {
+    let f = Fixture::new(instant("answer")).await;
+    let (mut client, old) = f.open(OpenStart::New).await;
+    // Held, so the idle old root is not stopped and counted out while the test looks.
+    let probe = f.probe(old).await;
+    let request_id = Uuid::new_v4();
+
+    let first = client
+        .request_with(request_id, old, submission("/clear"))
+        .await;
+    let again = client
+        .request_with(request_id, old, submission("/clear"))
+        .await;
+
+    assert_eq!(first, again);
+    assert_eq!(f.roots().len(), 2, "one fresh root, not two");
+    drop(probe);
+    client.hang_up().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clear_with_arguments_is_left_to_the_loop_to_refuse() {
+    let f = Fixture::new(instant("answer")).await;
+    let (mut client, id) = f.open(OpenStart::New).await;
+
+    let reply = client.submit(id, "/clear the cache").await;
+
+    assert!(matches!(reply, Reply::Rejected { .. }), "{reply:?}");
+    assert_eq!(f.roots(), [id], "no fresh root was opened");
+    client.hang_up().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hello_refuses_another_version_and_the_calls_that_need_it() {
+    let f = Fixture::new(instant("answer")).await;
+    let mut client = f.connect();
+
+    let early = client.try_open(OpenStart::New).await;
+    let mismatch = client
+        .call(ClientCall::Hello(HelloParams {
+            version: "0.0.0-other".into(),
+        }))
+        .await;
+
+    assert!(
+        matches!(early, Err(RpcError::InvalidRequest(_))),
+        "{early:?}"
+    );
+    let Err(RpcError::Server(ServerError::VersionMismatch {
+        daemon_version,
+        pid,
+    })) = mismatch
+    else {
+        panic!("expected a version mismatch, got {mismatch:?}");
+    };
+    assert_eq!(daemon_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(pid, std::process::id());
+    client.hang_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_needs_an_open_root_and_an_unknown_session_does_not_open() {
+    let f = Fixture::new(instant("answer")).await;
+    let mut client = f.connect();
+    let params = || {
+        ClientCall::Request(RequestParams {
+            session_id: Uuid::new_v4(),
+            action: submission("hello"),
+        })
+    };
+    let before_hello = client.call(params()).await;
+    client.hello().await;
+    let before_open = client.call(params()).await;
+
+    let unknown = client
+        .try_open(OpenStart::Resume { id: Uuid::new_v4() })
+        .await;
+
+    assert!(matches!(before_hello, Err(RpcError::InvalidRequest(_))));
+    assert!(matches!(
+        before_open,
+        Err(RpcError::Server(ServerError::NotLive))
+    ));
+    assert!(matches!(
+        unknown,
+        Err(RpcError::Server(ServerError::NotFound))
+    ));
+    assert!(f.roots().is_empty());
+    client.hang_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_line_gets_an_error_and_the_connection_goes_on() {
+    let f = Fixture::new(instant("answer")).await;
+    let mut client = f.connect();
+    let id = Uuid::new_v4();
+    client
+        .writer
+        .send(&json!({"jsonrpc": "2.0", "id": id, "method": "explode"}))
+        .await
+        .unwrap();
+
+    let (answered, outcome) = client.recv().await;
+
+    assert_eq!(answered, Some(id));
+    assert!(matches!(outcome, Err(RpcError::MethodNotFound(_))));
+    client.hello().await;
+    client.hang_up().await;
+}

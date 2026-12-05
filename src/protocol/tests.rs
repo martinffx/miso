@@ -141,7 +141,7 @@ fn server_messages() -> Vec<ServerMessage> {
         ServerResult::Detached,
         ServerResult::Reply(Reply::Accepted {
             seqs: 4..=6,
-            outcome: Some(Outcome::NewSession),
+            outcome: Some(Outcome::NewSession { session_id: None }),
         }),
         ServerResult::Reply(Reply::Failed {
             message: "disk full".into(),

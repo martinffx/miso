@@ -265,7 +265,7 @@ fn accepting_clear_clears_the_draft_and_sends_no_command() {
     rig.publish(|_| {});
     rig.submit("/clear");
 
-    rig.accept(Outcome::NewSession);
+    rig.accept(Outcome::NewSession { session_id: None });
 
     assert_eq!(rig.draft(), "");
     let turn = Shared::default();

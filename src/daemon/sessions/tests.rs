@@ -1,155 +1,18 @@
 use super::*;
-use crate::agent::live_session::attach::Start;
 use crate::agent::protocol::{Action, Reply, ReplySender};
-use crate::auth::SecretValue;
-use crate::config::{Config, ConfigState};
-use crate::daemon::host::HostInputs;
-use crate::prompt::PromptModeRegistry;
-use crate::provider::factory::ActiveProvider;
-use crate::provider::openai::OpenAiProvider;
-use serde_json::json;
+use crate::daemon::test_support::{
+    Fixture, Gate, Script, answered, eventually, instant, snapshot, until_session,
+};
 use std::time::Duration;
-use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
-
-/// What the model answers, whenever it is asked.
-enum Script {
-    /// A reply after `delay`, so a turn is still running while the test acts.
-    Text { text: &'static str, delay: Duration },
-    /// A shell call that needs the user's approval.
-    ShellCall,
-    /// The first request spawns a child; every later one, the child's included, answers after a
-    /// pause, so the child is still running when the test looks.
-    SpawnChild,
-}
-
-fn stream(events: Vec<serde_json::Value>) -> String {
-    events
-        .into_iter()
-        .map(|event| format!("data: {event}\n\n"))
-        .collect()
-}
-
-async fn model(script: Script) -> MockServer {
-    let server = MockServer::start().await;
-    let requests = std::sync::atomic::AtomicUsize::new(0);
-    Mock::given(method("POST"))
-        .respond_with(move |_: &wiremock::Request| {
-            let (events, delay) = match &script {
-                Script::SpawnChild
-                    if requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 =>
-                {
-                    (
-                        vec![
-                            json!({"type": "response.output_item.added", "item": {
-                            "type": "function_call", "id": "spawn", "call_id": "spawn",
-                            "name": "spawn_agent"}}),
-                            json!({"type": "response.output_item.done", "item": {
-                            "type": "function_call", "id": "spawn",
-                            "arguments": json!({"description": "look", "prompt": "look around"})
-                                .to_string()}}),
-                            json!({"type": "response.completed"}),
-                        ],
-                        Duration::ZERO,
-                    )
-                }
-                Script::SpawnChild => (
-                    vec![
-                        json!({"type": "response.output_text.delta", "delta": "done"}),
-                        json!({"type": "response.completed"}),
-                    ],
-                    Duration::from_millis(1500),
-                ),
-                Script::Text { text, delay } => (
-                    vec![
-                        json!({"type": "response.output_text.delta", "delta": text}),
-                        json!({"type": "response.completed"}),
-                    ],
-                    *delay,
-                ),
-                Script::ShellCall => (
-                    vec![
-                        json!({"type": "response.output_item.added", "item": {
-                            "type": "function_call", "id": "call", "call_id": "call",
-                            "name": "shell"}}),
-                        json!({"type": "response.output_item.done", "item": {
-                            "type": "function_call", "id": "call",
-                            "arguments": json!({"command": "touch parked.txt", "timeout_ms": 5000})
-                                .to_string()}}),
-                        json!({"type": "response.completed"}),
-                    ],
-                    Duration::ZERO,
-                ),
-            };
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(stream(events))
-                .set_delay(delay)
-        })
-        .mount(&server)
-        .await;
-    server
-}
-
-/// A registry over a temp user directory, whose model is `script`.
-struct Fixture {
-    tmp: tempfile::TempDir,
-    _model: MockServer,
-    registry: SessionRegistry,
-}
 
 impl Fixture {
-    async fn new(script: Script) -> Self {
-        let tmp = tempfile::tempdir().unwrap();
-        let server = model(script).await;
-        let config_path = tmp.path().join("miso.toml");
-        let provider = Arc::new(ActiveProvider::OpenAi(
-            OpenAiProvider::for_api_key_at(SecretValue::from("sk-test"), server.uri()).unwrap(),
-        ));
-        let host = Host::new(HostInputs {
-            config: &Config::default(),
-            prompt_modes: PromptModeRegistry::built_in(),
-            auth_path: tmp.path().join("auth.json"),
-            config_state: ConfigState::for_test(Default::default(), &config_path),
-            provider,
-        });
-        let registry = SessionRegistry::new(
-            host,
-            tmp.path().join("state"),
-            UserPaths {
-                config_path,
-                home: None,
-            },
-        );
-        Self {
-            tmp,
-            _model: server,
-            registry,
-        }
-    }
-
-    fn launch(&self) -> PathBuf {
-        let dir = self.tmp.path().join("work");
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
-    }
-
     async fn try_open(&self, start: OpenStart) -> Result<Attached, OpenError> {
         let env = ClientEnv::from_vars([("SHELL", "/bin/sh")]);
         self.registry.open(start, self.launch(), env).await
     }
 
-    async fn open(&self, start: OpenStart) -> Attached {
+    async fn open_root(&self, start: OpenStart) -> Attached {
         self.try_open(start).await.unwrap()
-    }
-
-    fn roots(&self) -> Vec<Uuid> {
-        self.registry.live_roots()
-    }
-
-    /// Ends a test: waits until every root has let go of its Session Log, so the directory is not
-    /// removed under a loop that is still closing.
-    async fn settle(self) {
-        eventually("every root stops", || self.roots().is_empty()).await;
     }
 
     /// Puts `id` into Closing by hand and holds it there, as a close does while its loop still
@@ -177,40 +40,6 @@ impl Drop for ClosingHold {
     }
 }
 
-/// The Session as the Client following the root sees it.
-async fn snapshot(attached: &Attached) -> Session {
-    match attached.feed().attach(None).await.unwrap().start {
-        Start::Snapshot { session, .. } => *session,
-        Start::Events(_) => unreachable!("a feed attached with no seq starts from a snapshot"),
-    }
-}
-
-/// Waits until the root's Session satisfies `pred`.
-async fn until_session(attached: &Attached, pred: impl Fn(&Session) -> bool) -> Session {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let session = snapshot(attached).await;
-            if pred(&session) {
-                return session;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the root's Session reaches the state")
-}
-
-/// Waits until `pred` holds, polling.
-async fn eventually(what: &str, pred: impl Fn() -> bool) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !pred() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
-}
-
 async fn submit(attached: &Attached, text: &str) -> Reply {
     let (reply, answered) = ReplySender::channel();
     let sent = attached.send(Command::Request {
@@ -226,14 +55,6 @@ async fn submit(attached: &Attached, text: &str) -> Reply {
     answered.await.unwrap()
 }
 
-fn answered(session: &Session, text: &str) -> bool {
-    session.turns().iter().any(|turn| {
-        turn.as_assistant().is_some_and(|assistant| {
-            assistant.status() == TurnStatus::Finalized && assistant.response_text().contains(text)
-        })
-    })
-}
-
 /// A turn is out with the provider, or about to be.
 fn working(session: &Session) -> bool {
     session.is_in_flight()
@@ -243,17 +64,10 @@ fn working(session: &Session) -> bool {
         })
 }
 
-fn instant(text: &'static str) -> Script {
-    Script::Text {
-        text,
-        delay: Duration::ZERO,
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_running_root_is_resumed_from_a_second_connection() {
     let f = Fixture::new(instant("first answer")).await;
-    let first = f.open(OpenStart::New).await;
+    let first = f.open_root(OpenStart::New).await;
     let id = first.session_id();
     assert!(matches!(
         submit(&first, "hello").await,
@@ -261,7 +75,7 @@ async fn a_running_root_is_resumed_from_a_second_connection() {
     ));
     until_session(&first, |session| answered(session, "first answer")).await;
 
-    let second = f.open(OpenStart::Resume { id }).await;
+    let second = f.open_root(OpenStart::Resume { id }).await;
 
     assert_eq!(second.session_id(), id);
     assert_eq!(f.roots(), [id], "one root serves both connections");
@@ -285,13 +99,13 @@ async fn a_running_root_is_resumed_from_a_second_connection() {
 #[tokio::test(flavor = "multi_thread")]
 async fn continue_joins_the_live_root_of_the_workspace() {
     let f = Fixture::new(instant("answer")).await;
-    let first = f.open(OpenStart::New).await;
+    let first = f.open_root(OpenStart::New).await;
     submit(&first, "hello").await;
     until_session(&first, |session| answered(session, "answer")).await;
     // Continue reads the Session Store: wait until what the root committed is on disk.
     first.feed().attach(Some(0)).await.unwrap();
 
-    let second = f.open(OpenStart::Continue).await;
+    let second = f.open_root(OpenStart::Continue).await;
 
     assert_eq!(second.session_id(), first.session_id());
     assert_eq!(f.roots().len(), 1);
@@ -306,7 +120,7 @@ async fn the_last_client_leaving_mid_turn_lets_the_turn_finish_then_stops_the_ro
         delay: Duration::from_millis(600),
     })
     .await;
-    let client = f.open(OpenStart::New).await;
+    let client = f.open_root(OpenStart::New).await;
     let id = client.session_id();
     submit(&client, "work").await;
     until_session(&client, working).await;
@@ -320,7 +134,7 @@ async fn the_last_client_leaving_mid_turn_lets_the_turn_finish_then_stops_the_ro
         "the turn is still running, so the root stays"
     );
     eventually("the root stops", || f.roots().is_empty()).await;
-    let reopened = f.open(OpenStart::Resume { id }).await;
+    let reopened = f.open_root(OpenStart::Resume { id }).await;
     let session = snapshot(&reopened).await;
     assert!(
         answered(&session, "finished after the client left"),
@@ -334,7 +148,7 @@ async fn the_last_client_leaving_mid_turn_lets_the_turn_finish_then_stops_the_ro
 #[tokio::test(flavor = "multi_thread")]
 async fn a_root_parked_on_an_approval_with_no_client_stops() {
     let f = Fixture::new(Script::ShellCall).await;
-    let client = f.open(OpenStart::New).await;
+    let client = f.open_root(OpenStart::New).await;
     let id = client.session_id();
     submit(&client, "run it").await;
     until_session(&client, |session| !session.awaiting_approvals().is_empty()).await;
@@ -344,7 +158,7 @@ async fn a_root_parked_on_an_approval_with_no_client_stops() {
 
     eventually("the parked root stops", || f.roots().is_empty()).await;
     // It recovers by the existing rules on the next open: the call is not run.
-    let reopened = f.open(OpenStart::Resume { id }).await;
+    let reopened = f.open_root(OpenStart::Resume { id }).await;
     let session = snapshot(&reopened).await;
     assert!(session.awaiting_approvals().is_empty());
     assert!(session.last_turn_interrupted());
@@ -359,11 +173,11 @@ async fn new_leaves_the_other_client_on_the_old_session() {
         delay: Duration::from_millis(500),
     })
     .await;
-    let mut caller = f.open(OpenStart::New).await;
+    let mut caller = f.open_root(OpenStart::New).await;
     let old = caller.session_id();
     submit(&caller, "work").await;
     until_session(&caller, working).await;
-    let other = f.open(OpenStart::Resume { id: old }).await;
+    let other = f.open_root(OpenStart::Resume { id: old }).await;
 
     caller.start_new().await.unwrap();
 
@@ -382,7 +196,7 @@ async fn new_leaves_the_other_client_on_the_old_session() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_open_during_close_waits_and_reopens() {
     let f = Fixture::new(instant("saved")).await;
-    let first = f.open(OpenStart::New).await;
+    let first = f.open_root(OpenStart::New).await;
     let id = first.session_id();
     submit(&first, "hello").await;
     until_session(&first, |session| answered(session, "saved")).await;
@@ -428,7 +242,7 @@ async fn an_open_during_close_waits_and_reopens() {
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_opens_of_a_stored_session_share_one_root() {
     let f = Fixture::new(instant("saved")).await;
-    let first = f.open(OpenStart::New).await;
+    let first = f.open_root(OpenStart::New).await;
     let id = first.session_id();
     submit(&first, "hello").await;
     until_session(&first, |session| answered(session, "saved")).await;
@@ -476,8 +290,9 @@ async fn a_failed_open_leaves_nothing_behind() {
 /// when the child ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_running_childs_feed_is_reachable_through_the_roots_feed_until_it_ends() {
-    let f = Fixture::new(Script::SpawnChild).await;
-    let root = f.open(OpenStart::New).await;
+    let gate = Gate::closed();
+    let f = Fixture::new(Script::SpawnChild(gate.clone())).await;
+    let root = f.open_root(OpenStart::New).await;
     submit(&root, "delegate").await;
     let session = until_session(&root, |session| spawned_child(session).is_some()).await;
     let child = spawned_child(&session).unwrap();
@@ -489,6 +304,7 @@ async fn a_running_childs_feed_is_reachable_through_the_roots_feed_until_it_ends
     assert_eq!(feed.attach(None).await.unwrap().session_id, child);
     assert!(children.get(Uuid::new_v4()).is_none());
 
+    gate.open();
     eventually("the child ends", || children.get(child).is_none()).await;
     drop(root);
     f.settle().await;

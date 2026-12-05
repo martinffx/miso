@@ -6,6 +6,20 @@ pub(crate) mod host;
 #[cfg(feature = "daemon")]
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the daemon server is its consumer, not yet wired")
+    expect(
+        dead_code,
+        reason = "the daemon process is its consumer, not yet wired"
+    )
+)]
+pub(crate) mod server;
+#[cfg(feature = "daemon")]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the daemon process and attach are its consumers, not yet wired"
+    )
 )]
 pub(crate) mod sessions;
+#[cfg(all(test, feature = "daemon"))]
+mod test_support;

@@ -153,3 +153,24 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
   - In-process, the Client Environment is the process environment, so only a stale `PWD` differs from the base.
 - **Why:** design.md Research, "Env read in the daemon": per-Session reads take the Session's `ClientEnv`, and the Host is shared by both builds.
 - **Source:** Loop batch 1 review
+
+## T20: `attach{since}` answered with lines alone missed Live Changes and children that came and went while the Client was away
+
+- **Answer:** `attach` always answers with a Snapshot. `since` is accepted on the wire but unused.
+- **Why:** Live Changes (Mode, Config, Error, PreparationFailed) are never logged, so lines cannot carry them. design.md allows a Snapshot or Events, and US-6 says a Client "attaches again for a snapshot". Always answering with a Snapshot deletes a code path.
+- **Source:** Loop batch 2 review
+
+## T20: follow recovery when a child cannot be read
+
+- **Answer:**
+  - A `ChildStarted` catch-up that can neither attach the child's feed nor read its log ends the follow with `Lagged`, so the Client re-attaches. An impossible attach start does the same, and is logged as an error. `Lagged` always names the root, even when a child's feed lagged, because the Client recovers by re-attaching the root.
+  - At `attach`, a finished child whose log is unreadable is skipped with a warning, so the Session stays attachable.
+  - A finished child with no log, a record from before the log, has seq 0. Any other read error skips the child.
+- **Why:** `Lagged` is the Protocol's documented re-attach path. Skipping unreadable child logs with a warning is an existing Operational Rule (src/agent/CONTEXT.md) that `store.children()` follows.
+- **Source:** Loop batch 2 review
+
+## T20 review: a finished child's log is read twice per attach (Session, then last seq)
+
+- **Answer:** Kept, and filed as a follow-up (miso-qk46.75). Reading it once needs a `session_store` API that returns the Session and its last seq together, for example `read_child_with_seq`. The daemon must not re-implement replay.
+- **Why:** Information hiding: the log layout stays in `session_store`. The cost is one extra read per finished child per attach.
+- **Source:** Loop batch 2 review

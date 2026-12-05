@@ -253,8 +253,9 @@ pub enum SubmissionError {
 pub enum Outcome {
     /// Ordinary input or a Skill request, enqueued as a User Turn.
     UserTurn,
-    /// `/clear`: the Agent replaced the Session.
-    NewSession,
+    /// `/clear`: the Agent replaced the Session. The Daemon names the root it opened for the
+    /// caller in `session_id`; in-process the fresh Session arrives by publish and it is `None`.
+    NewSession { session_id: Option<Uuid> },
     /// `/quit`: the UI exits.
     Exit,
     /// `/provider`: the providers the Client lists in its Providers picker.
@@ -477,7 +478,10 @@ mod wire_tests {
     #[test]
     fn outcomes_round_trip() {
         round_trip(Outcome::UserTurn);
-        round_trip(Outcome::NewSession);
+        round_trip(Outcome::NewSession { session_id: None });
+        round_trip(Outcome::NewSession {
+            session_id: Some(Uuid::new_v4()),
+        });
         round_trip(Outcome::Exit);
         round_trip(Outcome::Providers(vec![status()]));
         round_trip(Outcome::Config(vec![status()]));
@@ -490,7 +494,9 @@ mod wire_tests {
     fn replies_round_trip() {
         round_trip(Reply::Accepted {
             seqs: 3..=5,
-            outcome: Some(Outcome::NewSession),
+            outcome: Some(Outcome::NewSession {
+                session_id: Some(Uuid::nil()),
+            }),
         });
         round_trip(Reply::Accepted {
             seqs: 7..=7,
