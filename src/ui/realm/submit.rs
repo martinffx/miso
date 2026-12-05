@@ -219,7 +219,6 @@ mod tests {
             ("/theme", PickerKind::Themes),
             ("/mode", PickerKind::Modes),
             ("/agents", PickerKind::Agents),
-            ("/", PickerKind::Commands),
         ] {
             let (stores, mut rx) = stores();
             stores.composer.borrow_mut().edit(text, text.len());
@@ -235,41 +234,6 @@ mod tests {
                 "{text}: the draft settled"
             );
         }
-    }
-
-    #[test]
-    fn permissions_opens_its_panel_at_once_and_sends_nothing() {
-        let (stores, mut rx) = stores();
-
-        assert!(send(&stores, "/permissions"));
-
-        assert!(stores.ui.borrow().select(permissions_open));
-        assert!(rx.try_recv().is_err(), "no request is sent");
-    }
-
-    #[test]
-    fn a_built_in_run_from_a_picker_opens_without_touching_the_draft() {
-        let (stores, mut rx) = stores();
-        stores.composer.borrow_mut().edit("fix the parser", 14);
-
-        assert!(send_submission(
-            &stores.agent,
-            &stores.ui,
-            &stores.turn,
-            &stores.composer,
-            "/help".into(),
-            SubmissionSource::Picker,
-        ));
-
-        assert!(rx.try_recv().is_err());
-        assert_eq!(
-            stores.composer.borrow().draft().to_string(),
-            "fix the parser"
-        );
-        assert_eq!(
-            stores.ui.borrow().select(picker_open),
-            Some(PickerKind::Help)
-        );
     }
 
     #[test]

@@ -233,8 +233,8 @@ impl Picker {
         }
     }
 
-    /// Enter in the Command Picker: a built-in is sent to the Agent and the user's own draft
-    /// stays; anything else becomes editable text in the draft. In the File Reference picker the
+    /// Enter in the Command Picker: a pure-UI built-in opens locally and sends nothing, any
+    /// other built-in is sent to the Agent, and the user's own draft stays; anything else becomes editable text in the draft. In the File Reference picker the
     /// row replaces the `@` token; the loading row, or no row, only closes it.
     fn select(&mut self) {
         if awaiting(self.agent.borrow().state()).is_some() {

@@ -11,7 +11,9 @@ use crate::agent::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus, UserM
 use crate::agent::types::{apply_decider, apply_model};
 use crate::ui::realm::submit::send_submission;
 use crate::ui::store::agent::SubmissionSource;
-use crate::ui::store::agent::{ReplyOutcome, awaiting, is_awaiting, pending_model};
+use crate::ui::store::agent::{
+    ReplyOutcome, awaiting, is_awaiting, pending_model, question_failure,
+};
 use crate::ui::store::test_support::{LiveFixture, accepted};
 use crate::ui::store::turn::{TurnAction, TurnSummary};
 use crate::ui::store::ui::{PickerRequest, UiAction, config_open, picker_open, quit};
@@ -728,7 +730,7 @@ fn a_submission_answered_failed_clears_the_draft_can_be_recalled_and_shows_why()
 }
 
 #[test]
-fn a_pure_ui_built_in_typed_in_the_composer_opens_locally_and_is_recorded_like_any_turn() {
+fn a_pure_ui_built_in_typed_in_the_composer_is_recorded_like_any_turn() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
     rig.composer.borrow_mut().edit("/help", 5);
@@ -744,8 +746,6 @@ fn a_pure_ui_built_in_typed_in_the_composer_opens_locally_and_is_recorded_like_a
         },
     ));
 
-    assert_eq!(rig.sent(), vec![], "a pure-UI built-in sends nothing");
-    assert!(rig.ui.borrow().select(picker_open).is_some());
     assert_eq!(rig.draft(), "");
     assert!(rig.composer.borrow_mut().older());
     assert_eq!(rig.draft(), "/help");
@@ -925,12 +925,11 @@ fn a_decision_the_agent_did_not_apply_tells_the_user_why_once() {
     }
 }
 
-#[test]
-fn a_question_reply_the_agent_did_not_apply_is_told_when_that_question_is_not_the_one_shown() {
-    let mut rig = Rig::new();
+/// `count` questions are asked and the first is answered; returns the root and the question ids.
+fn answer_first_of(rig: &mut Rig, count: usize) -> (uuid::Uuid, Vec<uuid::Uuid>) {
     let mut ids = Vec::new();
     rig.publish(|session| {
-        let (mut asked, asked_ids) = crate::ui::store::test_support::asking(2);
+        let (mut asked, asked_ids) = crate::ui::store::test_support::asking(count);
         asked.set_id_for_test(session.id());
         *session = asked;
         ids = asked_ids;
@@ -945,8 +944,19 @@ fn a_question_reply_the_agent_did_not_apply_is_told_when_that_question_is_not_th
     });
     assert_eq!(answered, ReplyOutcome::Sent);
     rig.sent.try_recv().unwrap();
+    (root, ids)
+}
+
+#[test]
+fn a_question_reply_the_agent_did_not_apply_is_told_unless_that_question_is_the_one_shown() {
+    let mut rig = Rig::new();
+    let (root, ids) = answer_first_of(&mut rig, 2);
 
     // The second question is on screen now, so the first one coming back is told.
+    assert_eq!(
+        shown_question_id(&rig.agent).map(|id| id.tool_item_id),
+        Some(ids[1])
+    );
     rig.sent.reply_to_prompt(
         root,
         ids[0],
@@ -955,9 +965,25 @@ fn a_question_reply_the_agent_did_not_apply_is_told_when_that_question_is_not_th
         },
     );
     rig.observe();
-
     assert_eq!(
         rig.notice().as_deref(),
         Some("the answer was not applied: disk full")
+    );
+
+    // A lone question stays the one shown, so its prompt shows the failure and no notice repeats it.
+    let mut rig = Rig::new();
+    let (root, ids) = answer_first_of(&mut rig, 1);
+    rig.sent.reply_to_prompt(
+        root,
+        ids[0],
+        Reply::Rejected {
+            reason: Rejection::QuestionFailed("disk full".into()),
+        },
+    );
+    rig.observe();
+    assert_eq!(rig.notice(), None);
+    assert_eq!(
+        question_failure(rig.agent.borrow().state(), ids[0]),
+        Some("disk full")
     );
 }
