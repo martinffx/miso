@@ -19,7 +19,8 @@ Miso is a minimal, terminal-only, plugin-free coding agent (ADR-0007). Binding d
 
 ```bash
 make lint   # cargo fmt --check + clippy -D warnings (what CI runs)
-make test   # cargo test --locked
+make test   # cargo test --locked --all-features
+cargo test --locked --all-features --lib <module::path>  # focused tests while iterating
 make fmt    # fix formatting
 ```
 
@@ -46,7 +47,7 @@ Before any code change, read [testing](references/testing.md) and [anti-patterns
 1. Read the required references, the routing row for your task, then the ADRs it names.
 2. Use glossary terms from the owning `CONTEXT.md`; never the `_Avoid_` words. Update that `CONTEXT.md` in the same change.
 3. Parse input into a valid type once at the boundary; make impossible states unrepresentable (ADR-0003).
-4. Test behaviour at the edges, then run `make lint` and `make test`.
+4. Test behaviour at the edges. While iterating, run the focused tests for the modules you changed; run `make lint` and `make test` once before a batch or PR is done.
 5. Track work with `bd`, not markdown TODO lists (see `AGENTS.md`).
 
 The UI architecture how-to is `docs/ui-architecture.md`; the references here add checklists and file pointers on top of it.

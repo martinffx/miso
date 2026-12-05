@@ -27,4 +27,4 @@ Rules (ADR-0003): test at the edges, test behaviour, fake only external dependen
 4. For a draw, add "draw twice gives the same buffer".
 5. For an unguarded step risk, a harness test is the guard; a code comment is not.
 6. Use `tests/agent_loop/` helpers rather than new providers when you can; add a `StreamScript` variant only for a genuinely new stream shape.
-7. Run `make lint` then `make test`.
+7. While iterating, run the focused tests for the modules you changed (`cargo test --locked --all-features --lib <module::path>`); run `make lint` then `make test` once before finishing a batch or PR.
