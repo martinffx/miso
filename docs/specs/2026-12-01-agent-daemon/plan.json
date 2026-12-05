@@ -3,7 +3,7 @@
   "spec": "docs/specs/2026-12-01-agent-daemon/design.md",
   "goal": "Run Miso as one Agent daemon that the TUI attaches to over a socket, with Miso's own messages as the wire protocol.",
   "preserved_behavior": [
-    "Without the daemon feature Miso behaves as today: interrupt hold, turn overrides, restorations, built-ins, prompt precedence, /new",
+    "Without the daemon feature Miso behaves as today: interrupt hold, turn overrides, restorations, built-ins, prompt precedence, /clear",
     "The Session Log format and spec 2 request-id semantics are unchanged, except that a reply is sent on append rather than after the writer's sync ack (decisions.md F6), and `Rejection` gains variants serialised into existing `Rejected` lines, so a log written here can contain values a base build of the same format cannot read (no format marker; ADR-0006)",
     "The UI never imports providers; stores never call stores; draws write nothing",
     "Retries never act twice; recovery never executes a tool"
@@ -703,7 +703,7 @@
           "inputs": [
             "docs/specs/2026-12-01-agent-daemon/design.md Architecture 3, User Stories US-1, US-3, US-5a"
           ],
-          "description": "open{New|Continue|Resume} joins a live root by id or starts one. A root goes Live, Closing, gone under one lock; an open during Closing waits and reopens. The registry holds one SessionView per root as its liveness token and drops it when no Client is attached and nothing is executing. /new from a Client opens a fresh root for that Client only.",
+          "description": "open{New|Continue|Resume} joins a live root by id or starts one. A root goes Live, Closing, gone under one lock; an open during Closing waits and reopens. The registry holds one SessionView per root as its liveness token and drops it when no Client is attached and nothing is executing. /clear from a Client opens a fresh root for that Client only.",
           "files": {
             "reuse": [],
             "create": [
@@ -727,7 +727,7 @@
               "resume a running root from a second connection",
               "last Client leaves mid-turn: the turn finishes, then the root stops",
               "a root parked on an approval with no Client stops",
-              "/new with two Clients leaves the other on the old Session",
+              "/clear with two Clients leaves the other on the old Session",
               "open during close waits and reopens"
             ],
             "acceptance": [
@@ -985,7 +985,7 @@
           "inputs": [
             "docs/specs/2026-12-01-agent-daemon/design.md Architecture 5"
           ],
-          "description": "The Agent Store's remote transport folds root updates with update, stream and live, and puts replies into PendingReplies; the Runtime drains the Client channel each frame. Also (moved from T8): a store inserts only restorations named by its own Cancel replies, plus recovery and file-reference-rejection restorations, which need a way to reach their submitter (e.g. Accepted{UserTurn} carrying the turn id).",
+          "description": "The Agent Store's remote transport folds root updates with update, stream and apply_live, and puts replies into PendingReplies; the Runtime drains the Client channel each frame. Also (moved from T8): a store inserts only restorations named by its own Cancel replies, plus recovery and file-reference-rejection restorations, which need a way to reach their submitter (e.g. Accepted{UserTurn} carrying the turn id).",
           "files": {
             "reuse": [],
             "create": [],
@@ -1093,7 +1093,7 @@
               "two Clients on one Session",
               "concurrent starts give one daemon",
               "version restart recovers a cut-off turn as Interrupted",
-              "/new detaches only the caller"
+              "/clear detaches only the caller"
             ],
             "acceptance": [
               "make lint and make test pass in the default and --all-features builds"
