@@ -3,8 +3,7 @@
 help: ## Show available commands
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z_-]+:.*## / { printf "  make %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
-test: ## Run all tests, with and without optional features
-	cargo test --locked
+test: ## Run all tests in the all-features build (clippy covers the default build)
 	cargo test --locked --all-features
 
 lint: ## Check formatting, file sizes and run strict Clippy

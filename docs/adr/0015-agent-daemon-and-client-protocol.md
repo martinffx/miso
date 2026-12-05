@@ -38,7 +38,7 @@ Other agents keep their own protocol inside and add ACP at the edge. OpenCode us
   - Permission Rules and the workspace boundary (ADR-0005) still apply.
 - **`miso acp` is a thin stdio proxy** from ACP to the shared daemon. Zed's Sessions are the TUI's Sessions. It targets ACP v1 now and v2 once that stabilises, and Miso-only features travel as `_miso` extensions.
 
-- **Rollout: side by side behind a build flag.** The daemon is compiled only with the Cargo feature `daemon`, which is off by default. Without it, Miso runs in-process exactly as today and ships no daemon code. Work lands on `main` in small steps behind the feature; CI lints and tests both builds. The feature is removed once the daemon is the default; only then is the shared-memory seam deleted.
+- **Rollout: side by side behind a build flag.** The daemon is compiled only with the Cargo feature `daemon`, which is off by default. Without it, Miso runs in-process exactly as today and ships no daemon code. Work lands on `main` in small steps behind the feature; CI lints both builds and tests the daemon build. The feature is removed once the daemon is the default; only then is the shared-memory seam deleted.
 
 The transport (JSON-RPC 2.0 on a Unix socket, as NDJSON or WebSocket), the timeout default and the Session Store backend (SQLite is the leading candidate) are left to the spec.
 
