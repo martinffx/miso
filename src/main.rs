@@ -62,7 +62,7 @@ fn startup_session_error(
     e: miso::agent::live_session::LiveSessionError,
 ) -> std::io::Error {
     tracing::error!(error = %e, command = ?command, "failed to validate startup session");
-    miso::app::map_live_session_error(e)
+    miso::startup::map_live_session_error(e)
 }
 
 fn startup_resolve_error(

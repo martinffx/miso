@@ -1,4 +1,6 @@
 use crate::agent::definitions::AgentCatalog;
+#[cfg(feature = "daemon")]
+use crate::agent::live_session::attach::ChildFeeds;
 use crate::agent::live_session::{LiveSession, SharedReplies};
 use crate::agent::protocol::{Action, AgentError, Command, ReplySender, RequestId};
 use crate::agent::shell_permissions::ShellPermissions;
@@ -245,18 +247,43 @@ pub(crate) struct SubagentCoordinator {
 #[cfg(test)]
 pub(crate) type ChildFlushers = Arc<std::sync::Mutex<Vec<crate::agent::live_session::FlushHandle>>>;
 impl SubagentCoordinator {
+    /// `feeds` is the root's own `ChildFeeds`: each running child's feed is added to it.
     pub fn new(
         config: CoordinatorConfig,
         providers: ProviderPool,
+        #[cfg(feature = "daemon")] feeds: ChildFeeds,
     ) -> (Self, mpsc::UnboundedReceiver<ChildEvent>) {
-        Self::start_with(config, move |provider| {
-            let providers = providers.clone();
-            async move { providers.get(&provider).await.map_err(AgentError::from) }
-        })
+        Self::spawn(
+            config,
+            move |provider| {
+                let providers = providers.clone();
+                async move { providers.get(&provider).await.map_err(AgentError::from) }
+            },
+            #[cfg(feature = "daemon")]
+            feeds,
+        )
     }
+    #[cfg(test)]
     pub(crate) fn start_with<P, F, Fut>(
         config: CoordinatorConfig,
         resolve: F,
+    ) -> (Self, mpsc::UnboundedReceiver<ChildEvent>)
+    where
+        P: Provider + Send + Sync + 'static,
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
+    {
+        Self::spawn(
+            config,
+            resolve,
+            #[cfg(feature = "daemon")]
+            ChildFeeds::default(),
+        )
+    }
+    fn spawn<P, F, Fut>(
+        config: CoordinatorConfig,
+        resolve: F,
+        #[cfg(feature = "daemon")] feeds: ChildFeeds,
     ) -> (Self, mpsc::UnboundedReceiver<ChildEvent>)
     where
         P: Provider + Send + Sync + 'static,
@@ -273,6 +300,8 @@ impl SubagentCoordinator {
             Arc::new(resolve),
             rx,
             events,
+            #[cfg(feature = "daemon")]
+            feeds,
             #[cfg(test)]
             flushers.clone(),
         ));
@@ -420,6 +449,7 @@ async fn coordinate<P, F, Fut>(
     resolve: Arc<F>,
     mut requests: mpsc::UnboundedReceiver<Request>,
     events: mpsc::UnboundedSender<ChildEvent>,
+    #[cfg(feature = "daemon")] feeds: ChildFeeds,
     #[cfg(test)] flushers: ChildFlushers,
 ) where
     P: Provider + Send + Sync + 'static,
@@ -452,6 +482,8 @@ async fn coordinate<P, F, Fut>(
             Some(completion) = tasks.join_next(), if !tasks.is_empty() => {
                 let (id, result) = completion.expect("child wrapper catches panics");
                 let child = active.remove(&id);
+                #[cfg(feature = "daemon")]
+                feeds.remove(id);
                 if let Some(result) = result {
                     let outcome = match &result {
                         Ok(session) => session.delegation().and_then(|metadata| metadata.outcome().cloned()),
@@ -528,6 +560,8 @@ async fn coordinate<P, F, Fut>(
                     let admission = config.admission.clone();
                     let shell_rules = config.shell_rules.clone();
                     let events = events.clone();
+                    #[cfg(feature = "daemon")]
+                    let feeds = feeds.clone();
                     #[cfg(test)]
                     let flushers = flushers.clone();
                     tasks.spawn(async move {
@@ -535,6 +569,7 @@ async fn coordinate<P, F, Fut>(
                         let result = std::panic::AssertUnwindSafe(launch(
                             session, receipt, parent, settings, store, resolve, command_rx, reply,
                             events, limits, admission, shell_rules, handoff,
+                            #[cfg(feature = "daemon")] feeds,
                             #[cfg(test)] flushers,
                         )).catch_unwind().await;
                         (id, result.unwrap_or_else(|_| Some(Err(AgentError::Other("child task panicked".into())))))
@@ -603,6 +638,7 @@ async fn launch<P, F, Fut>(
     admission: SharedAdmission,
     shell_rules: ShellPermissions,
     handoff: ChildHandoff,
+    #[cfg(feature = "daemon")] feeds: ChildFeeds,
     #[cfg(test)] flushers: ChildFlushers,
 ) -> Option<Result<Session, AgentError>>
 where
@@ -633,6 +669,8 @@ where
             return None;
         }
     };
+    #[cfg(feature = "daemon")]
+    feeds.insert(session.id(), live.feed_handle());
     #[cfg(test)]
     flushers.lock().unwrap().push(live.flush_handle());
     if reply.send(Ok(receipt)).is_err() {

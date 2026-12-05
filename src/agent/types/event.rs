@@ -89,6 +89,7 @@ pub(crate) enum SessionField {
 
 /// A streaming change: applied and published, never logged.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) enum LiveDelta {
     AssistantTurnStarted {
         turn_id: TurnId,
@@ -103,6 +104,7 @@ pub(crate) enum LiveDelta {
         item_id: ItemId,
         provider_id: Option<String>,
         text: String,
+        #[cfg_attr(feature = "daemon", serde(with = "rfc3339"))]
         started_at: SystemTime,
     },
     /// Completes the running reasoning item `item_id`, creating a completed one when it is new.
@@ -114,13 +116,35 @@ pub(crate) enum LiveDelta {
         content: Vec<String>,
         encrypted_content: Option<String>,
         provider: ProviderKind,
+        #[cfg_attr(feature = "daemon", serde(with = "rfc3339"))]
         started_at: SystemTime,
+        #[cfg_attr(feature = "daemon", serde(with = "rfc3339"))]
         ended_at: SystemTime,
     },
     ToolProgress {
         item_id: ItemId,
         progress: ToolProgress,
     },
+}
+
+/// A `SystemTime` on the wire as an RFC 3339 string.
+#[cfg(feature = "daemon")]
+mod rfc3339 {
+    use chrono::{DateTime, Utc};
+    use std::time::SystemTime;
+
+    pub fn serialize<S: serde::Serializer>(
+        time: &SystemTime,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&DateTime::<Utc>::from(*time), serializer)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<SystemTime, D::Error> {
+        <DateTime<Utc> as serde::Deserialize>::deserialize(deserializer).map(SystemTime::from)
+    }
 }
 
 #[derive(Debug, Error)]
@@ -598,17 +622,28 @@ pub(crate) struct SessionDraft {
     deltas: Vec<DraftDelta>,
 }
 
-/// A streaming change a draft applied: followers need it, in order among the draft's events,
-/// since a commit publishes it with them but never logs it.
+/// A streaming or live change a draft applied: followers need it, in order among the draft's
+/// events, since a commit publishes it with them but never logs it.
 #[derive(Debug, Clone)]
 #[cfg_attr(
     not(feature = "daemon"),
-    allow(dead_code, reason = "only followers read it")
+    expect(dead_code, reason = "only followers read it")
 )]
 pub(crate) struct DraftDelta {
     /// How many of the draft's events were applied before this change.
     pub(crate) after_events: usize,
-    pub(crate) delta: LiveDelta,
+    pub(crate) update: DraftUpdate,
+}
+
+/// What a draft applied in memory without logging it.
+#[derive(Debug, Clone)]
+#[cfg_attr(
+    not(feature = "daemon"),
+    expect(dead_code, reason = "only followers read it")
+)]
+pub(crate) enum DraftUpdate {
+    Delta(LiveDelta),
+    Live(LiveChange),
 }
 
 impl SessionDraft {
@@ -659,7 +694,7 @@ impl SessionDraft {
         self.session = self.session.stream(delta)?;
         self.deltas.push(DraftDelta {
             after_events: self.events.len(),
-            delta: delta.clone(),
+            update: DraftUpdate::Delta(delta.clone()),
         });
         Ok(())
     }
@@ -667,6 +702,10 @@ impl SessionDraft {
     /// Applies a live change in memory: published with the commit, never logged.
     pub(crate) fn emit(&mut self, change: LiveChange) {
         self.session.live.apply(&change);
+        self.deltas.push(DraftDelta {
+            after_events: self.events.len(),
+            update: DraftUpdate::Live(change),
+        });
     }
 
     pub(crate) fn live_mut(&mut self) -> &mut LiveState {
@@ -689,3 +728,70 @@ impl SessionDraft {
 #[cfg(test)]
 #[path = "event_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "daemon"))]
+mod wire_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn round_trip(delta: LiveDelta) {
+        let wire = serde_json::to_string(&delta).unwrap();
+        assert_eq!(serde_json::from_str::<LiveDelta>(&wire).unwrap(), delta);
+    }
+
+    #[test]
+    fn live_deltas_round_trip() {
+        let started_at = SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789);
+        round_trip(LiveDelta::AssistantTurnStarted {
+            turn_id: Uuid::new_v4(),
+            started_at: Utc::now(),
+        });
+        round_trip(LiveDelta::TextChunk {
+            item_id: Uuid::new_v4(),
+            text: "hi".into(),
+        });
+        round_trip(LiveDelta::ReasoningChunk {
+            item_id: Uuid::new_v4(),
+            provider_id: Some("rs_1".into()),
+            text: "thinking".into(),
+            started_at,
+        });
+        round_trip(LiveDelta::ReasoningCompleted {
+            item_id: Uuid::new_v4(),
+            provider_id: None,
+            summaries: vec!["s".into()],
+            content: Vec::new(),
+            encrypted_content: Some("x".into()),
+            provider: ProviderKind::OpenAi,
+            started_at,
+            ended_at: started_at + Duration::from_secs(2),
+        });
+        round_trip(LiveDelta::ToolProgress {
+            item_id: Uuid::new_v4(),
+            progress: ToolProgress {
+                text: "50%".into(),
+                data: Some(Box::new(serde_json::json!({"done": 1}))),
+            },
+        });
+    }
+
+    #[test]
+    fn times_travel_as_rfc_3339() {
+        let delta = LiveDelta::ReasoningChunk {
+            item_id: Uuid::nil(),
+            provider_id: None,
+            text: String::new(),
+            started_at: SystemTime::UNIX_EPOCH,
+        };
+        let wire = serde_json::to_value(&delta).unwrap();
+        assert_eq!(wire["ReasoningChunk"]["started_at"], "1970-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn an_unknown_delta_and_a_bad_time_are_rejected() {
+        assert!(serde_json::from_str::<LiveDelta>(r#"{"Teleport":{}}"#).is_err());
+        let bad_time = r#"{"ReasoningChunk":{"item_id":"00000000-0000-0000-0000-000000000000",
+            "provider_id":null,"text":"","started_at":"yesterday"}}"#;
+        assert!(serde_json::from_str::<LiveDelta>(bad_time).is_err());
+    }
+}

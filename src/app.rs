@@ -4,18 +4,13 @@ use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
-use crate::agent::agent_loop::{LoopConfig, agent_task_with_subagents};
 use crate::agent::definitions::AgentCatalog;
-use crate::agent::live_session::{LiveSession, LiveSessionError, SessionView};
-use crate::agent::protocol::{AgentError, Command};
-use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
-use crate::agent::types::{CallSettings, LiveChange};
-use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
-use crate::config::{Config, ConfigState, ToolLimits};
-use crate::project::ProjectContext;
+use crate::agent::protocol::Command;
+use crate::agent::types::CallSettings;
+use crate::config::{Config, ConfigState};
+use crate::daemon::host::{Host, HostInputs, Root};
 use crate::prompt::PromptModeRegistry;
-use crate::provider::factory::{ActiveProvider, ProviderPool};
-use crate::session_store::SessionStoreError;
+use crate::provider::factory::ActiveProvider;
 use crate::startup::Startup;
 use crate::ui::realm::{ModeCatalogEntry, PermissionsOverview, Runtime, StartupSelectionMetadata};
 use crate::ui::store::AgentStore;
@@ -23,7 +18,7 @@ use crate::ui::theme::UiTheme;
 
 pub struct MisoApp {
     ui: MisoUi,
-    agent: MisoAgent,
+    agent: Root,
 }
 
 impl MisoApp {
@@ -40,20 +35,26 @@ impl MisoApp {
             config_state,
         } = inputs;
         let context = startup.context().clone();
-        let read_roots = ReadRoot::resolve_all(&config.permissions.read_roots);
-        let config_shell_rules =
-            crate::agent::shell_permissions::ShellRules::lenient(config.permissions.shell.clone());
+        let mode_entries = prompt_modes
+            .modes()
+            .iter()
+            .map(|mode| ModeCatalogEntry::new(mode.id(), mode.label()))
+            .collect();
+        let provider = Arc::new(provider);
+        let host = Host::new(HostInputs {
+            config,
+            prompt_modes,
+            auth_path,
+            config_state,
+            provider: provider.clone(),
+        });
+        let agent = host.start_root(startup, initial_settings, provider)?;
         let current_theme = if config.theme.trim().is_empty() {
             "default".to_string()
         } else {
             config.theme.clone()
         };
 
-        let mode_entries = prompt_modes
-            .modes()
-            .iter()
-            .map(|mode| ModeCatalogEntry::new(mode.id(), mode.label()))
-            .collect();
         Ok(Self {
             ui: MisoUi {
                 theme,
@@ -75,29 +76,17 @@ impl MisoApp {
                     file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
                     permissions: PermissionsOverview {
                         defaults: crate::agent::shell_permissions::default_rules(),
-                        config: config_shell_rules.iter().cloned().collect(),
+                        config: host.shell_rules().iter().cloned().collect(),
                         config_path,
-                        read_roots: read_roots
+                        read_roots: agent
+                            .read_roots
                             .iter()
                             .map(|root| root.path().to_path_buf())
                             .collect(),
                     },
                 },
             },
-            agent: MisoAgent::new(
-                provider,
-                initial_settings,
-                startup,
-                prompt_modes,
-                config.mode.clone(),
-                config.tools.limits.clone(),
-                config_shell_rules,
-                read_roots.clone(),
-                config.model.provider().to_string(),
-                auth_path,
-                config.agents.max_concurrent,
-                config_state,
-            )?,
+            agent,
         })
     }
 
@@ -169,135 +158,6 @@ impl MisoUi {
         })
         .await
         .map_err(|err| io::Error::other(err.to_string()))?
-    }
-}
-
-pub struct MisoAgent {
-    provider: ActiveProvider,
-    initial_settings: CallSettings,
-    live_session: LiveSession,
-    /// What the UI reads: the Session `live_session` publishes.
-    view: SessionView,
-    prompt_modes: PromptModeRegistry,
-    initial_mode_id: String,
-    /// The Workspace Root, Instruction Set, Skill Catalog and Agent Catalog the Session runs in.
-    context: Arc<ProjectContext>,
-    tool_limits: ToolLimits,
-    /// Read handle on Default, Config and Session shell rules; cloned into the shell tool.
-    shell_permissions: ShellPermissions,
-    /// Read-only workspaces from config; the `read` tool may open files there.
-    read_roots: Vec<ReadRoot>,
-    /// The only write access to the Session rules; held by the root loop.
-    rule_writer: SessionRuleWriter,
-    provider_identity: String,
-    auth_path: PathBuf,
-    max_children: usize,
-}
-
-impl MisoAgent {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Agent startup dependencies are explicit and constructing a second inputs struct adds no domain value."
-    )]
-    pub fn new(
-        provider: ActiveProvider,
-        initial_settings: CallSettings,
-        startup: Startup,
-        prompt_modes: PromptModeRegistry,
-        initial_mode_id: String,
-        tool_limits: ToolLimits,
-        config_shell_rules: ShellRules,
-        read_roots: Vec<ReadRoot>,
-        provider_identity: String,
-        auth_path: PathBuf,
-        max_children: usize,
-        config_state: ConfigState,
-    ) -> io::Result<Self> {
-        let (session_store, target, context) = startup.into_parts();
-        let (mut live_session, view) =
-            LiveSession::start(session_store, target.session).map_err(map_live_session_error)?;
-        // The Session the loop starts from: its settings (the model is set before the log's
-        // `Created`) and the loaded config, committed once before any view is read.
-        let mut initial = live_session.draft();
-        initial.replace_settings(initial_settings.clone());
-        initial.emit(LiveChange::Config(Arc::new(config_state)));
-        live_session
-            .commit(initial)
-            .map_err(|error| map_live_session_error(error.into()))?;
-        let (shell_permissions, rule_writer) = ShellPermissions::new(
-            config_shell_rules,
-            live_session.session().shell_rules().clone(),
-            WorkspaceScope::new(context.origin.workspace_root().to_path_buf())
-                .with_read_roots(&read_roots),
-        );
-        Ok(Self {
-            provider,
-            initial_settings,
-            live_session,
-            view,
-            prompt_modes,
-            initial_mode_id,
-            context,
-            tool_limits,
-            shell_permissions,
-            read_roots,
-            rule_writer,
-            provider_identity,
-            auth_path,
-            max_children,
-        })
-    }
-
-    /// The tools the Agent loop runs, scoped to the Session's Workspace Root and Client Environment.
-    fn tool_registry(&self) -> Result<crate::tool::ToolRegistry, AgentError> {
-        crate::agent::tools::runtime_tools(
-            self.context.origin.workspace_root().to_path_buf(),
-            self.context.env.shell(),
-            self.context.env.clone(),
-            &self.tool_limits,
-            self.context.skills.clone(),
-            &self.read_roots,
-            self.shell_permissions.clone(),
-        )
-    }
-
-    /// Starts the Agent loop and hands back what the UI reads. The Agent keeps no view of its
-    /// own: it exits once the UI drops this one.
-    fn spawn(
-        self,
-        command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
-    ) -> (SessionView, JoinHandle<Result<(), AgentError>>) {
-        let registry = self.tool_registry();
-        let view = self.view;
-        let handle = tokio::spawn(async move {
-            let registry = registry?;
-            let provider = Arc::new(self.provider);
-            let providers = ProviderPool::new(
-                &self.provider_identity,
-                provider.clone(),
-                self.auth_path.clone(),
-            );
-            let config = LoopConfig {
-                settings: self.initial_settings,
-                prompt_modes: self.prompt_modes,
-                mode_id: self.initial_mode_id,
-                instructions: self.context.instructions.clone(),
-                limits: self.tool_limits,
-                skills: self.context.skills.clone(),
-                ..LoopConfig::new(command_rx, provider, self.live_session, Arc::new(registry))
-            };
-            agent_task_with_subagents(
-                config,
-                providers,
-                self.auth_path,
-                self.context.agents.clone(),
-                self.max_children,
-                self.shell_permissions,
-                self.rule_writer,
-            )
-            .await
-        });
-        (view, handle)
     }
 }
 
@@ -384,31 +244,6 @@ fn hard_exit_with(
         let _ = finished.recv_timeout(timeout);
     }
     exit();
-}
-
-pub fn map_live_session_error(err: LiveSessionError) -> io::Error {
-    match err {
-        LiveSessionError::Store(store_err) => map_session_store_error(store_err),
-        LiveSessionError::NoStoredSessionForWorkspaceRoot { .. } => {
-            io::Error::new(io::ErrorKind::NotFound, err.to_string())
-        }
-        LiveSessionError::Locked { .. } => {
-            io::Error::new(io::ErrorKind::ResourceBusy, err.to_string())
-        }
-    }
-}
-
-fn map_session_store_error(err: SessionStoreError) -> io::Error {
-    match err {
-        SessionStoreError::Io(err) => err,
-        SessionStoreError::NotFound { .. } => io::Error::new(io::ErrorKind::NotFound, err),
-        SessionStoreError::Parse(_)
-        | SessionStoreError::Validation(_)
-        | SessionStoreError::UnsupportedFormat { .. }
-        | SessionStoreError::OnlyUnsupportedSessions { .. } => {
-            io::Error::new(io::ErrorKind::InvalidData, err)
-        }
-    }
 }
 
 #[cfg(test)]

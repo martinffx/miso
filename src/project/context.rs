@@ -60,7 +60,7 @@ impl ProjectContext {
         let project = Project::from_origin(&origin)?;
         let git_root = project.repo_root();
         let (instructions, instruction_warnings) =
-            load_instruction_set(&user.config_path, origin.launch_directory(), git_root);
+            load_instruction_set(&user.config_path, origin.launch_directory(), git_root, &env);
         let skills = Arc::new(SkillCatalog::discover(
             user.home.as_deref(),
             origin.launch_directory(),

@@ -1,5 +1,6 @@
 pub mod agent_loop;
 pub mod command;
+pub(crate) mod config_owner;
 pub mod definitions;
 pub mod file_reference;
 pub mod live_session;

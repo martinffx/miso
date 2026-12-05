@@ -8,6 +8,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use super::shell_segments::Segment;
+use crate::project::ClientEnv;
 
 /// Why a `read_roots` entry was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -19,7 +20,7 @@ pub enum ReadRootError {
 }
 
 /// An extra directory the agent may read but not change (`[permissions] read_roots`). Built only
-/// through `TryFrom<String>`: absolute after `~` expansion, an existing directory, canonical.
+/// through `ReadRoot::resolve`: absolute after `~` expansion, an existing directory, canonical.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadRoot(PathBuf);
 
@@ -28,12 +29,13 @@ impl ReadRoot {
         &self.0
     }
 
-    /// The usable roots among the configured `entries`. One that is relative or no longer an
-    /// existing directory is logged and skipped: a stale optional setting must not stop miso.
-    pub fn resolve_all(entries: &[String]) -> Vec<Self> {
+    /// The usable roots among the configured `entries`, with `~` taken from the Session's Client
+    /// Environment. One that is relative or no longer an existing directory is logged and
+    /// skipped: a stale optional setting must not stop miso.
+    pub fn resolve_all(entries: &[String], env: &ClientEnv) -> Vec<Self> {
         entries
             .iter()
-            .filter_map(|entry| match Self::try_from(entry.clone()) {
+            .filter_map(|entry| match Self::resolve(entry.clone(), env) {
                 Ok(root) => Some(root),
                 Err(error) => {
                     tracing::warn!(%error, "ignoring a [permissions] read_roots entry");
@@ -44,12 +46,18 @@ impl ReadRoot {
     }
 }
 
-impl TryFrom<String> for ReadRoot {
-    type Error = ReadRootError;
-
-    fn try_from(raw: String) -> Result<Self, Self::Error> {
+impl ReadRoot {
+    /// Parses one configured entry. A leading `~/` is the Client Environment's `HOME`, not the
+    /// daemon's, so each Session reads from its own user's home. A Client with no `HOME` falls
+    /// back to the user's home directory, as before.
+    pub fn resolve(raw: String, env: &ClientEnv) -> Result<Self, ReadRootError> {
         let expanded = match raw.strip_prefix("~/") {
-            Some(rest) => dirs::home_dir().map(|home| home.join(rest)),
+            Some(rest) => env
+                .get("HOME")
+                .filter(|home| !home.is_empty())
+                .map(PathBuf::from)
+                .or_else(dirs::home_dir)
+                .map(|home| home.join(rest)),
             None => Some(PathBuf::from(&raw)),
         };
         let Some(path) = expanded.filter(|path| path.is_absolute()) else {
@@ -197,21 +205,45 @@ mod tests {
     }
 
     fn scope_with_read_root(dir: &Path) -> WorkspaceScope {
-        let root = ReadRoot::try_from(dir.to_string_lossy().into_owned()).unwrap();
+        let root =
+            ReadRoot::resolve(dir.to_string_lossy().into_owned(), &ClientEnv::default()).unwrap();
         WorkspaceScope::for_tests().with_read_roots(&[root])
     }
 
     #[test]
     fn read_root_must_be_an_existing_absolute_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let ok = ReadRoot::try_from(dir.path().to_string_lossy().into_owned()).unwrap();
+        let ok = ReadRoot::resolve(
+            dir.path().to_string_lossy().into_owned(),
+            &ClientEnv::default(),
+        )
+        .unwrap();
         assert_eq!(ok.path(), std::fs::canonicalize(dir.path()).unwrap());
         for bad in ["relative/dir", "/definitely/not/here"] {
-            assert!(ReadRoot::try_from(bad.to_owned()).is_err(), "{bad}");
+            assert!(
+                ReadRoot::resolve(bad.to_owned(), &ClientEnv::default()).is_err(),
+                "{bad}"
+            );
         }
         let file = dir.path().join("f");
         std::fs::write(&file, "x").unwrap();
-        assert!(ReadRoot::try_from(file.to_string_lossy().into_owned()).is_err());
+        assert!(
+            ReadRoot::resolve(file.to_string_lossy().into_owned(), &ClientEnv::default()).is_err()
+        );
+    }
+
+    #[test]
+    fn a_tilde_resolves_from_the_clients_home_not_the_daemons() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("notes")).unwrap();
+        let client = ClientEnv::from_vars([("HOME", home.path())]);
+
+        let root = ReadRoot::resolve("~/notes".into(), &client).unwrap();
+        assert_eq!(
+            root.path(),
+            std::fs::canonicalize(home.path().join("notes")).unwrap()
+        );
+        assert_eq!(ReadRoot::resolve_all(&["~/notes".into()], &client), [root]);
     }
 
     #[test]

@@ -1,10 +1,15 @@
 //! Following a Live Session: a snapshot or the logged lines to start from, then every committed
-//! line and live delta as it happens.
+//! line and live delta as it happens. The feed is reachable through a cloneable `FeedHandle`, so a
+//! client attaches while the loop that owns the Live Session is busy or suspended.
 
-use super::LiveSession;
-use crate::agent::types::Session;
-use crate::agent::types::event::{DraftDelta, LiveDelta};
-use crate::session_store::log::{LogError, LogLine, Seq, read_log};
+use super::{LiveSession, lock};
+use crate::agent::types::event::{DraftDelta, DraftUpdate, LiveDelta};
+use crate::agent::types::{LiveChange, Session};
+use crate::identity::Same;
+use crate::session_store::log::{LogError, LogFlusher, LogLine, Seq, SessionLog, read_log};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
@@ -12,9 +17,9 @@ use uuid::Uuid;
 /// How many updates a receiver may fall behind before it is told it lagged.
 pub(super) const UPDATE_CAPACITY: usize = 1024;
 
-/// The broadcast behind `LiveSession::updates`, behind a trait object so that `LiveSession`'s
-/// auto traits (`Send` in the loop's spawned futures) are not derived through `SessionUpdate`'s
-/// whole Session graph, which overflows the compiler's recursion limit.
+/// The broadcast behind a feed, behind a trait object so that `LiveSession`'s auto traits (`Send`
+/// in the loop's spawned futures) are not derived through `SessionUpdate`'s whole Session graph,
+/// which overflows the compiler's recursion limit.
 pub(super) trait Followers: Send + Sync {
     fn subscribe(&self) -> broadcast::Receiver<SessionUpdate>;
     fn send(&self, update: SessionUpdate);
@@ -37,6 +42,131 @@ pub(super) fn followers() -> Box<dyn Followers> {
     Box::new(broadcast::channel::<SessionUpdate>(UPDATE_CAPACITY).0)
 }
 
+/// What a client needs to start from, kept in step with the log by the Live Session. It changes
+/// under the same lock as the broadcast, so a client that subscribes and reads it never misses a
+/// line between the two.
+struct FeedState {
+    followers: Box<dyn Followers>,
+    /// The seq of the last line handed to the log; 0 with no log.
+    seq: Seq,
+    /// The Session as of that line: while a request holds commits, the Session before them.
+    session: Session,
+    /// The open log, if there is one.
+    path: Option<PathBuf>,
+}
+
+/// A cloneable way to follow one Live Session without a command to its loop. It sees the Session
+/// as of the last written line, and subscribes followers to what is written next.
+#[derive(Clone)]
+pub(crate) struct FeedHandle {
+    state: Arc<Mutex<FeedState>>,
+    /// The Live Session's barrier on whichever log is open.
+    flusher: Arc<Mutex<Option<LogFlusher>>>,
+    /// The feeds of the children this root is running; empty for a child's own feed.
+    children: ChildFeeds,
+}
+
+/// The feeds of the children a root is running, by session id. A clone sees the same children,
+/// so a server follows a child without a command to any loop. A child's entry is removed when its
+/// loop ends: a settled child is read from its log.
+#[derive(Clone, Default)]
+pub(crate) struct ChildFeeds(Arc<Mutex<HashMap<Uuid, FeedHandle>>>);
+
+impl ChildFeeds {
+    /// The feed of running child `id`; `None` for a child that has ended or is unknown.
+    pub(crate) fn get(&self, id: Uuid) -> Option<FeedHandle> {
+        lock(&self.0).get(&id).cloned()
+    }
+
+    pub(crate) fn insert(&self, id: Uuid, feed: FeedHandle) {
+        lock(&self.0).insert(id, feed);
+    }
+
+    pub(crate) fn remove(&self, id: Uuid) {
+        lock(&self.0).remove(&id);
+    }
+}
+
+impl FeedHandle {
+    pub(super) fn new(
+        flusher: Arc<Mutex<Option<LogFlusher>>>,
+        log: Option<&SessionLog>,
+        session: &Session,
+    ) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(FeedState {
+                followers: followers(),
+                seq: log.map_or(0, |log| log.next_seq() - 1),
+                session: session.clone(),
+                path: log.map(|log| log.path().to_path_buf()),
+            })),
+            flusher,
+            children: ChildFeeds::default(),
+        }
+    }
+
+    /// The feeds of the children running under this feed's Live Session, shared by every clone.
+    pub(crate) fn children(&self) -> ChildFeeds {
+        self.children.clone()
+    }
+
+    /// Subscribes first, then starts the client: a snapshot when `since` is `None` or beyond the
+    /// last written seq (a client of an older log), else the lines after `since`, read off the
+    /// runtime's threads. Lines the receiver also carries are dropped by `Attachment::recv`.
+    pub(crate) async fn attach(&self, since: Option<Seq>) -> Result<Attachment, LogError> {
+        let (updates, current, session, path) = {
+            let state = lock(&self.state);
+            (
+                state.followers.subscribe(),
+                state.seq,
+                state.session.clone(),
+                state.path.clone(),
+            )
+        };
+        let session_id = session.id();
+        let start = match since {
+            Some(since) if since <= current => {
+                Start::Events(self.lines_after(since, current, path).await?)
+            }
+            _ => Start::Snapshot {
+                seq: current,
+                session: Box::new(session),
+            },
+        };
+        let seen = match &start {
+            Start::Snapshot { seq, .. } => *seq,
+            Start::Events(lines) => lines.last().map_or(since.unwrap_or(0), |line| line.seq),
+        };
+        Ok(Attachment {
+            session_id,
+            start,
+            updates,
+            seen,
+        })
+    }
+
+    /// The written lines after `since`, which is at most the last written seq `current`.
+    async fn lines_after(
+        &self,
+        since: Seq,
+        current: Seq,
+        path: Option<PathBuf>,
+    ) -> Result<Vec<LogLine>, LogError> {
+        let Some(path) = path.filter(|_| since < current) else {
+            return Ok(Vec::new());
+        };
+        let flusher = lock(&self.flusher).clone().ok_or(LogError::Poisoned)?;
+        tokio::task::spawn_blocking(move || {
+            // Lines handed to the writer may not be readable yet.
+            flusher.flush()?;
+            let lines = read_log(&path)?;
+            Ok(lines.into_iter().filter(|line| line.seq > since).collect())
+        })
+        .await
+        .map_err(super::join_error)?
+    }
+}
+
 /// Where an attached client starts.
 #[derive(Debug, Clone)]
 pub(crate) enum Start {
@@ -57,6 +187,8 @@ pub(crate) enum SessionUpdate {
     Committed(Vec<LogLine>),
     /// A streaming change, applied after the line `after_seq`. Never logged.
     Delta { after_seq: Seq, delta: LiveDelta },
+    /// A change to the Session's live state, applied after the line `after_seq`. Never logged.
+    Live { after_seq: Seq, change: LiveChange },
 }
 
 /// The receiver fell behind and missed updates. Deltas are never logged, so they cannot be
@@ -100,46 +232,15 @@ impl Attachment {
 }
 
 impl LiveSession {
-    /// Subscribes first, then starts the client: a snapshot when `since` is `None` or beyond the
-    /// last written seq (a client of an older log), else the lines after `since`, read off the
-    /// runtime's threads. Lines the receiver also carries are dropped by `Attachment::recv`.
-    pub(crate) async fn attach(&mut self, since: Option<Seq>) -> Result<Attachment, LogError> {
-        let updates = self.updates.subscribe();
-        let current = self.written_seq();
-        let start = match since {
-            Some(since) if since <= current => Start::Events(self.lines_after(since).await?),
-            _ => Start::Snapshot {
-                seq: current,
-                session: Box::new(self.written_session().clone()),
-            },
-        };
-        let seen = match &start {
-            Start::Snapshot { seq, .. } => *seq,
-            Start::Events(lines) => lines.last().map_or(since.unwrap_or(0), |line| line.seq),
-        };
-        Ok(Attachment {
-            session_id: self.session.id(),
-            start,
-            updates,
-            seen,
-        })
+    /// A handle that follows this Live Session without a command to its loop. Take it before the
+    /// Live Session moves into the loop.
+    pub(crate) fn feed_handle(&self) -> FeedHandle {
+        self.feed.clone()
     }
 
-    /// The written lines after `since`, which is at most the last written seq.
-    async fn lines_after(&self, since: Seq) -> Result<Vec<LogLine>, LogError> {
-        let Some(log) = self.log().filter(|_| since < self.written_seq()) else {
-            return Ok(Vec::new());
-        };
-        let path = log.path().to_path_buf();
-        let flusher = log.flusher()?;
-        tokio::task::spawn_blocking(move || {
-            // Lines handed to the writer may not be readable yet.
-            flusher.flush()?;
-            let lines = read_log(&path)?;
-            Ok(lines.into_iter().filter(|line| line.seq > since).collect())
-        })
-        .await
-        .map_err(super::join_error)?
+    /// Starts a client on this Live Session's feed (see `FeedHandle::attach`).
+    pub(crate) async fn attach(&self, since: Option<Seq>) -> Result<Attachment, LogError> {
+        self.feed.attach(since).await
     }
 
     /// The seq of the last line handed to the log; 0 with no log.
@@ -160,56 +261,132 @@ impl LiveSession {
         }
     }
 
-    /// Tells followers what a write put in the log, with the draft's streaming changes between
-    /// the lines they follow, in the order the draft applied them. `created` says the first line
-    /// is the `Created` the commit opened the log with, ahead of the draft's own events.
+    /// Brings the feed's start state up to what the log and the Session are now, then lets `then`
+    /// act on the followers under the same lock.
+    fn with_feed(&self, then: impl FnOnce(&mut Box<dyn Followers>)) {
+        let mut state = lock(&self.feed.state);
+        state.seq = self.written_seq();
+        let session = self.written_session();
+        if !state.session.same(session) {
+            state.session = session.clone();
+        }
+        let path = self.log().map(SessionLog::path);
+        if state.path.as_deref() != path {
+            state.path = path.map(std::path::Path::to_path_buf);
+        }
+        then(&mut state.followers);
+    }
+
+    /// Records what the log and the Session are now for the clients that attach next.
+    pub(super) fn sync_feed(&self) {
+        self.with_feed(|_| {});
+    }
+
+    /// Tells followers what a write put in the log, with the draft's streaming and live changes
+    /// between the lines they follow, in the order the draft applied them. `created` says the
+    /// first line is the `Created` the commit opened the log with, ahead of the draft's own
+    /// events.
     pub(super) fn broadcast_batch(
         &self,
         lines: &[LogLine],
         created: bool,
         deltas: Vec<DraftDelta>,
     ) {
-        if self.updates.count() == 0 {
-            return;
-        }
         let own_start = usize::from(created);
-        let mut sent = 0;
-        for DraftDelta {
-            after_events,
-            delta,
-        } in deltas
-        {
-            let upto = (own_start + after_events).min(lines.len());
-            if upto > sent {
-                self.updates
-                    .send(SessionUpdate::Committed(lines[sent..upto].to_vec()));
-                sent = upto;
+        let written = self.written_seq();
+        self.with_feed(|followers| {
+            if followers.count() == 0 {
+                return;
             }
-            let after_seq = match sent {
-                0 => lines
-                    .first()
-                    .map_or_else(|| self.written_seq(), |line| line.seq - 1),
-                sent => lines[sent - 1].seq,
-            };
-            self.updates.send(SessionUpdate::Delta { after_seq, delta });
-        }
-        if sent < lines.len() {
-            self.updates
-                .send(SessionUpdate::Committed(lines[sent..].to_vec()));
-        }
+            let mut sent = 0;
+            for DraftDelta {
+                after_events,
+                update,
+            } in deltas
+            {
+                let upto = (own_start + after_events).min(lines.len());
+                if upto > sent {
+                    followers.send(SessionUpdate::Committed(lines[sent..upto].to_vec()));
+                    sent = upto;
+                }
+                let after_seq = match sent {
+                    0 => lines.first().map_or(written, |line| line.seq - 1),
+                    sent => lines[sent - 1].seq,
+                };
+                followers.send(SessionUpdate::from_draft(after_seq, update));
+            }
+            if sent < lines.len() {
+                followers.send(SessionUpdate::Committed(lines[sent..].to_vec()));
+            }
+        });
     }
 
     /// Closes the followers' channel: they see the end and attach again to the log that follows.
     pub(super) fn restart_followers(&mut self) {
-        self.updates = followers();
+        self.with_feed(|slot| *slot = followers());
     }
 
     pub(super) fn broadcast_delta(&self, delta: &LiveDelta) {
-        if self.updates.count() > 0 {
-            self.updates.send(SessionUpdate::Delta {
-                after_seq: self.written_seq(),
-                delta: delta.clone(),
-            });
+        self.broadcast_update(&DraftUpdate::Delta(delta.clone()));
+    }
+
+    /// Sends one streaming or live change after the last written line.
+    pub(super) fn broadcast_update(&self, update: &DraftUpdate) {
+        let after_seq = self.written_seq();
+        self.with_feed(|followers| {
+            if followers.count() > 0 {
+                followers.send(SessionUpdate::from_draft(after_seq, update.clone()));
+            }
+        });
+    }
+}
+
+impl SessionUpdate {
+    fn from_draft(after_seq: Seq, update: DraftUpdate) -> Self {
+        match update {
+            DraftUpdate::Delta(delta) => Self::Delta { after_seq, delta },
+            DraftUpdate::Live(change) => Self::Live { after_seq, change },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::types::event::{Rejection, SessionEvent};
+
+    fn line(seq: Seq) -> LogLine {
+        LogLine {
+            seq,
+            at: chrono::Utc::now(),
+            request_id: None,
+            event: SessionEvent::Rejected {
+                reason: Rejection::TurnMoved,
+            },
+            end: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_attachment_drops_the_lines_its_start_already_covered_and_sees_the_feed_end() {
+        let (feed, updates) = broadcast::channel(8);
+        let mut attached = Attachment {
+            session_id: Uuid::nil(),
+            start: Start::Events(vec![line(1), line(2)]),
+            updates,
+            seen: 2,
+        };
+
+        // A commit racing the attach reaches the receiver once, even if the start also read it.
+        feed.send(SessionUpdate::Committed(vec![line(2), line(3)]))
+            .unwrap();
+        feed.send(SessionUpdate::Committed(vec![line(1)])).unwrap();
+        drop(feed);
+
+        let Some(SessionUpdate::Committed(lines)) = attached.recv().await.unwrap() else {
+            panic!("expected the new line");
+        };
+        assert_eq!(lines.iter().map(|l| l.seq).collect::<Vec<_>>(), [3]);
+        assert!(attached.recv().await.unwrap().is_none());
     }
 }

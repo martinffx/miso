@@ -1,6 +1,7 @@
 //! Startup composition: the one place a launch becomes a store, a target and a Project Context
 //! that agree on the Session's origin.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use crate::agent::live_session::{
 };
 use crate::config::{ModelId, ToolLimits};
 use crate::project::{ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths};
-use crate::session_store::SessionStore;
+use crate::session_store::{SessionStore, SessionStoreError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartupError {
@@ -17,6 +18,32 @@ pub enum StartupError {
     Project(#[from] ProjectError),
     #[error(transparent)]
     Session(#[from] LiveSessionError),
+}
+
+/// The `io::Error` a Live Session failure reports at startup, by kind.
+pub fn map_live_session_error(err: LiveSessionError) -> io::Error {
+    match err {
+        LiveSessionError::Store(store_err) => map_session_store_error(store_err),
+        LiveSessionError::NoStoredSessionForWorkspaceRoot { .. } => {
+            io::Error::new(io::ErrorKind::NotFound, err.to_string())
+        }
+        LiveSessionError::Locked { .. } => {
+            io::Error::new(io::ErrorKind::ResourceBusy, err.to_string())
+        }
+    }
+}
+
+fn map_session_store_error(err: SessionStoreError) -> io::Error {
+    match err {
+        SessionStoreError::Io(err) => err,
+        SessionStoreError::NotFound { .. } => io::Error::new(io::ErrorKind::NotFound, err),
+        SessionStoreError::Parse(_)
+        | SessionStoreError::Validation(_)
+        | SessionStoreError::UnsupportedFormat { .. }
+        | SessionStoreError::OnlyUnsupportedSessions { .. } => {
+            io::Error::new(io::ErrorKind::InvalidData, err)
+        }
+    }
 }
 
 /// What a launch resolved to. The store and the context are built here from one origin.

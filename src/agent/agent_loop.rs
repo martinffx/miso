@@ -12,6 +12,7 @@ mod rule_watch;
 mod submission;
 mod tool_call_assembly;
 mod work;
+use crate::agent::config_owner::ConfigFollow;
 use crate::agent::live_session::LiveSession;
 use crate::agent::shell_permissions::{
     LoopRules, PermissionRule, SessionRuleWriter, ShellPermissions,
@@ -74,6 +75,8 @@ pub struct LoopWiring<P> {
     /// A child loop's handoff to its coordinator: the servicing flag it clears and the reply
     /// index it shares. None for a root loop or a bare loop.
     handoff: Option<ChildHandoff>,
+    /// The config owner a root saves through and follows. None for a child or a bare loop.
+    pub(crate) config: Option<ConfigFollow>,
 }
 
 impl<P> Default for LoopWiring<P> {
@@ -85,6 +88,7 @@ impl<P> Default for LoopWiring<P> {
             rules: LoopRules::None,
             provider_switch: None,
             handoff: None,
+            config: None,
         }
     }
 }
@@ -127,6 +131,8 @@ pub(crate) async fn agent_task_with_subagents(
     let admission = crate::tool::SharedAdmission::new(config.limits.concurrent_tools);
     let child_shell_rules = shell_permissions.clone();
     let store = config.live.store().clone();
+    #[cfg(feature = "daemon")]
+    let child_feeds = config.live.feed_handle().children();
     let child_catalog = catalog.clone();
     let child_limits = config.limits.clone();
     let child_admission = admission.clone();
@@ -143,6 +149,8 @@ pub(crate) async fn agent_task_with_subagents(
                 shell_rules: child_shell_rules.clone(),
             },
             child_providers.clone(),
+            #[cfg(feature = "daemon")]
+            child_feeds.clone(),
         )
     });
     let switch = ProviderSwitch::from_pool(providers, auth_path);
@@ -163,6 +171,7 @@ pub(crate) async fn agent_task_with_subagents(
             },
             provider_switch: Some(switch),
             handoff: None,
+            config: config.wiring.config,
         },
         // The root builds its own wiring above; the caller's is replaced.
         ..config
@@ -281,6 +290,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
                 rules,
                 provider_switch,
                 handoff,
+                config: config_follow,
             },
     } = config;
     let catalog = agent_catalog.as_deref();
@@ -314,7 +324,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     activate_session_rules(&rules, live.session());
     let mut state = LoopState {
         work: Work::new(scheduler, live.session()),
-        saves: SaveQueue::default(),
+        saves: SaveQueue::new(config_follow),
         call: ProviderCall::new(),
         choice,
     };
@@ -503,9 +513,9 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 state.work.after_scheduler_event(live, &mut state.call);
                 Next::Continue
             }
-            saved = state.saves.next(), if !state.saves.is_empty() => {
-                if let Some(joined) = saved {
-                    config_saves::publish(live, joined);
+            saved = state.saves.next(), if state.saves.listening() => {
+                if let Some(config) = saved {
+                    config_saves::publish(live, config);
                 }
                 Next::Continue
             }

@@ -202,8 +202,16 @@ A streaming change to a Live Session (an Assistant Turn started, response or rea
 _Avoid_: Session Event, Event.
 
 **Live Change**:
-A change to a Session's live state (mode, config, error, preparation failures), emitted and applied like a Live Delta and never logged.
+A change to a Session's live state (mode, config, error, preparation failures, a child started or ended), emitted and applied like a Live Delta and never logged. A child's end is a Live Change of its parent, distinct from a feed closing.
 _Avoid_: Session Event, Live Delta.
+
+**Feed**:
+What a Live Session sends to those following it: the lines it writes, its Live Deltas and its Live Changes, after a snapshot or the lines they missed. A Feed Handle reaches it without a command to the loop that owns the Live Session, so following works while that loop is busy.
+_Avoid_: Subscription, stream (a provider's).
+
+**Config Owner**:
+The Host's single holder of the published config, replaced by a save from any root Session.
+_Avoid_: Config cache, per-Session config.
 
 **Decider**:
 A side-effect-free function (no IO, no mutation) that checks a change against the Session's invariants and returns the Session Events for it, or a rejection. It may mint ids and timestamps, which travel in the events, so replay stays deterministic.

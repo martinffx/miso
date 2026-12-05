@@ -1,0 +1,465 @@
+use super::*;
+use crate::agent::protocol::{Action, Outcome, Reply, RequestId};
+use crate::agent::types::LiveChange;
+use crate::agent::types::Session;
+use crate::agent::types::event::LiveDelta;
+use crate::session_store::log::LogLine;
+use crate::session_store::test_origin;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use tokio::io::{AsyncWriteExt, DuplexStream, duplex};
+use uuid::Uuid;
+
+type ClientReader = Reader<DuplexStream, ClientMessage>;
+
+fn client_pipe() -> (DuplexStream, ClientReader) {
+    let (near, far) = duplex(64 * 1024);
+    (near, Reader::new(far))
+}
+
+fn message(call: ClientCall) -> ClientMessage {
+    ClientMessage {
+        id: Uuid::new_v4(),
+        call,
+    }
+}
+
+fn hello() -> ClientMessage {
+    message(ClientCall::Hello(HelloParams {
+        version: "1".into(),
+    }))
+}
+
+fn a_line() -> LogLine {
+    LogLine {
+        seq: 3,
+        at: chrono::Utc::now(),
+        request_id: Some(Uuid::new_v4()),
+        event: crate::agent::types::event::SessionEvent::TurnRemoved {
+            turn_id: Uuid::new_v4(),
+        },
+        end: true,
+    }
+}
+
+/// Everything but the Session's value compares by what it writes: `LiveChange` and `Session`
+/// are not comparable.
+fn wire(message: &impl serde::Serialize) -> Value {
+    serde_json::to_value(message).unwrap()
+}
+
+#[tokio::test]
+async fn every_client_message_round_trips_through_the_codec() {
+    let session_id = Uuid::new_v4();
+    let messages = [
+        hello(),
+        message(ClientCall::Open(OpenParams {
+            start: OpenStart::New,
+            cwd: "/work".into(),
+            env: BTreeMap::from([("HOME".into(), "/home/me".into())]),
+        })),
+        message(ClientCall::Open(OpenParams {
+            start: OpenStart::Resume { id: session_id },
+            cwd: "/work".into(),
+            env: BTreeMap::new(),
+        })),
+        message(ClientCall::Open(OpenParams {
+            start: OpenStart::Continue,
+            cwd: "/work".into(),
+            env: BTreeMap::new(),
+        })),
+        message(ClientCall::Attach(AttachParams {
+            session_id,
+            since: Some(12),
+        })),
+        message(ClientCall::Attach(AttachParams {
+            session_id,
+            since: None,
+        })),
+        message(ClientCall::Detach(DetachParams { session_id })),
+        message(ClientCall::Request(RequestParams {
+            session_id,
+            action: Action::Cancel {
+                turn_id: Uuid::new_v4(),
+            },
+        })),
+        message(ClientCall::Request(RequestParams {
+            session_id,
+            action: Action::SetMode("plan".into()),
+        })),
+        message(ClientCall::Files(FilesParams {
+            session_id,
+            query: "src/ma".into(),
+        })),
+        message(ClientCall::Git(GitParams { session_id })),
+    ];
+    let (near, far) = duplex(1 << 20);
+    let mut writer = Writer::new(near);
+    for sent in &messages {
+        writer.send(sent).await.unwrap();
+    }
+    drop(writer);
+    let mut reader = ClientReader::new(far);
+    for sent in messages {
+        assert_eq!(reader.next().await.unwrap().unwrap().unwrap(), sent);
+    }
+    assert!(reader.next().await.unwrap().is_none());
+}
+
+fn live_changes() -> Vec<LiveChange> {
+    vec![LiveChange::Mode("plan".into()), LiveChange::Error(None)]
+}
+
+fn server_messages() -> Vec<ServerMessage> {
+    let id = Uuid::new_v4();
+    let session_id = Uuid::new_v4();
+    let child = Session::default();
+    let results = vec![
+        ServerResult::Hello(HelloResult {
+            version: "0.1.0".into(),
+            pid: 42,
+        }),
+        ServerResult::Opened(Opened {
+            session_id,
+            origin: test_origin(),
+            catalogs: json!({"skills": []}),
+        }),
+        ServerResult::Snapshot(Box::new(Snapshot {
+            seq: 7,
+            session: Session::default(),
+            live: live_changes(),
+            children: vec![ChildSnapshot {
+                session_id: child.id(),
+                seq: 2,
+                session: child,
+                live: Vec::new(),
+            }],
+        })),
+        ServerResult::Events(Events {
+            lines: vec![a_line()],
+        }),
+        ServerResult::Detached,
+        ServerResult::Reply(Reply::Accepted {
+            seqs: 4..=6,
+            outcome: Some(Outcome::NewSession),
+        }),
+        ServerResult::Reply(Reply::Failed {
+            message: "disk full".into(),
+        }),
+        ServerResult::Files(vec![json!("src/main.rs")]),
+        ServerResult::Git(None),
+    ];
+    let errors = [
+        RpcError::Parse("eof".into()),
+        RpcError::InvalidRequest("no id".into()),
+        RpcError::MethodNotFound("explode".into()),
+        RpcError::InvalidParams("missing field".into()),
+        RpcError::Server(ServerError::VersionMismatch {
+            daemon_version: "0.0.9".into(),
+            pid: 7,
+        }),
+        RpcError::Server(ServerError::NotFound),
+        RpcError::Server(ServerError::Corrupt),
+        RpcError::Server(ServerError::Io),
+        RpcError::Server(ServerError::NotLive),
+    ];
+    let updates = [
+        Update::Committed {
+            lines: vec![a_line()],
+        },
+        Update::Delta {
+            after_seq: 3,
+            delta: LiveDelta::TextChunk {
+                item_id: Uuid::new_v4(),
+                text: "hi".into(),
+            },
+        },
+        Update::Live {
+            after_seq: 3,
+            change: LiveChange::Mode("code".into()),
+        },
+        Update::Closed,
+        Update::Lagged,
+    ];
+    results
+        .into_iter()
+        .map(|result| ServerMessage::ok(id, result))
+        .chain(
+            errors
+                .into_iter()
+                .map(|e| ServerMessage::error(Some(id), e)),
+        )
+        .chain([ServerMessage::error(None, RpcError::Parse("x".into()))])
+        .chain(
+            updates
+                .into_iter()
+                .map(|update| ServerMessage::SessionUpdate { session_id, update }),
+        )
+        .collect()
+}
+
+#[tokio::test]
+async fn every_server_message_round_trips_through_the_codec() {
+    let messages = server_messages();
+    let (near, far) = duplex(1 << 20);
+    let mut writer = Writer::new(near);
+    for sent in &messages {
+        writer.send(sent).await.unwrap();
+    }
+    drop(writer);
+    let mut reader = Reader::<_, ServerMessage>::new(far);
+    for sent in messages {
+        let got = reader.next().await.unwrap().unwrap().unwrap();
+        assert_eq!(wire(&got), wire(&sent));
+    }
+    assert!(reader.next().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_parse_error_gets_a_json_rpc_error_and_the_stream_stays_usable() {
+    let (mut near, mut reader) = client_pipe();
+    let good = hello();
+    near.write_all(b"this is not json\n").await.unwrap();
+    near.write_all(b"\n").await.unwrap();
+    near.write_all(&serde_json::to_vec(&good).unwrap())
+        .await
+        .unwrap();
+    near.write_all(b"\n").await.unwrap();
+
+    let fault = reader.next().await.unwrap().unwrap().unwrap_err();
+    assert_eq!(fault.id, None);
+    assert!(matches!(fault.error, RpcError::Parse(_)));
+    let reply = wire(&ServerMessage::from(fault));
+    assert_eq!(reply["error"]["code"], -32700);
+    assert_eq!(reply["id"], Value::Null);
+
+    // A blank line is not JSON either.
+    let blank = reader.next().await.unwrap().unwrap().unwrap_err();
+    assert!(matches!(blank.error, RpcError::Parse(_)));
+    assert_eq!(reader.next().await.unwrap().unwrap().unwrap(), good);
+}
+
+async fn fault_for(line: Value) -> Fault {
+    let (mut near, mut reader) = client_pipe();
+    near.write_all(format!("{line}\n").as_bytes())
+        .await
+        .unwrap();
+    let fault = reader.next().await.unwrap().unwrap().unwrap_err();
+    // Whatever the fault, the next message still arrives.
+    let good = hello();
+    near.write_all(&serde_json::to_vec(&good).unwrap())
+        .await
+        .unwrap();
+    near.write_all(b"\n").await.unwrap();
+    assert_eq!(reader.next().await.unwrap().unwrap().unwrap(), good);
+    fault
+}
+
+#[tokio::test]
+async fn invalid_params_name_the_request_and_keep_the_stream_usable() {
+    let id = Uuid::new_v4();
+    let fault = fault_for(json!({
+        "jsonrpc": "2.0", "id": id, "method": "attach", "params": {"since": 1}
+    }))
+    .await;
+    assert_eq!(fault.id, Some(id));
+    assert!(matches!(fault.error, RpcError::InvalidParams(_)));
+    let reply = wire(&ServerMessage::from(fault));
+    assert_eq!(reply["error"]["code"], -32602);
+    assert_eq!(reply["id"], json!(id));
+}
+
+#[tokio::test]
+async fn an_unknown_action_is_invalid_params() {
+    let fault = fault_for(json!({
+        "jsonrpc": "2.0", "id": Uuid::new_v4(), "method": "request",
+        "params": {"session_id": Uuid::new_v4(), "action": {"Explode": {}}}
+    }))
+    .await;
+    assert!(matches!(fault.error, RpcError::InvalidParams(_)));
+}
+
+#[tokio::test]
+async fn missing_params_are_invalid_params() {
+    let id = Uuid::new_v4();
+    let fault = fault_for(json!({"jsonrpc": "2.0", "id": id, "method": "git"})).await;
+    assert_eq!(fault.id, Some(id));
+    assert!(matches!(fault.error, RpcError::InvalidParams(_)));
+}
+
+#[tokio::test]
+async fn an_unknown_method_is_method_not_found() {
+    let id = Uuid::new_v4();
+    let fault =
+        fault_for(json!({"jsonrpc": "2.0", "id": id, "method": "explode", "params": {}})).await;
+    assert_eq!(fault.id, Some(id));
+    assert_eq!(fault.error, RpcError::MethodNotFound("explode".into()));
+    assert_eq!(wire(&ServerMessage::from(fault))["error"]["code"], -32601);
+}
+
+#[tokio::test]
+async fn a_message_that_is_not_json_rpc_2_is_an_invalid_request() {
+    let id = Uuid::new_v4();
+    let wrong_version = fault_for(json!({"jsonrpc": "1.0", "id": id, "method": "git"})).await;
+    assert_eq!(wrong_version.id, Some(id));
+    let no_id = fault_for(json!({"jsonrpc": "2.0", "method": "git", "params": {}})).await;
+    let not_an_object = fault_for(json!([1, 2])).await;
+    let not_a_uuid = fault_for(json!({"jsonrpc": "2.0", "id": 7, "method": "git"})).await;
+    for fault in [wrong_version, no_id, not_an_object, not_a_uuid] {
+        assert!(
+            matches!(fault.error, RpcError::InvalidRequest(_)),
+            "{fault:?}"
+        );
+        assert_eq!(wire(&ServerMessage::from(fault))["error"]["code"], -32600);
+    }
+}
+
+#[tokio::test]
+async fn a_line_that_is_not_utf8_ends_the_connection() {
+    let (mut near, mut reader) = client_pipe();
+    near.write_all(&[0xff, 0xfe, b'\n']).await.unwrap();
+    assert!(reader.next().await.is_err());
+}
+
+#[tokio::test]
+async fn the_client_reads_a_malformed_server_line_as_a_fault() {
+    let (mut near, far) = duplex(4096);
+    let mut reader = Reader::<_, ServerMessage>::new(far);
+    let id = Uuid::new_v4();
+    for line in [
+        json!({"jsonrpc": "2.0", "id": id}),
+        json!({"jsonrpc": "2.0", "id": id, "result": {"Teleport": {}}}),
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"session_id": id, "update": "Haunted"}}),
+        json!({"jsonrpc": "2.0", "method": "elsewhere", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": id, "error": {"code": 1, "message": "x"}}),
+    ] {
+        near.write_all(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+        assert!(reader.next().await.unwrap().unwrap().is_err(), "{line}");
+    }
+    let ok = ServerMessage::ok(id, ServerResult::Detached);
+    near.write_all(format!("{}\n", wire(&ok)).as_bytes())
+        .await
+        .unwrap();
+    assert!(reader.next().await.unwrap().unwrap().is_ok());
+}
+
+#[test]
+fn messages_use_the_documented_json_rpc_shapes() {
+    let id = RequestId::nil();
+    let session_id = Uuid::nil();
+    assert_eq!(
+        wire(&ClientMessage {
+            id,
+            call: ClientCall::Request(RequestParams {
+                session_id,
+                action: Action::SetMode("plan".into()),
+            }),
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "request",
+            "params": {"session_id": session_id, "action": {"SetMode": "plan"}},
+        })
+    );
+    assert_eq!(
+        wire(&ServerMessage::SessionUpdate {
+            session_id,
+            update: Update::Lagged,
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {"session_id": session_id, "update": "Lagged"},
+        })
+    );
+}
+
+#[test]
+fn the_method_list_matches_the_calls() {
+    let id = Uuid::nil();
+    let calls = [
+        ClientCall::Hello(HelloParams {
+            version: String::new(),
+        }),
+        ClientCall::Open(OpenParams {
+            start: OpenStart::New,
+            cwd: "/".into(),
+            env: BTreeMap::new(),
+        }),
+        ClientCall::Attach(AttachParams {
+            session_id: id,
+            since: None,
+        }),
+        ClientCall::Detach(DetachParams { session_id: id }),
+        ClientCall::Request(RequestParams {
+            session_id: id,
+            action: Action::SetMode(String::new()),
+        }),
+        ClientCall::Files(FilesParams {
+            session_id: id,
+            query: String::new(),
+        }),
+        ClientCall::Git(GitParams { session_id: id }),
+    ];
+    for call in calls {
+        let line = serde_json::to_string(&ClientMessage {
+            id,
+            call: call.clone(),
+        })
+        .unwrap();
+        assert_eq!(ClientMessage::parse(&line).unwrap().call, call, "{line}");
+    }
+}
+
+#[test]
+fn a_result_without_a_request_id_has_no_wire_form() {
+    let orphan = ServerMessage::Response {
+        id: None,
+        outcome: Ok(ServerResult::Detached),
+    };
+    assert!(serde_json::to_string(&orphan).is_err());
+}
+
+/// The one exchange read across versions: a Client of any version must read a daemon's refusal
+/// and a daemon must read any Client's `hello`. These literals change only with a decision.
+#[test]
+fn the_hello_request_and_the_version_mismatch_response_are_pinned() {
+    let id = "00000000-0000-0000-0000-000000000001";
+    let hello = r#"{"jsonrpc":"2.0","id":"00000000-0000-0000-0000-000000000001","method":"hello","params":{"version":"0.1.0"}}"#;
+    let sent = ClientMessage {
+        id: id.parse().unwrap(),
+        call: ClientCall::Hello(HelloParams {
+            version: "0.1.0".into(),
+        }),
+    };
+    assert_eq!(serde_json::to_string(&sent).unwrap(), hello);
+    assert_eq!(ClientMessage::parse(hello).unwrap(), sent);
+
+    let refusal = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": -32000,
+            "message": "the daemon is version 0.0.9 (pid 7)",
+            "data": {"VersionMismatch": {"daemon_version": "0.0.9", "pid": 7}},
+        },
+    });
+    let mismatch = RpcError::Server(ServerError::VersionMismatch {
+        daemon_version: "0.0.9".into(),
+        pid: 7,
+    });
+    let answered = ServerMessage::error(Some(id.parse().unwrap()), mismatch.clone());
+    assert_eq!(wire(&answered), refusal);
+    let ServerMessage::Response { id: got, outcome } =
+        ServerMessage::parse(&refusal.to_string()).unwrap()
+    else {
+        panic!("expected a response");
+    };
+    assert_eq!(
+        (got, outcome.unwrap_err()),
+        (Some(id.parse().unwrap()), mismatch)
+    );
+}

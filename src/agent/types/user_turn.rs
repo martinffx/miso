@@ -216,6 +216,7 @@ pub struct SkillRequest {
 
 /// A user message arriving at the agent command boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub struct UserMessage {
     pub content: String,
     pub skill_request: Option<SkillRequest>,

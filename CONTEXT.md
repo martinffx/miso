@@ -24,6 +24,18 @@ _Avoid_: Bot, model, LLM when referring to the whole workflow; UI, product.
 The single long-running Miso process that hosts the Agent and every Live Session, shared by all Clients. Every stop of the Daemon is treated as a crash.
 _Avoid_: Server process, backend, service.
 
+**Host**:
+The process-wide state shared by every root Session a process runs: config, auth, Providers and Modes.
+_Avoid_: Server, global state.
+
+**Session Registry**:
+The Host's table of live root Sessions. It joins a Client to a root by id or starts one, and stops a root once no Client is attached to it and nothing in it is executing (a call parked on an approval or a question is not executing).
+_Avoid_: Session manager, session pool.
+
+**Attached**:
+A Client's hold on one live root Session, taken by opening it and given up by dropping it or by moving to a new Session (`/new`), which leaves any other Client on the old one.
+_Avoid_: Connection, subscription.
+
 **Client**:
 An interface that drives Sessions through the Protocol, such as the terminal UI or an editor through ACP. A Client shows a replica of what it reads and never writes a Session.
 _Avoid_: Miso (the product); UI when the interface is not the terminal one.

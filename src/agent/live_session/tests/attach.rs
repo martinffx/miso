@@ -43,6 +43,7 @@ async fn apply_updates(client: &mut Session, attached: &mut Attachment) -> Vec<S
                 }
             }
             SessionUpdate::Delta { delta, .. } => *client = client.stream(delta).unwrap(),
+            SessionUpdate::Live { .. } => {}
         }
         got.push(update);
     }
@@ -81,6 +82,7 @@ async fn attach_none_gives_a_snapshot_then_committed_lines_and_deltas() {
         .map(|update| match update {
             SessionUpdate::Committed(_) => "lines",
             SessionUpdate::Delta { .. } => "delta",
+            SessionUpdate::Live { .. } => "live",
         })
         .collect();
     assert_eq!(shape, ["lines", "lines", "delta", "delta", "delta"]);
@@ -107,11 +109,9 @@ async fn attach_since_returns_exactly_the_later_lines_and_drops_the_overlap() {
     };
     assert_eq!(seqs(lines), seqs(&all[after_first as usize..]));
 
-    // A commit racing the attach reaches the receiver once, even if the start also read it.
+    // A commit after the attach reaches the receiver once.
     commit_turn(&mut live, "four");
     let newest = logged(&live).await;
-    let overlap: Vec<_> = newest[all.len() - 1..].to_vec();
-    live.updates.send(SessionUpdate::Committed(overlap));
     let mut got = Vec::new();
     while let Ok(update) =
         tokio::time::timeout(std::time::Duration::from_millis(50), attached.recv()).await
@@ -141,7 +141,7 @@ async fn attach_with_a_future_seq_returns_a_snapshot() {
 
 #[tokio::test]
 async fn a_root_with_no_log_attaches_at_seq_zero() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, live, _view) = new_live();
     let attached = live.attach(None).await.unwrap();
     assert!(matches!(attached.start, Start::Snapshot { seq: 0, .. }));
     let attached = live.attach(Some(0)).await.unwrap();
@@ -334,4 +334,130 @@ async fn a_follower_receives_tool_progress_as_a_delta_and_can_apply_it() {
             .map(|progress| progress.text.as_str()),
         Some("working")
     );
+}
+
+/// Moves `live` into a task that never polls it again, as a loop does while it awaits something
+/// else (a provider switch resolving). Dropping the returned task ends it.
+fn park(live: LiveSession) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let _held = live;
+        std::future::pending::<()>().await;
+    })
+}
+
+#[tokio::test]
+async fn a_feed_handle_attaches_while_the_live_session_is_held_by_a_suspended_loop() {
+    let (_dir, mut live, _view) = new_live();
+    commit_turn(&mut live, "first");
+    let feed = live.feed_handle();
+    let written = logged(&live).await.len() as u64;
+    let before_request = live.session().clone();
+    let (reply, _receiver) = ReplySender::channel();
+    assert!(live.begin_request(uuid::Uuid::new_v4(), reply));
+    commit_turn(&mut live, "held by the open request");
+    let parked = park(live);
+
+    let attached = tokio::time::timeout(std::time::Duration::from_secs(5), feed.attach(None))
+        .await
+        .expect("attach does not wait for the loop")
+        .unwrap();
+
+    let Start::Snapshot { seq, session } = &attached.start else {
+        panic!("expected a snapshot");
+    };
+    assert_eq!(
+        *seq, written,
+        "the held request's lines are not written yet"
+    );
+    assert!(
+        session.same(&before_request),
+        "the Session before the request"
+    );
+    parked.abort();
+}
+
+#[tokio::test]
+async fn a_feed_handle_follows_what_the_live_session_writes_after_it() {
+    let (_dir, mut live, _view) = new_live();
+    let feed = live.feed_handle();
+    let mut attached = feed.attach(None).await.unwrap();
+    assert!(matches!(attached.start, Start::Snapshot { seq: 0, .. }));
+
+    commit_turn(&mut live, "first");
+    let again = feed.attach(None).await.unwrap();
+
+    let Some(SessionUpdate::Committed(lines)) = attached.recv().await.unwrap() else {
+        panic!("expected the lines");
+    };
+    let Start::Snapshot { seq, session } = &again.start else {
+        panic!("expected a snapshot");
+    };
+    assert_eq!(*seq, lines.last().unwrap().seq);
+    assert!(session.same(live.session()));
+}
+
+#[tokio::test]
+async fn a_feed_handle_reads_the_lines_after_a_seq_from_the_log() {
+    let (_dir, mut live, _view) = new_live();
+    commit_turn(&mut live, "one");
+    let after_first = logged(&live).await.len() as u64;
+    commit_turn(&mut live, "two");
+    let all = logged(&live).await;
+    let feed = live.feed_handle();
+    let parked = park(live);
+
+    let attached = feed.attach(Some(after_first)).await.unwrap();
+
+    let Start::Events(lines) = &attached.start else {
+        panic!("expected events");
+    };
+    assert_eq!(seqs(lines), seqs(&all[after_first as usize..]));
+    parked.abort();
+}
+
+#[tokio::test]
+async fn a_feed_handle_follows_the_fresh_session_after_a_new_session() {
+    let (_dir, mut live, _view) = new_live();
+    commit_turn(&mut live, "old");
+    let feed = live.feed_handle();
+    let mut old = feed.attach(None).await.unwrap();
+
+    let settings = live.session().settings().clone();
+    live.begin_new_session(settings).await;
+
+    assert!(old.recv().await.unwrap().is_none(), "the old feed ended");
+    let next = feed.attach(None).await.unwrap();
+    assert_eq!(next.session_id, live.session().id());
+    assert!(matches!(next.start, Start::Snapshot { seq: 0, .. }));
+}
+
+#[tokio::test]
+async fn an_emitted_live_change_reaches_a_follower_after_the_lines_it_followed() {
+    use crate::agent::types::LiveChange;
+    let (_dir, mut live, _view) = new_live();
+    let mut attached = live.attach(None).await.unwrap();
+
+    live.change(|draft| {
+        add_finished_user_turn(draft, "first");
+        draft.emit(LiveChange::Mode("plan".into()));
+    });
+    live.change(|draft| draft.emit(LiveChange::Mode("plan".into())));
+
+    let last_line = *logged(&live).await.last().map(|l| &l.seq).unwrap();
+    let got = apply_updates(&mut Session::default(), &mut attached).await;
+    let shape: Vec<&str> = got
+        .iter()
+        .map(|update| match update {
+            SessionUpdate::Committed(_) => "lines",
+            SessionUpdate::Live { .. } => "live",
+            SessionUpdate::Delta { .. } => "delta",
+        })
+        .collect();
+    assert_eq!(shape[0], "lines");
+    assert!(shape[1..].iter().all(|kind| *kind == "live"));
+    let SessionUpdate::Live { after_seq, change } = &got[1] else {
+        panic!("expected the live change");
+    };
+    assert_eq!(*after_seq, last_line);
+    assert!(matches!(change, LiveChange::Mode(mode) if mode == "plan"));
 }

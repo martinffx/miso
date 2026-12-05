@@ -334,7 +334,11 @@ async fn configured_read_roots_reach_the_read_tool() {
     let workspace = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();
     std::fs::write(other.path().join("notes.txt"), "from another repo").unwrap();
-    let root = ReadRoot::try_from(other.path().display().to_string()).unwrap();
+    let root = ReadRoot::resolve(
+        other.path().display().to_string(),
+        &crate::project::ClientEnv::default(),
+    )
+    .unwrap();
     let registry = crate::agent::tools::runtime_tools(
         workspace.path().to_path_buf(),
         "/bin/sh".into(),

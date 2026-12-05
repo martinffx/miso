@@ -80,6 +80,9 @@ pub(super) struct LoopHarness {
     /// What the loop's Live Session publishes.
     view: Option<SessionView>,
     flush: FlushHandle,
+    /// Follows the loop's Live Session without a command to the loop.
+    #[cfg(feature = "daemon")]
+    pub(super) feed: crate::agent::live_session::attach::FeedHandle,
     commands: mpsc::UnboundedSender<Command>,
     run: JoinHandle<Result<Session, AgentError>>,
     /// Providers the child resolver was asked for, in launch order.
@@ -439,6 +442,8 @@ impl LoopHarness {
             runtime.change(|draft| draft.live_mut().set_config(Arc::new(state)));
         }
         let flush = runtime.flush_handle();
+        #[cfg(feature = "daemon")]
+        let feed = runtime.feed_handle();
         let session = view.observe();
         let root = session.id();
         let child_shell_rules = rules
@@ -485,10 +490,16 @@ impl LoopHarness {
             .unwrap();
         registry.register_all(tools).unwrap();
         let (commands, input) = mpsc::unbounded_channel();
+        // Like a Host, which follows the one config owner its roots share.
+        let config =
+            runtime.session().live().config().map(|state| {
+                crate::agent::config_owner::ConfigOwner::new((**state).clone()).follow()
+            });
         let run = tokio::spawn(run_agent_loop(LoopConfig {
             settings,
             skills,
             wiring: LoopWiring {
+                config,
                 catalog: Some(catalog),
                 subagents: Some(children),
                 rules,
@@ -504,6 +515,8 @@ impl LoopHarness {
             id: root,
             view: Some(view),
             flush,
+            #[cfg(feature = "daemon")]
+            feed,
             commands,
             run,
             requested_providers,
@@ -556,6 +569,8 @@ impl LoopHarness {
         let id = session.id();
         let (runtime, session_view) = LiveSession::start_child(store.clone(), session).unwrap();
         let flush = runtime.flush_handle();
+        #[cfg(feature = "daemon")]
+        let feed = runtime.feed_handle();
         let mut registry = ToolRegistry::default();
         registry.register_all(tools).unwrap();
         let settings = crate::agent::definitions::ChildSettings {
@@ -582,6 +597,8 @@ impl LoopHarness {
             id,
             view: Some(session_view),
             flush,
+            #[cfg(feature = "daemon")]
+            feed,
             commands,
             run,
             requested_providers: Arc::default(),

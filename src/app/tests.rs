@@ -1,7 +1,8 @@
 use super::*;
-use crate::agent::live_session::StartupSessionMode;
+use crate::agent::live_session::{LiveSession, StartupSessionMode};
 use crate::agent::protocol::{Action, Command};
 use crate::auth::SecretValue;
+use crate::config::ToolLimits;
 use crate::project::{ClientEnv, UserPaths};
 use crate::provider::openai::OpenAiProvider;
 use std::num::NonZeroUsize;
@@ -64,29 +65,38 @@ impl Launched {
         resolve(self._tmp.path(), &self.launch, StartupSessionMode::New)
     }
 
-    fn agent(&self) -> MisoAgent {
+    fn agent(&self) -> Root {
         self.agent_with(PromptModeRegistry::built_in(), "code")
     }
 
-    fn agent_with(&self, modes: PromptModeRegistry, mode_id: &str) -> MisoAgent {
-        MisoAgent::new(
-            ActiveProvider::OpenAi(
-                OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
-            ),
-            CallSettings::default(),
-            self.startup(),
-            modes,
-            mode_id.to_string(),
-            ToolLimits::default(),
-            ShellRules::default(),
-            Vec::new(),
-            crate::config::OPENAI_API_KEY_PROVIDER.into(),
-            PathBuf::from("/unused/auth.json"),
-            4,
-            config_state(),
-        )
-        .unwrap()
+    fn agent_with(&self, modes: PromptModeRegistry, mode_id: &str) -> Root {
+        let config = Config {
+            mode: mode_id.to_string(),
+            ..Config::default()
+        };
+        start_root(self.startup(), CallSettings::default(), &config, modes)
     }
+}
+
+/// A Host for `config` and `modes` that starts one root in `startup`.
+fn start_root(
+    startup: Startup,
+    settings: CallSettings,
+    config: &Config,
+    modes: PromptModeRegistry,
+) -> Root {
+    let provider = Arc::new(ActiveProvider::OpenAi(
+        OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
+    ));
+    Host::new(HostInputs {
+        config,
+        prompt_modes: modes,
+        auth_path: PathBuf::from("/unused/auth.json"),
+        config_state: config_state(),
+        provider: provider.clone(),
+    })
+    .start_root(startup, settings, provider)
+    .unwrap()
 }
 
 /// Signals are process-wide, so the tests that raise them must not overlap.
@@ -505,21 +515,12 @@ fn miso_agent_uses_configured_call_settings() {
         reasoning_effort: Some(crate::agent::types::Effort::High),
     };
 
-    let agent = MisoAgent::new(
-        ActiveProvider::OpenAi(OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap()),
-        settings,
+    let agent = start_root(
         startup.startup(),
+        settings,
+        &Config::default(),
         PromptModeRegistry::built_in(),
-        "code".to_string(),
-        ToolLimits::default(),
-        ShellRules::default(),
-        Vec::new(),
-        crate::config::OPENAI_API_KEY_PROVIDER.into(),
-        PathBuf::from("/unused/auth.json"),
-        4,
-        config_state(),
-    )
-    .unwrap();
+    );
 
     assert_eq!(
         agent.initial_settings.model,
@@ -549,7 +550,7 @@ fn miso_agent_stores_configured_prompt_modes() {
 }
 
 /// Runs the `read` tool of `agent` on `path` and returns its text.
-async fn read_through(agent: &MisoAgent, path: &str) -> String {
+async fn read_through(agent: &Root, path: &str) -> String {
     let registry = agent.tool_registry().unwrap();
     let arguments = serde_json::json!({ "path": path });
     let tool = registry.lookup("read", &arguments, "code").unwrap();
@@ -593,21 +594,12 @@ async fn a_resumed_session_runs_in_its_stored_root_not_the_launch_directory() {
     drop(live);
 
     let resumed = resolve(&base, &b, StartupSessionMode::Resume(id));
-    let agent = MisoAgent::new(
-        ActiveProvider::OpenAi(OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap()),
-        CallSettings::default(),
+    let agent = start_root(
         resumed,
+        CallSettings::default(),
+        &Config::default(),
         PromptModeRegistry::built_in(),
-        "code".to_string(),
-        ToolLimits::default(),
-        ShellRules::default(),
-        Vec::new(),
-        crate::config::OPENAI_API_KEY_PROVIDER.into(),
-        PathBuf::from("/unused/auth.json"),
-        4,
-        config_state(),
-    )
-    .unwrap();
+    );
 
     assert_eq!(agent.context.origin.workspace_root(), a);
     assert_eq!(read_through(&agent, "only-in-a.txt").await, "1: from a");

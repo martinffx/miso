@@ -79,7 +79,10 @@ fn read_roots_keep_their_text_and_resolve_to_existing_directories_only() {
     assert_eq!(config.permissions.read_roots.len(), 3);
 
     // A stale or relative entry is skipped, not fatal.
-    let roots = ReadRoot::resolve_all(&config.permissions.read_roots);
+    let roots = ReadRoot::resolve_all(
+        &config.permissions.read_roots,
+        &crate::project::ClientEnv::capture(),
+    );
     assert_eq!(roots.len(), 1);
     assert_eq!(roots[0].path(), std::fs::canonicalize(dir.path()).unwrap());
 

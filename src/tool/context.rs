@@ -102,6 +102,7 @@ impl GateRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub struct ToolProgress {
     pub text: String,
     pub data: Option<Box<Value>>,
@@ -373,5 +374,35 @@ mod tests {
             serde_json::from_value::<ApprovalRequest>(json).unwrap(),
             shell
         );
+    }
+}
+
+#[cfg(all(test, feature = "daemon"))]
+mod wire_tests {
+    use super::*;
+
+    #[test]
+    fn tool_progress_round_trips() {
+        for progress in [
+            ToolProgress {
+                text: "running".into(),
+                data: None,
+            },
+            ToolProgress {
+                text: "50%".into(),
+                data: Some(Box::new(serde_json::json!({"done": [1, 2]}))),
+            },
+        ] {
+            let wire = serde_json::to_string(&progress).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ToolProgress>(&wire).unwrap(),
+                progress
+            );
+        }
+    }
+
+    #[test]
+    fn tool_progress_without_text_is_rejected() {
+        assert!(serde_json::from_str::<ToolProgress>(r#"{"data":null}"#).is_err());
     }
 }
