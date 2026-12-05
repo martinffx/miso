@@ -671,7 +671,7 @@ async fn begin_fresh_session(
     drain_children(role.root_subagents_mut(), live, rules).await?;
     live.resume_request(suspended);
     // Beginning the new Session settles the request, so its outcome is recorded first.
-    live.record_outcome(Outcome::NewSession);
+    live.record_outcome(Outcome::NewSession { session_id: None });
     live.begin_new_session(settings.clone()).await;
     activate_session_rules(rules, live.session());
     Ok(())

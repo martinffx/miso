@@ -1,0 +1,257 @@
+//! What the daemon's tests share: a scripted model behind a mock HTTP server, and a registry over
+//! a temp user directory that serves it. Each test module adds only its own extras to `Fixture`.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
+
+use serde_json::json;
+use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+use super::host::{Host, HostInputs};
+use super::sessions::{Attached, SessionRegistry};
+use crate::agent::live_session::attach::Start;
+use crate::agent::types::{Session, TurnStatus};
+use crate::auth::SecretValue;
+use crate::config::{Config, ConfigState};
+use crate::project::UserPaths;
+use crate::prompt::PromptModeRegistry;
+use crate::provider::factory::ActiveProvider;
+use crate::provider::openai::OpenAiProvider;
+
+/// A gate the test opens to let the model answer. A closed gate holds the mock server's answer,
+/// so what the test looks at stays in progress until it chooses to end it. A gate nobody opens
+/// lets go after ten seconds, so a failed test ends instead of hanging.
+#[derive(Clone)]
+pub(super) struct Gate(Arc<(Mutex<bool>, Condvar)>);
+
+impl Gate {
+    pub(super) fn closed() -> Self {
+        Self(Arc::new((Mutex::new(false), Condvar::new())))
+    }
+
+    pub(super) fn opened() -> Self {
+        let gate = Self::closed();
+        gate.open();
+        gate
+    }
+
+    pub(super) fn open(&self) {
+        let (open, wake) = &*self.0;
+        *open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        wake.notify_all();
+    }
+
+    /// Blocks the calling thread, which is the mock server's own and nothing else's.
+    fn wait(&self) {
+        let (open, wake) = &*self.0;
+        let guard = open.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(
+            wake.wait_timeout_while(guard, Duration::from_secs(10), |open| !*open)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+}
+
+/// What the model answers, whenever it is asked.
+pub(super) enum Script {
+    /// A reply after `delay`, so a turn is still running while the test acts.
+    Text { text: &'static str, delay: Duration },
+    /// A shell call that needs the user's approval.
+    ShellCall,
+    /// The first request asks to run a command that prints, then waits until a file named
+    /// `release` exists in the Launch Directory; every later one answers "done".
+    HeldShell,
+    /// The first request spawns a child; every later one, the child's included, answers once the
+    /// gate opens, so the child is running until the test lets it end.
+    SpawnChild(Gate),
+    /// One answer made of thousands of streamed chunks.
+    Flood,
+}
+
+pub(super) fn instant(text: &'static str) -> Script {
+    Script::Text {
+        text,
+        delay: Duration::ZERO,
+    }
+}
+
+fn stream(events: Vec<serde_json::Value>) -> String {
+    events
+        .into_iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect()
+}
+
+fn function_call(id: &str, name: &str, arguments: serde_json::Value) -> Vec<serde_json::Value> {
+    vec![
+        json!({"type": "response.output_item.added", "item": {
+            "type": "function_call", "id": id, "call_id": id, "name": name}}),
+        json!({"type": "response.output_item.done", "item": {
+            "type": "function_call", "id": id, "arguments": arguments.to_string()}}),
+        json!({"type": "response.completed"}),
+    ]
+}
+
+fn text(text: &str) -> Vec<serde_json::Value> {
+    vec![
+        json!({"type": "response.output_text.delta", "delta": text}),
+        json!({"type": "response.completed"}),
+    ]
+}
+
+async fn model(script: Script) -> MockServer {
+    let server = MockServer::start().await;
+    let requests = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            let first = requests.fetch_add(1, Ordering::SeqCst) == 0;
+            let (events, delay) = match &script {
+                Script::HeldShell if first => (
+                    function_call(
+                        "call",
+                        "shell",
+                        json!({
+                            "command": "echo hi; until [ -e release ]; do sleep 0.05; done",
+                            "timeout_ms": 20000,
+                        }),
+                    ),
+                    Duration::ZERO,
+                ),
+                Script::HeldShell => (text("done"), Duration::ZERO),
+                Script::SpawnChild(_) if first => (
+                    function_call(
+                        "spawn",
+                        "spawn_agent",
+                        json!({"description": "look", "prompt": "look around"}),
+                    ),
+                    Duration::ZERO,
+                ),
+                Script::SpawnChild(gate) => {
+                    gate.wait();
+                    (text("done"), Duration::ZERO)
+                }
+                Script::Flood => (
+                    (0..3000)
+                        .map(|_| json!({"type": "response.output_text.delta", "delta": "x"}))
+                        .chain([json!({"type": "response.completed"})])
+                        .collect(),
+                    Duration::ZERO,
+                ),
+                Script::Text { text: said, delay } => (text(said), *delay),
+                Script::ShellCall => (
+                    function_call(
+                        "call",
+                        "shell",
+                        json!({"command": "touch parked.txt", "timeout_ms": 5000}),
+                    ),
+                    Duration::ZERO,
+                ),
+            };
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(stream(events))
+                .set_delay(delay)
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A registry over a temp user directory, whose model is a `Script`.
+pub(super) struct Fixture {
+    pub(super) tmp: tempfile::TempDir,
+    pub(super) model: MockServer,
+    pub(super) registry: SessionRegistry,
+}
+
+impl Fixture {
+    pub(super) async fn new(script: Script) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let model = model(script).await;
+        let config_path = tmp.path().join("miso.toml");
+        let provider = Arc::new(ActiveProvider::OpenAi(
+            OpenAiProvider::for_api_key_at(SecretValue::from("sk-test"), model.uri()).unwrap(),
+        ));
+        let host = Host::new(HostInputs {
+            config: &Config::default(),
+            prompt_modes: PromptModeRegistry::built_in(),
+            auth_path: tmp.path().join("auth.json"),
+            config_state: ConfigState::for_test(Default::default(), &config_path),
+            provider,
+        });
+        let registry = SessionRegistry::new(
+            host,
+            tmp.path().join("state"),
+            UserPaths {
+                config_path,
+                home: None,
+            },
+        );
+        Self {
+            tmp,
+            model,
+            registry,
+        }
+    }
+
+    pub(super) fn launch(&self) -> PathBuf {
+        let dir = self.tmp.path().join("work");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    pub(super) fn roots(&self) -> Vec<uuid::Uuid> {
+        self.registry.live_roots()
+    }
+
+    /// Ends a test: waits until every root has let go of its Session Log, so the directory is not
+    /// removed under a loop that is still closing.
+    pub(super) async fn settle(self) {
+        eventually("every root stops", || self.roots().is_empty()).await;
+    }
+}
+
+/// The Session as the Client following the root sees it.
+pub(super) async fn snapshot(attached: &Attached) -> Session {
+    match attached.feed().attach(None).await.unwrap().start {
+        Start::Snapshot { session, .. } => *session,
+        Start::Events(_) => unreachable!("a feed attached with no seq starts from a snapshot"),
+    }
+}
+
+/// Waits until the root's Session satisfies `pred`.
+pub(super) async fn until_session(attached: &Attached, pred: impl Fn(&Session) -> bool) -> Session {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let session = snapshot(attached).await;
+            if pred(&session) {
+                return session;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the root's Session reaches the state")
+}
+
+/// Waits until `pred` holds, polling.
+pub(super) async fn eventually(what: &str, pred: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !pred() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
+}
+
+/// Whether an Assistant Turn finalized with `text` in its answer.
+pub(super) fn answered(session: &Session, text: &str) -> bool {
+    session.turns().iter().any(|turn| {
+        turn.as_assistant().is_some_and(|assistant| {
+            assistant.status() == TurnStatus::Finalized && assistant.response_text().contains(text)
+        })
+    })
+}

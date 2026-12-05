@@ -206,7 +206,7 @@ A change to a Session's live state (mode, config, error, preparation failures, a
 _Avoid_: Session Event, Live Delta.
 
 **Feed**:
-What a Live Session sends to those following it: the lines it writes, its Live Deltas and its Live Changes, after a snapshot or the lines they missed. A Feed Handle reaches it without a command to the loop that owns the Live Session, so following works while that loop is busy.
+What a Live Session sends to those following it: the lines it writes, its Live Deltas and its Live Changes, after a snapshot or the lines they missed. A Feed Handle reaches it without a command to the loop that owns the Live Session, so following works while that loop is busy. A follower that falls too far behind is told it lagged and starts again from a snapshot.
 _Avoid_: Subscription, stream (a provider's).
 
 **Config Owner**:
@@ -234,7 +234,7 @@ The Agent's one answer to a request: Accepted (it took effect, and may carry an 
 _Avoid_: response, ack.
 
 **Outcome**:
-What an accepted request became, for the Client that sent it: a submission's User Turn, a New Session, exit, the provider list or Config Panel, or the User Turns a Cancel restored.
+What an accepted request became, for the Client that sent it: a submission's User Turn, a New Session (from the Daemon, naming the root opened for the caller), exit, the provider list or Config Panel, or the User Turns a Cancel restored.
 _Avoid_: result.
 
 **Rejection**:

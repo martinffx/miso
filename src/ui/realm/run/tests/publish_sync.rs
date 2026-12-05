@@ -22,7 +22,7 @@ fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer(
     model.publish_unsynced(fresh.clone());
     rx.reply_to_submission(
         id,
-        crate::ui::store::test_support::accepted(Outcome::NewSession),
+        crate::ui::store::test_support::accepted(Outcome::NewSession { session_id: None }),
     );
     model.observe_session();
 
@@ -269,7 +269,7 @@ fn builtin_providers_config_exit_and_clear_act_exactly_once() {
     // /clear clears the draft once; what the user types afterwards stays.
     let (mut model, mut rx) = sink_model();
     let id = submit_pasted(&mut model, &mut rx, "/clear");
-    model.accept_submission(&rx, id, Outcome::NewSession);
+    model.accept_submission(&rx, id, Outcome::NewSession { session_id: None });
     assert_eq!(model.composer_text(), "");
     type_text(&mut model, "fresh");
     republish_unrelated(&mut model, 3);

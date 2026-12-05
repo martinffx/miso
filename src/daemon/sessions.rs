@@ -283,6 +283,16 @@ impl Attached {
         self.seat.0.feed.clone()
     }
 
+    /// The Session Store the root's Session Log, and its children's, live in.
+    pub(crate) fn store(&self) -> SessionStore {
+        let context = self.context();
+        SessionStore::from_config_root(
+            self.registry.0.store_root.clone(),
+            context.project.clone(),
+            context.origin.clone(),
+        )
+    }
+
     /// Sends `command` to the root's loop. If the loop has ended the command is dropped, with its
     /// reply sender, so whoever waits on the reply sees it closed.
     pub(crate) fn send(&self, command: Command) -> Result<(), RootEnded> {
