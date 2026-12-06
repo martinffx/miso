@@ -75,6 +75,10 @@ pub(super) enum Script {
         child: Duration,
         continuation: Duration,
     },
+    /// The root's first request spawns a background child, its second is a shell call that
+    /// needs approval, and every later one answers "root answer"; the child answers
+    /// "child done" after `child`, so it can end while the root is parked on the approval.
+    ParkedWithChild { child: Duration },
     /// One answer made of thousands of streamed chunks.
     Flood,
 }
@@ -141,6 +145,30 @@ async fn model(script: Script) -> MockServer {
                         ),
                         1 => (text("root answer"), *continuation),
                         _ => (text("root answer"), Duration::from_millis(300)),
+                    }
+                }
+                Script::ParkedWithChild { child } if is_child_request(request) => {
+                    (text("child done"), *child)
+                }
+                Script::ParkedWithChild { .. } => {
+                    match root_requests.fetch_add(1, Ordering::SeqCst) {
+                        0 => (
+                            function_call(
+                                "spawn",
+                                "spawn_agent",
+                                json!({"description": "look", "prompt": "look around"}),
+                            ),
+                            Duration::ZERO,
+                        ),
+                        1 => (
+                            function_call(
+                                "call",
+                                "shell",
+                                json!({"command": "touch parked.txt", "timeout_ms": 5000}),
+                            ),
+                            Duration::ZERO,
+                        ),
+                        _ => (text("root answer"), Duration::ZERO),
                     }
                 }
                 Script::HeldShell if first => (

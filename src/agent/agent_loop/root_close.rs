@@ -1,9 +1,9 @@
 //! A daemon root's close: the loop decides when it has nothing left to do and no Client holds it.
 //!
 //! Only the loop sees all of it. A rule computed from the Session in another task cannot see the
-//! loop's private Wake signal, its start latch or its command queue, so it could close a root
-//! between a child's result being imported and sent, or between a turn ending and the next call
-//! selecting a woken result. The registry only confirms the decision, under its own lock.
+//! loop's private start latch or its command queue, so it could close a root between a turn
+//! ending and the next call starting. The registry only confirms the decision, under its own
+//! lock.
 #![cfg_attr(
     not(test),
     expect(
@@ -12,9 +12,7 @@
     )
 )]
 
-use super::LoopRole;
 use super::provider_call::{CallStage, ProviderCall};
-use super::root_subagents::{ChildSignal, RootSubagents};
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::Command;
 use tokio::sync::{mpsc, watch};
@@ -36,22 +34,19 @@ impl RootClose {
     }
 
     /// Whether the root has nothing left to do and nothing holds it: no Client, provider call,
-    /// woken child result, queued command or executing work, and the registry agrees. Checked
-    /// after the loop had its chance to start a call, so a start latch it could not act on holds
+    /// queued command or executing work, and the registry agrees. Checked after the loop had its
+    /// chance to start a call, so a start latch or a child's Wake it could not act on holds
     /// nothing; a running tool is executing, while a call parked on an approval or a question is
-    /// not, so a parked root closes. When it is true the
-    /// registry has marked the root Closing, so the loop must now stop and end.
+    /// not, so a parked root closes. When it is true the registry has marked the root Closing, so
+    /// the loop must now stop and end.
     pub(super) fn ready(
         &mut self,
-        role: &LoopRole,
         live: &LiveSession,
         call: &ProviderCall,
         commands: &mpsc::UnboundedReceiver<Command>,
     ) -> bool {
-        let woken = role.root_subagents().map(RootSubagents::signal) == Some(ChildSignal::Wake);
         *self.seats.borrow() == 0
             && call.stage() == CallStage::Idle
-            && !woken
             && commands.is_empty()
             && !live.session().is_executing()
             && (self.handshake)()

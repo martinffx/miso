@@ -5,7 +5,7 @@ use super::{
 impl Session {
     /// Whether this Session has work in progress that should not be cut off, which is what holds
     /// a root live with no Client attached. The root's loop evaluates it together with its own
-    /// state (the start latch, a child's Wake signal, the queued commands). Counted:
+    /// state (the start latch, the queued commands). Counted:
     /// - a User Turn that is Pending, Materializing or Submitting;
     /// - a Streaming Assistant Turn, or one awaiting its tool responses with no open call, or an
     ///   open call that is neither awaiting approval nor an asked question;
