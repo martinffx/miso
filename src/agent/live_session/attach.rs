@@ -378,10 +378,6 @@ impl LiveSession {
         self.feed.followers = strong;
     }
 
-    pub(super) fn broadcast_delta(&self, delta: &LiveDelta) {
-        self.broadcast_update(&DraftUpdate::Delta(delta.clone()));
-    }
-
     /// Sends one streaming or live change after the last written line.
     pub(super) fn broadcast_update(&self, update: &DraftUpdate) {
         let after_seq = self.written_seq();
