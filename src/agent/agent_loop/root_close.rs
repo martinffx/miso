@@ -5,7 +5,7 @@
 //! between a child's result being imported and sent, or between a turn ending and the next call
 //! selecting a woken result. The registry only confirms the decision, under its own lock.
 #![cfg_attr(
-    not(all(test, feature = "daemon")),
+    not(test),
     expect(
         dead_code,
         reason = "only the daemon's registry builds a RootClose, and it is not yet wired"

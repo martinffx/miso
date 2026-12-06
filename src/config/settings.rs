@@ -272,6 +272,7 @@ impl ConfigState {
     }
 }
 
+#[cfg(feature = "daemon")]
 impl ConfigState {
     /// The model a new root starts from when none is stored: the Env Lock's, else the Saved
     /// Default.

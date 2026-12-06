@@ -289,6 +289,7 @@ async fn only_a_finished_event_settles_a_listed_child() {
         !listed_child_settled(&live, child.id()),
         "a Session event leaves the listed child unsettled"
     );
+    #[cfg(feature = "daemon")]
     assert!(
         live.session().is_executing(),
         "so the unimported result still holds the root"
@@ -327,6 +328,7 @@ async fn a_child_that_finishes_with_an_error_settles_failed_and_stops_holding_th
         &rules,
     )
     .unwrap();
+    #[cfg(feature = "daemon")]
     assert!(
         live.session().is_executing(),
         "the unsettled child holds the root"
@@ -350,6 +352,7 @@ async fn a_child_that_finishes_with_an_error_settles_failed_and_stops_holding_th
     };
     assert!(error.contains("loop broke"));
     assert!(incomplete_response.is_empty());
+    #[cfg(feature = "daemon")]
     assert!(!session.is_executing(), "nothing holds the root any more");
 }
 

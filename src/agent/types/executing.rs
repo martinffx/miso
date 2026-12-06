@@ -1,0 +1,67 @@
+use super::{
+    AssistantTurn, Item, ItemId, Session, ToolItemStatus, Turn, TurnStatus, UserTurnStatus,
+};
+
+impl Session {
+    /// Whether this Session has work in progress that should not be cut off, which is what holds
+    /// a root live with no Client attached. The root's loop evaluates it together with its own
+    /// state (the start latch, a child's Wake signal, the queued commands). Counted:
+    /// - a User Turn that is Pending, Materializing or Submitting;
+    /// - a Streaming Assistant Turn, or one awaiting its tool responses with no open call, or an
+    ///   open call that is neither awaiting approval nor an asked question;
+    /// - a Delegated Result whose delivery is Submitting;
+    /// - a listed child whose run is unsettled, unless it is parked (it has an open assistant
+    ///   turn and nothing in it is executing).
+    ///
+    /// Not counted: a Pending Delegated Result, because a delivery that fails before acceptance
+    /// keeps it Pending with nothing to retry it; a Summary; a Ready User Turn, for the same
+    /// reason; and a call parked on an approval or a question, since nothing proceeds until a
+    /// Client answers.
+    pub(crate) fn is_executing(&self) -> bool {
+        let asked: std::collections::HashSet<ItemId> = self
+            .asked_questions()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        self.turns.iter().any(|turn| match &**turn {
+            Turn::User(user) => matches!(
+                user.status(),
+                UserTurnStatus::Pending
+                    | UserTurnStatus::Materializing
+                    | UserTurnStatus::Submitting
+            ),
+            Turn::Assistant(assistant) => Self::assistant_executing(assistant, &asked),
+            Turn::DelegatedResult(_) | Turn::Summary(_) => false,
+        }) || self.has_submitting_child_results()
+            || self.live.children().iter().any(|(_, child)| {
+                child.delegation().is_some_and(|run| !run.is_settled())
+                    && (!child.has_active_assistant_turn() || child.is_executing())
+            })
+    }
+
+    fn assistant_executing(
+        turn: &AssistantTurn,
+        asked: &std::collections::HashSet<ItemId>,
+    ) -> bool {
+        match turn.status() {
+            TurnStatus::Streaming => true,
+            TurnStatus::AwaitingToolResponse => {
+                let mut open = turn
+                    .items()
+                    .iter()
+                    .filter_map(|item| match &**item {
+                        Item::Tool(tool) if tool.status().is_open() => Some(tool),
+                        Item::Tool(_) | Item::Response(_) | Item::Reasoning(_) => None,
+                    })
+                    .peekable();
+                // No open call: every result is in and the continuation is next.
+                open.peek().is_none()
+                    || open.any(|tool| {
+                        tool.status() != ToolItemStatus::AwaitingApproval
+                            && !asked.contains(&tool.id())
+                    })
+            }
+            TurnStatus::Finalized | TurnStatus::Interrupted => false,
+        }
+    }
+}
