@@ -39,6 +39,10 @@ mod attach;
 mod follow;
 mod read;
 
+// review-decision: MAX_IN_FLIGHT is a deliberate per-stream bound — at 256 owed replies the Server
+// stops reading the stream rather than refusing, so one Client cannot make it hold unbounded
+// waiting requests; it sits beside the per-direction line limit deferred to B23, and its test lands
+// with that issue. Reconsider when B23 is done or a Client needs more requests in flight.
 /// Replies the Server may owe one Client at once. At the limit it stops reading, so a Client cannot make
 /// the Server hold an unbounded number of waiting requests.
 const MAX_IN_FLIGHT: usize = 256;

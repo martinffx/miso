@@ -274,6 +274,10 @@ impl ConfigState {
 
 #[cfg(feature = "daemon")]
 impl ConfigState {
+    // review-decision: effective_model and effective_reasoning_effort parse the Env Lock's text
+    // back — an Env Lock keeps its value as text for display and the wire, and env_locks wrote that
+    // text from the typed effective value, so it round-trips; a lock that does not parse falls back
+    // to the Saved Default. Reconsider if EnvLock carries a typed value.
     /// The model a new root starts from when none is stored: the Env Lock's, else the Saved
     /// Default.
     pub fn effective_model(&self) -> ModelId {

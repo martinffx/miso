@@ -18,6 +18,10 @@ impl Fixture {
         self.try_open(start).await.unwrap()
     }
 
+    // review-decision: hold_closing writes the private Closing slot by hand — a real close holds
+    // Closing only while its loop releases the Session Log, too briefly to open into on demand, and
+    // the test asserts only through open's public result. Reconsider if a close gains a point a
+    // test can hold (e.g. T22's idle exit).
     /// Puts `id` into Closing by hand and holds it there, as a close does while its loop still
     /// holds the Session Log. Dropping the hold ends the close: the slot goes and waiters wake.
     fn hold_closing(&self, id: Uuid) -> ClosingHold {

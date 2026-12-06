@@ -420,6 +420,10 @@ pub(super) fn cancel_children(subagents: Option<&mut RootSubagents>, live: &mut 
     }
 }
 
+// review-decision: announce_child and the failure path look the child up before put_child or
+// fail_child changes the list — a second scan of a short list; having those report it would change
+// the UI test fixtures that call put_child as a statement, for no change in behaviour. Reconsider
+// if the children list can grow large or another caller needs to know.
 /// Tells followers of a child the root has not listed yet: its own feed follows.
 fn announce_child(draft: &mut SessionDraft, child: &Session) {
     let listed = draft
