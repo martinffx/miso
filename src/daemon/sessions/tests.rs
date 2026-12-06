@@ -239,6 +239,26 @@ async fn clear_by_the_only_client_stops_the_old_roots_turn_and_child() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn clear_that_cannot_open_a_fresh_root_leaves_the_client_on_the_old_one() {
+    let f = Fixture::new(instant("still here")).await;
+    let mut caller = f.open_root(OpenStart::New).await;
+    let old = caller.session_id();
+    // The fresh root starts in the launch directory, so removing it makes the open fail.
+    std::fs::remove_dir_all(f.tmp.path().join("work")).unwrap();
+
+    assert!(caller.start_new().await.is_err());
+
+    assert_eq!(caller.session_id(), old, "the caller stays on its old root");
+    assert_eq!(f.roots(), [old], "the old root is untouched");
+    assert!(
+        matches!(submit(&caller, "hello").await, Reply::Accepted { .. }),
+        "the old root still takes commands"
+    );
+    drop(caller);
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_open_during_close_waits_and_reopens() {
     let f = Fixture::new(instant("saved")).await;
     let first = f.open_root(OpenStart::New).await;
