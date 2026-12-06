@@ -481,12 +481,45 @@ fn a_daemon_that_will_not_seat_the_client_again_is_a_loss_not_a_loop() {
     let got = collect_until(&client, got, |got| got.len() >= 2);
     thread::sleep(Duration::from_millis(200));
 
-    assert_eq!(labels(&got), ["reconnecting", "lost: not found"]);
+    assert_eq!(
+        labels(&got),
+        [
+            "reconnecting",
+            "lost: the daemon would not reopen the session: not found"
+        ]
+    );
     assert_eq!(fake.connections.load(Ordering::SeqCst), 2);
 }
 
 #[test]
-fn it_keeps_dialling_while_the_daemon_is_down() {
+fn a_reconnect_that_finds_no_daemon_listening_is_lost_and_starts_none() {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let fake = FakeDaemon::start(move |_, conn| {
+        conn.seat();
+        // Hold until the test has taken the socket away, then drop the connection.
+        let _ = released.lock().unwrap().recv();
+    });
+    let client = fake.client();
+    let got = open_and_attach(&client, fake.session_id);
+    assert!(got.is_empty());
+
+    std::fs::remove_file(fake.dir.path().join("daemon.sock")).unwrap();
+    release.send(()).unwrap();
+    let got = collect_until(&client, got, |got| got.len() >= 2);
+    // Long enough for several more attempts at the 10 to 40 ms backoff, were it retrying.
+    thread::sleep(Duration::from_millis(300));
+
+    assert_eq!(
+        labels(&got),
+        ["reconnecting", "lost: the daemon stopped; run miso again"]
+    );
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 1);
+    assert_eq!(client.drain().count(), 0);
+}
+
+#[test]
+fn it_keeps_dialling_while_a_listening_daemon_drops_the_handshake() {
     let fake = FakeDaemon::start(|index, conn| match index {
         0 => conn.seat(),
         // The next two attempts are cut off in the handshake.

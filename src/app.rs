@@ -53,10 +53,10 @@ impl MisoApp {
             .collect();
 
         Ok(Self {
-            ui: MisoUi::new(
+            ui: MisoUi {
                 theme,
-                context.agents.clone(),
-                selection_metadata(
+                catalog: context.agents.clone(),
+                selection_metadata: selection_metadata(
                     config,
                     modes,
                     context.skills.clone(),
@@ -64,7 +64,7 @@ impl MisoApp {
                     config_path,
                     read_roots,
                 ),
-            ),
+            },
             agent,
         })
     }
@@ -114,6 +114,8 @@ pub struct MisoAppInputs<'a> {
     pub config_state: ConfigState,
 }
 
+/// The UI for a run: the theme, the Agent Catalog the Picker lists and what the banner and panels
+/// show.
 pub struct MisoUi {
     theme: UiTheme,
     catalog: Arc<AgentCatalog>,
@@ -168,20 +170,6 @@ fn selection_metadata(
 }
 
 impl MisoUi {
-    /// The UI for a run: the theme, the Agent Catalog the Picker lists and what the banner and
-    /// panels show.
-    fn new(
-        theme: UiTheme,
-        catalog: Arc<AgentCatalog>,
-        selection_metadata: StartupSelectionMetadata,
-    ) -> Self {
-        Self {
-            theme,
-            catalog,
-            selection_metadata,
-        }
-    }
-
     pub async fn run(
         self,
         agent: AgentStore,

@@ -10,8 +10,9 @@ mod error;
 mod message;
 
 /// What `hello` carries as `version`: the package version, `+`, the git commit the build was
-/// made from (`-dirty` when it had local changes, `unknown` outside a repository). Two builds of
-/// the same version number differ here, so the Daemon of an older build is replaced (US-4).
+/// made from (`-dirty.<unix seconds the build script ran>` when it had local changes, so two
+/// dirty builds of one commit differ; `unknown` outside a repository). Two builds of the same
+/// version number differ here, so the Daemon of an older build is replaced (US-4).
 pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BUILD_COMMIT"));
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, Writer};

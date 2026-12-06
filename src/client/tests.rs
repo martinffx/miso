@@ -138,6 +138,7 @@ fn gives_up_at_the_deadline_when_the_daemon_never_comes_up() {
 
     assert!(matches!(error, ConnectError::NotStarted { .. }), "{error}");
     assert!(error.to_string().contains("daemon.sock"), "{error}");
+    assert!(error.to_string().contains("miso.log"), "{error}");
     assert_eq!(
         launcher.launches.get(),
         1,
@@ -250,6 +251,10 @@ fn reports_the_end_of_the_stream_once() {
     );
 }
 
+// review-decision: this test calls the private `detach` — `DetachedDaemon` runs the current
+// executable, which under `cargo test` is the test binary, so the session a launch starts can
+// only be observed on a stand-in command. Reconsider if the launcher is given the program it
+// runs, or an end-to-end test starts the Daemon through a Client.
 #[test]
 fn the_daemon_is_started_in_a_session_of_its_own() {
     let mut command = Command::new("sleep");
@@ -264,4 +269,18 @@ fn the_daemon_is_started_in_a_session_of_its_own() {
 
     assert_eq!(child_session, pid, "the child leads its own session");
     assert_ne!(child_session, our_session);
+}
+
+#[test]
+fn dropping_a_client_closes_its_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = socket_in(&dir);
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = Client::connect(&socket, &Idle::default(), PATIENCE).unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    stream.set_read_timeout(Some(PATIENCE)).unwrap();
+
+    drop(client);
+
+    assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0, "the Daemon saw EOF");
 }

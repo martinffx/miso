@@ -1,6 +1,12 @@
 //! The daemon-build startup against a fake Daemon on a temp-dir socket: what the Client sends and
 //! what the store it builds shows. No terminal is involved.
 
+// review-decision: these tests read `ClientApp`'s private `ui.selection_metadata` and `ended` —
+// what the banner draws and the end reason `ClientApp::run` prints sit behind a real terminal
+// (`MisoUi::run`, stderr after the restore), and the in-process startup tests read the same
+// metadata (src/app/tests.rs, also on main). Reconsider when a Runtime can draw a frame or
+// `ClientApp::run` can end without a terminal.
+
 use super::*;
 use crate::agent::types::{LiveChange, Session};
 use crate::client::Launcher;

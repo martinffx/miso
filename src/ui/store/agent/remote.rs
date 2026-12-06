@@ -17,7 +17,7 @@
 //! own (`children.rs`), listed in the root copy's live state like an in-process child, so the
 //! children slice, the Agent Blocks and the inspector read it unchanged.
 
-use super::AgentStore;
+use super::{AgentStore, Transport};
 use crate::agent::live_session::stored_model;
 use crate::agent::protocol::{
     Action, AgentError, Command, Outcome, Reply, ReplySender, RequestId, SubmissionId,
@@ -115,7 +115,13 @@ impl Remote {
             lost: false,
         };
         remote.fold_snapshot(snapshot);
-        // The first Snapshot's restorations are crash recovery: any Client may take them.
+        // review-decision: only restorations pending in the first Snapshot are entitled (crash
+        // recovery, first to acknowledge) — one a later Snapshot first reveals (recovery after
+        // this Client attached, or this store's own rejected file reference whose lines fell in a
+        // re-attach gap) stays hidden here and pending in the Session, because nothing on the
+        // wire says whose it is without a Reply change (decisions T26). Reconsider if a Snapshot
+        // or Reply gains restoration ownership, or users report restored text that never comes
+        // back.
         remote.entitled = pending_ids(&remote.session).collect();
         remote.published = remote.visible();
         remote
@@ -483,14 +489,14 @@ impl AgentStore {
         let remote = Remote::new(connection, open, snapshot);
         let mut store = Self::without_agent();
         store.state.root = Some(remote.published().clone());
-        store.remote = Some(remote);
+        store.transport = Transport::Remote(Box::new(remote));
         store
     }
 
     /// Folds what the Daemon sent since the last frame into the copy: the Runtime calls it once
     /// per frame, before it observes the Agent.
     pub(crate) fn drain_inbound(&mut self) {
-        if let Some(remote) = &mut self.remote {
+        if let Transport::Remote(remote) = &mut self.transport {
             remote.drain();
         }
     }

@@ -110,34 +110,45 @@ pub(crate) fn model_name(
     }
 }
 
-/// The Agent is one of two things: an in-process one, read through a `SessionView` and written
-/// through a command channel, or (daemon build) a Daemon behind a Client, whose updates the store
-/// folds into its own copy of the root.
+/// How the Agent is reached: an in-process one, read through a `SessionView` and written through
+/// a command channel, or (daemon build) a Daemon behind a Client, whose updates the store folds
+/// into its own copy of the root.
+#[derive(Debug)]
+enum Transport {
+    InProcess {
+        view: Option<SessionView>,
+        sink: Option<AgentCommandSink>,
+    },
+    #[cfg(feature = "daemon")]
+    Remote(Box<remote::Remote>),
+}
+
+/// The UI's seam to the Agent, over one `Transport`.
 #[derive(Debug)]
 pub struct AgentStore {
-    view: Option<SessionView>,
-    sink: Option<AgentCommandSink>,
-    #[cfg(feature = "daemon")]
-    remote: Option<remote::Remote>,
+    transport: Transport,
     state: AgentState,
 }
 
 impl AgentStore {
     pub fn new(view: SessionView, sink: AgentCommandSink) -> Self {
         Self {
-            view: Some(view),
-            sink: Some(sink),
-            ..Self::without_agent()
+            transport: Transport::InProcess {
+                view: Some(view),
+                sink: Some(sink),
+            },
+            state: AgentState::default(),
         }
     }
 
     /// A store with no Agent behind it: it sees no Session and delivers nothing.
+    #[cfg(any(test, feature = "daemon"))]
     fn without_agent() -> Self {
         Self {
-            view: None,
-            sink: None,
-            #[cfg(feature = "daemon")]
-            remote: None,
+            transport: Transport::InProcess {
+                view: None,
+                sink: None,
+            },
             state: AgentState::default(),
         }
     }
@@ -149,27 +160,38 @@ impl AgentStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_sink(mut self, sink: AgentCommandSink) -> Self {
-        self.sink = Some(sink);
+    pub(crate) fn with_sink(mut self, new_sink: AgentCommandSink) -> Self {
+        match &mut self.transport {
+            Transport::InProcess { sink, .. } => *sink = Some(new_sink),
+            #[cfg(feature = "daemon")]
+            Transport::Remote(_) => {}
+        }
         self
     }
 
     /// Attaches the Agent's view unless one is attached already.
     #[cfg(test)]
-    pub(crate) fn attach_view(&mut self, view: SessionView) {
-        self.view.get_or_insert(view);
+    pub(crate) fn attach_view(&mut self, new_view: SessionView) {
+        match &mut self.transport {
+            Transport::InProcess { view, .. } => {
+                view.get_or_insert(new_view);
+            }
+            #[cfg(feature = "daemon")]
+            Transport::Remote(_) => {}
+        }
     }
 
     /// Reads the latest published Session once and pins it as the root, so every selector until
     /// the next pin sees the same Session. The Runtime pins once per frame, so the pinned root is the Session the frame's `observe_session` compares and applies.
     pub(crate) fn pin_root(&mut self) {
-        #[cfg(feature = "daemon")]
-        if let Some(remote) = &self.remote {
-            self.state.root = Some(remote.published().clone());
-            return;
-        }
-        if let Some(view) = &self.view {
-            self.state.root = Some(view.observe());
+        match &self.transport {
+            Transport::InProcess { view, .. } => {
+                if let Some(view) = view {
+                    self.state.root = Some(view.observe());
+                }
+            }
+            #[cfg(feature = "daemon")]
+            Transport::Remote(remote) => self.state.root = Some(remote.published().clone()),
         }
     }
 
@@ -183,7 +205,11 @@ impl AgentStore {
     pub(crate) fn select<T>(&self, f: impl FnOnce(&Session) -> T) -> Option<T> {
         match &self.state.root {
             Some(root) => Some(f(root)),
-            None => self.view.as_ref().map(|view| f(&view.observe())),
+            None => match &self.transport {
+                Transport::InProcess { view, .. } => view.as_ref().map(|view| f(&view.observe())),
+                #[cfg(feature = "daemon")]
+                Transport::Remote(_) => None,
+            },
         }
     }
 
@@ -193,11 +219,11 @@ impl AgentStore {
 
     /// True once the Agent is gone.
     pub(crate) fn is_closed(&self) -> bool {
-        #[cfg(feature = "daemon")]
-        if let Some(remote) = &self.remote {
-            return remote.is_lost();
+        match &self.transport {
+            Transport::InProcess { view, .. } => view.as_ref().is_some_and(SessionView::is_closed),
+            #[cfg(feature = "daemon")]
+            Transport::Remote(remote) => remote.is_lost(),
         }
-        self.view.as_ref().is_some_and(SessionView::is_closed)
     }
 
     /// Records that a frame saw the Agent gone; false if it already had, so the caller handles
@@ -269,23 +295,23 @@ impl AgentStore {
 
     /// Whether an Agent is attached to send to, in-process or behind the Daemon.
     fn has_agent(&self) -> bool {
-        #[cfg(feature = "daemon")]
-        if self.remote.is_some() {
-            return true;
+        match &self.transport {
+            Transport::InProcess { sink, .. } => sink.is_some(),
+            #[cfg(feature = "daemon")]
+            Transport::Remote(_) => true,
         }
-        self.sink.is_some()
     }
 
     /// Hands `command` to the Agent over whichever transport the store has, and says whether it
     /// reached it.
     fn deliver(&mut self, command: Command) -> bool {
-        #[cfg(feature = "daemon")]
-        if let Some(remote) = &mut self.remote {
-            return remote.send(command);
+        match &mut self.transport {
+            Transport::InProcess { sink, .. } => {
+                sink.as_ref().is_some_and(|sink| sink.send(command).is_ok())
+            }
+            #[cfg(feature = "daemon")]
+            Transport::Remote(remote) => remote.send(command),
         }
-        self.sink
-            .as_ref()
-            .is_some_and(|sink| sink.send(command).is_ok())
     }
 }
 

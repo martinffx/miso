@@ -4,9 +4,8 @@ use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberI
 
 static TRACING_GUARD: Mutex<Option<WorkerGuard>> = Mutex::new(None);
 
-/// Writes out the log lines still buffered. `process::exit` runs no destructors, so a path that
-/// exits that way calls this first.
-#[cfg(feature = "daemon")]
+/// Writes out the log lines still buffered. Statics are never dropped, so `main` calls this before
+/// it returns, and a path that calls `process::exit` (which runs no destructors) calls it first.
 fn flush_tracing() {
     drop(TRACING_GUARD.lock().ok().and_then(|mut guard| guard.take()));
 }
@@ -213,7 +212,9 @@ fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
 }
 
 fn main() -> std::process::ExitCode {
-    match run() {
+    let result = run();
+    flush_tracing();
+    match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Error: {e}");
@@ -312,7 +313,7 @@ fn run() -> std::io::Result<()> {
     // The Daemon takes its instance lock before any other startup work, so a second one fails
     // before it resolves credentials or builds a Host.
     #[cfg(feature = "daemon")]
-    let daemon_lock = if matches!(command, miso::cli::Command::Daemon) {
+    let instance_lock = if matches!(command, miso::cli::Command::Daemon) {
         Some(miso::daemon::acquire_lock().map_err(|e| {
             tracing::error!(error = %e, "could not take the daemon instance lock");
             e
@@ -344,7 +345,7 @@ fn run() -> std::io::Result<()> {
         startup_error(std::io::ErrorKind::InvalidData, e)
     })?;
     #[cfg(feature = "daemon")]
-    if let Some(lock) = daemon_lock {
+    if let Some(lock) = instance_lock {
         return run_daemon(
             lock,
             config,

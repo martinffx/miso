@@ -1,10 +1,12 @@
-//! Sets `MISO_BUILD_COMMIT` to the git short commit this build was made from, with `-dirty` when
-//! the tracked sources differ from it, or `unknown` when git or the repository is unavailable (a
-//! crates.io or tarball build). The Daemon's `hello` carries it with the package version, so a
+//! Sets `MISO_BUILD_COMMIT` to the git short commit this build was made from, with
+//! `-dirty.<unix seconds>` when build.rs, Cargo.toml, Cargo.lock or src have changes or new
+//! (untracked) files, carrying the time the script ran, or `unknown` when git or the repository is
+//! unavailable (a crates.io or tarball build). The Daemon's `hello` carries it with the package version, so a
 //! rebuilt binary is told apart from a Daemon of the same version number.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What a build's commit reads as when git cannot say.
 const UNKNOWN: &str = "unknown";
@@ -55,6 +57,7 @@ fn build_commit() -> String {
     };
     // Only what the build reads counts, so editing a document does not make the build dirty.
     let dirty = git(&[
+        "--no-optional-locks",
         "status",
         "--porcelain",
         "--",
@@ -65,7 +68,10 @@ fn build_commit() -> String {
     ])
     .is_none_or(|changes| !changes.is_empty());
     if dirty {
-        format!("{commit}-dirty")
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        format!("{commit}-dirty.{secs}")
     } else {
         commit
     }
