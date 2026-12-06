@@ -92,6 +92,10 @@ impl SaveQueue {
                 // Saved and published under the owner's lock: another root saving the same file
                 // waits, and its result cannot be published before this one.
                 Some(owner) => owner.save(key, write),
+                // review-decision: with no config owner the save writes the file and publishes
+                // nothing — only bare test loops (LoopConfig::new) run without an owner; every root
+                // the Host starts has one. Reconsider if a production loop can run without a
+                // ConfigFollow: then let SaveRequest carry the owner so this arm cannot exist.
                 None => drop(write()),
             }
         });
