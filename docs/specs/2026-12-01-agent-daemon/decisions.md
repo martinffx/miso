@@ -206,7 +206,7 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 
 ## P2 review B13 (human decision): `/clear` from a root's only Client stops the old root's work
 
-- **Answer:** When the caller holds the old root's only seat, `/clear` marks the old root `Closing` and shuts it down before seating the caller on the fresh root. When another Client holds the old root, its work keeps running (US-5a).
+- **Answer:** `/clear` first seats the caller on a fresh root. Then, when the caller held the old root's only seat, it marks the old root `Closing` and shuts it down. If the fresh root cannot open, the caller stays on the old root and nothing changes. When another Client holds the old root, its work keeps running (US-5a).
 - **Why:** The in-process `/clear` stops the old work (US-9). Old tools left running unattended in the same workspace would race the new Session.
 - **Source:** Finish review round 1, grill session
 
