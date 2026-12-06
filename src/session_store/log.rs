@@ -2,13 +2,14 @@
 //! each in `<id>.jsonl`. `open_writer` locks and replays a log; `read_log` replays without a
 //! lock; the writer thread appends committed batches in order.
 
-use super::{
-    SessionStoreError, check_persistable, create_private_directory, parse_record, reject_symlink,
-    repair_private_directory, repair_private_file,
-};
+use super::{SessionStoreError, check_persistable, parse_record};
 use crate::agent::protocol::Reply;
 use crate::agent::types::event::{ApplyError, Rejection, SessionEvent, SessionField};
 use crate::agent::types::{Item, Session, TurnHeader, TurnStatus};
+use crate::fs_private::{
+    create_private_directory, flock_exclusive, holds_path, reject_symlink,
+    repair_private_directory, repair_private_file,
+};
 use crate::project::SessionOrigin;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,6 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::RangeInclusive;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -701,37 +701,6 @@ fn lock_log(path: &Path, session_id: Uuid) -> Result<(File, bool), LogError> {
         }
     }
     Err(LogError::Locked { session_id })
-}
-
-/// Takes the exclusive lock on `file` without waiting for a holder. A holder that has just let go
-/// can still show for a moment: a child process forked by this process in that instant keeps the
-/// open file until it execs. So a refused lock is retried briefly before it is reported.
-fn flock_exclusive(file: &File) -> io::Result<()> {
-    const ATTEMPTS: u32 = 20;
-    let mut attempt = 1;
-    loop {
-        // SAFETY: `file` owns a valid descriptor for the duration of the call.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::WouldBlock || attempt == ATTEMPTS {
-            return Err(error);
-        }
-        attempt += 1;
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-}
-
-/// Whether `file` is still the file at `path`, by device and inode.
-fn holds_path(file: &File, path: &Path) -> io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    let held = file.metadata()?;
-    match std::fs::symlink_metadata(path) {
-        Ok(current) => Ok(current.dev() == held.dev() && current.ino() == held.ino()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
 }
 
 /// A batch is synced when it carries a terminal turn status or a settled tool call.

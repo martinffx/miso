@@ -31,8 +31,9 @@ use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::protocol::{Action, Builtin, Command, Outcome, Reply, ReplySender, RequestId};
 use crate::project::ClientEnv;
 use crate::protocol::{
-    AttachParams, ClientCall, ClientMessage, DetachParams, HelloParams, HelloResult, OpenParams,
-    Opened, Reader, RequestParams, RpcError, ServerError, ServerMessage, ServerResult, Writer,
+    AttachParams, BUILD_ID, ClientCall, ClientMessage, DetachParams, HelloParams, HelloResult,
+    OpenParams, Opened, Reader, RequestParams, RpcError, ServerError, ServerMessage, ServerResult,
+    Writer,
 };
 
 mod attach;
@@ -148,7 +149,7 @@ impl<'a> Serving<'a> {
     }
 
     fn hello(&mut self, params: &HelloParams) -> Result<ServerResult, RpcError> {
-        let version = env!("CARGO_PKG_VERSION");
+        let version = BUILD_ID;
         let pid = std::process::id();
         if params.version != version {
             return Err(RpcError::Server(ServerError::VersionMismatch {

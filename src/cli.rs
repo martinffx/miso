@@ -12,6 +12,9 @@ pub enum Command {
     AuthOpenAi,
     AuthOpenRouter,
     AuthLogout(ProviderKind),
+    /// Run the Agent daemon in the foreground.
+    #[cfg(feature = "daemon")]
+    Daemon,
 }
 
 #[derive(Debug, Parser)]
@@ -69,6 +72,9 @@ enum Commands {
         #[command(subcommand)]
         command: AuthCommands,
     },
+    /// Run the Agent daemon in the foreground.
+    #[cfg(feature = "daemon")]
+    Daemon,
 }
 
 #[derive(Debug, Subcommand)]
@@ -101,6 +107,8 @@ where
         Some(Commands::Auth {
             command: AuthCommands::Logout { provider },
         }) => Command::AuthLogout(provider),
+        #[cfg(feature = "daemon")]
+        Some(Commands::Daemon) => Command::Daemon,
     })
 }
 
@@ -146,6 +154,12 @@ mod tests {
         let err = parse_from(["miso", "--version"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
         assert!(err.to_string().contains(env!("CARGO_PKG_VERSION")));
+    }
+
+    #[cfg(feature = "daemon")]
+    #[test]
+    fn daemon_subcommand_parses() {
+        assert_eq!(parse_from(["miso", "daemon"]).unwrap(), Command::Daemon);
     }
 
     #[test]

@@ -1,0 +1,141 @@
+use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
+
+use tokio::net::UnixStream;
+use tokio::task::JoinHandle;
+
+use super::*;
+use crate::daemon::test_support::{Fixture, eventually, instant};
+use crate::project::ClientEnv;
+use crate::protocol::OpenStart;
+
+const GRACE: Duration = Duration::from_millis(200);
+
+fn start(fixture: &Fixture, grace: Duration) -> JoinHandle<io::Result<Stop>> {
+    let (dir, registry) = (fixture.tmp.path().join("run"), fixture.registry.clone());
+    tokio::spawn(async move {
+        let lock = InstanceLock::take(&dir)?;
+        run(&lock, &dir, grace, registry).await
+    })
+}
+
+fn socket(fixture: &Fixture) -> PathBuf {
+    fixture.tmp.path().join("run").join(SOCKET_FILE)
+}
+
+async fn connect(fixture: &Fixture) -> UnixStream {
+    let path = socket(fixture);
+    eventually("the socket accepts", || {
+        std::os::unix::net::UnixStream::connect(&path).is_ok()
+    })
+    .await;
+    UnixStream::connect(&path).await.unwrap()
+}
+
+async fn stopped(daemon: JoinHandle<io::Result<Stop>>) -> Stop {
+    tokio::time::timeout(Duration::from_secs(10), daemon)
+        .await
+        .expect("the daemon stops")
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_second_daemon_fails_on_the_lock_and_the_first_keeps_serving() {
+    let fixture = Fixture::new(instant("hi")).await;
+    let first = start(&fixture, Duration::from_secs(60));
+    let _client = connect(&fixture).await;
+
+    let error = InstanceLock::take(&fixture.tmp.path().join("run")).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(!first.is_finished());
+    UnixStream::connect(socket(&fixture)).await.unwrap();
+    first.abort();
+}
+
+#[tokio::test]
+async fn the_lock_is_free_once_the_daemon_has_stopped() {
+    let fixture = Fixture::new(instant("hi")).await;
+    assert_eq!(stopped(start(&fixture, GRACE)).await, Stop::Idle);
+
+    assert_eq!(stopped(start(&fixture, GRACE)).await, Stop::Idle);
+}
+
+#[tokio::test]
+async fn the_runtime_directory_and_lock_are_private() {
+    let fixture = Fixture::new(instant("hi")).await;
+    let daemon = start(&fixture, Duration::from_secs(60));
+    let _client = connect(&fixture).await;
+
+    let dir = fixture.tmp.path().join("run");
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&dir.join(LOCK_FILE)), 0o600);
+    daemon.abort();
+}
+
+#[tokio::test]
+async fn a_stale_socket_is_replaced() {
+    let fixture = Fixture::new(instant("hi")).await;
+    let dir = fixture.tmp.path().join("run");
+    create_private_directory(&dir).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(socket(&fixture)).unwrap());
+    assert!(socket(&fixture).exists());
+    // A dropped listener can still accept for a moment (seen on macOS); start once it is stale.
+    let path = socket(&fixture);
+    eventually("the socket is stale", || {
+        std::os::unix::net::UnixStream::connect(&path)
+            .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused)
+    })
+    .await;
+
+    let daemon = start(&fixture, GRACE);
+
+    let _client = connect(&fixture).await;
+    drop(_client);
+    assert_eq!(stopped(daemon).await, Stop::Idle);
+}
+
+#[tokio::test]
+async fn an_idle_daemon_exits_after_the_grace_and_removes_its_socket() {
+    let fixture = Fixture::new(instant("hi")).await;
+    let started = Instant::now();
+
+    assert_eq!(stopped(start(&fixture, GRACE)).await, Stop::Idle);
+
+    assert!(started.elapsed() >= GRACE);
+    assert!(!socket(&fixture).exists());
+}
+
+#[tokio::test]
+async fn a_connected_client_keeps_the_daemon_alive_until_it_leaves() {
+    let fixture = Fixture::new(instant("hi")).await;
+    let daemon = start(&fixture, GRACE);
+    let client = connect(&fixture).await;
+
+    tokio::time::sleep(GRACE * 3).await;
+    assert!(!daemon.is_finished());
+
+    drop(client);
+    assert_eq!(stopped(daemon).await, Stop::Idle);
+}
+
+#[tokio::test]
+async fn a_live_root_keeps_the_daemon_alive_until_it_stops() {
+    let fixture = Fixture::new(instant("hi")).await;
+    let daemon = start(&fixture, GRACE);
+    let env = ClientEnv::from_vars([("SHELL", "/bin/sh")]);
+    let attached = fixture
+        .registry
+        .open(OpenStart::New, fixture.launch(), env)
+        .await
+        .unwrap();
+
+    tokio::time::sleep(GRACE * 3).await;
+    assert!(!daemon.is_finished());
+
+    drop(attached);
+    assert_eq!(stopped(daemon).await, Stop::Idle);
+    fixture.settle().await;
+}

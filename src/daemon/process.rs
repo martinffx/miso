@@ -1,0 +1,219 @@
+//! The Daemon process: the instance lock, the socket, the signals and the idle timer around the
+//! Server.
+//!
+//! One Daemon runs per runtime directory, held by an exclusive lock for the process's life. Every
+//! stop is a crash (ADR-0015): a signal ends the process with no drain, and a socket it leaves
+//! behind is replaced by the next Daemon, which holds the lock and so knows nobody serves it. The
+//! one orderly exit is idleness: no Client connected and no root live, for the grace period. A
+//! root is live while a Client holds it or work executes, because a root with neither closes
+//! itself (a call parked on an approval or a question is not executing), so the Daemon reads
+//! "nothing executing" as an empty `SessionRegistry::live_roots`.
+
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::net::{UnixListener, UnixStream};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, MissedTickBehavior};
+
+use super::host::{Host, HostInputs};
+use super::server::Server;
+use super::sessions::SessionRegistry;
+use crate::config::{Config, ConfigState};
+use crate::fs_private::{
+    create_private_directory, flock_exclusive, reject_symlink, repair_private_directory,
+    repair_private_file, runtime_dir,
+};
+use crate::project::UserPaths;
+use crate::prompt::PromptModeRegistry;
+use crate::provider::factory::ActiveProvider;
+
+/// How long the Daemon stays up with no Client and no executing work.
+pub const IDLE_GRACE: Duration = Duration::from_secs(5 * 60);
+
+/// The instance lock's file name in the runtime directory; a Client restarting the Daemon waits on it.
+pub(crate) const LOCK_FILE: &str = "daemon.lock";
+/// The socket's file name in the runtime directory; Clients connect to it.
+pub(crate) const SOCKET_FILE: &str = "daemon.sock";
+
+/// Why `run` returned. A stop by signal is a crash: the caller exits the process at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// No Client and nothing executing for the grace period.
+    Idle,
+    /// SIGTERM or SIGHUP, with its number.
+    Signal(i32),
+}
+
+/// What `miso daemon` is launched with: the process-wide state the Host is built from.
+pub struct DaemonInputs {
+    pub config: Config,
+    pub prompt_modes: PromptModeRegistry,
+    pub auth_path: PathBuf,
+    pub config_path: PathBuf,
+    pub config_state: ConfigState,
+    pub provider: ActiveProvider,
+}
+
+/// The exclusive hold that makes this process the one Daemon of its runtime directory. The OS lets
+/// go when the process exits, so the caller keeps it until then.
+#[derive(Debug)]
+pub struct InstanceLock {
+    _file: File,
+}
+
+impl InstanceLock {
+    /// Takes the lock in `dir`, creating the private directory. Fails with `WouldBlock` when another
+    /// Daemon holds it.
+    pub(crate) fn take(dir: &Path) -> io::Result<Self> {
+        create_private_directory(dir)?;
+        repair_private_directory(dir)?;
+        let path = dir.join(LOCK_FILE);
+        reject_symlink(&path)?;
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&path)?;
+        repair_private_file(&path)?;
+        flock_exclusive(&file).map_err(|error| match error.kind() {
+            io::ErrorKind::WouldBlock => io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("another daemon holds {}", path.display()),
+            ),
+            _ => error,
+        })?;
+        Ok(Self { _file: file })
+    }
+}
+
+/// Takes the instance lock in the user's runtime directory. `miso daemon` calls it before any
+/// other startup work, so a second Daemon fails before it resolves credentials or builds a Host.
+pub fn acquire_lock() -> io::Result<InstanceLock> {
+    InstanceLock::take(&runtime_dir())
+}
+
+/// Runs the Daemon in the foreground, in the user's runtime directory, until `Stop`.
+pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Result<Stop> {
+    let DaemonInputs {
+        config,
+        prompt_modes,
+        auth_path,
+        config_path,
+        config_state,
+        provider,
+    } = inputs;
+    let store_root = config_path
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "config path has no parent"))?;
+    let host = Host::new(HostInputs {
+        config: &config,
+        prompt_modes,
+        auth_path,
+        config_state,
+        provider: Arc::new(provider),
+    });
+    let user = UserPaths {
+        config_path,
+        home: std::env::home_dir(),
+    };
+    run(
+        lock,
+        &runtime_dir(),
+        IDLE_GRACE,
+        SessionRegistry::new(host, store_root, user),
+    )
+    .await
+}
+
+/// Replaces a stale socket in `dir` and serves Clients on it, one task per connection, until a
+/// signal or `grace` of idleness. The `InstanceLock` is the proof that no other Daemon serves `dir`.
+pub(crate) async fn run(
+    _lock: &InstanceLock,
+    dir: &Path,
+    grace: Duration,
+    registry: SessionRegistry,
+) -> io::Result<Stop> {
+    let socket = dir.join(SOCKET_FILE);
+    let listener = bind(&socket)?;
+    tracing::info!(pid = std::process::id(), socket = %socket.display(), "daemon listening");
+
+    let server = Server::new(registry.clone());
+    let mut connections = JoinSet::new();
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    // Idleness only starts or ends at an accept, a hang-up or a root closing, and a root closes
+    // with no event the Daemon can wait on, so the Daemon looks at a few times per grace.
+    let mut poll =
+        tokio::time::interval((grace / 4).clamp(Duration::from_millis(10), Duration::from_secs(1)));
+    poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut idle_since: Option<Instant> = None;
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    let server = server.clone();
+                    connections.spawn(serve_connection(server, stream));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "accept failed");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            },
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
+            _ = poll.tick() => {}
+            _ = terminate.recv() => return Ok(stopped_by(libc::SIGTERM)),
+            _ = hangup.recv() => return Ok(stopped_by(libc::SIGHUP)),
+        }
+        if connections.is_empty() && registry.live_roots().is_empty() {
+            if idle_since.get_or_insert_with(Instant::now).elapsed() >= grace {
+                break;
+            }
+        } else {
+            idle_since = None;
+        }
+    }
+    // Stop accepting, then leave. A Client that connects after this finds no socket and starts
+    // its own Daemon; one already in the accept backlog is closed with no answer, which the Client
+    // treats as no Daemon running (client/hello.rs) and starts its own too.
+    drop(listener);
+    if let Err(error) = fs::remove_file(&socket) {
+        tracing::warn!(%error, "could not remove the socket");
+    }
+    tracing::info!("daemon idle; exiting");
+    Ok(Stop::Idle)
+}
+
+fn stopped_by(signal: i32) -> Stop {
+    tracing::info!(signal, "daemon stopped by signal");
+    Stop::Signal(signal)
+}
+
+async fn serve_connection(server: Server, stream: UnixStream) {
+    let (reader, writer) = stream.into_split();
+    if let Err(error) = server.serve(reader, writer).await {
+        tracing::debug!(%error, "client stream failed");
+    }
+}
+
+/// Binds `socket`, first removing what a Daemon that crashed left there: the lock is held, so
+/// nothing serves it.
+fn bind(socket: &Path) -> io::Result<UnixListener> {
+    reject_symlink(socket)?;
+    match fs::remove_file(socket) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    UnixListener::bind(socket)
+}
+
+#[cfg(test)]
+mod tests;

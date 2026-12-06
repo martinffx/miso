@@ -1,0 +1,267 @@
+use super::*;
+use crate::protocol::{ClientCall, HelloParams, ServerResult, Update};
+use std::cell::Cell;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use uuid::Uuid;
+
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// Never starts anything, and counts how often it was asked to.
+#[derive(Default)]
+struct Idle {
+    launches: Cell<usize>,
+}
+
+impl Launcher for Idle {
+    fn launch(&self) -> io::Result<()> {
+        self.launches.set(self.launches.get() + 1);
+        Ok(())
+    }
+}
+
+/// "Starts the Daemon" by listening on `socket` from a thread that serves `serve` once.
+struct StartsServer {
+    socket: PathBuf,
+    launches: Arc<AtomicUsize>,
+}
+
+impl Launcher for StartsServer {
+    fn launch(&self) -> io::Result<()> {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        let listener = UnixListener::bind(&self.socket)?;
+        thread::spawn(move || {
+            let _ = listener.accept();
+        });
+        Ok(())
+    }
+}
+
+fn socket_in(dir: &tempfile::TempDir) -> PathBuf {
+    dir.path().join("daemon.sock")
+}
+
+fn hello(id: Uuid) -> ClientMessage {
+    ClientMessage {
+        id,
+        call: ClientCall::Hello(HelloParams {
+            version: "test".into(),
+        }),
+    }
+}
+
+fn wait_for(client: &Client, wanted: usize) -> Vec<Inbound> {
+    let mut got = Vec::new();
+    let deadline = Instant::now() + PATIENCE;
+    while got.len() < wanted && Instant::now() < deadline {
+        got.extend(client.drain());
+        thread::sleep(Duration::from_millis(5));
+    }
+    got
+}
+
+#[test]
+fn connects_to_a_running_daemon_without_starting_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = socket_in(&dir);
+    let listener = UnixListener::bind(&socket).unwrap();
+    let launcher = Idle::default();
+
+    Client::connect(&socket, &launcher, PATIENCE).unwrap();
+
+    assert_eq!(launcher.launches.get(), 0);
+    drop(listener);
+}
+
+#[test]
+fn starts_the_daemon_when_none_is_listening_then_connects() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = socket_in(&dir);
+    let launches = Arc::new(AtomicUsize::new(0));
+    let launcher = StartsServer {
+        socket: socket.clone(),
+        launches: launches.clone(),
+    };
+
+    Client::connect(&socket, &launcher, PATIENCE).unwrap();
+
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_socket_left_by_a_dead_daemon_counts_as_not_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = socket_in(&dir);
+    drop(UnixListener::bind(&socket).unwrap());
+    assert!(socket.exists());
+    // The kernel can still accept for a moment after the listener closes (seen on macOS under
+    // load); the test starts once the socket is really stale.
+    let deadline = Instant::now() + PATIENCE;
+    while UnixStream::connect(&socket).is_ok() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let launches = Arc::new(AtomicUsize::new(0));
+    struct ReplacesSocket(PathBuf, Arc<AtomicUsize>);
+    impl Launcher for ReplacesSocket {
+        fn launch(&self) -> io::Result<()> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            std::fs::remove_file(&self.0)?;
+            let listener = UnixListener::bind(&self.0)?;
+            thread::spawn(move || {
+                let _ = listener.accept();
+            });
+            Ok(())
+        }
+    }
+
+    Client::connect(
+        &socket,
+        &ReplacesSocket(socket.clone(), launches.clone()),
+        PATIENCE,
+    )
+    .unwrap();
+
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn gives_up_at_the_deadline_when_the_daemon_never_comes_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = socket_in(&dir);
+    let launcher = Idle::default();
+
+    let error = Client::connect(&socket, &launcher, Duration::from_millis(100))
+        .err()
+        .expect("no daemon");
+
+    assert!(matches!(error, ConnectError::NotStarted { .. }), "{error}");
+    assert!(error.to_string().contains("daemon.sock"), "{error}");
+    assert_eq!(
+        launcher.launches.get(),
+        1,
+        "started once, not on every retry"
+    );
+}
+
+#[test]
+fn another_error_is_not_read_as_not_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("file");
+    std::fs::write(&blocker, b"").unwrap();
+    let launcher = Idle::default();
+
+    let error = Client::connect(&blocker.join("daemon.sock"), &launcher, PATIENCE)
+        .err()
+        .expect("not a directory");
+
+    assert!(matches!(error, ConnectError::Io { .. }), "{error}");
+    assert_eq!(launcher.launches.get(), 0);
+}
+
+#[test]
+fn a_launcher_that_fails_is_reported() {
+    struct Broken;
+    impl Launcher for Broken {
+        fn launch(&self) -> io::Result<()> {
+            Err(io::Error::other("no exe"))
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+
+    let error = Client::connect(&socket_in(&dir), &Broken, PATIENCE)
+        .err()
+        .expect("cannot launch");
+
+    assert!(matches!(error, ConnectError::Launch(_)), "{error}");
+}
+
+#[test]
+fn reads_server_messages_off_the_socket_and_writes_ours() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = socket_in(&dir);
+    let listener = UnixListener::bind(&socket).unwrap();
+    let session_id = Uuid::new_v4();
+    let request_id = Uuid::new_v4();
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        lines.read_line(&mut line).unwrap();
+        let mut stream = stream;
+        let answers = [
+            ServerMessage::ok(request_id, ServerResult::Detached),
+            ServerMessage::SessionUpdate {
+                session_id,
+                update: Update::Closed,
+            },
+        ];
+        for answer in answers {
+            writeln!(stream, "{}", serde_json::to_string(&answer).unwrap()).unwrap();
+        }
+        writeln!(stream, "not json").unwrap();
+        line
+    });
+    let mut client = Client::connect(&socket, &Idle::default(), PATIENCE).unwrap();
+
+    client.send(&hello(request_id)).unwrap();
+    let got = wait_for(&client, 4);
+
+    let sent = server.join().unwrap();
+    assert_eq!(
+        Incoming::parse(&sent),
+        Ok::<_, Fault>(hello(request_id)),
+        "the server read what the Client wrote"
+    );
+    assert!(
+        matches!(
+            got.as_slice(),
+            [
+                Inbound::Message(ServerMessage::Result {
+                    result: ServerResult::Detached,
+                    ..
+                }),
+                Inbound::Message(ServerMessage::SessionUpdate {
+                    update: Update::Closed,
+                    ..
+                }),
+                Inbound::Malformed(_),
+                Inbound::Disconnected(None),
+            ]
+        ),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn reports_the_end_of_the_stream_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = socket_in(&dir);
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = Client::connect(&socket, &Idle::default(), PATIENCE).unwrap();
+    drop(listener.accept().unwrap());
+
+    let got = wait_for(&client, 1);
+
+    assert!(
+        matches!(got.as_slice(), [Inbound::Disconnected(None)]),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn the_daemon_is_started_in_a_session_of_its_own() {
+    let mut command = Command::new("sleep");
+    command.arg("5");
+    let mut child = detach(&mut command).spawn().unwrap();
+    let pid = child.id() as libc::pid_t;
+
+    // SAFETY: `getsid` takes a pid and touches no memory.
+    let (child_session, our_session) = unsafe { (libc::getsid(pid), libc::getsid(0)) };
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert_eq!(child_session, pid, "the child leads its own session");
+    assert_ne!(child_session, our_session);
+}
