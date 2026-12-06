@@ -611,7 +611,7 @@
             "docs/specs/2026-12-01-agent-daemon/design.md Context: Research (Startup, Env read in the daemon)",
             "src/app.rs MisoAgent::new/spawn"
           ],
-          "description": "Build config owner, auth, ProviderPool and mode registry once in a host. Extract root construction from MisoAgent so a root can be started from a ProjectContext. Per-Session reads (instructions fallback, ~ in read roots) take the Session's ClientEnv; credentials stay from the daemon env.",
+          "description": "Build config owner, auth, ProviderPool and mode registry once in a host. Extract root construction from MisoAgent so a root can be started from a ProjectContext. Per-Session reads (~ in read roots) take the Session's ClientEnv; credentials stay from the daemon env.",
           "files": {
             "reuse": [],
             "create": [
@@ -642,7 +642,7 @@
           "validation": {
             "tests": [
               "a config save in one root is seen by another",
-              "~ and instructions resolve from the Session's ClientEnv"
+              "~ resolves from the Session's ClientEnv"
             ],
             "acceptance": [
               "make lint and make test pass in the default and --all-features builds"
