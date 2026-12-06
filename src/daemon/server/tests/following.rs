@@ -488,6 +488,29 @@ async fn clear_stops_forwarding_the_old_root_to_the_caller() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_second_open_ends_the_follow_of_the_old_root() {
+    let f = Fixture::new(instant("old turn done")).await;
+    let (mut client, old) = f.open(OpenStart::New).await;
+    let (mut driver, _) = f.open(OpenStart::Resume { id: old }).await;
+    let probe = f.probe(old).await;
+    // The loop publishes its mode once it starts; let that go by before following.
+    until_session(&probe, |session| !session.live().mode().is_empty()).await;
+    client.attach_snapshot(old).await;
+
+    let new = client.open(OpenStart::New).await;
+    assert_ne!(new, old);
+    client.updates.clear();
+    driver.submit(old, "work").await;
+    until_session(&probe, |session| answered(session, "old turn done")).await;
+
+    client.assert_silent(Duration::from_millis(200)).await;
+    drop(probe);
+    client.hang_up().await;
+    driver.hang_up().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_root_that_stops_while_followed_sends_closed() {
     let f = Fixture::new(instant("hi")).await;
     let (mut client, id) = f.open(OpenStart::New).await;
@@ -507,6 +530,17 @@ async fn a_root_that_stops_while_followed_sends_closed() {
             break;
         }
     }
+    // The root's loop has ended, so the Client's root is not live.
+    let after = client
+        .call(ClientCall::Request(RequestParams {
+            session_id: id,
+            action: submission("hello"),
+        }))
+        .await;
+    assert!(
+        matches!(after, Err(RpcError::Server(ServerError::NotLive))),
+        "{after:?}"
+    );
     drop(probe);
     client.leave().await;
     f.settle().await;
