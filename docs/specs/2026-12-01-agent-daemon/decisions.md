@@ -149,9 +149,8 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 
 - **Answer:**
   - `ReadRoot::resolve(raw, &ClientEnv)` replaces `TryFrom<String>`. `~` expands from the Client's `HOME`, falling back to the process home.
-  - A relative Launch Directory resolves against the Client's `PWD` before the process cwd.
-  - In-process, the Client Environment is the process environment, so only a stale `PWD` differs from the base.
 - **Why:** design.md Research, "Env read in the daemon": per-Session reads take the Session's `ClientEnv`, and the Host is shared by both builds.
+- **Amended:** (Amended in finish review round 2, R2-28, human decision: instruction discovery takes no Client Environment; a Launch Directory is always absolute.)
 - **Source:** Loop batch 1 review
 
 ## T20: `attach{since}` answered with lines alone missed Live Changes and children that came and went while the Client was away
