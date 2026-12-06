@@ -40,9 +40,6 @@ pub(crate) struct HostInputs<'a> {
 
 /// The process-wide state every root shares.
 pub(crate) struct Host {
-    config: Config,
-    /// The Config Permission Rules as launched, for the in-process app's overview.
-    shell_rules: ShellRules,
     prompt_modes: PromptModeRegistry,
     providers: ProviderPool,
     auth_path: PathBuf,
@@ -59,21 +56,15 @@ impl Host {
             provider,
         } = inputs;
         Self {
-            shell_rules: ShellRules::lenient(config.permissions.shell.clone()),
             providers: ProviderPool::new(
                 &config.model.provider().to_string(),
                 provider,
                 auth_path.clone(),
             ),
-            config: config.clone(),
             prompt_modes,
             auth_path,
             config_owner: ConfigOwner::new(config_state),
         }
-    }
-
-    pub(crate) fn shell_rules(&self) -> &ShellRules {
-        &self.shell_rules
     }
 
     /// The Saved Defaults and Env Locks as of now: what a new root starts from.
@@ -151,7 +142,7 @@ impl Host {
             read_roots,
             rule_writer,
             auth_path: self.auth_path.clone(),
-            max_children: self.config.agents.max_concurrent,
+            max_children: saved.max_concurrent_agents.get(),
             config,
             #[cfg(feature = "daemon")]
             close: None,

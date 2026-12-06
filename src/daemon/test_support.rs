@@ -67,6 +67,9 @@ pub(super) enum Script {
     /// The first request spawns a child; every later one, the child's included, answers once the
     /// gate opens, so the child is running until the test lets it end.
     SpawnChild(Gate),
+    /// The first request holds two `spawn_agent` calls; every later one answers once the gate
+    /// opens, so the first child is still running when the second spawn is judged.
+    SpawnTwo(Gate),
     /// The root's first request spawns a child; the child (the request whose tools lack
     /// `spawn_agent`) answers after `child`; the root's next request answers "root answer" after
     /// `continuation`, and every later one after 300 ms. Every wait is the mock server's own
@@ -191,7 +194,23 @@ async fn model(script: Script) -> MockServer {
                     ),
                     Duration::ZERO,
                 ),
-                Script::SpawnChild(gate) => {
+                Script::SpawnTwo(_) if first => (
+                    ["one", "two"]
+                        .into_iter()
+                        .flat_map(|id| {
+                            let mut call = function_call(
+                                id,
+                                "spawn_agent",
+                                json!({"description": id, "prompt": "look around"}),
+                            );
+                            call.pop();
+                            call
+                        })
+                        .chain([json!({"type": "response.completed"})])
+                        .collect(),
+                    Duration::ZERO,
+                ),
+                Script::SpawnChild(gate) | Script::SpawnTwo(gate) => {
                     gate.wait();
                     (text("done"), Duration::ZERO)
                 }
