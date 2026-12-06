@@ -84,7 +84,8 @@ impl Client {
     async fn recv(&mut self) -> (Option<Uuid>, Response) {
         loop {
             match self.read().await {
-                ServerMessage::Response { id, outcome } => return (id, outcome),
+                ServerMessage::Result { id, result } => return (Some(id), Ok(result)),
+                ServerMessage::Error { id, error } => return (id, Err(error)),
                 ServerMessage::SessionUpdate { session_id, update } => {
                     self.updates.push_back((session_id, update));
                 }

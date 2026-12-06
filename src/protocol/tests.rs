@@ -411,15 +411,6 @@ fn the_method_list_matches_the_calls() {
     }
 }
 
-#[test]
-fn a_result_without_a_request_id_has_no_wire_form() {
-    let orphan = ServerMessage::Response {
-        id: None,
-        outcome: Ok(ServerResult::Detached),
-    };
-    assert!(serde_json::to_string(&orphan).is_err());
-}
-
 /// The one exchange read across versions: a Client of any version must read a daemon's refusal
 /// and a daemon must read any Client's `hello`. These literals change only with a decision.
 #[test]
@@ -450,13 +441,10 @@ fn the_hello_request_and_the_version_mismatch_response_are_pinned() {
     });
     let answered = ServerMessage::error(Some(id.parse().unwrap()), mismatch.clone());
     assert_eq!(wire(&answered), refusal);
-    let ServerMessage::Response { id: got, outcome } =
+    let ServerMessage::Error { id: got, error } =
         ServerMessage::parse(&refusal.to_string()).unwrap()
     else {
-        panic!("expected a response");
+        panic!("expected an error");
     };
-    assert_eq!(
-        (got, outcome.unwrap_err()),
-        (Some(id.parse().unwrap()), mismatch)
-    );
+    assert_eq!((got, error), (Some(id.parse().unwrap()), mismatch));
 }

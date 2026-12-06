@@ -250,10 +250,12 @@ pub enum Update {
 /// One message from the daemon.
 #[derive(Debug, Clone)]
 pub enum ServerMessage {
-    /// The answer to a request. `id` is `None` only when the request's id could not be read.
-    Response {
+    /// The answer to a request.
+    Result { id: RequestId, result: ServerResult },
+    /// A refusal. `id` is `None` only when the request's id could not be read.
+    Error {
         id: Option<RequestId>,
-        outcome: Result<ServerResult, RpcError>,
+        error: RpcError,
     },
     /// The `session/update` notification.
     SessionUpdate { session_id: Uuid, update: Update },
@@ -261,17 +263,11 @@ pub enum ServerMessage {
 
 impl ServerMessage {
     pub fn ok(id: RequestId, result: ServerResult) -> Self {
-        Self::Response {
-            id: Some(id),
-            outcome: Ok(result),
-        }
+        Self::Result { id, result }
     }
 
     pub fn error(id: Option<RequestId>, error: RpcError) -> Self {
-        Self::Response {
-            id,
-            outcome: Err(error),
-        }
+        Self::Error { id, error }
     }
 }
 
@@ -315,27 +311,16 @@ impl Serialize for ServerMessage {
             },
         }
         match self {
-            Self::Response {
-                id: Some(id),
-                outcome: Ok(result),
-            } => Wire::Result {
+            Self::Result { id, result } => Wire::Result {
                 jsonrpc: JSONRPC,
                 id: *id,
                 result,
             },
-            Self::Response {
-                id,
-                outcome: Err(error),
-            } => Wire::Error {
+            Self::Error { id, error } => Wire::Error {
                 jsonrpc: JSONRPC,
                 id: *id,
                 error,
             },
-            // A result with no id matches no request, so it has no wire form.
-            Self::Response {
-                id: None,
-                outcome: Ok(_),
-            } => return Err(serde::ser::Error::custom("a result needs a request id")),
             Self::SessionUpdate { session_id, update } => Wire::Notification {
                 jsonrpc: JSONRPC,
                 method: UPDATE_METHOD,
