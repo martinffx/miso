@@ -133,7 +133,7 @@ impl<'a> Serving<'a> {
             ClientCall::Open(params) => self.open(params).await,
             ClientCall::Request(params) => return self.request(id, params).await,
             ClientCall::Attach(params) => self.attach(params).await,
-            ClientCall::Detach(params) => Ok(self.detach(&params)),
+            ClientCall::Detach(params) => self.detach(&params),
             ClientCall::Files(_) => Err(RpcError::MethodNotFound("files".into())),
             ClientCall::Git(_) => Err(RpcError::MethodNotFound("git".into())),
         };
@@ -209,7 +209,10 @@ impl<'a> Serving<'a> {
     }
 
     /// Stops following `params.session_id`; a Client that is not following it is already done.
-    fn detach(&mut self, params: &DetachParams) -> ServerResult {
+    fn detach(&mut self, params: &DetachParams) -> Result<ServerResult, RpcError> {
+        if matches!(self.stage, Stage::Fresh) {
+            return Err(hello_first());
+        }
         if self
             .follow
             .as_ref()
@@ -217,7 +220,7 @@ impl<'a> Serving<'a> {
         {
             self.follow = None;
         }
-        ServerResult::Detached
+        Ok(ServerResult::Detached)
     }
 
     /// Routes a request to the root with `id` as its Request Id. A request naming a Session the

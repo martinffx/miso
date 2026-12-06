@@ -420,6 +420,25 @@ async fn a_detached_client_hears_nothing_more() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn detach_needs_hello() {
+    let f = Fixture::new(instant("hi")).await;
+    let mut client = f.connect();
+    let detach = || {
+        ClientCall::Detach(DetachParams {
+            session_id: Uuid::new_v4(),
+        })
+    };
+    let before_hello = client.call(detach()).await;
+    client.hello().await;
+    let after_hello = client.call(detach()).await;
+
+    assert!(matches!(before_hello, Err(RpcError::InvalidRequest(_))));
+    assert!(matches!(after_hello, Ok(ServerResult::Detached)));
+    client.hang_up().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn attach_needs_hello_and_the_open_root() {
     let f = Fixture::new(instant("hi")).await;
     let mut client = f.connect();
