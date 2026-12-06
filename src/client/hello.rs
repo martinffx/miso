@@ -4,9 +4,10 @@
 //! pid of the Daemon it is. On a Client's first connect a refusal means the Daemon is older than
 //! this Client: stop it, wait until it has let go of the instance lock, start our own and greet
 //! that. A Daemon that closes the connection before it answers is one that was idling out as we
-//! connected, so a first connect treats it as not running and starts over. On a reconnect the Daemon was replaced by a newer Miso's, and taking it back would start
-//! two builds killing each other's Daemon, so the Client stops with `ConnectError::Upgraded`
-//! instead.
+//! connected, so a first connect treats it as not running and starts over. On a reconnect the
+//! Daemon was replaced by a newer Miso's, and taking it back would start two builds killing each
+//! other's Daemon, so the Client stops with `ConnectError::Upgraded` instead. A reconnect never
+//! starts a Daemon at all: with none listening it is an `Io` error.
 
 use std::fs::File;
 use std::io;
@@ -101,13 +102,15 @@ enum Greeting {
 #[derive(Debug)]
 enum Greeted {
     Match,
-    Mismatch { daemon_version: String, pid: u32 },
+    Mismatch { daemon_build: String, pid: u32 },
 }
 
 impl Client {
-    /// Connects to the Daemon at `target`, starting it when it is not running, and greets it with
-    /// the build id. On `Connecting::First` a Daemon of another build is stopped and replaced; on
-    /// `Connecting::Reconnect` it is `ConnectError::Upgraded`, and the caller does not retry.
+    /// Connects to the Daemon at `target` and greets it with the build id. On `Connecting::First`
+    /// it starts the Daemon when none is running, and stops and replaces one of another build. On
+    /// `Connecting::Reconnect` a reconnect never starts a Daemon: none listening is
+    /// `ConnectError::Io`, and another build is `ConnectError::Upgraded`; the caller does not
+    /// start or replace either.
     pub fn connect_greeted(target: &Target<'_>, kind: Connecting) -> Result<Self, ConnectError> {
         let (client, greeting) = Self::connect_and_greet(target, kind)?;
         let Greeted::Mismatch { pid, .. } = greeting else {
@@ -120,8 +123,8 @@ impl Client {
         stop_daemon(target, pid)?;
         match Self::connect_and_greet(target, Connecting::First)? {
             (client, Greeted::Match) => Ok(client),
-            (_, Greeted::Mismatch { daemon_version, .. }) => {
-                Err(ConnectError::StillMismatched { daemon_version })
+            (_, Greeted::Mismatch { daemon_build, .. }) => {
+                Err(ConnectError::StillMismatched { daemon_build })
             }
         }
     }
@@ -135,7 +138,10 @@ impl Client {
         let started = Instant::now();
         loop {
             let patience = target.patience.saturating_sub(started.elapsed());
-            let mut client = Self::connect(&target.socket, target.launcher, patience)?;
+            let mut client = match kind {
+                Connecting::First => Self::connect(&target.socket, target.launcher, patience)?,
+                Connecting::Reconnect => Self::dial(&target.socket)?,
+            };
             match client.greet(HELLO_PATIENCE)? {
                 Greeting::Answered(greeted) => return Ok((client, greeted)),
                 Greeting::Closed
@@ -190,14 +196,11 @@ impl Client {
                     id: Some(answered),
                     error:
                         RpcError::Server(ServerError::VersionMismatch {
-                            daemon_version,
+                            daemon_version: daemon_build,
                             pid,
                         }),
                 }) if answered == id => {
-                    return Ok(Greeting::Answered(Greeted::Mismatch {
-                        daemon_version,
-                        pid,
-                    }));
+                    return Ok(Greeting::Answered(Greeted::Mismatch { daemon_build, pid }));
                 }
                 Inbound::Message(ServerMessage::Error {
                     id: Some(answered),
@@ -234,9 +237,9 @@ fn stop_daemon(target: &Target<'_>, pid: u32) -> Result<(), ConnectError> {
     match greet_without_starting(target) {
         Some(Greeted::Match) => return Ok(()),
         Some(Greeted::Mismatch {
-            daemon_version,
+            daemon_build,
             pid: other,
-        }) if other != pid => return Err(ConnectError::StillMismatched { daemon_version }),
+        }) if other != pid => return Err(ConnectError::StillMismatched { daemon_build }),
         _ => {}
     }
     signal(Signal::Kill)?;
@@ -245,13 +248,7 @@ fn stop_daemon(target: &Target<'_>, pid: u32) -> Result<(), ConnectError> {
 
 /// Greets the Daemon on the socket, or `None` when none answers. Starts nothing.
 fn greet_without_starting(target: &Target<'_>) -> Option<Greeted> {
-    struct Never;
-    impl Launcher for Never {
-        fn launch(&self) -> io::Result<()> {
-            Err(io::Error::other("not starting a daemon"))
-        }
-    }
-    let mut client = Client::connect(&target.socket, &Never, Duration::ZERO).ok()?;
+    let mut client = Client::dial(&target.socket).ok()?;
     match client.greet(target.kill_after).ok()? {
         Greeting::Answered(greeted) => Some(greeted),
         Greeting::Closed => None,

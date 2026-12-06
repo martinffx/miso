@@ -27,7 +27,7 @@ use crate::agent::protocol::Command;
 use crate::agent::workspace_scope::ReadRoot;
 use crate::client::hello::Connecting;
 use crate::client::reconnect::{Reconnect, ReconnectingClient};
-use crate::client::{Client, DetachedDaemon, Inbound};
+use crate::client::{CALL_PATIENCE, Client, DetachedDaemon, Inbound};
 use crate::config::Config;
 use crate::project::ClientEnv;
 use crate::prompt::PromptModeRegistry;
@@ -39,8 +39,6 @@ use crate::ui::store::AgentStore;
 use crate::ui::store::agent::remote::DaemonConnection;
 use crate::ui::theme::UiTheme;
 
-/// How long the Daemon has to answer `open` and `attach` at startup.
-const CALL_PATIENCE: Duration = Duration::from_secs(10);
 /// How often startup looks for the answer.
 const POLL: Duration = Duration::from_millis(5);
 
@@ -127,7 +125,11 @@ impl ClientApp {
         );
         let ended = link.ended.clone();
         Ok(Self {
-            ui: MisoUi::new(theme, Arc::new(AgentCatalog::default()), metadata),
+            ui: MisoUi {
+                theme,
+                catalog: Arc::new(AgentCatalog::default()),
+                selection_metadata: metadata,
+            },
             store: AgentStore::remote(Box::new(link), open, *snapshot),
             ended,
         })

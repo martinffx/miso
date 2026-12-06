@@ -4,7 +4,8 @@
 //! socket drops it dials again with a bounded exponential backoff, greets the Daemon, opens its
 //! root again and attaches for a snapshot, sends each unanswered `request` again with its original
 //! Request Id, and tells the drainer through `Inbound::Reconnecting` and `Inbound::Reconnected`.
-//! The Daemon deduplicates a request by its id, so nothing happens twice, and a call leaves the
+//! The Daemon deduplicates a request by its id, except `/clear`, which it deduplicates per stream
+//! only, so a retried `/clear` opens another fresh root. A call leaves the
 //! table when its answer arrives, so the drainer sees one answer per call even when the Daemon
 //! answers both the original and the retry.
 //!
@@ -14,10 +15,11 @@
 //! Runtime only takes two short locks and one socket write, and never waits on a reconnect: a
 //! `request` sent while the socket is down is held in the table and goes out with the retries.
 //!
-//! A reconnect that finds another build's Daemon (`ConnectError::Upgraded`), or one that refuses
-//! to seat the Client on its Session again, ends in `Inbound::Upgraded` or `Inbound::Lost` and the
-//! Client stops retrying for good. Anything else (no Daemon yet, a line that dropped again) is
-//! tried again after the next backoff.
+//! A reconnect never starts a Daemon. One that finds no Daemon listening, finds another build's
+//! (`ConnectError::Upgraded`), or reaches one that refuses to seat the Client on its Session
+//! again, ends in `Inbound::Lost` or `Inbound::Upgraded` and the Client stops retrying for good.
+//! Only a listening Daemon that drops the handshake, or a line that dropped again, is tried again
+//! after the next backoff.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -31,15 +33,15 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::hello::{Connecting, KILL_AFTER, OsSignals, Signaller, Target};
-use super::{Client, ConnectError, Inbound, Launcher, START_PATIENCE, write_line};
+use super::{
+    CALL_PATIENCE, Client, ConnectError, Inbound, Launcher, START_PATIENCE, daemon_not_running,
+    write_line,
+};
 use crate::agent::protocol::{Outcome, Reply};
 use crate::protocol::{
     AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerMessage, ServerResult,
     Snapshot,
 };
-
-/// How long the Daemon has to answer the `open` and `attach` that seat the Client again.
-const CALL_PATIENCE: Duration = Duration::from_secs(10);
 
 /// The wait between reconnect attempts: `first`, doubling up to `cap`.
 #[derive(Debug, Clone, Copy)]
@@ -63,8 +65,9 @@ impl Backoff {
     }
 }
 
-/// Where to dial again and how to start or stop a Daemon on the way. Owned, because the
-/// supervisor thread outlives the caller's stack.
+/// Where to dial again, and how to start or stop a Daemon on the first connect. A reconnect
+/// starts and stops nothing: the launcher, signaller and waits serve the first connect only.
+/// Owned, because the supervisor thread outlives the caller's stack.
 pub struct Reconnect {
     pub socket: PathBuf,
     pub lock: PathBuf,
@@ -347,6 +350,10 @@ fn attempt(
     let mut client = match Client::connect_greeted(&config.target(), Connecting::Reconnect) {
         Ok(client) => client,
         Err(ConnectError::Upgraded) => return Err(Attempt::Stop(Box::new(Inbound::Upgraded))),
+        Err(ConnectError::Io { source, .. }) if daemon_not_running(&source) => {
+            return Err(lost("the daemon stopped; run miso again"));
+        }
+        Err(error @ ConnectError::Io { .. }) => return Err(lost(&error.to_string())),
         Err(error) => {
             tracing::debug!(%error, "reconnect attempt failed");
             return Err(Attempt::Retry);
@@ -409,7 +416,11 @@ impl Client {
                 Ok(Inbound::Message(ServerMessage::Error {
                     id: Some(answered),
                     error,
-                })) if answered == id => return Err(lost(&error.to_string())),
+                })) if answered == id => {
+                    return Err(lost(&format!(
+                        "the daemon would not reopen the session: {error}"
+                    )));
+                }
                 Ok(Inbound::Disconnected(_))
                 | Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
                     return Err(Attempt::Retry);

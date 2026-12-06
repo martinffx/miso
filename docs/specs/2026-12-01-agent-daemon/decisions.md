@@ -230,7 +230,7 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 
 ## P2 review B26 (human decision): a build id in `hello`, in P3
 
-- **Answer:** `hello` will carry the version plus the git commit, with a dirty marker, set by a build.rs. It lands in P3 with the version restart, and design.md's "exact `CARGO_PKG_VERSION`" line is corrected then. It is a tracker issue; there is no P2 code.
+- **Answer:** `hello` will carry the version plus the git commit, with a dirty marker, set by a build.rs. It lands in P3 with the version restart, and design.md's "exact `CARGO_PKG_VERSION`" line is corrected then. It is a tracker issue; there is no P2 code. (Amended in P3 finish review round 1, human decision: a dirty build id is `<commit>-dirty.<secs>`, the build script's run time.)
 - **Why:** Every build from source is version 0.1.0, so a rebuilt binary would talk to an older daemon and US-4's restart would never fire.
 - **Source:** Finish review round 1, grill session
 
@@ -321,7 +321,7 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 
 ## T21: plan puts the runtime-dir resolver in `src/config.rs`; it lives in `src/fs_private.rs`
 
-- **Answer:** `runtime_dir()` sits beside the Instance Lock and private-file helpers in `fs_private.rs`; `config.rs` is unchanged. Empty or relative `XDG_*` values are ignored, per the XDG spec.
+- **Answer:** `runtime_dir()` sits beside the Instance Lock and private-file helpers in `fs_private.rs`; `config.rs` gains no runtime-dir code; its `log_path_from` reads the shared `state_dir_from`. Empty or relative `XDG_*` values are ignored, per the XDG spec.
 - **Why:** only the Daemon and Client read it; `config.rs` is 894 lines and has no daemon use. The `XDG_STATE_HOME` fallback is one function, `fs_private::state_dir_from`, which `config::log_path_from` also uses (finish simplify pass).
 - **Source:** Loop batch 1
 
@@ -378,3 +378,9 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 - **Answer:** No production code is added (no endpoint override, no test provider, no second binary). `tests/daemon.rs` covers the restart end to end: a Daemon of another Build Id is refused at `hello` with its pid; a Daemon SIGTERMed mid-turn is replaced, and `open{Resume}` recovers the Session and makes a fresh provider call. The Interrupted branch of the same recovery is covered by `src/agent/live_session/tests/resume_interruption.rs` (from a real on-disk log), and the Client's stop-and-restart by `src/client/hello/tests.rs`. Every spawned Daemon gets `HTTPS_PROXY`/`ALL_PROXY` pointing at a local proxy that never answers, with a cleared environment and the fake key `sk-test`, so provider calls stay local. plan.json T29's test text is corrected.
 - **Why:** custom endpoints were removed on purpose (`src/config.rs:485`), so an override would reopen that decision. ADR-0015 gives every stop one recovery path (`LiveSession::start` → `recover_startup_session`), so the end-to-end restart plus the Live Session's Interrupted tests compose. Reaching Interrupted end to end would need a fake Responses stream that emits a function call and then hangs. Residual risk: if the provider client ever calls `.no_proxy()`, one request with `sk-test` would leave the machine and the test would fail loudly.
 - **Source:** Loop batch 3 (Resolver)
+
+## Finish review round 1: P3 Client, daemon process and Build Id
+
+- **Answer:** F1 (human): a reconnect never starts a Daemon. It dials without a launcher (`Client::dial`, which also replaces `greet_without_starting`'s launcher); no Daemon listening ends with `Lost("the daemon stopped; run miso again")`, any other dial error with its own message, and backoff remains only for a listening Daemon that drops the handshake. design.md US-6, Architecture 4, Errors and Trade-offs and plan T25 say so. F5 (human): a dirty Build Id is `<commit>-dirty.<secs>`, the build script's run time (amends B26); `build.rs` runs `git --no-optional-locks status`. Blocking Conventions: the Agent Store's transport is one private `Transport` enum; the lock test is driven through `connect_greeted`; the `detach` test and the `ClientApp` field reads are recorded with `review-decision:` comments. Fixed: `NotStarted` names miso.log and `main` flushes the log before returning; dropping a Client closes its socket; the detached Daemon runs from `/`; a refused reopen names the problem; one `CALL_PATIENCE`; `MisoUi::new` removed; glossary names (`instance_lock`, `daemon_build`); docs for `/clear` retries, ADR-0015, the re-greet rule, terminology and T21. Restorations first seen in a later Snapshot stay hidden (accepted, `review-decision:` at `Remote::new`, Known limitation). F6 (owner check) and F42 (over-limit Snapshot, joins B23) left by the human; other non-blocking findings filed as tracker issues.
+- **Why:** F1, F5, F6 and F42 were decided by the human. Blocking Conventions findings are fixed or recorded, never deferred; non-blocking ones are fixed only when local and cheap. With only the first connect starting a Daemon, a silent startup failure and a leaked Client per failed reconnect matter more. Deleting or weakening tests is out of bounds.
+- **Source:** Finish review round 1 (Resolver; F1, F5, F6 and F42 decided by the human)

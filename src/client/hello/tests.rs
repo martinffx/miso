@@ -242,7 +242,7 @@ fn a_replacement_that_is_still_another_build_is_an_error_not_a_loop() {
         .expect("the new daemon is still old");
 
     assert!(
-        matches!(&error, ConnectError::StillMismatched { daemon_version } if daemon_version == OLD_BUILD),
+        matches!(&error, ConnectError::StillMismatched { daemon_build } if daemon_build == OLD_BUILD),
         "{error}"
     );
     assert_eq!(world.signals().len(), 1, "it stopped one daemon, once");
@@ -276,7 +276,7 @@ fn a_replacement_of_another_old_build_is_an_error_and_is_not_killed() {
     .expect("the replacement is another old build");
 
     assert!(
-        matches!(&error, ConnectError::StillMismatched { daemon_version } if daemon_version == "0.0.2+other"),
+        matches!(&error, ConnectError::StillMismatched { daemon_build } if daemon_build == "0.0.2+other"),
         "{error}"
     );
     assert_eq!(world.signals(), [(OLD_PID, Signal::Term)]);
@@ -368,8 +368,29 @@ fn pids_that_would_signal_a_group_or_init_are_refused() {
 }
 
 #[test]
-fn a_lock_file_that_does_not_exist_is_free() {
+fn an_old_daemon_whose_lock_file_is_gone_is_replaced_without_a_kill() {
+    let world = World::new(OLD_BUILD, Some(Signal::Term), BUILD_ID);
+    std::fs::remove_file(&world.lock).unwrap();
+
+    Client::connect_greeted(&world.target(SOON, SOON), Connecting::First).unwrap();
+
+    assert_eq!(world.signals(), [(OLD_PID, Signal::Term)]);
+    assert_eq!(world.launches().len(), 1, "one daemon was started");
+}
+
+#[test]
+fn a_reconnect_with_no_daemon_listening_starts_none() {
     let dir = tempfile::tempdir().unwrap();
 
-    wait_for_lock(&dir.path().join("daemon.lock"), Duration::ZERO).unwrap();
+    let error = Client::connect_greeted(
+        &target_at(dir.path().join("daemon.sock")),
+        Connecting::Reconnect,
+    )
+    .err()
+    .expect("nothing listens");
+
+    assert!(
+        matches!(&error, ConnectError::Io { source, .. } if source.kind() == io::ErrorKind::NotFound),
+        "{error}"
+    );
 }

@@ -943,7 +943,7 @@
           "inputs": [
             "docs/specs/2026-12-01-agent-daemon/design.md User Stories US-4"
           ],
-          "description": "On first connect a version mismatch sends SIGTERM to the old pid, SIGKILL after 5 s, waits for the lock and respawns. On a reconnect a mismatch shows \"Miso was upgraded; restart\" and stops retrying.",
+          "description": "On first connect a version mismatch sends SIGTERM to the old pid; if the lock is still held after 5 s, it greets again and sends SIGKILL only to the same pid or a silent socket; then it waits for the lock and respawns. On a reconnect a mismatch shows \"Miso was upgraded; restart\" and stops retrying.",
           "files": {
             "reuse": [],
             "create": [],
@@ -972,7 +972,7 @@
           "inputs": [
             "docs/specs/2026-12-01-agent-daemon/design.md User Stories US-6"
           ],
-          "description": "Back off, send hello, open{Resume}, attach for a snapshot, and retry pending requests with their ids.",
+          "description": "Back off, send hello, open{Resume}, attach for a snapshot, and retry pending requests with their ids. A reconnect never starts a Daemon: when none is listening the Client ends with \"the daemon stopped; run miso again\"; backoff applies only while a listening Daemon drops the handshake.",
           "files": {
             "reuse": [],
             "create": [],
@@ -984,7 +984,8 @@
           "new_abstractions": [],
           "validation": {
             "tests": [
-              "a connection dropped mid-request gets the original reply once"
+              "a connection dropped mid-request gets the original reply once",
+              "a_reconnect_that_finds_no_daemon_listening_is_lost_and_starts_none"
             ],
             "acceptance": [
               "make lint and make test pass in the default and --all-features builds"
