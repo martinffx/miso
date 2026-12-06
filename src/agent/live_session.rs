@@ -452,7 +452,7 @@ impl LiveSession {
         let next = self.session.stream(&delta)?;
         let before = std::mem::replace(&mut self.session, next);
         #[cfg(feature = "daemon")]
-        self.broadcast_delta(&delta);
+        self.broadcast_update(&crate::agent::types::event::DraftUpdate::Delta(delta));
         self.publish_if_changed(&before);
         Ok(())
     }
