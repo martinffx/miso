@@ -828,7 +828,7 @@
             "src/session_store.rs:196-253",
             "src/config.rs:825-856"
           ],
-          "description": "Lift flock_exclusive, holds_path and the private-permission helpers out of session_store into a shared module; add the runtime-dir resolver ($XDG_RUNTIME_DIR/miso, else $XDG_STATE_HOME/miso, else ~/.local/state/miso).",
+          "description": "Lift flock_exclusive, holds_path and the private-permission helpers out of session_store into a shared module; add the runtime-dir resolver ($XDG_RUNTIME_DIR/miso, else $XDG_STATE_HOME/miso, else ~/.local/state/miso); the state-dir fallback is one function (state_dir_from) that config::log_path also uses.",
           "files": {
             "reuse": [],
             "create": [

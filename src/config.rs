@@ -852,11 +852,7 @@ pub fn log_path() -> PathBuf {
 }
 
 fn log_path_from(xdg_state_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
-    xdg_state_home
-        .or_else(|| home.map(|home| home.join(".local").join("state")))
-        .unwrap_or_else(|| PathBuf::from(".local/state"))
-        .join("miso")
-        .join("miso.log")
+    crate::fs_private::state_dir_from(xdg_state_home, home).join("miso.log")
 }
 
 #[derive(Debug)]
