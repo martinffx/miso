@@ -470,6 +470,37 @@ async fn the_last_client_leaving_while_a_child_runs_lets_the_root_answer_its_res
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_parked_root_whose_child_finishes_with_no_client_stops() {
+    let f = Fixture::new(Script::ParkedWithChild {
+        child: Duration::from_millis(800),
+    })
+    .await;
+    let root = f.open_root(OpenStart::New).await;
+    let id = root.session_id();
+    submit(&root, "delegate").await;
+    until_session(&root, |session| {
+        child_running(session) && !session.awaiting_approvals().is_empty()
+    })
+    .await;
+
+    drop(root);
+
+    eventually("the parked root stops", || f.roots().is_empty()).await;
+    let reopened = f.open_root(OpenStart::Resume { id }).await;
+    let session = snapshot(&reopened).await;
+    drop(reopened);
+    assert!(
+        session
+            .turns()
+            .iter()
+            .any(|turn| matches!(&**turn, Turn::DelegatedResult(_))),
+        "the child's result is in the log: {:?}",
+        session.turns()
+    );
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_result_arriving_while_the_root_streams_after_its_last_client_left_is_answered() {
     let f = Fixture::new(Script::BackgroundChild {
         child: Duration::from_millis(500),

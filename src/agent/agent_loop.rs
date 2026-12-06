@@ -450,7 +450,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             }
             #[cfg(feature = "daemon")]
             if let Some(close) = &mut state.close
-                && close.ready(role, live, &state.call, command_rx)
+                && close.ready(live, &state.call, command_rx)
             {
                 state.work.stop(live, StopPoint::Shutdown).await?;
                 break;
