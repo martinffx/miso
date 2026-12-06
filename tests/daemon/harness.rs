@@ -1,0 +1,467 @@
+//! A temp home for `miso daemon`, the daemon process behind a kill-on-drop guard, and a
+//! protocol-level Client that speaks raw NDJSON JSON-RPC over the socket.
+//!
+//! Integration tests see only the crate's public API and the wire is crate-private, so a Client
+//! here writes the JSON the design's API table names and reads JSON back, never the typed
+//! messages.
+
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+/// How long any wait lasts before the test fails. Waits poll; they never sleep this long.
+pub const WAIT: Duration = Duration::from_secs(20);
+const POLL: Duration = Duration::from_millis(20);
+
+/// A throwaway user: runtime, state, config and home directories, and a workspace to open
+/// Sessions in, so nothing touches the real ones. Dropping it removes them.
+pub struct Home {
+    _dir: TempDir,
+    run: PathBuf,
+    state: PathBuf,
+    config: PathBuf,
+    home: PathBuf,
+    pub workspace: PathBuf,
+    /// Every daemon's provider calls go here and hang, so no test reaches the network.
+    pub proxy: HungProxy,
+}
+
+impl Home {
+    pub fn new() -> Self {
+        // Under /tmp, not $TMPDIR: a Unix socket path is limited to about 100 bytes.
+        let dir = tempfile::Builder::new()
+            .prefix("md")
+            .tempdir_in("/tmp")
+            .expect("temp dir");
+        let root = dir.path().canonicalize().expect("canonical temp dir");
+        let make = |name: &str| {
+            let path = root.join(name);
+            std::fs::create_dir(&path).expect("create dir");
+            path
+        };
+        let run = make("run");
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let state = make("state");
+        let config = make("config");
+        let home = make("home");
+        let workspace = make("work");
+        Self {
+            _dir: dir,
+            run,
+            state,
+            config,
+            home,
+            workspace,
+            proxy: HungProxy::start(),
+        }
+    }
+
+    pub fn diagnostics(&self) -> Diagnostics {
+        Diagnostics(vec![
+            self.home.join("daemon.stderr"),
+            self.state.join("miso").join("miso.log"),
+        ])
+    }
+
+    pub fn socket(&self) -> PathBuf {
+        self.run.join("miso").join("daemon.sock")
+    }
+
+    /// Starts `miso daemon` in the foreground on this home.
+    pub fn spawn_daemon(&self) -> Daemon {
+        let proxy = self.proxy.url();
+        let diagnostics = self.diagnostics();
+        let stderr = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&diagnostics.0[0])
+            .expect("open the daemon's stderr file");
+        let child = Command::new(env!("CARGO_BIN_EXE_miso"))
+            .arg("daemon")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &self.home)
+            .env("XDG_RUNTIME_DIR", &self.run)
+            .env("XDG_STATE_HOME", &self.state)
+            .env("XDG_CONFIG_HOME", &self.config)
+            .env("OPENAI_API_KEY", "sk-test")
+            .env("HTTPS_PROXY", &proxy)
+            .env("ALL_PROXY", &proxy)
+            .current_dir(&self.workspace)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(stderr)
+            .spawn()
+            .expect("spawn miso daemon");
+        Daemon { child, diagnostics }
+    }
+
+    /// A Client that waits for the daemon to listen, then says hello.
+    pub fn client(&self) -> Conn {
+        let mut conn = Conn::connect_when_up(&self.socket(), &self.diagnostics());
+        conn.hello();
+        conn
+    }
+
+    /// The Client Environment an `open` carries.
+    fn client_env(&self) -> Value {
+        json!({ "HOME": self.home, "SHELL": "/bin/sh" })
+    }
+}
+
+/// A running `miso daemon`, killed when it drops so no test leaves one behind.
+pub struct Daemon {
+    child: Child,
+    diagnostics: Diagnostics,
+}
+
+impl Daemon {
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Its exit status, if it has exited.
+    pub fn exited(&mut self) -> Option<ExitStatus> {
+        self.child.try_wait().expect("try_wait")
+    }
+
+    /// Waits for it to exit, up to `WAIT`.
+    pub fn wait_exit(&mut self) -> ExitStatus {
+        let diagnostics = self.diagnostics.clone();
+        eventually_with("the daemon exits", Some(&diagnostics), || self.exited())
+    }
+
+    /// Stops it the way a Client does on an upgrade: SIGTERM.
+    pub fn terminate(&mut self) -> ExitStatus {
+        // SAFETY: `kill` takes a pid and a signal number and touches no memory.
+        let sent = unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
+        assert_eq!(sent, 0, "SIGTERM");
+        self.wait_exit()
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Where a daemon's own account of itself goes: its stderr and its `miso.log`. A failed wait
+/// quotes the tail of both.
+#[derive(Clone)]
+pub struct Diagnostics(Vec<PathBuf>);
+
+impl Diagnostics {
+    pub fn tail(&self) -> String {
+        self.0
+            .iter()
+            .map(|path| {
+                let text = std::fs::read_to_string(path).unwrap_or_default();
+                let lines: Vec<&str> = text.lines().collect();
+                let from = lines.len().saturating_sub(15);
+                format!("--- {} ---\n{}", path.display(), lines[from..].join("\n"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// Polls `probe` until it returns `Some`, failing after `WAIT`.
+pub fn eventually<T>(what: &str, probe: impl FnMut() -> Option<T>) -> T {
+    eventually_with(what, None, probe)
+}
+
+/// `eventually`, quoting `diagnostics` when it times out.
+pub fn eventually_with<T>(
+    what: &str,
+    diagnostics: Option<&Diagnostics>,
+    mut probe: impl FnMut() -> Option<T>,
+) -> T {
+    let started = Instant::now();
+    loop {
+        if let Some(found) = probe() {
+            return found;
+        }
+        assert!(
+            started.elapsed() < WAIT,
+            "timed out waiting for: {what}\n{}",
+            diagnostics.map(Diagnostics::tail).unwrap_or_default()
+        );
+        std::thread::sleep(POLL);
+    }
+}
+
+/// One connection to the daemon. Notifications that arrive while a response is awaited are kept
+/// in `updates`, in order.
+pub struct Conn {
+    writer: UnixStream,
+    reader: BufReader<UnixStream>,
+    updates: VecDeque<Value>,
+    /// Updates `wait_update` read past while looking for its match, kept for `updates_within`.
+    skipped: Vec<Value>,
+    /// The daemon's build id, learned from a refused `hello`.
+    version: Option<String>,
+}
+
+pub type Response = Result<Value, Value>;
+
+impl Conn {
+    pub fn connect(socket: &Path) -> io::Result<Self> {
+        let writer = UnixStream::connect(socket)?;
+        writer.set_read_timeout(Some(WAIT))?;
+        let reader = BufReader::new(writer.try_clone()?);
+        Ok(Self {
+            writer,
+            reader,
+            updates: VecDeque::new(),
+            skipped: Vec::new(),
+            version: None,
+        })
+    }
+
+    /// Connects once the daemon listens and answers. A connection the daemon closes unanswered
+    /// (it was in the backlog when a daemon stopped, or bound but not yet serving) counts as not
+    /// yet up: a probe `hello` must get a reply, and then the next attempt is made.
+    pub fn connect_when_up(socket: &Path, diagnostics: &Diagnostics) -> Self {
+        eventually_with("the daemon listens", Some(diagnostics), || {
+            let mut conn = Self::connect(socket).ok()?;
+            let probe = json!({ "jsonrpc": "2.0", "id": Uuid::new_v4(), "method": "hello",
+                "params": { "version": "0.0.0+probe" } });
+            writeln!(conn.writer, "{probe}").ok()?;
+            let mut reply = String::new();
+            (conn.reader.read_line(&mut reply).ok()? > 0).then_some(conn)
+        })
+    }
+
+    fn send(&mut self, id: Uuid, method: &str, params: Value) {
+        let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let mut line = serde_json::to_vec(&message).expect("serialise");
+        line.push(b'\n');
+        self.writer.write_all(&line).expect("write to the daemon");
+    }
+
+    /// The next line, or `None` after `timeout` with nothing sent.
+    fn read_within(&mut self, timeout: Duration) -> Option<Value> {
+        self.writer
+            .set_read_timeout(Some(timeout))
+            .expect("read timeout");
+        let mut line = String::new();
+        let read = self.reader.read_line(&mut line);
+        self.writer
+            .set_read_timeout(Some(WAIT))
+            .expect("read timeout");
+        match read {
+            Ok(0) => panic!("the daemon closed the connection"),
+            Ok(_) => Some(serde_json::from_str(&line).expect("the daemon sends JSON")),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                None
+            }
+            Err(error) => panic!("read from the daemon: {error}"),
+        }
+    }
+
+    /// Sends one request under `id` and reads until its response; updates before it are kept.
+    pub fn call_with(&mut self, id: Uuid, method: &str, params: Value) -> Response {
+        self.send(id, method, params);
+        loop {
+            let message = self
+                .read_within(WAIT)
+                .unwrap_or_else(|| panic!("no response to {method}"));
+            if message.get("method").is_some() {
+                self.updates.push_back(message);
+            } else if message["id"] == json!(id) {
+                return match message.get("error") {
+                    Some(error) => Err(error.clone()),
+                    None => Ok(message["result"].clone()),
+                };
+            }
+        }
+    }
+
+    pub fn call(&mut self, method: &str, params: Value) -> Response {
+        self.call_with(Uuid::new_v4(), method, params)
+    }
+
+    /// Says hello with a version no build has, which a daemon refuses with its own: the
+    /// refusal carries the build id, so the greeting after it is the real one. Returns the
+    /// refusal's `data`.
+    pub fn hello(&mut self) -> Value {
+        let refused = self
+            .call("hello", json!({ "version": "0.0.0+not-this-build" }))
+            .expect_err("a daemon of another build refuses");
+        let data = refused["data"].clone();
+        let version = data["VersionMismatch"]["daemon_version"]
+            .as_str()
+            .expect("the refusal names the daemon's build")
+            .to_owned();
+        let greeted = self
+            .call("hello", json!({ "version": version }))
+            .expect("hello with the daemon's own build");
+        assert_eq!(greeted["Hello"]["version"], json!(version));
+        self.version = Some(version);
+        data
+    }
+
+    /// Opens `start` (`"New"`, `"Continue"` or `{"Resume":{"id":..}}`) from `home`'s workspace.
+    pub fn open(&mut self, home: &Home, start: Value) -> Response {
+        self.call(
+            "open",
+            json!({ "start": start, "cwd": home.workspace, "env": home.client_env() }),
+        )
+    }
+
+    pub fn open_new(&mut self, home: &Home) -> Uuid {
+        let opened = self.open(home, json!("New")).expect("open a new Session");
+        session_id(&opened["Opened"]["session_id"])
+    }
+
+    pub fn open_resume(&mut self, home: &Home, id: Uuid) -> Response {
+        self.open(home, json!({ "Resume": { "id": id } }))
+    }
+
+    /// Attaches to `id` and returns the Snapshot.
+    pub fn attach(&mut self, id: Uuid) -> Value {
+        let snapshot = self
+            .call("attach", json!({ "session_id": id }))
+            .expect("attach");
+        snapshot["Snapshot"].clone()
+    }
+
+    /// Sends `action` to the Session and returns the `Reply`.
+    pub fn request(&mut self, id: Uuid, action: Value) -> Value {
+        let result = self
+            .call("request", json!({ "session_id": id, "action": action }))
+            .expect("request");
+        result["Reply"].clone()
+    }
+
+    pub fn submit(&mut self, id: Uuid, text: &str) -> Value {
+        self.request(
+            id,
+            json!({ "SubmitComposer": { "submission_id": Uuid::new_v4(), "text": text } }),
+        )
+    }
+
+    /// The next update for which `matches` holds, reading as many as it takes.
+    pub fn wait_update(&mut self, mut matches: impl FnMut(&Value) -> bool) -> Value {
+        loop {
+            let update = match self.updates.pop_front() {
+                Some(update) => update,
+                None => self
+                    .read_within(WAIT)
+                    .expect("timed out waiting for an update"),
+            };
+            if update["method"] != json!("session/update") {
+                continue;
+            }
+            if matches(&update["params"]) {
+                return update["params"].clone();
+            }
+            self.skipped.push(update);
+        }
+    }
+
+    /// Drops the updates read so far, so a later check sees only what comes after this point.
+    pub fn forget_updates(&mut self) {
+        self.skipped.clear();
+        self.updates.clear();
+    }
+
+    /// Every update that arrives within `quiet`, plus any already read, including those
+    /// `wait_update` read past.
+    pub fn updates_within(&mut self, quiet: Duration) -> Vec<Value> {
+        let mut seen = std::mem::take(&mut self.skipped);
+        seen.extend(self.updates.drain(..));
+        while let Some(message) = self.read_within(quiet) {
+            seen.push(message);
+        }
+        seen.into_iter().map(|m| m["params"].clone()).collect()
+    }
+}
+
+pub fn session_id(value: &Value) -> Uuid {
+    serde_json::from_value(value.clone()).expect("a Session id")
+}
+
+/// A local proxy that accepts connections and never answers them. The daemon's provider call
+/// goes to it through `HTTPS_PROXY`, so the call hangs and its turn stays in flight, with no
+/// model and no network.
+pub struct HungProxy {
+    port: u16,
+    connections: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    accepting: Option<JoinHandle<()>>,
+}
+
+impl HungProxy {
+    pub fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the proxy");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().expect("address").port();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let accepting = {
+            let (connections, stop) = (connections.clone(), stop.clone());
+            std::thread::spawn(move || {
+                // Held open until the proxy stops, so no call ever sees the connection end.
+                let mut held: Vec<TcpStream> = Vec::new();
+                while !stop.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            held.push(stream);
+                            connections.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Err(_) => std::thread::sleep(POLL),
+                    }
+                }
+            })
+        };
+        Self {
+            port,
+            connections,
+            stop,
+            accepting: Some(accepting),
+        }
+    }
+
+    /// Where a daemon's provider calls are pointed.
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    pub fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+
+    pub fn wait_for_connections(&self, count: usize) {
+        eventually("the daemon's provider call reaches the proxy", || {
+            (self.connections() >= count).then_some(())
+        });
+    }
+}
+
+impl Drop for HungProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(accepting) = self.accepting.take() {
+            let _ = accepting.join();
+        }
+    }
+}

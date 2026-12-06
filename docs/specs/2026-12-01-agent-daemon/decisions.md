@@ -372,3 +372,9 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 - **Answer:** On the daemon build the Client builds the banner and pickers from its own config and modes, an empty Skill Catalog and the default Agent Catalog; the workspace root comes from `Opened.origin`. T32 (P4) replaces this with catalogs from `open`.
 - **Why:** `Opened.catalogs` is still a placeholder in the P2 protocol, and T32 owns startup catalogs.
 - **Source:** Loop batch 2
+
+## T29: "version restart recovers a cut-off turn as Interrupted" end to end needs a fake model the binary cannot reach
+
+- **Answer:** No production code is added (no endpoint override, no test provider, no second binary). `tests/daemon.rs` covers the restart end to end: a Daemon of another Build Id is refused at `hello` with its pid; a Daemon SIGTERMed mid-turn is replaced, and `open{Resume}` recovers the Session and makes a fresh provider call. The Interrupted branch of the same recovery is covered by `src/agent/live_session/tests/resume_interruption.rs` (from a real on-disk log), and the Client's stop-and-restart by `src/client/hello/tests.rs`. Every spawned Daemon gets `HTTPS_PROXY`/`ALL_PROXY` pointing at a local proxy that never answers, with a cleared environment and the fake key `sk-test`, so provider calls stay local. plan.json T29's test text is corrected.
+- **Why:** custom endpoints were removed on purpose (`src/config.rs:485`), so an override would reopen that decision. ADR-0015 gives every stop one recovery path (`LiveSession::start` → `recover_startup_session`), so the end-to-end restart plus the Live Session's Interrupted tests compose. Reaching Interrupted end to end would need a fake Responses stream that emits a function call and then hangs. Residual risk: if the provider client ever calls `.no_proxy()`, one request with `sk-test` would leave the machine and the test would fail loudly.
+- **Source:** Loop batch 3 (Resolver)

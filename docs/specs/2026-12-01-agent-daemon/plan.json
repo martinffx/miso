@@ -1120,7 +1120,8 @@
               "a turn survives a killed Client and is resumed",
               "two Clients on one Session",
               "concurrent starts give one daemon",
-              "version restart recovers a cut-off turn as Interrupted",
+              "a daemon of another Build Id is refused at hello",
+              "a turn cut off by a daemon restart is recovered and continued (Interrupted recovery is covered by live_session resume tests)",
               "/clear detaches only the caller"
             ],
             "acceptance": [
