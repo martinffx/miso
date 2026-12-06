@@ -88,6 +88,18 @@ impl Reconnect {
             backoff: Backoff::default(),
         }
     }
+
+    /// Where a connect or a reconnect dials, with this config's waits.
+    pub fn target(&self) -> Target<'_> {
+        Target {
+            socket: self.socket.clone(),
+            lock: self.lock.clone(),
+            launcher: &*self.launcher,
+            signaller: &*self.signaller,
+            patience: self.patience,
+            kill_after: self.kill_after,
+        }
+    }
 }
 
 /// The socket as the callers see it.
@@ -332,15 +344,7 @@ fn attempt(
     config: &Reconnect,
     shared: &Shared,
 ) -> Result<(Client, Option<Box<Snapshot>>), Attempt> {
-    let target = Target {
-        socket: config.socket.clone(),
-        lock: config.lock.clone(),
-        launcher: &*config.launcher,
-        signaller: &*config.signaller,
-        patience: config.patience,
-        kill_after: config.kill_after,
-    };
-    let mut client = match Client::connect_greeted(&target, Connecting::Reconnect) {
+    let mut client = match Client::connect_greeted(&config.target(), Connecting::Reconnect) {
         Ok(client) => client,
         Err(ConnectError::Upgraded) => return Err(Attempt::Stop(Box::new(Inbound::Upgraded))),
         Err(error) => {

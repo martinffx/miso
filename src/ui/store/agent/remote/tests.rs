@@ -1,0 +1,707 @@
+//! The remote transport, driven through a fake Daemon connection: what arrives is queued, what the
+//! store sends is recorded, and the assertions read the store's selectors and its actions.
+
+use super::fake::FakeConnection;
+use super::*;
+use crate::agent::protocol::{PreparationFailure, PreparationFailureReason};
+use crate::agent::todo::{TodoItem, TodoStatus};
+use crate::agent::types::event::LiveDelta;
+use crate::agent::types::{Effort, RawSession};
+use crate::config::{ConfigState, ModelId, SavedDefaults, ToolLimits};
+use crate::identity::Same;
+use crate::project::SessionOrigin;
+use crate::protocol::{Opened, ServerError};
+use crate::ui::store::agent::{
+    AgentStore, SubmissionSource, awaiting, mode, model_name, replies_settled,
+};
+use chrono::Utc;
+use std::collections::BTreeMap;
+use std::num::{NonZeroU64, NonZeroUsize};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// A store over a fake Daemon connection, attached to `root`.
+struct Rig {
+    store: AgentStore,
+    wire: FakeConnection,
+    root: Uuid,
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self::over(snapshot(Session::default()))
+    }
+
+    fn over(snapshot: Snapshot) -> Self {
+        let wire = FakeConnection::default();
+        let root = snapshot.session.id();
+        let store = AgentStore::remote(Box::new(wire.clone()), open(), snapshot);
+        Self { store, wire, root }
+    }
+
+    /// Delivers `inbound` and runs the frame's drain and pin.
+    fn receive(&mut self, inbound: Inbound) {
+        self.wire.arrive(inbound);
+        self.store.drain_inbound();
+        self.store.pin_root();
+    }
+
+    fn update(&mut self, update: Update) {
+        self.receive(updated(self.root, update));
+    }
+
+    fn commit(&mut self, lines: Vec<LogLine>) {
+        self.update(Update::Committed { lines });
+    }
+
+    fn session(&self) -> Session {
+        self.store.root().expect("pinned").clone()
+    }
+
+    /// The calls the store sent, oldest first.
+    fn calls(&self) -> Vec<ClientMessage> {
+        self.wire.sent()
+    }
+
+    /// Answers call `id` with `reply`.
+    fn reply(&mut self, id: RequestId, reply: Reply) {
+        self.receive(answer(id, ServerResult::Reply(reply)));
+    }
+}
+
+fn open() -> OpenParams {
+    OpenParams {
+        start: OpenStart::New,
+        cwd: PathBuf::from("/work"),
+        env: BTreeMap::new(),
+    }
+}
+
+fn snapshot(session: Session) -> Snapshot {
+    Snapshot {
+        seq: 0,
+        session,
+        live: Vec::new(),
+        children: Vec::new(),
+    }
+}
+
+fn updated(session_id: Uuid, update: Update) -> Inbound {
+    Inbound::Message(ServerMessage::SessionUpdate { session_id, update })
+}
+
+fn answer(id: RequestId, result: ServerResult) -> Inbound {
+    Inbound::Message(ServerMessage::Result { id, result })
+}
+
+fn line(seq: Seq, event: SessionEvent) -> LogLine {
+    LogLine {
+        seq,
+        at: Utc::now(),
+        request_id: None,
+        event,
+        end: true,
+    }
+}
+
+fn todos(texts: &[&str]) -> SessionEvent {
+    SessionEvent::SessionSet(SessionField::Todos(
+        texts
+            .iter()
+            .map(|text| TodoItem {
+                content: (*text).to_owned(),
+                status: TodoStatus::Todo,
+            })
+            .collect(),
+    ))
+}
+
+fn todo_texts(session: &Session) -> Vec<String> {
+    session
+        .todos()
+        .iter()
+        .map(|todo| todo.content.clone())
+        .collect()
+}
+
+fn restoration(text: &str) -> RestoredUserTurn {
+    RestoredUserTurn {
+        turn_id: Uuid::new_v4(),
+        items: vec![text.to_owned()],
+    }
+}
+
+fn restorations(turns: &[RestoredUserTurn]) -> SessionEvent {
+    SessionEvent::SessionSet(SessionField::Restorations(turns.iter().cloned().collect()))
+}
+
+/// The session as a Client receives it: the stored form, with no runtime settings.
+fn over_the_wire(session: &Session) -> Session {
+    let raw: RawSession = serde_json::from_value(serde_json::to_value(session).unwrap()).unwrap();
+    Session::try_from(raw).unwrap()
+}
+
+fn saved(model: &str, effort: Option<Effort>) -> Arc<ConfigState> {
+    let saved = SavedDefaults {
+        theme: "default".into(),
+        model: model.parse().unwrap(),
+        mode: "code".into(),
+        reasoning_effort: effort,
+        log_level: "info".into(),
+        max_concurrent_agents: NonZeroUsize::new(2).unwrap(),
+        file_reference_git_timeout_ms: NonZeroU64::new(2000).unwrap(),
+        tool_limits: ToolLimits::default(),
+        shell_rules: Vec::new(),
+        read_roots: Vec::new(),
+    };
+    Arc::new(ConfigState::new(
+        saved,
+        BTreeMap::new(),
+        std::path::Path::new("/tmp/miso.toml"),
+    ))
+}
+
+fn spell(model: &ModelId) -> String {
+    model.to_string()
+}
+
+/// The request a call carries, and its Request Id.
+fn request(call: &ClientMessage) -> (RequestId, &RequestParams) {
+    match &call.call {
+        ClientCall::Request(params) => (call.id, params),
+        other => panic!("expected a request, got {other:?}"),
+    }
+}
+
+// ---- folding ----
+
+#[test]
+fn the_snapshot_the_store_starts_from_is_its_root() {
+    let mut session = Session::default();
+    session = session
+        .fold(&todos(&["first"]))
+        .expect("a Session folds a checklist");
+    let rig = Rig::over(Snapshot {
+        seq: 4,
+        session,
+        live: vec![LiveChange::Mode("plan".into())],
+        children: Vec::new(),
+    });
+
+    assert_eq!(rig.store.root().map(Session::id), Some(rig.root));
+    assert_eq!(todo_texts(rig.store.root().unwrap()), ["first"]);
+    assert_eq!(mode(&rig.store, "startup"), "plan");
+}
+
+#[test]
+fn committed_lines_fold_into_the_copy() {
+    let mut rig = Rig::new();
+
+    rig.commit(vec![line(1, todos(&["a"])), line(2, todos(&["a", "b"]))]);
+
+    assert_eq!(todo_texts(&rig.session()), ["a", "b"]);
+}
+
+#[test]
+fn a_line_already_folded_publishes_nothing() {
+    let mut rig = Rig::new();
+    rig.commit(vec![line(1, todos(&["a"]))]);
+    let before = rig.session();
+
+    rig.commit(vec![line(1, todos(&["other"]))]);
+
+    assert!(before.same(&rig.session()));
+    assert_eq!(todo_texts(&rig.session()), ["a"]);
+}
+
+#[test]
+fn an_update_that_changes_nothing_publishes_nothing() {
+    let mut rig = Rig::new();
+    rig.commit(vec![line(1, todos(&["a"]))]);
+    rig.update(Update::Live {
+        after_seq: 1,
+        change: LiveChange::Mode("plan".into()),
+    });
+    let before = rig.session();
+
+    // The same checklist again, a new line; the same mode again.
+    rig.commit(vec![line(2, todos(&["a"]))]);
+    rig.update(Update::Live {
+        after_seq: 2,
+        change: LiveChange::Mode("plan".into()),
+    });
+
+    assert!(before.same(&rig.session()));
+}
+
+#[test]
+fn a_live_delta_streams_into_the_copy() {
+    let mut rig = Rig::new();
+    let (turn_id, item_id) = (Uuid::new_v4(), Uuid::new_v4());
+
+    rig.update(Update::Delta {
+        after_seq: 0,
+        delta: LiveDelta::AssistantTurnStarted {
+            turn_id,
+            started_at: Utc::now(),
+        },
+    });
+    rig.update(Update::Delta {
+        after_seq: 0,
+        delta: LiveDelta::TextChunk {
+            item_id,
+            text: "hel".into(),
+        },
+    });
+    rig.update(Update::Delta {
+        after_seq: 0,
+        delta: LiveDelta::TextChunk {
+            item_id,
+            text: "lo".into(),
+        },
+    });
+
+    let session = rig.session();
+    let turn = session.turns().back().expect("the assistant turn started");
+    assert_eq!(turn.id(), turn_id);
+    let texts: Vec<String> = turn
+        .as_assistant()
+        .expect("an assistant turn")
+        .items()
+        .iter()
+        .filter_map(|item| match &**item {
+            crate::agent::types::Item::Response(response) => Some(response.text().into_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["hello"]);
+}
+
+#[test]
+fn a_live_change_applies_to_the_live_state() {
+    let mut rig = Rig::new();
+
+    rig.update(Update::Live {
+        after_seq: 0,
+        change: LiveChange::Mode("plan".into()),
+    });
+    rig.update(Update::Live {
+        after_seq: 0,
+        change: LiveChange::Error(Some(AgentError::Other("boom".into()))),
+    });
+
+    assert_eq!(mode(&rig.store, "startup"), "plan");
+    assert_eq!(
+        rig.session().live().error().map(|error| error.to_string()),
+        Some("boom".into())
+    );
+}
+
+#[test]
+fn the_model_comes_from_the_stored_settings_and_the_effort_from_the_saved_config() {
+    let mut stored = Session::default();
+    stored = stored
+        .fold(&SessionEvent::SessionSet(SessionField::Model(Some(
+            "openai/gpt-5.5".parse().unwrap(),
+        ))))
+        .unwrap();
+    let mut rig = Rig::over(snapshot(over_the_wire(&stored)));
+    assert_eq!(model_name(&rig.store, "startup", spell), "openai/gpt-5.5");
+
+    // A switch is a committed line; the effort arrives with the config.
+    rig.commit(vec![line(
+        1,
+        SessionEvent::SessionSet(SessionField::Model(Some(
+            "openai/gpt-6.1-sol".parse().unwrap(),
+        ))),
+    )]);
+    rig.update(Update::Live {
+        after_seq: 1,
+        change: LiveChange::Config(saved("openai/gpt-5.5", Some(Effort::High))),
+    });
+
+    assert_eq!(
+        model_name(&rig.store, "startup", spell),
+        "openai/gpt-6.1-sol"
+    );
+    assert_eq!(
+        rig.session().settings().reasoning_effort,
+        Some(Effort::High)
+    );
+}
+
+#[test]
+fn a_session_with_no_stored_model_takes_the_saved_one() {
+    let mut rig = Rig::new();
+
+    rig.update(Update::Live {
+        after_seq: 0,
+        change: LiveChange::Config(saved("openai/gpt-6.1-sol", None)),
+    });
+
+    assert_eq!(
+        model_name(&rig.store, "startup", spell),
+        "openai/gpt-6.1-sol"
+    );
+}
+
+// ---- closed and lagged ----
+
+#[test]
+fn lagged_attaches_again_and_the_snapshot_replaces_the_copy() {
+    let mut rig = Rig::new();
+    rig.commit(vec![line(1, todos(&["stale"]))]);
+
+    rig.update(Update::Lagged);
+
+    let calls = rig.calls();
+    let [attach] = calls.as_slice() else {
+        panic!("expected one call, got {calls:?}");
+    };
+    assert_eq!(
+        attach.call,
+        ClientCall::Attach(AttachParams {
+            session_id: rig.root,
+            since: None
+        })
+    );
+    // What was queued behind the lag is older than the Snapshot.
+    rig.commit(vec![line(2, todos(&["older"]))]);
+    assert_eq!(todo_texts(&rig.session()), ["stale"]);
+
+    let fresh = Session::default()
+        .fold(&todos(&["fresh"]))
+        .map(|mut session| {
+            session.set_id_for_test(rig.root);
+            session
+        })
+        .unwrap();
+    rig.receive(answer(
+        attach.id,
+        ServerResult::Snapshot(Box::new(Snapshot {
+            seq: 9,
+            session: fresh,
+            live: vec![LiveChange::Mode("plan".into())],
+            children: Vec::new(),
+        })),
+    ));
+    assert_eq!(todo_texts(&rig.session()), ["fresh"]);
+    assert_eq!(mode(&rig.store, "startup"), "plan");
+
+    // The copy follows again, from the Snapshot's line.
+    rig.commit(vec![line(9, todos(&["again"])), line(10, todos(&["next"]))]);
+    assert_eq!(todo_texts(&rig.session()), ["next"]);
+}
+
+#[test]
+fn closed_opens_the_root_again_then_attaches() {
+    let mut rig = Rig::new();
+
+    rig.update(Update::Closed);
+
+    let calls = rig.calls();
+    let [open_call] = calls.as_slice() else {
+        panic!("expected one call, got {calls:?}");
+    };
+    let ClientCall::Open(params) = &open_call.call else {
+        panic!("expected an open, got {open_call:?}");
+    };
+    assert_eq!(params.start, OpenStart::Resume { id: rig.root });
+    assert_eq!(params.cwd, PathBuf::from("/work"));
+
+    let origin = SessionOrigin::new("/work".into(), "/work".into()).unwrap();
+    rig.receive(answer(
+        open_call.id,
+        ServerResult::Opened(Opened {
+            session_id: rig.root,
+            origin,
+            catalogs: serde_json::Value::Null,
+        }),
+    ));
+    let calls = rig.calls();
+    let attach = calls.last().unwrap();
+    assert!(matches!(&attach.call, ClientCall::Attach(a) if a.session_id == rig.root));
+
+    let reopened = Session::default()
+        .fold(&todos(&["back"]))
+        .map(|mut session| {
+            session.set_id_for_test(rig.root);
+            session
+        })
+        .unwrap();
+    rig.receive(answer(
+        attach.id,
+        ServerResult::Snapshot(Box::new(snapshot(reopened))),
+    ));
+    assert_eq!(todo_texts(&rig.session()), ["back"]);
+}
+
+#[test]
+fn a_reopen_the_daemon_refuses_ends_the_store() {
+    let mut rig = Rig::new();
+    rig.update(Update::Closed);
+    let open_id = rig.calls()[0].id;
+
+    rig.receive(Inbound::Message(ServerMessage::Error {
+        id: Some(open_id),
+        error: RpcError::Server(ServerError::NotFound),
+    }));
+
+    assert!(rig.store.is_closed());
+}
+
+#[test]
+fn lines_that_do_not_fold_attach_again() {
+    let mut rig = Rig::new();
+
+    rig.commit(vec![line(
+        1,
+        SessionEvent::TurnRemoved {
+            turn_id: Uuid::new_v4(),
+        },
+    )]);
+
+    let calls = rig.calls();
+    assert!(matches!(
+        calls.as_slice(),
+        [ClientMessage {
+            call: ClientCall::Attach(_),
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn another_sessions_updates_are_not_the_roots() {
+    let mut rig = Rig::new();
+    let before = rig.session();
+
+    rig.receive(updated(Uuid::new_v4(), Update::Closed));
+    rig.receive(updated(
+        Uuid::new_v4(),
+        Update::Committed {
+            lines: vec![line(1, todos(&["child"]))],
+        },
+    ));
+
+    assert!(before.same(&rig.session()));
+    assert!(rig.calls().is_empty());
+}
+
+// ---- the Client's own events ----
+
+#[test]
+fn reconnecting_shows_an_error_that_the_snapshot_clears() {
+    let mut rig = Rig::new();
+
+    rig.receive(Inbound::Reconnecting);
+    assert!(rig.session().live().error().is_some());
+    assert!(!rig.store.is_closed());
+
+    rig.receive(Inbound::Reconnected(Some(Box::new(snapshot({
+        let mut session = Session::default();
+        session.set_id_for_test(rig.root);
+        session
+    })))));
+    assert!(rig.session().live().error().is_none());
+}
+
+#[test]
+fn a_reconnect_with_no_snapshot_opens_the_root_again() {
+    let mut rig = Rig::new();
+
+    rig.receive(Inbound::Reconnected(None));
+
+    assert!(matches!(
+        rig.calls().as_slice(),
+        [ClientMessage {
+            call: ClientCall::Open(_),
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn an_upgrade_stops_the_store_and_says_to_restart() {
+    let mut rig = Rig::new();
+    rig.wire.stop();
+
+    rig.receive(Inbound::Upgraded);
+
+    assert!(rig.store.is_closed());
+    assert_eq!(
+        rig.session().live().error().map(|error| error.to_string()),
+        Some("Miso was upgraded; restart".into())
+    );
+    assert!(!rig.store.set_mode("plan".into()));
+}
+
+#[test]
+fn a_lost_connection_shows_why_and_fails_what_was_pending() {
+    let mut rig = Rig::new();
+    assert!(
+        rig.store
+            .submit("hi".into(), SubmissionSource::Picker)
+            .is_some()
+    );
+    assert!(rig.store.cancel(None));
+
+    rig.receive(Inbound::Lost("the session is gone".into()));
+
+    assert!(rig.store.is_closed());
+    assert_eq!(
+        rig.session().live().error().map(|error| error.to_string()),
+        Some("the session is gone".into())
+    );
+    // The senders are gone, so the outcome-bearing requests settle as failed.
+    rig.store.drain_replies();
+    assert_eq!(replies_settled(rig.store.state()), 1);
+}
+
+#[test]
+fn a_disconnect_ends_the_store() {
+    let mut rig = Rig::new();
+
+    rig.receive(Inbound::Disconnected(None));
+
+    assert!(rig.store.is_closed());
+    assert!(rig.session().live().error().is_some());
+}
+
+// ---- requests and replies ----
+
+#[test]
+fn an_action_goes_out_as_a_request_and_its_reply_settles_the_submission() {
+    let mut rig = Rig::new();
+
+    let id = rig
+        .store
+        .submit("hi".into(), SubmissionSource::Picker)
+        .unwrap();
+
+    let calls = rig.calls();
+    let [call] = calls.as_slice() else {
+        panic!("expected one call, got {calls:?}");
+    };
+    let (request_id, params) = request(call);
+    assert_eq!(params.session_id, rig.root);
+    assert_eq!(
+        params.action,
+        Action::SubmitComposer {
+            submission_id: id,
+            text: "hi".into()
+        }
+    );
+    assert!(awaiting(rig.store.state()).is_some());
+
+    let reply = Reply::Accepted {
+        seqs: 1..=1,
+        outcome: Some(Outcome::UserTurn),
+    };
+    rig.reply(request_id, reply.clone());
+
+    let settled = rig.store.drain_replies();
+    assert_eq!(settled.submission, Some((id, reply)));
+    assert!(settled.moved);
+}
+
+#[test]
+fn a_second_answer_to_a_request_changes_nothing() {
+    let mut rig = Rig::new();
+    let id = rig
+        .store
+        .submit("hi".into(), SubmissionSource::Picker)
+        .unwrap();
+    let call_id = rig.calls()[0].id;
+    let accepted = Reply::Accepted {
+        seqs: 1..=1,
+        outcome: Some(Outcome::UserTurn),
+    };
+    rig.reply(call_id, accepted.clone());
+    assert_eq!(rig.store.drain_replies().submission, Some((id, accepted)));
+
+    rig.reply(
+        call_id,
+        Reply::Rejected {
+            reason: Rejection::NotIdle,
+        },
+    );
+
+    assert!(rig.store.drain_replies().submission.is_none());
+}
+
+#[test]
+fn a_request_the_daemon_refuses_is_rejected() {
+    let mut rig = Rig::new();
+    let id = rig
+        .store
+        .submit("hi".into(), SubmissionSource::Picker)
+        .unwrap();
+    let call_id = rig.calls()[0].id;
+
+    rig.receive(Inbound::Message(ServerMessage::Error {
+        id: Some(call_id),
+        error: RpcError::Server(ServerError::NotLive),
+    }));
+
+    assert_eq!(
+        rig.store.drain_replies().submission,
+        Some((
+            id,
+            Reply::Rejected {
+                reason: Rejection::UnknownSession
+            }
+        ))
+    );
+}
+
+#[test]
+fn a_store_whose_client_stopped_does_not_reach_the_agent() {
+    let mut rig = Rig::new();
+    rig.wire.stop();
+
+    assert!(!rig.store.set_mode("plan".into()));
+    assert!(crate::ui::store::agent::agent_gone(rig.store.state()));
+}
+
+#[test]
+fn clear_moves_the_store_to_the_root_the_reply_names() {
+    let mut rig = Rig::new();
+    let old = rig.root;
+    rig.store
+        .submit("/clear".into(), SubmissionSource::Picker)
+        .unwrap();
+    let call_id = rig.calls()[0].id;
+    let new = Uuid::new_v4();
+
+    rig.reply(
+        call_id,
+        crate::ui::store::test_support::accepted(Outcome::NewSession {
+            session_id: Some(new),
+        }),
+    );
+
+    let calls = rig.calls();
+    let attach = calls.last().unwrap();
+    assert!(matches!(&attach.call, ClientCall::Attach(a) if a.session_id == new));
+    // The old root's feed no longer counts.
+    rig.receive(updated(
+        old,
+        Update::Committed {
+            lines: vec![line(1, todos(&["old"]))],
+        },
+    ));
+    assert!(todo_texts(&rig.session()).is_empty());
+
+    let mut fresh = Session::default();
+    fresh.set_id_for_test(new);
+    rig.receive(answer(
+        attach.id,
+        ServerResult::Snapshot(Box::new(snapshot(fresh))),
+    ));
+    assert_eq!(rig.session().id(), new);
+    assert!(rig.store.drain_replies().submission.is_some());
+}
+
+mod children;
+mod restorations;

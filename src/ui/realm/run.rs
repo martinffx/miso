@@ -140,15 +140,18 @@ impl<T: MisoTerminal> Runtime<T> {
         self.composer_store.borrow().draft().to_string()
     }
 
-    /// The steps of a frame before its draw, in order: the terminal size, the background results,
-    /// then `observe_agent` (the published Session, whether the Agent is gone, then focus).
-    /// Nothing wakes the UI for these; the frame Tick reads them. Events handled between frames
-    /// see the previous frame's Session.
+    /// The steps of a frame before its draw, in order: the terminal size, the background
+    /// results, what the Daemon sent (daemon build), then `observe_agent` (the published
+    /// Session, whether the Agent is gone, then focus). Nothing wakes the UI for these; the
+    /// frame Tick reads them. Events handled between frames see the previous frame's Session.
     fn begin_frame(&mut self) {
         let phase = self.read_phase();
         self.ui.borrow_mut().dispatch(UiAction::Phase(phase));
         self.read_terminal_size();
         self.drain_background_messages();
+        // What the Daemon sent since the last frame, folded in before the frame observes the Agent.
+        #[cfg(feature = "daemon")]
+        self.agent.borrow_mut().drain_inbound();
         self.observe_agent();
     }
 

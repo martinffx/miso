@@ -12,6 +12,8 @@ use uuid::Uuid;
 mod children;
 mod prompt_queue;
 mod prompts;
+#[cfg(feature = "daemon")]
+pub(crate) mod remote;
 mod replies;
 mod restorations;
 mod submission;
@@ -108,10 +110,15 @@ pub(crate) fn model_name(
     }
 }
 
+/// The Agent is one of two things: an in-process one, read through a `SessionView` and written
+/// through a command channel, or (daemon build) a Daemon behind a Client, whose updates the store
+/// folds into its own copy of the root.
 #[derive(Debug)]
 pub struct AgentStore {
     view: Option<SessionView>,
     sink: Option<AgentCommandSink>,
+    #[cfg(feature = "daemon")]
+    remote: Option<remote::Remote>,
     state: AgentState,
 }
 
@@ -120,6 +127,17 @@ impl AgentStore {
         Self {
             view: Some(view),
             sink: Some(sink),
+            ..Self::without_agent()
+        }
+    }
+
+    /// A store with no Agent behind it: it sees no Session and delivers nothing.
+    fn without_agent() -> Self {
+        Self {
+            view: None,
+            sink: None,
+            #[cfg(feature = "daemon")]
+            remote: None,
             state: AgentState::default(),
         }
     }
@@ -127,11 +145,7 @@ impl AgentStore {
     /// A store with no Agent behind it, for tests: it sees no Session and delivers nothing.
     #[cfg(test)]
     pub(crate) fn detached() -> Self {
-        Self {
-            view: None,
-            sink: None,
-            state: AgentState::default(),
-        }
+        Self::without_agent()
     }
 
     #[cfg(test)]
@@ -149,6 +163,11 @@ impl AgentStore {
     /// Reads the latest published Session once and pins it as the root, so every selector until
     /// the next pin sees the same Session. The Runtime pins once per frame, so the pinned root is the Session the frame's `observe_session` compares and applies.
     pub(crate) fn pin_root(&mut self) {
+        #[cfg(feature = "daemon")]
+        if let Some(remote) = &self.remote {
+            self.state.root = Some(remote.published().clone());
+            return;
+        }
         if let Some(view) = &self.view {
             self.state.root = Some(view.observe());
         }
@@ -174,6 +193,10 @@ impl AgentStore {
 
     /// True once the Agent is gone.
     pub(crate) fn is_closed(&self) -> bool {
+        #[cfg(feature = "daemon")]
+        if let Some(remote) = &self.remote {
+            return remote.is_lost();
+        }
         self.view.as_ref().is_some_and(SessionView::is_closed)
     }
 
@@ -238,10 +261,31 @@ impl AgentStore {
     /// store with no sink delivers nothing and reports no error.
     pub(super) fn dispatch_to(&mut self, session_id: Uuid, action: Action) -> bool {
         let sent = self.send_request(session_id, action);
-        if !sent && self.sink.is_some() && self.state.link == AgentLink::Connected {
+        if !sent && self.has_agent() && self.state.link == AgentLink::Connected {
             self.state.link = AgentLink::SendFailed;
         }
         sent
+    }
+
+    /// Whether an Agent is attached to send to, in-process or behind the Daemon.
+    fn has_agent(&self) -> bool {
+        #[cfg(feature = "daemon")]
+        if self.remote.is_some() {
+            return true;
+        }
+        self.sink.is_some()
+    }
+
+    /// Hands `command` to the Agent over whichever transport the store has, and says whether it
+    /// reached it.
+    fn deliver(&mut self, command: Command) -> bool {
+        #[cfg(feature = "daemon")]
+        if let Some(remote) = &mut self.remote {
+            return remote.send(command);
+        }
+        self.sink
+            .as_ref()
+            .is_some_and(|sink| sink.send(command).is_ok())
     }
 }
 

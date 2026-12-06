@@ -348,3 +348,27 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 - **Answer:** Reworded to say the Daemon's idle exit and the registry tests read it. The decision itself (keep `live_roots`) stands; only the stale fact changed.
 - **Why:** T22's idle exit now calls it (`daemon/process.rs`), which is the case the comment anticipated.
 - **Source:** Loop batch 1 review
+
+## T26: design says the Client folds committed lines with `Session::update`; `update` validates every line
+
+- **Answer:** The remote Agent Store folds each committed line with `fold` and validates once per batch with `validate_folded`; `update` stays test-only. Live Changes use the shared `Session::apply_live`, now compiled for the `daemon` feature too.
+- **Why:** the Agent validates once per decider result, so a multi-event batch can be invalid between its lines; per-line `update` would fail on valid input and force spurious re-attaches. `fold` and `validate_folded` are the two halves of `update`, so the model stays shared.
+- **Source:** Loop batch 2
+
+## T26: restorations reach the right Client without a Reply change
+
+- **Answer:** The remote store offers only the Pending Restorations it is entitled to: those its own Cancel reply names (`Restored{turn_ids}`), those added just before a `PreparationFailed` Live Change tagged with its own submission id (a rejected file reference), and those pending in its first Snapshot (crash recovery, first to acknowledge). It hides the rest when it pins the root; the restoration step is unchanged.
+- **Why:** the reply and the committed lines can arrive in either order, and changing `Reply` would cross an agreed contract. A request's refusal over the wire (an error response) maps to `Rejected{UnknownSession}`, since `Failed` would clear the draft.
+- **Source:** Loop batch 2
+
+## T26/T28: `/clear` re-attach and the end reason are handled in the Client
+
+- **Answer:** `Accepted{NewSession{Some(new)}}` switches the store's root and attaches to `new` (T26). When the store ends on `Upgraded` or `Lost`, the reason is printed to stderr after the terminal is restored (T28).
+- **Why:** decisions T18/T19 leave the re-attach to T26/T28; with an empty draft the UI quits on a gone Agent and the message would otherwise never be seen.
+- **Source:** Loop batch 2
+
+## T28: the daemon build starts without catalogs until T32
+
+- **Answer:** On the daemon build the Client builds the banner and pickers from its own config and modes, an empty Skill Catalog and the default Agent Catalog; the workspace root comes from `Opened.origin`. T32 (P4) replaces this with catalogs from `open`.
+- **Why:** `Opened.catalogs` is still a placeholder in the P2 protocol, and T32 owns startup catalogs.
+- **Source:** Loop batch 2

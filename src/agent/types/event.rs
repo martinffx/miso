@@ -247,8 +247,9 @@ fn merge_turn(held: &Turn, incoming: &TurnHeader) -> Result<Turn, ApplyError> {
 
 impl Session {
     /// Folds one event into a copy of this Session and validates the result. Untouched turns
-    /// keep their `Arc`s. The Agent folds through `fold` (a draft or a replay validates once); this
-    /// is the one-event form a Client applies, and what the tests use.
+    /// keep their `Arc`s. The Agent folds through `fold` (a draft or a replay validates once), and
+    /// so does the Client, which folds each line of a batch and validates once per batch
+    /// (`validate_folded`); this one-event form is what the tests use.
     #[cfg(test)]
     pub(crate) fn update(&self, event: &SessionEvent) -> Result<Session, ApplyError> {
         let next = self.fold(event)?;
@@ -440,7 +441,7 @@ impl Session {
 
     /// Applies one live change to a copy of this Session. Nothing here is logged; a value the
     /// Session already holds keeps its pointer.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "daemon"))]
     pub(crate) fn apply_live(&self, change: &LiveChange) -> Session {
         let mut next = self.clone();
         next.live.apply(change);

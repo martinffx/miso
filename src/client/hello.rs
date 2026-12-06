@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use super::{Client, ConnectError, Inbound, Launcher, START_PATIENCE};
+use super::{Client, ConnectError, Inbound, Launcher};
 use crate::fs_private::flock_exclusive;
 use crate::protocol::{
     BUILD_ID, ClientCall, ClientMessage, HelloParams, HelloResult, RpcError, ServerError,
@@ -87,20 +87,6 @@ pub struct Target<'a> {
     /// let go of the lock after SIGKILL.
     pub patience: Duration,
     pub kill_after: Duration,
-}
-
-impl<'a> Target<'a> {
-    /// The current user's Daemon, with the usual waits.
-    pub fn current(launcher: &'a dyn Launcher, signaller: &'a dyn Signaller) -> Self {
-        Self {
-            socket: super::socket_path(),
-            lock: crate::fs_private::runtime_dir().join(crate::daemon::LOCK_FILE),
-            launcher,
-            signaller,
-            patience: START_PATIENCE,
-            kill_after: KILL_AFTER,
-        }
-    }
 }
 
 /// How a `hello` ended.

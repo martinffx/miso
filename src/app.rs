@@ -1,5 +1,5 @@
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tokio::task::JoinHandle;
@@ -11,6 +11,7 @@ use crate::config::{Config, ConfigState};
 use crate::daemon::host::{Host, HostInputs, Root};
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::ActiveProvider;
+use crate::skills::SkillCatalog;
 use crate::startup::Startup;
 use crate::ui::realm::{ModeCatalogEntry, PermissionsOverview, Runtime, StartupSelectionMetadata};
 use crate::ui::store::AgentStore;
@@ -35,11 +36,7 @@ impl MisoApp {
             config_state,
         } = inputs;
         let context = startup.context().clone();
-        let mode_entries = prompt_modes
-            .modes()
-            .iter()
-            .map(|mode| ModeCatalogEntry::new(mode.id(), mode.label()))
-            .collect();
+        let modes = mode_entries(&prompt_modes);
         let provider = Arc::new(provider);
         let host = Host::new(HostInputs {
             config,
@@ -49,48 +46,25 @@ impl MisoApp {
             provider: provider.clone(),
         });
         let agent = host.start_root(startup, initial_settings, provider)?;
-        let current_theme = if config.theme.trim().is_empty() {
-            "default".to_string()
-        } else {
-            config.theme.clone()
-        };
+        let read_roots = agent
+            .read_roots
+            .iter()
+            .map(|root| root.path().to_path_buf())
+            .collect();
 
         Ok(Self {
-            ui: MisoUi {
+            ui: MisoUi::new(
                 theme,
-                catalog: context.agents.clone(),
-                selection_metadata: StartupSelectionMetadata {
-                    skills: context.skills.clone(),
-                    provider_profile: config.model.provider().to_string(),
-                    current_model: crate::ui::realm::slash::catalog::picker_model_name(
-                        &config.model,
-                    ),
-                    current_theme,
-                    current_working_directory: context
-                        .origin
-                        .workspace_root()
-                        .display()
-                        .to_string(),
-                    modes: mode_entries,
-                    current_mode: config.mode.clone(),
-                    file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
-                    permissions: PermissionsOverview {
-                        defaults: crate::agent::shell_permissions::default_rules(),
-                        config: crate::agent::shell_permissions::ShellRules::lenient(
-                            config.permissions.shell.clone(),
-                        )
-                        .iter()
-                        .cloned()
-                        .collect(),
-                        config_path,
-                        read_roots: agent
-                            .read_roots
-                            .iter()
-                            .map(|root| root.path().to_path_buf())
-                            .collect(),
-                    },
-                },
-            },
+                context.agents.clone(),
+                selection_metadata(
+                    config,
+                    modes,
+                    context.skills.clone(),
+                    context.origin.workspace_root(),
+                    config_path,
+                    read_roots,
+                ),
+            ),
             agent,
         })
     }
@@ -146,7 +120,68 @@ pub struct MisoUi {
     selection_metadata: StartupSelectionMetadata,
 }
 
+/// The Modes the UI lists, by id and label.
+fn mode_entries(prompt_modes: &PromptModeRegistry) -> Vec<ModeCatalogEntry> {
+    prompt_modes
+        .modes()
+        .iter()
+        .map(|mode| ModeCatalogEntry::new(mode.id(), mode.label()))
+        .collect()
+}
+
+/// What the UI shows at startup, from `config` and from what the Session resolved: the Skill
+/// Catalog, the Workspace Root and the read roots. Both builds make it here.
+fn selection_metadata(
+    config: &Config,
+    modes: Vec<ModeCatalogEntry>,
+    skills: Arc<SkillCatalog>,
+    workspace_root: &Path,
+    config_path: PathBuf,
+    read_roots: Vec<PathBuf>,
+) -> StartupSelectionMetadata {
+    let current_theme = if config.theme.trim().is_empty() {
+        "default".to_string()
+    } else {
+        config.theme.clone()
+    };
+    StartupSelectionMetadata {
+        skills,
+        provider_profile: config.model.provider().to_string(),
+        current_model: crate::ui::realm::slash::catalog::picker_model_name(&config.model),
+        current_theme,
+        current_working_directory: workspace_root.display().to_string(),
+        modes,
+        current_mode: config.mode.clone(),
+        file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
+        permissions: PermissionsOverview {
+            defaults: crate::agent::shell_permissions::default_rules(),
+            config: crate::agent::shell_permissions::ShellRules::lenient(
+                config.permissions.shell.clone(),
+            )
+            .iter()
+            .cloned()
+            .collect(),
+            config_path,
+            read_roots,
+        },
+    }
+}
+
 impl MisoUi {
+    /// The UI for a run: the theme, the Agent Catalog the Picker lists and what the banner and
+    /// panels show.
+    fn new(
+        theme: UiTheme,
+        catalog: Arc<AgentCatalog>,
+        selection_metadata: StartupSelectionMetadata,
+    ) -> Self {
+        Self {
+            theme,
+            catalog,
+            selection_metadata,
+        }
+    }
+
     pub async fn run(
         self,
         agent: AgentStore,
@@ -251,5 +286,7 @@ fn hard_exit_with(
     exit();
 }
 
+#[cfg(feature = "daemon")]
+pub mod remote;
 #[cfg(test)]
 mod tests;

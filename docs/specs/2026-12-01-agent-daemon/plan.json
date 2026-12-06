@@ -1001,10 +1001,15 @@
           "inputs": [
             "docs/specs/2026-12-01-agent-daemon/design.md Architecture 5"
           ],
-          "description": "The Agent Store's remote transport folds root updates with update, stream and apply_live, and puts replies into PendingReplies; the Runtime drains the Client channel each frame. Also (moved from T8): a store inserts only restorations named by its own Cancel replies, plus recovery and file-reference-rejection restorations, which need a way to reach their submitter (e.g. Accepted{UserTurn} carrying the turn id).",
+          "description": "The Agent Store's remote transport folds root updates with fold (each committed line, validated once per batch with validate_folded), stream and apply_live, and puts replies into PendingReplies; the Runtime drains the Client channel each frame. Also (moved from T8): a store inserts only restorations named by its own Cancel replies, plus recovery restorations (pending when the store first attaches) and file-reference-rejection restorations, which reach their submitter through the PreparationFailed Live Change tagged with the submission id (no Reply change).",
           "files": {
             "reuse": [],
-            "create": [],
+            "create": [
+              "src/ui/store/agent/remote.rs",
+              "src/ui/store/agent/remote/fake.rs",
+              "src/ui/store/agent/remote/tests.rs",
+              "src/ui/store/agent/remote/tests/restorations.rs"
+            ],
             "modify": [
               "src/ui/store/agent.rs",
               "src/ui/realm/run.rs"
@@ -1036,7 +1041,10 @@
           "description": "Child copies come from child feeds; ChildEnded keeps the settled child listed.",
           "files": {
             "reuse": [],
-            "create": [],
+            "create": [
+              "src/ui/store/agent/remote/children.rs",
+              "src/ui/store/agent/remote/tests/children.rs"
+            ],
             "modify": [
               "src/ui/store/agent/children.rs"
             ],
@@ -1065,7 +1073,11 @@
           "description": "On the daemon build main opens through the Client; MisoApp stays for the in-process build.",
           "files": {
             "reuse": [],
-            "create": [],
+            "create": [
+              "src/app/remote.rs",
+              "src/app/remote/tests.rs",
+              "src/ui/realm/run/tests/remote_transport.rs"
+            ],
             "modify": [
               "src/main.rs",
               "src/app.rs"
