@@ -156,9 +156,15 @@ fn server_messages() -> Vec<ServerMessage> {
             daemon_version: "0.0.9".into(),
             pid: 7,
         }),
-        RpcError::Server(ServerError::NotFound),
-        RpcError::Server(ServerError::Corrupt),
-        RpcError::Server(ServerError::Io),
+        RpcError::Server(ServerError::NotFound {
+            message: "no Session 4c1 in this Project".into(),
+        }),
+        RpcError::Server(ServerError::Corrupt {
+            message: "the Session Log is corrupt".into(),
+        }),
+        RpcError::Server(ServerError::Io {
+            message: "the Session store failed".into(),
+        }),
         RpcError::Server(ServerError::NotLive),
     ];
     let updates = [

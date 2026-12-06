@@ -262,7 +262,7 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
   - A15, B18, B19: wire paths and env parsed at the seam.
   - A19: size check on `ToolResponse` content.
   - A20: `ShellRules` and the agent cap parsed at the seam.
-  - B17: open-error messages carried on the wire.
+  - B17: open-error messages carried on the wire. (Done in P3 finish review round 2, human decision.)
   - B23: a per-direction line limit.
   - B24: convert the pid before sending a signal.
 - **Why:** Each is valid but latent until a real Client or socket exists.
@@ -360,6 +360,7 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 - **Answer:** The remote store offers only the Pending Restorations it is entitled to: those its own Cancel reply names (`Restored{turn_ids}`), those added just before a `PreparationFailed` Live Change tagged with its own submission id (a rejected file reference), and those pending in its first Snapshot (crash recovery, first to acknowledge). It hides the rest when it pins the root; the restoration step is unchanged.
 - **Why:** the reply and the committed lines can arrive in either order, and changing `Reply` would cross an agreed contract. A request's refusal over the wire (an error response) maps to `Rejected{UnknownSession}`, since `Failed` would clear the draft.
 - **Source:** Loop batch 2
+- (Reopened in P3 finish review round 2, human decision: a rejection decided inside the submission's request reached followers before its lines; the submission's request now finishes before preparation, so every rejection's lines precede its PreparationFailed.)
 
 ## T26/T28: `/clear` re-attach and the end reason are handled in the Client
 
@@ -384,3 +385,9 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 - **Answer:** F1 (human): a reconnect never starts a Daemon. It dials without a launcher (`Client::dial`, which also replaces `greet_without_starting`'s launcher); no Daemon listening ends with `Lost("the daemon stopped; run miso again")`, any other dial error with its own message, and backoff remains only for a listening Daemon that drops the handshake. design.md US-6, Architecture 4, Errors and Trade-offs and plan T25 say so. F5 (human): a dirty Build Id is `<commit>-dirty.<secs>`, the build script's run time (amends B26); `build.rs` runs `git --no-optional-locks status`. Blocking Conventions: the Agent Store's transport is one private `Transport` enum; the lock test is driven through `connect_greeted`; the `detach` test and the `ClientApp` field reads are recorded with `review-decision:` comments. Fixed: `NotStarted` names miso.log and `main` flushes the log before returning; dropping a Client closes its socket; the detached Daemon runs from `/`; a refused reopen names the problem; one `CALL_PATIENCE`; `MisoUi::new` removed; glossary names (`instance_lock`, `daemon_build`); docs for `/clear` retries, ADR-0015, the re-greet rule, terminology and T21. Restorations first seen in a later Snapshot stay hidden (accepted, `review-decision:` at `Remote::new`, Known limitation). F6 (owner check) and F42 (over-limit Snapshot, joins B23) left by the human; other non-blocking findings filed as tracker issues.
 - **Why:** F1, F5, F6 and F42 were decided by the human. Blocking Conventions findings are fixed or recorded, never deferred; non-blocking ones are fixed only when local and cheap. With only the first connect starting a Daemon, a silent startup failure and a leaked Client per failed reconnect matter more. Deleting or weakening tests is out of bounds.
 - **Source:** Finish review round 1 (Resolver; F1, F5, F6 and F42 decided by the human)
+
+## Finish review round 2: P3 restorations, open errors and auth
+
+- **Answer:** Human decisions: (G1) the submission's request finishes before its file references are prepared, so a rejection decided at once reaches followers after the lines that restore the text, also on a fresh Session (reopens T26); (G4) `NotFound`, `Corrupt` and `Io` carry the open error's message, so the Client prints the cause (closes B17); (G9) on the daemon build `miso auth` and logout refuse while a daemon is listening. Everything else from round 2 is left: "we do not yak shave, we ship" — non-blocking findings become tracker issues, including two small regressions from round 1 (`git add` mints a new dirty Build Id; HOME unset with the daemon running from `/`). G2 and G3 were honored (round-1 review-decision comments).
+- **Why:** G1 was the only blocking finding; G4 and G9 lose user data or mislead on the daemon build's main path. The human declined the rest.
+- **Source:** Finish review round 2 (human decisions)

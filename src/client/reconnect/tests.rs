@@ -471,7 +471,9 @@ fn a_daemon_that_will_not_seat_the_client_again_is_a_loss_not_a_loop() {
             let open = conn.read();
             conn.send(&ServerMessage::error(
                 Some(open.id),
-                RpcError::Server(ServerError::NotFound),
+                RpcError::Server(ServerError::NotFound {
+                    message: "no such Session".into(),
+                }),
             ));
             conn.hold();
         }
@@ -485,7 +487,7 @@ fn a_daemon_that_will_not_seat_the_client_again_is_a_loss_not_a_loop() {
         labels(&got),
         [
             "reconnecting",
-            "lost: the daemon would not reopen the session: not found"
+            "lost: the daemon would not reopen the session: no such Session"
         ]
     );
     assert_eq!(fake.connections.load(Ordering::SeqCst), 2);

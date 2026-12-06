@@ -444,7 +444,9 @@ fn a_reopen_the_daemon_refuses_ends_the_store() {
 
     rig.receive(Inbound::Message(ServerMessage::Error {
         id: Some(open_id),
-        error: RpcError::Server(ServerError::NotFound),
+        error: RpcError::Server(ServerError::NotFound {
+            message: "no such Session".into(),
+        }),
     }));
 
     assert!(rig.store.is_closed());

@@ -96,5 +96,7 @@ pub(super) fn progress(session: &Session, seq: Seq) -> Vec<Update> {
 /// A store or log failure, which the Client sees as the store failing.
 pub(super) fn io(error: impl std::fmt::Display) -> RpcError {
     tracing::warn!(%error, "attach could not read the Session");
-    RpcError::Server(ServerError::Io)
+    RpcError::Server(ServerError::Io {
+        message: "the Session store failed".into(),
+    })
 }

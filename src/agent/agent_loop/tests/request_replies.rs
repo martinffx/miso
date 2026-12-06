@@ -238,7 +238,8 @@ async fn an_enveloped_command_commits_one_batch_carrying_its_request_id() {
         .filter(|line| !matches!(line.event, SessionEvent::Created { .. }))
         .collect();
 
-    assert!(own.len() > 1, "the submission is several events: {lines:?}");
+    // The request ends once its Pending User Turn is written; preparation commits after it.
+    assert!(!own.is_empty(), "the submission wrote its turn: {lines:?}");
     assert_eq!(own.iter().filter(|line| line.end).count(), 1);
     assert!(own.last().unwrap().end);
     let (first, last) = (own[0].seq, own.last().unwrap().seq);

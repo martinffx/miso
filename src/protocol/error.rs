@@ -19,12 +19,13 @@ pub enum ServerError {
     /// own daemon.
     #[error("the daemon is version {daemon_version} (pid {pid})")]
     VersionMismatch { daemon_version: String, pid: u32 },
-    #[error("not found")]
-    NotFound,
-    #[error("the Session Log is corrupt")]
-    Corrupt,
-    #[error("the Session store failed")]
-    Io,
+    /// The open error's message, so the Client can print the cause.
+    #[error("{message}")]
+    NotFound { message: String },
+    #[error("{message}")]
+    Corrupt { message: String },
+    #[error("{message}")]
+    Io { message: String },
     #[error("the Session is not live")]
     NotLive,
 }
