@@ -1,3 +1,4 @@
+use super::message::{FilesParams, GitParams};
 use super::*;
 use crate::agent::protocol::{Action, Outcome, Reply, RequestId};
 use crate::agent::types::LiveChange;

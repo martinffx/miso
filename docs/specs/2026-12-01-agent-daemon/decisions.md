@@ -322,7 +322,7 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 ## T21: plan puts the runtime-dir resolver in `src/config.rs`; it lives in `src/fs_private.rs`
 
 - **Answer:** `runtime_dir()` sits beside the Instance Lock and private-file helpers in `fs_private.rs`; `config.rs` is unchanged. Empty or relative `XDG_*` values are ignored, per the XDG spec.
-- **Why:** only the Daemon and Client read it; `config.rs` is 894 lines and has no daemon use. The `XDG_STATE_HOME` fallback chain now exists in both files (`config::log_path_from`); merge them if either changes.
+- **Why:** only the Daemon and Client read it; `config.rs` is 894 lines and has no daemon use. The `XDG_STATE_HOME` fallback is one function, `fs_private::state_dir_from`, which `config::log_path_from` also uses (finish simplify pass).
 - **Source:** Loop batch 1
 
 ## T25: design says the Client reconnects with `hello` then `attach`; the server needs `open` first

@@ -17,14 +17,6 @@ pub mod instructions;
 pub mod project;
 pub mod prompt;
 #[cfg(feature = "daemon")]
-// The Client's tests now import every re-export, so only the non-test build leaves some unused.
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "the Client does not import every re-export yet"
-    )
-)]
 pub(crate) mod protocol;
 pub mod provider;
 pub mod session_store;
