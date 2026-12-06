@@ -875,9 +875,10 @@ fn start_stored(
     Ok((live, view))
 }
 
-/// Settles each unsettled child of the root `draft` (Interrupted, its open turns settled first)
-/// and imports every child's result into the draft. Returns, per child settled here, the events
-/// for that child's own log, which the caller writes before the draft's import events.
+/// Settles each unsettled child of the root `draft` (Interrupted, its open turns settled first),
+/// lists every child in the draft's live state and imports its result. Returns, per child settled
+/// here, the events for that child's own log, which the caller writes before the draft's import
+/// events.
 fn recover_children_in(
     store: &SessionStore,
     draft: &mut SessionDraft,
@@ -915,6 +916,7 @@ fn recover_children_in(
         }
     }
     for record in &records {
+        draft.live_mut().put_child(record.session.clone());
         draft.apply_certain_decider(|s| s.import_child_result(&record.session));
     }
     Ok(settled)

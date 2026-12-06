@@ -452,3 +452,31 @@ fn an_unsettled_child_yields_child_settle_events_then_root_import_events() {
         }]
     ));
 }
+
+#[test]
+fn a_resumed_root_lists_its_stored_children_before_its_loop_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), project());
+    let root = record_for(finalized_session("root"), Utc::now());
+    let mut child = record_for(
+        delegated(finalized_session("finished"), root.id()),
+        Utc::now(),
+    );
+    apply_decider(&mut child.session, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "done".into(),
+        })
+    })
+    .unwrap();
+    seed_record(&store, &root);
+    seed_record(&store, &child);
+    let (_, view) = LiveSession::start_mode(store, StartupSessionMode::Resume(root.id())).unwrap();
+    let listed: Vec<Uuid> = view
+        .observe()
+        .live()
+        .children()
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(listed, vec![child.id()]);
+}

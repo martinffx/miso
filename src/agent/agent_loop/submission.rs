@@ -10,7 +10,7 @@ use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{AgentError, Builtin, Outcome, SubmissionId};
 use crate::agent::types::event::{Rejection, SessionDraft};
-use crate::agent::types::{LiveChange, SessionKind, TurnId, UserItem, UserMessage, UserTurnStatus};
+use crate::agent::types::{LiveChange, TurnId, UserItem, UserMessage, UserTurnStatus};
 
 /// What the calling phase does after one raw submission was handled.
 pub(super) enum SubmissionStep {
@@ -81,17 +81,6 @@ pub(super) async fn prepare_activated_session(
     work: &mut Work,
 ) -> Result<(), AgentError> {
     let LoopEnv { catalog, .. } = env;
-    if matches!(live.session().kind(), SessionKind::Root { .. })
-        && !live.session().turns().is_empty()
-    {
-        for record in live
-            .store()
-            .children(live.session().id())
-            .map_err(|error| AgentError::Other(error.to_string()))?
-        {
-            live.change(|draft| draft.live_mut().put_child(record.session));
-        }
-    }
     work.resync(live.session());
     let Some(turn_id) = live.session().pending_user_turn_id() else {
         return Ok(());
