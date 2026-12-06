@@ -267,3 +267,54 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
   - B24: convert the pid before sending a signal.
 - **Why:** Each is valid but latent until a real Client or socket exists.
 - **Source:** Finish review round 1
+
+## Finish review round 2, R2-3/R2-31 (`agent_loop.rs`, `root_close.rs`, `daemon/host.rs`, `types.rs`, `config/settings.rs`): the default build compiled the daemon root's close, though ADR-0015 says it ships no daemon code
+- **Answer:** `root_close`, the `close` fields of `LoopWiring`, `LoopState` and `Root`, the loop's close check and seat wait, `Session::is_executing` and `ConfigState::effective_*` compile only with `daemon`. The seat wait is a cfg pair ahead of `tokio::select!`, whose branches take no `#[cfg]`; without the feature it never resolves. `is_executing` moves to the gated `types/executing.rs`, not `root_close.rs`, so it keeps the Session's private fields and its tests keep the types test helpers. `forward_and_wake` moves to `root_subagents.rs` to keep `agent_loop.rs` clear of the 1000-line limit.
+- **Why:** ADR-0015 Rollout: without the feature Miso ships no daemon code. `types.rs` had also grown past the 500-line target with daemon-only logic.
+- **Source:** Finish review round 2
+
+## Finish review round 2, R2-4 (human decision; `root_close.rs` `RootClose::ready`): a woken child result kept a parked root with no Client live
+- **Answer (human):** `ready` no longer counts the Wake. A root parked on an approval or a question whose background child finishes closes once nothing executes; the result is in the log and recovery delivers it on the next open. Amends B1.
+- **Why:** a parked root cannot act on the Wake, so it never cleared and the root never closed (US-3). An unparked root still starts the delivery before its close check runs.
+- **Source:** Finish review round 2 (decided by the human)
+
+## Finish review round 2, R2-28 (human decision; `instructions.rs`): instruction discovery read a relative Launch Directory against the Client's `PWD`
+- **Answer (human):** The `ClientEnv` parameter and the `PWD` branch are removed, with their test. Amends T16, design.md Research ("Env read in the daemon") and plan T16.
+- **Why:** a Session's Launch Directory is always absolute, so the branch never ran.
+- **Source:** Finish review round 2 (decided by the human)
+
+## Finish review round 2, R2-10/R2-14 (`daemon/host.rs`): a new root's child limit came from the launch Config, not the Saved Defaults
+- **Answer:** `start_root` takes `max_children` from `saved.max_concurrent_agents`. `Host` keeps neither the launch `Config` nor its shell rules; `app.rs` builds the in-process overview's Config rules from the launch config.
+- **Why:** B3/B4: new roots read the current Saved Defaults. Config validation rejects 0, so at launch the two agree and the in-process build is unchanged.
+- **Source:** Finish review round 2
+
+## Finish review round 2, R2-5 (`live_session.rs` `start_stored`): a resumed root listed its stored children only once its loop ran
+- **Answer:** Recovery lists each stored child in the draft `start_stored` commits; `prepare_activated_session` no longer lists them.
+- **Why:** an `attach` before the loop's first step got a Snapshot without them, and the loop's listing was a live write no follower was sent.
+- **Source:** Finish review round 2
+
+## Finish review round 2, R2-36 (`daemon/server.rs` `detach`): design.md says every call but `hello` needs `hello` first, but `detach` answered without it
+- **Answer:** `detach` before `hello` gets `InvalidRequest`; design.md:135 is unchanged. `files` and `git` keep their documented `MethodNotFound` until T30-T32.
+- **Why:** the call order is a recorded protocol rule; aligning the one call that broke it keeps the rule whole.
+- **Source:** Finish review round 2
+
+## Finish review round 2, R2-32 (decisions.md B13, `sessions.rs` `Attached::start_new`): B13 said the old root closes before the caller is seated on the fresh one, but the code seats first
+- **Answer:** The code's order stands and B13's text is corrected. A `/clear` whose fresh root cannot open leaves the caller on the old root, untouched; a registry test pins it.
+- **Why:** closing first would leave the Client with no root when the fresh one fails to open.
+- **Source:** Finish review round 2
+
+## Finish review round 2: protocol, plan and glossary text corrected to the built server
+- **Answer:** On `Closed` the Client opens the Session again with `open{Resume{id}}`, then attaches. plan T18 states B1's close and its files; T17 hands out child feeds through `FeedHandle::children()`; T22 modifies `src/daemon.rs`. CONTEXT.md states the Session Registry rule with the root as subject and defines Snapshot and Session Update.
+- **Why:** SDD corrections (R2-12, R2-21, R2-22, R2-23, R2-26). Attaching again to a stopped root answers its last Snapshot and `Closed` at once.
+- **Source:** Finish review round 2
+
+## Finish review round 2: kept, commented or deferred
+- **Answer:**
+  - H2 (human): `MAX_IN_FLIGHT` stays a per-stream bound, with a comment; its test goes with B23.
+  - H3 (human): A19 stays deferred.
+  - H4 (human): a child joined mid-turn shows its first turn once it commits, with a comment.
+  - `review-decision:` comments for R2-1, R2-16, R2-24, R2-25 and R2-30.
+  - Tracker issues for R2-9 with R2-29, and for R2-33; R2-20 joins B23.
+  - R2-18 is not applied: deleting the per-type unknown-variant tests would drop tests plan T14 lists; the human decides.
+- **Why:** each is latent or test-only in P2, with no reachable defect, or would cost more churn than it removes.
+- **Source:** Finish review round 2 (H2-H4 decided by the human)
