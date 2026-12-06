@@ -5,7 +5,8 @@
 //! reply is written when the Agent settles it, so a request the Agent is slow to settle does not
 //! hold up the requests after it. `open`, `attach` and `/clear` are answered inline: the Server
 //! reads no further message until each is done. A retry with the same id is answered by the
-//! root's own index, so it never acts twice.
+//! root's own index, so it never acts twice; `/clear`, which the Server answers itself, is
+//! deduplicated per stream.
 //!
 //! `attach` starts the Client on a snapshot of its root and the children the root lists, and then
 //! streams that root's updates and its children's as `session/update` notifications, in the order
@@ -55,8 +56,8 @@ impl Server {
 
     /// Serves one Client until it ends the stream (`Ok`) or the stream fails. A line that is
     /// not a valid message is answered with an error and the stream goes on. Dropping the future,
-    /// or the stream ending, gives up the Client's hold on its root; a request already sent still
-    /// takes effect, and a retry on a new stream gets its reply.
+    /// or the stream ending, gives up the Client's hold on its root; a request sent before the
+    /// stream ends still takes effect, and a retry on a new stream gets its reply.
     pub(crate) async fn serve<R, W>(&self, reader: R, writer: W) -> io::Result<()>
     where
         R: AsyncRead + Unpin,
@@ -106,7 +107,8 @@ struct Serving<'a> {
     registry: &'a SessionRegistry,
     stage: Stage,
     /// What the Server answered itself (`/clear`), so a retry gets the same reply and does not
-    /// open another root. Everything else is answered by the root's own index.
+    /// open another root. It holds for this stream only. Everything else is answered by the
+    /// root's own index.
     answered: HashMap<RequestId, Reply>,
     pending: FuturesUnordered<Answer>,
     /// The root and children the Client attached to, if it has.

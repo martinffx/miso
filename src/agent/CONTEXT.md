@@ -206,7 +206,7 @@ A change to a Session's live state (mode, config, error, preparation failures, a
 _Avoid_: Session Event, Live Delta.
 
 **Feed**:
-What a Live Session sends to those following it: the lines it writes, its Live Deltas and its Live Changes, after a snapshot or the lines they missed. A Feed Handle reaches it without a command to the loop that owns the Live Session, so following works while that loop is busy. A follower that falls too far behind is told it lagged and starts again from a snapshot.
+What a Live Session sends to those following it, until it ends or closes its log: the lines it writes, its Live Deltas and its Live Changes, after a snapshot or the lines they missed. A follower that falls too far behind is told it lagged and starts again from a snapshot.
 _Avoid_: Subscription, stream (a provider's).
 
 **Config Owner**:

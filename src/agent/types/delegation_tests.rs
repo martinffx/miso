@@ -278,3 +278,76 @@ fn imported_result_does_not_hide_or_interrupt_local_work() {
     assert_eq!(imported.attribution().outcome.response(), "partial");
     assert!(imported.attribution().outcome.is_incomplete());
 }
+
+fn parked_on_shell_approval(session: &mut Session) {
+    apply_start_assistant_turn(session).unwrap();
+    let id = apply_decider(session, |s| {
+        s.append_provider_tool_call("fc_1", "call_1", "shell", r#"{"command":"pwd"}"#)
+    })
+    .unwrap();
+    apply_decider(session, |s| {
+        s.prepare_provider_tool(
+            id,
+            crate::tool::GateRequest {
+                arguments: serde_json::json!({"command": "pwd"}),
+                approval: Some(crate::tool::ApprovalRequest {
+                    shell: None,
+                    title: "Run shell command".into(),
+                    details: serde_json::json!({}),
+                }),
+                exclusive_resource: None,
+            },
+        )
+    })
+    .unwrap();
+    apply_certain_decider(session, |s| s.await_tool_response());
+}
+
+fn with_child(mut parent: Session, child: Session) -> Session {
+    parent.live_mut().put_child(child);
+    parent
+}
+
+#[test]
+fn a_delegated_result_being_submitted_is_executing_and_a_pending_one_is_not() {
+    let mut parent = Session::new();
+    let finished = child(
+        &parent,
+        RunOutcome::Completed {
+            response: "answer".into(),
+        },
+    );
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&finished));
+    assert!(!parent.is_executing());
+
+    let Turn::DelegatedResult(turn) = Arc::make_mut(&mut parent.turns[0]) else {
+        panic!()
+    };
+    turn.set_delivery_for_test(ResultDeliveryState::Submitting);
+
+    assert!(parent.is_executing());
+}
+
+#[test]
+fn an_unsettled_child_holds_its_parent_unless_it_is_parked() {
+    let parent = Session::new();
+
+    // Its turns have all ended, but it has not settled: its answer is still to be delivered.
+    let mut ended = child_with(&parent, None, None);
+    apply_start_assistant_turn(&mut ended).unwrap();
+    apply_response_text(&mut ended, "done").unwrap();
+    apply_certain_decider(&mut ended, |s| s.finalize_assistant_turn().unwrap());
+    assert!(with_child(parent.clone(), ended).is_executing());
+
+    let mut parked = child_with(&parent, None, None);
+    parked_on_shell_approval(&mut parked);
+    assert!(!with_child(parent.clone(), parked).is_executing());
+
+    let settled = child(
+        &parent,
+        RunOutcome::Completed {
+            response: "answer".into(),
+        },
+    );
+    assert!(!with_child(parent, settled).is_executing());
+}

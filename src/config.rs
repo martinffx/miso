@@ -766,13 +766,16 @@ fn parse_effort(value: &str) -> Result<Effort, ConfigError> {
         })
 }
 
+/// The environment variables that set the tracing filter, in the order they win.
+pub(crate) const LOG_VARS: [&str; 2] = ["RUST_LOG", "MISO_LOG_LEVEL"];
+
 /// The tracing filter in force and the environment variable that set it, if any: `RUST_LOG`
 /// over `MISO_LOG_LEVEL` over the file's `log_level`.
 pub fn effective_log_filter(
     file_level: &str,
     mut get_env: impl FnMut(&str) -> Option<String>,
 ) -> (String, Option<&'static str>) {
-    ["RUST_LOG", "MISO_LOG_LEVEL"]
+    LOG_VARS
         .into_iter()
         .find_map(|var| get_env(var).map(|value| (value, Some(var))))
         .unwrap_or_else(|| (file_level.to_owned(), None))

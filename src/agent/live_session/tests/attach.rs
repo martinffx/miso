@@ -461,3 +461,30 @@ async fn an_emitted_live_change_reaches_a_follower_after_the_lines_it_followed()
     assert_eq!(*after_seq, last_line);
     assert!(matches!(change, LiveChange::Mode(mode) if mode == "plan"));
 }
+
+#[tokio::test]
+async fn a_feed_ends_when_its_live_session_is_dropped() {
+    let (_dir, mut live, _view) = new_live();
+    commit_turn(&mut live, "first");
+    let handle = live.feed_handle();
+    let attached = live.attach(None).await.unwrap();
+    let written = logged(&live).await.len() as u64;
+
+    drop(live);
+
+    // A handle never keeps the feed open.
+    let ended = |mut attached: Attachment| async move {
+        tokio::time::timeout(std::time::Duration::from_secs(5), attached.recv())
+            .await
+            .expect("the feed has ended")
+            .unwrap()
+            .is_none()
+    };
+    assert!(ended(attached).await);
+    let after = handle.attach(None).await.unwrap();
+    let Start::Snapshot { seq, .. } = &after.start else {
+        panic!("expected a snapshot");
+    };
+    assert_eq!(*seq, written);
+    assert!(ended(after).await);
+}

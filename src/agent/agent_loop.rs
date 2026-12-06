@@ -7,6 +7,7 @@ mod child_run;
 mod config_saves;
 mod prompt_decisions;
 mod provider_call;
+mod root_close;
 mod root_subagents;
 mod rule_watch;
 mod submission;
@@ -35,6 +36,7 @@ pub(crate) use child_run::child_task_with_handoff;
 use config_saves::SaveQueue;
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
+pub(crate) use root_close::RootClose;
 use root_subagents::{
     ChildSignal, RootSubagents, Routed, answer_drained, cancel_children, cancels_stream,
     drain_children, forward_child_event, route_command,
@@ -44,7 +46,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use submission::{SubmissionStep, handle_submission, prepare_activated_session};
 use tokio::sync::mpsc;
-use work::{StopPoint, Work};
+use work::{StopPoint, TurnActivity, Work};
 
 /// Everything one agent loop needs to run. Tests build it with `LoopConfig::new` and override
 /// fields; production builds the root's through `agent_task_with_subagents` and a child's
@@ -64,7 +66,8 @@ pub struct LoopConfig<P> {
 }
 
 /// What distinguishes a root loop or a child loop from a bare one: its place in the delegation
-/// tree and its shell rules. Opaque outside the loop; `Default` is a loop with no children.
+/// tree and its shell rules. Opaque outside the loop except `config` and `close`, which the Host
+/// sets for a root; `Default` is a loop with no children, no config and no close.
 pub struct LoopWiring<P> {
     admission: Option<crate::tool::SharedAdmission>,
     catalog: Option<Arc<AgentCatalog>>,
@@ -77,6 +80,8 @@ pub struct LoopWiring<P> {
     handoff: Option<ChildHandoff>,
     /// The config owner a root saves through and follows. None for a child or a bare loop.
     pub(crate) config: Option<ConfigFollow>,
+    /// How a daemon root closes itself. None for every other loop.
+    pub(crate) close: Option<RootClose>,
 }
 
 impl<P> Default for LoopWiring<P> {
@@ -89,6 +94,7 @@ impl<P> Default for LoopWiring<P> {
             provider_switch: None,
             handoff: None,
             config: None,
+            close: None,
         }
     }
 }
@@ -171,9 +177,9 @@ pub(crate) async fn agent_task_with_subagents(
             },
             provider_switch: Some(switch),
             handoff: None,
-            config: config.wiring.config,
+            ..config.wiring
         },
-        // The root builds its own wiring above; the caller's is replaced.
+        // The root builds its own wiring above, keeping the caller's config and close.
         ..config
     })
     .await
@@ -245,6 +251,7 @@ struct LoopState<P> {
     saves: SaveQueue,
     call: ProviderCall,
     choice: ActiveChoice<P>,
+    close: Option<RootClose>,
 }
 
 /// Applies a child event to the root's Live Session and, if the child
@@ -291,6 +298,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
                 provider_switch,
                 handoff,
                 config: config_follow,
+                close,
             },
     } = config;
     let catalog = agent_catalog.as_deref();
@@ -327,6 +335,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         saves: SaveQueue::new(config_follow),
         call: ProviderCall::new(),
         choice,
+        close,
     };
     let env = LoopEnv {
         catalog,
@@ -446,6 +455,12 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             {
                 request_stream(role, env, live, state);
             }
+            if let Some(close) = &mut state.close
+                && close.ready(role, live, &state.call, command_rx)
+            {
+                state.work.stop(live, StopPoint::Shutdown).await?;
+                break;
+            }
         }
 
         let stage = state.call.stage();
@@ -519,6 +534,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 }
                 Next::Continue
             }
+            () = RootClose::seats_changed(&mut state.close) => Next::Continue,
         };
         match next {
             Next::Continue => {}
@@ -732,6 +748,7 @@ async fn dispatch_command<P>(
         call,
         choice,
         saves,
+        ..
     } = state;
     let cmd = match cmd {
         Some(command) => {
@@ -875,31 +892,6 @@ async fn acknowledge_restorations(
         send_error(live, AgentError::Other(message.clone()));
         // The request committed no event, so it would otherwise settle as `Accepted`.
         live.fail_request(message);
-    }
-}
-
-/// Whether a turn is in progress, as the calling stage knows it. Background
-/// children do not count: they never hold the loop's provider.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TurnActivity {
-    Idle,
-    Running,
-}
-
-impl TurnActivity {
-    /// Running while a provider stream, tool, approval, question or file-reference
-    /// read belongs to the current turn. A drained call stage left behind by a
-    /// finished stream is not activity: the open turn and the scheduler say so.
-    fn of(session: &Session, work: &Work, call: &ProviderCall) -> Self {
-        if work.is_idle()
-            && !work.is_materializing()
-            && !session.has_active_assistant_turn()
-            && call.stage() != CallStage::Streaming
-        {
-            Self::Idle
-        } else {
-            Self::Running
-        }
     }
 }
 

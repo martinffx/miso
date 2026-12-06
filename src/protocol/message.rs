@@ -44,7 +44,8 @@ pub struct OpenParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachParams {
     pub session_id: Uuid,
-    /// The last seq the Client holds; absent asks for a snapshot.
+    /// Accepted and unused: `attach` always answers with a Snapshot, because Live Changes are
+    /// never logged.
     #[serde(default)]
     pub since: Option<Seq>,
 }
@@ -210,12 +211,6 @@ fn parse_session<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Se
     Session::try_from(raw).map_err(serde::de::Error::custom)
 }
 
-/// The lines after the Client's `since`, in order; empty when it is up to date.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Events {
-    pub lines: Vec<LogLine>,
-}
-
 /// What a request answers with. Self-describing, so a response parses without knowing which
 /// request it answers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,9 +218,9 @@ pub enum ServerResult {
     Hello(HelloResult),
     Opened(Opened),
     Snapshot(Box<Snapshot>),
-    Events(Events),
     Detached,
     Reply(Reply),
+    // review-decision: Files and Git results (and Opened.catalogs) are serde_json::Value placeholders, and the Server answers files and git with MethodNotFound — decisions.md T15 leaves typing them to T30-T32. Reconsider if T30-T32 leave the plan.
     /// File candidates; opaque here until the file service defines their type.
     Files(Vec<Value>),
     /// The git snapshot, if any; opaque here until the git service defines its type.

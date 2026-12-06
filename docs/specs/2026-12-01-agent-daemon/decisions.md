@@ -174,3 +174,97 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 - **Answer:** Kept, and filed as a follow-up (miso-qk46.75). Reading it once needs a `session_store` API that returns the Session and its last seq together, for example `read_child_with_seq`. The daemon must not re-implement replay.
 - **Why:** Information hiding: the log layout stays in `session_store`. The cost is one extra read per finished child per attach.
 - **Source:** Loop batch 2 review
+
+## P2 review A1: a follower of a root whose loop failed never saw `Closed`
+
+- **Answer:** The Live Session's `Feed` owns the only strong broadcast Sender, and `FeedState`, shared by every Feed Handle, holds a weak one. When the Live Session drops, every follower's `recv` returns None and the Server sends `Closed`. Attaching to an ended feed returns the last written snapshot and an attachment that ends at once.
+- **Why:** Once the Sender sat in the shared `FeedState`, a held seat (`LiveRoot.feed`) kept it open (design.md Notifications: `Closed` when the root stops). With ownership in the Live Session, the channel closes on every exit path, with no Drop step and no new state.
+- **Source:** Finish review round 1
+
+## P2 review B1 (human decision): the root's loop decides its own close
+
+- **Answer:** A daemon root with no Client exits from its own loop when it is idle. The check runs after the loop has had its chance to start a call. The loop is idle when it has no provider call, no Wake and no queued command, and `Session::is_executing()` is false. A running tool is executing; a start latch the loop could not act on holds nothing. A call parked on an approval or a question still lets the root close. The exit goes through a handshake under the registry lock that marks the slot `Closing`, so no Client seats on a closing root. The registry no longer predicts idleness from a Session it observes from another task. This amends T18's close mechanism.
+- **Why:** Only the loop's private Wake knows that a child's result is still to be sent, and the Session cannot tell a fresh Pending result from one whose send failed. A rule evaluated from the Session elsewhere therefore left two windows where a Client-less root closed and lost a child's result: after the result was imported, and after a busy root's turn ended. Child loops already exit this way.
+- **Source:** Finish review round 1, grill session
+
+## P2 review B1 (human decision): only `Finished` settles a listed child
+
+- **Answer:** The root's copy of a child in its children list stays unsettled until the `Finished` event imports the child's result in the same commit. A settled child Session that arrives first does not settle the copy.
+- **Why:** The child publishes its settled Session before `Finished` arrives, so nothing showed work pending in between.
+- **Source:** Finish review round 1, grill session
+
+## P2 review B2: daemon `/clear` opened the fresh root in the Client's directory
+
+- **Answer:** `Attached::start_new` opens the fresh root from the Live Session's Launch Directory, with the caller's Client Environment. `Attached` no longer keeps the Client's cwd.
+- **Why:** per-session-context US-1: a new Session started from a resumed one takes the Live Session's origin, because its tools run there. The in-process `/clear` does the same.
+- **Source:** Finish review round 1
+
+## P2 review B3/B4 (human decision): new daemon roots read the current Saved Defaults
+
+- **Answer:** A new root's model (when none is stored), effort, mode, tool limits, read roots and shell rules come from the Config Owner's current state, with Env Locks applied. They no longer come from the Config loaded at launch. The daemon's `/clear` uses the same values and does not carry over the old root's session-only `/model` or `/mode` choice. Making `/model` and `/theme` save to miso.toml is a separate tracker issue.
+- **Why:** Saved Defaults are "used when a new session starts" (CONTEXT.md). Once the pickers save, `/clear` keeps the user's choice without any carry-over code.
+- **Source:** Finish review round 1, grill session
+
+## P2 review B13 (human decision): `/clear` from a root's only Client stops the old root's work
+
+- **Answer:** When the caller holds the old root's only seat, `/clear` marks the old root `Closing` and shuts it down before seating the caller on the fresh root. When another Client holds the old root, its work keeps running (US-5a).
+- **Why:** The in-process `/clear` stops the old work (US-9). Old tools left running unattended in the same workspace would race the new Session.
+- **Source:** Finish review round 1, grill session
+
+## P2 review B10 (human decision): follow recovery reads a child's log only when it has no feed
+
+- **Answer:** `catch_up` reads a child's log only when the child has no feed, which means it has finished. When a feed exists but attaching to it fails, the follow ends with `Lagged`. This amends T20's follow-recovery entry.
+- **Why:** The log fallback treated a running child as finished, so its later updates were silently dropped and no `Lagged` was sent.
+- **Source:** Finish review round 1, grill session
+
+## P2 review B11 (human decision): the follow drain releases on the child's `Closed`
+
+- **Answer:** `Held` stays and is released when a child's read returns `Closed`. The per-child `Notify`, `Read::Drained` and the held-open test are deleted.
+- **Why:** With A1, a child's feed closes when its Live Session drops, so the ordering guarantee holds without the extra machinery.
+- **Source:** Finish review round 1, grill session
+
+## P2 review A17 (human decision): Live Delta times use serde's default `SystemTime` form
+
+- **Answer:** The `rfc3339` module is deleted. Live Delta times use the same form as Snapshots and the Session Log. This amends plan T14.
+- **Why:** One time reached a Client in two formats, and the log's format cannot change without a migration.
+- **Source:** Finish review round 1, grill session
+
+## P2 review B26 (human decision): a build id in `hello`, in P3
+
+- **Answer:** `hello` will carry the version plus the git commit, with a dirty marker, set by a build.rs. It lands in P3 with the version restart, and design.md's "exact `CARGO_PKG_VERSION`" line is corrected then. It is a tracker issue; there is no P2 code.
+- **Why:** Every build from source is version 0.1.0, so a rebuilt binary would talk to an older daemon and US-4's restart would never fire.
+- **Source:** Finish review round 1, grill session
+
+## P2 review B15 (human decision): a child's early Live Changes are not replayed on catch-up
+
+- **Answer:** Accepted, with a `review-decision:` comment at `catch_up`.
+- **Why:** Nothing reads a child's live state today, and a child's failure also arrives as `ChildEnded{Failed}`. Reconsider when the UI shows a child's mode or error.
+- **Source:** Finish review round 1, grill session
+
+## P2 review A21/B7: test-only visibility
+
+- **Answer:** Only `live_session`, `context` and `read_roots` on `Root` stay `pub(crate)`, because production code reads them. The app tests observe the published Session, and the tool checks run in the Host's own test module. `SessionRegistry::live_roots` is kept, with a `review-decision:` comment, for T22's idle exit.
+- **Why:** testing.md says never to assert on private fields. The registry is unwired in P2, and moving about 40 test sites to watching feeds would cost more than the risk it removes.
+- **Source:** Finish review round 1
+
+## P2 review: protocol rules written into design.md, and cleanups
+
+- **Answer:**
+  - API Design now records the call order and errors: `hello` first, one root per stream, `NotLive` on `request`, re-attach after `/clear`, and `files` and `git` answering `MethodNotFound` until T30-T32. It also records that a reply may arrive before its `Committed` lines, that `/clear` is deduplicated per stream only, and the JSON-RPC departures.
+  - `ServerResult::Events` is deleted, and `since` is documented as accepted and unused (T20).
+  - Glossary, plan.json file lists and test names are corrected.
+- **Why:** SDD corrections, so the design matches the built server (B12, B14, B20, B25, B27-B33).
+- **Source:** Finish review round 1
+
+## P2 review: deferred to tracker issues
+
+- **Answer:** Each of these becomes a tracker issue, with the P3 Client or socket work, or later:
+  - A6: a feed snapshot misses a Live Change emitted during a held request.
+  - A15, B18, B19: wire paths and env parsed at the seam.
+  - A19: size check on `ToolResponse` content.
+  - A20: `ShellRules` and the agent cap parsed at the seam.
+  - B17: open-error messages carried on the wire.
+  - B23: a per-direction line limit.
+  - B24: convert the pid before sending a signal.
+- **Why:** Each is valid but latent until a real Client or socket exists.
+- **Source:** Finish review round 1

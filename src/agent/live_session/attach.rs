@@ -17,19 +17,21 @@ use uuid::Uuid;
 /// How many updates a receiver may fall behind before it is told it lagged.
 pub(super) const UPDATE_CAPACITY: usize = 1024;
 
-/// The broadcast behind a feed, behind a trait object so that `LiveSession`'s auto traits (`Send`
-/// in the loop's spawned futures) are not derived through `SessionUpdate`'s whole Session graph,
-/// which overflows the compiler's recursion limit.
+/// The sending half of a feed's broadcast, behind a trait object so that `LiveSession`'s auto
+/// traits (`Send` in the loop's spawned futures) are not derived through `SessionUpdate`'s whole
+/// Session graph, which overflows the compiler's recursion limit. The Live Session alone holds it,
+/// so the feed ends when the Live Session drops it.
 pub(super) trait Followers: Send + Sync {
-    fn subscribe(&self) -> broadcast::Receiver<SessionUpdate>;
     fn send(&self, update: SessionUpdate);
     fn count(&self) -> usize;
 }
 
+/// The subscribing half of a feed's broadcast: it never keeps the feed open.
+pub(super) trait Subscribe: Send + Sync {
+    fn subscribe(&self) -> broadcast::Receiver<SessionUpdate>;
+}
+
 impl Followers for broadcast::Sender<SessionUpdate> {
-    fn subscribe(&self) -> broadcast::Receiver<SessionUpdate> {
-        broadcast::Sender::subscribe(self)
-    }
     fn send(&self, update: SessionUpdate) {
         let _ = broadcast::Sender::send(self, update);
     }
@@ -38,15 +40,50 @@ impl Followers for broadcast::Sender<SessionUpdate> {
     }
 }
 
-pub(super) fn followers() -> Box<dyn Followers> {
-    Box::new(broadcast::channel::<SessionUpdate>(UPDATE_CAPACITY).0)
+impl Subscribe for broadcast::WeakSender<SessionUpdate> {
+    /// A receiver of the feed; once the feed has ended, one that is already closed.
+    fn subscribe(&self) -> broadcast::Receiver<SessionUpdate> {
+        self.upgrade().map_or_else(
+            || broadcast::channel::<SessionUpdate>(1).1,
+            |sender| sender.subscribe(),
+        )
+    }
+}
+
+/// Both halves of one broadcast channel: the strong half sends and counts, the weak half
+/// subscribes.
+pub(super) fn followers() -> (Box<dyn Followers>, Box<dyn Subscribe>) {
+    let sender = broadcast::channel::<SessionUpdate>(UPDATE_CAPACITY).0;
+    let weak = sender.downgrade();
+    (Box::new(sender), Box::new(weak))
+}
+
+/// What a Live Session holds of its feed: the sending half, whose drop ends the feed, and the
+/// handle clients follow through.
+pub(super) struct Feed {
+    pub(super) followers: Box<dyn Followers>,
+    pub(super) handle: FeedHandle,
+}
+
+impl Feed {
+    pub(super) fn new(
+        flusher: Arc<Mutex<Option<LogFlusher>>>,
+        log: Option<&SessionLog>,
+        session: &Session,
+    ) -> Self {
+        let (followers, subscribe) = followers();
+        Self {
+            followers,
+            handle: FeedHandle::new(flusher, log, session, subscribe),
+        }
+    }
 }
 
 /// What a client needs to start from, kept in step with the log by the Live Session. It changes
 /// under the same lock as the broadcast, so a client that subscribes and reads it never misses a
 /// line between the two.
 struct FeedState {
-    followers: Box<dyn Followers>,
+    followers: Box<dyn Subscribe>,
     /// The seq of the last line handed to the log; 0 with no log.
     seq: Seq,
     /// The Session as of that line: while a request holds commits, the Session before them.
@@ -56,7 +93,8 @@ struct FeedState {
 }
 
 /// A cloneable way to follow one Live Session without a command to its loop. It sees the Session
-/// as of the last written line, and subscribes followers to what is written next.
+/// as of the last written line, and subscribes followers to what is written next. A handle never
+/// keeps the feed open: the feed ends when its Live Session drops or closes its log.
 #[derive(Clone)]
 pub(crate) struct FeedHandle {
     state: Arc<Mutex<FeedState>>,
@@ -88,14 +126,15 @@ impl ChildFeeds {
 }
 
 impl FeedHandle {
-    pub(super) fn new(
+    fn new(
         flusher: Arc<Mutex<Option<LogFlusher>>>,
         log: Option<&SessionLog>,
         session: &Session,
+        followers: Box<dyn Subscribe>,
     ) -> Self {
         Self {
             state: Arc::new(Mutex::new(FeedState {
-                followers: followers(),
+                followers,
                 seq: log.map_or(0, |log| log.next_seq() - 1),
                 session: session.clone(),
                 path: log.map(|log| log.path().to_path_buf()),
@@ -160,7 +199,10 @@ impl FeedHandle {
             // Lines handed to the writer may not be readable yet.
             flusher.flush()?;
             let lines = read_log(&path)?;
-            Ok(lines.into_iter().filter(|line| line.seq > since).collect())
+            Ok(lines
+                .into_iter()
+                .filter(|line| line.seq > since && line.seq <= current)
+                .collect())
         })
         .await
         .map_err(super::join_error)?
@@ -235,12 +277,12 @@ impl LiveSession {
     /// A handle that follows this Live Session without a command to its loop. Take it before the
     /// Live Session moves into the loop.
     pub(crate) fn feed_handle(&self) -> FeedHandle {
-        self.feed.clone()
+        self.feed.handle.clone()
     }
 
     /// Starts a client on this Live Session's feed (see `FeedHandle::attach`).
     pub(crate) async fn attach(&self, since: Option<Seq>) -> Result<Attachment, LogError> {
-        self.feed.attach(since).await
+        self.feed.handle.attach(since).await
     }
 
     /// The seq of the last line handed to the log; 0 with no log.
@@ -261,10 +303,8 @@ impl LiveSession {
         }
     }
 
-    /// Brings the feed's start state up to what the log and the Session are now, then lets `then`
-    /// act on the followers under the same lock.
-    fn with_feed(&self, then: impl FnOnce(&mut Box<dyn Followers>)) {
-        let mut state = lock(&self.feed.state);
+    /// Brings the feed's start state up to what the log and the Session are now.
+    fn sync_state(&self, state: &mut FeedState) {
         state.seq = self.written_seq();
         let session = self.written_session();
         if !state.session.same(session) {
@@ -274,7 +314,14 @@ impl LiveSession {
         if state.path.as_deref() != path {
             state.path = path.map(std::path::Path::to_path_buf);
         }
-        then(&mut state.followers);
+    }
+
+    /// Brings the feed's start state up to what the log and the Session are now, then lets `then`
+    /// act on the followers under the same lock.
+    fn with_feed(&self, then: impl FnOnce(&dyn Followers)) {
+        let mut state = lock(&self.feed.handle.state);
+        self.sync_state(&mut state);
+        then(self.feed.followers.as_ref());
     }
 
     /// Records what the log and the Session are now for the clients that attach next.
@@ -323,7 +370,12 @@ impl LiveSession {
 
     /// Closes the followers' channel: they see the end and attach again to the log that follows.
     pub(super) fn restart_followers(&mut self) {
-        self.with_feed(|slot| *slot = followers());
+        let (strong, weak) = followers();
+        let mut state = lock(&self.feed.handle.state);
+        self.sync_state(&mut state);
+        state.followers = weak;
+        // The old strong half drops here, so the old followers see the end.
+        self.feed.followers = strong;
     }
 
     pub(super) fn broadcast_delta(&self, delta: &LiveDelta) {

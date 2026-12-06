@@ -404,7 +404,7 @@ async fn a_request_needs_an_open_root_and_an_unknown_session_does_not_open() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bad_line_gets_an_error_and_the_connection_goes_on() {
+async fn a_bad_line_gets_an_error_and_the_client_is_still_served() {
     let f = Fixture::new(instant("answer")).await;
     let mut client = f.connect();
     let id = Uuid::new_v4();

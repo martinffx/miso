@@ -1,6 +1,7 @@
 //! What the daemon's tests share: a scripted model behind a mock HTTP server, and a registry over
 //! a temp user directory that serves it. Each test module adds only its own extras to `Fixture`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -14,7 +15,7 @@ use super::sessions::{Attached, SessionRegistry};
 use crate::agent::live_session::attach::Start;
 use crate::agent::types::{Session, TurnStatus};
 use crate::auth::SecretValue;
-use crate::config::{Config, ConfigState};
+use crate::config::{Config, ConfigState, EnvLock, SettingKey};
 use crate::project::UserPaths;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::ActiveProvider;
@@ -66,8 +67,24 @@ pub(super) enum Script {
     /// The first request spawns a child; every later one, the child's included, answers once the
     /// gate opens, so the child is running until the test lets it end.
     SpawnChild(Gate),
+    /// The root's first request spawns a child; the child (the request whose tools lack
+    /// `spawn_agent`) answers after `child`; the root's next request answers "root answer" after
+    /// `continuation`, and every later one after 300 ms. Every wait is the mock server's own
+    /// delay, so nothing blocks and a test chooses where the child ends relative to the root.
+    BackgroundChild {
+        child: Duration,
+        continuation: Duration,
+    },
     /// One answer made of thousands of streamed chunks.
     Flood,
+}
+
+/// Whether `request` is a child's: a child's tools never include `spawn_agent`.
+fn is_child_request(request: &wiremock::Request) -> bool {
+    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
+    !body["tools"]
+        .as_array()
+        .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "spawn_agent"))
 }
 
 pub(super) fn instant(text: &'static str) -> Script {
@@ -104,10 +121,28 @@ fn text(text: &str) -> Vec<serde_json::Value> {
 async fn model(script: Script) -> MockServer {
     let server = MockServer::start().await;
     let requests = AtomicUsize::new(0);
+    let root_requests = AtomicUsize::new(0);
     Mock::given(method("POST"))
-        .respond_with(move |_: &wiremock::Request| {
+        .respond_with(move |request: &wiremock::Request| {
             let first = requests.fetch_add(1, Ordering::SeqCst) == 0;
             let (events, delay) = match &script {
+                Script::BackgroundChild { child, .. } if is_child_request(request) => {
+                    (text("child done"), *child)
+                }
+                Script::BackgroundChild { continuation, .. } => {
+                    match root_requests.fetch_add(1, Ordering::SeqCst) {
+                        0 => (
+                            function_call(
+                                "spawn",
+                                "spawn_agent",
+                                json!({"description": "look", "prompt": "look around"}),
+                            ),
+                            Duration::ZERO,
+                        ),
+                        1 => (text("root answer"), *continuation),
+                        _ => (text("root answer"), Duration::from_millis(300)),
+                    }
+                }
                 Script::HeldShell if first => (
                     function_call(
                         "call",
@@ -168,6 +203,14 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) async fn new(script: Script) -> Self {
+        Self::with_env_locks(script, Default::default()).await
+    }
+
+    /// A registry whose config has these Env Locks in force.
+    pub(super) async fn with_env_locks(
+        script: Script,
+        env_locks: BTreeMap<SettingKey, EnvLock>,
+    ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let model = model(script).await;
         let config_path = tmp.path().join("miso.toml");
@@ -178,7 +221,7 @@ impl Fixture {
             config: &Config::default(),
             prompt_modes: PromptModeRegistry::built_in(),
             auth_path: tmp.path().join("auth.json"),
-            config_state: ConfigState::for_test(Default::default(), &config_path),
+            config_state: ConfigState::for_test(env_locks, &config_path),
             provider,
         });
         let registry = SessionRegistry::new(

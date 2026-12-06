@@ -272,6 +272,28 @@ impl ConfigState {
     }
 }
 
+impl ConfigState {
+    /// The model a new root starts from when none is stored: the Env Lock's, else the Saved
+    /// Default.
+    pub fn effective_model(&self) -> ModelId {
+        self.env_locks
+            .get(&SettingKey::Model)
+            .and_then(|lock| lock.value.parse().ok())
+            .unwrap_or_else(|| self.saved.model.clone())
+    }
+
+    /// The reasoning effort a new root starts from: the Env Lock's, else the Saved Default.
+    pub fn effective_reasoning_effort(&self) -> Option<Effort> {
+        match self.env_locks.get(&SettingKey::ReasoningEffort) {
+            Some(lock) => Effort::ALL
+                .into_iter()
+                .find(|effort| effort.as_str() == lock.value)
+                .or(self.saved.reasoning_effort),
+            None => self.saved.reasoning_effort,
+        }
+    }
+}
+
 #[cfg(test)]
 impl ConfigState {
     /// Default Saved Defaults for tests, saving to `path`.
@@ -353,10 +375,9 @@ mod wire {
     impl<'de> serde::Deserialize<'de> for super::EnvLock {
         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             let raw = <RawEnvLock as serde::Deserialize>::deserialize(deserializer)?;
-            // The log variables are named by `effective_log_filter`; the test below keeps this
-            // list and `env_locks` in step.
-            let known = [THEME_VAR, EFFORT_VAR, "RUST_LOG", "MISO_LOG_LEVEL"]
+            let known = [THEME_VAR, EFFORT_VAR]
                 .into_iter()
+                .chain(crate::config::LOG_VARS)
                 .chain(MODEL_VARS);
             let var = known
                 .into_iter()

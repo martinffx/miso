@@ -12,9 +12,9 @@ mod message;
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, Writer};
 pub use error::{Fault, RpcError, ServerError};
 pub use message::{
-    AttachParams, ChildSnapshot, ClientCall, ClientMessage, DetachParams, Events, FilesParams,
-    GitParams, HelloParams, HelloResult, OpenParams, OpenStart, Opened, RequestParams,
-    ServerMessage, ServerResult, Snapshot, Update,
+    AttachParams, ChildSnapshot, ClientCall, ClientMessage, DetachParams, FilesParams, GitParams,
+    HelloParams, HelloResult, OpenParams, OpenStart, Opened, RequestParams, ServerMessage,
+    ServerResult, Snapshot, Update,
 };
 
 #[cfg(test)]

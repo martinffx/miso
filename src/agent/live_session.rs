@@ -92,7 +92,7 @@ pub struct LiveSession {
     open_request: Option<OpenRequest>,
     /// What followers of this Session are sent.
     #[cfg(feature = "daemon")]
-    feed: attach::FeedHandle,
+    feed: attach::Feed,
 }
 
 impl std::fmt::Debug for LiveSession {
@@ -326,7 +326,7 @@ impl LiveSession {
         // a Live Session with no log starts at 0 and increments on its first open.
         let log_generation = u64::from(log.is_some());
         #[cfg(feature = "daemon")]
-        let feed = attach::FeedHandle::new(flusher.clone(), log.as_ref(), &session);
+        let feed = attach::Feed::new(flusher.clone(), log.as_ref(), &session);
         (
             Self {
                 store,
@@ -451,9 +451,9 @@ impl LiveSession {
     pub(crate) fn stream(&mut self, delta: LiveDelta) -> Result<(), ApplyError> {
         let next = self.session.stream(&delta)?;
         let before = std::mem::replace(&mut self.session, next);
-        self.publish_if_changed(&before);
         #[cfg(feature = "daemon")]
         self.broadcast_delta(&delta);
+        self.publish_if_changed(&before);
         Ok(())
     }
 
@@ -679,8 +679,6 @@ impl LiveSession {
         *fresh.live_mut() = live;
         let before = std::mem::replace(&mut self.session, fresh);
         self.publish_if_changed(&before);
-        #[cfg(feature = "daemon")]
-        self.sync_feed();
         if let Some(delivery) = delivery {
             delivery();
         }

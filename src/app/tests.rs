@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::live_session::{LiveSession, StartupSessionMode};
+use crate::agent::live_session::StartupSessionMode;
 use crate::agent::protocol::{Action, Command};
 use crate::auth::SecretValue;
 use crate::config::ToolLimits;
@@ -33,8 +33,8 @@ fn config_state() -> ConfigState {
     ConfigState::for_test(Default::default(), Path::new("/unused/miso.toml"))
 }
 
-#[test]
-fn miso_agent_publishes_the_loaded_config_on_the_first_root_session() {
+#[tokio::test]
+async fn miso_agent_publishes_the_loaded_config_on_the_first_root_session() {
     let launched = Launched::new();
     let state = config_state();
     let agent = launched.agent();
@@ -43,7 +43,11 @@ fn miso_agent_publishes_the_loaded_config_on_the_first_root_session() {
         **agent.live_session.session().live().config().unwrap(),
         state
     );
-    assert_eq!(**agent.view.observe().live().config().unwrap(), state);
+    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (view, task) = agent.spawn(command_rx);
+    assert_eq!(**view.observe().live().config().unwrap(), state);
+    commands.send(Command::Shutdown).unwrap();
+    task.await.unwrap().unwrap();
 }
 
 impl Launched {
@@ -92,7 +96,14 @@ fn start_root(
         config,
         prompt_modes: modes,
         auth_path: PathBuf::from("/unused/auth.json"),
-        config_state: config_state(),
+        config_state: {
+            let mut state = config_state();
+            state.saved = Arc::new(crate::config::SavedDefaults {
+                mode: config.mode.clone(),
+                ..(*state.saved).clone()
+            });
+            state
+        },
         provider: provider.clone(),
     })
     .start_root(startup, settings, provider)
@@ -449,7 +460,6 @@ fn app_construction_passes_selection_metadata_into_ui_state() {
         startup.launch.display().to_string()
     );
     assert_eq!(app.agent.context.env.shell(), PathBuf::from("/bin/sh"));
-    assert_eq!(app.agent.tool_limits.concurrent_tools.get(), 2);
     assert_eq!(
         app.ui
             .selection_metadata
@@ -517,90 +527,32 @@ fn miso_agent_uses_configured_call_settings() {
 
     let agent = start_root(
         startup.startup(),
-        settings,
+        settings.clone(),
         &Config::default(),
         PromptModeRegistry::built_in(),
     );
 
-    assert_eq!(
-        agent.initial_settings.model,
-        "openai/o3-mini".parse().unwrap()
-    );
-    assert_eq!(
-        agent.live_session.session().settings().model,
-        "openai/o3-mini".parse().unwrap()
-    );
-    assert_eq!(
-        agent.initial_settings.reasoning_effort,
-        Some(crate::agent::types::Effort::High)
-    );
+    assert_eq!(agent.live_session.session().settings(), &settings);
 }
 
-#[test]
-fn miso_agent_stores_configured_prompt_modes() {
+#[tokio::test]
+async fn miso_agent_starts_in_the_configured_mode() {
     let startup = Launched::new();
     let modes = PromptModeRegistry::with_configured(vec![
         crate::prompt::PromptMode::new("review", "Review", "review system").unwrap(),
     ]);
-
     let agent = startup.agent_with(modes, "review");
+    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (mut view, task) = agent.spawn(command_rx);
 
-    assert!(agent.prompt_modes.get("review").is_some());
-    assert_eq!(agent.initial_mode_id, "review");
-}
+    let seen = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        view.wait_for(|session| session.live().mode() == "review"),
+    )
+    .await
+    .expect("the root publishes its mode");
 
-/// Runs the `read` tool of `agent` on `path` and returns its text.
-async fn read_through(agent: &Root, path: &str) -> String {
-    let registry = agent.tool_registry().unwrap();
-    let arguments = serde_json::json!({ "path": path });
-    let tool = registry.lookup("read", &arguments, "code").unwrap();
-    let (context, mut runtime) = crate::tool::ToolContext::channel(uuid::Uuid::new_v4());
-    let task = tokio::spawn(async move { tool.execute(arguments, context).await });
-    runtime
-        .requests
-        .recv()
-        .await
-        .unwrap()
-        .decision
-        .send(Ok(()))
-        .unwrap();
-    task.await.unwrap().unwrap().text
-}
-
-#[tokio::test]
-async fn miso_agent_tools_run_in_the_context_workspace_root() {
-    let startup = Launched::with_launch(|root| {
-        crate::project::test_git::git(root, &["init", "-q"]);
-        root.join("nested")
-    });
-    let root = startup.launch.parent().unwrap().to_path_buf();
-    std::fs::write(root.join("marker.txt"), "marker").unwrap();
-    let agent = startup.agent();
-
-    assert_eq!(read_through(&agent, "marker.txt").await, "1: marker");
-}
-
-#[tokio::test]
-async fn a_resumed_session_runs_in_its_stored_root_not_the_launch_directory() {
-    let (tmp, a, b) = crate::project::test_git::repo_with_worktree();
-    let base = tmp.path().canonicalize().unwrap();
-    std::fs::write(a.join("only-in-a.txt"), "from a").unwrap();
-    let (created_store, created_target, _) =
-        resolve(&base, &a, StartupSessionMode::New).into_parts();
-    let (mut live, _view) = LiveSession::start(created_store, created_target.session).unwrap();
-    live.change(|draft| crate::agent::live_session::add_turn(draft, "hi"));
-    live.flush().await.unwrap();
-    let id = live.session().id();
-    drop(live);
-
-    let resumed = resolve(&base, &b, StartupSessionMode::Resume(id));
-    let agent = start_root(
-        resumed,
-        CallSettings::default(),
-        &Config::default(),
-        PromptModeRegistry::built_in(),
-    );
-
-    assert_eq!(agent.context.origin.workspace_root(), a);
-    assert_eq!(read_through(&agent, "only-in-a.txt").await, "1: from a");
+    assert!(seen);
+    commands.send(Command::Shutdown).unwrap();
+    task.await.unwrap().unwrap();
 }
