@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
-use crate::agent::agent_loop::{LoopConfig, LoopWiring, RootClose, agent_task_with_subagents};
+#[cfg(feature = "daemon")]
+use crate::agent::agent_loop::RootClose;
+use crate::agent::agent_loop::{LoopConfig, LoopWiring, agent_task_with_subagents};
 use crate::agent::config_owner::{ConfigFollow, ConfigOwner};
 use crate::agent::live_session::{LiveSession, SessionView};
 use crate::agent::protocol::{AgentError, Command};
@@ -151,6 +153,7 @@ impl Host {
             auth_path: self.auth_path.clone(),
             max_children: self.config.agents.max_concurrent,
             config,
+            #[cfg(feature = "daemon")]
             close: None,
         })
     }
@@ -180,6 +183,7 @@ pub(crate) struct Root {
     config: ConfigFollow,
     /// How the root's loop closes itself; the daemon's registry sets it, the in-process build
     /// has none.
+    #[cfg(feature = "daemon")]
     pub(crate) close: Option<RootClose>,
 }
 
@@ -209,7 +213,10 @@ impl Root {
             let registry = registry?;
             let mut wiring = LoopWiring::default();
             wiring.config = Some(self.config);
-            wiring.close = self.close;
+            #[cfg(feature = "daemon")]
+            {
+                wiring.close = self.close;
+            }
             let config = LoopConfig {
                 settings: self.initial_settings,
                 prompt_modes: self.prompt_modes,

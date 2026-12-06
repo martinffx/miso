@@ -1,5 +1,5 @@
 use super::provider_call::ProviderCall;
-use super::{LoopEnv, SessionRuleChange, apply_session_rule_change, send_error};
+use super::{LoopEnv, LoopRole, SessionRuleChange, apply_session_rule_change, send_error};
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{Action, AgentError, Command, Reply};
 use crate::agent::shell_permissions::LoopRules;
@@ -558,6 +558,22 @@ pub(super) fn forward_child_event(
             }
         }
     }
+}
+
+/// Applies a child event to the root's Live Session and, if the child
+/// completed or failed, raises the coordinator's Wake signal (a pending Cancel
+/// still wins). Called from the `select!` arm that awaits `next_child_event()`.
+pub(super) fn forward_and_wake(
+    role: &mut LoopRole,
+    event: ChildEvent,
+    live: &mut LiveSession,
+    rules: &LoopRules,
+) -> Result<(), AgentError> {
+    let wake = forward_child_event(event, live, rules)?;
+    if wake && let Some(children) = role.root_subagents_mut() {
+        children.raise_wake();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -279,6 +279,7 @@ fn imported_result_does_not_hide_or_interrupt_local_work() {
     assert!(imported.attribution().outcome.is_incomplete());
 }
 
+#[cfg(feature = "daemon")]
 fn parked_on_shell_approval(session: &mut Session) {
     apply_start_assistant_turn(session).unwrap();
     let id = apply_decider(session, |s| {
@@ -303,11 +304,13 @@ fn parked_on_shell_approval(session: &mut Session) {
     apply_certain_decider(session, |s| s.await_tool_response());
 }
 
+#[cfg(feature = "daemon")]
 fn with_child(mut parent: Session, child: Session) -> Session {
     parent.live_mut().put_child(child);
     parent
 }
 
+#[cfg(feature = "daemon")]
 #[test]
 fn a_delegated_result_being_submitted_is_executing_and_a_pending_one_is_not() {
     let mut parent = Session::new();
@@ -328,6 +331,7 @@ fn a_delegated_result_being_submitted_is_executing_and_a_pending_one_is_not() {
     assert!(parent.is_executing());
 }
 
+#[cfg(feature = "daemon")]
 #[test]
 fn an_unsettled_child_holds_its_parent_unless_it_is_parked() {
     let parent = Session::new();
