@@ -605,6 +605,54 @@ async fn a_save_through_the_config_owner_reaches_the_next_new_root() {
     assert_eq!(session.settings().reasoning_effort, Some(Effort::High));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_concurrency_limit_caps_the_next_new_roots_children() {
+    let gate = Gate::closed();
+    let f = Fixture::new(Script::SpawnTwo(gate.clone())).await;
+    save_defaults(&f, SettingKey::MaxConcurrentAgents, |saved| {
+        saved.max_concurrent_agents = std::num::NonZeroUsize::MIN;
+    });
+    let attached = f.open_root(OpenStart::New).await;
+
+    submit(&attached, "go").await;
+
+    let session = until_session(&attached, |session| {
+        let outputs = spawn_outputs(session);
+        outputs.len() == 2 && outputs.iter().all(Option::is_some)
+    })
+    .await;
+    // The two calls run together, so which one wins the single slot is not fixed.
+    let outputs: Vec<String> = spawn_outputs(&session).into_iter().flatten().collect();
+    let started = outputs
+        .iter()
+        .filter(|out| out.contains("agent_id"))
+        .count();
+    let refused = outputs
+        .iter()
+        .filter(|out| out.contains("maximum concurrent subagents reached"))
+        .count();
+    assert_eq!((started, refused), (1, 1), "{outputs:?}");
+    gate.open();
+    drop(attached);
+    f.settle().await;
+}
+
+/// The model output of each `spawn_agent` call, in order.
+fn spawn_outputs(session: &Session) -> Vec<Option<String>> {
+    session
+        .turns()
+        .iter()
+        .filter_map(|turn| turn.as_assistant())
+        .flat_map(|turn| turn.items().iter())
+        .filter_map(|item| match &**item {
+            crate::agent::types::Item::Tool(tool) if tool.name() == "spawn_agent" => {
+                Some(tool.model_output())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn clear_starts_the_fresh_root_from_the_current_saved_defaults() {
     let f = Fixture::new(instant("ok")).await;

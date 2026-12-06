@@ -76,7 +76,12 @@ impl MisoApp {
                     file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
                     permissions: PermissionsOverview {
                         defaults: crate::agent::shell_permissions::default_rules(),
-                        config: host.shell_rules().iter().cloned().collect(),
+                        config: crate::agent::shell_permissions::ShellRules::lenient(
+                            config.permissions.shell.clone(),
+                        )
+                        .iter()
+                        .cloned()
+                        .collect(),
                         config_path,
                         read_roots: agent
                             .read_roots
