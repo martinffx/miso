@@ -188,10 +188,11 @@ impl<'a> Serving<'a> {
             }
             Err(error) => {
                 tracing::warn!(%error, "a Client could not open a Session");
+                let message = error.to_string();
                 Err(RpcError::Server(match error {
-                    OpenError::NotFound(_) => ServerError::NotFound,
-                    OpenError::Corrupt(_) => ServerError::Corrupt,
-                    OpenError::Io(_) => ServerError::Io,
+                    OpenError::NotFound(_) => ServerError::NotFound { message },
+                    OpenError::Corrupt(_) => ServerError::Corrupt { message },
+                    OpenError::Io(_) => ServerError::Io { message },
                 }))
             }
         }

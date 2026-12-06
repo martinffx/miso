@@ -289,7 +289,9 @@ fn a_refused_open_fails_startup_with_the_reason() {
         let open = conn.read();
         conn.send(&ServerMessage::error(
             Some(open.id),
-            RpcError::Server(ServerError::NotFound),
+            RpcError::Server(ServerError::NotFound {
+                message: "no such Session".into(),
+            }),
         ));
         conn.hold();
     });
@@ -298,7 +300,7 @@ fn a_refused_open_fails_startup_with_the_reason() {
         .err()
         .expect("the Daemon refused");
 
-    assert!(error.to_string().contains("not found"), "{error}");
+    assert!(error.to_string().contains("no such Session"), "{error}");
 }
 
 #[test]

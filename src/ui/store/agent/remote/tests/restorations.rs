@@ -243,3 +243,49 @@ fn a_rejected_file_reference_is_still_the_submitters_after_an_unrelated_batch() 
 
     assert_eq!(offered(&mut rig.store), ["read @missing.md"]);
 }
+
+#[test]
+fn a_file_reference_rejected_at_once_is_offered_to_its_submitter_only() {
+    let root = Uuid::new_v4();
+    let (mut submitter, mut bystander) = (rig_on(root), rig_on(root));
+    let submission = submitter
+        .store
+        .submit("read @/etc/hosts".into(), SubmissionSource::Picker)
+        .unwrap();
+    // The Agent writes the Pending User Turn and replies first; the rejection that follows is
+    // written after the reply, then its PreparationFailed is sent.
+    let call_id = submitter.calls()[0].id;
+    submitter.reply(
+        call_id,
+        Reply::Accepted {
+            seqs: 1..=1,
+            outcome: Some(Outcome::UserTurn),
+        },
+    );
+    submitter.store.drain_replies();
+    submitter.store.settle(submission);
+    let restored = restoration("read @/etc/hosts");
+
+    broadcast(
+        [&mut submitter, &mut bystander],
+        &Update::Committed {
+            lines: vec![line(2, restorations(std::slice::from_ref(&restored)))],
+        },
+    );
+    broadcast(
+        [&mut submitter, &mut bystander],
+        &Update::Live {
+            after_seq: 2,
+            change: LiveChange::PreparationFailed {
+                submission_id: submission,
+                failures: vec![PreparationFailure {
+                    token: "@/etc/hosts".into(),
+                    reason: PreparationFailureReason::OutsideWorkspace,
+                }],
+            },
+        },
+    );
+
+    assert_eq!(offered(&mut submitter.store), ["read @/etc/hosts"]);
+    assert!(offered(&mut bystander.store).is_empty());
+}

@@ -399,9 +399,24 @@ async fn a_request_needs_an_open_root_and_an_unknown_session_does_not_open() {
     ));
     assert!(matches!(
         unknown,
-        Err(RpcError::Server(ServerError::NotFound))
+        Err(RpcError::Server(ServerError::NotFound { .. }))
     ));
     assert!(f.roots().is_empty());
+    client.hang_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_that_fails_answers_an_error_naming_the_problem() {
+    let f = Fixture::new(instant("answer")).await;
+    let mut client = f.connect();
+    client.hello().await;
+
+    let nothing_to_continue = client.try_open(OpenStart::Continue).await;
+
+    let Err(RpcError::Server(ServerError::NotFound { message })) = nothing_to_continue else {
+        panic!("expected NotFound, got {nothing_to_continue:?}");
+    };
+    assert!(message.contains("no stored session found"), "{message}");
     client.hang_up().await;
 }
 

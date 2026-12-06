@@ -131,6 +131,9 @@ async fn accept_user_message(
     let turn_id = append_pending_user_turn(catalog, &mut draft, message)?;
     live.commit_or_report(draft);
     live.record_outcome(Outcome::UserTurn);
+    // The request ends here, so the Pending User Turn is written and replied first: a rejection
+    // decided at once then reaches followers after the lines that restore its text.
+    live.finish_request();
 
     let prepare = live
         .session()

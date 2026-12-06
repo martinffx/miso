@@ -261,6 +261,20 @@ fn run() -> std::io::Result<()> {
     } else {
         tracing::info!(config_path = %config_path.display(), "loaded config");
     }
+    // The daemon keeps the credentials it resolved until it exits, so a change made now would not
+    // reach it.
+    #[cfg(feature = "daemon")]
+    if matches!(
+        command,
+        miso::cli::Command::AuthOpenAi
+            | miso::cli::Command::AuthOpenRouter
+            | miso::cli::Command::AuthLogout(_)
+    ) && miso::daemon::is_running()
+    {
+        return Err(std::io::Error::other(
+            "a Miso daemon is running and keeps its credentials until it exits; quit every miso and run this again",
+        ));
+    }
     match command {
         miso::cli::Command::Run => {}
         miso::cli::Command::Continue => {}

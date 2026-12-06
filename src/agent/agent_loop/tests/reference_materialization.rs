@@ -1,11 +1,12 @@
 use super::*;
 use crate::agent::agent_loop::submission::append_pending_user_turn;
+#[cfg(feature = "daemon")]
+use crate::agent::agent_loop::submission::handle_submission;
 use crate::agent::types::ToolItemStatus;
 use crate::agent::types::Turn;
 use crate::agent::types::UserMessage;
 use crate::agent::types::UserTurnStatus;
 use crate::agent::types::apply_decider;
-use crate::session_store::SessionStoreError;
 
 /// A store+session pre-persisted at `workspace` (so files placed there before
 /// the loop starts are visible to it once resumed), ready for
@@ -287,8 +288,8 @@ async fn rejected_text_is_kept_as_a_restoration_in_the_published_session() {
         text: "keep @../invalid.txt".into(),
     });
     // A turn with only an invalid reference is rejected wholesale: the turn is gone and its
-    // text is kept as a pending restoration in the published Session. By the Session Log rule,
-    // no log is created for a turnless root, even one holding restorations.
+    // text is kept as a pending restoration in the published Session. The submission's request
+    // finished first, so the Session Log exists and keeps the restoration until it is acknowledged.
     let published = harness
         .session_until(|session| !session.pending_restorations().is_empty())
         .await;
@@ -299,10 +300,12 @@ async fn rejected_text_is_kept_as_a_restoration_in_the_published_session() {
     );
     harness.flush().await;
 
-    assert!(matches!(
-        harness.store.read(harness.id),
-        Err(SessionStoreError::NotFound { .. })
-    ));
+    let stored = harness.store.read(harness.id).unwrap().session;
+    assert!(stored.turns().is_empty());
+    assert_eq!(
+        stored.pending_restorations()[0].items,
+        ["keep @../invalid.txt"]
+    );
 }
 
 #[tokio::test]
@@ -336,5 +339,94 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
         harness.record(harness.id).await.turns().len(),
         1,
         "the agent can continue after a rejected submission"
+    );
+}
+
+/// A follower of a fresh root sees the lines that restore a rejected submission's text before the
+/// Live Change that reports the rejection: the submission's request finishes before its file
+/// references are prepared, so the rejection is written outside it.
+#[cfg(feature = "daemon")]
+#[tokio::test]
+async fn a_follower_sees_the_restoration_lines_before_the_preparation_failure() {
+    use crate::agent::live_session::attach::SessionUpdate;
+    use crate::agent::protocol::ReplySender;
+    use crate::agent::types::LiveChange;
+    use crate::agent::types::event::{SessionEvent, SessionField};
+
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(
+        state.path().to_path_buf(),
+        Project::from_cwd(workspace.path()).unwrap(),
+    );
+    let (mut live, _view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let mut work = Work::new(Scheduler::new(), live.session());
+    let registry = Arc::new(crate::agent::projection::test_registry_at(workspace.path()));
+    let (tool_limits, instruction_set) = (ToolLimits::default(), InstructionSet::default());
+    let skills = crate::skills::SkillCatalog::default();
+    let rules = crate::agent::shell_permissions::LoopRules::None;
+    let choice = ActiveChoice::new(
+        inert_provider(),
+        CallSettings::default(),
+        PromptModeRegistry::built_in(),
+        "code",
+        None,
+    )
+    .unwrap();
+    let mut follower = live.attach(None).await.unwrap();
+
+    let (reply, _replies) = ReplySender::channel();
+    assert!(live.begin_request(uuid::Uuid::new_v4(), reply));
+    let submission_id = uuid::Uuid::new_v4();
+    handle_submission(
+        LoopEnv {
+            catalog: None,
+            instruction_set: &instruction_set,
+            registry: &registry,
+            tool_limits: &tool_limits,
+            skills: &skills,
+            rules: &rules,
+        },
+        &choice,
+        &mut live,
+        &mut work,
+        submission_id,
+        "keep @/etc/hosts",
+        TurnActivity::Idle,
+    )
+    .await
+    .unwrap();
+    live.finish_request();
+
+    let mut restored_before_failure = false;
+    loop {
+        let update = tokio::time::timeout(std::time::Duration::from_millis(200), follower.recv())
+            .await
+            .expect("the PreparationFailed reaches the follower")
+            .unwrap()
+            .expect("the feed stays open");
+        match update {
+            SessionUpdate::Committed(lines) => {
+                restored_before_failure |= lines.iter().any(|line| {
+                    matches!(
+                        &line.event,
+                        SessionEvent::SessionSet(SessionField::Restorations(restorations))
+                            if !restorations.is_empty()
+                    )
+                });
+            }
+            SessionUpdate::Live {
+                change:
+                    LiveChange::PreparationFailed {
+                        submission_id: id, ..
+                    },
+                ..
+            } if id == submission_id => break,
+            _ => {}
+        }
+    }
+    assert!(
+        restored_before_failure,
+        "the lines restoring the text precede the PreparationFailed"
     );
 }
