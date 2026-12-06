@@ -17,10 +17,6 @@ pub mod instructions;
 pub mod project;
 pub mod prompt;
 #[cfg(feature = "daemon")]
-#[expect(
-    dead_code,
-    reason = "the daemon server and Client consume it, not yet wired"
-)]
 // The Client's tests now import every re-export, so only the non-test build leaves some unused.
 #[cfg_attr(
     not(test),

@@ -329,6 +329,12 @@ fn run() -> std::io::Result<()> {
     };
     let config = loaded.config;
     let config_state = miso::config::ConfigState::new(loaded.saved, loaded.env_locks, &config_path);
+    // Miso as a Client of the Daemon: the Daemon holds the credentials and runs the Session, so
+    // nothing below (auth, provider, in-process Agent) is needed.
+    #[cfg(feature = "daemon")]
+    if let Some(start) = startup_session_mode(&command) {
+        return run_client(&config, &prompt_modes, config_path, start);
+    }
     let auth_path = miso::auth::auth_store_path().map_err(|e| {
         tracing::error!(error = %e, "failed to resolve auth store path");
         startup_error(std::io::ErrorKind::InvalidData, e)
@@ -349,14 +355,7 @@ fn run() -> std::io::Result<()> {
             config_state,
         );
     }
-    let current_working_directory = std::env::current_dir().map_err(|e| {
-        tracing::error!(error = %e, "failed to resolve current working directory");
-        startup_error(std::io::ErrorKind::InvalidData, e)
-    })?;
-    let canonical_launch_cwd = current_working_directory.canonicalize().map_err(|e| {
-        tracing::error!(error = %e, "failed to canonicalize startup working directory");
-        startup_error(std::io::ErrorKind::InvalidData, e)
-    })?;
+    let canonical_launch_cwd = launch_directory()?;
     let store_root = config_path
         .parent()
         .expect("config path always has a parent")
@@ -406,6 +405,44 @@ fn run() -> std::io::Result<()> {
             tracing::error!(error = %e, "application exited with error");
             e
         })
+}
+
+/// The canonical directory `miso` was launched from.
+fn launch_directory() -> std::io::Result<std::path::PathBuf> {
+    let current = std::env::current_dir().map_err(|e| {
+        tracing::error!(error = %e, "failed to resolve current working directory");
+        startup_error(std::io::ErrorKind::InvalidData, e)
+    })?;
+    current.canonicalize().map_err(|e| {
+        tracing::error!(error = %e, "failed to canonicalize startup working directory");
+        startup_error(std::io::ErrorKind::InvalidData, e)
+    })
+}
+
+/// Runs `miso`, `miso --continue` and `miso --resume <id>` as a Client of the Daemon.
+#[cfg(feature = "daemon")]
+fn run_client(
+    config: &miso::config::Config,
+    prompt_modes: &miso::prompt::PromptModeRegistry,
+    config_path: std::path::PathBuf,
+    start: miso::agent::live_session::StartupSessionMode,
+) -> std::io::Result<()> {
+    let cwd = launch_directory()?;
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| {
+        tracing::error!(error = %e, "failed to create tokio runtime");
+        startup_error(std::io::ErrorKind::Other, e)
+    })?;
+    runtime
+        .block_on(miso::app::remote::run(miso::app::remote::ClientInputs {
+            theme: miso::ui::theme::resolve(&config.theme),
+            config,
+            prompt_modes,
+            config_path,
+            start,
+            cwd,
+            env: miso::project::ClientEnv::capture(),
+        }))
+        .inspect_err(|e| tracing::error!(error = %e, "client exited with error"))
 }
 
 /// Runs `miso daemon`: the Agent daemon in the foreground, until it idles out or is signalled.

@@ -1,0 +1,318 @@
+//! The daemon-build startup against a fake Daemon on a temp-dir socket: what the Client sends and
+//! what the store it builds shows. No terminal is involved.
+
+use super::*;
+use crate::agent::types::{LiveChange, Session};
+use crate::client::Launcher;
+use crate::client::hello::OsSignals;
+use crate::client::reconnect::Backoff;
+use crate::protocol::{BUILD_ID, HelloResult, Incoming, Opened, ServerError, Snapshot, Update};
+use crate::ui::store::agent::mode;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The fake Daemon is already listening, so nothing is started.
+struct Never;
+
+impl Launcher for Never {
+    fn launch(&self) -> io::Result<()> {
+        Err(io::Error::other("the fake daemon is always listening"))
+    }
+}
+
+/// One connection to the fake Daemon, as its script sees it.
+struct Conn {
+    lines: BufReader<UnixStream>,
+    stream: UnixStream,
+    seen: Arc<Mutex<Vec<ClientMessage>>>,
+    session: Session,
+}
+
+impl Conn {
+    fn read(&mut self) -> ClientMessage {
+        let mut line = String::new();
+        self.lines.read_line(&mut line).unwrap();
+        let message = ClientMessage::parse(&line).unwrap_or_else(|fault| panic!("{fault}: {line}"));
+        self.seen.lock().unwrap().push(message.clone());
+        message
+    }
+
+    fn send(&mut self, message: &ServerMessage) {
+        writeln!(self.stream, "{}", serde_json::to_string(message).unwrap()).unwrap();
+    }
+
+    fn greet(&mut self) {
+        let hello = self.read();
+        self.send(&ServerMessage::ok(
+            hello.id,
+            ServerResult::Hello(HelloResult {
+                version: BUILD_ID.into(),
+                pid: 1,
+            }),
+        ));
+    }
+
+    fn refuse_hello(&mut self) {
+        let hello = self.read();
+        self.send(&ServerMessage::error(
+            Some(hello.id),
+            RpcError::Server(ServerError::VersionMismatch {
+                daemon_version: "0.0.1+newer".into(),
+                pid: 77,
+            }),
+        ));
+    }
+
+    fn open(&mut self) {
+        let open = self.read();
+        self.send(&ServerMessage::ok(
+            open.id,
+            ServerResult::Opened(Opened {
+                session_id: self.session.id(),
+                origin: crate::session_store::test_origin(),
+                catalogs: serde_json::Value::Null,
+            }),
+        ));
+    }
+
+    fn attach(&mut self) {
+        let attach = self.read();
+        self.send(&ServerMessage::ok(
+            attach.id,
+            ServerResult::Snapshot(Box::new(Snapshot {
+                seq: 0,
+                session: self.session.clone(),
+                live: Vec::new(),
+                children: Vec::new(),
+            })),
+        ));
+    }
+
+    /// Greets, opens and attaches: what a connection starts with.
+    fn seat(&mut self) {
+        self.greet();
+        self.open();
+        self.attach();
+    }
+
+    /// Keeps the connection open until the Client leaves.
+    fn hold(&mut self) {
+        let _ = self.lines.read_line(&mut String::new());
+    }
+}
+
+/// A fake Daemon: `script` runs on its own thread for each connection, with the connection's index.
+struct FakeDaemon {
+    dir: tempfile::TempDir,
+    seen: Arc<Mutex<Vec<ClientMessage>>>,
+    session: Session,
+}
+
+impl FakeDaemon {
+    fn start(script: impl Fn(usize, &mut Conn) + Send + Sync + 'static) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = UnixListener::bind(dir.path().join("daemon.sock")).unwrap();
+        let fake = Self {
+            dir,
+            seen: Arc::default(),
+            session: Session::default(),
+        };
+        let (seen, session) = (fake.seen.clone(), fake.session.clone());
+        let script = Arc::new(script);
+        let connections = Arc::new(AtomicUsize::new(0));
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let index = connections.fetch_add(1, Ordering::SeqCst);
+                let (seen, session, script) = (seen.clone(), session.clone(), script.clone());
+                thread::spawn(move || {
+                    let mut conn = Conn {
+                        lines: BufReader::new(stream.try_clone().unwrap()),
+                        stream,
+                        seen,
+                        session,
+                    };
+                    script(index, &mut conn);
+                });
+            }
+        });
+        fake
+    }
+
+    fn reconnect(&self) -> Reconnect {
+        Reconnect {
+            socket: self.dir.path().join("daemon.sock"),
+            lock: self.dir.path().join("daemon.lock"),
+            launcher: Arc::new(Never),
+            signaller: Arc::new(OsSignals),
+            patience: PATIENCE,
+            kill_after: PATIENCE,
+            backoff: Backoff {
+                first: Duration::from_millis(10),
+                cap: Duration::from_millis(40),
+            },
+        }
+    }
+
+    /// The calls the Client made, as `(method, params)` JSON.
+    fn calls(&self) -> Vec<(String, serde_json::Value)> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|message| {
+                let wire = serde_json::to_value(message).unwrap();
+                (
+                    wire["method"].as_str().unwrap().to_owned(),
+                    wire["params"].clone(),
+                )
+            })
+            .collect()
+    }
+}
+
+fn cwd() -> PathBuf {
+    PathBuf::from("/work/project")
+}
+
+fn connect(daemon: &FakeDaemon, start: StartupSessionMode) -> io::Result<ClientApp> {
+    let config = Config::default();
+    ClientApp::connect(
+        daemon.reconnect(),
+        ClientInputs {
+            theme: crate::ui::theme::default_theme(),
+            config: &config,
+            prompt_modes: &PromptModeRegistry::built_in(),
+            config_path: PathBuf::from("/unused/miso.toml"),
+            start,
+            cwd: cwd(),
+            env: ClientEnv::from_vars([("MISO_CLIENT_MARK", "kept")]),
+        },
+    )
+}
+
+#[test]
+fn each_start_opens_with_its_open_start_the_clients_directory_and_environment() {
+    let id = Uuid::new_v4();
+    let starts = [
+        (StartupSessionMode::New, serde_json::json!("New")),
+        (StartupSessionMode::Continue, serde_json::json!("Continue")),
+        (
+            StartupSessionMode::Resume(id),
+            serde_json::json!({ "Resume": { "id": id } }),
+        ),
+    ];
+    for (start, wire) in starts {
+        let daemon = FakeDaemon::start(|_, conn| {
+            conn.seat();
+            conn.hold();
+        });
+
+        let app = connect(&daemon, start).unwrap();
+
+        let calls = daemon.calls();
+        let methods: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
+        assert_eq!(methods, ["hello", "open", "attach"]);
+        let open = &calls[1].1;
+        assert_eq!(open["start"], wire);
+        assert_eq!(open["cwd"], "/work/project");
+        assert_eq!(open["env"]["MISO_CLIENT_MARK"], "kept");
+        assert_eq!(
+            calls[2].1["session_id"],
+            serde_json::json!(daemon.session.id())
+        );
+        // The store follows the Session the Snapshot carries.
+        assert_eq!(app.store.select(Session::id), Some(daemon.session.id()));
+    }
+}
+
+#[test]
+fn the_banner_shows_the_opened_sessions_workspace_root_not_the_clients_directory() {
+    let daemon = FakeDaemon::start(|_, conn| {
+        conn.seat();
+        conn.hold();
+    });
+
+    let app = connect(&daemon, StartupSessionMode::New).unwrap();
+
+    assert_eq!(
+        app.ui.selection_metadata.current_working_directory,
+        crate::session_store::test_origin()
+            .workspace_root()
+            .display()
+            .to_string()
+    );
+}
+
+#[test]
+fn an_update_sent_right_after_the_snapshot_reaches_the_store() {
+    let daemon = FakeDaemon::start(|_, conn| {
+        conn.seat();
+        let session_id = conn.session.id();
+        conn.send(&ServerMessage::SessionUpdate {
+            session_id,
+            update: Update::Live {
+                after_seq: 0,
+                change: LiveChange::Mode("plan".into()),
+            },
+        });
+        conn.hold();
+    });
+    let mut app = connect(&daemon, StartupSessionMode::New).unwrap();
+
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        app.store.drain_inbound();
+        app.store.pin_root();
+        if mode(&app.store, "code") == "plan" || Instant::now() > deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    assert_eq!(mode(&app.store, "code"), "plan");
+}
+
+#[test]
+fn a_refused_open_fails_startup_with_the_reason() {
+    let daemon = FakeDaemon::start(|_, conn| {
+        conn.greet();
+        let open = conn.read();
+        conn.send(&ServerMessage::error(
+            Some(open.id),
+            RpcError::Server(ServerError::NotFound),
+        ));
+        conn.hold();
+    });
+
+    let error = connect(&daemon, StartupSessionMode::Resume(Uuid::new_v4()))
+        .err()
+        .expect("the Daemon refused");
+
+    assert!(error.to_string().contains("not found"), "{error}");
+}
+
+#[test]
+fn a_daemon_of_another_build_after_a_drop_ends_the_store_and_says_why() {
+    let daemon = FakeDaemon::start(|index, conn| match index {
+        // The first connection seats the Client and then drops.
+        0 => conn.seat(),
+        _ => conn.refuse_hello(),
+    });
+    let mut app = connect(&daemon, StartupSessionMode::New).unwrap();
+
+    let deadline = Instant::now() + PATIENCE;
+    while !app.store.is_closed() && Instant::now() < deadline {
+        app.store.drain_inbound();
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(app.store.is_closed());
+    assert_eq!(
+        app.ended.reason().as_deref(),
+        Some("Miso was upgraded; restart")
+    );
+}

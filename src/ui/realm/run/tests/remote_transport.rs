@@ -1,0 +1,194 @@
+//! The frame drains what the Daemon sent into the Agent Store before it observes the Agent.
+
+use super::*;
+use crate::agent::types::event::{LiveDelta, SessionEvent};
+use crate::agent::types::{LiveChange, RunOutcome};
+use crate::client::Inbound;
+use crate::project::SessionOrigin;
+use crate::protocol::{OpenParams, OpenStart, ServerMessage, Snapshot, Update};
+use crate::session_store::log::LogLine;
+use crate::ui::store::agent::remote::fake::FakeConnection;
+use crate::ui::store::agent::{AgentStore, mode};
+use crate::ui::store::test_support::child_with_outcome;
+use crate::ui::store::ui::UiAction;
+
+#[test]
+fn a_frame_folds_what_the_daemon_sent_into_the_session_it_shows() {
+    let wire = FakeConnection::default();
+    let session = Session::default();
+    let root = session.id();
+    let open = OpenParams {
+        start: OpenStart::New,
+        cwd: PathBuf::from("/work"),
+        env: Default::default(),
+    };
+    let snapshot = Snapshot {
+        seq: 0,
+        session,
+        live: Vec::new(),
+        children: Vec::new(),
+    };
+    let mut opts = RuntimeOpts::test(UiTheme::default()).with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
+    opts.agent = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
+    let mut runtime = Runtime::new_test(opts).unwrap();
+
+    runtime.draw();
+    assert_eq!(mode(&runtime.agent.borrow(), "startup"), "startup");
+
+    wire.arrive(Inbound::Message(ServerMessage::SessionUpdate {
+        session_id: root,
+        update: Update::Live {
+            after_seq: 0,
+            change: LiveChange::Mode("plan".into()),
+        },
+    }));
+    runtime.draw();
+
+    assert_eq!(mode(&runtime.agent.borrow(), "startup"), "plan");
+}
+
+/// A Runtime over a fake Daemon, attached to `root`.
+fn runtime_over(root: Session) -> (Runtime<FakeTerminal>, FakeConnection) {
+    let wire = FakeConnection::default();
+    let open = OpenParams {
+        start: OpenStart::New,
+        cwd: PathBuf::from("/work"),
+        env: Default::default(),
+    };
+    let snapshot = Snapshot {
+        seq: 0,
+        session: root,
+        live: Vec::new(),
+        children: Vec::new(),
+    };
+    let mut opts = RuntimeOpts::test(UiTheme::default()).with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
+    opts.agent = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
+    (Runtime::new_test(opts).unwrap(), wire)
+}
+
+fn screen(runtime: &Runtime<FakeTerminal>) -> String {
+    let buffer = runtime.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+    (0..buffer.area.height)
+        .map(|row| buffer_row_string(buffer, row))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn sent(wire: &FakeConnection, session_id: uuid::Uuid, update: Update) {
+    wire.arrive(Inbound::Message(ServerMessage::SessionUpdate {
+        session_id,
+        update,
+    }));
+}
+
+#[test]
+fn agent_blocks_and_the_inspector_render_from_the_child_feed() {
+    let root = Session::default();
+    let child = child_with_outcome(&root, "general", None);
+    let (mut runtime, wire) = runtime_over(root.clone());
+    runtime.draw();
+    assert!(!screen(&runtime).contains("general label"));
+
+    // The root announces the child; the child's own feed carries its lines and live changes.
+    sent(
+        &wire,
+        root.id(),
+        Update::Live {
+            after_seq: 0,
+            change: LiveChange::ChildStarted {
+                session_id: child.id(),
+                delegation: child.delegation().unwrap().clone(),
+            },
+        },
+    );
+    sent(
+        &wire,
+        child.id(),
+        Update::Committed {
+            lines: vec![LogLine {
+                seq: 1,
+                at: Utc::now(),
+                request_id: None,
+                event: SessionEvent::Created {
+                    id: child.id(),
+                    kind: child.kind().clone(),
+                    origin: SessionOrigin::new("/work".into(), "/work".into()).unwrap(),
+                    branch: None,
+                    created_at: Utc::now(),
+                    session: Box::new(child.clone()),
+                },
+                end: true,
+            }],
+        },
+    );
+    let (turn_id, item_id) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    for delta in [
+        LiveDelta::AssistantTurnStarted {
+            turn_id,
+            started_at: Utc::now(),
+        },
+        LiveDelta::TextChunk {
+            item_id,
+            text: "combing the repository".into(),
+        },
+    ] {
+        sent(
+            &wire,
+            child.id(),
+            Update::Delta {
+                after_seq: 1,
+                delta,
+            },
+        );
+    }
+    runtime.draw();
+
+    let blocks = screen(&runtime);
+    assert!(blocks.contains("general label"), "{blocks}");
+    assert!(blocks.contains("combing the repository"), "{blocks}");
+
+    // The inspector shows the child's own transcript and what its feed said.
+    sent(
+        &wire,
+        child.id(),
+        Update::Live {
+            after_seq: 1,
+            change: LiveChange::Error(Some(crate::agent::protocol::AgentError::Other(
+                "rate limited".into(),
+            ))),
+        },
+    );
+    runtime
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::Inspect(Some(child.id())));
+    runtime.draw();
+    let inspector = screen(&runtime);
+    assert!(inspector.contains("general label"), "{inspector}");
+    assert!(inspector.contains("combing the repository"), "{inspector}");
+    assert!(inspector.contains("rate limited"), "{inspector}");
+
+    // The child ends: it stays listed, settled, in the inspector.
+    sent(
+        &wire,
+        root.id(),
+        Update::Live {
+            after_seq: 1,
+            change: LiveChange::ChildEnded {
+                session_id: child.id(),
+                outcome: RunOutcome::Completed {
+                    response: "done".into(),
+                },
+            },
+        },
+    );
+    runtime.draw();
+    let ended = screen(&runtime);
+    assert!(ended.contains("general label"), "{ended}");
+}

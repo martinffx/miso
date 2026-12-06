@@ -57,6 +57,8 @@ mod prompt_rejection;
 mod publish_sync;
 mod published_state;
 mod question_panel;
+#[cfg(feature = "daemon")]
+mod remote_transport;
 mod runtime_lifecycle;
 mod scrollback;
 mod scrollback_resize;

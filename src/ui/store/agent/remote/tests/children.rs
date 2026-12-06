@@ -1,0 +1,434 @@
+//! The children of a remote store: each child's feed folds into its own copy, listed for the
+//! children slice's selectors (the Agent Blocks, the inspector and the `/agents` picker read
+//! them; `run/tests/remote_transport.rs` draws them).
+
+use super::*;
+use crate::agent::types::RunOutcome;
+use crate::protocol::ChildSnapshot;
+use crate::ui::store::Shared;
+use crate::ui::store::agent::{child, children_in_launch_order, children_slice};
+use crate::ui::store::test_support::child_with_outcome;
+
+/// A remote store over a fake Daemon, held as the Components hold it.
+struct World {
+    store: Shared<AgentStore>,
+    wire: FakeConnection,
+    root: Session,
+}
+
+impl World {
+    fn new() -> Self {
+        Self::over(Session::default(), Vec::new())
+    }
+
+    fn over(root: Session, children: Vec<ChildSnapshot>) -> Self {
+        let wire = FakeConnection::default();
+        let store = AgentStore::remote(
+            Box::new(wire.clone()),
+            open(),
+            Snapshot {
+                seq: 0,
+                session: root.clone(),
+                live: Vec::new(),
+                children,
+            },
+        );
+        let world = Self {
+            store: Shared::new(store),
+            wire,
+            root,
+        };
+        world.frame();
+        world
+    }
+
+    /// The frame: drain, pin, and read the children the root lists.
+    fn frame(&self) {
+        let mut store = self.store.borrow_mut();
+        store.drain_inbound();
+        store.pin_root();
+        store.observe_children();
+        store.record_delivered_results();
+    }
+
+    fn receive(&self, session_id: Uuid, update: Update) {
+        self.wire.arrive(updated(session_id, update));
+        self.frame();
+    }
+
+    fn root_update(&self, update: Update) {
+        self.receive(self.root.id(), update);
+    }
+
+    /// A running child of the root, not yet announced.
+    fn child(&self, definition: &str) -> Session {
+        child_with_outcome(&self.root, definition, None)
+    }
+
+    /// The root announces `child`, and the child's feed starts with its `Created` line.
+    fn start(&self, child: &Session) {
+        self.root_update(Update::Live {
+            after_seq: 0,
+            change: LiveChange::ChildStarted {
+                session_id: child.id(),
+                delegation: child.delegation().expect("a child").clone(),
+            },
+        });
+        self.receive(
+            child.id(),
+            Update::Committed {
+                lines: vec![created(child)],
+            },
+        );
+    }
+
+    fn end(&self, child: &Session, outcome: RunOutcome) {
+        self.root_update(Update::Live {
+            after_seq: 0,
+            change: LiveChange::ChildEnded {
+                session_id: child.id(),
+                outcome,
+            },
+        });
+    }
+
+    fn root_copy(&self) -> Session {
+        self.store.borrow().root().expect("pinned").clone()
+    }
+
+    /// The children the root copy lists, in order: what a Snapshot replaces.
+    fn held(&self) -> Vec<Uuid> {
+        self.root_copy()
+            .live()
+            .children()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// The children the store's slice knows, in launch order.
+    fn listed(&self) -> Vec<Uuid> {
+        let store = self.store.borrow();
+        children_in_launch_order(store.state())
+            .iter()
+            .map(|view| view.session().id())
+            .collect()
+    }
+}
+
+/// The first line of a child's feed: the whole child Session.
+fn created(child: &Session) -> LogLine {
+    line(
+        1,
+        SessionEvent::Created {
+            id: child.id(),
+            kind: child.kind().clone(),
+            origin: SessionOrigin::new("/work".into(), "/work".into()).unwrap(),
+            branch: None,
+            created_at: Utc::now(),
+            session: Box::new(child.clone()),
+        },
+    )
+}
+
+fn streamed(text: &str) -> [Update; 2] {
+    let item_id = Uuid::new_v4();
+    [
+        Update::Delta {
+            after_seq: 1,
+            delta: LiveDelta::AssistantTurnStarted {
+                turn_id: Uuid::new_v4(),
+                started_at: Utc::now(),
+            },
+        },
+        Update::Delta {
+            after_seq: 1,
+            delta: LiveDelta::TextChunk {
+                item_id,
+                text: text.into(),
+            },
+        },
+    ]
+}
+
+fn completed() -> RunOutcome {
+    RunOutcome::Completed {
+        response: "done".into(),
+    }
+}
+
+/// The text the Session's last assistant turn has streamed.
+fn streamed_text(session: &Session) -> String {
+    session
+        .turns()
+        .back()
+        .and_then(|turn| turn.as_assistant())
+        .map(|turn| {
+            turn.items()
+                .iter()
+                .filter_map(|item| match &**item {
+                    crate::agent::types::Item::Response(response) => {
+                        Some(response.text().into_owned())
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_childs_feed_folds_into_its_own_copy() {
+    let world = World::new();
+    let child = world.child("general");
+    assert!(world.listed().is_empty());
+
+    world.start(&child);
+    for update in streamed("combing the repository") {
+        world.receive(child.id(), update);
+    }
+    world.receive(
+        child.id(),
+        Update::Live {
+            after_seq: 1,
+            change: LiveChange::Error(Some(AgentError::Other("rate limited".into()))),
+        },
+    );
+
+    assert_eq!(world.listed(), [child.id()]);
+    let store = world.store.borrow();
+    let copy = self::child(store.state(), child.id()).unwrap().session();
+    assert_eq!(copy.delegation().unwrap().label, "general label");
+    assert_eq!(streamed_text(copy), "combing the repository");
+    assert_eq!(
+        copy.live().error().map(|error| error.to_string()),
+        Some("rate limited".into())
+    );
+    assert!(
+        self::child(store.state(), child.id())
+            .unwrap()
+            .outcome()
+            .is_none()
+    );
+}
+
+#[test]
+fn children_are_listed_in_the_order_they_started() {
+    let world = World::new();
+    let (first, second) = (world.child("first-agent"), world.child("second-agent"));
+
+    world.start(&second);
+    world.start(&first);
+
+    assert_eq!(world.listed(), [second.id(), first.id()]);
+}
+
+#[test]
+fn a_childs_end_keeps_the_settled_child_listed_with_its_outcome() {
+    let world = World::new();
+    let child = world.child("general");
+    world.start(&child);
+
+    world.end(&child, completed());
+
+    assert_eq!(world.listed(), [child.id()]);
+    let store = world.store.borrow();
+    let view = self::child(store.state(), child.id()).expect("still listed");
+    assert!(matches!(view.outcome(), Some(RunOutcome::Completed { .. })));
+    drop(store);
+    world.root_update(Update::Committed {
+        lines: vec![line(1, todos(&["later"]))],
+    });
+    assert_eq!(world.listed(), [child.id()]);
+}
+
+#[test]
+fn a_child_that_failed_ends_with_its_failure() {
+    let world = World::new();
+    let child = world.child("general");
+    world.start(&child);
+
+    world.end(
+        &child,
+        RunOutcome::Failed {
+            error: "boom".into(),
+            incomplete_response: "partial".into(),
+        },
+    );
+
+    let store = world.store.borrow();
+    let view = self::child(store.state(), child.id()).unwrap();
+    assert!(matches!(view.outcome(), Some(RunOutcome::Failed { .. })));
+}
+
+#[test]
+fn a_child_update_that_changes_nothing_publishes_nothing() {
+    let world = World::new();
+    let child = world.child("general");
+    world.start(&child);
+    world.receive(
+        child.id(),
+        Update::Live {
+            after_seq: 1,
+            change: LiveChange::Mode("plan".into()),
+        },
+    );
+    let (root, slice) = (
+        world.root_copy(),
+        children_slice(world.store.borrow().state()),
+    );
+
+    // The line already folded, the same mode again, and a feed that closes.
+    world.receive(
+        child.id(),
+        Update::Committed {
+            lines: vec![created(&child)],
+        },
+    );
+    world.receive(
+        child.id(),
+        Update::Live {
+            after_seq: 1,
+            change: LiveChange::Mode("plan".into()),
+        },
+    );
+    world.receive(child.id(), Update::Closed);
+
+    assert!(root.same(&world.root_copy()));
+    assert!(std::sync::Arc::ptr_eq(
+        &slice,
+        &children_slice(world.store.borrow().state())
+    ));
+}
+
+#[test]
+fn a_child_update_leaves_the_roots_own_state_as_it_was() {
+    let world = World::new();
+    world.root_update(Update::Committed {
+        lines: vec![line(1, todos(&["root work"]))],
+    });
+    let before = world.root_copy();
+    let child = world.child("general");
+
+    world.start(&child);
+
+    let after = world.root_copy();
+    assert!(!before.same(&after), "the child is listed");
+    assert!(crate::identity::same_vec(before.todos(), after.todos()));
+    assert_eq!(todo_texts(&after), ["root work"]);
+    assert!(crate::identity::same_vec(before.turns(), after.turns()));
+}
+
+#[test]
+fn a_feed_the_root_never_announced_is_not_listed() {
+    let world = World::new();
+    let stranger = world.child("general");
+
+    world.receive(
+        stranger.id(),
+        Update::Committed {
+            lines: vec![created(&stranger)],
+        },
+    );
+
+    assert!(world.listed().is_empty());
+    assert!(world.wire.sent().is_empty());
+}
+
+#[test]
+fn child_lines_that_do_not_fold_attach_the_root_again() {
+    let world = World::new();
+    let child = world.child("general");
+    world.start(&child);
+
+    world.receive(
+        child.id(),
+        Update::Committed {
+            lines: vec![line(
+                2,
+                SessionEvent::TurnRemoved {
+                    turn_id: Uuid::new_v4(),
+                },
+            )],
+        },
+    );
+
+    let calls = world.wire.sent();
+    assert!(matches!(
+        calls.as_slice(),
+        [ClientMessage {
+            call: ClientCall::Attach(AttachParams { session_id, .. }),
+            ..
+        }] if *session_id == world.root.id()
+    ));
+}
+
+fn snapshot_of(child: &Session, live: Vec<LiveChange>) -> ChildSnapshot {
+    ChildSnapshot {
+        session_id: child.id(),
+        seq: 1,
+        session: over_the_wire(child),
+        live,
+    }
+}
+
+#[test]
+fn a_snapshot_with_children_replaces_the_copies() {
+    let root = Session::default();
+    let old = child_with_outcome(&root, "old-agent", None);
+    let world = World::over(root.clone(), vec![snapshot_of(&old, Vec::new())]);
+    assert_eq!(world.listed(), [old.id()]);
+
+    let (kept, added) = (
+        child_with_outcome(&root, "kept-agent", None),
+        child_with_outcome(&root, "added-agent", None),
+    );
+    world.receive(root.id(), Update::Lagged);
+    let attach = world.wire.sent()[0].id;
+    world.wire.arrive(answer(
+        attach,
+        ServerResult::Snapshot(Box::new(Snapshot {
+            seq: 5,
+            session: root.clone(),
+            live: Vec::new(),
+            children: vec![
+                snapshot_of(
+                    &kept,
+                    vec![LiveChange::Error(Some(AgentError::Other("broken".into())))],
+                ),
+                snapshot_of(&added, Vec::new()),
+            ],
+        })),
+    ));
+    world.frame();
+
+    assert_eq!(world.held(), [kept.id(), added.id()]);
+    {
+        let store = world.store.borrow();
+        let copy = self::child(store.state(), kept.id()).unwrap().session();
+        assert_eq!(
+            copy.live().error().map(|error| error.to_string()),
+            Some("broken".into())
+        );
+    }
+    // The copies follow their feeds on from the Snapshot's line.
+    world.receive(
+        added.id(),
+        Update::Committed {
+            lines: vec![created(&added), line(2, todos(&["more"]))],
+        },
+    );
+    {
+        let store = world.store.borrow();
+        let view = self::child(store.state(), added.id()).expect("listed");
+        assert_eq!(todo_texts(view.session()), ["more"]);
+    }
+    // What the replaced copy sent is no longer followed.
+    world.receive(
+        old.id(),
+        Update::Committed {
+            lines: vec![line(2, todos(&["stale"]))],
+        },
+    );
+    assert_eq!(world.held(), [kept.id(), added.id()]);
+}

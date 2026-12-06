@@ -1,0 +1,497 @@
+//! The Agent Store's remote transport (daemon build): the Agent is a Daemon behind a Client, and
+//! the store keeps its own copy of the root Session, folded from what the Daemon sends.
+//!
+//! Every action leaves as a protocol `request` under its Request Id; the reply that comes back
+//! is delivered to the same `PendingReplies` entry the in-process transport fills. Session
+//! updates fold into the copy: a Snapshot replaces it, committed lines fold one by one and are
+//! validated once per batch, a Live Delta streams, a Live Change applies to the live state. A
+//! copy that cannot follow (`Lagged`, a line that does not fold) attaches again for a Snapshot,
+//! and a root that stopped (`Closed`) is opened and attached again.
+//!
+//! The store shows only the Pending Restorations it is entitled to: those its own Cancel reply
+//! names, those of a file-reference rejection of its own submission, and those that were
+//! pending when it attached first (crash recovery, which any Client may take). Another Client's
+//! restoration is hidden from `pin_root`, so the restoration step never offers it.
+//!
+//! A child's Session feed arrives as updates for another Session id and folds into a copy of its
+//! own (`children.rs`), listed in the root copy's live state like an in-process child, so the
+//! children slice, the Agent Blocks and the inspector read it unchanged.
+
+use super::AgentStore;
+use crate::agent::live_session::stored_model;
+use crate::agent::protocol::{
+    Action, AgentError, Command, Outcome, Reply, ReplySender, RequestId, SubmissionId,
+};
+use crate::agent::types::event::{ApplyError, Rejection, SessionDraft, SessionEvent, SessionField};
+use crate::agent::types::{CallSettings, LiveChange, RestoredUserTurn, Session, TurnId};
+use crate::client::Inbound;
+use crate::identity::Same;
+use crate::protocol::{
+    AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, RequestParams, RpcError,
+    ServerMessage, ServerResult, Snapshot, Update,
+};
+use crate::session_store::log::{LogLine, Seq};
+use std::collections::{HashMap, HashSet};
+use std::io;
+use uuid::Uuid;
+
+mod children;
+#[cfg(test)]
+pub(crate) mod fake;
+#[cfg(test)]
+mod tests;
+
+/// What the store needs of the Client: write a call, and take what has arrived. Replaced in tests
+/// by a fake source of `Inbound` and a sink of what was sent.
+pub(crate) trait DaemonConnection: Send {
+    /// Sends `message`; fails once the Client has stopped for good.
+    fn send(&self, message: &ClientMessage) -> io::Result<()>;
+    /// What arrived since the last call, without waiting.
+    fn drain(&self) -> Vec<Inbound>;
+}
+
+/// Whether the copy is being replaced by a Snapshot the store asked for. Updates that arrive
+/// meanwhile are older than that Snapshot, so they are dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recovery {
+    Following,
+    /// `open{Resume}` is out; the `attach` follows its answer.
+    Opening(RequestId),
+    Attaching(RequestId),
+}
+
+pub(super) struct Remote {
+    connection: Box<dyn DaemonConnection>,
+    /// The open the Client made, for opening the root again.
+    open: OpenParams,
+    /// The root the store follows.
+    root: Uuid,
+    /// The last log line folded into `session`.
+    seq: Seq,
+    /// The children followed, each with the last log line folded into its copy.
+    children: children::Followed,
+    /// The root as the Daemon's updates leave it, with the children's copies in its live state.
+    session: Session,
+    /// What `pin_root` pins: `session` without the restorations the store is not entitled to.
+    published: Session,
+    /// The reply senders of the requests sent and not answered.
+    replies: HashMap<RequestId, ReplySender>,
+    recovery: Recovery,
+    /// The restorations this store shows and acknowledges.
+    entitled: HashSet<TurnId>,
+    /// The restorations the latest committed lines that added any added, which a file-reference
+    /// rejection of this store's own submission then claims.
+    appeared: Vec<TurnId>,
+    /// The Composer submissions this store sent.
+    submissions: HashSet<SubmissionId>,
+    /// The Client has stopped for good.
+    lost: bool,
+}
+
+impl std::fmt::Debug for Remote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Remote")
+            .field("root", &self.root)
+            .field("lost", &self.lost)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Remote {
+    fn new(connection: Box<dyn DaemonConnection>, open: OpenParams, snapshot: Snapshot) -> Self {
+        let mut remote = Self {
+            connection,
+            open,
+            root: snapshot.session.id(),
+            seq: 0,
+            children: children::Followed::new(),
+            session: Session::default(),
+            published: Session::default(),
+            replies: HashMap::new(),
+            recovery: Recovery::Following,
+            entitled: HashSet::new(),
+            appeared: Vec::new(),
+            submissions: HashSet::new(),
+            lost: false,
+        };
+        remote.fold_snapshot(snapshot);
+        // The first Snapshot's restorations are crash recovery: any Client may take them.
+        remote.entitled = pending_ids(&remote.session).collect();
+        remote.published = remote.visible();
+        remote
+    }
+
+    pub(super) fn is_lost(&self) -> bool {
+        self.lost
+    }
+
+    /// The root the frame pins.
+    pub(super) fn published(&self) -> &Session {
+        &self.published
+    }
+
+    /// Sends `command` as a protocol request and keeps its reply sender until the answer comes.
+    pub(super) fn send(&mut self, command: Command) -> bool {
+        // `Shutdown` is in-process only.
+        let Command::Request {
+            request_id,
+            session_id,
+            reply,
+            action,
+        } = command
+        else {
+            return false;
+        };
+        if self.lost {
+            return false;
+        }
+        if let Action::SubmitComposer { submission_id, .. } = &action {
+            self.submissions.insert(*submission_id);
+        }
+        let call = ClientCall::Request(RequestParams { session_id, action });
+        if self.send_call(request_id, call) {
+            self.replies.insert(request_id, reply);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn send_call(&self, id: RequestId, call: ClientCall) -> bool {
+        self.connection.send(&ClientMessage { id, call }).is_ok()
+    }
+
+    /// Folds everything that arrived into the copy and republishes it.
+    pub(super) fn drain(&mut self) {
+        let arrived = self.connection.drain();
+        if arrived.is_empty() {
+            return;
+        }
+        let (copy, entitled) = (self.session.clone(), self.entitled.len());
+        for inbound in arrived {
+            self.handle(inbound);
+        }
+        // `visible` builds a new Session when it hides a restoration, so a batch that changed
+        // nothing keeps what was published (ADR-0012: no-ops publish nothing).
+        if self.entitled.len() != entitled || !self.session.same(&copy) {
+            self.published = self.visible();
+        }
+    }
+
+    fn handle(&mut self, inbound: Inbound) {
+        match inbound {
+            Inbound::Message(message) => self.message(message),
+            Inbound::Malformed(fault) => {
+                tracing::warn!(%fault, "the daemon sent a line that is not a message");
+            }
+            Inbound::Reconnecting => self.show_error("lost the daemon, reconnecting"),
+            Inbound::Reconnected(Some(snapshot)) => self.fold_snapshot(*snapshot),
+            // The Client held no root to seat again: open and attach it as after `Closed`.
+            Inbound::Reconnected(None) => self.reopen(),
+            Inbound::Upgraded => self.lose("Miso was upgraded; restart"),
+            Inbound::Lost(message) => self.lose(&message),
+            Inbound::Disconnected(error) => match error {
+                Some(error) => self.lose(&format!("lost the daemon: {error}")),
+                None => self.lose("the daemon closed the connection"),
+            },
+        }
+    }
+
+    fn message(&mut self, message: ServerMessage) {
+        match message {
+            ServerMessage::Result { id, result } => self.result(id, result),
+            ServerMessage::Error {
+                id: Some(id),
+                error,
+            } => self.refused(id, &error),
+            ServerMessage::Error { id: None, error } => {
+                tracing::warn!(%error, "the daemon refused a line it could not read");
+            }
+            ServerMessage::SessionUpdate { session_id, update } => {
+                if session_id == self.root {
+                    self.update(update);
+                } else {
+                    // Another Session id is a child's feed, if the root announced one.
+                    self.child_update(session_id, update);
+                }
+            }
+        }
+    }
+
+    fn result(&mut self, id: RequestId, result: ServerResult) {
+        match result {
+            ServerResult::Reply(reply) => self.reply(id, reply),
+            ServerResult::Snapshot(snapshot) if snapshot.session.id() == self.root => {
+                self.fold_snapshot(*snapshot);
+            }
+            ServerResult::Opened(_) if self.recovery == Recovery::Opening(id) => self.attach(),
+            // Nothing else is asked yet: files and git come with their services.
+            ServerResult::Opened(_)
+            | ServerResult::Snapshot(_)
+            | ServerResult::Hello(_)
+            | ServerResult::Detached
+            | ServerResult::Files(_)
+            | ServerResult::Git(_) => {}
+        }
+    }
+
+    /// Delivers `reply` to the request it answers, and learns what it entitles the store to.
+    fn reply(&mut self, id: RequestId, reply: Reply) {
+        let Some(sender) = self.replies.remove(&id) else {
+            return;
+        };
+        if let Reply::Accepted {
+            outcome: Some(outcome),
+            ..
+        } = &reply
+        {
+            match outcome {
+                Outcome::Restored { turn_ids } => self.entitled.extend(turn_ids),
+                // `/clear` seated this connection on a fresh root: follow it.
+                Outcome::NewSession {
+                    session_id: Some(new),
+                } => {
+                    self.root = *new;
+                    self.attach();
+                }
+                Outcome::NewSession { session_id: None }
+                | Outcome::UserTurn
+                | Outcome::Exit
+                | Outcome::Providers(_)
+                | Outcome::Config(_) => {}
+            }
+        }
+        sender.send(reply);
+    }
+
+    /// The Daemon refused call `id`. A request changed nothing; a refused reopen is the end of
+    /// the Session for this Client.
+    fn refused(&mut self, id: RequestId, error: &RpcError) {
+        if let Some(sender) = self.replies.remove(&id) {
+            tracing::warn!(%error, "the daemon refused a request");
+            sender.send(Reply::Rejected {
+                reason: Rejection::UnknownSession,
+            });
+        } else if matches!(self.recovery, Recovery::Opening(open) | Recovery::Attaching(open) if open == id)
+        {
+            self.lose(&format!("the daemon would not reopen the session: {error}"));
+        }
+    }
+
+    fn update(&mut self, update: Update) {
+        if self.recovery != Recovery::Following {
+            return;
+        }
+        match update {
+            Update::Committed { lines } => {
+                if let Err(error) = self.fold_lines(&lines) {
+                    tracing::warn!(%error, "committed lines did not fold; attaching again");
+                    self.attach();
+                }
+            }
+            Update::Delta { delta, .. } => match self.session.stream(&delta) {
+                Ok(next) => self.replace(next),
+                Err(error) => {
+                    tracing::warn!(%error, "a live delta did not apply; attaching again");
+                    self.attach();
+                }
+            },
+            Update::Live { change, .. } => {
+                self.apply(&change);
+                self.claim_restorations(&change);
+                self.root_announced(&change);
+            }
+            Update::Closed => self.reopen(),
+            Update::Lagged => self.attach(),
+        }
+    }
+
+    /// Opens the root again, then (on the answer) attaches to it.
+    fn reopen(&mut self) {
+        let id = Uuid::new_v4();
+        let open = OpenParams {
+            start: OpenStart::Resume { id: self.root },
+            ..self.open.clone()
+        };
+        self.recovery = if self.send_call(id, ClientCall::Open(open)) {
+            Recovery::Opening(id)
+        } else {
+            // The Client is reconnecting: its `Reconnected` Snapshot stands in for the attach.
+            Recovery::Following
+        };
+    }
+
+    fn attach(&mut self) {
+        let id = Uuid::new_v4();
+        let attach = ClientCall::Attach(AttachParams {
+            session_id: self.root,
+            since: None,
+        });
+        self.recovery = if self.send_call(id, attach) {
+            Recovery::Attaching(id)
+        } else {
+            Recovery::Following
+        };
+    }
+
+    /// Replaces the copy with `snapshot`: its Session with its Live Changes applied.
+    fn fold_snapshot(&mut self, snapshot: Snapshot) {
+        let Snapshot {
+            seq,
+            mut session,
+            live,
+            children,
+        } = snapshot;
+        for change in &live {
+            session = session.apply_live(change);
+        }
+        // The children it lists replace the copies held.
+        self.children = children::install(&mut session, children);
+        self.root = session.id();
+        self.seq = seq;
+        self.appeared.clear();
+        self.session = with_stored_settings(session);
+        self.recovery = Recovery::Following;
+    }
+
+    /// Folds the lines newer than the copy, one `fold` per line, validated once after the batch:
+    /// a decider's events are one change, and a line alone may leave an invalid Session.
+    fn fold_lines(&mut self, lines: &[LogLine]) -> Result<(), ApplyError> {
+        let mut next = self.session.clone();
+        let mut seq = self.seq;
+        for line in lines.iter().filter(|line| line.seq > self.seq) {
+            next = next.fold(&line.event)?;
+            seq = line.seq;
+        }
+        if seq == self.seq {
+            return Ok(());
+        }
+        next.validate_folded()?;
+        let added: Vec<TurnId> = pending_ids(&next)
+            .filter(|id| !pending_ids(&self.session).any(|held| held == *id))
+            .collect();
+        // A later batch that added none leaves them, for the `PreparationFailed` that follows.
+        if !added.is_empty() {
+            self.appeared = added;
+        }
+        self.seq = seq;
+        self.replace(next);
+        Ok(())
+    }
+
+    /// Applies a Live Change to the live state: nothing here is logged.
+    fn apply(&mut self, change: &LiveChange) {
+        self.replace(self.session.apply_live(change));
+    }
+
+    /// A rejected file reference of this store's own submission restores the turn it removed,
+    /// which the committed lines just before it added.
+    fn claim_restorations(&mut self, change: &LiveChange) {
+        if let LiveChange::PreparationFailed {
+            submission_id,
+            failures,
+        } = change
+            && !failures.is_empty()
+            && self.submissions.contains(submission_id)
+        {
+            self.entitled.extend(self.appeared.drain(..));
+        }
+    }
+
+    fn replace(&mut self, next: Session) {
+        self.session = with_stored_settings(next);
+    }
+
+    /// Shows `message` as the Agent's error, until the next Snapshot replaces it.
+    fn show_error(&mut self, message: &str) {
+        self.apply(&LiveChange::Error(Some(AgentError::Other(
+            message.to_owned(),
+        ))));
+    }
+
+    /// The Client has stopped for good: nothing more is sent or answered.
+    fn lose(&mut self, message: &str) {
+        self.lost = true;
+        // Dropping the senders settles every pending request as failed.
+        self.replies.clear();
+        self.show_error(message);
+    }
+
+    /// The copy without the Pending Restorations this store is not entitled to.
+    fn visible(&self) -> Session {
+        let pending = self.session.pending_restorations();
+        let shown: imbl::Vector<RestoredUserTurn> = pending
+            .iter()
+            .filter(|turn| self.entitled.contains(&turn.turn_id))
+            .cloned()
+            .collect();
+        if shown.len() == pending.len() {
+            return self.session.clone();
+        }
+        let set = |turns| SessionEvent::SessionSet(SessionField::Restorations(turns));
+        self.session.fold(&set(shown)).unwrap_or_else(|error| {
+            // Fail closed: show none rather than another Client's restoration.
+            tracing::warn!(%error, "could not hide restorations; showing none");
+            self.session
+                .fold(&set(imbl::Vector::new()))
+                .unwrap_or_default()
+        })
+    }
+}
+
+fn pending_ids(session: &Session) -> impl Iterator<Item = TurnId> + '_ {
+    session
+        .pending_restorations()
+        .iter()
+        .map(|turn| turn.turn_id)
+}
+
+/// `session` with the runtime model and effort a Session's serde skips: the model the loop
+/// stored (at start and on every switch), else the saved one, and the saved effort.
+fn with_stored_settings(session: Session) -> Session {
+    let config = session.live().config().cloned();
+    let model = stored_model(&session)
+        .cloned()
+        .or_else(|| config.as_ref().map(|config| config.effective_model()));
+    let Some(model) = model else {
+        return session;
+    };
+    let reasoning_effort = match &config {
+        Some(config) => config.effective_reasoning_effort(),
+        None => session.settings().reasoning_effort,
+    };
+    let settings = CallSettings {
+        model,
+        reasoning_effort,
+    };
+    if *session.settings() == settings {
+        return session;
+    }
+    let mut draft = SessionDraft::new(session);
+    *draft.settings_mut() = settings;
+    draft.into_parts().0
+}
+
+impl AgentStore {
+    /// A store whose Agent is the Daemon behind `connection`. `open` is the open the Client made
+    /// (its directory and environment), and `snapshot` the root attached.
+    pub(crate) fn remote(
+        connection: Box<dyn DaemonConnection>,
+        open: OpenParams,
+        snapshot: Snapshot,
+    ) -> Self {
+        let remote = Remote::new(connection, open, snapshot);
+        let mut store = Self::without_agent();
+        store.state.root = Some(remote.published().clone());
+        store.remote = Some(remote);
+        store
+    }
+
+    /// Folds what the Daemon sent since the last frame into the copy: the Runtime calls it once
+    /// per frame, before it observes the Agent.
+    pub(crate) fn drain_inbound(&mut self) {
+        if let Some(remote) = &mut self.remote {
+            remote.drain();
+        }
+    }
+}

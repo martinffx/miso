@@ -9,12 +9,7 @@
 //!
 //! `Client::connect` is only the connection; `connect_greeted` adds the `hello` and the version
 //! check. `ReconnectingClient` wraps a greeted `Client` and keeps the Client's Session across a
-//! dropped socket (US-6); the Agent Store's use of it layers on top.
-
-#![expect(
-    dead_code,
-    reason = "the Agent Store's remote transport consumes it, not yet wired"
-)]
+//! dropped socket (US-6); the Agent Store's use of it layers on top (`app::remote` connects it).
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -196,6 +191,7 @@ impl Client {
     }
 
     /// What has arrived since the last call, without waiting: the Runtime's per-frame drain.
+    #[cfg(test)]
     pub fn drain(&self) -> impl Iterator<Item = Inbound> + '_ {
         self.inbox.try_iter()
     }
