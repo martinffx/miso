@@ -1,0 +1,235 @@
+//! End-to-end smoke tests: the real `miso daemon` binary on a temp runtime directory, driven over
+//! its socket by protocol-level Clients (design.md User Stories).
+//!
+//! The binary has no way to reach a fake model (no endpoint override), so no test here gets an
+//! answer from one. Two kinds of test result:
+//! - No model needed: the single instance, the version handshake, two Clients on one Session
+//!   and `/clear`. What the Clients watch for is mode changes (Live Changes), which make no
+//!   provider call.
+//! - A turn in flight: every daemon's provider calls go through the system proxy, which here is
+//!   a `HungProxy` that accepts the connection and never answers. The turn is submitted and
+//!   stays in flight, which is all the survival and recovery tests need. What needs a streamed
+//!   answer (an Assistant Turn recovered as Interrupted) is not covered here.
+//!
+//! Reading `HTTPS_PROXY` is core reqwest 0.13 behaviour (`auto_sys_proxy` is on by default),
+//! not the `system-proxy` feature, which Miso leaves off (Cargo.toml `default-features =
+//! false`). It stops working only if someone adds `.no_proxy()` to the provider's client
+//! builder (src/provider/openai.rs, `build_client`) or a reqwest upgrade changes the default;
+//! the tests then fail waiting for the proxy, and the daemon would have sent one request to
+//! api.openai.com with the fake key.
+#![cfg(feature = "daemon")]
+
+#[path = "daemon/harness.rs"]
+mod harness;
+
+use harness::{Home, session_id};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// A negative assertion waits this long for a message that must not come.
+const QUIET: Duration = Duration::from_millis(300);
+
+fn set_mode(client: &mut harness::Conn, id: uuid::Uuid, mode: &str) {
+    let reply = client.request(id, json!({ "SetMode": mode }));
+    assert!(reply.get("Accepted").is_some(), "{reply}");
+}
+
+fn is_mode(update: &Value, session: uuid::Uuid, mode: &str) -> bool {
+    update["session_id"] == json!(session)
+        && update["update"]["Live"]["change"]["Mode"] == json!(mode)
+}
+
+#[test]
+fn concurrent_starts_give_one_daemon() {
+    let home = Home::new();
+    let mut daemons: Vec<_> = (0..4).map(|_| home.spawn_daemon()).collect();
+
+    let mut client = home.client();
+    let refusal = client.hello();
+    let serving = refusal["VersionMismatch"]["pid"].as_u64().expect("a pid") as u32;
+    assert!(
+        daemons.iter().any(|d| d.pid() == serving),
+        "the daemon that answers is one of the four"
+    );
+
+    // The others lose the Instance Lock and exit with an error; the winner keeps running.
+    for daemon in daemons.iter_mut().filter(|d| d.pid() != serving) {
+        assert!(!daemon.wait_exit().success());
+    }
+    let winner = daemons.iter_mut().find(|d| d.pid() == serving).unwrap();
+    assert!(winner.exited().is_none(), "the serving daemon is still up");
+    // And it still serves after the losers are gone.
+    home.client();
+}
+
+#[test]
+fn a_daemon_of_another_build_is_refused_and_the_handshake_names_it() {
+    let home = Home::new();
+    let daemon = home.spawn_daemon();
+    let mut client = harness::Conn::connect_when_up(&home.socket(), &home.diagnostics());
+
+    let refused = client
+        .call("hello", json!({ "version": "0.0.0+other" }))
+        .expect_err("a mismatch is an error");
+    assert_eq!(refused["code"], json!(-32000));
+    let mismatch = &refused["data"]["VersionMismatch"];
+    assert_eq!(mismatch["pid"], json!(daemon.pid()));
+    let build = mismatch["daemon_version"].as_str().expect("a build id");
+    assert!(
+        build.starts_with(&format!("{}+", env!("CARGO_PKG_VERSION"))),
+        "{build}"
+    );
+
+    // Nothing but `hello` is served before a matching one.
+    let before_hello = client.call(
+        "open",
+        json!({ "start": "New", "cwd": home.workspace, "env": {} }),
+    );
+    assert!(before_hello.is_err());
+    let greeted = client
+        .call("hello", json!({ "version": build }))
+        .expect("hello");
+    assert_eq!(greeted["Hello"]["pid"], json!(daemon.pid()));
+}
+
+#[test]
+fn two_clients_on_one_session() {
+    let home = Home::new();
+    let _daemon = home.spawn_daemon();
+    let mut first = home.client();
+    let mut second = home.client();
+
+    let id = first.open_new(&home);
+    let opened = second
+        .open_resume(&home, id)
+        .expect("the second joins the live root");
+    assert_eq!(session_id(&opened["Opened"]["session_id"]), id);
+    let one = first.attach(id);
+    let two = second.attach(id);
+    assert_eq!(one["session"]["id"], two["session"]["id"]);
+
+    // Each sees what the other changes.
+    set_mode(&mut first, id, "plan");
+    first.wait_update(|u| is_mode(u, id, "plan"));
+    second.wait_update(|u| is_mode(u, id, "plan"));
+    set_mode(&mut second, id, "code");
+    first.wait_update(|u| is_mode(u, id, "code"));
+    second.wait_update(|u| is_mode(u, id, "code"));
+}
+
+#[test]
+fn clear_detaches_only_the_caller() {
+    let home = Home::new();
+    let _daemon = home.spawn_daemon();
+    let mut caller = home.client();
+    let mut other = home.client();
+
+    let old = caller.open_new(&home);
+    other.open_resume(&home, old).expect("join");
+    caller.attach(old);
+    other.attach(old);
+
+    // `/clear` seats the caller on a fresh Session and names it in the reply.
+    let reply = caller.submit(old, "/clear");
+    let new = session_id(&reply["Accepted"]["outcome"]["NewSession"]["session_id"]);
+    assert_ne!(new, old);
+    // What the caller heard of the old Session while it was attached to it is fair; from the
+    // reply on, nothing of it may arrive.
+    caller.forget_updates();
+    caller.attach(new);
+
+    // The other Client is still on the old Session, which still takes requests.
+    set_mode(&mut other, old, "plan");
+    other.wait_update(|u| is_mode(u, old, "plan"));
+    // The caller left it: it hears nothing of the old Session, and its new one is its own.
+    set_mode(&mut caller, new, "plan");
+    caller.wait_update(|u| is_mode(u, new, "plan"));
+    let heard = caller.updates_within(QUIET);
+    assert!(
+        heard.iter().all(|u| u["session_id"] != json!(old)),
+        "{heard:?}"
+    );
+    let heard = other.updates_within(QUIET);
+    assert!(
+        heard.iter().all(|u| u["session_id"] != json!(new)),
+        "{heard:?}"
+    );
+}
+
+/// The Session's Turns in a Snapshot, as `(text, status)` of each User Turn.
+fn user_turns(snapshot: &Value) -> Vec<(String, String)> {
+    snapshot["session"]["turns"]
+        .as_array()
+        .expect("turns")
+        .iter()
+        .filter_map(|turn| turn.get("User"))
+        .map(|turn| {
+            (
+                turn["items"][0]["text"].as_str().expect("text").to_owned(),
+                turn["status"].as_str().expect("status").to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_turn_survives_a_killed_client_and_is_resumed() {
+    let home = Home::new();
+    let _daemon = home.spawn_daemon();
+    let mut killed = home.client();
+    let id = killed.open_new(&home);
+    killed.attach(id);
+    let reply = killed.submit(id, "survive marker");
+    assert!(reply["Accepted"]["outcome"] == json!("UserTurn"), "{reply}");
+    home.proxy.wait_for_connections(1);
+
+    // The Client dies. Nothing is attached, but the turn is executing, so the root stays.
+    drop(killed);
+    // A short settle so the daemon has seen the hang-up when the next Client resumes; the
+    // assertions below hold either way, they just exercise the Client-less root more surely.
+    std::thread::sleep(Duration::from_millis(200));
+
+    let mut resumed = home.client();
+    resumed
+        .open_resume(&home, id)
+        .expect("the Session is still live");
+    let snapshot = resumed.attach(id);
+    // Still the same in-flight call: not recovered from disk (which would be `Ready` and would
+    // start a second call).
+    assert_eq!(
+        user_turns(&snapshot),
+        [("survive marker".to_owned(), "Submitting".to_owned())]
+    );
+    // A root closed and recovered from disk would resubmit the turn; give that time to show.
+    std::thread::sleep(QUIET);
+    assert_eq!(home.proxy.connections(), 1);
+}
+
+#[test]
+fn a_turn_cut_off_by_a_daemon_restart_is_recovered_and_continued() {
+    let home = Home::new();
+    let mut old = home.spawn_daemon();
+    let mut client = home.client();
+    let id = client.open_new(&home);
+    client.attach(id);
+    client.submit(id, "restart marker");
+    home.proxy.wait_for_connections(1);
+
+    // What a Client does to a daemon of another build: SIGTERM it, wait for it to go, start
+    // its own. The stop is a crash, so the daemon drains nothing.
+    let status = old.terminate();
+    assert!(!status.success(), "{status:?}");
+    drop(client);
+    let _new = home.spawn_daemon();
+
+    let mut resumed = home.client();
+    resumed
+        .open_resume(&home, id)
+        .expect("the Session is recovered from its log");
+    let snapshot = resumed.attach(id);
+    let turns = user_turns(&snapshot);
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    assert_eq!(turns[0].0, "restart marker");
+    // The cut-off turn is not lost: the new daemon makes a fresh provider call for it.
+    home.proxy.wait_for_connections(2);
+}
