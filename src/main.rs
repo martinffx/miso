@@ -1,8 +1,15 @@
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
-static TRACING_GUARD: OnceLock<WorkerGuard> = OnceLock::new();
+static TRACING_GUARD: Mutex<Option<WorkerGuard>> = Mutex::new(None);
+
+/// Writes out the log lines still buffered. `process::exit` runs no destructors, so a path that
+/// exits that way calls this first.
+#[cfg(feature = "daemon")]
+fn flush_tracing() {
+    drop(TRACING_GUARD.lock().ok().and_then(|mut guard| guard.take()));
+}
 
 #[derive(Debug, PartialEq)]
 struct StartupConfig {
@@ -54,6 +61,8 @@ fn startup_session_mode(
         miso::cli::Command::AuthOpenAi
         | miso::cli::Command::AuthOpenRouter
         | miso::cli::Command::AuthLogout(_) => None,
+        #[cfg(feature = "daemon")]
+        miso::cli::Command::Daemon => None,
     }
 }
 
@@ -166,7 +175,7 @@ async fn resolve_startup_state(
     Ok((provider, initial_settings))
 }
 
-fn init_tracing(config: &miso::config::Config) {
+fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
     let (log_level, _) =
         miso::config::effective_log_filter(&config.log_level, |key| std::env::var(key).ok());
 
@@ -183,13 +192,22 @@ fn init_tracing(config: &miso::config::Config) {
         .unwrap_or_else(|e| panic!("Failed to open {}: {e}", log_path.display()));
     let (non_blocking, guard) = tracing_appender::non_blocking(file);
 
-    TRACING_GUARD
-        .set(guard)
-        .expect("Failed to set tracing guard");
+    *TRACING_GUARD.lock().expect("tracing guard lock") = Some(guard);
 
+    let layer = fmt::layer().with_writer(non_blocking).with_ansi(false);
+    #[cfg(feature = "daemon")]
+    let layer = layer.event_format(miso::daemon::log_tag::Tagged::new(
+        if matches!(command, miso::cli::Command::Daemon) {
+            "daemon"
+        } else {
+            "tui"
+        },
+    ));
+    #[cfg(not(feature = "daemon"))]
+    let _ = command;
     tracing_subscriber::registry()
         .with(env_filter)
-        .with(fmt::layer().with_writer(non_blocking).with_ansi(false))
+        .with(layer)
         .init();
     tracing::info!("tracing initialized");
 }
@@ -226,12 +244,12 @@ fn run() -> std::io::Result<()> {
     let startup_config = match load_startup_config(&command, &config_path) {
         Ok(startup_config) => startup_config,
         Err(err) => {
-            init_tracing(&miso::config::Config::default());
+            init_tracing(&miso::config::Config::default(), &command);
             tracing::error!(config_path = %config_path.display(), error = %err, "failed to load config");
             return Err(startup_error(std::io::ErrorKind::InvalidData, err));
         }
     };
-    init_tracing(startup_config.config());
+    init_tracing(startup_config.config(), &command);
     if let Some(err) = startup_config.deferred_error() {
         tracing::warn!(
             config_path = %config_path.display(),
@@ -246,6 +264,8 @@ fn run() -> std::io::Result<()> {
         miso::cli::Command::Run => {}
         miso::cli::Command::Continue => {}
         miso::cli::Command::Resume(_) => {}
+        #[cfg(feature = "daemon")]
+        miso::cli::Command::Daemon => {}
         miso::cli::Command::AuthOpenAi => {
             let auth_path = miso::auth::auth_store_path().map_err(|e| {
                 tracing::error!(error = %e, "failed to resolve auth store path");
@@ -289,6 +309,17 @@ fn run() -> std::io::Result<()> {
         }
     }
 
+    // The Daemon takes its instance lock before any other startup work, so a second one fails
+    // before it resolves credentials or builds a Host.
+    #[cfg(feature = "daemon")]
+    let daemon_lock = if matches!(command, miso::cli::Command::Daemon) {
+        Some(miso::daemon::acquire_lock().map_err(|e| {
+            tracing::error!(error = %e, "could not take the daemon instance lock");
+            e
+        })?)
+    } else {
+        None
+    };
     let prompt_modes = startup_config.prompt_modes;
     let loaded = match startup_config.load {
         ConfigLoad::Loaded(loaded) => loaded,
@@ -306,6 +337,18 @@ fn run() -> std::io::Result<()> {
         tracing::error!(error = %e, "failed to load auth store");
         startup_error(std::io::ErrorKind::InvalidData, e)
     })?;
+    #[cfg(feature = "daemon")]
+    if let Some(lock) = daemon_lock {
+        return run_daemon(
+            lock,
+            config,
+            prompt_modes,
+            auth_path,
+            auth_store,
+            config_path,
+            config_state,
+        );
+    }
     let current_working_directory = std::env::current_dir().map_err(|e| {
         tracing::error!(error = %e, "failed to resolve current working directory");
         startup_error(std::io::ErrorKind::InvalidData, e)
@@ -363,6 +406,52 @@ fn run() -> std::io::Result<()> {
             tracing::error!(error = %e, "application exited with error");
             e
         })
+}
+
+/// Runs `miso daemon`: the Agent daemon in the foreground, until it idles out or is signalled.
+#[cfg(feature = "daemon")]
+fn run_daemon(
+    lock: miso::daemon::InstanceLock,
+    config: miso::config::Config,
+    prompt_modes: miso::prompt::PromptModeRegistry,
+    auth_path: std::path::PathBuf,
+    auth_store: miso::auth::AuthStore,
+    config_path: std::path::PathBuf,
+    config_state: miso::config::ConfigState,
+) -> std::io::Result<()> {
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| {
+        tracing::error!(error = %e, "failed to create tokio runtime");
+        startup_error(std::io::ErrorKind::Other, e)
+    })?;
+    let stop = runtime
+        .block_on(async {
+            let (provider, _) = resolve_startup_state(&config, &auth_path, &auth_store, None)
+                .await
+                .inspect_err(|e| tracing::error!(error = %e, "failed to resolve startup state"))?;
+            miso::daemon::run_foreground(
+                &lock,
+                miso::daemon::DaemonInputs {
+                    config,
+                    prompt_modes,
+                    auth_path,
+                    config_path,
+                    config_state,
+                    provider,
+                },
+            )
+            .await
+        })
+        .inspect_err(|e| tracing::error!(error = %e, "daemon failed"))?;
+    if let miso::daemon::Stop::Signal(signal) = stop {
+        // A crash-only stop: no drain, no waiting for the runtime's tasks. `lock` stays held
+        // until the process is gone.
+        flush_tracing();
+        std::process::exit(128 + signal);
+    }
+    // Idle exit: the socket is gone, so free the lock now for the next Daemon rather than after
+    // the runtime drops.
+    drop(lock);
+    Ok(())
 }
 
 struct AppOpts {

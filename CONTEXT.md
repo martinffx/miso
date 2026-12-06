@@ -24,6 +24,22 @@ _Avoid_: Bot, model, LLM when referring to the whole workflow; UI, product.
 The single long-running Miso process that hosts the Agent and every Live Session, shared by all Clients. Every stop of the Daemon is treated as a crash.
 _Avoid_: Server process, backend, service.
 
+**Build Id**:
+The identifier of one build of Miso, which a Client and the Daemon exchange. A Client and a Daemon of different Build Ids cannot serve each other.
+_Avoid_: Version, release.
+
+**Runtime Directory**:
+The private per-user directory where the Daemon keeps its socket and Instance Lock.
+_Avoid_: State directory, temp directory.
+
+**Instance Lock**:
+The exclusive hold that makes one Daemon the only one for a Runtime Directory. It is held for as long as that Daemon runs and is free once it has stopped.
+_Avoid_: Pid file, daemon lock.
+
+**Idle Grace**:
+How long the Daemon stays up with no Client connected and no root executing before it exits.
+_Avoid_: Idle timeout, keep-alive.
+
 **Host**:
 The process-wide state shared by every root Session a process runs: config, auth, Providers and Modes.
 _Avoid_: Global state.

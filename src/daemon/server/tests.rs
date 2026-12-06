@@ -3,6 +3,7 @@ use crate::agent::protocol::Decision;
 use crate::daemon::test_support::{
     Fixture, Gate, Script, answered, eventually, instant, until_session,
 };
+use crate::protocol::BUILD_ID;
 use crate::protocol::OpenParams;
 use crate::protocol::OpenStart;
 use crate::protocol::Update;
@@ -127,7 +128,7 @@ impl Client {
     async fn hello(&mut self) {
         let result = self
             .call(ClientCall::Hello(HelloParams {
-                version: env!("CARGO_PKG_VERSION").into(),
+                version: BUILD_ID.into(),
             }))
             .await;
         assert!(matches!(result, Ok(ServerResult::Hello(_))), "{result:?}");
@@ -368,7 +369,7 @@ async fn hello_refuses_another_version_and_the_calls_that_need_it() {
     else {
         panic!("expected a version mismatch, got {mismatch:?}");
     };
-    assert_eq!(daemon_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(daemon_version, BUILD_ID);
     assert_eq!(pid, std::process::id());
     client.hang_up().await;
 }

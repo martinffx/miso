@@ -119,7 +119,7 @@ impl SessionRegistry {
         })
     }
 
-    // review-decision: live_roots is called only by tests until the daemon process wires the registry — T22's idle exit needs to know whether any root is live, and a root is live exactly while a Client holds it or work executes, so the registry tests observe roots starting and stopping through the same query. Reconsider if T22's idle exit reads liveness another way: then delete it and have the tests watch each root's feed end.
+    // review-decision: live_roots is read by the Daemon's idle exit (daemon/process.rs) and by the registry tests — a root is live exactly while a Client holds it or work executes, so idle exit and the tests observe roots starting and stopping through the same query.
     /// The ids of the roots the registry holds now, whatever their state.
     pub(crate) fn live_roots(&self) -> Vec<Uuid> {
         self.0.roots.lock().keys().copied().collect()

@@ -1,7 +1,9 @@
 use crate::agent::types::{RawSession, Session};
+use crate::fs_private::{repair_private_directory, repair_private_file};
 use crate::project::{Project, SessionOrigin};
 use chrono::{DateTime, Utc};
 use serde_json::Error as SerdeError;
+#[cfg(test)]
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -191,74 +193,6 @@ pub(crate) fn test_origin() -> SessionOrigin {
         PathBuf::from("/tmp/projects/miso"),
     )
     .unwrap()
-}
-
-#[cfg(unix)]
-fn create_private_directory(path: &std::path::Path) -> Result<(), io::Error> {
-    use std::os::unix::fs::DirBuilderExt;
-
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true).mode(0o700).create(path)
-}
-
-#[cfg(not(unix))]
-fn create_private_directory(path: &std::path::Path) -> Result<(), io::Error> {
-    fs::create_dir_all(path)
-}
-
-#[cfg(unix)]
-fn repair_private_directory(path: &std::path::Path) -> Result<(), io::Error> {
-    repair_private_permissions(path, 0o700)
-}
-
-#[cfg(not(unix))]
-fn repair_private_directory(_path: &std::path::Path) -> Result<(), io::Error> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn repair_private_file(path: &std::path::Path) -> Result<(), io::Error> {
-    repair_private_permissions(path, 0o600)
-}
-
-#[cfg(unix)]
-fn repair_private_permissions(path: &std::path::Path, mode: u32) -> Result<(), io::Error> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "refusing to repair permissions on symbolic link",
-        ));
-    }
-    if metadata.permissions().mode() & 0o7777 != mode {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn reject_symlink(path: &std::path::Path) -> Result<(), io::Error> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "refusing to replace symbolic link",
-        )),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-#[cfg(not(unix))]
-fn reject_symlink(_path: &std::path::Path) -> Result<(), io::Error> {
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn repair_private_file(_path: &std::path::Path) -> Result<(), io::Error> {
-    Ok(())
 }
 
 #[derive(Debug, Error)]

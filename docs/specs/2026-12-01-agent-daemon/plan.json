@@ -972,7 +972,7 @@
           "inputs": [
             "docs/specs/2026-12-01-agent-daemon/design.md User Stories US-6"
           ],
-          "description": "Back off, send hello, attach for a snapshot, and retry pending requests with their ids.",
+          "description": "Back off, send hello, open{Resume}, attach for a snapshot, and retry pending requests with their ids.",
           "files": {
             "reuse": [],
             "create": [],

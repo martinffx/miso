@@ -4,22 +4,16 @@
 
 pub(crate) mod host;
 #[cfg(feature = "daemon")]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the daemon process is its consumer, not yet wired"
-    )
-)]
+pub mod log_tag;
+#[cfg(feature = "daemon")]
+mod process;
+#[cfg(feature = "daemon")]
 pub(crate) mod server;
 #[cfg(feature = "daemon")]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the daemon process and attach are its consumers, not yet wired"
-    )
-)]
 pub(crate) mod sessions;
+#[cfg(feature = "daemon")]
+pub use process::{DaemonInputs, IDLE_GRACE, InstanceLock, Stop, acquire_lock, run_foreground};
+#[cfg(feature = "daemon")]
+pub(crate) use process::{LOCK_FILE, SOCKET_FILE};
 #[cfg(all(test, feature = "daemon"))]
 mod test_support;

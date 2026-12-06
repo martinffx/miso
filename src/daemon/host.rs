@@ -69,13 +69,6 @@ impl Host {
 
     /// The Saved Defaults and Env Locks as of now: what a new root starts from.
     #[cfg(feature = "daemon")]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the session registry is its consumer, not yet wired"
-        )
-    )]
     pub(crate) fn config_state(&self) -> Arc<ConfigState> {
         self.config_owner.follow().current()
     }
@@ -88,13 +81,6 @@ impl Host {
 
     /// The Providers every root shares; a root resolves its own by name.
     #[cfg(feature = "daemon")]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the session registry is its consumer, not yet wired"
-        )
-    )]
     pub(crate) fn providers(&self) -> &ProviderPool {
         &self.providers
     }

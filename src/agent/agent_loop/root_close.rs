@@ -4,14 +4,6 @@
 //! loop's private start latch or its command queue, so it could close a root between a turn
 //! ending and the next call starting. The registry only confirms the decision, under its own
 //! lock.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "only the daemon's registry builds a RootClose, and it is not yet wired"
-    )
-)]
-
 use super::provider_call::{CallStage, ProviderCall};
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::Command;

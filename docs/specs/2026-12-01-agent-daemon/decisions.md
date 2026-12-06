@@ -318,3 +318,33 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
   - R2-18 is not applied: deleting the per-type unknown-variant tests would drop tests plan T14 lists; the human decides.
 - **Why:** each is latent or test-only in P2, with no reachable defect, or would cost more churn than it removes.
 - **Source:** Finish review round 2 (H2-H4 decided by the human)
+
+## T21: plan puts the runtime-dir resolver in `src/config.rs`; it lives in `src/fs_private.rs`
+
+- **Answer:** `runtime_dir()` sits beside the Instance Lock and private-file helpers in `fs_private.rs`; `config.rs` is unchanged. Empty or relative `XDG_*` values are ignored, per the XDG spec.
+- **Why:** only the Daemon and Client read it; `config.rs` is 894 lines and has no daemon use. The `XDG_STATE_HOME` fallback chain now exists in both files (`config::log_path_from`); merge them if either changes.
+- **Source:** Loop batch 1
+
+## T25: design says the Client reconnects with `hello` then `attach`; the server needs `open` first
+
+- **Answer:** A reconnect sends `hello`, then `open{Resume{root}}`, then `attach`, then retries pending `request` calls with their ids. design.md US-6 and Errors and plan.json T25 now say so.
+- **Why:** `daemon/server.rs` answers `attach` with `NotLive` on a connection that has not opened its root, and an earlier entry here says "On Closed the Client opens the Session again with `open{Resume{id}}`, then attaches".
+- **Source:** Loop batch 1
+
+## T24: a first-connect version restart re-greets before SIGKILL
+
+- **Answer:** After SIGTERM and the 5 s wait, the Client greets whatever answers: a Daemon of its own Build Id is left alone; another pid of another build is an error (`StillMismatched`); the same pid, or no answer, gets SIGKILL. A connection closed before the `hello` answer on a first connect counts as not running and is retried within the start patience.
+- **Why:** two Clients upgrading at once (US-2 with US-4) would otherwise SIGKILL a stale pid while a healthy new Daemon holds the lock; a Client in the accept backlog at idle exit would otherwise fail hard.
+- **Source:** Loop batch 1 review
+
+## T22: the Instance Lock is taken before credentials and the Host
+
+- **Answer:** `miso daemon` takes the Instance Lock before loading auth or building the Host; a signal stop flushes the log and exits holding the lock; idle exit releases it after removing the socket. The Daemon is detached with `setsid` (design.md), not a process group.
+- **Why:** concurrent starts (US-2) must not both refresh credentials; a Daemon left on the Client's controlling terminal could take SIGHUP, which is a stop, when the terminal closes (US-1).
+- **Source:** Loop batch 1 review
+
+## T22 `daemon/sessions.rs` `live_roots`: its `review-decision:` said "called only by tests until the daemon process wires the registry"
+
+- **Answer:** Reworded to say the Daemon's idle exit and the registry tests read it. The decision itself (keep `live_roots`) stands; only the stale fact changed.
+- **Why:** T22's idle exit now calls it (`daemon/process.rs`), which is the case the comment anticipated.
+- **Source:** Loop batch 1 review

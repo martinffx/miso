@@ -39,7 +39,7 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 - **US-4 (must) A new version replaces the old daemon.** A Client finding a daemon of another version on its first connect stops it and starts its own; cut-off turns recover by the existing rules (Cancelled/Interrupted, no tool reruns). On a reconnect, a mismatch is shown as "Miso was upgraded; restart" and the Client stops retrying, so two versions never take turns killing each other's daemon.
 - **US-5 (must) Two Clients share one Session.** Each sees the other's prompts, turns and decisions; the first decision on an approval wins, the second gets `Rejected` (target changed). Text restored by a Cancel goes back only into the Composer of the Client that cancelled.
 - **US-5a (must) `/clear` detaches only the caller.** Given two Clients on one Session, when one runs `/clear`, then it gets a fresh Session and the other stays on the old one, whose turn keeps running. The in-process build keeps today's `/clear`.
-- **US-6 (must) Reconnect and retry are safe.** When the socket drops, the TUI reconnects with backoff, attaches again for a snapshot, and retries any unanswered request with the same Request Id; nothing happens twice. A retried `Cancel` names its turn, so once finished work follows its turn, a retried `Cancel` changes nothing.
+- **US-6 (must) Reconnect and retry are safe.** When the socket drops, the TUI reconnects with backoff, sends `hello`, opens the Session again with `open{Resume}`, attaches for a snapshot, and retries any unanswered request with the same Request Id; nothing happens twice. A retried `Cancel` names its turn, so once finished work follows its turn, a retried `Cancel` changes nothing.
 - **US-7 (must) Every Session-changing request gets one typed reply:** `Accepted`, `Rejected{reason}` or `Failed`. A refusal is never `Accepted` (qk46.39); a child-addressed request is answered once it took effect (qk46.36); a retried suspended request is answered once (qk46.31).
 - **US-8 (must) One daemon serves several Projects.** Sessions from different Workspace Roots run side by side with their own context and Client environment; a `/config` save in one is seen by all (qk46.28).
 - **US-9 (must) The TUI behaves as today on the daemon build:** file references, git status, pickers, Config, Permissions, inspector, interrupts and restorations, served by the daemon.
@@ -92,7 +92,7 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 | Paths | config/log XDG resolvers in `config.rs:825-856`; no runtime dir | new: runtime-dir resolver with the state-dir fallback | Socket path |
 | CLI | clap in `src/cli.rs:15-95` (`--continue`, `--resume`, `auth`) | modify: `#[cfg(feature="daemon")] Daemon` subcommand | `miso daemon` |
 | Spawning | none detached; shell uses `process_wrap` kill-on-drop | new: Client self-execs `miso daemon` detached (`setsid`) when connect fails | Auto-start |
-| Versions | `env!("CARGO_PKG_VERSION")`, no protocol check | new: version in the handshake; mismatch kills and restarts the daemon | Hard restart |
+| Versions | `env!("CARGO_PKG_VERSION")`, no protocol check | new: a build id (version, git commit and a dirty marker, set by `build.rs`) in the handshake; mismatch kills and restarts the daemon | Hard restart |
 | Logging | one `miso.log`, no pid/role (`main.rs:165-191`) | modify: tag lines with role and pid | Debugging two processes |
 | Tokio features | no `net`; tokio-util only `rt` | modify: enable `net` (and `codec` for line framing) | Unix socket |
 | File search | Picker-local `FileSearch` worker over cwd (`file_reference.rs:353-456`, `picker.rs:309-470`) | modify: scan runs in the daemon against the Session's root; ranking stays in the Client | Daemon serves everything |
@@ -179,7 +179,7 @@ A reply and the lines its request wrote travel separately: a Client may read `Ac
 - Departures from JSON-RPC 2.0: every Client message is a request and needs a UUID id (an id-less message gets `InvalidRequest`, never treated as a notification); ids are echoed in canonical form; params given as an array are read positionally; batches are not supported.
 - Application errors share JSON-RPC code -32000, with the typed `ServerError` (e.g. `VersionMismatch`) in `error.data`.
 - A follow whose child catch-up can neither attach the child's feed nor read its log ends with `Lagged`; at `attach`, a finished child whose log is unreadable is skipped with a warning, so the Session stays attachable.
-- A dropped connection is a gap: the Client reconnects, sends `hello`, attaches again and retries its pending requests with their ids.
+- A dropped connection is a gap: the Client reconnects, sends `hello`, `open{Resume}`, then attaches again and retries its pending requests with their ids.
 - A Client that cannot reach or start the daemon shows the error and exits, as a failed startup does today.
 
 ## Data Model
@@ -187,7 +187,7 @@ A reply and the lines its request wrote travel separately: a Client may read `Ac
 - No Session Log schema or structure change, but `Rejection` gains variants serialised into existing `Rejected` lines, so a log written here can contain values a base build of the same format cannot read. Do not add a format marker (ADR-0006); that is the recorded decision.
 - `LiveState` loses `submission`, `prompt_failures` and `preparation_epoch`. The root's `children` copies stay for the in-process build only, until qk46.8.
 - Runtime files: `daemon.sock` and `daemon.lock` in the runtime directory (0700 directory, 0600 lock, symlinks refused). The lock is held for the daemon's life; a Client restarting a daemon waits on it.
-- Versioning: an exact match on `CARGO_PKG_VERSION`; no separate protocol number, since any version change restarts the daemon.
+- Versioning: an exact match on the build id, `CARGO_PKG_VERSION` + `+` + the git short commit, with `-dirty` when the sources have local changes and `unknown` outside a repository (set by `build.rs`; the wire field stays `version`). Every build from source is version 0.1.0, so the commit is what tells a rebuilt binary from an older daemon. No separate protocol number, since any build change restarts the daemon.
 - `miso.log` lines are tagged `role=tui|daemon` and `pid`.
 
 ## Terminology
