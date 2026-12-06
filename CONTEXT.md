@@ -29,7 +29,7 @@ The process-wide state shared by every root Session a process runs: config, auth
 _Avoid_: Global state.
 
 **Session Registry**:
-The Daemon's table of live root Sessions, which share one Host. It joins a Client to a root by id or starts one, and stops a root once no Client is attached to it and nothing in it is executing (a call parked on an approval or a question is not executing).
+The Daemon's table of live root Sessions, which share one Host. It joins a Client to a root by id or starts one; a root it holds stops itself once no Client is attached to it and nothing in it is executing (a call parked on an approval or a question is not executing).
 _Avoid_: Session manager, session pool.
 
 **Attached**:
@@ -43,6 +43,10 @@ _Avoid_: Miso (the product); UI when the interface is not the terminal one.
 **Server**:
 The part of the Daemon that speaks the Protocol to one Client over one stream.
 _Avoid_: Connection, connection handler, Server process (the Daemon).
+
+**Session Update**:
+One message of a followed Session on the Protocol: written lines, a Live Delta, a Live Change, or word that the Session closed or that the Client fell behind and must attach again for a Snapshot.
+_Avoid_: event, notification.
 
 **Protocol**:
 The contract between Clients and the Daemon: requests with replies, and Session updates that every Client following a Session receives.

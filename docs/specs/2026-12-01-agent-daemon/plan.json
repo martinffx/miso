@@ -660,7 +660,7 @@
             "src/agent/live_session/attach.rs",
             "src/agent/subagents.rs task ownership"
           ],
-          "description": "Each LiveSession creates a cloneable feed handle (snapshot source plus followers subscribe) so the server attaches without a loop command. RootSubagents hands out child feed handles. Add LiveChange::ChildStarted{session_id, delegation} and ChildEnded{session_id, outcome}, distinct from Closed.",
+          "description": "Each LiveSession creates a cloneable feed handle (snapshot source plus followers subscribe) so the server attaches without a loop command. the root's FeedHandle hands out its children's feeds (`FeedHandle::children()`). Add LiveChange::ChildStarted{session_id, delegation} and ChildEnded{session_id, outcome}, distinct from Closed.",
           "files": {
             "reuse": [
               "LiveSession::attach",
@@ -706,15 +706,21 @@
           "inputs": [
             "docs/specs/2026-12-01-agent-daemon/design.md Architecture 3, User Stories US-1, US-3, US-5a"
           ],
-          "description": "open{New|Continue|Resume} joins a live root by id or starts one. A root goes Live, Closing, gone under one lock; an open during Closing waits and reopens. The registry holds one SessionView per root as its liveness token and drops it when no Client is attached and nothing is executing. /clear from a Client opens a fresh root for that Client only.",
+          "description": "open{New|Continue|Resume} joins a live root by id or starts one. A root goes Live, Closing, gone under one lock; an open during Closing waits and reopens. The root's loop closes itself when no Client is attached and it is idle, confirmed under the registry lock. /clear from a Client opens a fresh root for that Client only.",
           "files": {
             "reuse": [],
             "create": [
               "src/daemon/sessions.rs",
               "src/daemon/sessions/tests.rs",
-              "src/daemon/test_support.rs"
+              "src/daemon/test_support.rs",
+              "src/agent/agent_loop/root_close.rs",
+              "src/agent/types/executing.rs"
             ],
-            "modify": [],
+            "modify": [
+              "src/agent/agent_loop/work.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/types.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [
@@ -870,10 +876,9 @@
           "description": "Clap Daemon subcommand: take the lock, remove a stale socket, bind daemon.sock, accept; SIGTERM/SIGHUP is a crash-only stop; idle exit stops accepting then exits after 5 minutes; log lines tagged role and pid.",
           "files": {
             "reuse": [],
-            "create": [
-              "src/daemon.rs"
-            ],
+            "create": [],
             "modify": [
+              "src/daemon.rs",
               "src/cli.rs",
               "src/main.rs"
             ],

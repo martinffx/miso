@@ -209,6 +209,10 @@ _Avoid_: Session Event, Live Delta.
 What a Live Session sends to those following it, until it ends or closes its log: the lines it writes, its Live Deltas and its Live Changes, after a snapshot or the lines they missed. A follower that falls too far behind is told it lagged and starts again from a snapshot.
 _Avoid_: Subscription, stream (a provider's).
 
+**Snapshot**:
+A Session as of its last written line, which a follower starts from before the Feed's next updates; on the Protocol it also carries the live state as Live Changes and a Snapshot of each child it lists.
+_Avoid_: dump, copy.
+
 **Config Owner**:
 The Host's single holder of the published config, replaced by a save from any root Session.
 _Avoid_: Config cache, per-Session config.

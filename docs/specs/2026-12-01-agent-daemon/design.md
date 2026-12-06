@@ -142,7 +142,7 @@ Results are externally tagged by type name (`{"Reply":{..}}`, `"Detached"`), so 
 - `Committed{lines: [LogLine]}`;
 - `Delta{after_seq, delta: LiveDelta}`;
 - `Live{after_seq, change: LiveChange}`: a Live Change from the root or a child, broadcast in order and never logged;
-- `Closed`: the root's log was deleted (a Session left with no turns) or the root stopped; the Client opens or attaches again;
+- `Closed`: the root stopped (a root left with no turns also has its log deleted); the Client opens it again with `open{Resume{id}}` (`NotFound` once a turnless log is gone), then attaches;
 - `Lagged`: the Client attaches again for a snapshot. It always names the root, even when a child's feed lagged, because the Client recovers by attaching the root again.
 
 A reply and the lines its request wrote travel separately: a Client may read `Accepted{seqs}` before those lines and folds them when they arrive.
