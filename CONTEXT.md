@@ -29,11 +29,11 @@ The process-wide state shared by every root Session a process runs: config, auth
 _Avoid_: Global state.
 
 **Session Registry**:
-The Host's table of live root Sessions. It joins a Client to a root by id or starts one, and stops a root once no Client is attached to it and nothing in it is executing (a call parked on an approval or a question is not executing).
+The Daemon's table of live root Sessions, which share one Host. It joins a Client to a root by id or starts one, and stops a root once no Client is attached to it and nothing in it is executing (a call parked on an approval or a question is not executing).
 _Avoid_: Session manager, session pool.
 
 **Attached**:
-A Client's hold on one live root Session, taken by opening it and given up by dropping it or by moving to a new Session (`/new`), which leaves any other Client on the old one.
+A Client's hold on one live root Session, taken by opening it and given up by dropping it or by moving to a new Session (`/clear`), which leaves any other Client on the old one. Attaching and detaching only start and stop the Session updates a Client follows; the hold stays.
 _Avoid_: Connection, subscription.
 
 **Client**:
@@ -45,7 +45,7 @@ The part of the Daemon that speaks the Protocol to one Client over one stream.
 _Avoid_: Connection, connection handler, Server process (the Daemon).
 
 **Protocol**:
-The contract between Clients and the Daemon: requests with replies, and Session updates that every attached Client receives.
+The contract between Clients and the Daemon: requests with replies, and Session updates that every Client following a Session receives.
 _Avoid_: ACP (an external protocol Miso adapts to); Command when referring to the wire.
 
 **Session**:

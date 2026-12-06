@@ -104,7 +104,6 @@ pub(crate) enum LiveDelta {
         item_id: ItemId,
         provider_id: Option<String>,
         text: String,
-        #[cfg_attr(feature = "daemon", serde(with = "rfc3339"))]
         started_at: SystemTime,
     },
     /// Completes the running reasoning item `item_id`, creating a completed one when it is new.
@@ -116,35 +115,13 @@ pub(crate) enum LiveDelta {
         content: Vec<String>,
         encrypted_content: Option<String>,
         provider: ProviderKind,
-        #[cfg_attr(feature = "daemon", serde(with = "rfc3339"))]
         started_at: SystemTime,
-        #[cfg_attr(feature = "daemon", serde(with = "rfc3339"))]
         ended_at: SystemTime,
     },
     ToolProgress {
         item_id: ItemId,
         progress: ToolProgress,
     },
-}
-
-/// A `SystemTime` on the wire as an RFC 3339 string.
-#[cfg(feature = "daemon")]
-mod rfc3339 {
-    use chrono::{DateTime, Utc};
-    use std::time::SystemTime;
-
-    pub fn serialize<S: serde::Serializer>(
-        time: &SystemTime,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serde::Serialize::serialize(&DateTime::<Utc>::from(*time), serializer)
-    }
-
-    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<SystemTime, D::Error> {
-        <DateTime<Utc> as serde::Deserialize>::deserialize(deserializer).map(SystemTime::from)
-    }
 }
 
 #[derive(Debug, Error)]
@@ -776,7 +753,7 @@ mod wire_tests {
     }
 
     #[test]
-    fn times_travel_as_rfc_3339() {
+    fn times_travel_in_serdes_default_form() {
         let delta = LiveDelta::ReasoningChunk {
             item_id: Uuid::nil(),
             provider_id: None,
@@ -784,14 +761,14 @@ mod wire_tests {
             started_at: SystemTime::UNIX_EPOCH,
         };
         let wire = serde_json::to_value(&delta).unwrap();
-        assert_eq!(wire["ReasoningChunk"]["started_at"], "1970-01-01T00:00:00Z");
+        assert_eq!(
+            wire["ReasoningChunk"]["started_at"],
+            serde_json::json!({"secs_since_epoch": 0, "nanos_since_epoch": 0})
+        );
     }
 
     #[test]
-    fn an_unknown_delta_and_a_bad_time_are_rejected() {
+    fn an_unknown_delta_is_rejected() {
         assert!(serde_json::from_str::<LiveDelta>(r#"{"Teleport":{}}"#).is_err());
-        let bad_time = r#"{"ReasoningChunk":{"item_id":"00000000-0000-0000-0000-000000000000",
-            "provider_id":null,"text":"","started_at":"yesterday"}}"#;
-        assert!(serde_json::from_str::<LiveDelta>(bad_time).is_err());
     }
 }

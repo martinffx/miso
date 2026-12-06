@@ -113,7 +113,7 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 
 1. **Shared Session model (`agent::types`, no IO).** `Session`, `SessionEvent`, `LiveDelta`, `update`/`stream` (spec 2). New `LiveChange` (mode, config, error, preparation failures, children), emitted with `SessionDraft::emit` instead of the ~15 `live_mut().set_x(..)` writes, applied by `Session::apply_live(&LiveChange)`, broadcast on the attach feed. One-off outcomes (submission result, prompt failures) leave `LiveState` and become the request's `Reply` in both builds; the Agent Store always sends `Request{id}`; the id/`Arc`/epoch cursors are deleted everywhere. The UI keeps importing these types (amends ADR-0015).
 2. **Protocol (`src/protocol/`, no IO, `daemon` feature).** JSON-RPC 2.0 envelope and NDJSON framing; serde on `Command`, `Reply`, `LiveDelta`, `LiveChange` and payloads; Session-management requests (`hello`, `open`, `attach`, `detach`, `files`, `git`). Parsed once at each edge.
-3. **Daemon (`src/daemon/`, IO).** Host: process-wide state built once, shared with the in-process build (Config Owner, auth, `ProviderPool`, mode registry), instance lock (lifted `flock_exclusive`), socket, signals, idle timer. Sessions: registry of live roots, each running today's `agent_task_with_subagents` with a `ProjectContext` from the Client's cwd and `ClientEnv`. `open` joins a live root by id or starts one; a root goes Live → Closing → gone under one lock, and an `open` during Closing waits and reopens. The registry holds one `SessionView` per root as its liveness token and drops it when no Client is attached and nothing is executing. The server intercepts `/clear` and opens a fresh root for that Client only; it is not forwarded to the loop. Feeds are reachable without a loop command: each `LiveSession` hands out a cloneable Feed Handle, and a child's feed is reached through the root's Feed Handle. Server: one task per connection; routes requests to the root's command channel with their Request Id; streams the root's attach feed and its children's, each child its own Session feed tagged by session id. Services: file search and git probe against the Session's root; ranking stays in the Client.
+3. **Daemon (`src/daemon/`, IO).** Host: process-wide state built once, shared with the in-process build (Config Owner, auth, `ProviderPool`, mode registry), instance lock (lifted `flock_exclusive`), socket, signals, idle timer. Sessions: registry of live roots, each running today's `agent_task_with_subagents` with a `ProjectContext` from the Client's cwd and `ClientEnv`. `open` joins a live root by id or starts one; a root goes Live → Closing → gone under one lock, and an `open` during Closing waits and reopens. A root with no Client closes from its own loop once it is idle (no provider call, woken child result, queued request or executing work; a call parked on an approval or question does not count), through a handshake under the registry lock that marks it Closing. The server intercepts `/clear` and opens a fresh root for that Client only; it is not forwarded to the loop. When the caller held the old root's only seat, `/clear` shuts the old root down; another Client keeps it running. Feeds are reachable without a loop command: each `LiveSession` hands out a cloneable Feed Handle, and a child's feed is reached through the root's Feed Handle. Server: one task per connection; routes requests to the root's command channel with their Request Id; streams the root's attach feed and its children's, each child its own Session feed tagged by session id. Services: file search and git probe against the Session's root; ranking stays in the Client.
 4. **Client (`src/client/`, IO).** Connect or spawn `miso daemon` detached; hello + version check, stop and respawn on a mismatch at first connect only (SIGTERM, then SIGKILL after 5 s); a reader thread feeding a channel the Runtime drains per frame (Agent Store stays a leaf); a pending-request table retried with the same id after reconnect; backoff, then attach for a snapshot.
 5. **Agent Store.** One store, two transports: in-process (`SessionView` + channel) and remote (Session copies per root and child, folded from updates). Actions and selectors keep their signatures; steps read outcomes from replies.
 6. **Edges and tests.** Socket lines parsed into typed messages at server and Client. Protocol serde round trips; server over `tokio::io::duplex` with fake providers; Client against a fake server; Agent Store against a fake transport; a couple of end-to-end smoke tests spawning the daemon on a temp socket.
@@ -128,9 +128,11 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 | `open` | `{start: New \| Continue \| Resume{id}, cwd, env}` | `Opened{session_id, origin, catalogs}`; `catalogs` holds skills, agents, modes, the permission overview, the provider profile and the model | `NotFound`, `Corrupt`, `Io` |
 | `attach` | `{session_id, since?: Seq}`; `since` is accepted but unused, because Live Changes are never logged and lines cannot carry them | `Snapshot{seq, session, live: [LiveChange], children: [{session_id, seq, session, live: [LiveChange]}]}`, always; then notifications. Right after it, each running tool's latest progress is sent as `session/update` `Delta{ToolProgress}` | `NotLive` |
 | `detach` | `{session_id}` | `Detached` | — |
-| `request` | `{session_id, action: Action}`; the JSON-RPC `id` is the Request Id (a UUID) | `{"Reply":{..}}` | — |
+| `request` | `{session_id, action: Action}`; the JSON-RPC `id` is the Request Id (a UUID) | `{"Reply":{..}}` | `NotLive` (no open root, or its loop has ended) |
 | `files` | `{session_id, query}` | `[FileCandidate]` | — |
 | `git` | `{session_id}` | `GitSnapshot?` | — |
+
+Every call but `hello` needs `hello` first (`InvalidRequest`). A stream holds one root, and a second `open` replaces it and ends its follow; `attach` must name the open root, else `NotLive`; after `/clear` the Client attaches to the root the reply names; `files` and `git` answer `MethodNotFound` until T30-T32.
 
 Results are externally tagged by type name (`{"Reply":{..}}`, `"Detached"`), so a response parses once at the edge; a result whose type does not match its pending method is a protocol fault. `catalogs`, `files` and `git` payloads are `serde_json::Value` placeholders until T30-T32 type them.
 
@@ -142,6 +144,8 @@ Results are externally tagged by type name (`{"Reply":{..}}`, `"Detached"`), so 
 - `Live{after_seq, change: LiveChange}`: a Live Change from the root or a child, broadcast in order and never logged;
 - `Closed`: the root's log was deleted (a Session left with no turns) or the root stopped; the Client opens or attaches again;
 - `Lagged`: the Client attaches again for a snapshot. It always names the root, even when a child's feed lagged, because the Client recovers by attaching the root again.
+
+A reply and the lines its request wrote travel separately: a Client may read `Accepted{seqs}` before those lines and folds them when they arrive.
 
 ### `Command`
 
@@ -171,7 +175,8 @@ Results are externally tagged by type name (`{"Reply":{..}}`, `"Detached"`), so 
 
 ### Errors
 
-- Wire input that fails to parse is a JSON-RPC parse or invalid-params error; the connection stays open.
+- Wire input that fails to parse is a JSON-RPC parse or invalid-params error and the stream stays open, except a line over 64 MiB or not UTF-8, which ends the stream; the Client reconnects.
+- Departures from JSON-RPC 2.0: every Client message is a request and needs a UUID id (an id-less message gets `InvalidRequest`, never treated as a notification); ids are echoed in canonical form; params given as an array are read positionally; batches are not supported.
 - Application errors share JSON-RPC code -32000, with the typed `ServerError` (e.g. `VersionMismatch`) in `error.data`.
 - A follow whose child catch-up can neither attach the child's feed nor read its log ends with `Lagged`; at `attach`, a finished child whose log is unreadable is skipped with a warning, so the Session stays attachable.
 - A dropped connection is a gap: the Client reconnects, sends `hello`, attaches again and retries its pending requests with their ids.
@@ -187,10 +192,7 @@ Results are externally tagged by type name (`{"Reply":{..}}`, `"Detached"`), so 
 
 ## Terminology
 
-New terms; `CONTEXT.md` is updated when the code lands, not by this spec.
-- **Live Change:** a change to a Session's live state (mode, config, error, preparation failures, a child started or ended), emitted and applied like a Live Delta and never logged.
-- **Client:** a process attached to the Agent daemon over the protocol (the TUI today; `miso acp` in spec 4). Defined in ADR-0015.
-- **Agent daemon:** the one long-running process per user that owns every Live Session. Defined in ADR-0015.
+Terms are defined in CONTEXT.md (Daemon, Host, Session Registry, Attached, Client, Server, Protocol) and src/agent/CONTEXT.md (Live Change, Feed, Config Owner).
 
 ## Trade-offs
 

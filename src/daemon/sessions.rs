@@ -1,16 +1,17 @@
 //! The Session Registry: the daemon's live root Sessions, shared by every Client.
 //!
 //! `open` joins a live root by id or starts one, and hands back an `Attached`. A root stays live
-//! while a Client is attached or work is executing; once neither holds it, the registry stops it.
-//! The registry keeps one `SessionView` per root as that liveness token: the loop shuts down when
-//! every view is dropped, so dropping this one is how a root is stopped.
+//! while a Client is attached or work is executing. The root's loop decides when neither holds it,
+//! because only the loop sees all of its own state, and then asks the registry to confirm under
+//! the registry's lock that no Client has joined. The registry keeps one `SessionView` per root
+//! until its loop has ended: the loop shuts down when every view is dropped.
 //!
 //! A root goes Starting or Live, then Closing, then gone. Each change of state is made under one
 //! lock that is never held across an await, and a slot that is Starting or Closing carries a
 //! channel its sender drops when the change is done. An `open` that meets one waits on it and
 //! starts over, so it never races a loop that still holds the Session Log's lock.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,13 +21,11 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::host::Host;
+use crate::agent::agent_loop::RootClose;
 use crate::agent::live_session::attach::FeedHandle;
 use crate::agent::live_session::{LiveSessionError, SessionView, StartupSessionMode};
 use crate::agent::protocol::{AgentError, Command};
-use crate::agent::types::{
-    AssistantTurn, CallSettings, Item, ItemId, Session, ToolItemStatus, Turn, TurnStatus,
-    UserTurnStatus,
-};
+use crate::agent::types::CallSettings;
 use crate::project::{ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths};
 use crate::protocol::OpenStart;
 use crate::session_store::{SessionStore, SessionStoreError};
@@ -104,8 +103,8 @@ impl SessionRegistry {
 
     /// Opens a root for a Client launched from `cwd` with `env`: joins the live root `start`
     /// names, or starts it. `New` always starts a fresh root. A root already live keeps the
-    /// Project Context it started with; the Client's `cwd` and `env` are used only to start one
-    /// (and by `Attached::start_new`).
+    /// Project Context it started with; the Client's `cwd` and `env` start a root, and only its
+    /// `env` is kept, for `/clear`.
     pub(crate) async fn open(
         &self,
         start: OpenStart,
@@ -116,11 +115,11 @@ impl SessionRegistry {
         Ok(Attached {
             seat,
             registry: self.clone(),
-            cwd,
             env,
         })
     }
 
+    // review-decision: live_roots is called only by tests until the daemon process wires the registry — T22's idle exit needs to know whether any root is live, and a root is live exactly while a Client holds it or work executes, so the registry tests observe roots starting and stopping through the same query. Reconsider if T22's idle exit reads liveness another way: then delete it and have the tests watch each root's feed end.
     /// The ids of the roots the registry holds now, whatever their state.
     pub(crate) fn live_roots(&self) -> Vec<Uuid> {
         self.0.roots.lock().keys().copied().collect()
@@ -200,7 +199,8 @@ impl SessionRegistry {
             self.0.user.clone(),
             cwd.to_path_buf(),
         );
-        let limits = host.config().tools.limits.clone();
+        let defaults = host.config_state();
+        let limits = defaults.saved.tool_limits.clone();
         let startup = joined(
             tokio::task::spawn_blocking(move || -> Result<Startup, OpenError> {
                 let launch = cwd.canonicalize()?;
@@ -213,7 +213,7 @@ impl SessionRegistry {
         let model = startup
             .model()
             .cloned()
-            .unwrap_or_else(|| host.config().model.clone());
+            .unwrap_or_else(|| defaults.effective_model());
         let provider = host
             .providers()
             .get(&model.provider().to_string())
@@ -221,10 +221,10 @@ impl SessionRegistry {
             .map_err(|error| OpenError::Io(error.to_string()))?;
         let settings = CallSettings {
             model,
-            reasoning_effort: host.config().reasoning_effort,
+            reasoning_effort: defaults.effective_reasoning_effort(),
         };
         let blocking_host = host.clone();
-        let root = joined(
+        let mut root = joined(
             tokio::task::spawn_blocking(move || {
                 blocking_host.start_root(startup, settings, provider)
             })
@@ -233,15 +233,13 @@ impl SessionRegistry {
 
         let id = root.live_session.session().id();
         let (commands, command_rx) = mpsc::unbounded_channel();
-        let feed = root.live_session.feed_handle();
-        let context = root.context.clone();
-        let (view, handle) = root.spawn(command_rx);
         let live = Arc::new(LiveRoot {
             id,
             commands,
-            feed,
-            context,
+            feed: root.live_session.feed_handle(),
+            context: root.context.clone(),
             clients: watch::Sender::new(0),
+            closing: Mutex::default(),
         });
         let pending = match pending {
             Some(pending) => pending,
@@ -252,8 +250,16 @@ impl SessionRegistry {
                 }
             },
         };
+        // Live, with the opener's seat counted, before the loop makes its first check.
         let seat = pending.live(live.clone());
-        tokio::spawn(watch_root(self.0.roots.clone(), live, view, handle));
+        let roots = self.0.roots.clone();
+        let handshake = {
+            let (roots, live) = (roots.clone(), live.clone());
+            Box::new(move || roots.begin_close(&live, 0))
+        };
+        root.close = Some(RootClose::new(live.clients.subscribe(), handshake));
+        let (view, handle) = root.spawn(command_rx);
+        tokio::spawn(watch_root(roots, live, view, handle));
         Ok(seat)
     }
 }
@@ -263,8 +269,6 @@ impl SessionRegistry {
 pub(crate) struct Attached {
     seat: Seat,
     registry: SessionRegistry,
-    /// Where the Client was launched, kept to open it a fresh Session.
-    cwd: PathBuf,
     env: ClientEnv,
 }
 
@@ -299,13 +303,22 @@ impl Attached {
         self.seat.0.commands.send(command).map_err(|_| RootEnded)
     }
 
-    /// `/new`: this Client moves to a fresh root and leaves the old one, which any other Client
-    /// stays on and whose work goes on. If the fresh root cannot be opened this Client stays.
+    /// `/clear`: this Client moves to a fresh root and leaves the old one. Any other Client stays
+    /// on the old root and its work goes on; if this Client held its only seat, the old root is
+    /// closed like any root and sent `Shutdown`, so its work stops. The fresh root starts in the
+    /// Session's origin. If it cannot be opened this Client stays, and the old root is untouched.
     pub(crate) async fn start_new(&mut self) -> Result<(), OpenError> {
-        self.seat = self
+        let launch = self.context().origin.launch_directory().to_path_buf();
+        let fresh = self
             .registry
-            .seat(OpenStart::New, &self.cwd, &self.env)
+            .seat(OpenStart::New, &launch, &self.env)
             .await?;
+        let old = std::mem::replace(&mut self.seat, fresh);
+        // Closing is decided under the lock with this Client's seat the only one held, so a
+        // Client that joined meanwhile keeps the root running.
+        if self.registry.0.roots.begin_close(&old.0, 1) {
+            let _ = old.0.commands.send(Command::Shutdown);
+        }
         Ok(())
     }
 }
@@ -340,6 +353,9 @@ struct LiveRoot {
     context: Arc<ProjectContext>,
     /// How many seats are held; changed only through `Seat`.
     clients: watch::Sender<usize>,
+    /// The hold on this root's Closing slot, kept here until its loop has ended. Set, under the
+    /// roots lock, by the loop's close handshake.
+    closing: Mutex<Option<Pending>>,
 }
 
 /// Where a root is in its life.
@@ -383,29 +399,40 @@ impl Roots {
         }
     }
 
-    /// Moves `root` to Closing if no seat is held and `idle` says nothing is executing, both
-    /// decided under the lock.
-    fn begin_close(
-        self: &Arc<Self>,
-        root: &Arc<LiveRoot>,
-        idle: impl FnOnce() -> bool,
-    ) -> Option<Pending> {
+    /// Moves `root` to Closing if it is still the live root and exactly `seats` seats are held,
+    /// both decided under the lock; the slot's hold stays in the root until its loop has ended.
+    fn begin_close(self: &Arc<Self>, root: &Arc<LiveRoot>, seats: usize) -> bool {
         let mut slots = self.lock();
         let ours = matches!(slots.get(&root.id), Some(Slot::Live(live)) if Arc::ptr_eq(live, root));
-        if !ours || *root.clients.borrow() != 0 || !idle() {
-            return None;
+        if !ours || *root.clients.borrow() != seats {
+            return false;
         }
         let (wake, done) = watch::channel(());
         slots.insert(root.id, Slot::Closing(done));
-        Some(Pending::new(self, root.id, wake))
+        *root.closing.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Pending::new(self, root.id, wake));
+        true
     }
 
-    /// Drops a root whose loop ended by itself.
-    fn forget(&self, root: &Arc<LiveRoot>) {
-        let mut slots = self.lock();
-        if matches!(slots.get(&root.id), Some(Slot::Live(live)) if Arc::ptr_eq(live, root)) {
-            slots.remove(&root.id);
-        }
+    /// Lets go of a root whose loop has ended: ends its Closing, if it was moved there, or drops
+    /// it if the loop ended by itself.
+    fn release(&self, root: &Arc<LiveRoot>) {
+        let closing = {
+            let mut slots = self.lock();
+            let closing = root
+                .closing
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            let ours =
+                matches!(slots.get(&root.id), Some(Slot::Live(live)) if Arc::ptr_eq(live, root));
+            if closing.is_none() && ours {
+                slots.remove(&root.id);
+            }
+            closing
+        };
+        // Dropping the hold takes the lock again, to remove the slot and wake the waiters.
+        drop(closing);
     }
 }
 
@@ -452,57 +479,16 @@ async fn wait(mut done: watch::Receiver<()>) {
     let _ = done.changed().await;
 }
 
-/// Keeps a root live while it is wanted, then stops it. Owns the view that keeps the loop alive:
-/// no seat held and nothing executing is when it drops it.
+/// Holds a root until its loop has ended, then lets it go. Owns the view that keeps the loop's
+/// Live Session open; the loop decides for itself when it is done.
 async fn watch_root(
     roots: Arc<Roots>,
     root: Arc<LiveRoot>,
-    mut view: SessionView,
-    mut handle: JoinHandle<Result<(), AgentError>>,
+    _view: SessionView,
+    handle: JoinHandle<Result<(), AgentError>>,
 ) {
-    let mut clients = root.clients.subscribe();
-    let closing = loop {
-        tokio::select! {
-            result = &mut handle => return ended(&roots, &root, result),
-            () = until(&mut clients, |clients| *clients == 0) => {}
-        }
-        tokio::select! {
-            result = &mut handle => return ended(&roots, &root, result),
-            () = until(&mut clients, |clients| *clients > 0) => continue,
-            idle = view.wait_for(|session| !is_executing(session)) => {
-                if !idle {
-                    // The Live Session is gone: the loop is finishing.
-                    return ended(&roots, &root, (&mut handle).await);
-                }
-            }
-        }
-        if let Some(closing) = roots.begin_close(&root, || !is_executing(&view.observe())) {
-            break closing;
-        }
-    };
-    drop(view);
-    ended_quietly(&mut handle).await;
-    drop(closing);
-}
-
-/// Resolves once the seat count satisfies `pred`. The borrow `wait_for` returns is dropped here,
-/// so a Client taking or giving up a seat is never held up by it.
-async fn until(clients: &mut watch::Receiver<usize>, pred: impl FnMut(&usize) -> bool) {
-    let _ = clients.wait_for(pred).await;
-}
-
-/// A loop that ended without being stopped: the root is gone.
-fn ended(
-    roots: &Roots,
-    root: &Arc<LiveRoot>,
-    result: Result<Result<(), AgentError>, tokio::task::JoinError>,
-) {
-    roots.forget(root);
-    report(result);
-}
-
-async fn ended_quietly(handle: &mut JoinHandle<Result<(), AgentError>>) {
     report(handle.await);
+    roots.release(&root);
 }
 
 fn report(result: Result<Result<(), AgentError>, tokio::task::JoinError>) {
@@ -521,53 +507,6 @@ fn joined<T>(result: Result<T, tokio::task::JoinError>) -> Result<T, OpenError> 
         }
         OpenError::Io(error.to_string())
     })
-}
-
-/// Whether `session` has work in progress that should not be cut off: a provider call, a running
-/// tool, a User Turn being prepared or submitted, a response whose tools have all settled and
-/// await the continuation, or a running child. A call parked on an approval or a question is not
-/// executing: nothing proceeds until a Client answers, so it does not hold a root live. A Ready
-/// User Turn is not counted either, since a provider call that failed before its first event
-/// leaves one with nothing to retry it; the loop starts a Ready turn in the step that readies it.
-fn is_executing(session: &Session) -> bool {
-    let asked: HashSet<ItemId> = session
-        .asked_questions()
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
-    session.turns().iter().any(|turn| match &**turn {
-        Turn::User(user) => matches!(
-            user.status(),
-            UserTurnStatus::Pending | UserTurnStatus::Materializing | UserTurnStatus::Submitting
-        ),
-        Turn::Assistant(assistant) => assistant_executing(assistant, &asked),
-        Turn::DelegatedResult(_) | Turn::Summary(_) => false,
-    }) || session.live().children().iter().any(|(_, child)| {
-        child.delegation().is_some_and(|run| !run.is_settled())
-            && (child.turns().is_empty() || is_executing(child))
-    })
-}
-
-fn assistant_executing(turn: &AssistantTurn, asked: &HashSet<ItemId>) -> bool {
-    match turn.status() {
-        TurnStatus::Streaming => true,
-        TurnStatus::AwaitingToolResponse => {
-            let mut open = turn
-                .items()
-                .iter()
-                .filter_map(|item| match &**item {
-                    Item::Tool(tool) if tool.status().is_open() => Some(tool),
-                    Item::Tool(_) | Item::Response(_) | Item::Reasoning(_) => None,
-                })
-                .peekable();
-            // No open call: every result is in and the continuation is next.
-            open.peek().is_none()
-                || open.any(|tool| {
-                    tool.status() != ToolItemStatus::AwaitingApproval && !asked.contains(&tool.id())
-                })
-        }
-        TurnStatus::Finalized | TurnStatus::Interrupted => false,
-    }
 }
 
 #[cfg(test)]

@@ -135,9 +135,6 @@ fn server_messages() -> Vec<ServerMessage> {
                 live: Vec::new(),
             }],
         })),
-        ServerResult::Events(Events {
-            lines: vec![a_line()],
-        }),
         ServerResult::Detached,
         ServerResult::Reply(Reply::Accepted {
             seqs: 4..=6,

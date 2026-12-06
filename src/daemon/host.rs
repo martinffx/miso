@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
-use crate::agent::agent_loop::{LoopConfig, LoopWiring, agent_task_with_subagents};
+use crate::agent::agent_loop::{LoopConfig, LoopWiring, RootClose, agent_task_with_subagents};
 use crate::agent::config_owner::{ConfigFollow, ConfigOwner};
 use crate::agent::live_session::{LiveSession, SessionView};
 use crate::agent::protocol::{AgentError, Command};
@@ -39,7 +39,7 @@ pub(crate) struct HostInputs<'a> {
 /// The process-wide state every root shares.
 pub(crate) struct Host {
     config: Config,
-    /// The Config Permission Rules, parsed once for every root.
+    /// The Config Permission Rules as launched, for the in-process app's overview.
     shell_rules: ShellRules,
     prompt_modes: PromptModeRegistry,
     providers: ProviderPool,
@@ -74,7 +74,7 @@ impl Host {
         &self.shell_rules
     }
 
-    /// The config the process was launched with: the model and effort a new root starts from.
+    /// The Saved Defaults and Env Locks as of now: what a new root starts from.
     #[cfg(feature = "daemon")]
     #[cfg_attr(
         not(test),
@@ -83,8 +83,14 @@ impl Host {
             reason = "the session registry is its consumer, not yet wired"
         )
     )]
-    pub(crate) fn config(&self) -> &Config {
-        &self.config
+    pub(crate) fn config_state(&self) -> Arc<ConfigState> {
+        self.config_owner.follow().current()
+    }
+
+    /// The config owner every root follows, for tests that save through it.
+    #[cfg(all(test, feature = "daemon"))]
+    pub(crate) fn config_owner(&self) -> &ConfigOwner {
+        &self.config_owner
     }
 
     /// The Providers every root shares; a root resolves its own by name.
@@ -116,13 +122,15 @@ impl Host {
         // `Created`) and the shared config, committed once before any view is read.
         let mut initial = live_session.draft();
         initial.replace_settings(settings.clone());
-        initial.emit(LiveChange::Config(config.current()));
+        let config_state = config.current();
+        initial.emit(LiveChange::Config(config_state.clone()));
         live_session
             .commit(initial)
             .map_err(|error| map_live_session_error(error.into()))?;
-        let read_roots = ReadRoot::resolve_all(&self.config.permissions.read_roots, &context.env);
+        let saved = &config_state.saved;
+        let read_roots = ReadRoot::resolve_all(&saved.read_roots, &context.env);
         let (shell_permissions, rule_writer) = ShellPermissions::new(
-            self.shell_rules.clone(),
+            ShellRules::lenient(saved.shell_rules.clone()),
             live_session.session().shell_rules().clone(),
             WorkspaceScope::new(context.origin.workspace_root().to_path_buf())
                 .with_read_roots(&read_roots),
@@ -134,34 +142,35 @@ impl Host {
             live_session,
             view,
             prompt_modes: self.prompt_modes.clone(),
-            initial_mode_id: self.config.mode.clone(),
+            initial_mode_id: saved.mode.clone(),
             context,
-            tool_limits: self.config.tools.limits.clone(),
+            tool_limits: saved.tool_limits.clone(),
             shell_permissions,
             read_roots,
             rule_writer,
             auth_path: self.auth_path.clone(),
             max_children: self.config.agents.max_concurrent,
             config,
+            close: None,
         })
     }
 }
 
 /// One started root: its Live Session and everything its Agent loop needs, ready to `spawn`.
 pub(crate) struct Root {
-    pub(crate) provider: Arc<ActiveProvider>,
+    provider: Arc<ActiveProvider>,
     providers: ProviderPool,
-    pub(crate) initial_settings: CallSettings,
+    initial_settings: CallSettings,
     pub(crate) live_session: LiveSession,
     /// What the UI reads: the Session `live_session` publishes.
-    pub(crate) view: SessionView,
-    pub(crate) prompt_modes: PromptModeRegistry,
-    pub(crate) initial_mode_id: String,
+    view: SessionView,
+    prompt_modes: PromptModeRegistry,
+    initial_mode_id: String,
     /// The Workspace Root, Instruction Set, Skill Catalog and Agent Catalog the Session runs in.
     pub(crate) context: Arc<ProjectContext>,
-    pub(crate) tool_limits: ToolLimits,
+    tool_limits: ToolLimits,
     /// Read handle on Default, Config and Session shell rules; cloned into the shell tool.
-    pub(crate) shell_permissions: ShellPermissions,
+    shell_permissions: ShellPermissions,
     /// Read-only workspaces from config; the `read` tool may open files there.
     pub(crate) read_roots: Vec<ReadRoot>,
     /// The only write access to the Session rules; held by the root loop.
@@ -169,11 +178,14 @@ pub(crate) struct Root {
     auth_path: PathBuf,
     max_children: usize,
     config: ConfigFollow,
+    /// How the root's loop closes itself; the daemon's registry sets it, the in-process build
+    /// has none.
+    pub(crate) close: Option<RootClose>,
 }
 
 impl Root {
     /// The tools the Agent loop runs, scoped to the Session's Workspace Root and Client Environment.
-    pub(crate) fn tool_registry(&self) -> Result<crate::tool::ToolRegistry, AgentError> {
+    fn tool_registry(&self) -> Result<crate::tool::ToolRegistry, AgentError> {
         crate::agent::tools::runtime_tools(
             self.context.origin.workspace_root().to_path_buf(),
             self.context.env.shell(),
@@ -197,6 +209,7 @@ impl Root {
             let registry = registry?;
             let mut wiring = LoopWiring::default();
             wiring.config = Some(self.config);
+            wiring.close = self.close;
             let config = LoopConfig {
                 settings: self.initial_settings,
                 prompt_modes: self.prompt_modes,

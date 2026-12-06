@@ -535,7 +535,7 @@
           "inputs": [
             "docs/specs/2026-12-01-agent-daemon/design.md Context: Research (Wire serde)"
           ],
-          "description": "Add Serialize/Deserialize to Action, Reply, Outcome, ProviderStatus, LiveDelta, ToolProgress, LiveChange, ConfigState, Setting, AgentError, PreparationFailure, Decision and QuestionResponse, with RFC 3339 times. Behind the daemon feature where only the wire needs it.",
+          "description": "Add Serialize/Deserialize to Action, Reply, Outcome, ProviderStatus, LiveDelta, ToolProgress, LiveChange, ConfigState, Setting, AgentError, PreparationFailure, Decision and QuestionResponse, with times in serde's default SystemTime form, as the Session Log stores them. Behind the daemon feature where only the wire needs it.",
           "files": {
             "reuse": [],
             "create": [],
@@ -615,7 +615,10 @@
           "files": {
             "reuse": [],
             "create": [
-              "src/daemon/host.rs"
+              "src/daemon/host.rs",
+              "src/agent/config_owner.rs",
+              "src/daemon.rs",
+              "src/daemon/host/tests.rs"
             ],
             "modify": [
               "src/startup.rs",
@@ -707,14 +710,16 @@
           "files": {
             "reuse": [],
             "create": [
-              "src/daemon/sessions.rs"
+              "src/daemon/sessions.rs",
+              "src/daemon/sessions/tests.rs",
+              "src/daemon/test_support.rs"
             ],
             "modify": [],
             "delete": []
           },
           "new_abstractions": [
             {
-              "name": "Sessions registry",
+              "name": "Session Registry",
               "requirement": "Several roots per daemon with shared attach",
               "consumers": [
                 "T19 server",
@@ -749,7 +754,8 @@
           "files": {
             "reuse": [],
             "create": [
-              "src/daemon/server.rs"
+              "src/daemon/server.rs",
+              "src/daemon/server/tests.rs"
             ],
             "modify": [],
             "delete": []
@@ -778,7 +784,12 @@
           "description": "attach returns a snapshot of the root and every child it lists (finished children read from their logs), then streams Committed, Delta and Live; child feeds follow ChildStarted; Closed, ChildEnded and Lagged as specified.",
           "files": {
             "reuse": [],
-            "create": [],
+            "create": [
+              "src/daemon/server/attach.rs",
+              "src/daemon/server/follow.rs",
+              "src/daemon/server/read.rs",
+              "src/daemon/server/tests/following.rs"
+            ],
             "modify": [
               "src/daemon/server.rs"
             ],

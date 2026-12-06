@@ -1,0 +1,523 @@
+use super::*;
+use crate::agent::live_session::{LiveSession, SharedReplies, StartupSessionMode};
+use crate::agent::protocol::{Action, Command, Reply, ReplySender};
+use crate::agent::subagents::ChildHandoff;
+use crate::agent::types::event::Rejection;
+use crate::project::Project;
+use crate::session_store::SessionStore;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use tokio::sync::oneshot;
+
+fn live() -> (tempfile::TempDir, LiveSession) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let (live, _view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    (dir, live)
+}
+
+fn handoff(replies: SharedReplies) -> ChildHandoff {
+    ChildHandoff {
+        servicing: Arc::new(AtomicBool::new(false)),
+        replies,
+    }
+}
+
+fn request(
+    session_id: uuid::Uuid,
+    request_id: uuid::Uuid,
+    action: Action,
+) -> (Command, oneshot::Receiver<Reply>) {
+    let (reply, receiver) = ReplySender::channel();
+    (
+        Command::Request {
+            request_id,
+            session_id,
+            reply,
+            action,
+        },
+        receiver,
+    )
+}
+
+#[test]
+fn a_drained_settled_reply_is_replayed_from_the_shared_index() {
+    let (_dir, live) = live();
+    let id = uuid::Uuid::new_v4();
+    let original = Reply::Rejected {
+        reason: Rejection::TurnMoved,
+    };
+    let replies: SharedReplies = Arc::default();
+    replies.lock().unwrap().insert(id, original.clone());
+    let handoff = handoff(replies);
+
+    let (command, mut receiver) = request(uuid::Uuid::new_v4(), id, Action::SetMode("plan".into()));
+    answer_drained(command, &live, Some(&handoff));
+
+    assert_eq!(receiver.try_recv().unwrap(), original);
+}
+
+#[test]
+fn a_drained_request_replays_the_roots_own_settled_reply() {
+    let (_dir, mut live) = live();
+    let id = uuid::Uuid::new_v4();
+    let (reply, _receiver) = ReplySender::channel();
+    assert!(live.begin_request(id, reply));
+    live.finish_request();
+    let original = live.settled_reply(id).expect("the request is settled");
+
+    let (command, mut receiver) = request(live.session().id(), id, Action::SetMode("plan".into()));
+    answer_drained(command, &live, None);
+
+    assert_eq!(receiver.try_recv().unwrap(), original);
+}
+
+#[test]
+fn a_drained_approval_is_refused_as_not_waiting() {
+    let (_dir, live) = live();
+    let (command, mut receiver) = request(uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), approval());
+    answer_drained(command, &live, Some(&handoff(Arc::default())));
+
+    assert_eq!(
+        receiver.try_recv().unwrap(),
+        Reply::Rejected {
+            reason: Rejection::NotWaiting
+        }
+    );
+}
+
+#[test]
+fn a_drained_cancel_is_refused_as_moved_and_recorded_for_a_retry() {
+    let (_dir, live) = live();
+    let id = uuid::Uuid::new_v4();
+    let replies: SharedReplies = Arc::default();
+    let handoff = handoff(replies.clone());
+    let session_id = uuid::Uuid::new_v4();
+    let cancel = || Action::Cancel {
+        turn_id: uuid::Uuid::new_v4(),
+    };
+
+    let (command, mut receiver) = request(session_id, id, cancel());
+    answer_drained(command, &live, Some(&handoff));
+
+    let refusal = Reply::Rejected {
+        reason: Rejection::TurnMoved,
+    };
+    assert_eq!(receiver.try_recv().unwrap(), refusal);
+    // The refusal is indexed, so a same-id retry replays it rather than recomputing.
+    assert_eq!(replies.lock().unwrap().get(&id), Some(&refusal));
+
+    let (retry, mut retried) = request(session_id, id, cancel());
+    answer_drained(retry, &live, Some(&handoff));
+    assert_eq!(retried.try_recv().unwrap(), refusal);
+}
+
+#[test]
+fn a_drained_other_action_is_refused_as_child_not_waiting() {
+    let (_dir, live) = live();
+    let (command, mut receiver) = request(
+        uuid::Uuid::new_v4(),
+        uuid::Uuid::new_v4(),
+        Action::SetMode("plan".into()),
+    );
+    answer_drained(command, &live, Some(&handoff(Arc::default())));
+
+    assert_eq!(
+        receiver.try_recv().unwrap(),
+        Reply::Rejected {
+            reason: Rejection::ChildNotWaiting
+        }
+    );
+}
+
+fn approval() -> Action {
+    Action::ToolApproval {
+        tool_item_id: uuid::Uuid::new_v4(),
+        decision: crate::agent::protocol::Decision::Approve { note: None },
+    }
+}
+
+fn child_of(parent: uuid::Uuid) -> Session {
+    use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
+    Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            parent,
+            "spawn-1".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "look".into(),
+            },
+            "label".into(),
+        ),
+    )
+}
+
+fn finished(root: uuid::Uuid, child: &Session, result: Result<Session, AgentError>) -> ChildEvent {
+    ChildEvent::Finished {
+        delegating_session_id: root,
+        child_session_id: child.id(),
+        result,
+    }
+}
+
+/// The live changes waiting for a follower, with the feed's end seen as `None`.
+#[cfg(feature = "daemon")]
+async fn live_changes(
+    attached: &mut crate::agent::live_session::attach::Attachment,
+) -> Vec<Option<crate::agent::types::LiveChange>> {
+    use crate::agent::live_session::attach::SessionUpdate;
+    let mut got = Vec::new();
+    while let Ok(update) =
+        tokio::time::timeout(std::time::Duration::from_millis(50), attached.recv()).await
+    {
+        match update.unwrap() {
+            Some(SessionUpdate::Live { change, .. }) => got.push(Some(change)),
+            Some(_) => {}
+            None => got.push(None),
+        }
+    }
+    got
+}
+
+#[cfg(feature = "daemon")]
+#[tokio::test]
+async fn a_new_child_emits_started_once_and_a_finishing_child_emits_ended_not_closed() {
+    use crate::agent::types::LiveChange;
+    let (_dir, mut live) = live();
+    let root = live.session().id();
+    let mut attached = live.attach(None).await.unwrap();
+    let mut child = child_of(root);
+    let rules = LoopRules::None;
+
+    forward_child_event(
+        ChildEvent::Session {
+            delegating_session_id: root,
+            session: child.clone(),
+        },
+        &mut live,
+        &rules,
+    )
+    .unwrap();
+    forward_child_event(
+        ChildEvent::Session {
+            delegating_session_id: root,
+            session: child.clone(),
+        },
+        &mut live,
+        &rules,
+    )
+    .unwrap();
+    crate::agent::types::apply_decider(&mut child, |s| {
+        s.settle_delegation(crate::agent::types::RunOutcome::Completed {
+            response: "done".into(),
+        })
+    })
+    .unwrap();
+    forward_child_event(finished(root, &child, Ok(child.clone())), &mut live, &rules).unwrap();
+
+    let changes = live_changes(&mut attached).await;
+    assert_eq!(changes.len(), 2, "started once, then ended: {changes:?}");
+    assert!(matches!(
+        &changes[0],
+        Some(LiveChange::ChildStarted { session_id, delegation })
+            if *session_id == child.id() && delegation.label == "label"
+    ));
+    assert!(matches!(
+        &changes[1],
+        Some(LiveChange::ChildEnded { session_id, outcome: crate::agent::types::RunOutcome::Completed { response } })
+            if *session_id == child.id() && response == "done"
+    ));
+    assert!(
+        changes.iter().all(Option::is_some),
+        "the root's feed did not close with its child"
+    );
+    assert_eq!(
+        live.session().live().children().len(),
+        1,
+        "the child stays listed"
+    );
+}
+
+fn listed_child_settled(live: &LiveSession, id: uuid::Uuid) -> bool {
+    live.session()
+        .live()
+        .children()
+        .iter()
+        .find(|(known, _)| *known == id)
+        .and_then(|(_, child)| child.delegation())
+        .is_some_and(|run| run.is_settled())
+}
+
+#[tokio::test]
+async fn only_a_finished_event_settles_a_listed_child() {
+    use crate::agent::types::{ResultDeliveryState, RunOutcome};
+    let (_dir, mut live) = live();
+    let root = live.session().id();
+    let rules = LoopRules::None;
+    let mut child = child_of(root);
+    forward_child_event(
+        ChildEvent::Session {
+            delegating_session_id: root,
+            session: child.clone(),
+        },
+        &mut live,
+        &rules,
+    )
+    .unwrap();
+    crate::agent::types::apply_decider(&mut child, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "done".into(),
+        })
+    })
+    .unwrap();
+
+    // The child's own loop has settled and published; its final Session is still on its way.
+    forward_child_event(
+        ChildEvent::Session {
+            delegating_session_id: root,
+            session: child.clone(),
+        },
+        &mut live,
+        &rules,
+    )
+    .unwrap();
+
+    assert!(
+        !listed_child_settled(&live, child.id()),
+        "a Session event leaves the listed child unsettled"
+    );
+    assert!(
+        live.session().is_executing(),
+        "so the unimported result still holds the root"
+    );
+    assert!(live.session().turns().is_empty(), "nothing is imported yet");
+
+    let wake =
+        forward_child_event(finished(root, &child, Ok(child.clone())), &mut live, &rules).unwrap();
+
+    assert!(wake, "the result is waiting for the root");
+    assert!(listed_child_settled(&live, child.id()));
+    let delivery = live
+        .session()
+        .turns()
+        .iter()
+        .find_map(|turn| match &**turn {
+            Turn::DelegatedResult(result) => Some(result.attribution().delivery),
+            _ => None,
+        });
+    assert_eq!(delivery, Some(ResultDeliveryState::Pending));
+}
+
+#[tokio::test]
+async fn a_child_that_finishes_with_an_error_settles_failed_and_stops_holding_the_root() {
+    use crate::agent::types::RunOutcome;
+    let (_dir, mut live) = live();
+    let root = live.session().id();
+    let rules = LoopRules::None;
+    let child = child_of(root);
+    forward_child_event(
+        ChildEvent::Session {
+            delegating_session_id: root,
+            session: child.clone(),
+        },
+        &mut live,
+        &rules,
+    )
+    .unwrap();
+    assert!(
+        live.session().is_executing(),
+        "the unsettled child holds the root"
+    );
+
+    forward_child_event(
+        finished(root, &child, Err(AgentError::Other("loop broke".into()))),
+        &mut live,
+        &rules,
+    )
+    .unwrap();
+
+    let session = live.session();
+    let listed = &session.live().children()[0].1;
+    let Some(RunOutcome::Failed {
+        error,
+        incomplete_response,
+    }) = listed.delegation().and_then(|run| run.outcome())
+    else {
+        panic!("expected a failed outcome on the listed child");
+    };
+    assert!(error.contains("loop broke"));
+    assert!(incomplete_response.is_empty());
+    assert!(!session.is_executing(), "nothing holds the root any more");
+}
+
+#[tokio::test]
+async fn a_child_returned_without_an_outcome_is_tolerated_and_imports_nothing() {
+    let (_dir, mut live) = live();
+    let root = live.session().id();
+    let child = child_of(root);
+    let before = live.session().clone();
+
+    let wake = forward_child_event(
+        finished(root, &child, Ok(child.clone())),
+        &mut live,
+        &LoopRules::None,
+    )
+    .unwrap();
+
+    assert!(!wake, "no wake");
+    assert_eq!(
+        live.session().turns().len(),
+        before.turns().len(),
+        "no result is imported"
+    );
+}
+
+#[cfg(feature = "daemon")]
+#[tokio::test]
+async fn a_child_returned_without_an_outcome_emits_no_end() {
+    use crate::agent::types::LiveChange;
+    let (_dir, mut live) = live();
+    let root = live.session().id();
+    let child = child_of(root);
+    let mut attached = live.attach(None).await.unwrap();
+
+    forward_child_event(
+        finished(root, &child, Ok(child.clone())),
+        &mut live,
+        &LoopRules::None,
+    )
+    .unwrap();
+
+    let changes = live_changes(&mut attached).await;
+    assert!(
+        changes
+            .iter()
+            .all(|change| !matches!(change, Some(LiveChange::ChildEnded { .. }))),
+        "{changes:?}"
+    );
+}
+
+#[cfg(feature = "daemon")]
+#[tokio::test]
+async fn a_child_loop_that_ends_with_an_error_ends_as_failed_with_that_error() {
+    use crate::agent::types::{LiveChange, RunOutcome};
+    let (_dir, mut live) = live();
+    let root = live.session().id();
+    let child = child_of(root);
+    let mut attached = live.attach(None).await.unwrap();
+    forward_child_event(
+        ChildEvent::Session {
+            delegating_session_id: root,
+            session: child.clone(),
+        },
+        &mut live,
+        &LoopRules::None,
+    )
+    .unwrap();
+
+    forward_child_event(
+        finished(root, &child, Err(AgentError::Other("loop broke".into()))),
+        &mut live,
+        &LoopRules::None,
+    )
+    .unwrap();
+
+    let changes = live_changes(&mut attached).await;
+    let [
+        Some(LiveChange::ChildStarted { .. }),
+        Some(LiveChange::ChildEnded {
+            session_id,
+            outcome: RunOutcome::Failed { error, .. },
+        }),
+    ] = &changes[..]
+    else {
+        panic!("expected one failed end, got {changes:?}");
+    };
+    assert_eq!(*session_id, child.id());
+    assert!(error.contains("loop broke"));
+}
+
+#[cfg(feature = "daemon")]
+#[tokio::test]
+async fn a_child_loop_error_for_a_child_never_listed_ends_nothing() {
+    let (_dir, mut live) = live();
+    let root = live.session().id();
+    let child = child_of(root);
+    let mut attached = live.attach(None).await.unwrap();
+
+    forward_child_event(
+        finished(root, &child, Err(AgentError::Other("loop broke".into()))),
+        &mut live,
+        &LoopRules::None,
+    )
+    .unwrap();
+
+    assert!(live_changes(&mut attached).await.is_empty());
+}
+
+#[cfg(feature = "daemon")]
+#[tokio::test]
+async fn a_finished_child_of_another_session_ends_nothing() {
+    let (_dir, mut live) = live();
+    let child = child_of(uuid::Uuid::new_v4());
+    let mut attached = live.attach(None).await.unwrap();
+
+    forward_child_event(
+        finished(
+            child.delegation().unwrap().delegating_session_id,
+            &child,
+            Ok(child.clone()),
+        ),
+        &mut live,
+        &LoopRules::None,
+    )
+    .unwrap();
+
+    assert!(live_changes(&mut attached).await.is_empty());
+}
+
+#[test]
+fn cancel_absorbs_a_later_wake() {
+    let mut signal = ChildSignal::Idle;
+    signal.raise_cancel();
+    signal.raise_wake();
+    assert_eq!(signal, ChildSignal::Cancel);
+}
+
+#[test]
+fn wake_then_cancel_becomes_cancel() {
+    let mut signal = ChildSignal::Idle;
+    signal.raise_wake();
+    assert_eq!(signal, ChildSignal::Wake);
+    signal.raise_cancel();
+    assert_eq!(signal, ChildSignal::Cancel);
+}
+
+#[test]
+fn clear_wake_resets_to_idle_but_leaves_cancel_alone() {
+    let mut signal = ChildSignal::Idle;
+    signal.raise_wake();
+    signal.clear_wake();
+    assert_eq!(signal, ChildSignal::Idle);
+
+    let mut signal = ChildSignal::Idle;
+    signal.raise_cancel();
+    signal.clear_wake();
+    assert_eq!(signal, ChildSignal::Cancel);
+}
+
+#[test]
+fn clear_cancel_resets_to_idle_but_leaves_wake_alone() {
+    let mut signal = ChildSignal::Idle;
+    signal.raise_cancel();
+    signal.clear_cancel();
+    assert_eq!(signal, ChildSignal::Idle);
+
+    let mut signal = ChildSignal::Idle;
+    signal.raise_wake();
+    signal.clear_cancel();
+    assert_eq!(signal, ChildSignal::Wake);
+}

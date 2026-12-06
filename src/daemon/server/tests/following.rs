@@ -179,44 +179,6 @@ async fn a_child_started_while_following_is_followed_to_its_end_without_closed()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_childs_end_is_sent_even_while_something_still_holds_its_feed_open() {
-    let gate = Gate::closed();
-    let f = Fixture::new(Script::SpawnChild(gate.clone())).await;
-    let (mut follower, id) = f.open(OpenStart::New).await;
-    let (mut driver, _) = f.open(OpenStart::Resume { id }).await;
-    let probe = f.probe(id).await;
-    follower.attach_snapshot(id).await;
-    driver.submit(id, "delegate").await;
-
-    // A handle on the child's feed that outlives the child keeps its channel open for good.
-    let mut kept = None;
-    loop {
-        let (from, update) = follower.next_update().await;
-        match update {
-            Update::Live {
-                change: LiveChange::ChildStarted { session_id, .. },
-                ..
-            } => {
-                // The child cannot end before the gate opens, so its feed is there to hold.
-                kept = probe.feed().children().get(session_id);
-                gate.open();
-            }
-            Update::Live {
-                change: LiveChange::ChildEnded { .. },
-                ..
-            } if from == id => break,
-            _ => {}
-        }
-    }
-
-    assert!(kept.is_some(), "the child was still running when held");
-    drop((kept, probe));
-    follower.leave().await;
-    driver.hang_up().await;
-    f.settle().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_running_child_in_a_snapshot_is_followed_to_its_end() {
     let gate = Gate::closed();
     let f = Fixture::new(Script::SpawnChild(gate.clone())).await;
@@ -501,5 +463,30 @@ async fn clear_stops_forwarding_the_old_root_to_the_caller() {
     caller.assert_silent(Duration::from_millis(200)).await;
     drop(probe);
     caller.hang_up().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_that_stops_while_followed_sends_closed() {
+    let f = Fixture::new(instant("hi")).await;
+    let (mut client, id) = f.open(OpenStart::New).await;
+    client.attach_snapshot(id).await;
+    let probe = f.probe(id).await;
+
+    // Both seats are held, so only the stop ends the root.
+    probe
+        .send(crate::agent::protocol::Command::Shutdown)
+        .unwrap();
+
+    // Whatever the root sent before it stopped, the stream ends with `Closed`.
+    loop {
+        let (from, update) = client.next_update().await;
+        assert_eq!(from, id);
+        if matches!(update, Update::Closed) {
+            break;
+        }
+    }
+    drop(probe);
+    client.leave().await;
     f.settle().await;
 }

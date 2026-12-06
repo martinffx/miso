@@ -204,12 +204,20 @@ impl LiveState {
         }
     }
 
-    /// Records an error against a child the root knows; an unknown child has nowhere to show it.
+    /// Records an error against a child the root knows and settles the listed copy's delegation
+    /// as Failed with it, so an unsettled child no longer holds the root live; an unknown child
+    /// has nowhere to show it. A copy that already settled keeps its outcome.
     pub(crate) fn fail_child(&mut self, id: Uuid, error: AgentError) {
         let Some(index) = self.children.iter().position(|(known, _)| *known == id) else {
             return;
         };
         let child = &mut self.children[index].1;
+        let outcome = RunOutcome::Failed {
+            error: error.to_string(),
+            incomplete_response: String::new(),
+        };
+        // A refusal means the copy is already settled, which is the state wanted.
+        let _ = crate::agent::types::apply_decider(child, |s| s.settle_delegation(outcome));
         child.live_mut().set_error(error);
     }
 

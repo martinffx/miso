@@ -1,8 +1,11 @@
 use super::*;
-use crate::agent::protocol::{Action, Reply, ReplySender};
+use crate::agent::protocol::{Action, Decision, Reply, ReplySender};
+use crate::agent::types::{Effort, ResultDeliveryState, Session, Turn, TurnStatus, UserTurnStatus};
+use crate::config::{EnvLock, ModelId, SavedDefaults, SettingKey};
 use crate::daemon::test_support::{
     Fixture, Gate, Script, answered, eventually, instant, snapshot, until_session,
 };
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 impl Fixture {
@@ -40,19 +43,28 @@ impl Drop for ClosingHold {
     }
 }
 
-async fn submit(attached: &Attached, text: &str) -> Reply {
+/// Sends `action` to the root and returns where its reply will arrive.
+fn queue(attached: &Attached, action: Action) -> tokio::sync::oneshot::Receiver<Reply> {
     let (reply, answered) = ReplySender::channel();
     let sent = attached.send(Command::Request {
         request_id: Uuid::new_v4(),
         session_id: attached.session_id(),
         reply,
-        action: Action::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: text.into(),
-        },
+        action,
     });
     assert!(sent.is_ok(), "the root's loop takes the request");
-    answered.await.unwrap()
+    answered
+}
+
+fn submission(text: &str) -> Action {
+    Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: text.into(),
+    }
+}
+
+async fn submit(attached: &Attached, text: &str) -> Reply {
+    queue(attached, submission(text)).await.unwrap()
 }
 
 /// A turn is out with the provider, or about to be.
@@ -65,7 +77,7 @@ fn working(session: &Session) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_running_root_is_resumed_from_a_second_connection() {
+async fn a_running_root_is_resumed_by_a_second_client() {
     let f = Fixture::new(instant("first answer")).await;
     let first = f.open_root(OpenStart::New).await;
     let id = first.session_id();
@@ -78,7 +90,7 @@ async fn a_running_root_is_resumed_from_a_second_connection() {
     let second = f.open_root(OpenStart::Resume { id }).await;
 
     assert_eq!(second.session_id(), id);
-    assert_eq!(f.roots(), [id], "one root serves both connections");
+    assert_eq!(f.roots(), [id], "one root serves both Clients");
     assert_eq!(
         second.context().origin.workspace_root(),
         f.launch(),
@@ -167,7 +179,7 @@ async fn a_root_parked_on_an_approval_with_no_client_stops() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn new_leaves_the_other_client_on_the_old_session() {
+async fn clear_leaves_the_other_client_on_the_old_session() {
     let f = Fixture::new(Script::Text {
         text: "old turn done",
         delay: Duration::from_millis(500),
@@ -190,6 +202,39 @@ async fn new_leaves_the_other_client_on_the_old_session() {
     drop(caller);
     eventually("the abandoned fresh root stops", || f.roots() == [old]).await;
     drop(other);
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clear_by_the_only_client_stops_the_old_roots_turn_and_child() {
+    let f = Fixture::new(Script::BackgroundChild {
+        child: Duration::from_secs(4),
+        continuation: Duration::from_secs(4),
+    })
+    .await;
+    let mut caller = f.open_root(OpenStart::New).await;
+    let old = caller.session_id();
+    submit(&caller, "delegate").await;
+    // The root's own turn is streaming on while its child runs.
+    until_session(&caller, |session| {
+        spawned_child(session).is_some() && child_running(session)
+    })
+    .await;
+
+    caller.start_new().await.unwrap();
+
+    assert_ne!(caller.session_id(), old, "the caller has a fresh Session");
+    eventually("the old root stops", || f.roots() == [caller.session_id()]).await;
+    let reopened = f.open_root(OpenStart::Resume { id: old }).await;
+    let session = snapshot(&reopened).await;
+    assert!(
+        !answered(&session, "root answer"),
+        "the old turn did not run on: {:?}",
+        session.turns()
+    );
+    assert!(session.last_turn_interrupted(), "the turn stopped");
+    assert!(!child_running(&session), "the child is not left running");
+    drop((reopened, caller));
     f.settle().await;
 }
 
@@ -325,4 +370,251 @@ fn spawned_child(session: &Session) -> Option<Uuid> {
                 _ => None,
             })
     })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clear_starts_the_fresh_session_in_the_sessions_origin() {
+    let f = Fixture::new(instant("hi")).await;
+    let (_repo, a, b) = crate::project::test_git::repo_with_worktree();
+    let (a, b) = (a.canonicalize().unwrap(), b.canonicalize().unwrap());
+    let env = || ClientEnv::from_vars([("SHELL", "/bin/sh")]);
+    let first = f
+        .registry
+        .open(OpenStart::New, a.clone(), env())
+        .await
+        .unwrap();
+    let id = first.session_id();
+    // Joins the live root, whose context stays the one it started with.
+    let mut from_b = f
+        .registry
+        .open(OpenStart::Resume { id }, b, env())
+        .await
+        .unwrap();
+
+    from_b.start_new().await.unwrap();
+
+    assert_ne!(from_b.session_id(), id);
+    let origin = &from_b.context().origin;
+    assert_eq!(origin.workspace_root(), a);
+    assert_eq!(origin.launch_directory(), a);
+    drop((first, from_b));
+    f.settle().await;
+}
+
+/// Drops the only Client and waits for the root to stop, then reopens it from its log.
+async fn reopened_after_the_last_client_leaves(f: &Fixture, root: Attached) -> Session {
+    let id = root.session_id();
+    drop(root);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(f.roots(), [id], "the work in flight holds the root live");
+    eventually("the root stops", || f.roots().is_empty()).await;
+    let reopened = f.open_root(OpenStart::Resume { id }).await;
+    let session = snapshot(&reopened).await;
+    drop(reopened);
+    session
+}
+
+/// The child's result was delivered, and the root answered it afterwards.
+fn result_delivered_and_answered(session: &Session) -> bool {
+    let turns = session.turns();
+    turns
+        .iter()
+        .position(|turn| {
+            matches!(
+                &**turn,
+                Turn::DelegatedResult(result)
+                    if result.attribution().delivery == ResultDeliveryState::Accepted
+            )
+        })
+        .is_some_and(|accepted| {
+            turns.iter().skip(accepted + 1).any(|turn| {
+                turn.as_assistant().is_some_and(|assistant| {
+                    assistant.status() == TurnStatus::Finalized
+                        && assistant.response_text().contains("root answer")
+                })
+            })
+        })
+}
+
+fn child_running(session: &Session) -> bool {
+    session
+        .live()
+        .children()
+        .iter()
+        .any(|(_, child)| child.delegation().is_some_and(|run| !run.is_settled()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_client_leaving_while_a_child_runs_lets_the_root_answer_its_result() {
+    let f = Fixture::new(Script::BackgroundChild {
+        child: Duration::from_millis(1500),
+        continuation: Duration::from_millis(300),
+    })
+    .await;
+    let root = f.open_root(OpenStart::New).await;
+    submit(&root, "delegate").await;
+    // The root has answered and sits idle while its child still runs.
+    until_session(&root, |session| {
+        answered(session, "root answer") && child_running(session)
+    })
+    .await;
+
+    let session = reopened_after_the_last_client_leaves(&f, root).await;
+
+    assert!(
+        result_delivered_and_answered(&session),
+        "the root answered the child's result: {:?}",
+        session.turns()
+    );
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_arriving_while_the_root_streams_after_its_last_client_left_is_answered() {
+    let f = Fixture::new(Script::BackgroundChild {
+        child: Duration::from_millis(500),
+        continuation: Duration::from_millis(1500),
+    })
+    .await;
+    let root = f.open_root(OpenStart::New).await;
+    submit(&root, "delegate").await;
+    // The child is spawned and the root's own turn is streaming on.
+    until_session(&root, |session| spawned_child(session).is_some()).await;
+
+    let session = reopened_after_the_last_client_leaves(&f, root).await;
+
+    assert!(
+        result_delivered_and_answered(&session),
+        "the root answered the child's result: {:?}",
+        session.turns()
+    );
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_tool_keeps_a_root_with_no_client_live_until_it_finishes() {
+    let f = Fixture::new(Script::HeldShell).await;
+    let root = f.open_root(OpenStart::New).await;
+    let id = root.session_id();
+    submit(&root, "run it").await;
+    let parked = until_session(&root, |session| !session.awaiting_approvals().is_empty()).await;
+    let approved = queue(
+        &root,
+        Action::ToolApproval {
+            tool_item_id: parked.awaiting_approvals()[0].id(),
+            decision: Decision::Approve { note: None },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(approved, Reply::Accepted { .. }), "{approved:?}");
+    until_session(&root, |session| !session.live().tool_progress().is_empty()).await;
+
+    drop(root);
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(f.roots(), [id], "the running tool holds the root");
+    std::fs::write(f.launch().join("release"), "").unwrap();
+    eventually("the root stops", || f.roots().is_empty()).await;
+    let reopened = f.open_root(OpenStart::Resume { id }).await;
+    assert!(
+        answered(&snapshot(&reopened).await, "done"),
+        "the turn ran on after the tool ended"
+    );
+    drop(reopened);
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_queued_as_the_last_client_leaves_is_served() {
+    let f = Fixture::new(instant("served")).await;
+    let root = f.open_root(OpenStart::New).await;
+    let id = root.session_id();
+    let reply = queue(&root, submission("hello"));
+
+    drop(root);
+
+    let reply = reply.await.expect("the request is answered, not dropped");
+    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    eventually("the root stops", || f.roots().is_empty()).await;
+    let reopened = f.open_root(OpenStart::Resume { id }).await;
+    assert!(
+        answered(&snapshot(&reopened).await, "served"),
+        "the turn the request began ran to its end"
+    );
+    drop(reopened);
+    f.settle().await;
+}
+
+/// Saves `change` to the Saved Defaults through the config owner, as a root's save would.
+fn save_defaults(f: &Fixture, key: SettingKey, change: impl FnOnce(&mut SavedDefaults)) {
+    let owner = f.registry.0.host.config_owner().clone();
+    let mut saved = (*owner.follow().current().saved).clone();
+    change(&mut saved);
+    owner.save(key, || Ok(saved));
+}
+
+fn o3_mini() -> ModelId {
+    "openai/o3-mini".parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_save_through_the_config_owner_reaches_the_next_new_root() {
+    let f = Fixture::new(instant("ok")).await;
+    save_defaults(&f, SettingKey::Mode, |saved| saved.mode = "plan".into());
+    save_defaults(&f, SettingKey::Model, |saved| saved.model = o3_mini());
+    save_defaults(&f, SettingKey::ReasoningEffort, |saved| {
+        saved.reasoning_effort = Some(Effort::High);
+    });
+
+    let attached = f.open_root(OpenStart::New).await;
+
+    let session = until_session(&attached, |session| session.live().mode() == "plan").await;
+    assert_eq!(session.settings().model, o3_mini());
+    assert_eq!(session.settings().reasoning_effort, Some(Effort::High));
+}
+
+#[tokio::test]
+async fn clear_starts_the_fresh_root_from_the_current_saved_defaults() {
+    let f = Fixture::new(instant("ok")).await;
+    let mut attached = f.open_root(OpenStart::New).await;
+    save_defaults(&f, SettingKey::Mode, |saved| saved.mode = "plan".into());
+    save_defaults(&f, SettingKey::Model, |saved| saved.model = o3_mini());
+
+    attached.start_new().await.unwrap();
+
+    let session = until_session(&attached, |session| session.live().mode() == "plan").await;
+    assert_eq!(session.settings().model, o3_mini());
+}
+
+#[tokio::test]
+async fn an_env_lock_still_wins_over_a_saved_value_for_a_new_root() {
+    let locks = BTreeMap::from([
+        (
+            SettingKey::Model,
+            EnvLock {
+                var: "MISO_MODEL",
+                value: "openai/gpt-5".into(),
+            },
+        ),
+        (
+            SettingKey::ReasoningEffort,
+            EnvLock {
+                var: "MISO_REASONING_EFFORT",
+                value: "low".into(),
+            },
+        ),
+    ]);
+    let f = Fixture::with_env_locks(instant("ok"), locks).await;
+    save_defaults(&f, SettingKey::Model, |saved| saved.model = o3_mini());
+    save_defaults(&f, SettingKey::ReasoningEffort, |saved| {
+        saved.reasoning_effort = Some(Effort::High);
+    });
+    save_defaults(&f, SettingKey::Mode, |saved| saved.mode = "plan".into());
+
+    let attached = f.open_root(OpenStart::New).await;
+
+    let session = until_session(&attached, |session| session.live().mode() == "plan").await;
+    assert_eq!(session.settings().model, "openai/gpt-5".parse().unwrap());
+    assert_eq!(session.settings().reasoning_effort, Some(Effort::Low));
 }

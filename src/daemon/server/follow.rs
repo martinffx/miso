@@ -5,23 +5,21 @@
 //! feeds the order that matters is kept by hand: a child's `Committed` lines follow the root's
 //! `ChildStarted`, and its last updates come before the root's `ChildEnded`. The root announces a
 //! child's end only after the child wrote its last line, so everything the child will ever send
-//! is already queued on its feed by then: the Server reads what is queued and stops, without
-//! waiting for the feed to close.
+//! is already queued on its feed by then, and the feed closes by itself when the child's Live
+//! Session drops: the Server holds the root's `ChildEnded` until the child's feed reads `Closed`.
 //!
 //! The root's feed ends: `Closed`, and nothing more is followed. Any feed falls behind, or a
 //! child cannot be caught up: `Lagged`, and nothing more is followed, because the Client attaches
 //! again and starts from a snapshot of the root and every child together. `Lagged` always names
 //! the root, the Session the Client attaches again, whichever feed fell behind. A child's feed
-//! ends or is drained: that child is no longer followed, and no `Closed` is sent, because the
+//! ends: that child is no longer followed, and no `Closed` is sent, because the
 //! root's `ChildEnded` already says so.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 
 use futures::stream::{FuturesUnordered, StreamExt};
-use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::attach::{attach_snapshot, live_changes, progress};
@@ -43,8 +41,6 @@ enum Read {
     Closed,
     /// The Server fell behind and missed updates.
     Lagged,
-    /// A child that ended has nothing queued any more.
-    Drained,
 }
 
 /// What a finished read or catch-up hands back to the follow.
@@ -65,7 +61,7 @@ struct Caught {
     attachment: Option<Attachment>,
 }
 
-/// The root's feed, parked until an ended child's queued updates have been sent, so that they
+/// The root's feed, parked until an ended child's feed has closed and its updates have been sent, so that they
 /// come before the root's `ChildEnded`.
 struct Held {
     child: Uuid,
@@ -80,9 +76,8 @@ pub(super) struct Follow {
     /// Messages ready to send, in order.
     outbox: VecDeque<ServerMessage>,
     pending: FuturesUnordered<Pending>,
-    /// The children still followed, joining or attached, each with the signal that tells its
-    /// reads to stop once nothing more is queued.
-    running: HashMap<Uuid, Arc<Notify>>,
+    /// The children still followed, joining or attached.
+    running: HashSet<Uuid>,
     held: Option<Held>,
 }
 
@@ -94,7 +89,7 @@ impl Follow {
             store,
             outbox: VecDeque::new(),
             pending: FuturesUnordered::new(),
-            running: HashMap::new(),
+            running: HashSet::new(),
             held: None,
         }
     }
@@ -114,26 +109,15 @@ impl Follow {
     /// Follows the feed `attachment` started, of the root or of a running child.
     pub(super) fn watch(&mut self, attachment: Attachment) {
         if attachment.session_id != self.root {
-            self.running
-                .entry(attachment.session_id)
-                .or_insert_with(|| Arc::new(Notify::new()));
+            self.running.insert(attachment.session_id);
         }
         self.read(attachment);
     }
 
     fn read(&mut self, mut attachment: Attachment) {
         let id = attachment.session_id;
-        let drain = self.running.get(&id).cloned();
         self.pending.push(Box::pin(async move {
-            let read = match drain {
-                None => attachment.recv().await.into(),
-                // Queued updates first: the signal only ends a read that has none.
-                Some(drain) => tokio::select! {
-                    biased;
-                    read = attachment.recv() => read.into(),
-                    () = drain.notified() => Read::Drained,
-                },
-            };
+            let read = attachment.recv().await.into();
             Step::Feed {
                 id,
                 attachment,
@@ -176,7 +160,7 @@ impl Follow {
             } => match read {
                 Read::Lagged => self.stop_with(Update::Lagged),
                 Read::Closed if id == self.root => self.stop_with(Update::Closed),
-                Read::Closed | Read::Drained => self.child_done(id),
+                Read::Closed => self.child_done(id),
                 Read::Update(update) => self.forward(id, attachment, update),
             },
         }
@@ -197,11 +181,10 @@ impl Follow {
             session_id: id,
             update: wire(update),
         };
-        match ended.and_then(|child| self.running.get(&child).map(|drain| (child, drain))) {
-            // The child's last updates are queued ahead of this one: have its reads send them,
-            // then this.
-            Some((child, drain)) => {
-                drain.notify_one();
+        match ended.filter(|child| self.running.contains(child)) {
+            // The child's last updates are queued ahead of this one: its reads send them until
+            // its feed closes, then this.
+            Some(child) => {
                 self.held = Some(Held {
                     child,
                     ended: message,
@@ -217,10 +200,9 @@ impl Follow {
 
     /// Catches up on a child the root has announced, and follows it if it is still running.
     fn join(&mut self, child: Uuid) {
-        if self.running.contains_key(&child) {
+        if !self.running.insert(child) {
             return;
         }
-        self.running.insert(child, Arc::new(Notify::new()));
         let (feed, store, root) = (self.children.get(child), self.store.clone(), self.root);
         self.pending.push(Box::pin(async move {
             Step::Joined {
@@ -298,7 +280,9 @@ impl From<Result<Option<SessionUpdate>, Lagged>> for Read {
     }
 }
 
-/// What a running or finished child has logged so far, and its feed if it is still running;
+// review-decision: a child's Live Changes emitted before its ChildStarted reaches the Server (its first Mode, an early Error) are not replayed on catch-up — nothing reads a child's live state today, and a child's failure also arrives as ChildEnded{Failed}. Reconsider if the UI shows a child's mode or error.
+/// What a running or finished child has logged so far, and its feed if it is still running (its
+/// log is read only when it has no feed, so it has finished);
 /// `None` when it can be neither followed nor read, which the Client recovers from by attaching
 /// again.
 async fn catch_up(
@@ -307,23 +291,27 @@ async fn catch_up(
     root: Uuid,
     child: Uuid,
 ) -> Option<Caught> {
+    // A child with a feed is running: its log is not its end, so a failed attach is not a
+    // finished child.
     if let Some(feed) = feed {
-        match feed.attach(Some(0)).await {
-            Ok(mut attachment) => {
-                // Every seq is after 0, so a feed always answers with lines, never a snapshot.
-                return match take_start(&mut attachment) {
-                    Start::Events(lines) => Some(Caught {
-                        lines,
-                        attachment: Some(attachment),
-                    }),
-                    Start::Snapshot { .. } => {
-                        tracing::error!(%child, "a child's feed answered from 0 with a snapshot");
-                        None
-                    }
-                };
+        let mut attachment = match feed.attach(Some(0)).await {
+            Ok(attachment) => attachment,
+            Err(error) => {
+                tracing::warn!(%child, %error, "could not follow a child's feed");
+                return None;
             }
-            Err(error) => tracing::warn!(%child, %error, "could not follow a child's feed"),
-        }
+        };
+        // Every seq is after 0, so a feed always answers with lines, never a snapshot.
+        return match take_start(&mut attachment) {
+            Start::Events(lines) => Some(Caught {
+                lines,
+                attachment: Some(attachment),
+            }),
+            Start::Snapshot { .. } => {
+                tracing::error!(%child, "a child's feed answered from 0 with a snapshot");
+                None
+            }
+        };
     }
     match finished_lines(store, root, child).await {
         Ok(lines) => Some(Caught {
@@ -395,6 +383,55 @@ mod tests {
 
         // No feed, and no Session Log on disk to fall back to.
         follow.join(Uuid::new_v4());
+
+        let message = follow.next().await;
+        assert!(
+            matches!(
+                message,
+                Some(ServerMessage::SessionUpdate {
+                    session_id,
+                    update: Update::Lagged
+                }) if session_id == root
+            ),
+            "{message:?}"
+        );
+        assert!(follow.next().await.is_none(), "nothing more is followed");
+    }
+
+    #[tokio::test]
+    async fn a_child_whose_feed_cannot_attach_ends_the_follow_with_lagged_even_with_a_readable_log()
+    {
+        use crate::agent::types::{
+            AssignmentProvenance, DelegatedAssignment, DelegationMetadata, Session,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let root = Uuid::new_v4();
+        let session = Session::delegated_from(
+            Session::default(),
+            DelegationMetadata::new(
+                root,
+                "spawn-1".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "Inspect the code".into(),
+                },
+                "Inspection".into(),
+            ),
+        );
+        let child = session.id();
+        let (live, _view) = LiveSession::start_child(store.clone(), session).unwrap();
+        let feed = live.feed_handle();
+        // A closed Live Session has released its flusher, so its feed can no longer read lines,
+        // while its log stays readable on disk.
+        live.close().await;
+        let children = ChildFeeds::default();
+        children.insert(child, feed);
+        let mut follow = Follow::new(root, children, store);
+
+        follow.join(child);
 
         let message = follow.next().await;
         assert!(

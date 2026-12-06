@@ -20,6 +20,31 @@ use crate::agent::types::event::{LiveDelta, SessionDraft};
 use crate::agent::types::{ItemId, LiveChange, Session, ToolItemStatus, TurnId, UserTurnStatus};
 use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation};
 
+/// Whether a turn is in progress, as the calling stage knows it. Background
+/// children do not count: they never hold the loop's provider.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TurnActivity {
+    Idle,
+    Running,
+}
+
+impl TurnActivity {
+    /// Running while a provider stream, tool, approval, question or file-reference
+    /// read belongs to the current turn. A drained call stage left behind by a
+    /// finished stream is not activity: the open turn and the scheduler say so.
+    pub(super) fn of(session: &Session, work: &Work, call: &ProviderCall) -> Self {
+        if work.is_idle()
+            && !work.is_materializing()
+            && !session.has_active_assistant_turn()
+            && call.stage() != CallStage::Streaming
+        {
+            Self::Idle
+        } else {
+            Self::Running
+        }
+    }
+}
+
 /// Where a loop stops its work, and so which recovery follows the drain.
 pub(super) enum StopPoint {
     /// Cancel in `stage`. The idle stage drains only if a turn or read is in flight.

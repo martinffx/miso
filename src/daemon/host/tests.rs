@@ -32,6 +32,10 @@ impl Fixture {
     }
 
     fn startup(&self, launch: &Path, env: ClientEnv) -> Startup {
+        self.startup_as(launch, env, StartupSessionMode::New)
+    }
+
+    fn startup_as(&self, launch: &Path, env: ClientEnv, mode: StartupSessionMode) -> Startup {
         crate::startup::resolve_startup(
             self.tmp.path().join("state"),
             &UserPaths {
@@ -41,7 +45,7 @@ impl Fixture {
             env,
             &ToolLimits::default(),
             launch,
-            StartupSessionMode::New,
+            mode,
         )
         .unwrap()
     }
@@ -54,14 +58,27 @@ impl Fixture {
             config,
             prompt_modes: PromptModeRegistry::built_in(),
             auth_path: self.tmp.path().join("auth.json"),
-            config_state: ConfigState::for_test(Default::default(), &self.config_path()),
+            config_state: saved_as(config, &self.config_path()),
             provider: provider.clone(),
         });
         (host, provider)
     }
 }
 
-use crate::config::ToolLimits;
+use crate::config::{SavedDefaults, ToolLimits};
+
+/// A config state whose Saved Defaults hold `config`'s mode, limits, read roots and shell rules.
+fn saved_as(config: &Config, path: &Path) -> ConfigState {
+    let mut state = ConfigState::for_test(Default::default(), path);
+    state.saved = Arc::new(SavedDefaults {
+        mode: config.mode.clone(),
+        tool_limits: config.tools.limits.clone(),
+        read_roots: config.permissions.read_roots.clone(),
+        shell_rules: config.permissions.shell.clone(),
+        ..(*state.saved).clone()
+    });
+    state
+}
 
 fn sh() -> ClientEnv {
     ClientEnv::from_vars([("SHELL", "/bin/sh")])
@@ -93,11 +110,11 @@ async fn a_config_save_in_one_root_is_seen_by_another() {
         )
         .unwrap();
     let first_id = first.live_session.session().id();
-    assert_eq!(theme(&second.view.observe()).as_deref(), Some("default"));
     let (first_tx, first_rx) = tokio::sync::mpsc::unbounded_channel();
     let (second_tx, second_rx) = tokio::sync::mpsc::unbounded_channel();
     let (mut first_view, first_task) = first.spawn(first_rx);
     let (mut second_view, second_task) = second.spawn(second_rx);
+    assert_eq!(theme(&second_view.observe()).as_deref(), Some("default"));
 
     first_tx
         .send(Command::request(
@@ -222,4 +239,86 @@ fn read_roots_expand_tilde_from_each_sessions_client_environment() {
     };
     assert_eq!(paths(&a), [home_a.join("notes")]);
     assert_eq!(paths(&b), [home_b.join("notes")]);
+}
+
+/// Runs the `read` tool of `root` on `path` and returns its text.
+async fn read_through(root: &Root, path: &str) -> String {
+    let registry = root.tool_registry().unwrap();
+    let arguments = serde_json::json!({ "path": path });
+    let tool = registry.lookup("read", &arguments, "code").unwrap();
+    let (context, mut runtime) = crate::tool::ToolContext::channel(uuid::Uuid::new_v4());
+    let task = tokio::spawn(async move { tool.execute(arguments, context).await });
+    runtime
+        .requests
+        .recv()
+        .await
+        .unwrap()
+        .decision
+        .send(Ok(()))
+        .unwrap();
+    task.await.unwrap().unwrap().text
+}
+
+#[tokio::test]
+async fn a_roots_tools_run_in_the_context_workspace_root() {
+    let f = Fixture::new();
+    let work = f.launch("work");
+    crate::project::test_git::git(&work, &["init", "-q"]);
+    std::fs::write(work.join("marker.txt"), "marker").unwrap();
+    let (host, provider) = f.host(&Config::default());
+    let root = host
+        .start_root(
+            f.startup(&f.launch("work/nested"), sh()),
+            CallSettings::default(),
+            provider,
+        )
+        .unwrap();
+
+    assert_eq!(read_through(&root, "marker.txt").await, "1: marker");
+}
+
+#[tokio::test]
+async fn a_resumed_session_runs_in_its_stored_root_not_the_launch_directory() {
+    let f = Fixture::new();
+    let (_repo, a, b) = crate::project::test_git::repo_with_worktree();
+    std::fs::write(a.join("only-in-a.txt"), "from a").unwrap();
+    let (created_store, created_target, _) =
+        f.startup_as(&a, sh(), StartupSessionMode::New).into_parts();
+    let (mut live, _view) =
+        crate::agent::live_session::LiveSession::start(created_store, created_target.session)
+            .unwrap();
+    live.change(|draft| crate::agent::live_session::add_turn(draft, "hi"));
+    live.flush().await.unwrap();
+    let id = live.session().id();
+    drop(live);
+    let (host, provider) = f.host(&Config::default());
+
+    let root = host
+        .start_root(
+            f.startup_as(&b, sh(), StartupSessionMode::Resume(id)),
+            CallSettings::default(),
+            provider,
+        )
+        .unwrap();
+
+    assert_eq!(root.context.origin.workspace_root(), a);
+    assert_eq!(read_through(&root, "only-in-a.txt").await, "1: from a");
+}
+
+#[tokio::test]
+async fn a_roots_tools_take_the_configs_limits() {
+    let f = Fixture::new();
+    let work = f.launch("work");
+    std::fs::write(work.join("two.txt"), "line one\nline two\n").unwrap();
+    let mut config = Config::default();
+    config.tools.limits.read_lines = std::num::NonZeroUsize::new(1).unwrap();
+    let (host, provider) = f.host(&config);
+    let root = host
+        .start_root(f.startup(&work, sh()), CallSettings::default(), provider)
+        .unwrap();
+
+    let text = read_through(&root, "two.txt").await;
+
+    assert!(text.contains("line one"), "{text}");
+    assert!(!text.contains("line two"), "{text}");
 }
