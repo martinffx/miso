@@ -470,14 +470,16 @@ async fn clear_stops_forwarding_the_old_root_to_the_caller() {
     .await;
     let (mut caller, old) = f.open(OpenStart::New).await;
     caller.attach_snapshot(old).await;
+    // A second seat, taken before the /clear: the caller's leaving does not stop the old
+    // root, so it keeps running its turn while the caller is no longer following it.
+    let probe = f.probe(old).await;
     caller.submit(old, "work").await;
 
     let reply = caller.submit(old, "/clear").await;
 
     assert!(matches!(outcome(&reply), Some(Outcome::NewSession { .. })));
-    // What the old root sent before the reply is already read; its turn still has to finish.
+    // What the old root sent before the reply is already read; its turn finishes unheard.
     caller.updates.clear();
-    let probe = f.probe(old).await;
     until_session(&probe, |session| answered(session, "old turn done")).await;
     caller.assert_silent(Duration::from_millis(200)).await;
     drop(probe);
