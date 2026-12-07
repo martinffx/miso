@@ -272,7 +272,7 @@ fn run() -> std::io::Result<()> {
     ) && miso::daemon::is_running()?
     {
         return Err(std::io::Error::other(
-            "a Miso daemon is running and keeps its credentials until it exits, 5 minutes after the last miso quits; run this again then",
+            "a Miso daemon is running and keeps its credentials until it exits; run /restart or quit every miso, then run this again",
         ));
     }
     match command {
