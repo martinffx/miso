@@ -19,6 +19,9 @@
 //! `git` probes the root's Workspace Root and answers the Git Snapshot, or none when the probe
 //! timed out. The answer is owed like a request's reply, so a slow probe holds up nothing.
 //!
+//! `shutdown` is answered, and then the Daemon is told to stop as a signal stops it
+//! (`Server::shutdown_requested`).
+//!
 //! `/clear` is the one request the Server answers itself: the root is shared, so resetting it in
 //! place would detach every Client. The caller moves to a fresh root instead (US-5a).
 
@@ -28,10 +31,12 @@ use std::io;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::stream::{FuturesUnordered, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use self::follow::Follow;
@@ -60,15 +65,26 @@ mod read;
 /// the Server hold an unbounded number of waiting requests.
 const MAX_IN_FLIGHT: usize = 256;
 
-/// Serves Clients over the root Sessions of a registry. Clones share the registry.
+/// Serves Clients over the root Sessions of a registry. Clones share the registry and the
+/// shutdown a Client may ask for.
 #[derive(Clone)]
 pub(crate) struct Server {
     registry: SessionRegistry,
+    shutdown: Arc<Notify>,
 }
 
 impl Server {
     pub(crate) fn new(registry: SessionRegistry) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            shutdown: Arc::default(),
+        }
+    }
+
+    /// Completes once a Client has asked to shut the Daemon down and its answer is written. The
+    /// Daemon then stops as a signal stops it.
+    pub(crate) async fn shutdown_requested(&self) {
+        self.shutdown.notified().await;
     }
 
     /// Serves one Client until it ends the stream (`Ok`) or the stream fails. A line that is
@@ -104,6 +120,11 @@ impl Server {
             if let Some(response) = response {
                 writer.send(&response).await?;
             }
+            if serving.shutdown_asked {
+                // The answer is written: the Daemon may go.
+                self.shutdown.notify_one();
+                serving.shutdown_asked = false;
+            }
         }
     }
 }
@@ -130,6 +151,8 @@ struct Serving<'a> {
     pending: FuturesUnordered<Answer>,
     /// The root and children the Client attached to, if it has.
     follow: Option<Follow>,
+    /// The Client asked for `shutdown` and its answer is not yet written.
+    shutdown_asked: bool,
 }
 
 impl<'a> Serving<'a> {
@@ -140,6 +163,7 @@ impl<'a> Serving<'a> {
             answered: HashMap::new(),
             pending: FuturesUnordered::new(),
             follow: None,
+            shutdown_asked: false,
         }
     }
 
@@ -156,6 +180,7 @@ impl<'a> Serving<'a> {
                 Err(error) => Err(error),
             },
             ClientCall::Git(params) => return self.git(id, params.session_id),
+            ClientCall::Shutdown(_) => self.shutdown(),
         };
         Some(match result {
             Ok(result) => ServerMessage::ok(id, result),
@@ -170,6 +195,16 @@ impl<'a> Serving<'a> {
             self.stage = Stage::Greeted;
         }
         ServerResult::Hello(HelloResult::ours())
+    }
+
+    /// Answers, and has `serve` tell the Daemon to stop once the answer is written. Running turns
+    /// are recovered on the next open, as after any stop.
+    fn shutdown(&mut self) -> Result<ServerResult, RpcError> {
+        if matches!(self.stage, Stage::Fresh) {
+            return Err(hello_first());
+        }
+        self.shutdown_asked = true;
+        Ok(ServerResult::Shutdown)
     }
 
     /// Opens a root and holds it for this Client. A second `open` moves the Client to the

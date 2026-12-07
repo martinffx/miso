@@ -32,7 +32,7 @@ use crate::git_snapshot::GitSnapshot;
 use crate::identity::Same;
 use crate::protocol::{
     AttachParams, ClientCall, ClientMessage, FilesParams, GitParams, OpenParams, OpenStart,
-    RequestParams, RpcError, ServerMessage, ServerResult, Snapshot, Update,
+    RequestParams, RpcError, ServerMessage, ServerResult, ShutdownParams, Snapshot, Update,
 };
 use crate::session_store::log::{LogLine, Seq};
 use std::collections::{HashMap, HashSet};
@@ -263,6 +263,15 @@ impl Remote {
         }
     }
 
+    /// Asks the Daemon to shut down. Its answer needs no one: the connection then drops, and the
+    /// reconnect that follows starts the next Daemon.
+    pub(super) fn shutdown(&mut self) {
+        let call = ClientCall::Shutdown(ShutdownParams {});
+        if !self.send_call(Uuid::new_v4(), call) {
+            tracing::warn!("could not ask the daemon to shut down");
+        }
+    }
+
     fn send_call(&self, id: RequestId, call: ClientCall) -> bool {
         self.connection.send(&ClientMessage { id, call }).is_ok()
     }
@@ -358,6 +367,7 @@ impl Remote {
             | ServerResult::Snapshot(_)
             | ServerResult::Hello(_)
             | ServerResult::Detached
+            | ServerResult::Shutdown
             | ServerResult::Files(_)
             | ServerResult::Git(_) => {}
         }

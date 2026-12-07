@@ -2,9 +2,9 @@
 //! Server.
 //!
 //! One Daemon runs per runtime directory, held by an exclusive lock for the process's life. Every
-//! stop is a crash (ADR-0015): a signal ends the process with no drain, and a socket it leaves
-//! behind is replaced by the next Daemon, which holds the lock and so knows nobody serves it. The
-//! one orderly exit is idleness: no Client connected and no root live, for the grace period. A
+//! stop is a crash (ADR-0015): a signal, or a Client's `shutdown`, ends the process with no
+//! drain, and a socket it leaves behind is replaced by the next Daemon, which holds the lock and
+//! so knows nobody serves it. The one orderly exit is idleness: no Client connected and no root live, for the grace period. A
 //! root is live while a Client holds it or work executes, because a root with neither closes
 //! itself (a call parked on an approval or a question is not executing), so the Daemon reads
 //! "nothing executing" as an empty `SessionRegistry::live_roots`.
@@ -46,7 +46,7 @@ pub(crate) const SOCKET_FILE: &str = "daemon.sock";
 pub enum Stop {
     /// No Client and nothing executing for the grace period.
     Idle,
-    /// SIGTERM or SIGHUP, with its number.
+    /// SIGTERM or SIGHUP, with its number. A Client's `shutdown` stops as SIGTERM does.
     Signal(i32),
 }
 
@@ -170,6 +170,10 @@ pub(crate) async fn run(
             },
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
             _ = poll.tick() => {}
+            _ = server.shutdown_requested() => {
+                tracing::info!("a Client asked the daemon to shut down");
+                return Ok(stopped_by(libc::SIGTERM));
+            }
             _ = terminate.recv() => return Ok(stopped_by(libc::SIGTERM)),
             _ = hangup.recv() => return Ok(stopped_by(libc::SIGHUP)),
         }

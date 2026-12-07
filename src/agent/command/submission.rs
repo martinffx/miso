@@ -67,6 +67,8 @@ fn builtin_for(id: SlashCommandId) -> Builtin {
         | SlashCommandId::Mode
         | SlashCommandId::Agents
         | SlashCommandId::Permissions => Builtin::ClientOnly,
+        #[cfg(feature = "daemon")]
+        SlashCommandId::Restart => Builtin::ClientOnly,
         SlashCommandId::Provider => Builtin::ChooseProvider,
         SlashCommandId::Config => Builtin::OpenConfig,
         SlashCommandId::Clear => Builtin::NewSession,

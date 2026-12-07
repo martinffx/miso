@@ -102,6 +102,10 @@ pub struct GitParams {
     pub session_id: Uuid,
 }
 
+/// Asks the Daemon to stop. It has no fields, and a peer's extra ones are ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShutdownParams {}
+
 /// The method and its params; the serde names are the JSON-RPC method names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "lowercase")]
@@ -113,11 +117,12 @@ pub enum ClientCall {
     Request(RequestParams),
     Files(FilesParams),
     Git(GitParams),
+    Shutdown(ShutdownParams),
 }
 
 impl ClientCall {
-    const METHODS: [&'static str; 7] = [
-        "hello", "open", "attach", "detach", "request", "files", "git",
+    const METHODS: [&'static str; 8] = [
+        "hello", "open", "attach", "detach", "request", "files", "git", "shutdown",
     ];
 }
 
@@ -296,6 +301,8 @@ pub enum ServerResult {
     /// The Git Snapshot of the open root's Workspace Root; `None` when the probe timed out or
     /// could not run, so the Client keeps the one it has.
     Git(Option<GitSnapshot>),
+    /// The answer to `shutdown`, sent before the Daemon exits.
+    Shutdown,
 }
 
 /// What `session/update` announces about one attached Session.

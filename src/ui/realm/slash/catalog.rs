@@ -232,6 +232,20 @@ mod tests {
     }
 
     #[test]
+    fn restart_is_listed_as_a_built_in_on_the_daemon_build_only() {
+        let root = tempfile::tempdir().unwrap();
+
+        let catalog = command_catalog(&skills(root.path()));
+
+        assert_eq!(
+            catalog.builtins.contains("restart"),
+            cfg!(feature = "daemon"),
+            "{:?}",
+            catalog.builtins
+        );
+    }
+
+    #[test]
     fn the_default_model_of_each_provider_is_one_current_catalog_entry() {
         use crate::config::{Config, ModelId, ProviderKind};
 
