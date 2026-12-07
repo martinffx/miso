@@ -226,7 +226,7 @@ async fn a_retry_with_the_same_id_gets_the_same_reply_and_acts_once() {
     let again = client.request_with(request_id, id, action.clone()).await;
 
     assert_eq!(first, again);
-    // A reconnect retries with the same id and gets the same reply from the root's index.
+    // A second stream sending the same id gets the same reply from the root's index.
     let (mut second, same) = f.open(OpenStart::Resume { id }).await;
     assert_eq!(same, id);
     let retried = second.request_with(request_id, id, action).await;

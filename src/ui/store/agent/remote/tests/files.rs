@@ -71,7 +71,8 @@ fn a_search_in_flight_when_the_connection_drops_finds_nothing() {
     rig.store.search_files();
     let call = asked(&rig);
 
-    rig.receive(Inbound::Reconnecting);
+    rig.reconnects();
+    rig.receive(Inbound::Disconnected(None));
 
     assert_eq!(rig.store.take_files(), Some(Vec::new()));
     // The answer that comes late is nobody's.

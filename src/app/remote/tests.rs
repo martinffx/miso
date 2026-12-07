@@ -8,14 +8,21 @@
 // `ClientApp::run` can end without a terminal.
 
 use super::*;
+use crate::agent::todo::{TodoItem, TodoStatus};
+use crate::agent::types::event::{SessionEvent, SessionField};
 use crate::agent::types::{LiveChange, Session};
 use crate::client::Launcher;
-use crate::client::reconnect::Backoff;
-use crate::protocol::{Catalogs, HelloResult, Incoming, Opened, ServerError, Snapshot, Update};
+use crate::protocol::{
+    Catalogs, HelloResult, Incoming, Opened, RpcError, ServerError, ServerMessage, ServerResult,
+    Snapshot, Update,
+};
 use crate::ui::store::agent::mode;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -147,15 +154,11 @@ impl FakeDaemon {
         fake
     }
 
-    fn reconnect(&self) -> Reconnect {
-        Reconnect {
+    fn target(&self) -> Target {
+        Target {
             socket: self.dir.path().join("daemon.sock"),
             launcher: Arc::new(Never),
             patience: PATIENCE,
-            backoff: Backoff {
-                first: Duration::from_millis(10),
-                cap: Duration::from_millis(40),
-            },
         }
     }
 
@@ -183,7 +186,7 @@ fn cwd() -> PathBuf {
 fn connect(daemon: &FakeDaemon, start: StartupSessionMode) -> io::Result<ClientApp> {
     let config = Config::default();
     ClientApp::connect(
-        daemon.reconnect(),
+        daemon.target(),
         ClientInputs {
             theme: crate::ui::theme::default_theme(),
             config: &config,
@@ -438,6 +441,56 @@ fn a_miso_below_the_daemons_minimum_fails_startup_with_the_reason() {
             .contains("this miso is too old for the running daemon; update miso"),
         "{error}"
     );
+}
+
+#[test]
+fn a_daemon_that_goes_away_is_reconnected_once_and_its_resumed_session_shows() {
+    let daemon = FakeDaemon::start(|index, conn| match index {
+        // The first Daemon seats the Client and is then killed.
+        0 => conn.seat(),
+        // The next one has the Session back from its log, with what happened since.
+        _ => {
+            let later = SessionEvent::SessionSet(SessionField::Todos(
+                [TodoItem {
+                    content: "after the restart".into(),
+                    status: TodoStatus::Todo,
+                }]
+                .into_iter()
+                .collect(),
+            ));
+            conn.session = conn.session.fold(&later).unwrap();
+            conn.seat();
+            conn.hold();
+        }
+    });
+    let mut app = connect(&daemon, StartupSessionMode::New).unwrap();
+
+    let deadline = Instant::now() + PATIENCE;
+    let shown = |app: &mut ClientApp| {
+        app.store.drain_inbound();
+        app.store.pin_root();
+        app.store
+            .select(|session| session.todos().len())
+            .unwrap_or_default()
+    };
+    while shown(&mut app) == 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    assert_eq!(shown(&mut app), 1, "the new Daemon's Session is shown");
+    assert!(!app.store.is_closed());
+    let calls = daemon.calls();
+    let methods: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
+    assert_eq!(
+        methods,
+        ["hello", "open", "attach", "hello", "open", "attach"]
+    );
+    assert_eq!(
+        calls[4].1["start"],
+        serde_json::json!({ "Resume": { "id": daemon.session.id() } }),
+        "it resumes the Session it was on"
+    );
+    assert_eq!(app.ended.reason(), None);
 }
 
 #[test]

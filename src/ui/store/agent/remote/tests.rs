@@ -39,6 +39,13 @@ impl Rig {
         Self { store, wire, root }
     }
 
+    /// The next reconnect succeeds with an empty Snapshot of the root.
+    fn reconnects(&self) {
+        let mut session = Session::default();
+        session.set_id_for_test(self.root);
+        self.wire.reconnects_with(Ok(snapshot(session)));
+    }
+
     /// Delivers `inbound` and runs the frame's drain and pin.
     fn receive(&mut self, inbound: Inbound) {
         self.wire.arrive(inbound);
@@ -493,38 +500,24 @@ fn another_sessions_updates_are_not_the_roots() {
 // ---- the Client's own events ----
 
 #[test]
-fn reconnecting_shows_an_error_that_the_snapshot_clears() {
+fn a_dropped_connection_connects_again_resuming_the_root_and_takes_its_snapshot() {
     let mut rig = Rig::new();
+    let mut session = Session::default().fold(&todos(&["kept"])).unwrap();
+    session.set_id_for_test(rig.root);
+    rig.wire.reconnects_with(Ok(snapshot(session)));
 
-    rig.receive(Inbound::Reconnecting);
-    assert!(rig.session().live().error().is_some());
+    rig.receive(Inbound::Disconnected(None));
+
     assert!(!rig.store.is_closed());
-
-    rig.receive(Inbound::Reconnected(Some(Box::new(snapshot({
-        let mut session = Session::default();
-        session.set_id_for_test(rig.root);
-        session
-    })))));
-    assert!(rig.session().live().error().is_none());
+    assert_eq!(todo_texts(&rig.session()), ["kept"]);
+    let reopened = rig.wire.reopened();
+    assert_eq!(reopened.len(), 1);
+    assert_eq!(reopened[0].start, OpenStart::Resume { id: rig.root });
+    assert_eq!(reopened[0].cwd, open().cwd);
 }
 
 #[test]
-fn a_reconnect_with_no_snapshot_opens_the_root_again() {
-    let mut rig = Rig::new();
-
-    rig.receive(Inbound::Reconnected(None));
-
-    assert!(matches!(
-        rig.calls().as_slice(),
-        [ClientMessage {
-            call: ClientCall::Open(_),
-            ..
-        }]
-    ));
-}
-
-#[test]
-fn a_lost_connection_shows_why_and_fails_what_was_pending() {
+fn a_request_unanswered_when_the_connection_drops_is_failed_and_not_sent_again() {
     let mut rig = Rig::new();
     assert!(
         rig.store
@@ -532,27 +525,54 @@ fn a_lost_connection_shows_why_and_fails_what_was_pending() {
             .is_some()
     );
     assert!(rig.store.cancel(None));
+    let sent = rig.calls().len();
+    rig.reconnects();
 
-    rig.receive(Inbound::Lost("the session is gone".into()));
+    rig.receive(Inbound::Disconnected(None));
 
-    assert!(rig.store.is_closed());
-    assert_eq!(
-        rig.session().live().error().map(|error| error.to_string()),
-        Some("the session is gone".into())
-    );
-    // The senders are gone, so the outcome-bearing requests settle as failed.
+    assert!(!rig.store.is_closed());
     rig.store.drain_replies();
     assert_eq!(replies_settled(rig.store.state()), 1);
+    assert_eq!(rig.calls().len(), sent, "nothing was sent again");
 }
 
 #[test]
-fn a_disconnect_ends_the_store() {
+fn a_reconnect_that_fails_ends_the_store_with_the_error() {
     let mut rig = Rig::new();
+    rig.wire
+        .reconnects_with(Err("the daemon would not start".into()));
 
     rig.receive(Inbound::Disconnected(None));
 
     assert!(rig.store.is_closed());
-    assert!(rig.session().live().error().is_some());
+    let error = rig.session().live().error().map(|error| error.to_string());
+    assert!(
+        error.is_some_and(|error| error.contains("the daemon would not start")),
+        "the error is shown"
+    );
+}
+
+#[test]
+fn a_reconnect_after_clear_resumes_the_root_the_reply_named() {
+    let mut rig = Rig::new();
+    rig.store
+        .submit("/clear".into(), SubmissionSource::Picker)
+        .unwrap();
+    let call_id = rig.calls()[0].id;
+    let new = Uuid::new_v4();
+    rig.reply(
+        call_id,
+        crate::ui::store::test_support::accepted(Outcome::NewSession {
+            session_id: Some(new),
+        }),
+    );
+    let mut session = Session::default();
+    session.set_id_for_test(new);
+    rig.wire.reconnects_with(Ok(snapshot(session)));
+
+    rig.receive(Inbound::Disconnected(None));
+
+    assert_eq!(rig.wire.reopened()[0].start, OpenStart::Resume { id: new });
 }
 
 // ---- requests and replies ----

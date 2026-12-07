@@ -9,35 +9,24 @@
 //! Session (its skills, agents, Modes, permission overview and Model, read from the Session's own
 //! Workspace Root), with the Client's own theme, Mode and file-search timeout from its config.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
-use std::time::{Duration, Instant};
-
-use uuid::Uuid;
 
 use super::{MisoUi, hard_exit, selection_metadata, shutdown_on_signals};
 use crate::agent::live_session::{StartupSessionMode, overlay_session_model, stored_model};
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::types::LiveChange;
-use crate::client::hello::{Connecting, Standing};
-use crate::client::reconnect::{Reconnect, ReconnectingClient};
-use crate::client::{CALL_PATIENCE, Client, DetachedDaemon, Inbound};
+use crate::client::hello::{Standing, Target};
+use crate::client::{Client, DetachedDaemon, Inbound, Seated};
 use crate::config::Config;
 use crate::project::ClientEnv;
-use crate::protocol::{
-    AttachParams, Catalogs, ClientCall, ClientMessage, OpenParams, OpenStart, RpcError,
-    ServerMessage, ServerResult,
-};
+use crate::protocol::{Catalogs, ClientMessage, OpenParams, OpenStart, Snapshot};
 use crate::ui::store::AgentStore;
 use crate::ui::store::agent::remote::DaemonConnection;
 use crate::ui::theme::UiTheme;
-
-/// How often startup looks for the answer.
-const POLL: Duration = Duration::from_millis(5);
 
 /// What the daemon-build startup is given.
 pub struct ClientInputs<'a> {
@@ -50,12 +39,12 @@ pub struct ClientInputs<'a> {
     pub env: ClientEnv,
 }
 
-/// Connects to the Daemon, opens the Session and runs the UI until the user quits. When the Client
-/// has stopped for good (a newer Miso replaced the Daemon, or it would not seat us again), the
-/// reason is printed to stderr once the terminal is back.
+/// Connects to the Daemon, opens the Session and runs the UI until the user quits. When the
+/// connection drops and connecting again fails, the UI ends and the reason is printed to stderr
+/// once the terminal is back.
 pub async fn run(inputs: ClientInputs<'_>) -> io::Result<()> {
     // Connecting is blocking IO, as the Client is: nothing else is running on this runtime yet.
-    ClientApp::connect(Reconnect::current(Arc::new(DetachedDaemon)), inputs)?
+    ClientApp::connect(Target::current(Arc::new(DetachedDaemon)), inputs)?
         .run()
         .await
 }
@@ -68,9 +57,9 @@ pub(crate) struct ClientApp {
 }
 
 impl ClientApp {
-    /// Connects through `reconnect` (starting the Daemon when none is listening), opens the
-    /// Session `inputs.start` names from `inputs.cwd` and `inputs.env`, and attaches to it.
-    pub(crate) fn connect(reconnect: Reconnect, inputs: ClientInputs<'_>) -> io::Result<Self> {
+    /// Connects to `target` (starting the Daemon when none is listening), opens the Session
+    /// `inputs.start` names from `inputs.cwd` and `inputs.env`, and attaches to it.
+    pub(crate) fn connect(target: Target, inputs: ClientInputs<'_>) -> io::Result<Self> {
         let ClientInputs {
             theme,
             config,
@@ -83,23 +72,12 @@ impl ClientApp {
             cwd,
             env: env_map(&env),
         };
-        let (client, standing) = Client::connect_greeted(&reconnect.target(), Connecting::First)
-            .map_err(io::Error::other)?;
-        let link = Link::new(ReconnectingClient::new(client, reconnect)?);
-        let ServerResult::Opened(opened) = link.call(ClientCall::Open(open.clone()))? else {
-            return Err(io::Error::other(
-                "the Daemon answered open with something else",
-            ));
-        };
-        let attach = ClientCall::Attach(AttachParams {
-            session_id: opened.session_id,
-            since: None,
-        });
-        let ServerResult::Snapshot(mut snapshot) = link.call(attach)? else {
-            return Err(io::Error::other(
-                "the Daemon answered attach with something else",
-            ));
-        };
+        let Seated {
+            client,
+            standing,
+            opened,
+            mut snapshot,
+        } = Client::open_session(&target, &open).map_err(io::Error::other)?;
         if let Standing::Other(version) = standing {
             // A notice, shown where the Agent's other one-line errors are.
             snapshot
@@ -131,7 +109,12 @@ impl ClientApp {
             opened.origin.workspace_root(),
             permissions,
         );
-        let ended = link.ended.clone();
+        let ended = Ended::default();
+        let link = Link {
+            client: Mutex::new(client),
+            target,
+            ended: ended.clone(),
+        };
         Ok(Self {
             ui: MisoUi {
                 theme,
@@ -185,12 +168,8 @@ impl Ended {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn note(&self, inbound: &Inbound) {
-        let reason = match inbound {
-            Inbound::Lost(message) => message,
-            _ => return,
-        };
-        self.slot().get_or_insert_with(|| reason.to_owned());
+    fn note(&self, reason: String) {
+        self.slot().get_or_insert(reason);
     }
 
     fn reason(&self) -> Option<String> {
@@ -198,99 +177,41 @@ impl Ended {
     }
 }
 
-/// The Client as the Agent Store drives it. It holds what startup read past its answers, and
-/// notes why the Client stopped for good, for `ClientApp::run` to say.
+/// The Client as the Agent Store drives it. When the connection drops the store asks it to
+/// connect again, once, and it notes why when that fails, for `ClientApp::run` to say.
 struct Link {
-    client: ReconnectingClient,
-    /// Arrived at startup after the answer being waited for: the store's first drain returns it.
-    carried: Mutex<VecDeque<Inbound>>,
+    client: Mutex<Client>,
+    target: Target,
     ended: Ended,
 }
 
 impl Link {
-    fn new(client: ReconnectingClient) -> Self {
-        Self {
-            client,
-            carried: Mutex::default(),
-            ended: Ended::default(),
-        }
+    fn client(&self) -> MutexGuard<'_, Client> {
+        self.client.lock().unwrap_or_else(PoisonError::into_inner)
     }
-
-    fn carried(&self) -> MutexGuard<'_, VecDeque<Inbound>> {
-        self.carried.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Sends `call` and waits for its answer. Whatever arrives before or after the answer is
-    /// kept for the store. A Client that drops or stops meanwhile fails the call, since a
-    /// reconnect voids it.
-    fn call(&self, call: ClientCall) -> io::Result<ServerResult> {
-        let id = Uuid::new_v4();
-        self.client.send(&ClientMessage { id, call })?;
-        let deadline = Instant::now() + CALL_PATIENCE;
-        let mut kept = Vec::new();
-        let answer = loop {
-            let mut arrived: VecDeque<Inbound> = self.client.drain().collect();
-            let mut answer = None;
-            while let Some(inbound) = arrived.pop_front() {
-                self.ended.note(&inbound);
-                match inbound {
-                    Inbound::Message(ServerMessage::Result {
-                        id: answered,
-                        result,
-                    }) if answered == id => {
-                        answer = Some(Ok(result));
-                    }
-                    Inbound::Message(ServerMessage::Error {
-                        id: Some(answered),
-                        error,
-                    }) if answered == id => answer = Some(Err(refusal(&error))),
-                    Inbound::Lost(message) => answer = Some(Err(stopped(&message))),
-                    Inbound::Reconnecting | Inbound::Reconnected(_) | Inbound::Disconnected(_) => {
-                        answer = Some(Err(stopped("lost the daemon while starting")));
-                    }
-                    other => kept.push(other),
-                }
-                if answer.is_some() {
-                    break;
-                }
-            }
-            if let Some(answer) = answer {
-                kept.extend(arrived);
-                break answer;
-            }
-            if Instant::now() >= deadline {
-                break Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "the daemon did not answer",
-                ));
-            }
-            thread::sleep(POLL);
-        };
-        self.carried().extend(kept);
-        answer
-    }
-}
-
-fn refusal(error: &RpcError) -> io::Error {
-    io::Error::other(format!("could not open the session: {error}"))
-}
-
-fn stopped(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::ConnectionAborted, message.to_owned())
 }
 
 impl DaemonConnection for Link {
     fn send(&self, message: &ClientMessage) -> io::Result<()> {
-        self.client.send(message)
+        self.client().send(message)
     }
 
     fn drain(&self) -> Vec<Inbound> {
-        let mut arrived: Vec<Inbound> = self.carried().drain(..).collect();
-        arrived.extend(self.client.drain());
-        for inbound in &arrived {
-            self.ended.note(inbound);
+        self.client().drain().collect()
+    }
+
+    /// Blocks the frame while it connects, starting a Daemon if none is listening.
+    fn reconnect(&self, open: &OpenParams) -> io::Result<Snapshot> {
+        match Client::open_session(&self.target, open) {
+            Ok(seated) => {
+                *self.client() = seated.client;
+                Ok(*seated.snapshot)
+            }
+            Err(error) => {
+                self.ended.note(error.to_string());
+                Err(io::Error::other(error))
+            }
         }
-        arrived
     }
 }
 

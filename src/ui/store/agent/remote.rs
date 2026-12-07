@@ -6,7 +6,9 @@
 //! updates fold into the copy: a Snapshot replaces it, committed lines fold one by one and are
 //! validated once per batch, a Live Delta streams, a Live Change applies to the live state. A
 //! copy that cannot follow (`Lagged`, a line that does not fold) attaches again for a Snapshot,
-//! and a root that stopped (`Closed`) is opened and attached again.
+//! and a root that stopped (`Closed`) is opened and attached again. When the connection drops the
+//! store connects again once and takes the Snapshot it answers; the requests that were waiting
+//! are failed, not sent again, and when it cannot connect the store is lost.
 //!
 //! The store shows only the Pending Restorations it is entitled to: those its own Cancel reply
 //! names, those of a file-reference rejection of its own submission, and those that were
@@ -43,13 +45,16 @@ pub(crate) mod fake;
 #[cfg(test)]
 mod tests;
 
-/// What the store needs of the Client: write a call, and take what has arrived. Replaced in tests
-/// by a fake source of `Inbound` and a sink of what was sent.
+/// What the store needs of the Client: write a call, take what has arrived, and connect again
+/// once. Replaced in tests by a fake source of `Inbound` and a sink of what was sent.
 pub(crate) trait DaemonConnection: Send {
-    /// Sends `message`; fails once the Client has stopped for good.
+    /// Sends `message`; fails once the connection has dropped.
     fn send(&self, message: &ClientMessage) -> io::Result<()>;
     /// What arrived since the last call, without waiting.
     fn drain(&self) -> Vec<Inbound>;
+    /// Connects as on startup (starting a Daemon if none is listening), opens `open` and attaches,
+    /// answering the Snapshot. The connection is the new one from then on.
+    fn reconnect(&self, open: &OpenParams) -> io::Result<Snapshot>;
 }
 
 /// Whether the copy is being replaced by a Snapshot the store asked for. Updates that arrive
@@ -110,7 +115,7 @@ pub(super) struct Remote {
     appeared: Vec<TurnId>,
     /// The Composer submissions this store sent.
     submissions: HashSet<SubmissionId>,
-    /// The Client has stopped for good.
+    /// The connection dropped and connecting again failed.
     lost: bool,
 }
 
@@ -242,7 +247,7 @@ impl Remote {
         }
     }
 
-    /// A probe in flight when the connection is lost or goes away gets no answer: it ends as a
+    /// A probe in flight when the connection drops gets no answer: it ends as a
     /// failed one.
     fn abandon_git(&mut self) {
         if matches!(self.git, Git::Asked(_)) {
@@ -250,7 +255,7 @@ impl Remote {
         }
     }
 
-    /// A search in flight when the connection is lost or goes away gets no answer: it ends as one
+    /// A search in flight when the connection drops gets no answer: it ends as one
     /// that found nothing.
     fn abandon_files(&mut self) {
         if matches!(self.files, Files::Asked(_)) {
@@ -291,19 +296,27 @@ impl Remote {
                     self.refused(id, &fault.error);
                 }
             }
-            Inbound::Reconnecting => {
-                self.abandon_git();
-                self.abandon_files();
-                self.show_error("lost the daemon, reconnecting");
+            Inbound::Disconnected(error) => {
+                tracing::warn!(?error, "lost the daemon; connecting again");
+                self.reconnect();
             }
-            Inbound::Reconnected(Some(snapshot)) => self.fold_snapshot(*snapshot),
-            // The Client held no root to seat again: open and attach it as after `Closed`.
-            Inbound::Reconnected(None) => self.reopen(),
-            Inbound::Lost(message) => self.lose(&message),
-            Inbound::Disconnected(error) => match error {
-                Some(error) => self.lose(&format!("lost the daemon: {error}")),
-                None => self.lose("the daemon closed the connection"),
-            },
+        }
+    }
+
+    /// The connection dropped: connects again, once. Every call unanswered is failed, never sent
+    /// again, and the Snapshot replaces the copy. When that fails the store is lost.
+    fn reconnect(&mut self) {
+        self.abandon_git();
+        self.abandon_files();
+        // Dropping the senders settles every pending request as failed.
+        self.replies.clear();
+        let open = OpenParams {
+            start: OpenStart::Resume { id: self.root },
+            ..self.open.clone()
+        };
+        match self.connection.reconnect(&open) {
+            Ok(snapshot) => self.fold_snapshot(snapshot),
+            Err(error) => self.lose(&format!("lost the daemon: {error}")),
         }
     }
 
@@ -439,7 +452,7 @@ impl Remote {
         self.recovery = if self.send_call(id, ClientCall::Open(open)) {
             Recovery::Opening(id)
         } else {
-            // The Client is reconnecting: its `Reconnected` Snapshot stands in for the attach.
+            // The connection dropped: the reconnect that follows brings a Snapshot.
             Recovery::Following
         };
     }
@@ -532,7 +545,7 @@ impl Remote {
         ))));
     }
 
-    /// The Client has stopped for good: nothing more is sent or answered.
+    /// The connection is gone for good: nothing more is sent or answered.
     fn lose(&mut self, message: &str) {
         self.lost = true;
         self.abandon_git();
