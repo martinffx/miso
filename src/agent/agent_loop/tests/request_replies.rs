@@ -4,8 +4,8 @@ use super::super::harness::seed;
 use super::*;
 use crate::agent::protocol::Decision;
 use crate::agent::protocol::{Outcome, Reply, ReplySender, RequestId};
-use crate::agent::types::TurnStatus;
 use crate::agent::types::event::{Rejection, SessionEvent};
+use crate::agent::types::{TurnStatus, UserTurnStatus};
 use crate::provider::types::StopReason;
 use crate::session_store::log::{LogLine, SessionLog, read_log};
 use tokio::sync::oneshot;
@@ -229,7 +229,13 @@ async fn an_enveloped_command_commits_one_batch_carrying_its_request_id() {
     let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
     let id = uuid::Uuid::new_v4();
     let reply = reply_of(send_request(&harness, id, submit("hello"))).await;
-    harness.session_until(|s| user_turns(s) == 1).await;
+    // The loop prepares the turn after the request ends; wait until it is Ready.
+    harness
+        .session_until(|s| {
+            matches!(s.turns().back().map(|turn| &**turn), Some(Turn::User(user))
+                if matches!(user.status(), UserTurnStatus::Ready | UserTurnStatus::Submitting))
+        })
+        .await;
 
     let lines = log_of(&harness).await;
     let own: Vec<&LogLine> = lines
@@ -239,7 +245,7 @@ async fn an_enveloped_command_commits_one_batch_carrying_its_request_id() {
         .collect();
 
     // The request ends once its Pending User Turn is written; preparation commits after it.
-    assert!(!own.is_empty(), "the submission wrote its turn: {lines:?}");
+    assert_eq!(own.len(), 1, "the request is one line: {lines:?}");
     assert_eq!(own.iter().filter(|line| line.end).count(), 1);
     assert!(own.last().unwrap().end);
     let (first, last) = (own[0].seq, own.last().unwrap().seq);
@@ -247,6 +253,13 @@ async fn an_enveloped_command_commits_one_batch_carrying_its_request_id() {
         last - first + 1,
         own.len() as u64,
         "the batch is contiguous"
+    );
+    // The lines that mark the turn Ready come after the request's batch and carry no id.
+    let after: Vec<&LogLine> = lines.iter().filter(|line| line.seq > last).collect();
+    assert!(!after.is_empty(), "preparation wrote lines: {lines:?}");
+    assert!(
+        after.iter().all(|line| line.request_id.is_none()),
+        "{after:?}"
     );
     // The Accepted range holds the request's own events, and the log's `Created` is not one.
     assert_eq!(

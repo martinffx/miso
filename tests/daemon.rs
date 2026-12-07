@@ -233,3 +233,23 @@ fn a_turn_cut_off_by_a_daemon_restart_is_recovered_and_continued() {
     // The cut-off turn is not lost: the new daemon makes a fresh provider call for it.
     home.proxy.wait_for_connections(2);
 }
+
+#[test]
+fn miso_auth_refuses_while_a_daemon_runs_and_changes_nothing() {
+    let home = Home::new();
+    let _daemon = home.spawn_daemon();
+    // Once a Client can hello, the daemon holds its Instance Lock.
+    home.client();
+
+    let output = home
+        .miso_command()
+        .args(["auth", "logout", "openai"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run miso auth");
+
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("a Miso daemon is running"), "{stderr}");
+    assert!(home.files_named("auth.json").is_empty());
+}

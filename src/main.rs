@@ -269,10 +269,10 @@ fn run() -> std::io::Result<()> {
         miso::cli::Command::AuthOpenAi
             | miso::cli::Command::AuthOpenRouter
             | miso::cli::Command::AuthLogout(_)
-    ) && miso::daemon::is_running()
+    ) && miso::daemon::is_running()?
     {
         return Err(std::io::Error::other(
-            "a Miso daemon is running and keeps its credentials until it exits; quit every miso and run this again",
+            "a Miso daemon is running and keeps its credentials until it exits, 5 minutes after the last miso quits; run this again then",
         ));
     }
     match command {
