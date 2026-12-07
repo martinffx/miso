@@ -443,11 +443,29 @@ fn a_miso_below_the_daemons_minimum_fails_startup_with_the_reason() {
     );
 }
 
+/// Gives `session` a user turn: a root with turns has a Session Log, so a reconnect resumes it.
+fn with_a_turn(session: &mut Session) {
+    session
+        .turns_mut_for_test()
+        .push(crate::agent::types::Turn::User(
+            crate::agent::types::UserTurn::for_test(
+                uuid::Uuid::new_v4(),
+                chrono::Utc::now(),
+                &["hi"],
+                crate::agent::types::UserTurnStatus::Done,
+            ),
+        ));
+}
+
 #[test]
 fn a_daemon_that_goes_away_is_reconnected_once_and_its_resumed_session_shows() {
     let daemon = FakeDaemon::start(|index, conn| match index {
-        // The first Daemon seats the Client and is then killed.
-        0 => conn.seat(),
+        // The first Daemon seats the Client on a Session with a turn (so it has a log) and is
+        // then killed.
+        0 => {
+            with_a_turn(&mut conn.session);
+            conn.seat();
+        }
         // The next one has the Session back from its log, with what happened since.
         _ => {
             let later = SessionEvent::SessionSet(SessionField::Todos(
@@ -498,6 +516,7 @@ fn restart_shuts_the_daemon_down_then_connects_to_a_new_one_and_resumes_the_sess
     let daemon = FakeDaemon::start(|index, conn| match index {
         // The first Daemon seats the Client, answers `shutdown` and exits.
         0 => {
+            with_a_turn(&mut conn.session);
             conn.seat();
             let shutdown = conn.read();
             conn.send(&ServerMessage::ok(shutdown.id, ServerResult::Shutdown));

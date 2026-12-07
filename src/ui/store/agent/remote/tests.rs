@@ -143,6 +143,21 @@ fn restorations(turns: &[RestoredUserTurn]) -> SessionEvent {
 }
 
 /// The session as a Client receives it: the stored form, with no runtime settings.
+/// A root with one user turn: it has a Session Log, so a reconnect resumes it.
+fn with_a_turn(mut session: Session) -> Session {
+    session
+        .turns_mut_for_test()
+        .push(crate::agent::types::Turn::User(
+            crate::agent::types::UserTurn::for_test(
+                Uuid::new_v4(),
+                Utc::now(),
+                &["hi"],
+                crate::agent::types::UserTurnStatus::Done,
+            ),
+        ));
+    session
+}
+
 fn over_the_wire(session: &Session) -> Session {
     let raw: RawSession = serde_json::from_value(serde_json::to_value(session).unwrap()).unwrap();
     Session::try_from(raw).unwrap()
@@ -501,7 +516,7 @@ fn another_sessions_updates_are_not_the_roots() {
 
 #[test]
 fn a_dropped_connection_connects_again_resuming_the_root_and_takes_its_snapshot() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::over(snapshot(with_a_turn(Session::default())));
     let mut session = Session::default().fold(&todos(&["kept"])).unwrap();
     session.set_id_for_test(rig.root);
     rig.wire.reconnects_with(Ok(snapshot(session)));
@@ -534,6 +549,79 @@ fn a_request_unanswered_when_the_connection_drops_is_failed_and_not_sent_again()
     rig.store.drain_replies();
     assert_eq!(replies_settled(rig.store.state()), 1);
     assert_eq!(rig.calls().len(), sent, "nothing was sent again");
+}
+
+#[test]
+fn a_dropped_connection_on_a_root_without_turns_opens_a_new_one() {
+    let mut rig = Rig::new();
+    rig.reconnects();
+
+    rig.receive(Inbound::Disconnected(None));
+
+    assert!(!rig.store.is_closed());
+    let reopened = rig.wire.reopened();
+    assert_eq!(reopened.len(), 1);
+    assert_eq!(reopened[0].start, OpenStart::New);
+    assert_eq!(reopened[0].cwd, open().cwd);
+}
+
+#[test]
+fn a_restart_on_a_root_without_turns_reconnects_to_a_new_root() {
+    let mut rig = Rig::new();
+    rig.store.restart();
+    let new = Session::default();
+    let new_id = new.id();
+    rig.wire.reconnects_with(Ok(snapshot(new)));
+
+    rig.receive(Inbound::Disconnected(None));
+    rig.receive(updated(new_id, Update::Committed { lines: Vec::new() }));
+
+    assert!(!rig.store.is_closed());
+    assert_eq!(rig.wire.reopened()[0].start, OpenStart::New);
+    assert_eq!(rig.session().id(), new_id, "the store follows the new root");
+}
+
+#[test]
+fn a_dropped_connection_on_a_root_with_a_pending_restoration_resumes_it() {
+    let mut session = Session::default()
+        .fold(&restorations(&[restoration("back")]))
+        .unwrap();
+    let mut rig = Rig::over(snapshot(session.clone()));
+    session.set_id_for_test(rig.root);
+    rig.wire.reconnects_with(Ok(snapshot(session)));
+
+    rig.receive(Inbound::Disconnected(None));
+
+    assert_eq!(
+        rig.wire.reopened()[0].start,
+        OpenStart::Resume { id: rig.root }
+    );
+}
+
+#[test]
+fn a_request_sent_on_a_dead_connection_is_failed_by_the_reconnect_and_the_agent_stays() {
+    let mut rig = Rig::new();
+    rig.wire.stop();
+    // The drop has not been drained yet: the write fails, and the request waits for the reconnect.
+    assert!(
+        rig.store
+            .submit("hi".into(), SubmissionSource::Picker)
+            .is_some()
+    );
+    assert!(!crate::ui::store::agent::agent_gone(rig.store.state()));
+    rig.reconnects();
+
+    rig.receive(Inbound::Disconnected(None));
+
+    rig.store.drain_replies();
+    assert_eq!(replies_settled(rig.store.state()), 1);
+    assert!(!crate::ui::store::agent::agent_gone(rig.store.state()));
+    assert!(
+        rig.store
+            .submit("again".into(), SubmissionSource::Picker)
+            .is_some()
+    );
+    assert_eq!(rig.calls().len(), 1, "the new request went out");
 }
 
 #[test]
@@ -666,6 +754,8 @@ fn a_request_the_daemon_refuses_is_rejected() {
 fn a_store_whose_client_stopped_does_not_reach_the_agent() {
     let mut rig = Rig::new();
     rig.wire.stop();
+    // The connection dropped and connecting again failed: the store is lost.
+    rig.receive(Inbound::Disconnected(None));
 
     assert!(!rig.store.set_mode("plan".into()));
     assert!(crate::ui::store::agent::agent_gone(rig.store.state()));

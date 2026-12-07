@@ -260,3 +260,72 @@ fn one_probe_is_in_flight_and_requests_meanwhile_collapse_into_one_rerun() {
     let bar = screen(&runtime);
     assert!(bar.contains("⎇ main  (+1,-0)"), "{bar}");
 }
+
+/// The next reconnect succeeds with a Snapshot of `root`, an empty Session.
+fn reconnects_to(wire: &FakeConnection, root: &Session) {
+    wire.reconnects_with(Ok(Snapshot {
+        seq: 0,
+        session: root.clone(),
+        live: Vec::new(),
+        children: Vec::new(),
+    }));
+}
+
+#[test]
+fn a_submission_unanswered_when_the_connection_drops_is_failed_and_the_composer_is_free() {
+    let root = Session::default();
+    let (mut runtime, wire) = runtime_over(root.clone());
+    runtime.draw();
+    type_text(&mut runtime, "hello");
+    send_key(&mut runtime, tuirealm::event::Key::Enter);
+    runtime.draw();
+    assert!(runtime.awaiting_any(), "the reply is awaited");
+
+    reconnects_to(&wire, &root);
+    wire.arrive(Inbound::Disconnected(None));
+    runtime.draw();
+    runtime.draw();
+
+    assert!(!runtime.awaiting_any(), "the lost request is failed");
+    assert_eq!(runtime.composer_text(), "hello", "the draft is kept");
+    let frame = screen(&runtime);
+    assert!(
+        frame.contains("no Session with that id is owned here"),
+        "{frame}"
+    );
+    // The first Ctrl-C clears the kept draft; with the Composer empty, two more quit.
+    ctrl_c(&mut runtime);
+    assert_eq!(runtime.composer_text(), "");
+    ctrl_c(&mut runtime);
+    assert!(!runtime.quit());
+    ctrl_c(&mut runtime);
+    assert!(runtime.quit(), "Ctrl-C twice on an empty Composer quits");
+}
+
+#[test]
+fn a_restart_on_a_root_without_turns_reconnects_to_a_new_root_and_the_tui_stays() {
+    let (mut runtime, wire) = runtime_over(Session::default());
+    runtime.draw();
+    type_text(&mut runtime, "/restart");
+    send_key(&mut runtime, tuirealm::event::Key::Enter);
+    assert!(
+        wire.sent()
+            .iter()
+            .any(|call| matches!(call.call, crate::protocol::ClientCall::Shutdown(_)))
+    );
+
+    let fresh = Session::default();
+    reconnects_to(&wire, &fresh);
+    wire.arrive(Inbound::Disconnected(None));
+    runtime.draw();
+    runtime.draw();
+
+    assert_eq!(wire.reopened().len(), 1);
+    assert_eq!(wire.reopened()[0].start, OpenStart::New);
+    assert!(!runtime.quit());
+    assert_eq!(
+        runtime.agent.borrow().select(Session::id),
+        Some(fresh.id()),
+        "the store follows the new root"
+    );
+}
