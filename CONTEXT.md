@@ -25,7 +25,7 @@ The single long-running Miso process that hosts the Agent and every Live Session
 _Avoid_: Server process, backend, service.
 
 **Build Id**:
-The identifier of one build of Miso, which a Client and the Daemon exchange. A Client and a Daemon of different Build Ids cannot serve each other.
+The identifier of one build of Miso, which a Client and the Daemon exchange. A Client and a Daemon of different Build Ids cannot serve each other. (From P5 it is informational: they still serve each other, and the TUI suggests `/restart`.)
 _Avoid_: Version, release.
 
 **Runtime Directory**:
