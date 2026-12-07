@@ -1238,6 +1238,192 @@
           }
         }
       ]
+    },
+    {
+      "id": "P5",
+      "name": "Explicit upgrades (daemon; PR 5)",
+      "tasks": [
+        {
+          "id": "T33",
+          "name": "Additive protocol",
+          "depends_on": [
+            "T32"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md Explicit upgrades (P5)",
+            "decisions.md P5 scope"
+          ],
+          "description": "Every wire enum either side receives gets a catch-all variant (#[serde(other)]) that the receiver logs at warn and ignores. The daemon answers an unknown method with RpcError::MethodNotFound, so a caller never waits. New fields take #[serde(default)]. Record the rule (additive-only; a breaking change is a new method) in the protocol module doc.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/protocol.rs",
+              "src/protocol/message.rs",
+              "src/protocol/error.rs",
+              "src/daemon/server.rs",
+              "src/client.rs",
+              "src/ui/store/agent/remote.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "an unknown notification variant is ignored by the Client",
+              "an unknown method is answered method not found and the connection stays usable",
+              "a message with an extra field still parses"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds",
+              "cargo test --locked --all-features --test daemon passes"
+            ]
+          }
+        },
+        {
+          "id": "T34",
+          "name": "Version for information only",
+          "depends_on": [
+            "T33"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md Explicit upgrades (P5)",
+            "decisions.md P5 scope"
+          ],
+          "description": "build.rs produces CARGO_PKG_VERSION+<short commit> (unknown outside a repository), with no dirty marker, build time or git_files. hello replies {version, pid} and never refuses. When the versions differ the TUI shows \"the daemon is from another miso (<version>); /restart to update\". Delete ServerError::VersionMismatch, Greeted::Mismatch, the stop/kill path, OsSignals and pid signalling, ConnectError::Upgraded and StillMismatched, and Inbound::Upgraded.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "build.rs",
+              "src/protocol.rs",
+              "src/daemon/server.rs",
+              "src/client.rs",
+              "src/client/hello.rs",
+              "src/app/remote.rs",
+              "src/ui/store/agent/remote.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a Client of another version is served and shows the notice",
+              "git add does not change the version"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds",
+              "cargo test --locked --all-features --test daemon passes"
+            ]
+          }
+        },
+        {
+          "id": "T35",
+          "name": "Reconnect once",
+          "depends_on": [
+            "T34"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md Explicit upgrades (P5)",
+            "decisions.md P5 scope"
+          ],
+          "description": "When the daemon goes away the TUI connects once (starting a daemon if none is listening), opens its Session with open{Resume} and attaches; on failure it exits with the error. Unanswered requests are reported failed. Replace the backoff, supervisor and pending-request retry in src/client/reconnect.rs with that single path; delete Connecting; drop remote-store recovery states only the retry needed.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/client.rs",
+              "src/client/hello.rs",
+              "src/ui/store/agent/remote.rs",
+              "src/app/remote.rs"
+            ],
+            "delete": [
+              "src/client/reconnect.rs",
+              "src/client/reconnect/tests.rs"
+            ]
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "a TUI whose daemon is killed reconnects to a new daemon and shows its Session (tests/daemon.rs)",
+              "a request unanswered when the connection drops is reported failed"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds",
+              "cargo test --locked --all-features --test daemon passes"
+            ]
+          }
+        },
+        {
+          "id": "T36",
+          "name": "Shutdown and /restart",
+          "depends_on": [
+            "T35"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md Explicit upgrades (P5)",
+            "decisions.md P5 scope"
+          ],
+          "description": "Add a shutdown request: the daemon replies, then exits the same way as on a signal stop. Add /restart (daemon build only) next to the other slash commands: it sends shutdown, then takes the T35 path, so the TUI runs on a daemon started from its own binary.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/protocol/message.rs",
+              "src/daemon/server.rs",
+              "src/daemon/process.rs",
+              "src/client.rs",
+              "src/ui/realm/slash/picker.rs",
+              "src/ui/realm/submit.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "/restart leaves a daemon with a new pid and the Session resumed (tests/daemon.rs)",
+              "a turn running at /restart is recovered with a fresh provider call"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds",
+              "cargo test --locked --all-features --test daemon passes"
+            ]
+          }
+        },
+        {
+          "id": "T37",
+          "name": "miso auth message and docs",
+          "depends_on": [
+            "T34"
+          ],
+          "inputs": [
+            "docs/specs/2026-12-01-agent-daemon/design.md Explicit upgrades (P5)",
+            "decisions.md P5 scope"
+          ],
+          "description": "The miso auth refusal says the daemon \"keeps its credentials until it exits; /restart or quit every miso\" with no time claim. Update design.md Gotchas, README daemon notes and CONTEXT.md Build Id to match.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/main.rs",
+              "docs/specs/2026-12-01-agent-daemon/design.md",
+              "CONTEXT.md",
+              "README.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "validation": {
+            "tests": [
+              "the refusal names /restart"
+            ],
+            "acceptance": [
+              "make lint and make test pass in the default and --all-features builds",
+              "cargo test --locked --all-features --test daemon passes"
+            ]
+          }
+        }
+      ]
     }
   ]
 }

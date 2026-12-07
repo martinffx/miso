@@ -397,3 +397,10 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 - **Answer:** The `miso auth` refusal probes the Daemon's Instance Lock instead of connecting, because a connection counts as a Client and restarts the Idle Grace; the message says the daemon exits 5 minutes after the last miso quits. The refusal is tested end to end against a real daemon; the G1 ordering test goes through `LoopHarness`; a duplicate remote-store test is deleted; the one-batch request test pins a single-line request batch.
 - **Why:** Round-3 review of the round-2 fixes: the connect probe defeated its own advice, and three tests sat below their seam or duplicated one.
 - **Source:** Finish review round 3 (in bounds)
+
+## P5 scope: explicit upgrades (human, grill session)
+
+- **Answer:** Land P1–P4 as designed, then P5 removes the implicit-upgrade machinery. (1) The protocol is additive-only: unknown fields ignored, unknown variants logged and ignored, an unknown request answered `method not found`, a breaking change is a new method. (2) No version matching: `hello` exchanges versions for information; the TUI shows a notice suggesting `/restart`. (3) The version is `CARGO_PKG_VERSION+<commit>`: no dirty marker, build time or `git_files`. (4) `/restart` is the explicit upgrade: `Shutdown`, then connect as on startup and resume. (5) A dropped connection is reconnected once, with no backoff or request retry.
+- **Why:** The exact-match rule (US-4) and safe retry (US-6) produced most of P3's code and review findings, including a regression where `git add` restarted the shared daemon. Explicit upgrades and an additive protocol need neither. ADR-0015 already says upgrades get no special handling.
+- **Supersedes:** US-4, the US-6 retry rules, the T24 mismatch rules, round-1 F1 and F5, and B26's amendment. Review leftovers miso-qk46.97–.125 and .80, .81, .84–.87 are closed as won't-fix.
+- **Source:** Human decision (grill session after the P3 finish review)
