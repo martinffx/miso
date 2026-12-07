@@ -1,4 +1,4 @@
-use super::message::{FilesParams, GitParams};
+use super::message::{FilesParams, GitParams, ShutdownParams};
 use super::*;
 use crate::agent::protocol::{Action, Outcome, Reply, RequestId};
 use crate::agent::types::LiveChange;
@@ -98,6 +98,7 @@ async fn every_client_message_round_trips_through_the_codec() {
             query: "src/ma".into(),
         })),
         message(ClientCall::Git(GitParams { session_id })),
+        message(ClientCall::Shutdown(ShutdownParams {})),
     ];
     let (near, far) = duplex(1 << 20);
     let mut writer = Writer::new(near);
@@ -139,6 +140,7 @@ fn server_messages() -> Vec<ServerMessage> {
             }],
         })),
         ServerResult::Detached,
+        ServerResult::Shutdown,
         ServerResult::Reply(Reply::Accepted {
             seqs: 4..=6,
             outcome: Some(Outcome::NewSession { session_id: None }),
@@ -435,6 +437,27 @@ fn messages_use_the_documented_json_rpc_shapes() {
 }
 
 #[test]
+fn shutdown_takes_an_empty_object_and_answers_a_unit() {
+    let id = RequestId::nil();
+    assert_eq!(
+        wire(&ClientMessage {
+            id,
+            call: ClientCall::Shutdown(ShutdownParams {}),
+        }),
+        json!({"jsonrpc": "2.0", "id": id, "method": "shutdown", "params": {}})
+    );
+    let sent = json!({"jsonrpc": "2.0", "id": id, "method": "shutdown", "params": {"later": 1}});
+    assert_eq!(
+        ClientMessage::parse(&sent.to_string()).unwrap().call,
+        ClientCall::Shutdown(ShutdownParams {})
+    );
+    assert_eq!(
+        wire(&ServerMessage::ok(id, ServerResult::Shutdown)),
+        json!({"jsonrpc": "2.0", "id": id, "result": "Shutdown"})
+    );
+}
+
+#[test]
 fn the_method_list_matches_the_calls() {
     let id = Uuid::nil();
     let calls = [
@@ -458,6 +481,7 @@ fn the_method_list_matches_the_calls() {
             query: String::new(),
         }),
         ClientCall::Git(GitParams { session_id: id }),
+        ClientCall::Shutdown(ShutdownParams {}),
     ];
     for call in calls {
         let line = serde_json::to_string(&ClientMessage {

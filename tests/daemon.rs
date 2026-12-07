@@ -228,6 +228,29 @@ fn a_turn_cut_off_by_a_daemon_restart_is_recovered_and_continued() {
 }
 
 #[test]
+fn shutdown_is_answered_and_the_daemon_exits_and_frees_the_lock_for_the_next() {
+    let home = Home::new();
+    let mut daemon = home.spawn_daemon();
+    let pid = daemon.pid();
+    let mut client = home.client();
+    client.open_new(&home);
+
+    let answered = client.call("shutdown", json!({}));
+
+    assert_eq!(answered, Ok(json!("Shutdown")));
+    // The stop is a crash: a signal-style exit, nothing drained.
+    let status = daemon.wait_exit();
+    assert!(!status.success(), "{status:?}");
+    // SAFETY: signal 0 only checks that the pid exists.
+    let alive = unsafe { libc::kill(pid as i32, 0) } == 0;
+    assert!(!alive, "the daemon process {pid} is gone");
+    // Its Instance Lock went with it, so the next daemon serves.
+    let _next = home.spawn_daemon();
+    let mut again = home.client();
+    assert_ne!(again.hello()["pid"], json!(pid));
+}
+
+#[test]
 fn miso_auth_refuses_while_a_daemon_runs_and_changes_nothing() {
     let home = Home::new();
     let _daemon = home.spawn_daemon();

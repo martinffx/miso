@@ -14,6 +14,9 @@ use crate::ui::views::Activity;
 enum LocalBuiltin {
     Picker(PickerRequest),
     Permissions,
+    /// Daemon build only: stops the Daemon, so the Client starts one from its own binary.
+    #[cfg(feature = "daemon")]
+    Restart,
 }
 
 /// The UI a pure-UI built-in opens, or `None` for anything the Agent acts on, including a
@@ -30,6 +33,8 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
                 SlashCommandId::Mode => Some(Picker(PickerRequest::Modes)),
                 SlashCommandId::Agents => Some(Picker(PickerRequest::Agents)),
                 SlashCommandId::Permissions => Some(Permissions),
+                #[cfg(feature = "daemon")]
+                SlashCommandId::Restart => Some(LocalBuiltin::Restart),
                 SlashCommandId::Provider
                 | SlashCommandId::Config
                 | SlashCommandId::Clear
@@ -82,7 +87,7 @@ pub(crate) fn send_submission(
         if let SubmissionSource::Composer { draft } = &source {
             composer.borrow_mut().settle(draft);
         }
-        open_local(ui, local);
+        open_local(agent, ui, local);
         return true;
     }
     let is_quit = crate::command::registry::is_quit(&text);
@@ -98,8 +103,12 @@ pub(crate) fn send_submission(
     true
 }
 
-fn open_local(ui: &Shared<UiStore>, local: LocalBuiltin) {
+/// Opens what `local` names. Only `/restart` touches the Agent Store.
+#[cfg_attr(not(feature = "daemon"), allow(unused_variables))]
+fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuiltin) {
     match local {
+        #[cfg(feature = "daemon")]
+        LocalBuiltin::Restart => agent.borrow_mut().restart(),
         LocalBuiltin::Picker(request) => ui.borrow_mut().dispatch(UiAction::OpenPicker(request)),
         LocalBuiltin::Permissions => {
             if !ui.borrow().select(permissions_open) {
@@ -259,5 +268,54 @@ mod tests {
             );
             assert_eq!(stores.ui.borrow().select(picker_open), None, "{text}");
         }
+    }
+    #[cfg(not(feature = "daemon"))]
+    #[test]
+    fn restart_is_no_built_in_in_process_so_it_is_sent_as_text() {
+        let (stores, mut rx) = stores();
+
+        assert!(send(&stores, "/restart"));
+
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Action::SubmitComposer { text, .. } if text == "/restart"
+        ));
+    }
+
+    #[cfg(feature = "daemon")]
+    #[test]
+    fn restart_asks_the_daemon_to_shut_down_sends_no_submission_and_settles_the_draft() {
+        use crate::protocol::{ClientCall, OpenParams, OpenStart, Snapshot};
+        use crate::ui::store::agent::remote::fake::FakeConnection;
+        let wire = FakeConnection::default();
+        let snapshot = Snapshot {
+            seq: 0,
+            session: crate::agent::types::Session::default(),
+            live: Vec::new(),
+            children: Vec::new(),
+        };
+        let open = OpenParams {
+            start: OpenStart::New,
+            cwd: "/work".into(),
+            env: Default::default(),
+        };
+        let (stores, _rx) = stores();
+        *stores.agent.borrow_mut() = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
+        stores.composer.borrow_mut().edit("/restart", 8);
+
+        assert!(send(&stores, "/restart"));
+
+        let calls: Vec<_> = wire
+            .sent()
+            .into_iter()
+            .map(|message| message.call)
+            .collect();
+        assert!(
+            matches!(calls.as_slice(), [ClientCall::Shutdown(_)]),
+            "{calls:?}"
+        );
+        assert!(awaiting(stores.agent.borrow().state()).is_none());
+        assert_eq!(stores.composer.borrow().draft().to_string(), "");
+        assert_eq!(stores.ui.borrow().select(picker_open), None);
     }
 }

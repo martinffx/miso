@@ -34,7 +34,7 @@ pub use error::{Fault, RpcError, ServerError};
 pub use message::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, DetachParams, FilesParams,
     GitParams, HelloParams, HelloResult, OpenParams, OpenStart, Opened, RequestParams,
-    ServerMessage, ServerResult, Snapshot, Update,
+    ServerMessage, ServerResult, ShutdownParams, Snapshot, Update,
 };
 
 #[cfg(test)]

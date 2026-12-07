@@ -1,6 +1,6 @@
 use super::parser::{ParsedSlash, SlashInvocation, parse};
 
-const BUILTIN_COMMANDS: [SlashCommand; 10] = [
+const BUILTIN_COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         id: SlashCommandId::Help,
         name: "help",
@@ -61,6 +61,13 @@ const BUILTIN_COMMANDS: [SlashCommand; 10] = [
         aliases: &[],
         description: "Open the config panel",
     },
+    #[cfg(feature = "daemon")]
+    SlashCommand {
+        id: SlashCommandId::Restart,
+        name: "restart",
+        aliases: &[],
+        description: "Restart on this build",
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,6 +82,9 @@ pub enum SlashCommandId {
     Mode,
     Permissions,
     Config,
+    /// Daemon build only: the Client stops the Daemon and starts one from its own binary.
+    #[cfg(feature = "daemon")]
+    Restart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +110,7 @@ pub enum RecognizedSlash<'a> {
 }
 
 pub fn commands() -> &'static [SlashCommand] {
-    &BUILTIN_COMMANDS
+    BUILTIN_COMMANDS
 }
 
 pub fn lookup(name: &str) -> Option<&'static SlashCommand> {
@@ -217,10 +227,15 @@ mod tests {
                 "mode",
                 "agents",
                 "permissions",
-                "config"
+                "config",
+                #[cfg(feature = "daemon")]
+                "restart",
             ]
         );
-        assert_eq!(commands().len(), 10);
+        assert_eq!(
+            commands().len(),
+            if cfg!(feature = "daemon") { 11 } else { 10 }
+        );
     }
 
     #[test]

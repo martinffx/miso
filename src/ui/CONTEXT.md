@@ -193,7 +193,7 @@ The UI projection-only content block rendered inside an ItemCard or AnswerBlock,
 _Avoid_: Agent Content Block when the UI-derived form matters.
 
 **Slash Command**:
-Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, a bare `/`) itself and submits only text the Agent acts on (`/provider`, `/clear`, `/config`, `/quit`, a Skill). A built-in creates no User Turn.
+Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, a bare `/`, and on the daemon build `/restart`, which stops the Daemon so the Client starts one from its own build) itself and submits only text the Agent acts on (`/provider`, `/clear`, `/config`, `/quit`, a Skill). A built-in creates no User Turn.
 _Avoid_: UI control, session history, prompt text.
 
 **Command Registry**:

@@ -317,6 +317,15 @@ impl AgentStore {
         }
     }
 
+    /// Asks the Daemon to shut down (`/restart`). The connection then drops and the store
+    /// connects again, which starts a Daemon from this build. There is no Daemon in-process.
+    #[cfg(feature = "daemon")]
+    pub(crate) fn restart(&mut self) {
+        if let Transport::Remote(remote) = &mut self.transport {
+            remote.shutdown();
+        }
+    }
+
     /// The files of the latest `search_files`, once the Daemon has answered.
     pub(crate) fn take_files(&mut self) -> Option<Vec<FileReference>> {
         match &mut self.transport {

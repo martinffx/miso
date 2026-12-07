@@ -63,6 +63,33 @@ async fn the_lock_is_free_once_the_daemon_has_stopped() {
 }
 
 #[tokio::test]
+async fn a_shutdown_request_is_answered_and_stops_the_daemon_as_a_signal_does() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let fixture = Fixture::new(instant("hi")).await;
+    let daemon = start(&fixture, Duration::from_secs(60));
+    let (read, mut write) = connect(&fixture).await.into_split();
+    let mut read = BufReader::new(read);
+    let id = uuid::Uuid::new_v4();
+    let hello = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "hello",
+        "params": {"version": "0.0.0"}});
+    let shutdown = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "shutdown",
+        "params": {}});
+    let mut line = String::new();
+
+    write
+        .write_all(format!("{hello}\n{shutdown}\n").as_bytes())
+        .await
+        .unwrap();
+    read.read_line(&mut line).await.unwrap();
+    line.clear();
+    read.read_line(&mut line).await.unwrap();
+
+    let answer: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(answer["result"], "Shutdown");
+    assert_eq!(stopped(daemon).await, Stop::Signal(libc::SIGTERM));
+}
+
+#[tokio::test]
 async fn the_runtime_directory_and_lock_are_private() {
     let fixture = Fixture::new(instant("hi")).await;
     let daemon = start(&fixture, Duration::from_secs(60));
