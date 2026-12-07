@@ -404,3 +404,9 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 - **Why:** The exact-match rule (US-4) and safe retry (US-6) produced most of P3's code and review findings, including a regression where `git add` restarted the shared daemon. Explicit upgrades and an additive protocol need neither. ADR-0015 already says upgrades get no special handling.
 - **Supersedes:** US-4, the US-6 retry rules, the T24 mismatch rules, round-1 F1 and F5, and B26's amendment. Review leftovers miso-qk46.97–.125 and .80, .81, .84–.87 are closed as won't-fix.
 - **Source:** Human decision (grill session after the P3 finish review)
+
+## P5 scope amended: tolerant reader and a minimum supported version (human)
+
+- **Answer:** "Additive-only" is replaced by a tolerant reader: add or remove fields, variants and methods; never change an existing message's meaning or shape. Each release carries `MIN_SUPPORTED`; `hello` exchanges `{version, min_supported}`. A daemon older than the TUI's minimum: the TUI offers only `/restart`. A TUI older than the daemon's minimum: it exits and asks to update miso. Otherwise the soft notice.
+- **Why:** Features will be dropped eventually; a minimum supported version makes removals explicit without bringing back implicit restarts.
+- **Source:** Human decision during P5.

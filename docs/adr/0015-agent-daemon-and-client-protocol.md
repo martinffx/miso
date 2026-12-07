@@ -42,7 +42,7 @@ Other agents keep their own protocol inside and add ACP at the edge. OpenCode us
 
 The transport (JSON-RPC 2.0 on a Unix socket, as NDJSON or WebSocket), the timeout default and the Session Store backend (SQLite is the leading candidate) are left to the spec.
 
-(Amended 2026-12: upgrades are explicit. The protocol is additive-only: unknown fields are ignored, unknown variants are logged and ignored, an unknown request is answered `method not found`, and a breaking change is a new method. `hello` exchanges versions for information only; a TUI shows a notice and the user runs `/restart`, which stops the daemon and starts one from the TUI's binary. A dropped connection is reconnected once, without retrying requests. See the agent-daemon spec, "Explicit upgrades (P5)".)
+(Amended 2026-12: upgrades are explicit. The protocol is a tolerant reader: unknown fields, variants and methods are ignored (an unknown request is answered `method not found`), missing fields take defaults, and an existing message never changes meaning. Each release has a minimum supported version; `hello` exchanges both, a TUI facing a too-old daemon offers only `/restart`, a too-old TUI exits, and otherwise it shows a notice and the user runs `/restart`, which stops the daemon and starts one from the TUI's binary. A dropped connection is reconnected once, without retrying requests. See the agent-daemon spec, "Explicit upgrades (P5)".)
 
 ## Considered Options
 

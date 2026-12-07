@@ -1253,7 +1253,7 @@
             "docs/specs/2026-12-01-agent-daemon/design.md Explicit upgrades (P5)",
             "decisions.md P5 scope"
           ],
-          "description": "Every wire enum either side receives gets a catch-all variant (#[serde(other)]) that the receiver logs at warn and ignores. The daemon answers an unknown method with RpcError::MethodNotFound, so a caller never waits. New fields take #[serde(default)]. Record the rule (additive-only; a breaking change is a new method) in the protocol module doc.",
+          "description": "Every wire enum either side receives gets a catch-all variant (#[serde(other)]) that the receiver logs at warn and ignores. The daemon answers an unknown method with RpcError::MethodNotFound, so a caller never waits. New fields take #[serde(default)]. Record the rule in the protocol module doc: a tolerant reader (add or remove fields, variants and methods; never change an existing message's meaning or shape).",
           "files": {
             "reuse": [],
             "create": [],
@@ -1290,7 +1290,7 @@
             "docs/specs/2026-12-01-agent-daemon/design.md Explicit upgrades (P5)",
             "decisions.md P5 scope"
           ],
-          "description": "build.rs produces CARGO_PKG_VERSION+<short commit> (unknown outside a repository), with no dirty marker, build time or git_files. hello replies {version, pid} and never refuses. When the versions differ the TUI shows \"the daemon is from another miso (<version>); /restart to update\". Delete ServerError::VersionMismatch, Greeted::Mismatch, the stop/kill path, OsSignals and pid signalling, ConnectError::Upgraded and StillMismatched, and Inbound::Upgraded.",
+          "description": "build.rs produces CARGO_PKG_VERSION+<short commit> (unknown outside a repository), with no dirty marker, build time or git_files. Each build carries MIN_SUPPORTED (semver). hello sends and replies {version, min_supported} (reply adds pid) and never refuses; only CARGO_PKG_VERSION is compared. The TUI: daemon older than its minimum → \"the daemon is too old for this miso; /restart to update\" and only /restart works; TUI older than the daemon's minimum → exit with \"this miso is too old for the running daemon; update miso\"; otherwise a different version shows \"the daemon is from another miso (<version>); /restart to update\". Delete ServerError::VersionMismatch, Greeted::Mismatch, the stop/kill path, OsSignals and pid signalling, ConnectError::Upgraded and StillMismatched, and Inbound::Upgraded.",
           "files": {
             "reuse": [],
             "create": [],
@@ -1308,7 +1308,9 @@
           "new_abstractions": [],
           "validation": {
             "tests": [
-              "a Client of another version is served and shows the notice",
+              "a Client of another supported version is served and shows the notice",
+              "a daemon below the TUI's minimum leaves only /restart",
+              "a TUI below the daemon's minimum exits with the update message",
               "git add does not change the version"
             ],
             "acceptance": [
