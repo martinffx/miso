@@ -251,6 +251,41 @@ fn shutdown_is_answered_and_the_daemon_exits_and_frees_the_lock_for_the_next() {
 }
 
 #[test]
+fn after_a_shutdown_a_turnless_root_is_opened_new_and_a_root_with_a_turn_is_resumed() {
+    let home = Home::new();
+    let mut daemon = home.spawn_daemon();
+    let mut client = home.client();
+    // One root has a turn (so a Session Log); the other has none.
+    let with_turn = client.open_new(&home);
+    client.attach(with_turn);
+    client.submit(with_turn, "shutdown marker");
+    home.proxy.wait_for_connections(1);
+    let mut turnless_client = home.client();
+    let turnless = turnless_client.open_new(&home);
+    turnless_client.attach(turnless);
+
+    assert_eq!(client.call("shutdown", json!({})), Ok(json!("Shutdown")));
+    daemon.wait_exit();
+    drop((client, turnless_client));
+    let _next = home.spawn_daemon();
+
+    // A turnless root has no log to resume, so the Client opens a new one, as `/restart` does.
+    let mut reconnected = home.client();
+    assert!(
+        reconnected.open_resume(&home, turnless).is_err(),
+        "a root without turns is not on disk"
+    );
+    let fresh = reconnected.open_new(&home);
+    assert_eq!(reconnected.attach(fresh)["session"]["id"], json!(fresh));
+    // A root with a turn is found.
+    reconnected
+        .open_resume(&home, with_turn)
+        .expect("the root with a turn is resumed");
+    let snapshot = reconnected.attach(with_turn);
+    assert_eq!(user_turns(&snapshot)[0].0, "shutdown marker");
+}
+
+#[test]
 fn miso_auth_refuses_while_a_daemon_runs_and_changes_nothing() {
     let home = Home::new();
     let _daemon = home.spawn_daemon();

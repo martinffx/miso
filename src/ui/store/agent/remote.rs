@@ -188,12 +188,11 @@ impl Remote {
             self.submissions.insert(*submission_id);
         }
         let call = ClientCall::Request(RequestParams { session_id, action });
-        if self.send_call(request_id, call) {
-            self.replies.insert(request_id, reply);
-            true
-        } else {
-            false
-        }
+        // A write that fails keeps its sender: the drop is drained next and its reconnect fails
+        // this request like any other unanswered one.
+        let _ = self.send_call(request_id, call);
+        self.replies.insert(request_id, reply);
+        true
     }
 
     /// Asks the Daemon for the files of the root, in place of any search before it. The Daemon
@@ -317,10 +316,23 @@ impl Remote {
     fn reconnect(&mut self) {
         self.abandon_git();
         self.abandon_files();
-        // Dropping the senders settles every pending request as failed.
-        self.replies.clear();
+        // A dropped sender would leave its submission awaiting for good: answer each as refused.
+        for (_, sender) in self.replies.drain() {
+            sender.send(Reply::Rejected {
+                reason: Rejection::UnknownSession,
+            });
+        }
+        // A root without turns has no Session Log to resume.
+        let start = if self.session.id() == self.root
+            && self.session.is_root_without_turns()
+            && self.session.pending_restorations().is_empty()
+        {
+            OpenStart::New
+        } else {
+            OpenStart::Resume { id: self.root }
+        };
         let open = OpenParams {
-            start: OpenStart::Resume { id: self.root },
+            start,
             ..self.open.clone()
         };
         match self.connection.reconnect(&open) {
