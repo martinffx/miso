@@ -282,8 +282,14 @@ impl Remote {
     fn handle(&mut self, inbound: Inbound) {
         match inbound {
             Inbound::Message(message) => self.message(message),
+            // A line this build cannot read, such as a variant added by a newer Daemon: logged
+            // and ignored. When it answers a request it settles that request as refused, so
+            // the caller does not wait for an answer that cannot come.
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
+                if let Some(id) = fault.id {
+                    self.refused(id, &fault.error);
+                }
             }
             Inbound::Reconnecting => {
                 self.abandon_git();

@@ -306,6 +306,57 @@ async fn an_unknown_method_is_method_not_found() {
     assert_eq!(wire(&ServerMessage::from(fault))["error"]["code"], -32601);
 }
 
+#[test]
+fn a_field_this_build_does_not_know_is_ignored() {
+    let id = Uuid::new_v4();
+    let session_id = Uuid::new_v4();
+    let hello = ClientMessage::parse(
+        &json!({
+            "jsonrpc": "2.0", "id": id, "method": "hello", "later": [1],
+            "params": {"version": "9", "features": ["more"]},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        hello,
+        ClientMessage {
+            id,
+            call: ClientCall::Hello(HelloParams {
+                version: "9".into()
+            }),
+        }
+    );
+
+    let result = ServerMessage::parse(
+        &json!({
+            "jsonrpc": "2.0", "id": id, "later": 1,
+            "result": {"Hello": {"version": "9", "pid": 7, "uptime": 3}},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(matches!(
+        result,
+        ServerMessage::Result {
+            result: ServerResult::Hello(HelloResult { pid: 7, .. }),
+            ..
+        }
+    ));
+
+    let update = ServerMessage::parse(
+        &json!({
+            "jsonrpc": "2.0", "method": "session/update", "later": 1,
+            "params": {"session_id": session_id, "update": {"Delta": {
+                "after_seq": 2, "seen": true,
+                "delta": {"TextChunk": {"item_id": Uuid::nil(), "text": "x", "later": 1}},
+            }}, "also": 1},
+        })
+        .to_string(),
+    );
+    assert!(update.is_ok(), "{update:?}");
+}
+
 #[tokio::test]
 async fn a_message_that_is_not_json_rpc_2_is_an_invalid_request() {
     let id = Uuid::new_v4();

@@ -705,6 +705,7 @@ fn clear_moves_the_store_to_the_root_the_reply_names() {
     assert!(rig.store.drain_replies().submission.is_some());
 }
 
+mod additive;
 mod children;
 mod files;
 mod git;

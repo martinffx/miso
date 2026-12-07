@@ -443,6 +443,27 @@ async fn a_bad_line_gets_an_error_and_the_client_is_still_served() {
     client.hang_up().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_from_a_newer_client_with_extra_fields_is_served() {
+    let f = Fixture::new(instant("answer")).await;
+    let mut client = f.connect();
+    let id = Uuid::new_v4();
+    client
+        .writer
+        .send(&json!({
+            "jsonrpc": "2.0", "id": id, "method": "hello", "trace": "t",
+            "params": {"version": BUILD_ID, "features": ["more"]},
+        }))
+        .await
+        .unwrap();
+
+    let (answered, outcome) = client.recv().await;
+
+    assert_eq!(answered, Some(id));
+    assert!(matches!(outcome, Ok(ServerResult::Hello(_))), "{outcome:?}");
+    client.hang_up().await;
+}
+
 /// The `files` call for `session_id`, and its response.
 async fn file_paths(client: &mut Client, session_id: Uuid) -> Response {
     let params = FilesParams {
