@@ -410,3 +410,9 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 - **Answer:** "Additive-only" is replaced by a tolerant reader: add or remove fields, variants and methods; never change an existing message's meaning or shape. Each release carries `MIN_SUPPORTED`; `hello` exchanges `{version, min_supported}`. A daemon older than the TUI's minimum: the TUI offers only `/restart`. A TUI older than the daemon's minimum: it exits and asks to update miso. Otherwise the soft notice.
 - **Why:** Features will be dropped eventually; a minimum supported version makes removals explicit without bringing back implicit restarts.
 - **Source:** Human decision during P5.
+
+## T33: unknown data variants raise the minimum supported version (human)
+
+- **Answer:** Keep serde's externally tagged enums and the strict (`deny_unknown_fields`) tool-input types. A new variant inside Session data, or a change to a strict type, raises `MIN_SUPPORTED` instead of adding custom deserializers.
+- **Why:** serde cannot skip an unknown variant that carries data; an older TUI would drop the whole update. The minimum supported version already makes such changes explicit.
+- **Source:** Human decision during P5 (T33 report).
