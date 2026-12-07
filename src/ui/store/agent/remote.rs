@@ -299,7 +299,6 @@ impl Remote {
             Inbound::Reconnected(Some(snapshot)) => self.fold_snapshot(*snapshot),
             // The Client held no root to seat again: open and attach it as after `Closed`.
             Inbound::Reconnected(None) => self.reopen(),
-            Inbound::Upgraded => self.lose("Miso was upgraded; restart"),
             Inbound::Lost(message) => self.lose(&message),
             Inbound::Disconnected(error) => match error {
                 Some(error) => self.lose(&format!("lost the daemon: {error}")),

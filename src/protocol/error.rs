@@ -15,10 +15,6 @@ const SERVER_ERROR: i64 = -32000;
 /// What the daemon refuses with, per the design's request table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 pub enum ServerError {
-    /// The Client sends SIGTERM to `pid`, waits for the instance lock to free, then spawns its
-    /// own daemon.
-    #[error("the daemon is version {daemon_version} (pid {pid})")]
-    VersionMismatch { daemon_version: String, pid: u32 },
     /// The open error's message, so the Client can print the cause.
     #[error("{message}")]
     NotFound { message: String },

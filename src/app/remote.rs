@@ -21,8 +21,9 @@ use uuid::Uuid;
 
 use super::{MisoUi, hard_exit, selection_metadata, shutdown_on_signals};
 use crate::agent::live_session::{StartupSessionMode, overlay_session_model, stored_model};
-use crate::agent::protocol::Command;
-use crate::client::hello::Connecting;
+use crate::agent::protocol::{AgentError, Command};
+use crate::agent::types::LiveChange;
+use crate::client::hello::{Connecting, Standing};
 use crate::client::reconnect::{Reconnect, ReconnectingClient};
 use crate::client::{CALL_PATIENCE, Client, DetachedDaemon, Inbound};
 use crate::config::Config;
@@ -82,7 +83,7 @@ impl ClientApp {
             cwd,
             env: env_map(&env),
         };
-        let client = Client::connect_greeted(&reconnect.target(), Connecting::First)
+        let (client, standing) = Client::connect_greeted(&reconnect.target(), Connecting::First)
             .map_err(io::Error::other)?;
         let link = Link::new(ReconnectingClient::new(client, reconnect)?);
         let ServerResult::Opened(opened) = link.call(ClientCall::Open(open.clone()))? else {
@@ -94,11 +95,19 @@ impl ClientApp {
             session_id: opened.session_id,
             since: None,
         });
-        let ServerResult::Snapshot(snapshot) = link.call(attach)? else {
+        let ServerResult::Snapshot(mut snapshot) = link.call(attach)? else {
             return Err(io::Error::other(
                 "the Daemon answered attach with something else",
             ));
         };
+        if let Standing::Other(version) = standing {
+            // A notice, shown where the Agent's other one-line errors are.
+            snapshot
+                .live
+                .push(LiveChange::Error(Some(AgentError::Other(format!(
+                    "the daemon is from another miso ({version}); /restart to update"
+                )))));
+        }
 
         // A resumed Session keeps its own model over the one a new Session starts with.
         let Catalogs {
@@ -178,7 +187,6 @@ impl Ended {
 
     fn note(&self, inbound: &Inbound) {
         let reason = match inbound {
-            Inbound::Upgraded => "Miso was upgraded; restart",
             Inbound::Lost(message) => message,
             _ => return,
         };
@@ -236,7 +244,6 @@ impl Link {
                         id: Some(answered),
                         error,
                     }) if answered == id => answer = Some(Err(refusal(&error))),
-                    Inbound::Upgraded => answer = Some(Err(stopped("Miso was upgraded; restart"))),
                     Inbound::Lost(message) => answer = Some(Err(stopped(&message))),
                     Inbound::Reconnecting | Inbound::Reconnected(_) | Inbound::Disconnected(_) => {
                         answer = Some(Err(stopped("lost the daemon while starting")));

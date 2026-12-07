@@ -8,6 +8,7 @@ use crate::file_search::FileReference;
 use crate::git_snapshot::GitSnapshot;
 use crate::session_store::log::LogLine;
 use crate::session_store::test_origin;
+use semver::Version;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tokio::io::{AsyncWriteExt, DuplexStream, duplex};
@@ -20,6 +21,10 @@ fn client_pipe() -> (DuplexStream, ClientReader) {
     (near, Reader::new(far))
 }
 
+fn version(text: &str) -> Version {
+    text.parse().unwrap()
+}
+
 fn message(call: ClientCall) -> ClientMessage {
     ClientMessage {
         id: Uuid::new_v4(),
@@ -28,9 +33,7 @@ fn message(call: ClientCall) -> ClientMessage {
 }
 
 fn hello() -> ClientMessage {
-    message(ClientCall::Hello(HelloParams {
-        version: "1".into(),
-    }))
+    message(ClientCall::Hello(HelloParams::ours()))
 }
 
 fn a_line() -> LogLine {
@@ -118,10 +121,7 @@ fn server_messages() -> Vec<ServerMessage> {
     let session_id = Uuid::new_v4();
     let child = Session::default();
     let results = vec![
-        ServerResult::Hello(HelloResult {
-            version: "0.1.0".into(),
-            pid: 42,
-        }),
+        ServerResult::Hello(HelloResult::ours()),
         ServerResult::Opened(Opened {
             session_id,
             origin: test_origin(),
@@ -157,10 +157,6 @@ fn server_messages() -> Vec<ServerMessage> {
         RpcError::InvalidRequest("no id".into()),
         RpcError::MethodNotFound("explode".into()),
         RpcError::InvalidParams("missing field".into()),
-        RpcError::Server(ServerError::VersionMismatch {
-            daemon_version: "0.0.9".into(),
-            pid: 7,
-        }),
         RpcError::Server(ServerError::NotFound {
             message: "no Session 4c1 in this Project".into(),
         }),
@@ -313,7 +309,7 @@ fn a_field_this_build_does_not_know_is_ignored() {
     let hello = ClientMessage::parse(
         &json!({
             "jsonrpc": "2.0", "id": id, "method": "hello", "later": [1],
-            "params": {"version": "9", "features": ["more"]},
+            "params": {"version": "9.0.0", "min_supported": "1.0.0", "features": ["more"]},
         })
         .to_string(),
     )
@@ -323,7 +319,8 @@ fn a_field_this_build_does_not_know_is_ignored() {
         ClientMessage {
             id,
             call: ClientCall::Hello(HelloParams {
-                version: "9".into()
+                version: version("9.0.0"),
+                min_supported: version("1.0.0"),
             }),
         }
     );
@@ -331,7 +328,7 @@ fn a_field_this_build_does_not_know_is_ignored() {
     let result = ServerMessage::parse(
         &json!({
             "jsonrpc": "2.0", "id": id, "later": 1,
-            "result": {"Hello": {"version": "9", "pid": 7, "uptime": 3}},
+            "result": {"Hello": {"version": "9.0.0", "min_supported": "1.0.0", "pid": 7, "uptime": 3}},
         })
         .to_string(),
     )
@@ -441,9 +438,7 @@ fn messages_use_the_documented_json_rpc_shapes() {
 fn the_method_list_matches_the_calls() {
     let id = Uuid::nil();
     let calls = [
-        ClientCall::Hello(HelloParams {
-            version: String::new(),
-        }),
+        ClientCall::Hello(HelloParams::ours()),
         ClientCall::Open(OpenParams {
             start: OpenStart::New,
             cwd: "/".into(),
@@ -474,42 +469,64 @@ fn the_method_list_matches_the_calls() {
     }
 }
 
-/// The one exchange read across versions: a Client of any version must read a daemon's refusal
+/// The one exchange read across versions: a Client of any version must read a daemon's answer
 /// and a daemon must read any Client's `hello`. These literals change only with a decision.
 #[test]
-fn the_hello_request_and_the_version_mismatch_response_are_pinned() {
+fn the_hello_request_and_its_answer_are_pinned() {
     let id = "00000000-0000-0000-0000-000000000001";
-    let hello = r#"{"jsonrpc":"2.0","id":"00000000-0000-0000-0000-000000000001","method":"hello","params":{"version":"0.1.0"}}"#;
+    let hello = r#"{"jsonrpc":"2.0","id":"00000000-0000-0000-0000-000000000001","method":"hello","params":{"version":"0.1.0+abc","min_supported":"0.1.0"}}"#;
     let sent = ClientMessage {
         id: id.parse().unwrap(),
         call: ClientCall::Hello(HelloParams {
-            version: "0.1.0".into(),
+            version: version("0.1.0+abc"),
+            min_supported: version("0.1.0"),
         }),
     };
     assert_eq!(serde_json::to_string(&sent).unwrap(), hello);
     assert_eq!(ClientMessage::parse(hello).unwrap(), sent);
 
-    let refusal = json!({
+    let answer = json!({
         "jsonrpc": "2.0",
         "id": id,
-        "error": {
-            "code": -32000,
-            "message": "the daemon is version 0.0.9 (pid 7)",
-            "data": {"VersionMismatch": {"daemon_version": "0.0.9", "pid": 7}},
-        },
+        "result": {"Hello": {"version": "0.1.0+abc", "min_supported": "0.1.0", "pid": 7}},
     });
-    let mismatch = RpcError::Server(ServerError::VersionMismatch {
-        daemon_version: "0.0.9".into(),
-        pid: 7,
-    });
-    let answered = ServerMessage::error(Some(id.parse().unwrap()), mismatch.clone());
-    assert_eq!(wire(&answered), refusal);
-    let ServerMessage::Error { id: got, error } =
-        ServerMessage::parse(&refusal.to_string()).unwrap()
+    let answered = ServerMessage::ok(
+        id.parse().unwrap(),
+        ServerResult::Hello(HelloResult {
+            version: version("0.1.0+abc"),
+            min_supported: version("0.1.0"),
+            pid: 7,
+        }),
+    );
+    assert_eq!(wire(&answered), answer);
+    let ServerMessage::Result {
+        result: ServerResult::Hello(read),
+        ..
+    } = ServerMessage::parse(&answer.to_string()).unwrap()
     else {
-        panic!("expected an error");
+        panic!("expected a hello result");
     };
-    assert_eq!((got, error), (Some(id.parse().unwrap()), mismatch));
+    assert_eq!(
+        read,
+        HelloResult {
+            version: version("0.1.0+abc"),
+            min_supported: version("0.1.0"),
+            pid: 7
+        }
+    );
+}
+
+#[test]
+fn a_hello_without_a_minimum_supports_everything() {
+    let hello = ClientMessage::parse(
+        r#"{"jsonrpc":"2.0","id":"00000000-0000-0000-0000-000000000001","method":"hello","params":{"version":"0.1.0"}}"#,
+    )
+    .unwrap();
+
+    let ClientCall::Hello(params) = hello.call else {
+        panic!("expected a hello");
+    };
+    assert_eq!(params.min_supported, version("0.0.0"));
 }
 
 #[test]
@@ -558,4 +575,14 @@ fn opened_catalogs_with_skills_agents_and_rules_round_trip() {
     let wire = serde_json::to_string(&opened).unwrap();
 
     assert_eq!(serde_json::from_str::<Opened>(&wire).unwrap(), opened);
+}
+
+#[test]
+fn this_build_is_at_or_above_its_own_minimum_supported() {
+    let ours = HelloParams::ours();
+
+    assert_ne!(
+        ours.min_supported.cmp_precedence(&ours.version),
+        std::cmp::Ordering::Greater
+    );
 }

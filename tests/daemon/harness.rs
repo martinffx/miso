@@ -236,7 +236,7 @@ pub struct Conn {
     updates: VecDeque<Value>,
     /// Updates `wait_update` read past while looking for its match, kept for `updates_within`.
     skipped: Vec<Value>,
-    /// The daemon's build id, learned from a refused `hello`.
+    /// The daemon's version, learned from `hello`.
     version: Option<String>,
 }
 
@@ -324,24 +324,19 @@ impl Conn {
         self.call_with(Uuid::new_v4(), method, params)
     }
 
-    /// Says hello with a version no build has, which a daemon refuses with its own: the
-    /// refusal carries the build id, so the greeting after it is the real one. Returns the
-    /// refusal's `data`.
+    /// Says hello as a build of version 0.0.0, which a daemon serves all the same. Returns its
+    /// answer: the daemon's `version`, `min_supported` and `pid`.
     pub fn hello(&mut self) -> Value {
-        let refused = self
-            .call("hello", json!({ "version": "0.0.0+not-this-build" }))
-            .expect_err("a daemon of another build refuses");
-        let data = refused["data"].clone();
-        let version = data["VersionMismatch"]["daemon_version"]
-            .as_str()
-            .expect("the refusal names the daemon's build")
-            .to_owned();
         let greeted = self
-            .call("hello", json!({ "version": version }))
-            .expect("hello with the daemon's own build");
-        assert_eq!(greeted["Hello"]["version"], json!(version));
-        self.version = Some(version);
-        data
+            .call(
+                "hello",
+                json!({ "version": "0.0.0+test", "min_supported": "0.0.0" }),
+            )
+            .expect("a daemon answers any hello");
+        let hello = greeted["Hello"].clone();
+        let version = hello["version"].as_str().expect("the daemon's version");
+        self.version = Some(version.to_owned());
+        hello
     }
 
     /// Opens `start` (`"New"`, `"Continue"` or `{"Resume":{"id":..}}`) from `home`'s workspace.

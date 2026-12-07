@@ -21,10 +21,13 @@ mod error;
 mod message;
 
 /// What `hello` carries as `version`: the package version, `+`, the git commit the build was
-/// made from (`-dirty.<unix seconds the build script ran>` when it had local changes, so two
-/// dirty builds of one commit differ; `unknown` outside a repository). Two builds of the same
-/// version number differ here, so the Daemon of an older build is replaced (US-4).
+/// made from (`unknown` outside a repository). It is for information: only the package version is
+/// compared (see `MIN_SUPPORTED`).
 pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BUILD_COMMIT"));
+
+/// The oldest package version this build still talks to, as `hello` carries it. A release that
+/// removes something a supported peer still needs raises it to its own version (US-4a).
+pub const MIN_SUPPORTED: &str = "0.1.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, Writer};
 pub use error::{Fault, RpcError, ServerError};

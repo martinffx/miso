@@ -524,21 +524,6 @@ fn a_reconnect_with_no_snapshot_opens_the_root_again() {
 }
 
 #[test]
-fn an_upgrade_stops_the_store_and_says_to_restart() {
-    let mut rig = Rig::new();
-    rig.wire.stop();
-
-    rig.receive(Inbound::Upgraded);
-
-    assert!(rig.store.is_closed());
-    assert_eq!(
-        rig.session().live().error().map(|error| error.to_string()),
-        Some("Miso was upgraded; restart".into())
-    );
-    assert!(!rig.store.set_mode("plan".into()));
-}
-
-#[test]
 fn a_lost_connection_shows_why_and_fails_what_was_pending() {
     let mut rig = Rig::new();
     assert!(

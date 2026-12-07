@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::protocol::Action;
 use crate::agent::types::Session;
 use crate::protocol::{
-    BUILD_ID, HelloResult, Incoming, Opened, RequestParams, RpcError, ServerError, Update,
+    HelloResult, Incoming, Opened, RequestParams, RpcError, ServerError, Update,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -62,25 +62,21 @@ impl Conn {
     /// Reads `hello` and answers it as a Daemon of this build.
     fn greet(&mut self) {
         let hello = self.read();
+        self.answer(hello.id, ServerResult::Hello(HelloResult::ours()));
+    }
+
+    /// Reads `hello` and answers it as a Daemon whose minimum supported version is above this
+    /// build's.
+    fn greet_as_a_newer_daemon(&mut self) {
+        let hello = self.read();
         self.answer(
             hello.id,
             ServerResult::Hello(HelloResult {
-                version: BUILD_ID.into(),
-                pid: 1,
-            }),
-        );
-    }
-
-    /// Reads `hello` and refuses it as a Daemon of another build.
-    fn refuse_hello(&mut self) {
-        let hello = self.read();
-        self.send(&ServerMessage::error(
-            Some(hello.id),
-            RpcError::Server(ServerError::VersionMismatch {
-                daemon_version: "0.0.1+newer".into(),
+                version: "9.0.0".parse().unwrap(),
+                min_supported: "9.0.0".parse().unwrap(),
                 pid: 77,
             }),
-        ));
+        );
     }
 
     fn open(&mut self) {
@@ -167,11 +163,8 @@ impl FakeDaemon {
     fn reconnect(&self) -> Reconnect {
         Reconnect {
             socket: self.dir.path().join("daemon.sock"),
-            lock: self.dir.path().join("daemon.lock"),
             launcher: Arc::new(Never),
-            signaller: Arc::new(OsSignals),
             patience: PATIENCE,
-            kill_after: PATIENCE,
             backoff: Backoff {
                 first: Duration::from_millis(10),
                 cap: Duration::from_millis(40),
@@ -182,14 +175,11 @@ impl FakeDaemon {
     /// A Client of this daemon on its first connection.
     fn client(&self) -> ReconnectingClient {
         let config = self.reconnect();
-        let client = Client::connect_greeted(
+        let (client, _) = Client::connect_greeted(
             &Target {
                 socket: config.socket.clone(),
-                lock: config.lock.clone(),
                 launcher: &Never,
-                signaller: &OsSignals,
                 patience: PATIENCE,
-                kill_after: PATIENCE,
             },
             Connecting::First,
         )
@@ -268,7 +258,6 @@ fn label(inbound: &Inbound) -> String {
         Inbound::Reconnecting => "reconnecting".into(),
         Inbound::Reconnected(Some(_)) => "reconnected with a snapshot".into(),
         Inbound::Reconnected(None) => "reconnected".into(),
-        Inbound::Upgraded => "upgraded".into(),
         Inbound::Lost(reason) => format!("lost: {reason}"),
         Inbound::Malformed(_) => "malformed".into(),
         Inbound::Disconnected(_) => "disconnected".into(),
@@ -435,12 +424,12 @@ fn a_request_sent_while_the_socket_is_down_goes_out_after_the_reconnect() {
 }
 
 #[test]
-fn a_reconnect_that_finds_another_build_stops_for_good() {
+fn a_reconnect_that_finds_a_daemon_this_build_is_too_old_for_stops_for_good() {
     let fake = FakeDaemon::start(|index, conn| {
         if index == 0 {
             conn.seat();
         } else {
-            conn.refuse_hello();
+            conn.greet_as_a_newer_daemon();
             conn.hold();
         }
     });
@@ -450,11 +439,17 @@ fn a_reconnect_that_finds_another_build_stops_for_good() {
     // Long enough for several more attempts at the 10 to 40 ms backoff, were it retrying.
     thread::sleep(Duration::from_millis(300));
 
-    assert_eq!(labels(&got), ["reconnecting", "upgraded"]);
+    assert_eq!(
+        labels(&got),
+        [
+            "reconnecting",
+            "lost: this miso is too old for the running daemon; update miso"
+        ]
+    );
     assert_eq!(
         fake.connections.load(Ordering::SeqCst),
         2,
-        "no attempt after the upgrade"
+        "no attempt after the refusal"
     );
     assert_eq!(client.drain().count(), 0);
     let error = client.send(&request(fake.session_id)).unwrap_err();

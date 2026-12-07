@@ -44,9 +44,8 @@ use crate::file_search::{
 use crate::git_snapshot;
 use crate::project::ClientEnv;
 use crate::protocol::{
-    AttachParams, BUILD_ID, ClientCall, ClientMessage, DetachParams, HelloParams, HelloResult,
-    OpenParams, Opened, Reader, RequestParams, RpcError, ServerError, ServerMessage, ServerResult,
-    Writer,
+    AttachParams, ClientCall, ClientMessage, DetachParams, HelloResult, OpenParams, Opened, Reader,
+    RequestParams, RpcError, ServerError, ServerMessage, ServerResult, Writer,
 };
 
 mod attach;
@@ -147,7 +146,7 @@ impl<'a> Serving<'a> {
     /// The response to `message`, or `None` when it is queued in `pending` for later.
     async fn handle(&mut self, ClientMessage { id, call }: ClientMessage) -> Option<ServerMessage> {
         let result = match call {
-            ClientCall::Hello(params) => self.hello(&params),
+            ClientCall::Hello(_) => Ok(self.hello()),
             ClientCall::Open(params) => self.open(params).await,
             ClientCall::Request(params) => return self.request(id, params).await,
             ClientCall::Attach(params) => self.attach(params).await,
@@ -164,22 +163,13 @@ impl<'a> Serving<'a> {
         })
     }
 
-    fn hello(&mut self, params: &HelloParams) -> Result<ServerResult, RpcError> {
-        let version = BUILD_ID;
-        let pid = std::process::id();
-        if params.version != version {
-            return Err(RpcError::Server(ServerError::VersionMismatch {
-                daemon_version: version.into(),
-                pid,
-            }));
-        }
+    /// Answers with this build's versions and pid. It never refuses: what the peer's versions
+    /// mean is the Client's to decide.
+    fn hello(&mut self) -> ServerResult {
         if matches!(self.stage, Stage::Fresh) {
             self.stage = Stage::Greeted;
         }
-        Ok(ServerResult::Hello(HelloResult {
-            version: version.into(),
-            pid,
-        }))
+        ServerResult::Hello(HelloResult::ours())
     }
 
     /// Opens a root and holds it for this Client. A second `open` moves the Client to the
