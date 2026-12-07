@@ -22,7 +22,7 @@ use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::components::todos::Checklist;
 use crate::ui::realm::components::{Composer, GlobalEvents};
-use crate::ui::realm::git_probe::{self, GitProbeFn, ProbeSchedule};
+use crate::ui::realm::git_probe::{GitProbeFn, ProbeSchedule};
 use crate::ui::realm::interrupt::Interrupter;
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, RealmApp};
@@ -85,7 +85,7 @@ impl<T: MisoTerminal> Runtime<T> {
             listener_cfg: Self::event_listener_config(),
             #[cfg(test)]
             publisher: None,
-            git_probe: Some(Arc::new(git_probe::probe) as GitProbeFn),
+            git_probe: Some(Arc::new(crate::git_snapshot::probe) as GitProbeFn),
             spawn_file_reference_search: true,
         };
         Self::build(opts, parts).map_err(|err| io::Error::other(err.to_string()))

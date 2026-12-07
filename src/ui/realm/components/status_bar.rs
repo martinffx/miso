@@ -101,9 +101,10 @@ mod tests {
     use super::*;
     use crate::agent::types::apply_model;
     use crate::config::ModelId;
+    use crate::git_snapshot::DiffStat;
     use crate::ui::store::test_support::LiveFixture;
     use crate::ui::store::ui::{ActiveTheme, UiAction};
-    use crate::ui::views::footer::{DiffStat, GitSnapshot};
+    use crate::ui::views::footer::GitSnapshot;
 
     fn branch(diff: Option<(u32, u32)>) -> GitSnapshot {
         GitSnapshot::Branch {

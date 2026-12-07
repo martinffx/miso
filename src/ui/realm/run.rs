@@ -152,6 +152,7 @@ impl<T: MisoTerminal> Runtime<T> {
         // What the Daemon sent since the last frame, folded in before the frame observes the Agent.
         #[cfg(feature = "daemon")]
         self.agent.borrow_mut().drain_inbound();
+        self.take_daemon_git();
         self.observe_agent();
     }
 

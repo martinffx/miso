@@ -18,8 +18,9 @@ pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BU
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, Writer};
 pub use error::{Fault, RpcError, ServerError};
 pub use message::{
-    AttachParams, ChildSnapshot, ClientCall, ClientMessage, DetachParams, HelloParams, HelloResult,
-    OpenParams, OpenStart, Opened, RequestParams, ServerMessage, ServerResult, Snapshot, Update,
+    AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, DetachParams, FilesParams,
+    GitParams, HelloParams, HelloResult, OpenParams, OpenStart, Opened, RequestParams,
+    ServerMessage, ServerResult, Snapshot, Update,
 };
 
 #[cfg(test)]

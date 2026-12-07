@@ -27,8 +27,8 @@ impl StatusBarProps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git_snapshot::DiffStat;
     use crate::identity::Same;
-    use crate::ui::views::footer::DiffStat;
 
     fn props(model: &str, git: Option<GitSnapshot>) -> StatusBarProps {
         StatusBarProps {

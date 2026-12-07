@@ -4,6 +4,8 @@ use crate::agent::protocol::{Action, Outcome, Reply, RequestId};
 use crate::agent::types::LiveChange;
 use crate::agent::types::Session;
 use crate::agent::types::event::LiveDelta;
+use crate::file_search::FileReference;
+use crate::git_snapshot::GitSnapshot;
 use crate::session_store::log::LogLine;
 use crate::session_store::test_origin;
 use serde_json::{Value, json};
@@ -123,7 +125,7 @@ fn server_messages() -> Vec<ServerMessage> {
         ServerResult::Opened(Opened {
             session_id,
             origin: test_origin(),
-            catalogs: json!({"skills": []}),
+            catalogs: Box::default(),
         }),
         ServerResult::Snapshot(Box::new(Snapshot {
             seq: 7,
@@ -144,8 +146,11 @@ fn server_messages() -> Vec<ServerMessage> {
         ServerResult::Reply(Reply::Failed {
             message: "disk full".into(),
         }),
-        ServerResult::Files(vec![json!("src/main.rs")]),
+        ServerResult::Files(vec![FileReference::from_path("src/main.rs")]),
         ServerResult::Git(None),
+        ServerResult::Git(Some(GitSnapshot::NoBranch)),
+        ServerResult::Git(Some(GitSnapshot::branch("main", Some((3, 1))))),
+        ServerResult::Git(Some(GitSnapshot::branch("main", None))),
     ];
     let errors = [
         RpcError::Parse("eof".into()),
@@ -454,4 +459,52 @@ fn the_hello_request_and_the_version_mismatch_response_are_pinned() {
         panic!("expected an error");
     };
     assert_eq!((got, error), (Some(id.parse().unwrap()), mismatch));
+}
+
+#[test]
+fn opened_catalogs_with_skills_agents_and_rules_round_trip() {
+    let root = tempfile::tempdir().unwrap();
+    let skill = root.path().join(".agents/skills/review");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: review\ndescription: Review code\nargument-hint: <path>\nuser-invocable: false\n---\nBody",
+    )
+    .unwrap();
+    let agents = root.path().join(".miso/agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(
+        agents.join("auditor.md"),
+        "---\ndescription: Audits\ncolor: red\nmodel: openrouter/some/model\ntools: [read]\n---\nAudit it.",
+    )
+    .unwrap();
+    let catalogs = Catalogs {
+        skills: crate::skills::SkillCatalog::discover(
+            None,
+            root.path(),
+            None,
+            &crate::config::ToolLimits::default(),
+        ),
+        agents: crate::agent::definitions::AgentCatalog::load(
+            &root.path().join("miso.toml"),
+            root.path(),
+        ),
+        permissions: crate::agent::shell_permissions::PermissionsOverview::new(
+            &["cargo test *".to_owned()],
+            "/home/me/miso.toml".into(),
+            vec!["/data".into()],
+        ),
+        ..Catalogs::default()
+    };
+    assert!(catalogs.skills.get("review").is_some());
+    assert!(catalogs.agents.get("auditor").is_some());
+    let opened = Opened {
+        session_id: Uuid::new_v4(),
+        origin: test_origin(),
+        catalogs: Box::new(catalogs),
+    };
+
+    let wire = serde_json::to_string(&opened).unwrap();
+
+    assert_eq!(serde_json::from_str::<Opened>(&wire).unwrap(), opened);
 }

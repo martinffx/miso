@@ -12,7 +12,9 @@ use crate::agent::types::{LiveChange, Session};
 use crate::client::Launcher;
 use crate::client::hello::OsSignals;
 use crate::client::reconnect::Backoff;
-use crate::protocol::{BUILD_ID, HelloResult, Incoming, Opened, ServerError, Snapshot, Update};
+use crate::protocol::{
+    BUILD_ID, Catalogs, HelloResult, Incoming, Opened, ServerError, Snapshot, Update,
+};
 use crate::ui::store::agent::mode;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -35,6 +37,7 @@ struct Conn {
     stream: UnixStream,
     seen: Arc<Mutex<Vec<ClientMessage>>>,
     session: Session,
+    catalogs: Catalogs,
 }
 
 impl Conn {
@@ -79,7 +82,7 @@ impl Conn {
             ServerResult::Opened(Opened {
                 session_id: self.session.id(),
                 origin: crate::session_store::test_origin(),
-                catalogs: serde_json::Value::Null,
+                catalogs: Box::new(self.catalogs.clone()),
             }),
         ));
     }
@@ -119,6 +122,14 @@ struct FakeDaemon {
 
 impl FakeDaemon {
     fn start(script: impl Fn(usize, &mut Conn) + Send + Sync + 'static) -> Self {
+        Self::serving(Catalogs::default(), script)
+    }
+
+    /// A fake Daemon that answers `open` with `catalogs`.
+    fn serving(
+        catalogs: Catalogs,
+        script: impl Fn(usize, &mut Conn) + Send + Sync + 'static,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let listener = UnixListener::bind(dir.path().join("daemon.sock")).unwrap();
         let fake = Self {
@@ -127,6 +138,7 @@ impl FakeDaemon {
             session: Session::default(),
         };
         let (seen, session) = (fake.seen.clone(), fake.session.clone());
+        let catalogs = Arc::new(catalogs);
         let script = Arc::new(script);
         let connections = Arc::new(AtomicUsize::new(0));
         thread::spawn(move || {
@@ -134,12 +146,14 @@ impl FakeDaemon {
                 let Ok(stream) = stream else { return };
                 let index = connections.fetch_add(1, Ordering::SeqCst);
                 let (seen, session, script) = (seen.clone(), session.clone(), script.clone());
+                let catalogs = (*catalogs).clone();
                 thread::spawn(move || {
                     let mut conn = Conn {
                         lines: BufReader::new(stream.try_clone().unwrap()),
                         stream,
                         seen,
                         session,
+                        catalogs,
                     };
                     script(index, &mut conn);
                 });
@@ -191,8 +205,6 @@ fn connect(daemon: &FakeDaemon, start: StartupSessionMode) -> io::Result<ClientA
         ClientInputs {
             theme: crate::ui::theme::default_theme(),
             config: &config,
-            prompt_modes: &PromptModeRegistry::built_in(),
-            config_path: PathBuf::from("/unused/miso.toml"),
             start,
             cwd: cwd(),
             env: ClientEnv::from_vars([("MISO_CLIENT_MARK", "kept")]),
@@ -251,6 +263,66 @@ fn the_banner_shows_the_opened_sessions_workspace_root_not_the_clients_directory
             .display()
             .to_string()
     );
+}
+
+#[test]
+fn the_banner_and_pickers_show_the_daemons_catalogs_for_the_session() {
+    let root = tempfile::tempdir().unwrap();
+    let skill = root.path().join(".agents/skills/review");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: review\ndescription: Review code\n---\nBody",
+    )
+    .unwrap();
+    let agents = root.path().join(".miso/agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(
+        agents.join("auditor.md"),
+        "---\ndescription: Audits\n---\nAudit it.",
+    )
+    .unwrap();
+    let catalogs = Catalogs {
+        agents: crate::agent::definitions::AgentCatalog::load(
+            &root.path().join("miso.toml"),
+            root.path(),
+        ),
+        skills: crate::skills::SkillCatalog::discover(
+            None,
+            root.path(),
+            None,
+            &crate::config::ToolLimits::default(),
+        ),
+        modes: vec![crate::prompt::ModeCatalogEntry::new("audit", "Audit")],
+        permissions: crate::agent::shell_permissions::PermissionsOverview::new(
+            &["cargo test *".to_owned()],
+            "/daemon/miso.toml".into(),
+            vec!["/daemon/data".into()],
+        ),
+        model: "openai/daemon-model".parse().unwrap(),
+    };
+    let daemon = FakeDaemon::serving(catalogs, |_, conn| {
+        conn.seat();
+        conn.hold();
+    });
+
+    let app = connect(&daemon, StartupSessionMode::New).unwrap();
+
+    let shown = &app.ui.selection_metadata;
+    assert!(shown.skills.get("review").is_some());
+    assert_eq!(shown.modes[0].id, "audit");
+    assert_eq!(shown.provider_profile, "openai");
+    assert_eq!(shown.current_model, "openai/daemon-model");
+    assert_eq!(
+        shown.permissions.config_path,
+        PathBuf::from("/daemon/miso.toml")
+    );
+    assert_eq!(shown.permissions.config.len(), 1);
+    assert_eq!(
+        shown.permissions.read_roots,
+        [PathBuf::from("/daemon/data")]
+    );
+    assert!(app.ui.catalog.get("auditor").is_some());
 }
 
 #[test]

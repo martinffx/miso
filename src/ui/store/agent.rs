@@ -6,6 +6,8 @@ use crate::agent::protocol::{Action, Command};
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::Session;
 use crate::config::{ModelId, Setting};
+use crate::file_search::FileReference;
+use crate::git_snapshot::GitSnapshot;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -299,6 +301,51 @@ impl AgentStore {
             Transport::InProcess { sink, .. } => sink.is_some(),
             #[cfg(feature = "daemon")]
             Transport::Remote(_) => true,
+        }
+    }
+
+    /// Has the Daemon scan the root's Workspace Root for the File Reference picker, and says
+    /// whether it did. In-process it does not: the Picker scans the directory itself.
+    pub(crate) fn search_files(&mut self) -> bool {
+        match &mut self.transport {
+            Transport::InProcess { .. } => false,
+            #[cfg(feature = "daemon")]
+            Transport::Remote(remote) => {
+                remote.search_files();
+                true
+            }
+        }
+    }
+
+    /// The files of the latest `search_files`, once the Daemon has answered.
+    pub(crate) fn take_files(&mut self) -> Option<Vec<FileReference>> {
+        match &mut self.transport {
+            Transport::InProcess { .. } => None,
+            #[cfg(feature = "daemon")]
+            Transport::Remote(remote) => remote.take_files(),
+        }
+    }
+
+    /// Has the Daemon read the Git Snapshot of the root's Workspace Root, and says whether it
+    /// did. In-process it does not: the Runtime probes its own directory.
+    pub(crate) fn probe_git(&mut self) -> bool {
+        match &mut self.transport {
+            Transport::InProcess { .. } => false,
+            #[cfg(feature = "daemon")]
+            Transport::Remote(remote) => {
+                remote.probe_git();
+                true
+            }
+        }
+    }
+
+    /// The answer to the latest `probe_git`, once it came: `Some(None)` is a probe that failed or
+    /// timed out, which keeps the Git Snapshot on screen.
+    pub(crate) fn take_git(&mut self) -> Option<Option<GitSnapshot>> {
+        match &mut self.transport {
+            Transport::InProcess { .. } => None,
+            #[cfg(feature = "daemon")]
+            Transport::Remote(remote) => remote.take_git(),
         }
     }
 

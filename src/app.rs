@@ -9,11 +9,11 @@ use crate::agent::protocol::Command;
 use crate::agent::types::CallSettings;
 use crate::config::{Config, ConfigState};
 use crate::daemon::host::{Host, HostInputs, Root};
-use crate::prompt::PromptModeRegistry;
+use crate::prompt::{ModeCatalogEntry, PromptModeRegistry};
 use crate::provider::factory::ActiveProvider;
 use crate::skills::SkillCatalog;
 use crate::startup::Startup;
-use crate::ui::realm::{ModeCatalogEntry, PermissionsOverview, Runtime, StartupSelectionMetadata};
+use crate::ui::realm::{PermissionsOverview, Runtime, StartupSelectionMetadata};
 use crate::ui::store::AgentStore;
 use crate::ui::theme::UiTheme;
 
@@ -36,7 +36,7 @@ impl MisoApp {
             config_state,
         } = inputs;
         let context = startup.context().clone();
-        let modes = mode_entries(&prompt_modes);
+        let modes = prompt_modes.entries();
         let provider = Arc::new(provider);
         let host = Host::new(HostInputs {
             config,
@@ -61,8 +61,7 @@ impl MisoApp {
                     modes,
                     context.skills.clone(),
                     context.origin.workspace_root(),
-                    config_path,
-                    read_roots,
+                    PermissionsOverview::new(&config.permissions.shell, config_path, read_roots),
                 ),
             },
             agent,
@@ -122,24 +121,14 @@ pub struct MisoUi {
     selection_metadata: StartupSelectionMetadata,
 }
 
-/// The Modes the UI lists, by id and label.
-fn mode_entries(prompt_modes: &PromptModeRegistry) -> Vec<ModeCatalogEntry> {
-    prompt_modes
-        .modes()
-        .iter()
-        .map(|mode| ModeCatalogEntry::new(mode.id(), mode.label()))
-        .collect()
-}
-
-/// What the UI shows at startup, from `config` and from what the Session resolved: the Skill
-/// Catalog, the Workspace Root and the read roots. Both builds make it here.
+/// What the UI shows at startup, from `config` and from what the Session resolved: the Modes, the
+/// Skill Catalog, the Workspace Root and the permission overview. Both builds make it here.
 fn selection_metadata(
     config: &Config,
     modes: Vec<ModeCatalogEntry>,
     skills: Arc<SkillCatalog>,
     workspace_root: &Path,
-    config_path: PathBuf,
-    read_roots: Vec<PathBuf>,
+    permissions: PermissionsOverview,
 ) -> StartupSelectionMetadata {
     let current_theme = if config.theme.trim().is_empty() {
         "default".to_string()
@@ -155,17 +144,7 @@ fn selection_metadata(
         modes,
         current_mode: config.mode.clone(),
         file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
-        permissions: PermissionsOverview {
-            defaults: crate::agent::shell_permissions::default_rules(),
-            config: crate::agent::shell_permissions::ShellRules::lenient(
-                config.permissions.shell.clone(),
-            )
-            .iter()
-            .cloned()
-            .collect(),
-            config_path,
-            read_roots,
-        },
+        permissions,
     }
 }
 

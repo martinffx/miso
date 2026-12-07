@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::Runtime;
-use crate::ui::realm::git_probe::{self, GitProbeFn};
+use crate::ui::realm::git_probe;
 use crate::ui::realm::terminal::MisoTerminal;
 use crate::ui::store::turn::{ShownTurn, TurnAction, TurnSummary};
 use crate::ui::store::ui::UiAction;
@@ -44,18 +44,31 @@ impl<T: MisoTerminal> Runtime<T> {
     /// Ask for a fresh Git Snapshot. At most one probe runs; requests made while
     /// it runs collapse into a single rerun.
     pub(super) fn request_git_probe(&mut self) {
-        let Some(probe) = self.git_probe.clone() else {
-            return;
-        };
         if self.git_schedule.request() {
-            self.spawn_git_probe(probe);
+            self.start_git_probe();
         }
     }
 
-    fn spawn_git_probe(&self, probe: GitProbeFn) {
+    /// Starts one probe: the Daemon's, of the Session's Workspace Root, when the Agent is behind
+    /// one, else this process's own, of the directory it was launched in.
+    fn start_git_probe(&mut self) {
+        if self.agent.borrow_mut().probe_git() {
+            return;
+        }
+        let Some(probe) = self.git_probe.clone() else {
+            return;
+        };
         let root = PathBuf::from(&self.selection_metadata.current_working_directory);
         let timeout = Duration::from_millis(self.selection_metadata.file_reference_git_timeout_ms);
         git_probe::spawn(probe, root, timeout, self.background_tx.clone());
+    }
+
+    /// Lands the Daemon's answer to the probe it was asked for, where a local probe's lands.
+    pub(super) fn take_daemon_git(&mut self) {
+        let answer = self.agent.borrow_mut().take_git();
+        if let Some(snapshot) = answer {
+            self.git_probe_finished(snapshot);
+        }
     }
 
     pub(super) fn git_probe_finished(&mut self, snapshot: Option<GitSnapshot>) {
@@ -63,10 +76,8 @@ impl<T: MisoTerminal> Runtime<T> {
         if let Some(snapshot) = snapshot {
             self.ui.borrow_mut().dispatch(UiAction::Git(snapshot));
         }
-        if self.git_schedule.finished()
-            && let Some(probe) = self.git_probe.clone()
-        {
-            self.spawn_git_probe(probe);
+        if self.git_schedule.finished() {
+            self.start_git_probe();
         }
     }
 }

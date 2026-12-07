@@ -415,7 +415,7 @@ fn closed_opens_the_root_again_then_attaches() {
         ServerResult::Opened(Opened {
             session_id: rig.root,
             origin,
-            catalogs: serde_json::Value::Null,
+            catalogs: Box::default(),
         }),
     ));
     let calls = rig.calls();
@@ -706,4 +706,6 @@ fn clear_moves_the_store_to_the_root_the_reply_names() {
 }
 
 mod children;
+mod files;
+mod git;
 mod restorations;

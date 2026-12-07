@@ -3,7 +3,10 @@ use crate::agent::protocol::Decision;
 use crate::daemon::test_support::{
     Fixture, Gate, Script, answered, eventually, instant, until_session,
 };
+use crate::git_snapshot::GitSnapshot;
 use crate::protocol::BUILD_ID;
+use crate::protocol::FilesParams;
+use crate::protocol::GitParams;
 use crate::protocol::OpenParams;
 use crate::protocol::OpenStart;
 use crate::protocol::Update;
@@ -198,6 +201,7 @@ fn outcome(reply: &Reply) -> Option<&Outcome> {
     }
 }
 
+mod catalogs;
 mod following;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -436,5 +440,136 @@ async fn a_bad_line_gets_an_error_and_the_client_is_still_served() {
     assert_eq!(answered, Some(id));
     assert!(matches!(outcome, Err(RpcError::MethodNotFound(_))));
     client.hello().await;
+    client.hang_up().await;
+}
+
+/// The `files` call for `session_id`, and its response.
+async fn file_paths(client: &mut Client, session_id: Uuid) -> Response {
+    let params = FilesParams {
+        session_id,
+        query: String::new(),
+    };
+    client.call(ClientCall::Files(params)).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_come_from_the_sessions_workspace_root_not_the_clients_directory() {
+    let f = Fixture::new(instant("answer")).await;
+    let root = f.launch();
+    let nested = root.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(root.join("top.txt"), "top").unwrap();
+    std::fs::write(nested.join("inner.txt"), "inner").unwrap();
+    let init = std::process::Command::new("git")
+        .arg("init")
+        .arg("--quiet")
+        .current_dir(&root)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let mut client = f.connect();
+    client.launch = nested;
+    client.hello().await;
+    let id = client.open(OpenStart::New).await;
+
+    let Ok(ServerResult::Files(files)) = file_paths(&mut client, id).await else {
+        panic!("expected files");
+    };
+
+    let mut paths: Vec<_> = files.into_iter().map(|file| file.path).collect();
+    paths.sort();
+    // Neither the Daemon's own directory (this repository) nor the Client's nested directory.
+    assert_eq!(paths, ["nested/inner.txt", "top.txt"]);
+    client.hang_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_need_hello_and_the_open_root() {
+    let f = Fixture::new(instant("answer")).await;
+    let mut client = f.connect();
+    let before_hello = file_paths(&mut client, Uuid::new_v4()).await;
+    client.hello().await;
+    let before_open = file_paths(&mut client, Uuid::new_v4()).await;
+    let id = client.open(OpenStart::New).await;
+
+    let other_session = file_paths(&mut client, Uuid::new_v4()).await;
+    let own_session = file_paths(&mut client, id).await;
+
+    assert!(matches!(before_hello, Err(RpcError::InvalidRequest(_))));
+    assert!(matches!(
+        before_open,
+        Err(RpcError::Server(ServerError::NotLive))
+    ));
+    assert!(matches!(
+        other_session,
+        Err(RpcError::Server(ServerError::NotLive))
+    ));
+    assert!(matches!(own_session, Ok(ServerResult::Files(_))));
+    client.hang_up().await;
+}
+
+/// The `git` call for `session_id`, and its response.
+async fn git_snapshot(client: &mut Client, session_id: Uuid) -> Response {
+    client.call(ClientCall::Git(GitParams { session_id })).await
+}
+
+/// A repository at `path` on branch `branch`, with no commit.
+fn init_repo(path: &std::path::Path, branch: &str) {
+    std::fs::create_dir_all(path).unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "--quiet", "-b", branch])
+        .current_dir(path)
+        .status()
+        .unwrap();
+    assert!(init.success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn git_probes_the_sessions_workspace_root_not_the_clients_directory() {
+    let f = Fixture::new(instant("answer")).await;
+    init_repo(&f.launch(), "trunk");
+    let (first, id) = f.open(OpenStart::New).await;
+    // A second Client joins from another repository: the Session keeps its own root.
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    init_repo(elsewhere.path(), "elsewhere");
+    let mut second = f.connect();
+    second.launch = elsewhere.path().to_path_buf();
+    second.hello().await;
+    assert_eq!(second.open(OpenStart::Resume { id }).await, id);
+
+    let answer = git_snapshot(&mut second, id).await;
+
+    // Neither this repository (the Daemon's directory) nor the Client's.
+    assert!(
+        matches!(&answer, Ok(ServerResult::Git(Some(snapshot)))
+            if *snapshot == GitSnapshot::branch("trunk", None)),
+        "{answer:?}"
+    );
+    first.hang_up().await;
+    second.hang_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn git_needs_hello_and_the_open_root() {
+    let f = Fixture::new(instant("answer")).await;
+    let mut client = f.connect();
+    let before_hello = git_snapshot(&mut client, Uuid::new_v4()).await;
+    client.hello().await;
+    let before_open = git_snapshot(&mut client, Uuid::new_v4()).await;
+    let id = client.open(OpenStart::New).await;
+
+    let other_session = git_snapshot(&mut client, Uuid::new_v4()).await;
+    let own_session = git_snapshot(&mut client, id).await;
+
+    assert!(matches!(before_hello, Err(RpcError::InvalidRequest(_))));
+    assert!(matches!(
+        before_open,
+        Err(RpcError::Server(ServerError::NotLive))
+    ));
+    assert!(matches!(
+        other_session,
+        Err(RpcError::Server(ServerError::NotLive))
+    ));
+    assert!(matches!(own_session, Ok(ServerResult::Git(_))));
     client.hang_up().await;
 }

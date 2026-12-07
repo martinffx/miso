@@ -7,6 +7,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize))]
 pub struct SkillMetadata {
     pub name: String,
     pub description: String,
@@ -45,7 +46,8 @@ fn default_user_invocable() -> bool {
     true
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub struct Skill {
     metadata: SkillMetadata,
     base_directory: PathBuf,
@@ -61,13 +63,15 @@ impl Skill {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub struct SkillDiagnostic {
     pub path: PathBuf,
     pub name: Option<String>,
     pub message: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
 pub struct SkillCatalog {
     skills: BTreeMap<String, Skill>,
     blocked: BTreeSet<String>,

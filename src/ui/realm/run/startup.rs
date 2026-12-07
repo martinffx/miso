@@ -2,29 +2,8 @@
 
 use std::sync::Arc;
 
-use crate::ui::realm::slash::ModeCatalogEntry;
-
-/// The shell Permission Rules the panel shows read-only, and where the Config ones came from.
-/// The live Session rules are not here: they come from the root session snapshot, so the panel
-/// always reflects what the agent actually enforces.
-#[derive(Debug, Clone)]
-pub struct PermissionsOverview {
-    pub defaults: Vec<crate::agent::shell_permissions::PermissionRule>,
-    pub config: Vec<crate::agent::shell_permissions::PermissionRule>,
-    pub config_path: std::path::PathBuf,
-    pub read_roots: Vec<std::path::PathBuf>,
-}
-
-impl Default for PermissionsOverview {
-    fn default() -> Self {
-        Self {
-            defaults: crate::agent::shell_permissions::default_rules(),
-            config: Vec::new(),
-            config_path: std::path::PathBuf::new(),
-            read_roots: Vec::new(),
-        }
-    }
-}
+pub use crate::agent::shell_permissions::PermissionsOverview;
+use crate::prompt::ModeCatalogEntry;
 
 #[derive(Debug, Clone)]
 pub struct StartupSelectionMetadata {

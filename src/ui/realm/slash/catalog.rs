@@ -1,20 +1,7 @@
 use crate::config::{ModelId, ProviderKind, models_for_provider};
 use crate::ui::realm::slash::picker::PickerItem;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModeCatalogEntry {
-    pub id: String,
-    pub label: String,
-}
-
-impl ModeCatalogEntry {
-    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-        }
-    }
-}
+pub use crate::prompt::ModeCatalogEntry;
 
 /// The slash picker's rows. Built-in rows are recorded as they are built, so the picker
 /// decides "run or insert" from its own catalog and not by re-parsing the row text.

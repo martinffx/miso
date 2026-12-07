@@ -90,7 +90,7 @@ impl Conn {
             ServerResult::Opened(Opened {
                 session_id: self.session_id,
                 origin: crate::session_store::test_origin(),
-                catalogs: serde_json::Value::Null,
+                catalogs: Box::default(),
             }),
         );
     }

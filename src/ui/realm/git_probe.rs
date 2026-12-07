@@ -1,13 +1,12 @@
-//! Effectful edge for the Status Bar: read the branch and diff stat with `git`, always under
-//! a deadline (see `git_command`), schedule those probes, and run them off the UI thread.
+//! Schedule the Status Bar's Git Snapshot probes (`git_snapshot::probe`) and run them off the UI
+//! thread.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::ui::realm::git_command::run_git_with_timeout;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::views::footer::{GitSnapshot, parse_shortstat};
+use crate::ui::views::footer::GitSnapshot;
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Reads a Git Snapshot for a directory under a timeout. Injected so tests never run git.
@@ -74,113 +73,10 @@ pub(super) fn spawn(
     });
 }
 
-/// Read one Git Snapshot.
-///
-/// `None` means a call timed out or could not run, so the caller should keep
-/// its previous snapshot. Not being in a repository, or being on a detached
-/// HEAD, is a successful probe that finds `NoBranch`.
-pub(super) fn probe(root: &Path, timeout: Duration) -> Option<GitSnapshot> {
-    // `symbolic-ref` names an unborn branch too; `rev-parse` cannot tell an
-    // unborn repository from a missing one. Exit 1 is detached, 128 no repo.
-    let head = run_git_with_timeout(root, &["symbolic-ref", "--short", "-q", "HEAD"], timeout)?;
-    let branch = head
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&head.stdout).trim().to_string())
-        .filter(|branch| !branch.is_empty());
-    let Some(name) = branch else {
-        return Some(GitSnapshot::NoBranch);
-    };
-
-    let stat = run_git_with_timeout(root, &["diff", "--shortstat", "HEAD"], timeout)?;
-    let diff = stat
-        .status
-        .success()
-        .then(|| parse_shortstat(&String::from_utf8_lossy(&stat.stdout)));
-    Some(GitSnapshot::Branch { name, diff })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Command, Stdio};
-    use tempfile::TempDir;
-
     const TIMEOUT: Duration = Duration::from_secs(10);
-
-    fn git(root: &Path, args: &[&str]) {
-        let status = Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args([
-                "-c",
-                "commit.gpgsign=false",
-                "-c",
-                "init.defaultBranch=main",
-            ])
-            .args(args)
-            .current_dir(root)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("git runs");
-        assert!(status.success(), "git {args:?} failed");
-    }
-
-    fn committed_repo() -> TempDir {
-        let dir = TempDir::new().unwrap();
-        git(dir.path(), &["init", "-q"]);
-        std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
-        git(dir.path(), &["add", "."]);
-        git(dir.path(), &["commit", "-q", "-m", "init"]);
-        dir
-    }
-
-    #[test]
-    fn clean_tree_then_an_edit() {
-        let dir = committed_repo();
-
-        assert_eq!(
-            probe(dir.path(), TIMEOUT),
-            Some(GitSnapshot::branch("main", Some((0, 0))))
-        );
-
-        std::fs::write(dir.path().join("a.txt"), "one\nthree\nfour\n").unwrap();
-        assert_eq!(
-            probe(dir.path(), TIMEOUT),
-            Some(GitSnapshot::branch("main", Some((2, 1))))
-        );
-    }
-
-    #[test]
-    fn non_repo_has_no_branch() {
-        let dir = TempDir::new().unwrap();
-        // git walks up, so this only holds when the temp dir is not inside a checkout.
-        let inside_work_tree =
-            run_git_with_timeout(dir.path(), &["rev-parse", "--is-inside-work-tree"], TIMEOUT)
-                .is_some_and(|output| output.status.success());
-        if inside_work_tree {
-            eprintln!("skipped: TMPDIR is inside a git work tree");
-            return;
-        }
-        assert_eq!(probe(dir.path(), TIMEOUT), Some(GitSnapshot::NoBranch));
-    }
-
-    #[test]
-    fn unborn_repo_has_the_branch_and_no_diff() {
-        let dir = TempDir::new().unwrap();
-        git(dir.path(), &["init", "-q"]);
-        assert_eq!(
-            probe(dir.path(), TIMEOUT),
-            Some(GitSnapshot::branch("main", None))
-        );
-    }
-
-    #[test]
-    fn detached_head_has_no_branch() {
-        let dir = committed_repo();
-        git(dir.path(), &["checkout", "-q", "--detach"]);
-        assert_eq!(probe(dir.path(), TIMEOUT), Some(GitSnapshot::NoBranch));
-    }
 
     #[test]
     fn schedule_starts_a_probe_when_idle() {

@@ -11,57 +11,7 @@ use crate::ui::views::text::SafeText;
 
 pub const EXIT_CONFIRMATION_WINDOW: Duration = Duration::from_millis(1500);
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DiffStat {
-    pub insertions: u32,
-    pub deletions: u32,
-}
-
-/// Parse the output of `git diff --shortstat`. Empty output is no change.
-pub fn parse_shortstat(output: &str) -> DiffStat {
-    let mut stat = DiffStat::default();
-    for part in output.split(',') {
-        let mut words = part.split_whitespace();
-        let (Some(count), Some(label)) = (words.next(), words.next()) else {
-            continue;
-        };
-        let Ok(count) = count.parse::<u32>() else {
-            continue;
-        };
-        if label.starts_with("insertion") {
-            stat.insertions = count;
-        } else if label.starts_with("deletion") {
-            stat.deletions = count;
-        }
-    }
-    stat
-}
-
-/// Branch and diff read by one probe.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GitSnapshot {
-    /// Detached HEAD or no repository: both git segments are hidden.
-    NoBranch,
-    /// On a branch. `diff: None` is an unborn branch, which has no `HEAD` to diff.
-    Branch {
-        name: String,
-        diff: Option<DiffStat>,
-    },
-}
-
-#[cfg(test)]
-impl GitSnapshot {
-    /// A `Branch` snapshot from plain numbers, for tests.
-    pub(crate) fn branch(name: &str, diff: Option<(u32, u32)>) -> Self {
-        Self::Branch {
-            name: name.to_string(),
-            diff: diff.map(|(insertions, deletions)| DiffStat {
-                insertions,
-                deletions,
-            }),
-        }
-    }
-}
+pub use crate::git_snapshot::GitSnapshot;
 
 /// The window after a first Ctrl-C on an idle, empty Composer in which a
 /// second Ctrl-C quits. It is armed on one draft: any other draft cancels it.
@@ -152,36 +102,6 @@ mod tests {
 
     fn text(line: &Line<'_>) -> String {
         line.spans.iter().map(|s| s.content.as_ref()).collect()
-    }
-
-    #[test]
-    fn shortstat_with_insertions_and_deletions() {
-        let stat = parse_shortstat(" 3 files changed, 12 insertions(+), 4 deletions(-)\n");
-        assert_eq!((stat.insertions, stat.deletions), (12, 4));
-    }
-
-    #[test]
-    fn shortstat_with_insertions_only() {
-        let stat = parse_shortstat(" 1 file changed, 5 insertions(+)\n");
-        assert_eq!((stat.insertions, stat.deletions), (5, 0));
-    }
-
-    #[test]
-    fn shortstat_with_deletions_only() {
-        let stat = parse_shortstat(" 2 files changed, 7 deletions(-)\n");
-        assert_eq!((stat.insertions, stat.deletions), (0, 7));
-    }
-
-    #[test]
-    fn shortstat_empty_output_is_default() {
-        assert_eq!(parse_shortstat(""), DiffStat::default());
-        assert_eq!(parse_shortstat("\n"), DiffStat::default());
-    }
-
-    #[test]
-    fn shortstat_singular_forms() {
-        let stat = parse_shortstat(" 1 file changed, 1 insertion(+), 1 deletion(-)\n");
-        assert_eq!((stat.insertions, stat.deletions), (1, 1));
     }
 
     #[test]

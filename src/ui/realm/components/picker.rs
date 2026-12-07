@@ -11,7 +11,9 @@
 //! Composer Store's cursor, and shows what it is browsing by writing the token back, ahead of
 //! what the user had in the draft. The File Reference picker reads its query from what follows
 //! its `@`, and writes the chosen reference over it. It owns the File Reference search worker
-//! and drains the results in `on`, so they land on the next event, a Tick at the latest.
+//! and drains the results in `on`, so they land on the next event, a Tick at the latest. Behind the
+//! Daemon the Agent Store has the Daemon scan the root's Workspace Root instead, and the Picker ranks
+//! what it sends.
 
 use crate::agent::definitions::AgentCatalog;
 use crate::skills::SkillCatalog;
