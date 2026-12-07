@@ -25,10 +25,12 @@ use crate::agent::protocol::{
 use crate::agent::types::event::{ApplyError, Rejection, SessionDraft, SessionEvent, SessionField};
 use crate::agent::types::{CallSettings, LiveChange, RestoredUserTurn, Session, TurnId};
 use crate::client::Inbound;
+use crate::file_search::FileReference;
+use crate::git_snapshot::GitSnapshot;
 use crate::identity::Same;
 use crate::protocol::{
-    AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, RequestParams, RpcError,
-    ServerMessage, ServerResult, Snapshot, Update,
+    AttachParams, ClientCall, ClientMessage, FilesParams, GitParams, OpenParams, OpenStart,
+    RequestParams, RpcError, ServerMessage, ServerResult, Snapshot, Update,
 };
 use crate::session_store::log::{LogLine, Seq};
 use std::collections::{HashMap, HashSet};
@@ -60,6 +62,26 @@ enum Recovery {
     Attaching(RequestId),
 }
 
+/// Where the file search the Picker asked the Daemon for has got to.
+#[derive(Debug, PartialEq)]
+enum Files {
+    Idle,
+    /// `files` is out under this id; an answer to an earlier search is not this one's.
+    Asked(RequestId),
+    Found(Vec<FileReference>),
+}
+
+/// Where the Git Snapshot the Runtime asked the Daemon for has got to. At most one is out: the
+/// Runtime's probe schedule asks for the next only after this one is taken.
+#[derive(Debug, PartialEq)]
+enum Git {
+    Idle,
+    /// `git` is out under this id.
+    Asked(RequestId),
+    /// The answer: `None` when the probe failed or timed out, or the call did not get one.
+    Answered(Option<GitSnapshot>),
+}
+
 pub(super) struct Remote {
     connection: Box<dyn DaemonConnection>,
     /// The open the Client made, for opening the root again.
@@ -77,6 +99,10 @@ pub(super) struct Remote {
     /// The reply senders of the requests sent and not answered.
     replies: HashMap<RequestId, ReplySender>,
     recovery: Recovery,
+    /// The latest file search.
+    files: Files,
+    /// The latest git probe.
+    git: Git,
     /// The restorations this store shows and acknowledges.
     entitled: HashSet<TurnId>,
     /// The restorations the latest committed lines that added any added, which a file-reference
@@ -109,6 +135,8 @@ impl Remote {
             published: Session::default(),
             replies: HashMap::new(),
             recovery: Recovery::Following,
+            files: Files::Idle,
+            git: Git::Idle,
             entitled: HashSet::new(),
             appeared: Vec::new(),
             submissions: HashSet::new(),
@@ -163,6 +191,65 @@ impl Remote {
         }
     }
 
+    /// Asks the Daemon for the files of the root, in place of any search before it. The Daemon
+    /// sends every file and the Picker ranks them, so no query goes with it.
+    pub(super) fn search_files(&mut self) {
+        let id = Uuid::new_v4();
+        let call = ClientCall::Files(FilesParams {
+            session_id: self.root,
+            query: String::new(),
+        });
+        self.files = if self.send_call(id, call) {
+            Files::Asked(id)
+        } else {
+            Files::Idle
+        };
+    }
+
+    /// The files of the latest search, once the Daemon has answered.
+    pub(super) fn take_files(&mut self) -> Option<Vec<FileReference>> {
+        match std::mem::replace(&mut self.files, Files::Idle) {
+            Files::Found(files) => Some(files),
+            other => {
+                self.files = other;
+                None
+            }
+        }
+    }
+
+    /// Asks the Daemon for the Git Snapshot of the root's Workspace Root. A call that cannot be
+    /// sent is answered as a failed probe, so the Runtime's schedule never waits on it.
+    pub(super) fn probe_git(&mut self) {
+        let id = Uuid::new_v4();
+        let call = ClientCall::Git(GitParams {
+            session_id: self.root,
+        });
+        self.git = if self.send_call(id, call) {
+            Git::Asked(id)
+        } else {
+            Git::Answered(None)
+        };
+    }
+
+    /// The answer to the latest probe, once the Daemon has given it.
+    pub(super) fn take_git(&mut self) -> Option<Option<GitSnapshot>> {
+        match std::mem::replace(&mut self.git, Git::Idle) {
+            Git::Answered(snapshot) => Some(snapshot),
+            other => {
+                self.git = other;
+                None
+            }
+        }
+    }
+
+    /// A probe in flight when the connection is lost or goes away gets no answer: it ends as a
+    /// failed one.
+    fn abandon_git(&mut self) {
+        if matches!(self.git, Git::Asked(_)) {
+            self.git = Git::Answered(None);
+        }
+    }
+
     fn send_call(&self, id: RequestId, call: ClientCall) -> bool {
         self.connection.send(&ClientMessage { id, call }).is_ok()
     }
@@ -190,7 +277,10 @@ impl Remote {
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
             }
-            Inbound::Reconnecting => self.show_error("lost the daemon, reconnecting"),
+            Inbound::Reconnecting => {
+                self.abandon_git();
+                self.show_error("lost the daemon, reconnecting");
+            }
             Inbound::Reconnected(Some(snapshot)) => self.fold_snapshot(*snapshot),
             // The Client held no root to seat again: open and attach it as after `Closed`.
             Inbound::Reconnected(None) => self.reopen(),
@@ -231,7 +321,12 @@ impl Remote {
                 self.fold_snapshot(*snapshot);
             }
             ServerResult::Opened(_) if self.recovery == Recovery::Opening(id) => self.attach(),
-            // Nothing else is asked yet: files and git come with their services.
+            ServerResult::Files(files) if self.files == Files::Asked(id) => {
+                self.files = Files::Found(files);
+            }
+            ServerResult::Git(snapshot) if self.git == Git::Asked(id) => {
+                self.git = Git::Answered(snapshot);
+            }
             ServerResult::Opened(_)
             | ServerResult::Snapshot(_)
             | ServerResult::Hello(_)
@@ -273,7 +368,15 @@ impl Remote {
     /// The Daemon refused call `id`. A request changed nothing; a refused reopen is the end of
     /// the Session for this Client.
     fn refused(&mut self, id: RequestId, error: &RpcError) {
-        if let Some(sender) = self.replies.remove(&id) {
+        if self.git == Git::Asked(id) {
+            // A refused probe is a failed one: the Status Bar keeps its snapshot.
+            tracing::warn!(%error, "the daemon refused a git probe");
+            self.git = Git::Answered(None);
+        } else if self.files == Files::Asked(id) {
+            // The search ends with nothing found, as a scan that finds nothing does.
+            tracing::warn!(%error, "the daemon refused a file search");
+            self.files = Files::Found(Vec::new());
+        } else if let Some(sender) = self.replies.remove(&id) {
             tracing::warn!(%error, "the daemon refused a request");
             sender.send(Reply::Rejected {
                 reason: Rejection::UnknownSession,
@@ -418,6 +521,7 @@ impl Remote {
     /// The Client has stopped for good: nothing more is sent or answered.
     fn lose(&mut self, message: &str) {
         self.lost = true;
+        self.abandon_git();
         // Dropping the senders settles every pending request as failed.
         self.replies.clear();
         self.show_error(message);

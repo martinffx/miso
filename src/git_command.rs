@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 ///
 /// Returns the output whatever the exit status; `None` means git could not be
 /// spawned or timed out.
-pub(super) fn run_git_with_timeout(
+pub(crate) fn run_git_with_timeout(
     root: &Path,
     args: &[&str],
     timeout: Duration,

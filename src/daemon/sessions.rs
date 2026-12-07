@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -27,7 +28,7 @@ use crate::agent::live_session::{LiveSessionError, SessionView, StartupSessionMo
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::types::CallSettings;
 use crate::project::{ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths};
-use crate::protocol::OpenStart;
+use crate::protocol::{Catalogs, OpenStart};
 use crate::session_store::{SessionStore, SessionStoreError};
 use crate::startup::{Startup, StartupError, resolve_startup};
 
@@ -123,6 +124,12 @@ impl SessionRegistry {
     /// The ids of the roots the registry holds now, whatever their state.
     pub(crate) fn live_roots(&self) -> Vec<Uuid> {
         self.0.roots.lock().keys().copied().collect()
+    }
+
+    /// How long `files` and `git` let a `git` call run: the Saved Default as of now.
+    pub(crate) fn git_timeout(&self) -> Duration {
+        let saved = self.0.host.config_state();
+        Duration::from_millis(saved.saved.file_reference_git_timeout_ms.get())
     }
 
     /// The seat for a root, found or started on a task of its own: a Client that stops waiting
@@ -280,6 +287,11 @@ impl Attached {
     /// The Workspace Root, Instruction Set, Skill Catalog and Agent Catalog the root runs in.
     pub(crate) fn context(&self) -> &Arc<ProjectContext> {
         &self.seat.0.context
+    }
+
+    /// The catalogs of the root's own context, not of the Client that opened it.
+    pub(crate) fn catalogs(&self) -> Catalogs {
+        self.registry.0.host.catalogs(self.context())
     }
 
     /// Follows the root without a command to its loop.

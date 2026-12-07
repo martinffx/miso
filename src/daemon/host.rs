@@ -73,6 +73,29 @@ impl Host {
         self.config_owner.follow().current()
     }
 
+    /// The catalogs of the Session `context` was resolved for: its skills and agents, the Modes,
+    /// the Saved Defaults' permission rules with the read roots expanded from the Session's own
+    /// Client Environment, and the Model a Session starts with when it stores none.
+    #[cfg(feature = "daemon")]
+    pub(crate) fn catalogs(&self, context: &ProjectContext) -> crate::protocol::Catalogs {
+        let state = self.config_state();
+        let read_roots = ReadRoot::resolve_all(&state.saved.read_roots, &context.env)
+            .iter()
+            .map(|root| root.path().to_path_buf())
+            .collect();
+        crate::protocol::Catalogs {
+            skills: (*context.skills).clone(),
+            agents: (*context.agents).clone(),
+            modes: self.prompt_modes.entries(),
+            permissions: crate::agent::shell_permissions::PermissionsOverview::new(
+                &state.saved.shell_rules,
+                state.path.to_path_buf(),
+                read_roots,
+            ),
+            model: state.effective_model(),
+        }
+    }
+
     /// The config owner every root follows, for tests that save through it.
     #[cfg(all(test, feature = "daemon"))]
     pub(crate) fn config_owner(&self) -> &ConfigOwner {

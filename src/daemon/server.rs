@@ -13,6 +13,12 @@
 //! each Session produced them. It always answers with a snapshot, because Live Changes are never
 //! logged and a Client that missed some could not be brought up to date by lines alone.
 //!
+//! `files` scans the root's Workspace Root and answers every file it found, unranked: ranking
+//! stays in the Client.
+//!
+//! `git` probes the root's Workspace Root and answers the Git Snapshot, or none when the probe
+//! timed out. The answer is owed like a request's reply, so a slow probe holds up nothing.
+//!
 //! `/clear` is the one request the Server answers itself: the root is shared, so resetting it in
 //! place would detach every Client. The caller moves to a fresh root instead (US-5a).
 
@@ -20,15 +26,22 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::ops::RangeInclusive;
+use std::path::PathBuf;
 use std::pin::Pin;
+use std::time::Duration;
 
 use futures::stream::{FuturesUnordered, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
+use uuid::Uuid;
 
 use self::follow::Follow;
 use super::sessions::{Attached, OpenError, SessionRegistry};
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::protocol::{Action, Builtin, Command, Outcome, Reply, ReplySender, RequestId};
+use crate::file_search::{
+    FileReferenceSearchOptions, discover_file_references_with_git_timeout_until,
+};
+use crate::git_snapshot;
 use crate::project::ClientEnv;
 use crate::protocol::{
     AttachParams, BUILD_ID, ClientCall, ClientMessage, DetachParams, HelloParams, HelloResult,
@@ -139,8 +152,11 @@ impl<'a> Serving<'a> {
             ClientCall::Request(params) => return self.request(id, params).await,
             ClientCall::Attach(params) => self.attach(params).await,
             ClientCall::Detach(params) => self.detach(&params),
-            ClientCall::Files(_) => Err(RpcError::MethodNotFound("files".into())),
-            ClientCall::Git(_) => Err(RpcError::MethodNotFound("git".into())),
+            ClientCall::Files(params) => match self.workspace_root(params.session_id) {
+                Ok(root) => files(root, self.registry.git_timeout()).await,
+                Err(error) => Err(error),
+            },
+            ClientCall::Git(params) => return self.git(id, params.session_id),
         };
         Some(match result {
             Ok(result) => ServerMessage::ok(id, result),
@@ -178,8 +194,7 @@ impl<'a> Serving<'a> {
                 let opened = Opened {
                     session_id: attached.session_id(),
                     origin: attached.context().origin.clone(),
-                    // The catalogs are served by the catalogs task.
-                    catalogs: serde_json::Value::Null,
+                    catalogs: Box::new(attached.catalogs()),
                 };
                 self.stage = Stage::Open(attached);
                 // What the Client followed on its last root is not this one's.
@@ -229,6 +244,33 @@ impl<'a> Serving<'a> {
         Ok(ServerResult::Detached)
     }
 
+    /// The Workspace Root `files` and `git` read: the open root's, not the Client's directory.
+    fn workspace_root(&self, session_id: Uuid) -> Result<PathBuf, RpcError> {
+        match &self.stage {
+            Stage::Open(attached) if attached.session_id() == session_id => {
+                Ok(attached.context().origin.workspace_root().to_path_buf())
+            }
+            Stage::Fresh => Err(hello_first()),
+            Stage::Greeted | Stage::Open(_) => Err(RpcError::Server(ServerError::NotLive)),
+        }
+    }
+
+    /// Queues the probe of the open root's Workspace Root; its answer is written when it is done.
+    fn git(&mut self, id: RequestId, session_id: Uuid) -> Option<ServerMessage> {
+        let root = match self.workspace_root(session_id) {
+            Ok(root) => root,
+            Err(error) => return Some(ServerMessage::error(Some(id), error)),
+        };
+        let timeout = self.registry.git_timeout();
+        self.pending.push(Box::pin(async move {
+            match tokio::task::spawn_blocking(move || git_snapshot::probe(&root, timeout)).await {
+                Ok(snapshot) => ServerMessage::ok(id, ServerResult::Git(snapshot)),
+                Err(error) => ServerMessage::error(Some(id), scan_failed("the git probe", &error)),
+            }
+        }));
+        None
+    }
+
     /// Routes a request to the root with `id` as its Request Id. A request naming a Session the
     /// root does not own is the loop's to refuse, so the Server does not check `session_id`.
     async fn request(
@@ -272,6 +314,30 @@ impl<'a> Serving<'a> {
         }));
         None
     }
+}
+
+/// Every file under `root`, unranked: the Client ranks them, so `files` ignores its `query`. The
+/// scan runs off the executor, and the Server reads no further message until it is done, as for
+/// `open`.
+async fn files(root: PathBuf, git_timeout: Duration) -> Result<ServerResult, RpcError> {
+    tokio::task::spawn_blocking(move || {
+        discover_file_references_with_git_timeout_until(
+            &root,
+            FileReferenceSearchOptions::default(),
+            git_timeout,
+            || false,
+        )
+    })
+    .await
+    .map(ServerResult::Files)
+    .map_err(|error| scan_failed("the file scan", &error))
+}
+
+/// A blocking task of the Server's that panicked or was cancelled.
+fn scan_failed(what: &str, error: &tokio::task::JoinError) -> RpcError {
+    RpcError::Server(ServerError::Io {
+        message: format!("{what} failed: {error}"),
+    })
 }
 
 /// The next message of the Client's follow, or `None` when there is nothing more to follow.

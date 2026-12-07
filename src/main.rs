@@ -348,7 +348,7 @@ fn run() -> std::io::Result<()> {
     // nothing below (auth, provider, in-process Agent) is needed.
     #[cfg(feature = "daemon")]
     if let Some(start) = startup_session_mode(&command) {
-        return run_client(&config, &prompt_modes, config_path, start);
+        return run_client(&config, start);
     }
     let auth_path = miso::auth::auth_store_path().map_err(|e| {
         tracing::error!(error = %e, "failed to resolve auth store path");
@@ -438,8 +438,6 @@ fn launch_directory() -> std::io::Result<std::path::PathBuf> {
 #[cfg(feature = "daemon")]
 fn run_client(
     config: &miso::config::Config,
-    prompt_modes: &miso::prompt::PromptModeRegistry,
-    config_path: std::path::PathBuf,
     start: miso::agent::live_session::StartupSessionMode,
 ) -> std::io::Result<()> {
     let cwd = launch_directory()?;
@@ -451,8 +449,6 @@ fn run_client(
         .block_on(miso::app::remote::run(miso::app::remote::ClientInputs {
             theme: miso::ui::theme::resolve(&config.theme),
             config,
-            prompt_modes,
-            config_path,
             start,
             cwd,
             env: miso::project::ClientEnv::capture(),

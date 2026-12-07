@@ -5,10 +5,9 @@
 //! its Snapshot, and run the same UI as the in-process build over an Agent Store that follows the
 //! Daemon (`MisoUi`). The Daemon keeps the turn running when this process ends.
 //!
-//! The Daemon does not yet send the startup catalogs (`Opened.catalogs`, the catalogs task), so the
-//! banner and panels are built from the config and from what `open` and `attach` answered. The
-//! Skill Catalog is empty, the Agent Catalog holds only the built-in `general`, and the read roots
-//! are the config's, expanded from the Client Environment.
+//! The banner and panels are built from what `open` answered: the Daemon's catalogs for the
+//! Session (its skills, agents, Modes, permission overview and Model, read from the Session's own
+//! Workspace Root), with the Client's own theme, Mode and file-search timeout from its config.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -20,20 +19,17 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use super::{MisoUi, hard_exit, mode_entries, selection_metadata, shutdown_on_signals};
-use crate::agent::definitions::AgentCatalog;
+use super::{MisoUi, hard_exit, selection_metadata, shutdown_on_signals};
 use crate::agent::live_session::{StartupSessionMode, overlay_session_model, stored_model};
 use crate::agent::protocol::Command;
-use crate::agent::workspace_scope::ReadRoot;
 use crate::client::hello::Connecting;
 use crate::client::reconnect::{Reconnect, ReconnectingClient};
 use crate::client::{CALL_PATIENCE, Client, DetachedDaemon, Inbound};
 use crate::config::Config;
 use crate::project::ClientEnv;
-use crate::prompt::PromptModeRegistry;
 use crate::protocol::{
-    AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, RpcError, ServerMessage,
-    ServerResult,
+    AttachParams, Catalogs, ClientCall, ClientMessage, OpenParams, OpenStart, RpcError,
+    ServerMessage, ServerResult,
 };
 use crate::ui::store::AgentStore;
 use crate::ui::store::agent::remote::DaemonConnection;
@@ -46,9 +42,6 @@ const POLL: Duration = Duration::from_millis(5);
 pub struct ClientInputs<'a> {
     pub theme: UiTheme,
     pub config: &'a Config,
-    pub prompt_modes: &'a PromptModeRegistry,
-    /// The `miso.toml` the config was read from, shown beside the Config permission rules.
-    pub config_path: PathBuf,
     /// New, Continue or Resume, as the command line chose.
     pub start: StartupSessionMode,
     /// The directory `miso` was launched from, canonical.
@@ -80,8 +73,6 @@ impl ClientApp {
         let ClientInputs {
             theme,
             config,
-            prompt_modes,
-            config_path,
             start,
             cwd,
             env,
@@ -109,25 +100,33 @@ impl ClientApp {
             ));
         };
 
-        // A resumed Session keeps its own model over the configured one, as in-process.
-        let config = overlay_session_model(config.clone(), stored_model(&snapshot.session));
-        let read_roots = ReadRoot::resolve_all(&config.permissions.read_roots, &env)
-            .iter()
-            .map(|root| root.path().to_path_buf())
-            .collect();
+        // A resumed Session keeps its own model over the one a new Session starts with.
+        let Catalogs {
+            skills,
+            agents,
+            modes,
+            permissions,
+            model,
+        } = *opened.catalogs;
+        let config = overlay_session_model(
+            Config {
+                model,
+                ..config.clone()
+            },
+            stored_model(&snapshot.session),
+        );
         let metadata = selection_metadata(
             &config,
-            mode_entries(prompt_modes),
-            Arc::default(),
+            modes,
+            Arc::new(skills),
             opened.origin.workspace_root(),
-            config_path,
-            read_roots,
+            permissions,
         );
         let ended = link.ended.clone();
         Ok(Self {
             ui: MisoUi {
                 theme,
-                catalog: Arc::new(AgentCatalog::default()),
+                catalog: Arc::new(agents),
                 selection_metadata: metadata,
             },
             store: AgentStore::remote(Box::new(link), open, *snapshot),

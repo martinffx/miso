@@ -296,6 +296,7 @@ impl Default for AgentsConfig {
 /// A parsed `model` setting: pinned to a provider, or a bare model name that takes the provider
 /// of whoever applies it (the default for `Config`, the parent for an agent definition).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(Serialize, Deserialize))]
 pub enum ModelSetting {
     Pinned(ModelId),
     Bare(String),

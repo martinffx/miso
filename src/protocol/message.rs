@@ -3,12 +3,19 @@
 
 use super::codec::Incoming;
 use super::error::{Fault, RpcError};
+use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::{Action, Reply, RequestId};
+use crate::agent::shell_permissions::PermissionsOverview;
 use crate::agent::types::LiveChange;
 use crate::agent::types::event::LiveDelta;
 use crate::agent::types::{RawSession, Session};
+use crate::config::ModelId;
+use crate::file_search::FileReference;
+use crate::git_snapshot::GitSnapshot;
 use crate::project::SessionOrigin;
+use crate::prompt::ModeCatalogEntry;
 use crate::session_store::log::{LogLine, Seq};
+use crate::skills::SkillCatalog;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -65,6 +72,7 @@ pub struct RequestParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilesParams {
     pub session_id: Uuid,
+    /// Accepted and unused: the Daemon sends every file and the Client ranks them.
     pub query: String,
 }
 
@@ -180,9 +188,34 @@ pub struct HelloResult {
 pub struct Opened {
     pub session_id: Uuid,
     pub origin: SessionOrigin,
-    /// The startup catalogs (skills, agents, modes, the permission overview, the provider profile
-    /// and the model). Opaque here until the catalogs task defines their type.
-    pub catalogs: Value,
+    // Boxed: the catalogs would make `Opened` the largest `ServerResult`.
+    pub catalogs: Box<Catalogs>,
+}
+
+/// What the Client shows at startup that is not in the Session: the catalogs of the Session it
+/// opened. They are read from the Session's own Workspace Root and Launch Directory, never from
+/// the Client's directory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Catalogs {
+    pub skills: SkillCatalog,
+    pub agents: AgentCatalog,
+    pub modes: Vec<ModeCatalogEntry>,
+    pub permissions: PermissionsOverview,
+    /// The Model a Session starts with when it stores none; its provider is the Provider Profile.
+    pub model: ModelId,
+}
+
+#[cfg(test)]
+impl Default for Catalogs {
+    fn default() -> Self {
+        Self {
+            skills: SkillCatalog::default(),
+            agents: AgentCatalog::default(),
+            modes: crate::prompt::PromptModeRegistry::built_in().entries(),
+            permissions: PermissionsOverview::default(),
+            model: crate::config::Config::default().model,
+        }
+    }
 }
 
 /// A Session as of `seq`, with the live state that rebuilds on it.
@@ -220,11 +253,11 @@ pub enum ServerResult {
     Snapshot(Box<Snapshot>),
     Detached,
     Reply(Reply),
-    // review-decision: Files and Git results (and Opened.catalogs) are serde_json::Value placeholders, and the Server answers files and git with MethodNotFound — decisions.md T15 leaves typing them to T30-T32. Reconsider if T30-T32 leave the plan.
-    /// File candidates; opaque here until the file service defines their type.
-    Files(Vec<Value>),
-    /// The git snapshot, if any; opaque here until the git service defines its type.
-    Git(Option<Value>),
+    /// The files of the open root's Workspace Root, unranked: the Client ranks them.
+    Files(Vec<FileReference>),
+    /// The Git Snapshot of the open root's Workspace Root; `None` when the probe timed out or
+    /// could not run, so the Client keeps the one it has.
+    Git(Option<GitSnapshot>),
 }
 
 /// What `session/update` announces about one attached Session.

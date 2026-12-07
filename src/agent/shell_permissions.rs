@@ -205,6 +205,44 @@ impl ShellRules {
     }
 }
 
+/// The shell Permission Rules the permissions panel shows read-only, and where the Config ones
+/// came from. The live Session rules are not here: they come from the root Session, so the panel
+/// always reflects what the Agent actually enforces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(Serialize, Deserialize))]
+pub struct PermissionsOverview {
+    pub defaults: Vec<PermissionRule>,
+    pub config: Vec<PermissionRule>,
+    pub config_path: std::path::PathBuf,
+    pub read_roots: Vec<std::path::PathBuf>,
+}
+
+impl PermissionsOverview {
+    /// The overview for the Config's shell rules (each leniently parsed, as the Agent reads them),
+    /// the `miso.toml` they came from and the read roots in force.
+    pub fn new(
+        shell_rules: &[String],
+        config_path: std::path::PathBuf,
+        read_roots: Vec<std::path::PathBuf>,
+    ) -> Self {
+        Self {
+            defaults: default_rules(),
+            config: ShellRules::lenient(shell_rules.to_vec())
+                .iter()
+                .cloned()
+                .collect(),
+            config_path,
+            read_roots,
+        }
+    }
+}
+
+impl Default for PermissionsOverview {
+    fn default() -> Self {
+        Self::new(&[], std::path::PathBuf::new(), Vec::new())
+    }
+}
+
 /// The built-in Default Permissions.
 pub(crate) fn default_rules() -> Vec<PermissionRule> {
     READ_DEFAULTS

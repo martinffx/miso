@@ -6,6 +6,23 @@ use thiserror::Error;
 pub const CODE_MODE_ID: &str = "code";
 pub const PLAN_MODE_ID: &str = "plan";
 
+/// A Mode as the UI lists it: its id and label, without its Mode Prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+pub struct ModeCatalogEntry {
+    pub id: String,
+    pub label: String,
+}
+
+impl ModeCatalogEntry {
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptMode {
     id: String,
@@ -91,6 +108,14 @@ impl PromptModeRegistry {
 
     pub fn modes(&self) -> &[PromptMode] {
         &self.modes
+    }
+
+    /// The Modes by id and label, as the UI lists them.
+    pub fn entries(&self) -> Vec<ModeCatalogEntry> {
+        self.modes
+            .iter()
+            .map(|mode| ModeCatalogEntry::new(mode.id(), mode.label()))
+            .collect()
     }
 
     pub fn get(&self, id: &str) -> Option<&PromptMode> {
