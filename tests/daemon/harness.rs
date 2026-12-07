@@ -78,17 +78,11 @@ impl Home {
         self.run.join("miso").join("daemon.sock")
     }
 
-    /// Starts `miso daemon` in the foreground on this home.
-    pub fn spawn_daemon(&self) -> Daemon {
+    /// The `miso` binary with this home's isolated environment, run from the workspace.
+    pub fn miso_command(&self) -> Command {
         let proxy = self.proxy.url();
-        let diagnostics = self.diagnostics();
-        let stderr = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&diagnostics.0[0])
-            .expect("open the daemon's stderr file");
-        let child = Command::new(env!("CARGO_BIN_EXE_miso"))
-            .arg("daemon")
+        let mut command = Command::new(env!("CARGO_BIN_EXE_miso"));
+        command
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.home)
@@ -98,7 +92,38 @@ impl Home {
             .env("OPENAI_API_KEY", "sk-test")
             .env("HTTPS_PROXY", &proxy)
             .env("ALL_PROXY", &proxy)
-            .current_dir(&self.workspace)
+            .current_dir(&self.workspace);
+        command
+    }
+
+    /// Every file named `name` under this home, however the platform lays out its data directory.
+    pub fn files_named(&self, name: &str) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut pending = vec![self.home.clone(), self.state.clone(), self.config.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.file_name().is_some_and(|n| n == name) {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// Starts `miso daemon` in the foreground on this home.
+    pub fn spawn_daemon(&self) -> Daemon {
+        let diagnostics = self.diagnostics();
+        let stderr = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&diagnostics.0[0])
+            .expect("open the daemon's stderr file");
+        let child = self
+            .miso_command()
+            .arg("daemon")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(stderr)

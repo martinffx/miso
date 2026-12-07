@@ -391,3 +391,9 @@ Decisions the spec-loop run adopted in the human's place. Review each; revert or
 - **Answer:** Human decisions: (G1) the submission's request finishes before its file references are prepared, so a rejection decided at once reaches followers after the lines that restore the text, also on a fresh Session (reopens T26); (G4) `NotFound`, `Corrupt` and `Io` carry the open error's message, so the Client prints the cause (closes B17); (G9) on the daemon build `miso auth` and logout refuse while a daemon is listening. Everything else from round 2 is left: "we do not yak shave, we ship" — non-blocking findings become tracker issues, including two small regressions from round 1 (`git add` mints a new dirty Build Id; HOME unset with the daemon running from `/`). G2 and G3 were honored (round-1 review-decision comments).
 - **Why:** G1 was the only blocking finding; G4 and G9 lose user data or mislead on the daemon build's main path. The human declined the rest.
 - **Source:** Finish review round 2 (human decisions)
+
+## Finish review round 3: P3 auth probe and test seams
+
+- **Answer:** The `miso auth` refusal probes the Daemon's Instance Lock instead of connecting, because a connection counts as a Client and restarts the Idle Grace; the message says the daemon exits 5 minutes after the last miso quits. The refusal is tested end to end against a real daemon; the G1 ordering test goes through `LoopHarness`; a duplicate remote-store test is deleted; the one-batch request test pins a single-line request batch.
+- **Why:** Round-3 review of the round-2 fixes: the connect probe defeated its own advice, and three tests sat below their seam or duplicated one.
+- **Source:** Finish review round 3 (in bounds)
