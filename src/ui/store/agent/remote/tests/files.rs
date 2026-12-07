@@ -64,3 +64,30 @@ fn a_refused_search_finds_nothing() {
 
     assert_eq!(rig.store.take_files(), Some(Vec::new()));
 }
+
+#[test]
+fn a_search_in_flight_when_the_connection_drops_finds_nothing() {
+    let mut rig = Rig::new();
+    rig.store.search_files();
+    let call = asked(&rig);
+
+    rig.receive(Inbound::Reconnecting);
+
+    assert_eq!(rig.store.take_files(), Some(Vec::new()));
+    // The answer that comes late is nobody's.
+    rig.receive(answer(
+        call.id,
+        ServerResult::Files(vec![FileReference::from_path("late.rs")]),
+    ));
+    assert_eq!(rig.store.take_files(), None);
+}
+
+#[test]
+fn a_search_that_cannot_be_sent_finds_nothing() {
+    let mut rig = Rig::new();
+    rig.wire.stop();
+
+    assert!(rig.store.search_files());
+
+    assert_eq!(rig.store.take_files(), Some(Vec::new()));
+}
