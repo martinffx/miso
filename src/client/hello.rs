@@ -6,12 +6,12 @@
 //! `ConnectError::DaemonTooOld`, a build older than the Daemon's minimum is
 //! `ConnectError::ClientTooOld`, and any other different version is `Standing::Other`, which the
 //! caller shows as a notice. Nothing here stops or replaces a Daemon. A Daemon that closes the
-//! connection before it answers is one that was idling out as we connected, so a first connect
-//! treats it as not running and starts over. A reconnect never starts a Daemon at all: with none
-//! listening it is an `Io` error.
+//! connection before it answers is one that was idling out as we connected, so the connect treats
+//! it as not running and starts over.
 
 use std::cmp::Ordering;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,19 +27,24 @@ use crate::protocol::{
 /// How long the Daemon has to answer `hello`.
 const HELLO_PATIENCE: Duration = Duration::from_secs(10);
 
-/// Whether this connect is the Client's first, or a reconnect after the connection dropped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Connecting {
-    First,
-    Reconnect,
-}
-
-/// Where the Daemon is and how to start it.
-pub struct Target<'a> {
+/// Where the Daemon is and how to start it. Owned, because the Agent Store's connection keeps it
+/// to connect again.
+pub struct Target {
     pub socket: PathBuf,
-    pub launcher: &'a dyn Launcher,
+    pub launcher: Arc<dyn Launcher + Send + Sync>,
     /// How long a Daemon this Client starts gets to listen.
     pub patience: Duration,
+}
+
+impl Target {
+    /// The current user's Daemon, with the usual wait.
+    pub fn current(launcher: Arc<dyn Launcher + Send + Sync>) -> Self {
+        Self {
+            socket: super::socket_path(),
+            launcher,
+            patience: super::START_PATIENCE,
+        }
+    }
 }
 
 /// How a supported Daemon's version stands against this build's.
@@ -78,26 +83,17 @@ enum Greeting {
 }
 
 impl Client {
-    /// Connects to the Daemon at `target` and greets it. On `Connecting::First` it starts the
-    /// Daemon when none is running; on `Connecting::Reconnect` none listening is
-    /// `ConnectError::Io` and nothing is started. A Daemon too old for this build, or one this
-    /// build is too old for, is an error; any other is served, with how its version stands.
-    pub fn connect_greeted(
-        target: &Target<'_>,
-        kind: Connecting,
-    ) -> Result<(Self, Standing), ConnectError> {
+    /// Connects to the Daemon at `target`, starting it when none is running, and greets it. A
+    /// Daemon too old for this build, or one this build is too old for, is an error; any other is
+    /// served, with how its version stands.
+    pub fn connect_greeted(target: &Target) -> Result<(Self, Standing), ConnectError> {
         let started = Instant::now();
         loop {
             let patience = target.patience.saturating_sub(started.elapsed());
-            let mut client = match kind {
-                Connecting::First => Self::connect(&target.socket, target.launcher, patience)?,
-                Connecting::Reconnect => Self::dial(&target.socket)?,
-            };
+            let mut client = Self::connect(&target.socket, &*target.launcher, patience)?;
             match client.greet(HELLO_PATIENCE)? {
                 Greeting::Answered(daemon) => return Ok((client, Standing::of(&daemon)?)),
-                Greeting::Closed
-                    if kind == Connecting::First && started.elapsed() < target.patience =>
-                {
+                Greeting::Closed if started.elapsed() < target.patience => {
                     thread::sleep(super::RETRY_INTERVAL);
                 }
                 Greeting::Closed => {
@@ -147,11 +143,7 @@ impl Client {
                 }) if answered == id => return Err(ConnectError::Hello(error.to_string())),
                 Inbound::Disconnected(_) => return Ok(Greeting::Closed),
                 // Nothing else is due before the answer to the first call.
-                Inbound::Message(_)
-                | Inbound::Malformed(_)
-                | Inbound::Reconnecting
-                | Inbound::Reconnected(_)
-                | Inbound::Lost(_) => {}
+                Inbound::Message(_) | Inbound::Malformed(_) => {}
             }
         }
     }

@@ -2,7 +2,7 @@
 
 use super::DaemonConnection;
 use crate::client::Inbound;
-use crate::protocol::ClientMessage;
+use crate::protocol::{ClientMessage, OpenParams, Snapshot};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,6 +12,9 @@ struct Wire {
     arriving: VecDeque<Inbound>,
     sent: Vec<ClientMessage>,
     stopped: bool,
+    /// What the next reconnects answer, and the opens they were asked for.
+    reconnecting: VecDeque<Result<Snapshot, String>>,
+    reopened: Vec<OpenParams>,
 }
 
 /// A handle the test keeps while the store owns a clone.
@@ -33,7 +36,17 @@ impl FakeConnection {
         self.wire().sent.clone()
     }
 
-    /// The Client has stopped for good: every send fails.
+    /// Makes the next reconnect answer `answer`.
+    pub(crate) fn reconnects_with(&self, answer: Result<Snapshot, String>) {
+        self.wire().reconnecting.push_back(answer);
+    }
+
+    /// The opens each reconnect was asked for, oldest first.
+    pub(crate) fn reopened(&self) -> Vec<OpenParams> {
+        self.wire().reopened.clone()
+    }
+
+    /// The connection has dropped: every send fails.
     pub(crate) fn stop(&self) {
         self.wire().stopped = true;
     }
@@ -51,5 +64,17 @@ impl DaemonConnection for FakeConnection {
 
     fn drain(&self) -> Vec<Inbound> {
         self.wire().arriving.drain(..).collect()
+    }
+
+    fn reconnect(&self, open: &OpenParams) -> io::Result<Snapshot> {
+        let mut wire = self.wire();
+        wire.reopened.push(open.clone());
+        match wire.reconnecting.pop_front() {
+            Some(answer) => {
+                wire.stopped = false;
+                answer.map_err(io::Error::other)
+            }
+            None => Err(io::ErrorKind::NotConnected.into()),
+        }
     }
 }

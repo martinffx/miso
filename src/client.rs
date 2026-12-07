@@ -8,21 +8,28 @@
 //! the frame loop.
 //!
 //! `Client::connect` is only the connection; `connect_greeted` adds the `hello` and what the
-//! versions mean. `ReconnectingClient` wraps a greeted `Client` and keeps the Client's Session across a
-//! dropped socket (US-6); the Agent Store's use of it layers on top (`app::remote` connects it).
+//! versions mean, and `open_session` adds the Session: the one path a Client takes to a Daemon, at
+//! startup and again, once, when the connection drops (US-6'). The Agent Store's use of it layers
+//! on top (`app::remote` connects it).
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use uuid::Uuid;
+
+use self::hello::{Standing, Target};
 use crate::daemon::SOCKET_FILE;
 use crate::fs_private::runtime_dir;
-use crate::protocol::{ClientMessage, Fault, Incoming, MAX_LINE_BYTES, ServerMessage, Snapshot};
+use crate::protocol::{
+    AttachParams, ClientCall, ClientMessage, Fault, Incoming, MAX_LINE_BYTES, OpenParams, Opened,
+    ServerMessage, ServerResult, Snapshot,
+};
 
 /// How long a connect attempt waits before the next, while the Daemon comes up.
 const RETRY_INTERVAL: Duration = Duration::from_millis(25);
@@ -90,6 +97,8 @@ pub enum ConnectError {
     },
     #[error("hello failed: {0}")]
     Hello(String),
+    #[error("could not open the session: {0}")]
+    Open(String),
     /// The Daemon is older than the oldest this build supports. Every miso must quit before it
     /// can be replaced.
     #[error("the daemon is too old for this miso; quit every miso to update")]
@@ -105,20 +114,8 @@ pub enum Inbound {
     Message(ServerMessage),
     /// A line that was not a valid message; the stream stays open.
     Malformed(Fault),
-    /// The stream ended, with the error that ended it, if any. Nothing follows. A
-    /// `ReconnectingClient` never reports it: it reports `Reconnecting` and goes on.
+    /// The stream ended, with the error that ended it, if any. Nothing follows.
     Disconnected(Option<io::Error>),
-    /// The socket dropped and a `ReconnectingClient` is dialling again. Requests sent meanwhile
-    /// are held and sent once it is back.
-    Reconnecting,
-    /// The socket is back. The snapshot is the Client's root attached again (`None` when it had
-    /// none), to fold in place of what it held. Every unanswered request has been sent again with
-    /// its Request Id, and any other unanswered call is void: ask again.
-    Reconnected(Option<Box<Snapshot>>),
-    /// A reconnect found no Daemon listening, or reached one that would not seat the Client on
-    /// its Session again (for example `NotFound` once a turnless Session is gone). The Client
-    /// has stopped retrying.
-    Lost(String),
 }
 
 /// A connection to the Daemon.
@@ -167,7 +164,7 @@ impl Client {
     }
 
     /// Connects to the Daemon at `socket` once, starting nothing.
-    pub(crate) fn dial(socket: &Path) -> Result<Self, ConnectError> {
+    fn dial(socket: &Path) -> Result<Self, ConnectError> {
         UnixStream::connect(socket)
             .and_then(Self::from_stream)
             .map_err(|source| ConnectError::Io {
@@ -194,9 +191,74 @@ impl Client {
     }
 
     /// What has arrived since the last call, without waiting: the Runtime's per-frame drain.
-    #[cfg(test)]
     pub fn drain(&self) -> impl Iterator<Item = Inbound> + '_ {
         self.inbox.try_iter()
+    }
+}
+
+/// A Client with its Session open and attached.
+pub struct Seated {
+    pub client: Client,
+    pub standing: Standing,
+    pub opened: Opened,
+    /// The Session as the Daemon holds it now: what the Client folds updates onto.
+    pub snapshot: Box<Snapshot>,
+}
+
+impl Client {
+    /// Connects to the Daemon at `target` as at startup (starting one when none is listening),
+    /// greets it, opens the Session `open` names and attaches to it.
+    pub fn open_session(target: &Target, open: &OpenParams) -> Result<Seated, ConnectError> {
+        let (mut client, standing) = Self::connect_greeted(target)?;
+        let ServerResult::Opened(opened) = client.call(ClientCall::Open(open.clone()))? else {
+            return Err(ConnectError::Open(
+                "the daemon answered open with something else".into(),
+            ));
+        };
+        let attach = ClientCall::Attach(AttachParams {
+            session_id: opened.session_id,
+            since: None,
+        });
+        let ServerResult::Snapshot(snapshot) = client.call(attach)? else {
+            return Err(ConnectError::Open(
+                "the daemon answered attach with something else".into(),
+            ));
+        };
+        Ok(Seated {
+            client,
+            standing,
+            opened,
+            snapshot,
+        })
+    }
+
+    /// Sends `call` and waits for its answer; what else arrives meanwhile is dropped, as nothing
+    /// else is due before the Session is attached.
+    fn call(&mut self, call: ClientCall) -> Result<ServerResult, ConnectError> {
+        let id = Uuid::new_v4();
+        self.send(&ClientMessage { id, call })
+            .map_err(|error| ConnectError::Open(error.to_string()))?;
+        let deadline = Instant::now() + CALL_PATIENCE;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.inbox.recv_timeout(left) {
+                Ok(Inbound::Message(ServerMessage::Result {
+                    id: answered,
+                    result,
+                })) if answered == id => return Ok(result),
+                Ok(Inbound::Message(ServerMessage::Error {
+                    id: Some(answered),
+                    error,
+                })) if answered == id => return Err(ConnectError::Open(error.to_string())),
+                Ok(Inbound::Disconnected(_)) | Err(RecvTimeoutError::Disconnected) => {
+                    return Err(ConnectError::Open("lost the daemon while starting".into()));
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(ConnectError::Open("the daemon did not answer".into()));
+                }
+                Ok(_) => {}
+            }
+        }
     }
 }
 
@@ -262,6 +324,5 @@ fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
 }
 
 pub mod hello;
-pub mod reconnect;
 #[cfg(test)]
 mod tests;

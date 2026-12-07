@@ -208,8 +208,8 @@ fn a_turn_cut_off_by_a_daemon_restart_is_recovered_and_continued() {
     client.submit(id, "restart marker");
     home.proxy.wait_for_connections(1);
 
-    // What a Client does to a daemon of another build: SIGTERM it, wait for it to go, start
-    // its own. The stop is a crash, so the daemon drains nothing.
+    // What `/restart` comes to: the daemon stops, a new one starts. The stop is a crash, so the
+    // daemon drains nothing.
     let status = old.terminate();
     assert!(!status.success(), "{status:?}");
     drop(client);

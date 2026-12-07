@@ -167,7 +167,7 @@ impl Daemon {
         eventually_with("the daemon exits", Some(&diagnostics), || self.exited())
     }
 
-    /// Stops it the way a Client does on an upgrade: SIGTERM.
+    /// Stops it as a crash would: SIGTERM, which it does not drain for.
     pub fn terminate(&mut self) -> ExitStatus {
         // SAFETY: `kill` takes a pid and a signal number and touches no memory.
         let sent = unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };

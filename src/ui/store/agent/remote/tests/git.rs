@@ -67,7 +67,8 @@ fn a_probe_in_flight_when_the_connection_drops_is_a_failed_one() {
     rig.store.probe_git();
     let call = asked(&rig);
 
-    rig.receive(Inbound::Reconnecting);
+    rig.reconnects();
+    rig.receive(Inbound::Disconnected(None));
 
     assert_eq!(rig.store.take_git(), Some(None));
     // The answer that comes late is nobody's.
