@@ -1,36 +1,31 @@
-//! The Client's `hello` and the version check that goes with it (US-4).
+//! The Client's `hello` and what the versions in it mean (US-4a).
 //!
-//! `hello` carries the build id and the Daemon answers with its own, or refuses with the id and
-//! pid of the Daemon it is. On a Client's first connect a refusal means the Daemon is older than
-//! this Client: stop it, wait until it has let go of the instance lock, start our own and greet
-//! that. A Daemon that closes the connection before it answers is one that was idling out as we
-//! connected, so a first connect treats it as not running and starts over. On a reconnect the
-//! Daemon was replaced by a newer Miso's, and taking it back would start two builds killing each
-//! other's Daemon, so the Client stops with `ConnectError::Upgraded` instead. A reconnect never
-//! starts a Daemon at all: with none listening it is an `Io` error.
+//! `hello` carries this build's version and the oldest it supports, and the Daemon answers with
+//! its own and its pid; it never refuses. Only the package version is compared (the commit after
+//! the `+` is for information): a Daemon older than this build's minimum is
+//! `ConnectError::DaemonTooOld`, a build older than the Daemon's minimum is
+//! `ConnectError::ClientTooOld`, and any other different version is `Standing::Other`, which the
+//! caller shows as a notice. Nothing here stops or replaces a Daemon. A Daemon that closes the
+//! connection before it answers is one that was idling out as we connected, so a first connect
+//! treats it as not running and starts over. A reconnect never starts a Daemon at all: with none
+//! listening it is an `Io` error.
 
-use std::fs::File;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::cmp::Ordering;
+use std::path::PathBuf;
 use std::sync::mpsc::RecvTimeoutError;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use semver::Version;
 use uuid::Uuid;
 
 use super::{Client, ConnectError, Inbound, Launcher};
-use crate::fs_private::flock_exclusive;
 use crate::protocol::{
-    BUILD_ID, ClientCall, ClientMessage, HelloParams, HelloResult, RpcError, ServerError,
-    ServerMessage, ServerResult,
+    ClientCall, ClientMessage, HelloParams, HelloResult, ServerMessage, ServerResult,
 };
 
-/// How long a Daemon gets to exit on SIGTERM before it is killed.
-pub const KILL_AFTER: Duration = Duration::from_secs(5);
 /// How long the Daemon has to answer `hello`.
 const HELLO_PATIENCE: Duration = Duration::from_secs(10);
-/// How long the lock wait sleeps between tries.
-const LOCK_POLL: Duration = Duration::from_millis(25);
 
 /// Whether this connect is the Client's first, or a reconnect after the connection dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,55 +34,39 @@ pub enum Connecting {
     Reconnect,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Signal {
-    Term,
-    Kill,
-}
-
-/// Sends a signal to a Daemon by pid. Replaced in tests.
-pub trait Signaller {
-    fn signal(&self, pid: u32, signal: Signal) -> io::Result<()>;
-}
-
-/// Signals real processes.
-pub struct OsSignals;
-
-impl Signaller for OsSignals {
-    fn signal(&self, pid: u32, signal: Signal) -> io::Result<()> {
-        // The pid came off the wire. 0 and 1 would signal a whole group or init, and a value
-        // past `i32::MAX` would wrap to a negative group.
-        let pid = i32::try_from(pid)
-            .ok()
-            .filter(|pid| *pid > 1)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a daemon pid"))?;
-        let number = match signal {
-            Signal::Term => libc::SIGTERM,
-            Signal::Kill => libc::SIGKILL,
-        };
-        // SAFETY: `kill` takes two integers and touches no memory.
-        if unsafe { libc::kill(pid, number) } == 0 {
-            return Ok(());
-        }
-        match io::Error::last_os_error() {
-            // Already gone; the lock wait that follows says whether it let go.
-            error if error.raw_os_error() == Some(libc::ESRCH) => Ok(()),
-            error => Err(error),
-        }
-    }
-}
-
-/// Where the Daemon is and how to start and stop it.
+/// Where the Daemon is and how to start it.
 pub struct Target<'a> {
     pub socket: PathBuf,
-    /// The Daemon's instance lock, free once no Daemon runs.
-    pub lock: PathBuf,
     pub launcher: &'a dyn Launcher,
-    pub signaller: &'a dyn Signaller,
-    /// How long a Daemon this Client starts gets to listen, and how long a stopped one gets to
-    /// let go of the lock after SIGKILL.
+    /// How long a Daemon this Client starts gets to listen.
     pub patience: Duration,
-    pub kill_after: Duration,
+}
+
+/// How a supported Daemon's version stands against this build's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// The same package version.
+    Same,
+    /// Another package version, which this build still talks to: the user is told, and runs
+    /// `/restart` to update.
+    Other(Version),
+}
+
+impl Standing {
+    /// What `daemon`'s answer means for this build, comparing package versions only.
+    fn of(daemon: &HelloResult) -> Result<Self, ConnectError> {
+        let ours = HelloParams::ours();
+        if daemon.version.cmp_precedence(&ours.min_supported) == Ordering::Less {
+            return Err(ConnectError::DaemonTooOld);
+        }
+        if ours.version.cmp_precedence(&daemon.min_supported) == Ordering::Less {
+            return Err(ConnectError::ClientTooOld);
+        }
+        Ok(match daemon.version.cmp_precedence(&ours.version) {
+            Ordering::Equal => Self::Same,
+            _ => Self::Other(daemon.version.clone()),
+        })
+    }
 }
 
 /// How a `hello` ended.
@@ -95,46 +74,18 @@ pub struct Target<'a> {
 enum Greeting {
     /// The connection ended before the answer.
     Closed,
-    Answered(Greeted),
-}
-
-/// What a Daemon answered `hello` with.
-#[derive(Debug)]
-enum Greeted {
-    Match,
-    Mismatch { daemon_build: String, pid: u32 },
+    Answered(HelloResult),
 }
 
 impl Client {
-    /// Connects to the Daemon at `target` and greets it with the build id. On `Connecting::First`
-    /// it starts the Daemon when none is running, and stops and replaces one of another build. On
-    /// `Connecting::Reconnect` a reconnect never starts a Daemon: none listening is
-    /// `ConnectError::Io`, and another build is `ConnectError::Upgraded`; the caller does not
-    /// start or replace either.
-    pub fn connect_greeted(target: &Target<'_>, kind: Connecting) -> Result<Self, ConnectError> {
-        let (client, greeting) = Self::connect_and_greet(target, kind)?;
-        let Greeted::Mismatch { pid, .. } = greeting else {
-            return Ok(client);
-        };
-        if kind == Connecting::Reconnect {
-            return Err(ConnectError::Upgraded);
-        }
-        drop(client);
-        stop_daemon(target, pid)?;
-        match Self::connect_and_greet(target, Connecting::First)? {
-            (client, Greeted::Match) => Ok(client),
-            (_, Greeted::Mismatch { daemon_build, .. }) => {
-                Err(ConnectError::StillMismatched { daemon_build })
-            }
-        }
-    }
-
-    /// Connects and greets. A first connect that is closed before the answer starts over until
-    /// `target.patience` has passed; a reconnect reports it.
-    fn connect_and_greet(
+    /// Connects to the Daemon at `target` and greets it. On `Connecting::First` it starts the
+    /// Daemon when none is running; on `Connecting::Reconnect` none listening is
+    /// `ConnectError::Io` and nothing is started. A Daemon too old for this build, or one this
+    /// build is too old for, is an error; any other is served, with how its version stands.
+    pub fn connect_greeted(
         target: &Target<'_>,
         kind: Connecting,
-    ) -> Result<(Self, Greeted), ConnectError> {
+    ) -> Result<(Self, Standing), ConnectError> {
         let started = Instant::now();
         loop {
             let patience = target.patience.saturating_sub(started.elapsed());
@@ -143,7 +94,7 @@ impl Client {
                 Connecting::Reconnect => Self::dial(&target.socket)?,
             };
             match client.greet(HELLO_PATIENCE)? {
-                Greeting::Answered(greeted) => return Ok((client, greeted)),
+                Greeting::Answered(daemon) => return Ok((client, Standing::of(&daemon)?)),
                 Greeting::Closed
                     if kind == Connecting::First && started.elapsed() < target.patience =>
                 {
@@ -162,9 +113,7 @@ impl Client {
         if self
             .send(&ClientMessage {
                 id,
-                call: ClientCall::Hello(HelloParams {
-                    version: BUILD_ID.into(),
-                }),
+                call: ClientCall::Hello(HelloParams::ours()),
             })
             .is_err()
         {
@@ -184,23 +133,13 @@ impl Client {
             match inbound {
                 Inbound::Message(ServerMessage::Result {
                     id: answered,
-                    result: ServerResult::Hello(HelloResult { .. }),
-                }) if answered == id => return Ok(Greeting::Answered(Greeted::Match)),
+                    result: ServerResult::Hello(daemon),
+                }) if answered == id => return Ok(Greeting::Answered(daemon)),
                 Inbound::Message(ServerMessage::Result {
                     id: answered,
                     result,
                 }) if answered == id => {
                     return Err(ConnectError::Hello(format!("answered with {result:?}")));
-                }
-                Inbound::Message(ServerMessage::Error {
-                    id: Some(answered),
-                    error:
-                        RpcError::Server(ServerError::VersionMismatch {
-                            daemon_version: daemon_build,
-                            pid,
-                        }),
-                }) if answered == id => {
-                    return Ok(Greeting::Answered(Greeted::Mismatch { daemon_build, pid }));
                 }
                 Inbound::Message(ServerMessage::Error {
                     id: Some(answered),
@@ -212,64 +151,8 @@ impl Client {
                 | Inbound::Malformed(_)
                 | Inbound::Reconnecting
                 | Inbound::Reconnected(_)
-                | Inbound::Upgraded
                 | Inbound::Lost(_) => {}
             }
-        }
-    }
-}
-
-/// SIGTERMs the Daemon at `pid` and returns once the lock is free. If it still holds the lock
-/// after `target.kill_after`, greets whatever answers the socket first: a Daemon of this build
-/// means another Client replaced it, so it is left alone; another Daemon of another build is an
-/// error, not a second stop; the same `pid` (or nobody answering) is SIGKILLed.
-fn stop_daemon(target: &Target<'_>, pid: u32) -> Result<(), ConnectError> {
-    let signal = |signal| {
-        target
-            .signaller
-            .signal(pid, signal)
-            .map_err(|source| ConnectError::Stop { pid, source })
-    };
-    signal(Signal::Term)?;
-    if wait_for_lock(&target.lock, target.kill_after).is_ok() {
-        return Ok(());
-    }
-    match greet_without_starting(target) {
-        Some(Greeted::Match) => return Ok(()),
-        Some(Greeted::Mismatch {
-            daemon_build,
-            pid: other,
-        }) if other != pid => return Err(ConnectError::StillMismatched { daemon_build }),
-        _ => {}
-    }
-    signal(Signal::Kill)?;
-    wait_for_lock(&target.lock, target.patience).map_err(|_| ConnectError::NotStopped { pid })
-}
-
-/// Greets the Daemon on the socket, or `None` when none answers. Starts nothing.
-fn greet_without_starting(target: &Target<'_>) -> Option<Greeted> {
-    let mut client = Client::dial(&target.socket).ok()?;
-    match client.greet(target.kill_after).ok()? {
-        Greeting::Answered(greeted) => Some(greeted),
-        Greeting::Closed => None,
-    }
-}
-
-/// Waits until nothing holds the exclusive lock on `lock`, up to `patience`. A lock file that does
-/// not exist is free.
-fn wait_for_lock(lock: &Path, patience: Duration) -> io::Result<()> {
-    let deadline = Instant::now() + patience;
-    loop {
-        match File::open(lock) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error),
-            // Dropping the file lets the lock go again at once.
-            Ok(file) => match flock_exclusive(&file) {
-                Ok(()) => return Ok(()),
-                Err(error) if error.kind() != io::ErrorKind::WouldBlock => return Err(error),
-                Err(error) if Instant::now() >= deadline => return Err(error),
-                Err(_) => thread::sleep(LOCK_POLL),
-            },
         }
     }
 }

@@ -45,8 +45,7 @@ fn concurrent_starts_give_one_daemon() {
     let mut daemons: Vec<_> = (0..4).map(|_| home.spawn_daemon()).collect();
 
     let mut client = home.client();
-    let refusal = client.hello();
-    let serving = refusal["VersionMismatch"]["pid"].as_u64().expect("a pid") as u32;
+    let serving = client.hello()["pid"].as_u64().expect("a pid") as u32;
     assert!(
         daemons.iter().any(|d| d.pid() == serving),
         "the daemon that answers is one of the four"
@@ -63,33 +62,27 @@ fn concurrent_starts_give_one_daemon() {
 }
 
 #[test]
-fn a_daemon_of_another_build_is_refused_and_the_handshake_names_it() {
+fn a_daemon_answers_hello_with_its_versions_whatever_the_clients() {
     let home = Home::new();
     let daemon = home.spawn_daemon();
     let mut client = harness::Conn::connect_when_up(&home.socket(), &home.diagnostics());
 
-    let refused = client
-        .call("hello", json!({ "version": "0.0.0+other" }))
-        .expect_err("a mismatch is an error");
-    assert_eq!(refused["code"], json!(-32000));
-    let mismatch = &refused["data"]["VersionMismatch"];
-    assert_eq!(mismatch["pid"], json!(daemon.pid()));
-    let build = mismatch["daemon_version"].as_str().expect("a build id");
-    assert!(
-        build.starts_with(&format!("{}+", env!("CARGO_PKG_VERSION"))),
-        "{build}"
-    );
-
-    // Nothing but `hello` is served before a matching one.
-    let before_hello = client.call(
-        "open",
-        json!({ "start": "New", "cwd": home.workspace, "env": {} }),
-    );
-    assert!(before_hello.is_err());
     let greeted = client
-        .call("hello", json!({ "version": build }))
-        .expect("hello");
-    assert_eq!(greeted["Hello"]["pid"], json!(daemon.pid()));
+        .call(
+            "hello",
+            json!({ "version": "0.0.0+other", "min_supported": "99.0.0" }),
+        )
+        .expect("a daemon never refuses hello");
+
+    let hello = &greeted["Hello"];
+    assert_eq!(hello["pid"], json!(daemon.pid()));
+    let version = hello["version"].as_str().expect("a version");
+    assert!(
+        version.starts_with(&format!("{}+", env!("CARGO_PKG_VERSION"))),
+        "{version}"
+    );
+    assert!(hello["min_supported"].is_string(), "{hello}");
+    client.open_new(&home);
 }
 
 #[test]

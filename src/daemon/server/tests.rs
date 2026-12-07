@@ -4,9 +4,9 @@ use crate::daemon::test_support::{
     Fixture, Gate, Script, answered, eventually, instant, until_session,
 };
 use crate::git_snapshot::GitSnapshot;
-use crate::protocol::BUILD_ID;
 use crate::protocol::FilesParams;
 use crate::protocol::GitParams;
+use crate::protocol::HelloParams;
 use crate::protocol::OpenParams;
 use crate::protocol::OpenStart;
 use crate::protocol::Update;
@@ -129,11 +129,7 @@ impl Client {
     }
 
     async fn hello(&mut self) {
-        let result = self
-            .call(ClientCall::Hello(HelloParams {
-                version: BUILD_ID.into(),
-            }))
-            .await;
+        let result = self.call(ClientCall::Hello(HelloParams::ours())).await;
         assert!(matches!(result, Ok(ServerResult::Hello(_))), "{result:?}");
     }
 
@@ -351,30 +347,28 @@ async fn a_clear_with_arguments_is_left_to_the_loop_to_refuse() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn hello_refuses_another_version_and_the_calls_that_need_it() {
+async fn hello_answers_its_versions_whatever_the_clients_and_the_calls_that_need_it_wait() {
     let f = Fixture::new(instant("answer")).await;
     let mut client = f.connect();
 
     let early = client.try_open(OpenStart::New).await;
-    let mismatch = client
+    let other = client
         .call(ClientCall::Hello(HelloParams {
-            version: "0.0.0-other".into(),
+            version: "0.0.1+old".parse().unwrap(),
+            min_supported: "99.0.0".parse().unwrap(),
         }))
         .await;
+    let opened = client.try_open(OpenStart::New).await;
 
     assert!(
         matches!(early, Err(RpcError::InvalidRequest(_))),
         "{early:?}"
     );
-    let Err(RpcError::Server(ServerError::VersionMismatch {
-        daemon_version,
-        pid,
-    })) = mismatch
-    else {
-        panic!("expected a version mismatch, got {mismatch:?}");
+    let Ok(ServerResult::Hello(answer)) = other else {
+        panic!("expected hello to answer, got {other:?}");
     };
-    assert_eq!(daemon_version, BUILD_ID);
-    assert_eq!(pid, std::process::id());
+    assert_eq!(answer, HelloResult::ours());
+    assert!(matches!(opened, Ok(ServerResult::Opened(_))), "{opened:?}");
     client.hang_up().await;
 }
 
@@ -452,7 +446,7 @@ async fn a_request_from_a_newer_client_with_extra_fields_is_served() {
         .writer
         .send(&json!({
             "jsonrpc": "2.0", "id": id, "method": "hello", "trace": "t",
-            "params": {"version": BUILD_ID, "features": ["more"]},
+            "params": {"version": HelloParams::ours().version, "features": ["more"]},
         }))
         .await
         .unwrap();

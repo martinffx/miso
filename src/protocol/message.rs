@@ -3,6 +3,7 @@
 
 use super::codec::Incoming;
 use super::error::{Fault, RpcError};
+use super::{BUILD_ID, MIN_SUPPORTED};
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::{Action, Reply, RequestId};
 use crate::agent::shell_permissions::PermissionsOverview;
@@ -16,6 +17,7 @@ use crate::project::SessionOrigin;
 use crate::prompt::ModeCatalogEntry;
 use crate::session_store::log::{LogLine, Seq};
 use crate::skills::SkillCatalog;
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -35,9 +37,28 @@ pub enum OpenStart {
     Resume { id: Uuid },
 }
 
+/// The versions a peer says it is: its own, and the oldest it supports. For information: `hello`
+/// never refuses, and the Client decides what the two mean (`client::hello`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloParams {
-    pub version: String,
+    pub version: Version,
+    #[serde(default = "no_minimum")]
+    pub min_supported: Version,
+}
+
+impl HelloParams {
+    /// This build's versions.
+    pub fn ours() -> Self {
+        Self {
+            version: BUILD_ID.parse().expect("the build id is a semver version"),
+            min_supported: MIN_SUPPORTED.parse().expect("MIN_SUPPORTED is semver"),
+        }
+    }
+}
+
+/// What a peer that sent no minimum supports: everything.
+fn no_minimum() -> Version {
+    Version::new(0, 0, 0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,8 +200,25 @@ impl Incoming for ClientMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloResult {
-    pub version: String,
+    pub version: Version,
+    #[serde(default = "no_minimum")]
+    pub min_supported: Version,
     pub pid: u32,
+}
+
+impl HelloResult {
+    /// This build's versions and this process's pid.
+    pub fn ours() -> Self {
+        let HelloParams {
+            version,
+            min_supported,
+        } = HelloParams::ours();
+        Self {
+            version,
+            min_supported,
+            pid: std::process::id(),
+        }
+    }
 }
 
 /// What `open` returns.

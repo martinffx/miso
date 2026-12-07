@@ -7,8 +7,8 @@
 //! straight to the socket from the caller. No tokio runtime is needed, and none is entered from
 //! the frame loop.
 //!
-//! `Client::connect` is only the connection; `connect_greeted` adds the `hello` and the version
-//! check. `ReconnectingClient` wraps a greeted `Client` and keeps the Client's Session across a
+//! `Client::connect` is only the connection; `connect_greeted` adds the `hello` and what the
+//! versions mean. `ReconnectingClient` wraps a greeted `Client` and keeps the Client's Session across a
 //! dropped socket (US-6); the Agent Store's use of it layers on top (`app::remote` connects it).
 
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -90,16 +90,13 @@ pub enum ConnectError {
     },
     #[error("hello failed: {0}")]
     Hello(String),
-    /// A reconnect found a Daemon of another build: a newer Miso replaced it. The caller stops
-    /// retrying, so two builds never take turns killing each other's Daemon.
-    #[error("Miso was upgraded; restart")]
-    Upgraded,
-    #[error("could not stop the daemon (pid {pid}): {source}")]
-    Stop { pid: u32, source: io::Error },
-    #[error("the daemon (pid {pid}) still holds its lock after SIGKILL")]
-    NotStopped { pid: u32 },
-    #[error("the daemon started in place of the old one is still build {daemon_build}")]
-    StillMismatched { daemon_build: String },
+    /// The Daemon is older than the oldest this build supports. Every miso must quit before it
+    /// can be replaced.
+    #[error("the daemon is too old for this miso; quit every miso to update")]
+    DaemonTooOld,
+    /// This build is older than the oldest the Daemon supports.
+    #[error("this miso is too old for the running daemon; update miso")]
+    ClientTooOld,
 }
 
 /// What the reader thread hands the Runtime.
@@ -118,9 +115,6 @@ pub enum Inbound {
     /// none), to fold in place of what it held. Every unanswered request has been sent again with
     /// its Request Id, and any other unanswered call is void: ask again.
     Reconnected(Option<Box<Snapshot>>),
-    /// A reconnect found a Daemon of another build. The Client has stopped retrying and sends
-    /// nothing more; the UI tells the user to restart.
-    Upgraded,
     /// A reconnect found no Daemon listening, or reached one that would not seat the Client on
     /// its Session again (for example `NotFound` once a turnless Session is gone). The Client
     /// has stopped retrying.

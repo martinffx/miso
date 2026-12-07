@@ -46,9 +46,7 @@ fn socket_in(dir: &tempfile::TempDir) -> PathBuf {
 fn hello(id: Uuid) -> ClientMessage {
     ClientMessage {
         id,
-        call: ClientCall::Hello(HelloParams {
-            version: "test".into(),
-        }),
+        call: ClientCall::Hello(HelloParams::ours()),
     }
 }
 

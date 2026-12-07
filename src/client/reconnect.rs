@@ -15,9 +15,9 @@
 //! Runtime only takes two short locks and one socket write, and never waits on a reconnect: a
 //! `request` sent while the socket is down is held in the table and goes out with the retries.
 //!
-//! A reconnect never starts a Daemon. One that finds no Daemon listening, finds another build's
-//! (`ConnectError::Upgraded`), or reaches one that refuses to seat the Client on its Session
-//! again, ends in `Inbound::Lost` or `Inbound::Upgraded` and the Client stops retrying for good.
+//! A reconnect never starts a Daemon. One that finds no Daemon listening, finds one it cannot
+//! serve (too old, or too new for this build), or reaches one that refuses to seat the Client on
+//! its Session again, ends in `Inbound::Lost` and the Client stops retrying for good.
 //! Only a listening Daemon that drops the handshake, or a line that dropped again, is tried again
 //! after the next backoff.
 
@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use super::hello::{Connecting, KILL_AFTER, OsSignals, Signaller, Target};
+use super::hello::{Connecting, Target};
 use super::{
     CALL_PATIENCE, Client, ConnectError, Inbound, Launcher, START_PATIENCE, daemon_not_running,
     write_line,
@@ -65,16 +65,13 @@ impl Backoff {
     }
 }
 
-/// Where to dial again, and how to start or stop a Daemon on the first connect. A reconnect
-/// starts and stops nothing: the launcher, signaller and waits serve the first connect only.
-/// Owned, because the supervisor thread outlives the caller's stack.
+/// Where to dial again, and how to start a Daemon on the first connect. A reconnect starts
+/// nothing: the launcher and the wait serve the first connect only. Owned, because the
+/// supervisor thread outlives the caller's stack.
 pub struct Reconnect {
     pub socket: PathBuf,
-    pub lock: PathBuf,
     pub launcher: Arc<dyn Launcher + Send + Sync>,
-    pub signaller: Arc<dyn Signaller + Send + Sync>,
     pub patience: Duration,
-    pub kill_after: Duration,
     pub backoff: Backoff,
 }
 
@@ -83,11 +80,8 @@ impl Reconnect {
     pub fn current(launcher: Arc<dyn Launcher + Send + Sync>) -> Self {
         Self {
             socket: super::socket_path(),
-            lock: crate::fs_private::runtime_dir().join(crate::daemon::LOCK_FILE),
             launcher,
-            signaller: Arc::new(OsSignals),
             patience: START_PATIENCE,
-            kill_after: KILL_AFTER,
             backoff: Backoff::default(),
         }
     }
@@ -96,11 +90,8 @@ impl Reconnect {
     pub fn target(&self) -> Target<'_> {
         Target {
             socket: self.socket.clone(),
-            lock: self.lock.clone(),
             launcher: &*self.launcher,
-            signaller: &*self.signaller,
             patience: self.patience,
-            kill_after: self.kill_after,
         }
     }
 }
@@ -348,8 +339,11 @@ fn attempt(
     shared: &Shared,
 ) -> Result<(Client, Option<Box<Snapshot>>), Attempt> {
     let mut client = match Client::connect_greeted(&config.target(), Connecting::Reconnect) {
-        Ok(client) => client,
-        Err(ConnectError::Upgraded) => return Err(Attempt::Stop(Box::new(Inbound::Upgraded))),
+        Ok((client, _)) => client,
+        // A Daemon this build cannot serve will not change by dialling again.
+        Err(error @ (ConnectError::DaemonTooOld | ConnectError::ClientTooOld)) => {
+            return Err(lost(&error.to_string()));
+        }
         Err(ConnectError::Io { source, .. }) if daemon_not_running(&source) => {
             return Err(lost("the daemon stopped; run miso again"));
         }

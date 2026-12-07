@@ -10,11 +10,8 @@
 use super::*;
 use crate::agent::types::{LiveChange, Session};
 use crate::client::Launcher;
-use crate::client::hello::OsSignals;
 use crate::client::reconnect::Backoff;
-use crate::protocol::{
-    BUILD_ID, Catalogs, HelloResult, Incoming, Opened, ServerError, Snapshot, Update,
-};
+use crate::protocol::{Catalogs, HelloResult, Incoming, Opened, ServerError, Snapshot, Update};
 use crate::ui::store::agent::mode;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -54,25 +51,13 @@ impl Conn {
     }
 
     fn greet(&mut self) {
-        let hello = self.read();
-        self.send(&ServerMessage::ok(
-            hello.id,
-            ServerResult::Hello(HelloResult {
-                version: BUILD_ID.into(),
-                pid: 1,
-            }),
-        ));
+        self.greet_as(HelloResult::ours());
     }
 
-    fn refuse_hello(&mut self) {
+    /// Answers `hello` as a Daemon with these versions.
+    fn greet_as(&mut self, daemon: HelloResult) {
         let hello = self.read();
-        self.send(&ServerMessage::error(
-            Some(hello.id),
-            RpcError::Server(ServerError::VersionMismatch {
-                daemon_version: "0.0.1+newer".into(),
-                pid: 77,
-            }),
-        ));
+        self.send(&ServerMessage::ok(hello.id, ServerResult::Hello(daemon)));
     }
 
     fn open(&mut self) {
@@ -165,11 +150,8 @@ impl FakeDaemon {
     fn reconnect(&self) -> Reconnect {
         Reconnect {
             socket: self.dir.path().join("daemon.sock"),
-            lock: self.dir.path().join("daemon.lock"),
             launcher: Arc::new(Never),
-            signaller: Arc::new(OsSignals),
             patience: PATIENCE,
-            kill_after: PATIENCE,
             backoff: Backoff {
                 first: Duration::from_millis(10),
                 cap: Duration::from_millis(40),
@@ -375,12 +357,102 @@ fn a_refused_open_fails_startup_with_the_reason() {
     assert!(error.to_string().contains("no such Session"), "{error}");
 }
 
+/// A Daemon of these versions, which seats the Client.
+fn daemon_of(version: &'static str, min_supported: &'static str) -> FakeDaemon {
+    FakeDaemon::start(move |_, conn| {
+        conn.greet_as(HelloResult {
+            version: version.parse().unwrap(),
+            min_supported: min_supported.parse().unwrap(),
+            pid: 1,
+        });
+        conn.open();
+        conn.attach();
+        conn.hold();
+    })
+}
+
 #[test]
-fn a_daemon_of_another_build_after_a_drop_ends_the_store_and_says_why() {
+fn a_daemon_of_another_supported_version_is_served_and_the_store_shows_the_notice() {
+    let daemon = daemon_of("0.2.0+newer", "0.1.0");
+
+    let app = connect(&daemon, StartupSessionMode::New).unwrap();
+
+    assert_eq!(
+        app.store
+            .select(|session| session.live().error().map(ToString::to_string)),
+        Some(Some(
+            "the daemon is from another miso (0.2.0+newer); /restart to update".into()
+        ))
+    );
+}
+
+#[test]
+fn a_daemon_of_this_version_shows_no_notice() {
+    let daemon = FakeDaemon::start(|_, conn| {
+        conn.seat();
+        conn.hold();
+    });
+
+    let app = connect(&daemon, StartupSessionMode::New).unwrap();
+
+    assert_eq!(
+        app.store
+            .select(|session| session.live().error().map(ToString::to_string)),
+        Some(None)
+    );
+}
+
+#[test]
+fn a_daemon_below_the_minimum_supported_fails_startup_with_the_reason() {
+    let daemon = daemon_of("0.0.9+old", "0.0.1");
+
+    let error = connect(&daemon, StartupSessionMode::New)
+        .err()
+        .expect("the daemon is too old");
+
+    assert!(
+        error
+            .to_string()
+            .contains("the daemon is too old for this miso"),
+        "{error}"
+    );
+    let methods: Vec<_> = daemon
+        .calls()
+        .into_iter()
+        .map(|(method, _)| method)
+        .collect();
+    assert_eq!(methods, ["hello"], "nothing was opened");
+}
+
+#[test]
+fn a_miso_below_the_daemons_minimum_fails_startup_with_the_reason() {
+    let daemon = daemon_of("9.0.0", "9.0.0");
+
+    let error = connect(&daemon, StartupSessionMode::New)
+        .err()
+        .expect("this miso is too old");
+
+    assert!(
+        error
+            .to_string()
+            .contains("this miso is too old for the running daemon; update miso"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_daemon_this_miso_is_too_old_for_after_a_drop_ends_the_store_and_says_why() {
     let daemon = FakeDaemon::start(|index, conn| match index {
         // The first connection seats the Client and then drops.
         0 => conn.seat(),
-        _ => conn.refuse_hello(),
+        _ => {
+            conn.greet_as(HelloResult {
+                version: "9.0.0".parse().unwrap(),
+                min_supported: "9.0.0".parse().unwrap(),
+                pid: 77,
+            });
+            conn.hold();
+        }
     });
     let mut app = connect(&daemon, StartupSessionMode::New).unwrap();
 
@@ -393,6 +465,6 @@ fn a_daemon_of_another_build_after_a_drop_ends_the_store_and_says_why() {
     assert!(app.store.is_closed());
     assert_eq!(
         app.ended.reason().as_deref(),
-        Some("Miso was upgraded; restart")
+        Some("this miso is too old for the running daemon; update miso")
     );
 }
