@@ -202,7 +202,7 @@ impl Remote {
         self.files = if self.send_call(id, call) {
             Files::Asked(id)
         } else {
-            Files::Idle
+            Files::Found(Vec::new())
         };
     }
 
@@ -250,6 +250,14 @@ impl Remote {
         }
     }
 
+    /// A search in flight when the connection is lost or goes away gets no answer: it ends as one
+    /// that found nothing.
+    fn abandon_files(&mut self) {
+        if matches!(self.files, Files::Asked(_)) {
+            self.files = Files::Found(Vec::new());
+        }
+    }
+
     fn send_call(&self, id: RequestId, call: ClientCall) -> bool {
         self.connection.send(&ClientMessage { id, call }).is_ok()
     }
@@ -279,6 +287,7 @@ impl Remote {
             }
             Inbound::Reconnecting => {
                 self.abandon_git();
+                self.abandon_files();
                 self.show_error("lost the daemon, reconnecting");
             }
             Inbound::Reconnected(Some(snapshot)) => self.fold_snapshot(*snapshot),
@@ -522,6 +531,7 @@ impl Remote {
     fn lose(&mut self, message: &str) {
         self.lost = true;
         self.abandon_git();
+        self.abandon_files();
         // Dropping the senders settles every pending request as failed.
         self.replies.clear();
         self.show_error(message);

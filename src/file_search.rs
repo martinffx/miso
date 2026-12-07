@@ -173,7 +173,9 @@ fn relative_file_reference(root: &Path, entry: &DirEntry) -> Option<FileReferenc
         modified: entry
             .metadata()
             .ok()
-            .and_then(|metadata| metadata.modified().ok()),
+            .and_then(|metadata| metadata.modified().ok())
+            // The wire cannot carry a time before the epoch.
+            .filter(|time| time.duration_since(std::time::UNIX_EPOCH).is_ok()),
         git_changed: false,
         path,
     })
@@ -269,6 +271,29 @@ mod tests {
             .into_iter()
             .map(|file| file.path)
             .collect()
+    }
+
+    #[test]
+    fn a_file_modified_before_1970_has_no_modified_time_the_wire_can_carry() {
+        let temp = TempDir::new().unwrap();
+        write_file(temp.path(), "old.txt");
+        let day = Duration::from_secs(86_400);
+        fs::File::options()
+            .write(true)
+            .open(temp.path().join("old.txt"))
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH - day)
+            .unwrap();
+
+        let files = discover_file_references_until(
+            temp.path(),
+            FileReferenceSearchOptions::default(),
+            || false,
+        );
+
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].modified, None);
+        serde_json::to_string(&files[0]).expect("serialises");
     }
 
     #[test]
