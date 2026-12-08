@@ -281,6 +281,7 @@ impl LiveSession {
     }
 
     /// Starts a client on this Live Session's feed (see `FeedHandle::attach`).
+    #[cfg(test)]
     pub(crate) async fn attach(&self, since: Option<Seq>) -> Result<Attachment, LogError> {
         self.feed.handle.attach(since).await
     }

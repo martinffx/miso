@@ -325,7 +325,7 @@ impl Conn {
     }
 
     /// Says hello as a build of version 0.0.0, which a daemon serves all the same. Returns its
-    /// answer: the daemon's `version`, `min_supported` and `pid`.
+    /// answer: the daemon's `version`, and `min_supported`.
     pub fn hello(&mut self) -> Value {
         let greeted = self
             .call(

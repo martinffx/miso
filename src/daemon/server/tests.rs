@@ -493,10 +493,7 @@ async fn a_request_from_a_newer_client_with_extra_fields_is_served() {
 
 /// The `files` call for `session_id`, and its response.
 async fn file_paths(client: &mut Client, session_id: Uuid) -> Response {
-    let params = FilesParams {
-        session_id,
-        query: String::new(),
-    };
+    let params = FilesParams { session_id };
     client.call(ClientCall::Files(params)).await
 }
 

@@ -36,7 +36,7 @@ use crate::provider::factory::ActiveProvider;
 /// How long the Daemon stays up with no Client and no executing work.
 pub const IDLE_GRACE: Duration = Duration::from_secs(5 * 60);
 
-/// The instance lock's file name in the runtime directory; a Client restarting the Daemon waits on it.
+/// The instance lock's file name in the runtime directory; the running Daemon holds it, so a second one cannot start.
 pub(crate) const LOCK_FILE: &str = "daemon.lock";
 /// The socket's file name in the runtime directory; Clients connect to it.
 pub(crate) const SOCKET_FILE: &str = "daemon.sock";

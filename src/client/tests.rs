@@ -190,7 +190,7 @@ fn reads_server_messages_off_the_socket_and_writes_ours() {
         lines.read_line(&mut line).unwrap();
         let mut stream = stream;
         let answers = [
-            ServerMessage::ok(request_id, ServerResult::Detached),
+            ServerMessage::ok(request_id, ServerResult::Shutdown),
             ServerMessage::SessionUpdate {
                 session_id,
                 update: Update::Closed,
@@ -218,7 +218,7 @@ fn reads_server_messages_off_the_socket_and_writes_ours() {
             got.as_slice(),
             [
                 Inbound::Message(ServerMessage::Result {
-                    result: ServerResult::Detached,
+                    result: ServerResult::Shutdown,
                     ..
                 }),
                 Inbound::Message(ServerMessage::SessionUpdate {

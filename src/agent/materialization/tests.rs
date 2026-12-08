@@ -479,19 +479,19 @@ fn rejection_collects_parser_and_read_failures_in_textual_order() {
     assert_eq!(
         outcome,
         MaterializationOutcome::Rejected(vec![
-            crate::agent::protocol::FileReferenceFailure {
+            crate::agent::protocol::PreparationFailure {
                 token: "@../bad".to_string(),
                 reason: PreparationFailureReason::InvalidPath,
             },
-            crate::agent::protocol::FileReferenceFailure {
+            crate::agent::protocol::PreparationFailure {
                 token: "@missing.txt".to_string(),
                 reason: PreparationFailureReason::MissingFile,
             },
-            crate::agent::protocol::FileReferenceFailure {
+            crate::agent::protocol::PreparationFailure {
                 token: "@directory".to_string(),
                 reason: PreparationFailureReason::NotAFile,
             },
-            crate::agent::protocol::FileReferenceFailure {
+            crate::agent::protocol::PreparationFailure {
                 token: "@bytes.bin".to_string(),
                 reason: PreparationFailureReason::InvalidUtf8,
             },
@@ -525,7 +525,7 @@ async fn canonical_workspace_escape_is_rejected_before_gate_admission() {
     assert_eq!(
         coordinator.settle(item_id, result),
         Some(MaterializationOutcome::Rejected(vec![
-            crate::agent::protocol::FileReferenceFailure {
+            crate::agent::protocol::PreparationFailure {
                 token: "@escape/secret.txt".to_string(),
                 reason: PreparationFailureReason::OutsideWorkspace,
             }
@@ -552,7 +552,7 @@ fn call_limit_rejects_excess_unique_paths_without_partial_snapshots() {
 
     assert_eq!(
         outcome,
-        MaterializationOutcome::Rejected(vec![crate::agent::protocol::FileReferenceFailure {
+        MaterializationOutcome::Rejected(vec![crate::agent::protocol::PreparationFailure {
             token: "@b.txt".to_string(),
             reason: PreparationFailureReason::CallLimitExceeded,
         }])
@@ -584,7 +584,7 @@ fn aggregate_limit_accepts_exact_limit_and_rejects_first_crossing_reference() {
 
     assert_eq!(
         outcome,
-        MaterializationOutcome::Rejected(vec![crate::agent::protocol::FileReferenceFailure {
+        MaterializationOutcome::Rejected(vec![crate::agent::protocol::PreparationFailure {
             token: "@b.txt".to_string(),
             reason: PreparationFailureReason::AggregateLimitExceeded,
         }])

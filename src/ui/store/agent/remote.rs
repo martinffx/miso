@@ -196,12 +196,11 @@ impl Remote {
     }
 
     /// Asks the Daemon for the files of the root, in place of any search before it. The Daemon
-    /// sends every file and the Picker ranks them, so no query goes with it.
+    /// sends every file and the Picker ranks them.
     pub(super) fn search_files(&mut self) {
         let id = Uuid::new_v4();
         let call = ClientCall::Files(FilesParams {
             session_id: self.root,
-            query: String::new(),
         });
         self.files = if self.send_call(id, call) {
             Files::Asked(id)
@@ -378,7 +377,6 @@ impl Remote {
             ServerResult::Opened(_)
             | ServerResult::Snapshot(_)
             | ServerResult::Hello(_)
-            | ServerResult::Detached
             | ServerResult::Shutdown
             | ServerResult::Files(_)
             | ServerResult::Git(_) => {}
@@ -483,7 +481,6 @@ impl Remote {
         let id = Uuid::new_v4();
         let attach = ClientCall::Attach(AttachParams {
             session_id: self.root,
-            since: None,
         });
         self.recovery = if self.send_call(id, attach) {
             Recovery::Attaching(id)
