@@ -8,7 +8,8 @@ repository = "https://github.com/martinffx/miso"
 readme = "README.md"
 
 [features]
-# ADR-0015 rollout: the Agent daemon, off until it is the default.
+default = ["daemon"]
+# the Agent daemon; `--no-default-features` runs the Agent in-process.
 daemon = ["tokio/net", "tokio-util/codec", "dep:semver"]
 
 [dependencies]

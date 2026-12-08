@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, not yet implemented (tracked by its beads epic). Once implemented it amends [ADR-0007](0007-minimal-terminal-only-scope.md) (Miso ships a terminal client, and other clients become possible). It also supersedes the parts of [ADR-0008](0008-event-driven-layered-architecture.md), [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md) in which the UI reads the published Session through a Session View, and the Session-observation parts of [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) and [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md). Until then it runs side by side behind a default-off Cargo feature (see Rollout).
+Accepted, not yet implemented (tracked by its beads epic). Once implemented it amends [ADR-0007](0007-minimal-terminal-only-scope.md) (Miso ships a terminal client, and other clients become possible). It also supersedes the parts of [ADR-0008](0008-event-driven-layered-architecture.md), [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md) in which the UI reads the published Session through a Session View, and the Session-observation parts of [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) and [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md). Until then it runs side by side behind a Cargo feature (see Rollout). (Amended 2026-12: the daemon is on by default; `--no-default-features` keeps the in-process build until miso-qk46.8 removes the flag.)
 
 ## Context
 
