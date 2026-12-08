@@ -12,16 +12,6 @@ fn update_failed(error: ApplyError) -> AgentError {
     AgentError::Other(format!("assistant turn update failed: {error}"))
 }
 
-/// Starts a Streaming assistant turn on `draft`; the delta is applied in memory and published with
-/// the draft's commit.
-pub(super) fn start(draft: &mut SessionDraft) -> Result<(), AgentError> {
-    let delta = draft
-        .session()
-        .start_assistant_turn()
-        .map_err(AgentError::from)?;
-    draft.stream(&delta).map_err(update_failed)
-}
-
 /// Streams a delta into the live Session; `None` is a no-op that publishes nothing.
 fn stream(live: &mut LiveSession, delta: Option<LiveDelta>) -> Result<(), AgentError> {
     match delta {
@@ -36,7 +26,7 @@ pub(super) fn accept_and_stream_text(
     draft: &mut SessionDraft,
     text: &str,
 ) -> Result<(), AgentError> {
-    super::provider_call::accept_submitting_turn_on_first_provider_event(draft)?;
+    draft.accept_submitting_turn_on_first_provider_event()?;
     match draft.session().response_text_delta(text) {
         Some(delta) => draft.stream(&delta).map_err(update_failed),
         None => Ok(()),
@@ -108,5 +98,5 @@ pub(super) fn finalize(draft: &mut SessionDraft) -> Result<(), AgentError> {
 }
 
 pub(super) fn interrupt(draft: &mut SessionDraft) {
-    draft.apply_certain_decider(Session::interrupt_assistant_turn);
+    draft.interrupt_assistant_turn();
 }

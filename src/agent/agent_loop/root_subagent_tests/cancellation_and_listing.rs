@@ -32,99 +32,50 @@ impl Provider for ObservedChild {
 }
 #[tokio::test]
 async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let session = session_view.observe();
-    let root = session.id();
-    let catalog = Arc::new(AgentCatalog::default());
-    let admission = crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap());
     let child_dropped = Arc::new(tokio::sync::Notify::new());
     let child_started = Arc::new(tokio::sync::Notify::new());
     let child_provider = Arc::new(ObservedChild(child_dropped.clone(), child_started.clone()));
-    let factory_catalog = catalog.clone();
-    let factory_admission = admission.clone();
-    let children = RootSubagents::new(
-        root,
-        Box::new(move |id| {
-            let provider = child_provider.clone();
-            SubagentCoordinator::start_with(
-                CoordinatorConfig {
-                    delegating_session_id: id,
-                    store: store.clone(),
-                    catalog: factory_catalog.clone(),
-                    limits: ToolLimits::default(),
-                    admission: factory_admission.clone(),
-                    max_concurrent: 4,
-                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-                },
-                move |_| {
-                    let provider = provider.clone();
-                    async move { Ok(provider) }
-                },
-            )
-        }),
-    );
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
-    let mut registry = ToolRegistry::default();
-    registry
-        .register(Arc::new(CommitTool {
-            definition: crate::tool::ToolDefinition {
-                name: "commit".into(),
-                description: "test".into(),
-                parameters: serde_json::json!({"type":"object"}),
-                eligibility: crate::tool::ToolEligibility::AllModes,
-                scope: crate::tool::ToolScope::AllSessions,
-            },
-            entered: entered.clone(),
-            release: release.clone(),
-        }))
-        .unwrap();
-    registry
-        .register_all(delegation_tools(&catalog, children.binding()))
-        .unwrap();
-    let (commands, input) = root_channel(runtime.session().id());
-    commands
-        .send(Action::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "delegate".into(),
-        })
-        .unwrap();
-    let run = tokio::spawn(run_agent_loop(LoopConfig {
-        wiring: LoopWiring {
-            admission: Some(admission),
-            catalog: Some(catalog),
-            subagents: Some(children),
-            ..LoopWiring::default()
+    let commit: Arc<dyn crate::tool::Tool> = Arc::new(CommitTool {
+        definition: crate::tool::ToolDefinition {
+            name: "commit".into(),
+            description: "test".into(),
+            parameters: serde_json::json!({"type":"object"}),
+            eligibility: crate::tool::ToolEligibility::AllModes,
+            scope: crate::tool::ToolScope::AllSessions,
         },
-        ..LoopConfig::new(
-            input,
-            RootProvider(AtomicUsize::new(0), true),
-            runtime,
-            Arc::new(registry),
-        )
-    }));
+        entered: entered.clone(),
+        release: release.clone(),
+    });
+    let mut root = LoopHarness::root_with_options(
+        RootProvider(AtomicUsize::new(0), true),
+        child_provider,
+        vec![commit],
+        RootOptions {
+            admission: Some(crate::tool::SharedAdmission::new(
+                NonZeroUsize::new(1).unwrap(),
+            )),
+            script_child_events: false,
+        },
+    );
+    root.send(Action::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: "delegate".into(),
+    });
     tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
         .await
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3), child_started.notified())
         .await
         .unwrap();
-    commands
-        .send(cancel_latest(&session_view.observe()))
-        .unwrap();
+    root.send(root.cancel_action());
     let cancelled =
         tokio::time::timeout(std::time::Duration::from_secs(1), child_dropped.notified()).await;
-    assert!(!run.is_finished());
+    assert!(!root.run_is_finished());
     release.notify_one();
-    commands.send_command(Command::Shutdown).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(3), run)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    root.send_command(Command::Shutdown);
+    root.run_ended().await.unwrap();
     assert!(
         cancelled.is_ok(),
         "child cancellation waited for root commit cleanup"
@@ -199,88 +150,38 @@ async fn a_finished_child_is_listed_and_its_result_imported_exactly_once() {
 }
 
 /// A root that delegates on its first message to a child that never finishes by itself. The test
-/// delivers child events itself through `child_tx`, so it controls when a completion arrives.
+/// delivers child events itself through `send_child_event`, so it controls when a completion
+/// arrives. `child_started` and `child_dropped` fire as that child's stream starts and drops.
 struct RunningRoot {
-    _dir: tempfile::TempDir,
-    store: SessionStore,
-    session_view: crate::agent::live_session::SessionView,
-    root: uuid::Uuid,
-    commands: RootCommands,
-    child_tx: mpsc::UnboundedSender<ChildEvent>,
+    harness: LoopHarness,
     child_started: Arc<tokio::sync::Notify>,
     child_dropped: Arc<tokio::sync::Notify>,
-    run: tokio::task::JoinHandle<Result<Session, AgentError>>,
 }
 
 fn start_delegating_root<P: Provider + Send + Sync + 'static>(provider: P) -> RunningRoot {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let session = session_view.observe();
-    let root = session.id();
-    seed(&store, &session);
-    let catalog = Arc::new(AgentCatalog::default());
-    let admission = crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap());
     let child_dropped = Arc::new(tokio::sync::Notify::new());
     let child_started = Arc::new(tokio::sync::Notify::new());
     let child_provider = Arc::new(ObservedChild(child_dropped.clone(), child_started.clone()));
-    let factory_store = store.clone();
-    let factory_catalog = catalog.clone();
-    let factory_admission = admission.clone();
-    let mut children = RootSubagents::new(
-        root,
-        Box::new(move |id| {
-            let provider = child_provider.clone();
-            SubagentCoordinator::start_with(
-                CoordinatorConfig {
-                    delegating_session_id: id,
-                    store: factory_store.clone(),
-                    catalog: factory_catalog.clone(),
-                    limits: ToolLimits::default(),
-                    admission: factory_admission.clone(),
-                    max_concurrent: 4,
-                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-                },
-                move |_| {
-                    let provider = provider.clone();
-                    async move { Ok(provider) }
-                },
-            )
-        }),
-    );
-    let (child_tx, child_rx) = mpsc::unbounded_channel();
-    children.replace_events(child_rx);
-    let mut registry = ToolRegistry::default();
-    registry
-        .register_all(delegation_tools(&catalog, children.binding()))
-        .unwrap();
-    let (commands, input) = root_channel(runtime.session().id());
-    commands
-        .send(Action::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "delegate".into(),
-        })
-        .unwrap();
-    let run = tokio::spawn(run_agent_loop(LoopConfig {
-        wiring: LoopWiring {
-            admission: Some(admission),
-            catalog: Some(catalog),
-            subagents: Some(children),
-            ..LoopWiring::default()
+    let harness = LoopHarness::root_with_options(
+        provider,
+        child_provider,
+        Vec::new(),
+        RootOptions {
+            admission: Some(crate::tool::SharedAdmission::new(
+                NonZeroUsize::new(1).unwrap(),
+            )),
+            script_child_events: true,
         },
-        ..LoopConfig::new(input, provider, runtime, Arc::new(registry))
-    }));
+    );
+    seed(&harness.store, &harness.view().observe());
+    harness.send(Action::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: "delegate".into(),
+    });
     RunningRoot {
-        _dir: dir,
-        store,
-        session_view,
-        root,
-        commands,
-        child_tx,
+        harness,
         child_started,
         child_dropped,
-        run,
     }
 }
 
@@ -351,12 +252,10 @@ async fn cancel_arriving_with_a_child_completion_cancels_children_and_starts_no_
     .unwrap();
     calls_reach(&calls, 2).await;
 
-    let (finished_id, finished) = finished_child(root.root, &root.store, "answer");
+    let (finished_id, finished) = finished_child(root.harness.root, &root.harness.store, "answer");
     // Neither send yields, so both are ready the next time the loop selects.
-    root.commands
-        .send(cancel_latest(&root.session_view.observe()))
-        .unwrap();
-    root.child_tx.send(finished).unwrap();
+    root.harness.send(root.harness.cancel_action());
+    root.harness.send_child_event(finished);
 
     tokio::time::timeout(
         std::time::Duration::from_secs(3),
@@ -364,15 +263,23 @@ async fn cancel_arriving_with_a_child_completion_cancels_children_and_starts_no_
     )
     .await
     .expect("the root cancelled its running child");
-    child_listed(&mut root.session_view, finished_id).await;
+    root.harness
+        .session_until(|session| {
+            session
+                .live()
+                .children()
+                .iter()
+                .any(|(known, _)| *known == finished_id)
+        })
+        .await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(
         calls.load(Ordering::SeqCst),
         2,
         "the completion started no new provider call"
     );
-    root.commands.send_command(Command::Shutdown).unwrap();
-    root.run.await.unwrap().unwrap();
+    root.harness.send_command(Command::Shutdown);
+    root.harness.run_ended().await.unwrap();
 }
 
 /// Spawns a child on the first call, ends the second call at once so the root goes idle with
@@ -413,7 +320,7 @@ impl Provider for IdleRoot {
 async fn message_arriving_with_a_child_completion_in_idle_starts_the_call_with_the_message() {
     let calls = Arc::new(AtomicUsize::new(0));
     let (prompts, mut prompt_rx) = mpsc::unbounded_channel();
-    let root = start_delegating_root(IdleRoot(calls.clone(), prompts));
+    let mut root = start_delegating_root(IdleRoot(calls.clone(), prompts));
     // The child runs and the root's second call has ended: the root is idle.
     tokio::time::timeout(
         std::time::Duration::from_secs(3),
@@ -424,15 +331,13 @@ async fn message_arriving_with_a_child_completion_in_idle_starts_the_call_with_t
     calls_reach(&calls, 2).await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-    let (_, finished) = finished_child(root.root, &root.store, "child answer");
+    let (_, finished) = finished_child(root.harness.root, &root.harness.store, "child answer");
     // Neither send yields, so both are ready the next time the loop selects.
-    root.commands
-        .send(Action::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "hello there".into(),
-        })
-        .unwrap();
-    root.child_tx.send(finished).unwrap();
+    root.harness.send(Action::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: "hello there".into(),
+    });
+    root.harness.send_child_event(finished);
 
     let prompt = tokio::time::timeout(std::time::Duration::from_secs(3), prompt_rx.recv())
         .await
@@ -447,19 +352,20 @@ async fn message_arriving_with_a_child_completion_in_idle_starts_the_call_with_t
         carries("hello there"),
         "the call started by the message is not the completion's"
     );
-    root.commands.send_command(Command::Shutdown).unwrap();
-    root.run.await.unwrap().unwrap();
+    root.harness.send_command(Command::Shutdown);
+    root.harness.run_ended().await.unwrap();
 }
 
 /// A Cancel and a child completion that are both ready while the root is idle: the command is
-/// served first, so the Cancel is handled and the completion starts no call. The idle select
-/// once ran closed, child event, saves, command, so the completion woke the root and started a
-/// call (a third one here) before the Cancel was read.
+/// served first, so the Cancel is handled and the completion starts no call. Before the
+/// per-stage selects were merged, the idle select ran closed, child event, saves, command, so
+/// the completion woke the root and started a call (a third one here) before the Cancel was
+/// read.
 #[tokio::test]
 async fn cancel_arriving_with_a_child_completion_in_idle_starts_no_call() {
     let calls = Arc::new(AtomicUsize::new(0));
     let (prompts, mut prompt_rx) = mpsc::unbounded_channel();
-    let root = start_delegating_root(IdleRoot(calls.clone(), prompts));
+    let mut root = start_delegating_root(IdleRoot(calls.clone(), prompts));
     tokio::time::timeout(
         std::time::Duration::from_secs(3),
         root.child_started.notified(),
@@ -469,12 +375,10 @@ async fn cancel_arriving_with_a_child_completion_in_idle_starts_no_call() {
     calls_reach(&calls, 2).await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-    let (_, finished) = finished_child(root.root, &root.store, "child answer");
+    let (_, finished) = finished_child(root.harness.root, &root.harness.store, "child answer");
     // Neither send yields, so both are ready the next time the loop selects.
-    root.commands
-        .send(cancel_latest(&root.session_view.observe()))
-        .unwrap();
-    root.child_tx.send(finished).unwrap();
+    root.harness.send(root.harness.cancel_action());
+    root.harness.send_child_event(finished);
 
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(300), prompt_rx.recv())
@@ -483,6 +387,6 @@ async fn cancel_arriving_with_a_child_completion_in_idle_starts_no_call() {
         "no call started after the Cancel"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    root.commands.send_command(Command::Shutdown).unwrap();
-    root.run.await.unwrap().unwrap();
+    root.harness.send_command(Command::Shutdown);
+    root.harness.run_ended().await.unwrap();
 }

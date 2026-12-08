@@ -69,11 +69,6 @@ impl LiveSession {
         }
     }
 
-    /// Whether this Live Session has seen the request id, settled, or suspended.
-    pub(crate) fn knows_request(&self, request_id: RequestId) -> bool {
-        lock(&self.requests).contains_key(&request_id)
-    }
-
     /// Starts a request. A known id is answered from the index (a retry of a suspended
     /// request waits for the same reply), and `false` says the Session
     /// is not to be touched. A new id opens a scope: every commit until `finish_request` is

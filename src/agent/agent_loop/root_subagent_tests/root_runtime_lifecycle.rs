@@ -403,3 +403,56 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
         .unwrap()
         .unwrap();
 }
+
+/// A closed child-event channel (the coordinator task exited) must park the loop's
+/// child-event arm rather than resolve forever and spin the biased `select!`; a fresh
+/// receiver swapped in afterwards delivers again.
+#[tokio::test]
+async fn closed_child_event_channel_parks_instead_of_resolving() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let factory: CoordinatorFactory = Box::new(move |id| {
+        SubagentCoordinator::start_with(
+            CoordinatorConfig {
+                delegating_session_id: id,
+                store: store.clone(),
+                catalog: Arc::new(AgentCatalog::default()),
+                limits: ToolLimits::default(),
+                admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+                max_concurrent: 1,
+                shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+            },
+            |_: String| async move { Ok::<_, AgentError>(Arc::new(UnusedProvider)) },
+        )
+    });
+    let root = Session::new();
+    let mut children = RootSubagents::new(root.id(), factory);
+
+    let (closed_tx, closed_rx) = mpsc::unbounded_channel::<ChildEvent>();
+    drop(closed_tx);
+    children.replace_events(closed_rx);
+    let parked =
+        tokio::time::timeout(std::time::Duration::from_millis(50), children.recv_event()).await;
+    assert!(parked.is_err(), "a closed channel must not yield an event");
+
+    let (live_tx, live_rx) = mpsc::unbounded_channel();
+    children.replace_events(live_rx);
+    let child = terminal_child(
+        root.id(),
+        RunOutcome::Completed {
+            response: String::new(),
+        },
+    );
+    live_tx
+        .send(ChildEvent::Session {
+            delegating_session_id: root.id(),
+            session: child.clone(),
+        })
+        .unwrap();
+    match children.recv_event().await {
+        ChildEvent::Session { session, .. } => assert_eq!(session.id(), child.id()),
+        _ => panic!("expected the swapped-in receiver's event"),
+    }
+
+    children.shutdown().await.unwrap();
+}

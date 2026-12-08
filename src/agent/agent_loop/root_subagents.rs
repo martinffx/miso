@@ -111,9 +111,13 @@ impl RootSubagents {
         self.signal.clear_wake();
     }
     /// Next child event; re-reads the receiver on every call so it stays correct
-    /// across `refresh` swapping in a new one.
-    pub(super) async fn recv_event(&mut self) -> Option<ChildEvent> {
-        self.events.recv().await
+    /// across `refresh` swapping in a new one. A closed channel (the coordinator task
+    /// exited) never resolves, so it cannot win a `select!` arm forever.
+    pub(super) async fn recv_event(&mut self) -> ChildEvent {
+        match self.events.recv().await {
+            Some(event) => event,
+            None => std::future::pending().await,
+        }
     }
     #[cfg(test)]
     pub(super) fn replace_events(&mut self, events: mpsc::UnboundedReceiver<ChildEvent>) {
@@ -228,24 +232,6 @@ pub(super) async fn drain_children(
     Ok(())
 }
 
-/// Whether `cmd` is a Cancel for this Session that must drop the stream before it is handled. A
-/// retried request is answered from the index and changes nothing, so it leaves the stream alone.
-pub(super) fn cancels_stream(cmd: &Command, live: &LiveSession) -> bool {
-    match cmd {
-        Command::Request {
-            request_id,
-            session_id,
-            action: Action::Cancel { turn_id },
-            ..
-        } => {
-            !live.knows_request(*request_id)
-                && *session_id == live.session().id()
-                && names_active_work(live.session(), *turn_id)
-        }
-        _ => false,
-    }
-}
-
 /// Whether a Cancel naming `turn_id` stops `session`'s active work: the named turn is the latest,
 /// or only work the Client had not seen followed it (User Turns and a running Assistant Turn). A
 /// nil id says the Client saw no turns. A coordinator-driven Cancel for a child names no turn, so
@@ -296,7 +282,9 @@ pub(super) async fn route_command(
             action,
         } => (request_id, session_id, reply, action),
         Command::Shutdown => {
-            cancel_children(subagents, live);
+            if let Err(error) = cancel_children(subagents) {
+                send_error(live, error);
+            }
             return Some(Routed::Shutdown);
         }
     };
@@ -309,7 +297,11 @@ pub(super) async fn route_command(
                 live.record_rejection(Rejection::TurnMoved);
                 return None;
             }
-            cancel_children(subagents, live);
+            // A dead coordinator is reported rather than fatal here (`/clear` fails fast,
+            // see `begin_fresh_session`).
+            if let Err(error) = cancel_children(subagents) {
+                send_error(live, error);
+            }
         }
         return Some(Routed::Action(action));
     }
@@ -410,14 +402,13 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
     reply.send(refusal);
 }
 
-/// Asks every running child to stop; a failure is recorded as the Session's error.
-pub(super) fn cancel_children(subagents: Option<&mut RootSubagents>, live: &mut LiveSession) {
+/// Asks every running child to stop; fails when the subagent coordinator is closed.
+pub(super) fn cancel_children(subagents: Option<&mut RootSubagents>) -> Result<(), AgentError> {
     if let Some(children) = subagents {
         children.signal.raise_cancel();
-        if let Err(error) = children.owner.request_cancel_all() {
-            send_error(live, error);
-        }
+        children.owner.request_cancel_all()?;
     }
+    Ok(())
 }
 
 // review-decision: announce_child and the failure path look the child up before put_child or

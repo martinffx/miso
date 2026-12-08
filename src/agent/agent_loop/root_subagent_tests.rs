@@ -1,4 +1,4 @@
-use super::harness::{HoldTool, LoopHarness, RootCommands, cancel_latest, root_channel, seed};
+use super::harness::{HoldTool, LoopHarness, RootOptions, cancel_latest, root_channel, seed};
 use super::root_subagents::CoordinatorFactory;
 use super::*;
 use crate::agent::live_session::{SessionView, StartupSessionMode};
@@ -192,5 +192,6 @@ impl crate::tool::Tool for CommitTool {
 
 mod cancellation_and_listing;
 mod child_delivery;
+mod closed_coordinator;
 mod new_session_and_launch;
 mod root_runtime_lifecycle;

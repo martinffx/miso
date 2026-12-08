@@ -10,15 +10,16 @@
 
 use super::assistant_turns;
 use super::provider_call::{AfterEvent, CallOutcome, CallStage, ProviderCall};
-use super::{
-    LoopEnv, fresh_child_assignment, revert_submitting_user_turns, send_error, settle_turn,
-};
+use super::send_error;
+use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::LiveSession;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::protocol::{AgentError, SubmissionId};
 use crate::agent::types::event::{LiveDelta, SessionDraft};
 use crate::agent::types::{ItemId, LiveChange, Session, ToolItemStatus, TurnId, UserTurnStatus};
-use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation};
+use crate::config::ToolLimits;
+use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry};
+use std::sync::Arc;
 
 /// Whether a turn is in progress, as the calling stage knows it. Background
 /// children do not count: they never hold the loop's provider.
@@ -55,27 +56,10 @@ pub(super) enum StopPoint {
     NewSession(CallStage),
 }
 
-/// Whether a provider call has something to run on: a fresh assignment, a queued User Turn or
-/// child result with no turn open, or a continuation ready.
-fn can_start_provider_call(session: &Session) -> bool {
-    fresh_child_assignment(session)
-        || ((session.has_ready_user_turn()
-            || session.has_submitting_user_turn()
-            || session.has_pending_child_results())
-            && !session.has_active_assistant_turn())
-        || session.has_assistant_continuation_ready()
-}
-
-fn has_user_turn_provider_start(session: &Session) -> bool {
-    fresh_child_assignment(session)
-        || session.has_ready_user_turn()
-        || session.has_submitting_user_turn()
-}
-
 fn recover_startup_gap_user_turn(draft: &mut SessionDraft) -> Result<(), AgentError> {
     draft.apply_certain_decider(Session::revert_child_results);
     if draft.session().has_submitting_user_turn() {
-        revert_submitting_user_turns(draft)?;
+        draft.apply_decider(Session::revert_all_submitting_user_turns_to_ready)?;
     }
     Ok(())
 }
@@ -151,17 +135,33 @@ pub(super) struct Work {
     // review-decision: a preparation failure is tagged with the latest accepted submission's id, not a fresh id per batch — design.md's LiveChange contract tags a batch by its submission, which a Client can use to find its own failures. Reconsider if P3 routes failures to their submitter another way, or design.md drops that tag.
     submission: Option<SubmissionId>,
     start_latch: bool,
+    /// The turn is interrupted once its admitted tools settle: a response that overflowed its
+    /// limits ended with calls still open.
+    deferred_interrupt: bool,
+    registry: Arc<ToolRegistry>,
+    limits: ToolLimits,
+    catalog: Option<Arc<AgentCatalog>>,
 }
 
 impl Work {
     /// Work with nothing in flight; the start latch is open when `session` already has a User Turn (or
     /// a fresh assignment) to start.
-    pub(super) fn new(scheduler: Scheduler, session: &Session) -> Self {
+    pub(super) fn new(
+        scheduler: Scheduler,
+        session: &Session,
+        registry: Arc<ToolRegistry>,
+        limits: ToolLimits,
+        catalog: Option<Arc<AgentCatalog>>,
+    ) -> Self {
         Self {
+            registry,
+            limits,
+            catalog,
             scheduler,
             materialization: None,
             submission: None,
-            start_latch: has_user_turn_provider_start(session),
+            start_latch: session.has_user_turn_start(),
+            deferred_interrupt: false,
         }
     }
 
@@ -184,7 +184,7 @@ impl Work {
 
     /// Re-read from the Session: open when a User Turn is ready to start.
     pub(super) fn resync(&mut self, session: &Session) {
-        self.start_latch = has_user_turn_provider_start(session);
+        self.start_latch = session.has_user_turn_start();
     }
 
     /// Opened by a settled call; never closed by one.
@@ -216,7 +216,7 @@ impl Work {
 
     /// Whether the loop may start a provider call now.
     pub(super) fn may_start(&self, session: &Session) -> bool {
-        self.start_latch && can_start_provider_call(session)
+        self.start_latch && session.can_start_provider_call()
     }
 
     // --- running ---
@@ -246,6 +246,7 @@ impl Work {
         for invocation in outcome.admit {
             self.admit(invocation);
         }
+        self.deferred_interrupt |= outcome.defer_interrupt;
         match outcome.after {
             AfterEvent::Unchanged => {}
             AfterEvent::Close => self.close(),
@@ -266,43 +267,44 @@ impl Work {
     /// Opens the start latch if settling the turn lets it continue, or a queued User Turn
     /// interrupts it.
     pub(super) fn after_tool_response(&mut self, live: &mut LiveSession) {
-        self.open_if(live.change(settle_turn).opens_latch());
+        self.open_if(live.change(SessionDraft::settle_turn).opens_latch());
     }
 
     /// A scheduler result settled calls the Session may still hold open (a call awaiting a tool
     /// response), so the scheduler going idle is what runs the interrupt a response that
     /// overflowed its limits deferred until its admitted calls had results.
-    pub(super) fn after_scheduler_event(
-        &mut self,
-        live: &mut LiveSession,
-        call: &mut ProviderCall,
-    ) {
-        if self.is_idle() && call.take_interrupt() {
+    pub(super) fn after_scheduler_event(&mut self, live: &mut LiveSession) {
+        if self.is_idle() && std::mem::take(&mut self.deferred_interrupt) {
             live.change(|draft| self.interrupt(draft));
         }
     }
 
     /// A decision or an answer settled a call: the response is settled once no tool item is
     /// open, so run the deferred interrupt, or else continue the turn (see `settle_turn`).
-    pub(super) fn after_decision(&mut self, live: &mut LiveSession, call: &mut ProviderCall) {
+    pub(super) fn after_decision(&mut self, live: &mut LiveSession) {
         live.change(|draft| {
             if draft.session().has_open_tool_item() {
                 return;
             }
-            if call.take_interrupt() {
+            if std::mem::take(&mut self.deferred_interrupt) {
                 self.interrupt(draft);
             } else {
-                self.open_if(settle_turn(draft).opens_latch());
+                self.open_if(draft.settle_turn().opens_latch());
             }
         });
     }
 
     /// A command arrived while idle with no work in flight: nothing is left for a deferred
     /// interrupt to wait on, so it is dropped.
-    pub(super) fn after_idle_command(&mut self, call: &mut ProviderCall) {
+    pub(super) fn after_idle_command(&mut self) {
         if self.is_idle() {
-            call.take_interrupt();
+            self.deferred_interrupt = false;
         }
+    }
+
+    /// A provider call started: the interrupt a previous response deferred is moot.
+    pub(super) fn call_started(&mut self) {
+        self.deferred_interrupt = false;
     }
 
     fn interrupt(&mut self, draft: &mut SessionDraft) {
@@ -417,14 +419,14 @@ impl Work {
                             }
                         }
                         draft.apply_decider(|s| s.settle_provider_tool(item_id, result))?;
-                        let allow = settle_turn(&mut draft).opens_latch();
+                        let allow = draft.settle_turn().opens_latch();
                         draft.live_mut().prune_tool_progress(item_id);
                         live.commit_or_report(draft);
                         allow
                     } else {
                         live.change(|draft| {
                             draft.apply_decider(|s| s.settle_provider_tool(item_id, result))?;
-                            let allow = settle_turn(draft).opens_latch();
+                            let allow = draft.settle_turn().opens_latch();
                             draft.live_mut().prune_tool_progress(item_id);
                             Ok::<_, AgentError>(allow)
                         })?
@@ -449,17 +451,10 @@ impl Work {
     /// re-reads the latch.
     pub(super) fn prepare_user_turn(
         &mut self,
-        env: LoopEnv<'_>,
         live: &mut LiveSession,
         turn_id: TurnId,
         needs_preparation: bool,
     ) -> Result<(), AgentError> {
-        let LoopEnv {
-            catalog,
-            registry,
-            tool_limits,
-            ..
-        } = env;
         let status = live
             .session()
             .user_turn(turn_id)
@@ -487,7 +482,7 @@ impl Work {
             .materialization
             .as_mut()
             .expect("materialization coordinator was initialized")
-            .prepare_with_catalog(turn, registry, tool_limits, catalog);
+            .prepare_with_catalog(turn, &self.registry, &self.limits, self.catalog.as_deref());
         for invocation in update.invocations {
             self.scheduler.admit_user_materialization(invocation);
         }
@@ -549,9 +544,8 @@ impl Work {
     /// Stops the work at `at`. Every stop reverts delivered child results first, then restores a
     /// cancelled materialization (the cancels, not `Shutdown` or `NewSession`, which keep the
     /// durable text), drains the scheduler, and recovers or interrupts the turn. The caller
-    /// has already dropped a pending startup. Only `Cancel` also drops the provider stream first;
-    /// `Shutdown` and `NewSession` may run with a stream still open, which the caller then
-    /// abandons. Child loops stop before a `NewSession`.
+    /// stops its `ProviderCall` (`ProviderCall::stop`) before calling this, so no startup or
+    /// stream outlives the stop. Child loops stop before a `NewSession`.
     pub(super) async fn stop(
         &mut self,
         live: &mut LiveSession,
@@ -567,7 +561,9 @@ impl Work {
                     self.after_interrupt(live.session());
                 } else {
                     if live.session().has_submitting_user_turn() {
-                        live.change(revert_submitting_user_turns)?;
+                        live.change(|draft| {
+                            draft.apply_decider(Session::revert_all_submitting_user_turns_to_ready)
+                        })?;
                     }
                     self.close();
                 }

@@ -91,7 +91,7 @@ pub(super) async fn prepare_activated_session(
             .iter()
             .any(|item| needs_preparation(item, catalog))
     });
-    work.prepare_user_turn(env, live, turn_id, prepare)
+    work.prepare_user_turn(live, turn_id, prepare)
 }
 
 pub(super) fn append_pending_user_turn(
@@ -144,7 +144,7 @@ async fn accept_user_message(
                 .is_some_and(|item| needs_preparation(item, catalog))
         })
         .ok_or_else(|| AgentError::Other("accepted user turn is missing".to_string()))?;
-    work.prepare_user_turn(env, live, turn_id, prepare)
+    work.prepare_user_turn(live, turn_id, prepare)
 }
 
 /// Whether a User Item carries a Skill request or a File Reference to load before inference.
