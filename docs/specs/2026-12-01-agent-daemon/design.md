@@ -11,7 +11,7 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 
 ## Scope
 
-**In scope** (the daemon, protocol and Client sit behind the Cargo feature `daemon`; without it Miso runs in-process as today. Replies and Live Changes apply to both builds.)
+**In scope** (the daemon, protocol and Client sit behind the Cargo feature `daemon`; without it Miso runs in-process as today. Replies and Live Changes apply to both builds.) _(Superseded: the daemon is on by default.)_
 - `miso daemon`: one per user, single-instance lock, auto-started by Clients, idle exit, hard restart on a version mismatch. _(Superseded in P5: see Explicit upgrades.)_
 - Socket at `$XDG_RUNTIME_DIR/miso/daemon.sock`, else `$XDG_STATE_HOME/miso/`, else `~/.local/state/miso/`, in a 0700 directory.
 - Newline-delimited JSON-RPC 2.0 protocol whose messages are Miso's internal ones, serialised: requests are `Action`s in the `Command::Request` envelope, updates are Session Events, Live Deltas and Live Changes, replies are `Reply`. Open/resume/attach a Session; Session-changing requests carry a Request Id.
@@ -43,7 +43,7 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 - **US-7 (must) Every Session-changing request gets one typed reply:** `Accepted`, `Rejected{reason}` or `Failed`. A refusal is never `Accepted` (qk46.39); a child-addressed request is answered once it took effect (qk46.36); a retried suspended request is answered once (qk46.31).
 - **US-8 (must) One daemon serves several Projects.** Sessions from different Workspace Roots run side by side with their own context and Client environment; a `/config` save in one is seen by all (qk46.28).
 - **US-9 (must) The TUI behaves as today on the daemon build:** file references, git status, pickers, Config, Permissions, inspector, interrupts and restorations, served by the daemon.
-- **US-10 (must) The in-process build is unchanged in behaviour.** Without the `daemon` feature Miso runs in-process; both builds pass `make lint` and `make test`.
+- **US-10 (must) The in-process build is unchanged in behaviour.** Without the `daemon` feature Miso runs in-process; both builds pass `make lint` and `make test`. _(Superseded: the daemon is on by default.)_
 
 ## Constraints
 
@@ -53,7 +53,7 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 - ADR-0012/0014: copy-on-write Sessions, `Same`-gated steps, leaf stores (no store calls another), pull-based 16 ms frame.
 - ADR-0002: 0700 directories, 0600 files, symlinks refused.
 - ADR-0007: TUI only; local only.
-- Gates: `make lint` and `make test` cover the default build and `--all-features`; CI runs both.
+- Gates: `make lint` and `make test` cover the default build and `--all-features`; CI runs both. _(Superseded: the daemon is on by default.)_
 
 ## Context
 
@@ -109,12 +109,12 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 - `LiveDelta` holds `SystemTime`; wire serde needs a fixed time format.
 - Stream Section resize re-renders the committed prefix (`stream_section.rs:138-153`), so the Client copy keeps the whole Session, not a window.
 - A restoration a Client first sees in a later Snapshot (recovery after it attached, or its own rejected file reference whose lines fell in a re-attach gap) stays hidden in that Client and pending in the Session.
-- Releases never enable `daemon`, so the feature ships only to people building it.
+- Releases never enable `daemon`, so the feature ships only to people building it. _(Superseded: the daemon is on by default.)_
 
 ## Architecture
 
 1. **Shared Session model (`agent::types`, no IO).** `Session`, `SessionEvent`, `LiveDelta`, `fold`/`validate_folded`/`stream` (spec 2); a Client folds each line and validates once per batch, so `update` stays test-only. New `LiveChange` (mode, config, error, preparation failures, children), emitted with `SessionDraft::emit` instead of the ~15 `live_mut().set_x(..)` writes, applied by `Session::apply_live(&LiveChange)`, broadcast on the attach feed. One-off outcomes (submission result, prompt failures) leave `LiveState` and become the request's `Reply` in both builds; the Agent Store always sends `Request{id}`; the id/`Arc`/epoch cursors are deleted everywhere. The UI keeps importing these types (amends ADR-0015).
-2. **Protocol (`src/protocol/`, no IO, `daemon` feature).** JSON-RPC 2.0 envelope and NDJSON framing; serde on `Command`, `Reply`, `LiveDelta`, `LiveChange` and payloads; Session-management requests (`hello`, `open`, `attach`, `detach`, `files`, `git`). Parsed once at each edge.
+2. **Protocol (`src/protocol/`, no IO, `daemon` feature).** JSON-RPC 2.0 envelope and NDJSON framing; serde on `Command`, `Reply`, `LiveDelta`, `LiveChange` and payloads; Session-management requests (`hello`, `open`, `attach`, `files`, `git`). Parsed once at each edge.
 3. **Daemon (`src/daemon/`, IO).** Host: process-wide state built once, shared with the in-process build (Config Owner, auth, `ProviderPool`, mode registry), instance lock (lifted `flock_exclusive`), socket, signals, idle timer. Sessions: registry of live roots, each running today's `agent_task_with_subagents` with a `ProjectContext` from the Client's cwd and `ClientEnv`. `open` joins a live root by id or starts one; a root goes Live → Closing → gone under one lock, and an `open` during Closing waits and reopens. A root with no Client closes from its own loop once it is idle (no provider call, queued request or executing work; a call parked on an approval or question does not count), through a handshake under the registry lock that marks it Closing. The server intercepts `/clear` and opens a fresh root for that Client only; it is not forwarded to the loop. When the caller held the old root's only seat, `/clear` shuts the old root down; another Client keeps it running. Feeds are reachable without a loop command: each `LiveSession` hands out a cloneable Feed Handle, and a child's feed is reached through the root's Feed Handle. Server: one task per connection; routes requests to the root's command channel with their Request Id; streams the root's attach feed and its children's, each child its own Session feed tagged by session id. Services: file search and git probe against the Session's root; ranking stays in the Client.
 4. **Client (`src/client/`, IO).** Connect or spawn `miso daemon` detached on the first connect only; hello + version check, stop and respawn on a mismatch at first connect only (SIGTERM; after 5 s with the lock still held, greet again and SIGKILL only the same pid or a silent socket); a reader thread feeding a channel the Runtime drains per frame (Agent Store stays a leaf); a pending-request table retried with the same id after reconnect; backoff, then attach for a snapshot. A reconnect never starts a Daemon: when none is listening the TUI shows "the daemon stopped; run miso again" and stops retrying, and backoff applies only while a listening Daemon drops the handshake. _(Superseded in P5: see Explicit upgrades.)_
 5. **Agent Store.** One store, two transports: in-process (`SessionView` + channel) and remote (Session copies per root and child, each committed line folded and the batch validated once). Actions and selectors keep their signatures; steps read outcomes from replies.
@@ -217,7 +217,7 @@ Terms are defined in CONTEXT.md (Daemon, Build Id, Runtime Directory, Instance L
 - `Accepted` for a config save means queued, not written (`config_saves.rs:111`).
 - An `Accepted` request's lines may not reach the disk; after a restart a retry of it acts again.
 - Attach re-reads the log and shares a 1024-slot delta buffer (qk46.37, deferred).
-- Releases never enable `daemon`, so this ships only to people who build with the feature.
+- Releases never enable `daemon`, so this ships only to people who build with the feature. _(Superseded: the daemon is on by default.)_
 
 ## Explicit upgrades (P5)
 

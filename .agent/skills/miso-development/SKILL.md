@@ -19,8 +19,8 @@ Miso is a minimal, terminal-only, plugin-free coding agent (ADR-0007). Binding d
 
 ```bash
 make lint   # cargo fmt --check + clippy -D warnings (what CI runs)
-make test   # cargo test --locked --all-features
-cargo test --locked --all-features --lib <module::path>  # focused tests while iterating
+make test   # cargo test --locked, then --no-default-features --lib (in-process build)
+cargo test --locked --lib <module::path>  # focused tests while iterating
 make fmt    # fix formatting
 ```
 
