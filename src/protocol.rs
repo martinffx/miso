@@ -32,9 +32,9 @@ pub const MIN_SUPPORTED: &str = "0.1.0";
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, Writer};
 pub use error::{Fault, RpcError, ServerError};
 pub use message::{
-    AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, DetachParams, FilesParams,
-    GitParams, HelloParams, HelloResult, OpenParams, OpenStart, Opened, RequestParams,
-    ServerMessage, ServerResult, ShutdownParams, Snapshot, Update,
+    AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, FilesParams, GitParams,
+    HelloParams, HelloResult, OpenParams, OpenStart, Opened, RequestParams, ServerMessage,
+    ServerResult, ShutdownParams, Snapshot, Update,
 };
 
 #[cfg(test)]

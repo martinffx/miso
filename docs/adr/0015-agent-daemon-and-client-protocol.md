@@ -31,8 +31,8 @@ Other agents keep their own protocol inside and add ACP at the edge. OpenCode us
   - Approvals and questions are Session state that every client sees, and the first decision wins.
   - A change of Model or Mode applies from the next provider call.
 - **Pending decisions time out.** The timeout clock always runs. When it expires, the turn stops and the call settles as Timed Out, never as a user's Deny.
-- **Retries are safe.** Every request that changes a Session carries a client-generated request id, stored with its effect, so a retry gets the original reply and never acts twice. Clients reconnect, attach again and retry with the same id.
-- **Restarts are hard.** A new version kills the old daemon and starts the new one.
+- **Retries are safe.** Every request that changes a Session carries a client-generated request id, stored with its effect, so a retry gets the original reply and never acts twice. Clients reconnect, attach again and retry with the same id. (superseded: see the 2026-12 amendment)
+- **Restarts are hard.** A new version kills the old daemon and starts the new one. (superseded: see the 2026-12 amendment)
   - Recovery follows the existing rules: unstarted calls become Cancelled, running ones Interrupted. Recovery never executes a tool.
   - The new daemon then continues the cut-off turn with a fresh provider call. The cut-off call's result tells the model it may or may not have run, so the model can check with read-only tools before repeating a write or command.
   - Permission Rules and the workspace boundary (ADR-0005) still apply.

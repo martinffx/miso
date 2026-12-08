@@ -55,7 +55,6 @@ fn serve(listener: UnixListener, build: Build) {
                     ServerResult::Hello(HelloResult {
                         version: build.version.parse().unwrap(),
                         min_supported: build.min_supported.parse().unwrap(),
-                        pid: 7,
                     }),
                 );
                 let mut stream = stream;
@@ -151,7 +150,7 @@ fn a_daemon_that_says_nothing_of_a_minimum_is_served() {
         lines.read_line(&mut line).unwrap();
         let id = ClientMessage::parse(&line).unwrap().id;
         let answer = format!(
-            r#"{{"jsonrpc":"2.0","id":"{id}","result":{{"Hello":{{"version":"{BUILD_ID}","pid":7}}}}}}"#
+            r#"{{"jsonrpc":"2.0","id":"{id}","result":{{"Hello":{{"version":"{BUILD_ID}"}}}}}}"#
         );
         writeln!(&stream, "{answer}").unwrap();
         let _ = lines.read_line(&mut String::new());

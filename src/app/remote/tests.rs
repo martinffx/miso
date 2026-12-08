@@ -366,7 +366,6 @@ fn daemon_of(version: &'static str, min_supported: &'static str) -> FakeDaemon {
         conn.greet_as(HelloResult {
             version: version.parse().unwrap(),
             min_supported: min_supported.parse().unwrap(),
-            pid: 1,
         });
         conn.open();
         conn.attach();
@@ -578,7 +577,6 @@ fn a_daemon_this_miso_is_too_old_for_after_a_drop_ends_the_store_and_says_why() 
             conn.greet_as(HelloResult {
                 version: "9.0.0".parse().unwrap(),
                 min_supported: "9.0.0".parse().unwrap(),
-                pid: 77,
             });
             conn.hold();
         }

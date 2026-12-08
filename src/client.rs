@@ -36,7 +36,7 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(25);
 /// How long `Client::connect` waits for a Daemon it started.
 pub const START_PATIENCE: Duration = Duration::from_secs(10);
 /// How long the Daemon has to answer one call that is not the first `hello`.
-pub(crate) const CALL_PATIENCE: Duration = Duration::from_secs(10);
+const CALL_PATIENCE: Duration = Duration::from_secs(10);
 
 /// Where the Daemon listens for the current user.
 pub fn socket_path() -> PathBuf {
@@ -217,7 +217,6 @@ impl Client {
         };
         let attach = ClientCall::Attach(AttachParams {
             session_id: opened.session_id,
-            since: None,
         });
         let ServerResult::Snapshot(snapshot) = client.call(attach)? else {
             return Err(ConnectError::Open(

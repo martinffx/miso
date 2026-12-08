@@ -49,7 +49,7 @@ use crate::file_search::{
 use crate::git_snapshot;
 use crate::project::ClientEnv;
 use crate::protocol::{
-    AttachParams, ClientCall, ClientMessage, DetachParams, HelloResult, OpenParams, Opened, Reader,
+    AttachParams, ClientCall, ClientMessage, HelloResult, OpenParams, Opened, Reader,
     RequestParams, RpcError, ServerError, ServerMessage, ServerResult, Writer,
 };
 
@@ -174,7 +174,6 @@ impl<'a> Serving<'a> {
             ClientCall::Open(params) => self.open(params).await,
             ClientCall::Request(params) => return self.request(id, params).await,
             ClientCall::Attach(params) => self.attach(params).await,
-            ClientCall::Detach(params) => self.detach(&params),
             ClientCall::Files(params) => match self.workspace_root(params.session_id) {
                 Ok(root) => files(root, self.registry.git_timeout()).await,
                 Err(error) => Err(error),
@@ -188,7 +187,7 @@ impl<'a> Serving<'a> {
         })
     }
 
-    /// Answers with this build's versions and pid. It never refuses: what the peer's versions
+    /// Answers with this build's versions. It never refuses: what the peer's versions
     /// mean is the Client's to decide.
     fn hello(&mut self) -> ServerResult {
         if matches!(self.stage, Stage::Fresh) {
@@ -248,25 +247,9 @@ impl<'a> Serving<'a> {
         };
         // A failed attach leaves the Client with no follow, not a stale one.
         self.follow = None;
-        // `since` is accepted and unused: see the module doc.
         let (result, follow) = attach::attach(attached).await?;
         self.follow = Some(follow);
         Ok(result)
-    }
-
-    /// Stops following `params.session_id`; a Client that is not following it is already done.
-    fn detach(&mut self, params: &DetachParams) -> Result<ServerResult, RpcError> {
-        if matches!(self.stage, Stage::Fresh) {
-            return Err(hello_first());
-        }
-        if self
-            .follow
-            .as_ref()
-            .is_some_and(|follow| follow.root() == params.session_id)
-        {
-            self.follow = None;
-        }
-        Ok(ServerResult::Detached)
     }
 
     /// The Workspace Root `files` and `git` read: the open root's, not the Client's directory.
@@ -341,7 +324,7 @@ impl<'a> Serving<'a> {
     }
 }
 
-/// Every file under `root`, unranked: the Client ranks them, so `files` ignores its `query`. The
+/// Every file under `root`, unranked: the Client ranks them. The
 /// scan runs off the executor, and the Server reads no further message until it is done, as for
 /// `open`.
 async fn files(root: PathBuf, git_timeout: Duration) -> Result<ServerResult, RpcError> {

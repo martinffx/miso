@@ -2,8 +2,7 @@
 
 use super::*;
 use crate::agent::types::{LiveChange, Session};
-use crate::protocol::{AttachParams, DetachParams, Snapshot};
-use crate::session_store::log::Seq;
+use crate::protocol::{AttachParams, Snapshot};
 
 /// What a Client does with an update: folds it into its copy of the Session. A delta it cannot
 /// apply is skipped, as the protocol says.
@@ -23,13 +22,13 @@ fn settled(session: &Session) -> bool {
 }
 
 impl Client {
-    async fn attach(&mut self, session_id: Uuid, since: Option<Seq>) -> Response {
-        self.call(ClientCall::Attach(AttachParams { session_id, since }))
+    async fn attach(&mut self, session_id: Uuid) -> Response {
+        self.call(ClientCall::Attach(AttachParams { session_id }))
             .await
     }
 
     async fn attach_snapshot(&mut self, session_id: Uuid) -> Snapshot {
-        match self.attach(session_id, None).await {
+        match self.attach(session_id).await {
             Ok(ServerResult::Snapshot(snapshot)) => *snapshot,
             other => panic!("expected a snapshot, got {other:?}"),
         }
@@ -303,7 +302,7 @@ async fn attaching_during_a_running_tool_shows_its_progress_before_any_update() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn attaching_again_with_since_gets_a_snapshot_with_the_live_state_missed_meanwhile() {
+async fn attaching_again_gets_a_snapshot_with_the_live_state_missed_meanwhile() {
     let f = Fixture::new(instant("hi there")).await;
     let (mut client, id) = f.open(OpenStart::New).await;
     let probe = f.probe(id).await;
@@ -322,7 +321,7 @@ async fn attaching_again_with_since_gets_a_snapshot_with_the_live_state_missed_m
     assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
     until_session(&probe, |session| session.live().mode() == "plan").await;
 
-    let again = client.attach(id, Some(first.seq)).await;
+    let again = client.attach(id).await;
 
     let Ok(ServerResult::Snapshot(snapshot)) = again else {
         panic!("expected a snapshot, got {again:?}");
@@ -393,62 +392,16 @@ async fn attach_skips_a_finished_child_whose_log_is_corrupt() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_detached_client_hears_nothing_more() {
-    let f = Fixture::new(instant("hi there")).await;
-    let (mut follower, id) = f.open(OpenStart::New).await;
-    let (mut driver, _) = f.open(OpenStart::Resume { id }).await;
-    // The loop publishes its mode once it starts; let that go by before following.
-    let probe = f.probe(id).await;
-    until_session(&probe, |session| !session.live().mode().is_empty()).await;
-    follower.attach_snapshot(id).await;
-    let detached = follower
-        .call(ClientCall::Detach(DetachParams { session_id: id }))
-        .await;
-    assert!(
-        matches!(detached, Ok(ServerResult::Detached)),
-        "{detached:?}"
-    );
-
-    driver.submit(id, "hello").await;
-    until_session(&probe, |session| answered(session, "hi there")).await;
-
-    follower.assert_silent(Duration::from_millis(200)).await;
-    drop(probe);
-    follower.leave().await;
-    driver.hang_up().await;
-    f.settle().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn detach_needs_hello() {
-    let f = Fixture::new(instant("hi")).await;
-    let mut client = f.connect();
-    let detach = || {
-        ClientCall::Detach(DetachParams {
-            session_id: Uuid::new_v4(),
-        })
-    };
-    let before_hello = client.call(detach()).await;
-    client.hello().await;
-    let after_hello = client.call(detach()).await;
-
-    assert!(matches!(before_hello, Err(RpcError::InvalidRequest(_))));
-    assert!(matches!(after_hello, Ok(ServerResult::Detached)));
-    client.hang_up().await;
-    f.settle().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn attach_needs_hello_and_the_open_root() {
     let f = Fixture::new(instant("hi")).await;
     let mut client = f.connect();
-    let before_hello = client.attach(Uuid::new_v4(), None).await;
+    let before_hello = client.attach(Uuid::new_v4()).await;
     client.hello().await;
-    let before_open = client.attach(Uuid::new_v4(), None).await;
+    let before_open = client.attach(Uuid::new_v4()).await;
     let id = client.open(OpenStart::New).await;
 
-    let other = client.attach(Uuid::new_v4(), None).await;
-    let own = client.attach(id, None).await;
+    let other = client.attach(Uuid::new_v4()).await;
+    let own = client.attach(id).await;
 
     assert!(matches!(before_hello, Err(RpcError::InvalidRequest(_))));
     assert!(matches!(

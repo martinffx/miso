@@ -94,10 +94,6 @@ impl Follow {
         }
     }
 
-    pub(super) fn root(&self) -> Uuid {
-        self.root
-    }
-
     /// Sends `update` about Session `id` before anything the feeds bring.
     pub(super) fn send(&mut self, id: Uuid, update: Update) {
         self.outbox.push_back(ServerMessage::SessionUpdate {

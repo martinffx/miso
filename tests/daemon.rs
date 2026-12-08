@@ -45,18 +45,21 @@ fn concurrent_starts_give_one_daemon() {
     let mut daemons: Vec<_> = (0..4).map(|_| home.spawn_daemon()).collect();
 
     let mut client = home.client();
-    let serving = client.hello()["pid"].as_u64().expect("a pid") as u32;
-    assert!(
-        daemons.iter().any(|d| d.pid() == serving),
-        "the daemon that answers is one of the four"
-    );
+    client.hello();
 
-    // The others lose the Instance Lock and exit with an error; the winner keeps running.
-    for daemon in daemons.iter_mut().filter(|d| d.pid() != serving) {
-        assert!(!daemon.wait_exit().success());
+    // Three lose the Instance Lock and exit with an error; the winner keeps running.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while daemons.iter_mut().filter_map(|d| d.exited()).count() < 3 {
+        assert!(std::time::Instant::now() < deadline, "three daemons exit");
+        std::thread::sleep(Duration::from_millis(20));
     }
-    let winner = daemons.iter_mut().find(|d| d.pid() == serving).unwrap();
-    assert!(winner.exited().is_none(), "the serving daemon is still up");
+    for daemon in daemons.iter_mut() {
+        if let Some(status) = daemon.exited() {
+            assert!(!status.success());
+        }
+    }
+    let exited = daemons.iter_mut().filter_map(|d| d.exited()).count();
+    assert_eq!(exited, 3, "one daemon is still up");
     // And it still serves after the losers are gone.
     home.client();
 }
@@ -64,7 +67,7 @@ fn concurrent_starts_give_one_daemon() {
 #[test]
 fn a_daemon_answers_hello_with_its_versions_whatever_the_clients() {
     let home = Home::new();
-    let daemon = home.spawn_daemon();
+    let _daemon = home.spawn_daemon();
     let mut client = harness::Conn::connect_when_up(&home.socket(), &home.diagnostics());
 
     let greeted = client
@@ -75,7 +78,6 @@ fn a_daemon_answers_hello_with_its_versions_whatever_the_clients() {
         .expect("a daemon never refuses hello");
 
     let hello = &greeted["Hello"];
-    assert_eq!(hello["pid"], json!(daemon.pid()));
     let version = hello["version"].as_str().expect("a version");
     assert!(
         version.starts_with(&format!("{}+", env!("CARGO_PKG_VERSION"))),
@@ -247,7 +249,7 @@ fn shutdown_is_answered_and_the_daemon_exits_and_frees_the_lock_for_the_next() {
     // Its Instance Lock went with it, so the next daemon serves.
     let _next = home.spawn_daemon();
     let mut again = home.client();
-    assert_ne!(again.hello()["pid"], json!(pid));
+    again.hello();
 }
 
 #[test]

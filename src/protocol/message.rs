@@ -72,15 +72,6 @@ pub struct OpenParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachParams {
     pub session_id: Uuid,
-    /// Accepted and unused: `attach` always answers with a Snapshot, because Live Changes are
-    /// never logged.
-    #[serde(default)]
-    pub since: Option<Seq>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DetachParams {
-    pub session_id: Uuid,
 }
 
 /// A Session-changing request: the message's id is its Request Id.
@@ -93,8 +84,6 @@ pub struct RequestParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilesParams {
     pub session_id: Uuid,
-    /// Accepted and unused: the Daemon sends every file and the Client ranks them.
-    pub query: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,7 +102,6 @@ pub enum ClientCall {
     Hello(HelloParams),
     Open(OpenParams),
     Attach(AttachParams),
-    Detach(DetachParams),
     Request(RequestParams),
     Files(FilesParams),
     Git(GitParams),
@@ -121,8 +109,8 @@ pub enum ClientCall {
 }
 
 impl ClientCall {
-    const METHODS: [&'static str; 8] = [
-        "hello", "open", "attach", "detach", "request", "files", "git", "shutdown",
+    const METHODS: [&'static str; 7] = [
+        "hello", "open", "attach", "request", "files", "git", "shutdown",
     ];
 }
 
@@ -208,11 +196,10 @@ pub struct HelloResult {
     pub version: Version,
     #[serde(default = "no_minimum")]
     pub min_supported: Version,
-    pub pid: u32,
 }
 
 impl HelloResult {
-    /// This build's versions and this process's pid.
+    /// This build's versions.
     pub fn ours() -> Self {
         let HelloParams {
             version,
@@ -221,7 +208,6 @@ impl HelloResult {
         Self {
             version,
             min_supported,
-            pid: std::process::id(),
         }
     }
 }
@@ -294,7 +280,6 @@ pub enum ServerResult {
     Hello(HelloResult),
     Opened(Opened),
     Snapshot(Box<Snapshot>),
-    Detached,
     Reply(Reply),
     /// The files of the open root's Workspace Root, unranked: the Client ranks them.
     Files(Vec<FileReference>),

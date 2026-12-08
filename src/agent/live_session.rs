@@ -15,9 +15,7 @@ use thiserror::Error;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-// Nothing in the default flow calls it yet: the daemon (ADR-0015) is its consumer.
 #[cfg(feature = "daemon")]
-#[expect(dead_code, reason = "attach is consumed by the daemon, not yet wired")]
 pub(crate) mod attach;
 mod requests;
 mod write_failure;

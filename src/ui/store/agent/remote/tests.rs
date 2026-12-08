@@ -383,8 +383,7 @@ fn lagged_attaches_again_and_the_snapshot_replaces_the_copy() {
     assert_eq!(
         attach.call,
         ClientCall::Attach(AttachParams {
-            session_id: rig.root,
-            since: None
+            session_id: rig.root
         })
     );
     // What was queued behind the lag is older than the Snapshot.

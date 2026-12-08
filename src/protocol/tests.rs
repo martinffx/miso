@@ -74,15 +74,7 @@ async fn every_client_message_round_trips_through_the_codec() {
             cwd: "/work".into(),
             env: BTreeMap::new(),
         })),
-        message(ClientCall::Attach(AttachParams {
-            session_id,
-            since: Some(12),
-        })),
-        message(ClientCall::Attach(AttachParams {
-            session_id,
-            since: None,
-        })),
-        message(ClientCall::Detach(DetachParams { session_id })),
+        message(ClientCall::Attach(AttachParams { session_id })),
         message(ClientCall::Request(RequestParams {
             session_id,
             action: Action::Cancel {
@@ -93,10 +85,7 @@ async fn every_client_message_round_trips_through_the_codec() {
             session_id,
             action: Action::SetMode("plan".into()),
         })),
-        message(ClientCall::Files(FilesParams {
-            session_id,
-            query: "src/ma".into(),
-        })),
+        message(ClientCall::Files(FilesParams { session_id })),
         message(ClientCall::Git(GitParams { session_id })),
         message(ClientCall::Shutdown(ShutdownParams {})),
     ];
@@ -139,7 +128,6 @@ fn server_messages() -> Vec<ServerMessage> {
                 live: Vec::new(),
             }],
         })),
-        ServerResult::Detached,
         ServerResult::Shutdown,
         ServerResult::Reply(Reply::Accepted {
             seqs: 4..=6,
@@ -266,7 +254,7 @@ async fn fault_for(line: Value) -> Fault {
 async fn invalid_params_name_the_request_and_keep_the_stream_usable() {
     let id = Uuid::new_v4();
     let fault = fault_for(json!({
-        "jsonrpc": "2.0", "id": id, "method": "attach", "params": {"since": 1}
+        "jsonrpc": "2.0", "id": id, "method": "attach", "params": {"session_id": 1}
     }))
     .await;
     assert_eq!(fault.id, Some(id));
@@ -330,7 +318,7 @@ fn a_field_this_build_does_not_know_is_ignored() {
     let result = ServerMessage::parse(
         &json!({
             "jsonrpc": "2.0", "id": id, "later": 1,
-            "result": {"Hello": {"version": "9.0.0", "min_supported": "1.0.0", "pid": 7, "uptime": 3}},
+            "result": {"Hello": {"version": "9.0.0", "min_supported": "1.0.0", "uptime": 3}},
         })
         .to_string(),
     )
@@ -338,7 +326,7 @@ fn a_field_this_build_does_not_know_is_ignored() {
     assert!(matches!(
         result,
         ServerMessage::Result {
-            result: ServerResult::Hello(HelloResult { pid: 7, .. }),
+            result: ServerResult::Hello(HelloResult { .. }),
             ..
         }
     ));
@@ -397,7 +385,7 @@ async fn the_client_reads_a_malformed_server_line_as_a_fault() {
             .unwrap();
         assert!(reader.next().await.unwrap().unwrap().is_err(), "{line}");
     }
-    let ok = ServerMessage::ok(id, ServerResult::Detached);
+    let ok = ServerMessage::ok(id, ServerResult::Shutdown);
     near.write_all(format!("{}\n", wire(&ok)).as_bytes())
         .await
         .unwrap();
@@ -467,19 +455,12 @@ fn the_method_list_matches_the_calls() {
             cwd: "/".into(),
             env: BTreeMap::new(),
         }),
-        ClientCall::Attach(AttachParams {
-            session_id: id,
-            since: None,
-        }),
-        ClientCall::Detach(DetachParams { session_id: id }),
+        ClientCall::Attach(AttachParams { session_id: id }),
         ClientCall::Request(RequestParams {
             session_id: id,
             action: Action::SetMode(String::new()),
         }),
-        ClientCall::Files(FilesParams {
-            session_id: id,
-            query: String::new(),
-        }),
+        ClientCall::Files(FilesParams { session_id: id }),
         ClientCall::Git(GitParams { session_id: id }),
         ClientCall::Shutdown(ShutdownParams {}),
     ];
@@ -512,14 +493,13 @@ fn the_hello_request_and_its_answer_are_pinned() {
     let answer = json!({
         "jsonrpc": "2.0",
         "id": id,
-        "result": {"Hello": {"version": "0.1.0+abc", "min_supported": "0.1.0", "pid": 7}},
+        "result": {"Hello": {"version": "0.1.0+abc", "min_supported": "0.1.0"}},
     });
     let answered = ServerMessage::ok(
         id.parse().unwrap(),
         ServerResult::Hello(HelloResult {
             version: version("0.1.0+abc"),
             min_supported: version("0.1.0"),
-            pid: 7,
         }),
     );
     assert_eq!(wire(&answered), answer);
@@ -535,7 +515,6 @@ fn the_hello_request_and_its_answer_are_pinned() {
         HelloResult {
             version: version("0.1.0+abc"),
             min_supported: version("0.1.0"),
-            pid: 7
         }
     );
 }

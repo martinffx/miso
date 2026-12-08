@@ -12,7 +12,7 @@ pub(crate) mod server;
 #[cfg(feature = "daemon")]
 pub(crate) mod sessions;
 #[cfg(feature = "daemon")]
-pub use process::{DaemonInputs, IDLE_GRACE, InstanceLock, Stop, acquire_lock, run_foreground};
+pub use process::{DaemonInputs, InstanceLock, Stop, acquire_lock, run_foreground};
 #[cfg(feature = "daemon")]
 pub(crate) use process::{LOCK_FILE, SOCKET_FILE};
 #[cfg(all(test, feature = "daemon"))]

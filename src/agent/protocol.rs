@@ -54,10 +54,6 @@ pub enum PreparationFailureReason {
     AggregateLimitExceeded,
 }
 
-// Existing file-reference callers share the generalized preparation contract.
-pub type FileReferenceFailure = PreparationFailure;
-pub type FileReferenceFailureReason = PreparationFailureReason;
-
 /// A Client-generated id on a Session-changing request, known for as long as the Live Session lives in this process (across `/new`); after a restart only
 /// the reopened Session's ids are known, and an older id's `Accepted` seqs point into the previous
 /// Session's log.
