@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use super::{
     AssistantTurn, CallSettings, Item, LiveState, RestoredUserTurn, Session, SessionKind,
-    SessionValidationError, ToolItemOrigin, Turn, TurnStatus, UserTurnIntake, UserTurnStatus,
-    is_user_context_result,
+    SessionUsage, SessionValidationError, ToolItemOrigin, Turn, TurnStatus, UserTurnIntake,
+    UserTurnStatus, is_user_context_result,
 };
 
 /// The input struct for a stored `Session`: mirrors its persisted shape
@@ -21,6 +21,8 @@ pub(crate) struct RawSession {
     id: Uuid,
     #[serde(default)]
     todos: imbl::Vector<crate::agent::todo::TodoItem>,
+    #[serde(default, skip_serializing_if = "SessionUsage::is_empty")]
+    usage: SessionUsage,
     turns: imbl::Vector<Arc<Turn>>,
     #[serde(default)]
     pending_restorations: imbl::Vector<RestoredUserTurn>,
@@ -34,6 +36,7 @@ impl TryFrom<RawSession> for Session {
             kind,
             id,
             todos,
+            usage,
             turns,
             pending_restorations,
         } = raw;
@@ -41,6 +44,7 @@ impl TryFrom<RawSession> for Session {
             kind,
             id,
             todos,
+            usage,
             turns,
             intake: UserTurnIntake::restored(pending_restorations),
             settings: CallSettings::default(),
@@ -57,6 +61,7 @@ struct DurableParts<'a> {
     kind: &'a SessionKind,
     id: Uuid,
     todos: &'a imbl::Vector<crate::agent::todo::TodoItem>,
+    usage: SessionUsage,
     turns: &'a imbl::Vector<Arc<Turn>>,
     streaming: Option<(usize, &'a AssistantTurn)>,
 }
@@ -101,6 +106,7 @@ impl Session {
             kind: parts.kind.clone(),
             id: parts.id,
             todos: parts.todos.clone(),
+            usage: parts.usage,
             turns,
             intake: self.intake.clone(),
             settings: self.settings.clone(),
@@ -115,6 +121,7 @@ impl Session {
             kind,
             id,
             todos,
+            usage,
             turns,
             intake: _,
             settings: _,
@@ -129,6 +136,7 @@ impl Session {
             kind,
             id: *id,
             todos,
+            usage: *usage,
             turns,
             streaming,
         }
