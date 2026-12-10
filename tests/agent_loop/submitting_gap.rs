@@ -35,7 +35,7 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
         })
         .unwrap();
     let submitting = wait_for_snapshot(500, |session| session.has_submitting_user_turn()).await;
-    drop_view();
+    drop(cmd_tx);
 
     tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
         .await
@@ -47,7 +47,6 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
     let persisted = store.read(submitting.id()).unwrap();
     assert!(!persisted.session.has_submitting_user_turn());
     assert!(persisted.session.has_ready_user_turn());
-    drop(cmd_tx);
 }
 
 #[tokio::test]

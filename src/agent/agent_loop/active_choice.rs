@@ -259,10 +259,6 @@ impl<P> ActiveChoice<P> {
         let resolved = loop {
             tokio::select! {
                 biased;
-                _ = live.closed() => {
-                    live.record_rejection(Rejection::SwitchCancelled);
-                    return Change::Shutdown;
-                }
                 cmd = wait.commands.recv() => {
                     let Some(cmd) = cmd else {
                         live.record_rejection(Rejection::SwitchCancelled);

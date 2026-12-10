@@ -21,11 +21,6 @@ pub(super) fn remember_view(view: &SessionView) {
     LAST_VIEW.with(|last| *last.borrow_mut() = Some(view.clone()));
 }
 
-/// The UI going away: drops the view tests hold, so the Agent sees nothing watching.
-pub(crate) fn drop_view() {
-    LAST_VIEW.with(|last| *last.borrow_mut() = None);
-}
-
 /// The error the Agent had published when a wait began. The root records errors in its live
 /// state instead of sending them, so a wait fails on any error that differs from this one.
 pub(super) fn error_baseline() -> Option<Arc<AgentError>> {

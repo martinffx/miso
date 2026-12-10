@@ -344,7 +344,7 @@ async fn a_new_session_withdraws_the_question_and_rejects_late_replies() {
 
 #[tokio::test]
 async fn shutdown_and_channel_closure_release_waiting_questions() {
-    for closure in ["shutdown", "commands", "view"] {
+    for closure in ["shutdown", "commands"] {
         let root = tempfile::tempdir().unwrap();
         let store = session_store(root.path());
         let agent = ShellTestAgent::start(
@@ -357,11 +357,7 @@ async fn shutdown_and_channel_closure_release_waiting_questions() {
         let (id, _) = wait_for_question().await;
         match closure {
             "shutdown" => agent.commands.send_command(Command::Shutdown).unwrap(),
-            "commands" => drop(agent.commands),
-            _ => {
-                drop_view();
-                drop(agent.view);
-            }
+            _ => drop(agent.commands),
         }
         tokio::time::timeout(std::time::Duration::from_secs(5), agent.task)
             .await

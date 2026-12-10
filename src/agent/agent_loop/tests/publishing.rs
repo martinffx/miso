@@ -72,7 +72,7 @@ async fn the_loop_start_publishes_the_initial_root_once_with_its_settings() {
 }
 
 #[tokio::test]
-async fn the_session_is_published_when_the_ui_goes_away_mid_tool() {
+async fn the_session_is_published_when_the_commands_close_mid_tool() {
     let hold = Arc::new(HoldTool::new("hold"));
     let mut harness = LoopHarness::root(
         HoldToolCallProvider(std::sync::atomic::AtomicUsize::new(0)),
@@ -86,12 +86,12 @@ async fn the_session_is_published_when_the_ui_goes_away_mid_tool() {
     tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
         .await
         .unwrap();
-    harness.drop_view();
+    harness.close_commands();
     hold.release.notify_one();
     let observed = harness
         .run_ended()
         .await
-        .expect("the loop exits when the UI drops its view");
+        .expect("the loop exits when the command channel closes");
 
     let tool_status = observed.turns().iter().find_map(|turn| match &**turn {
         Turn::Assistant(assistant) => assistant.items().iter().find_map(|item| match &**item {
@@ -188,14 +188,14 @@ async fn tool_argument_and_reasoning_text_deltas_under_the_limit_publish_nothing
 }
 
 #[tokio::test]
-async fn the_agent_loop_exits_when_the_ui_drops_its_session_view() {
+async fn the_agent_loop_exits_when_the_command_channel_closes() {
     let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
-    harness.drop_view();
+    harness.close_commands();
 
     harness
         .run_ended()
         .await
-        .expect("the loop ends cleanly once nothing is watching");
+        .expect("the loop ends cleanly once the command channel closes");
 }
 
 /// A reasoning item that sits before a tool call is finished after the call is logged. The
