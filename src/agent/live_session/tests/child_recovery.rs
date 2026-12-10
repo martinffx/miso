@@ -31,8 +31,8 @@ fn a_seeded_root_with_no_turns_resumes_as_a_record() {
     let root = Session::default();
     assert!(root.turns().is_empty());
     seed(&store, &root);
-    let (_, view) = LiveSession::start_mode(store, StartupSessionMode::Resume(root.id())).unwrap();
-    assert_eq!(view.observe().id(), root.id());
+    let (live, _) = LiveSession::start_mode(store, StartupSessionMode::Resume(root.id())).unwrap();
+    assert_eq!(live.session().id(), root.id());
 }
 
 #[test]
@@ -48,8 +48,8 @@ fn child_inspection_is_allowed_but_continue_uses_legacy_root() {
     seed_record(&store, &child);
     assert_eq!(store.read_child(root.id(), child.id()).unwrap(), child);
     assert_eq!(store.latest().unwrap(), Some(root.clone()));
-    let (_, continued_view) = LiveSession::start_mode(store, StartupSessionMode::Continue).unwrap();
-    let continued = continued_view.observe();
+    let (live, _) = LiveSession::start_mode(store, StartupSessionMode::Continue).unwrap();
+    let continued = live.session().clone();
     assert_eq!(continued.id(), root.id());
 }
 
@@ -89,9 +89,10 @@ fn child_recovery_preserves_history_and_terminal_outcomes_without_restarting() {
     for record in [&root, &unfinished, &terminal] {
         seed_record(&store, record);
     }
-    let (_, resumed_view) =
+    let (live, _) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(root.id())).unwrap();
-    let resumed = resumed_view.observe();
+    let resumed = live.session().clone();
+    drop(live);
     let recovered = store.read_child(root.id(), unfinished.id()).unwrap();
     assert!(matches!(
         recovered.session.delegation().unwrap().outcome().cloned(),
@@ -137,9 +138,8 @@ fn fresh_child_checkpoint_needs_no_human_turn_and_lookup_is_parent_scoped() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), project());
     let parent = Uuid::new_v4();
-    let (_runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let session = session_view.observe();
+    let (runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let session = runtime.session().clone();
     let child = delegated(session, parent);
     seed(&store, &child);
     let other_parent = Uuid::new_v4();
@@ -173,7 +173,7 @@ async fn child_log_keeps_terminal_response_and_discards_uncommitted_streaming_te
     let store = SessionStore::for_test(dir.path().into(), project());
     let parent = Uuid::new_v4();
     let child = delegated(Session::new(), parent);
-    let (mut runtime, view) = LiveSession::start_child(store.clone(), child.clone()).unwrap();
+    let (mut runtime, _) = LiveSession::start_child(store.clone(), child.clone()).unwrap();
     runtime.change(|draft| {
         let delta = draft.session().start_assistant_turn().unwrap();
         draft.stream(&delta).unwrap();
@@ -201,7 +201,7 @@ async fn child_log_keeps_terminal_response_and_discards_uncommitted_streaming_te
             .unwrap();
     });
     runtime.flush().await.unwrap();
-    let settled = view.observe();
+    let settled = runtime.session().clone();
     assert_eq!(
         store.read_child(parent, child.id()).unwrap().session,
         settled
@@ -224,10 +224,10 @@ fn startup_reconciles_child_outcomes_and_deduplicates_after_restart() {
     seed_record(&store, &parent);
     seed_record(&store, &child);
     for _ in 0..2 {
-        let (_, recovered_view) =
+        let (live, _) =
             LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(parent.id()))
                 .unwrap();
-        let recovered = recovered_view.observe();
+        let recovered = live.session().clone();
         let imported: Vec<_> = recovered
             .turns()
             .iter()
@@ -245,16 +245,16 @@ fn startup_reconciles_child_outcomes_and_deduplicates_after_restart() {
         );
     }
     {
-        let (mut runtime, _view) =
+        let (mut runtime, _) =
             LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(parent.id()))
                 .unwrap();
         runtime.change(|draft| draft.apply_certain_decider(|s| s.select_child_results(true)));
     }
     let recovered = {
-        let (mut runtime, recovered_view) =
+        let (mut runtime, _) =
             LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(parent.id()))
                 .unwrap();
-        let recovered = recovered_view.observe();
+        let recovered = runtime.session().clone();
         assert!(recovered.has_pending_child_results());
         assert!(!recovered.has_submitting_child_results());
         runtime.change(|draft| {
@@ -263,9 +263,9 @@ fn startup_reconciles_child_outcomes_and_deduplicates_after_restart() {
         });
         runtime.session().clone()
     };
-    let (_, accepted_view) =
+    let (live, _) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(parent.id())).unwrap();
-    let accepted = accepted_view.observe();
+    let accepted = live.session().clone();
     assert!(!accepted.has_pending_child_results());
     assert_eq!(accepted.turns(), recovered.turns());
 }
@@ -281,9 +281,9 @@ fn resume_tolerates_a_corrupt_sibling_session_file() {
     std::fs::write(store.session_path(Uuid::new_v4()), "{not-json").unwrap();
 
     // Resume succeeds and still recovers the valid child despite the corrupt sibling.
-    let (_runtime, resumed_view) =
+    let (runtime, _) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(root.id())).unwrap();
-    let resumed = resumed_view.observe();
+    let resumed = runtime.session().clone();
     assert_eq!(resumed.id(), root.id());
     assert!(
         store
@@ -352,16 +352,16 @@ async fn todos_restore_on_continue_and_resume_without_history_replay() {
         seed_record(&store, &record);
         records.push(record);
     }
-    let (mut runtime, continued_view) =
+    let (mut runtime, _) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::Continue).unwrap();
-    let continued = continued_view.observe();
+    let continued = runtime.session().clone();
     assert_eq!(
         serde_json::to_value(&continued).unwrap()["todos"][0]["content"],
         "second"
     );
-    let (_, resumed_view) =
+    let (live, _) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(records[0].id())).unwrap();
-    let resumed = resumed_view.observe();
+    let resumed = live.session().clone();
     assert_eq!(
         serde_json::to_value(&resumed).unwrap()["todos"][0]["content"],
         "first"
@@ -384,9 +384,8 @@ async fn todos_restore_on_continue_and_resume_without_history_replay() {
 fn todo_recovery_keeps_current_state_without_replaying_unfinished_calls() {
     let state = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(state.path().to_path_buf(), project());
-    let (_runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
+    let (runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = runtime.session().clone();
     apply_decider(&mut session, |s| {
         s.replace_todos(
             serde_json::from_value(
@@ -411,9 +410,9 @@ fn todo_recovery_keeps_current_state_without_replaying_unfinished_calls() {
     apply_decider(&mut session, |s| s.start_provider_tool_item(id)).unwrap();
     apply_certain_decider(&mut session, |s| s.await_tool_response());
     seed(&store, &session);
-    let (_, recovered_view) =
+    let (live, _) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(session.id())).unwrap();
-    let recovered = recovered_view.observe();
+    let recovered = live.session().clone();
     assert_eq!(recovered.todos(), session.todos());
     assert_eq!(
         recovered.tool_item_status(id),
@@ -470,9 +469,9 @@ fn a_resumed_root_lists_its_stored_children_before_its_loop_runs() {
     .unwrap();
     seed_record(&store, &root);
     seed_record(&store, &child);
-    let (_, view) = LiveSession::start_mode(store, StartupSessionMode::Resume(root.id())).unwrap();
-    let listed: Vec<Uuid> = view
-        .observe()
+    let (live, _) = LiveSession::start_mode(store, StartupSessionMode::Resume(root.id())).unwrap();
+    let listed: Vec<Uuid> = live
+        .session()
         .live()
         .children()
         .iter()

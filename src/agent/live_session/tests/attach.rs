@@ -52,7 +52,7 @@ async fn apply_updates(client: &mut Session, attached: &mut Attachment) -> Vec<S
 
 #[tokio::test]
 async fn attach_none_gives_a_snapshot_then_committed_lines_and_deltas() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     commit_turn(&mut live, "first");
     let mut attached = live.attach(None).await.unwrap();
     let Start::Snapshot { seq, session } = &attached.start else {
@@ -96,7 +96,7 @@ async fn attach_none_gives_a_snapshot_then_committed_lines_and_deltas() {
 
 #[tokio::test]
 async fn attach_since_returns_exactly_the_later_lines_and_drops_the_overlap() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     commit_turn(&mut live, "one");
     let after_first = logged(&live).await.len() as u64;
     commit_turn(&mut live, "two");
@@ -133,7 +133,7 @@ async fn attach_since_returns_exactly_the_later_lines_and_drops_the_overlap() {
 
 #[tokio::test]
 async fn attach_with_a_future_seq_returns_a_snapshot() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     commit_turn(&mut live, "one");
     let attached = live.attach(Some(9999)).await.unwrap();
     assert!(matches!(attached.start, Start::Snapshot { .. }));
@@ -141,7 +141,7 @@ async fn attach_with_a_future_seq_returns_a_snapshot() {
 
 #[tokio::test]
 async fn a_root_with_no_log_attaches_at_seq_zero() {
-    let (_dir, live, _view) = new_live();
+    let (_dir, live) = new_live();
     let attached = live.attach(None).await.unwrap();
     assert!(matches!(attached.start, Start::Snapshot { seq: 0, .. }));
     let attached = live.attach(Some(0)).await.unwrap();
@@ -150,7 +150,7 @@ async fn a_root_with_no_log_attaches_at_seq_zero() {
 
 #[tokio::test]
 async fn a_lagged_receiver_is_detected_and_a_snapshot_recovers_what_deltas_it_missed() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     commit_turn(&mut live, "one");
     start_assistant(&mut live);
     let mut attached = live.attach(None).await.unwrap();
@@ -176,7 +176,7 @@ async fn a_lagged_receiver_is_detected_and_a_snapshot_recovers_what_deltas_it_mi
 
 #[tokio::test]
 async fn a_held_requests_deltas_reach_a_follower_at_once() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     commit_turn(&mut live, "before");
     let mut attached = live.attach(None).await.unwrap();
 
@@ -192,7 +192,7 @@ async fn a_held_requests_deltas_reach_a_follower_at_once() {
 
 #[tokio::test]
 async fn a_follower_of_a_log_left_by_a_new_session_sees_it_end_and_attaches_to_the_next() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     commit_turn(&mut live, "old");
     let mut follower = live.attach(None).await.unwrap();
 
@@ -220,7 +220,7 @@ async fn a_follower_of_a_log_left_by_a_new_session_sees_it_end_and_attaches_to_t
 
 #[tokio::test]
 async fn a_follower_of_a_turnless_roots_deleted_log_sees_it_end() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let turn_id = live.change(|draft| {
         draft
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("only turn")))
@@ -239,7 +239,7 @@ async fn a_follower_of_a_turnless_roots_deleted_log_sees_it_end() {
 
 #[tokio::test]
 async fn a_requests_held_commits_reach_a_follower_as_one_batch_after_it_finishes() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     commit_turn(&mut live, "before");
     let written = logged(&live).await.len() as u64;
     let mut attached = live.attach(None).await.unwrap();
@@ -303,7 +303,7 @@ fn start_running_tool(live: &mut LiveSession) -> crate::agent::types::ItemId {
 
 #[tokio::test]
 async fn a_follower_receives_tool_progress_as_a_delta_and_can_apply_it() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     commit_turn(&mut live, "one");
     let item_id = start_running_tool(&mut live);
     let mut attached = live.attach(None).await.unwrap();
@@ -347,7 +347,7 @@ fn park(live: LiveSession) -> tokio::task::JoinHandle<()> {
 
 #[tokio::test]
 async fn a_feed_handle_attaches_while_the_live_session_is_held_by_a_suspended_loop() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     commit_turn(&mut live, "first");
     let feed = live.feed_handle();
     let written = logged(&live).await.len() as u64;
@@ -378,7 +378,7 @@ async fn a_feed_handle_attaches_while_the_live_session_is_held_by_a_suspended_lo
 
 #[tokio::test]
 async fn a_feed_handle_follows_what_the_live_session_writes_after_it() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let feed = live.feed_handle();
     let mut attached = feed.attach(None).await.unwrap();
     assert!(matches!(attached.start, Start::Snapshot { seq: 0, .. }));
@@ -398,7 +398,7 @@ async fn a_feed_handle_follows_what_the_live_session_writes_after_it() {
 
 #[tokio::test]
 async fn a_feed_handle_reads_the_lines_after_a_seq_from_the_log() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     commit_turn(&mut live, "one");
     let after_first = logged(&live).await.len() as u64;
     commit_turn(&mut live, "two");
@@ -417,7 +417,7 @@ async fn a_feed_handle_reads_the_lines_after_a_seq_from_the_log() {
 
 #[tokio::test]
 async fn a_feed_handle_follows_the_fresh_session_after_a_new_session() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     commit_turn(&mut live, "old");
     let feed = live.feed_handle();
     let mut old = feed.attach(None).await.unwrap();
@@ -434,7 +434,7 @@ async fn a_feed_handle_follows_the_fresh_session_after_a_new_session() {
 #[tokio::test]
 async fn an_emitted_live_change_reaches_a_follower_after_the_lines_it_followed() {
     use crate::agent::types::LiveChange;
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let mut attached = live.attach(None).await.unwrap();
 
     live.change(|draft| {
@@ -464,7 +464,7 @@ async fn an_emitted_live_change_reaches_a_follower_after_the_lines_it_followed()
 
 #[tokio::test]
 async fn a_feed_ends_when_its_live_session_is_dropped() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     commit_turn(&mut live, "first");
     let handle = live.feed_handle();
     let attached = live.attach(None).await.unwrap();

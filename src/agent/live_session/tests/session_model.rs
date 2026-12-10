@@ -3,13 +3,13 @@ use crate::agent::types::apply_settings;
 
 #[tokio::test]
 async fn begin_new_session_and_drop_each_sync_the_latest_commit() {
-    let (_dir, mut live, view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     let store = live.store().clone();
     live.change(|draft| add_finished_user_turn(draft, "last words"));
     let fresh = live.begin_new_session(CallSettings::default()).await;
     assert_ne!(fresh.id(), id);
-    assert_eq!(view.observe().id(), fresh.id());
+    assert_eq!(live.session().id(), fresh.id());
     assert_eq!(store.read(id).unwrap().session.turns().len(), 1);
 
     live.change(|draft| add_finished_user_turn(draft, "unsaved"));

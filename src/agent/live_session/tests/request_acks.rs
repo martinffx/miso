@@ -17,7 +17,7 @@ fn add_turn_request(live: &mut LiveSession, text: &str) -> tokio::sync::oneshot:
 
 #[tokio::test]
 async fn the_reply_is_sent_once_the_batch_is_appended_and_a_retry_gets_it_without_acting() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
     live.flush().await.unwrap();
     let pause = live.log_for_test().pause_writer_for_test();
@@ -43,7 +43,7 @@ async fn the_reply_is_sent_once_the_batch_is_appended_and_a_retry_gets_it_withou
 #[tokio::test]
 async fn a_write_that_fails_after_the_append_leaves_the_reply_accepted_and_the_next_request_failed()
 {
-    let (_dir, mut live, view) = new_live();
+    let (_dir, mut live) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
     live.flush().await.unwrap();
     live.log_for_test().fail_write_after_for_test(0);
@@ -55,7 +55,7 @@ async fn a_write_that_fails_after_the_append_leaves_the_reply_accepted_and_the_n
     let next = add_turn_request(&mut live, "three");
     let next = next.await.unwrap();
     assert!(matches!(next, Reply::Failed { .. }), "{next:?}");
-    let error = view.observe().live().error().cloned().expect("reported");
+    let error = live.session().live().error().cloned().expect("reported");
     assert!(
         error.to_string().contains("no longer being saved"),
         "{error}"
@@ -64,7 +64,7 @@ async fn a_write_that_fails_after_the_append_leaves_the_reply_accepted_and_the_n
 
 #[tokio::test]
 async fn a_background_write_failure_is_reported_without_a_further_append() {
-    let (_dir, mut live, view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     let store = live.store().clone();
     live.change(|draft| add_finished_user_turn(draft, "one"));
@@ -78,7 +78,7 @@ async fn a_background_write_failure_is_reported_without_a_further_append() {
     let replied = add_turn_request(&mut live, "two");
     let reply = replied.await.unwrap();
     assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
-    assert!(view.observe().live().error().is_none());
+    assert!(live.session().live().error().is_none());
 
     // The background write fails.
     assert!(live.flush().await.is_err(), "the writer failed");
@@ -90,7 +90,7 @@ async fn a_background_write_failure_is_reported_without_a_further_append() {
     assert_eq!(failed_session, id);
     live.report_background_write_failure(generation, failed_session, &message);
 
-    let error = view.observe().live().error().cloned().expect("reported");
+    let error = live.session().live().error().cloned().expect("reported");
     assert!(
         error.to_string().contains("no longer being saved"),
         "{error}"
@@ -106,7 +106,7 @@ async fn a_background_write_failure_is_reported_without_a_further_append() {
 /// marked changed, so `drive_loop`'s first select reports it.
 #[tokio::test]
 async fn a_failure_published_before_a_watcher_subscribes_is_reported() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     live.change(|draft| add_finished_user_turn(draft, "one"));
     live.flush().await.unwrap();
@@ -129,7 +129,7 @@ async fn a_failure_published_before_a_watcher_subscribes_is_reported() {
 
 #[tokio::test]
 async fn a_refusal_on_a_log_that_can_no_longer_be_written_is_still_rejected() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
     live.flush().await.unwrap();
     live.log_for_test().fail_write_after_for_test(0);
@@ -150,7 +150,7 @@ async fn a_refusal_on_a_log_that_can_no_longer_be_written_is_still_rejected() {
 
 #[tokio::test]
 async fn a_request_settled_right_before_new_is_accepted() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
     live.flush().await.unwrap();
     let pause = live.log_for_test().pause_writer_for_test();
@@ -169,7 +169,7 @@ async fn a_request_settled_right_before_new_is_accepted() {
 
 #[tokio::test]
 async fn a_batch_that_fails_to_serialise_is_final_for_the_log() {
-    let (_dir, mut live, view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     let store = live.store().clone();
     live.change(|draft| add_finished_user_turn(draft, "one"));
@@ -178,7 +178,7 @@ async fn a_batch_that_fails_to_serialise_is_final_for_the_log() {
     live.log_for_test().fail_next_serialize_for_test();
 
     live.change(|draft| add_finished_user_turn(draft, "two"));
-    let error = view.observe().live().error().cloned().expect("reported");
+    let error = live.session().live().error().cloned().expect("reported");
     assert!(
         error.to_string().contains("no longer being saved"),
         "{error}"
@@ -194,7 +194,7 @@ async fn a_batch_that_fails_to_serialise_is_final_for_the_log() {
 
 #[tokio::test]
 async fn a_log_that_cannot_be_removed_is_not_reopened_by_a_later_commit() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     let store = live.store().clone();
     live.change(|draft| add_finished_user_turn(draft, "one"));
@@ -220,7 +220,7 @@ async fn a_log_that_cannot_be_removed_is_not_reopened_by_a_later_commit() {
 
 #[test]
 fn a_new_log_refuses_a_file_that_already_holds_lines() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     let store = live.store().clone();
     seed(&store, live.session());
@@ -241,24 +241,24 @@ fn a_new_log_refuses_a_file_that_already_holds_lines() {
 
 #[tokio::test]
 async fn a_write_failure_in_the_new_session_after_new_is_reported_again() {
-    let (_dir, mut live, view) = new_live();
+    let (_dir, mut live) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
     live.flush().await.unwrap();
     live.log_for_test().fail_write_after_for_test(0);
     live.change(|draft| add_finished_user_turn(draft, "two"));
     assert!(live.flush().await.is_err(), "the writer failed");
     live.change(|draft| add_finished_user_turn(draft, "three"));
-    assert!(view.observe().live().error().is_some());
+    assert!(live.session().live().error().is_some());
 
     live.begin_new_session(CallSettings::default()).await;
-    assert!(view.observe().live().error().is_none());
+    assert!(live.session().live().error().is_none());
     crate::session_store::log::fail_next_write_on_open_for_test();
     live.change(|draft| add_finished_user_turn(draft, "fresh"));
     assert!(live.flush().await.is_err(), "the writer failed");
     live.change(|draft| add_finished_user_turn(draft, "again"));
 
     assert!(
-        view.observe().live().error().is_some(),
+        live.session().live().error().is_some(),
         "the new Session's failure is shown"
     );
 }

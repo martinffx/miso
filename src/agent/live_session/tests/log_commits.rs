@@ -20,7 +20,7 @@ fn jsonl_files(store: &SessionStore) -> Vec<PathBuf> {
 
 #[test]
 fn a_turns_settled_changes_appear_as_lines_in_order_and_a_reopen_replays_them() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     let store = live.store().clone();
 
@@ -50,13 +50,13 @@ fn a_turns_settled_changes_appear_as_lines_in_order_and_a_reopen_replays_them() 
         2,
         "each commit ends on its last line"
     );
-    let (_live, view) = LiveSession::start_mode(store, StartupSessionMode::Resume(id)).unwrap();
-    assert_eq!(view.observe().durable_value().unwrap(), published);
+    let (live, _) = LiveSession::start_mode(store, StartupSessionMode::Resume(id)).unwrap();
+    assert_eq!(live.session().durable_value().unwrap(), published);
 }
 
 #[tokio::test]
 async fn one_request_with_chained_steps_publishes_once() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let mut woken = subscribe(&live);
 
     let mut draft = live.draft();
@@ -81,14 +81,14 @@ async fn one_request_with_chained_steps_publishes_once() {
 
 #[test]
 fn a_commit_with_nothing_to_change_publishes_and_writes_nothing() {
-    let (_dir, mut live, view) = new_live();
+    let (_dir, mut live) = new_live();
     let woken = subscribe(&live);
-    let before = view.observe();
+    let before = live.session().clone();
 
     live.commit(live.draft()).unwrap();
 
     assert!(!woken.has_changed().unwrap());
-    assert!(before.same(&view.observe()));
+    assert!(before.same(live.session()));
     assert!(jsonl_files(live.store()).is_empty());
 }
 
@@ -98,7 +98,7 @@ fn a_second_live_session_on_the_same_session_fails_locked() {
     let store = SessionStore::for_test(dir.path().into(), project());
     let root = finalized_session("first");
     seed(&store, &root);
-    let (_first, _view) =
+    let (_first, _) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(root.id())).unwrap();
 
     let second = LiveSession::start_mode(store, StartupSessionMode::Resume(root.id()));
@@ -122,7 +122,7 @@ fn a_second_live_session_on_the_same_session_fails_locked() {
 
 #[test]
 fn a_session_that_never_commits_leaves_no_jsonl() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     live.change(|draft| draft.set_model("openai/a/b".parse().unwrap()));
     let store = live.store().clone();
     live.change(|draft| draft.live_mut().set_mode("plan"));
@@ -132,7 +132,7 @@ fn a_session_that_never_commits_leaves_no_jsonl() {
 
 #[tokio::test]
 async fn a_rejected_first_submission_once_acknowledged_leaves_no_jsonl() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     let store = live.store().clone();
     let turn = live.change(|draft| {
@@ -161,7 +161,7 @@ async fn a_rejected_first_submission_once_acknowledged_leaves_no_jsonl() {
 
 #[test]
 fn a_rejected_only_commit_on_a_root_with_no_log_is_not_written() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let mut draft = live.draft();
     draft
         .apply([SessionEvent::Rejected {
@@ -181,7 +181,7 @@ fn a_child_log_exists_before_start_child_returns() {
     let parent = Uuid::new_v4();
     let child = delegated(Session::default(), parent);
 
-    let (live, _view) = LiveSession::start_child(store.clone(), child.clone()).unwrap();
+    let (live, _) = LiveSession::start_child(store.clone(), child.clone()).unwrap();
 
     // Read while the writer is still live: the first line is already on disk.
     assert_eq!(store.read_child(parent, child.id()).unwrap().session, child);
@@ -194,7 +194,7 @@ async fn a_childs_outcome_is_on_disk_after_flush_and_before_the_parent_imports_i
     let store = SessionStore::for_test(dir.path().into(), project());
     let parent = Uuid::new_v4();
     let child = delegated(Session::default(), parent);
-    let (mut live, _view) = LiveSession::start_child(store.clone(), child.clone()).unwrap();
+    let (mut live, _) = LiveSession::start_child(store.clone(), child.clone()).unwrap();
 
     live.change(|draft| {
         draft
@@ -213,7 +213,7 @@ async fn a_childs_outcome_is_on_disk_after_flush_and_before_the_parent_imports_i
 
 #[tokio::test]
 async fn new_session_releases_the_old_logs_lock_and_starts_a_new_log() {
-    let (_dir, mut live, view) = new_live();
+    let (_dir, mut live) = new_live();
     let old = live.session().id();
     let store = live.store().clone();
     live.change(|draft| add_finished_user_turn(draft, "last words"));
@@ -227,7 +227,7 @@ async fn new_session_releases_the_old_logs_lock_and_starts_a_new_log() {
         SessionLog::open_writer(&store.log_path(old), old, store.origin()).unwrap();
     assert_eq!(session.unwrap().turns().len(), 1);
     drop(reopened);
-    assert_eq!(view.observe().id(), fresh.id());
+    assert_eq!(live.session().id(), fresh.id());
     assert!(
         jsonl_files(&store).len() == 1,
         "the new Session has no log until its first commit"
@@ -244,7 +244,7 @@ async fn new_session_releases_the_old_logs_lock_and_starts_a_new_log() {
 
 #[tokio::test]
 async fn a_crash_after_the_settled_lines_reopens_with_them_and_the_turn_interrupted() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     // A turn whose tool call is open: the shape a kill -9 mid-turn leaves in the log.
     live.change(|draft| {
@@ -272,10 +272,9 @@ async fn a_crash_after_the_settled_lines_reopens_with_them_and_the_turn_interrup
     std::fs::copy(live.store().log_path(id), &target).unwrap();
     drop(live);
 
-    let (_live, view) =
-        LiveSession::start_mode(crashed_store, StartupSessionMode::Resume(id)).unwrap();
+    let (live, _) = LiveSession::start_mode(crashed_store, StartupSessionMode::Resume(id)).unwrap();
 
-    let recovered = view.observe();
+    let recovered = live.session().clone();
     assert_eq!(
         recovered.turns().len(),
         2,
@@ -287,7 +286,7 @@ async fn a_crash_after_the_settled_lines_reopens_with_them_and_the_turn_interrup
 
 #[test]
 fn drop_syncs_the_last_commit_without_a_runtime() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     let store = live.store().clone();
     live.change(|draft| add_finished_user_turn(draft, "unsaved"));
@@ -301,7 +300,7 @@ fn drop_syncs_the_last_commit_without_a_runtime() {
 
 #[tokio::test]
 async fn streamed_text_is_published_but_never_written() {
-    let (_dir, mut live, view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     live.change(|draft| add_finished_user_turn(draft, "hello"));
     live.change(|draft| {
@@ -319,7 +318,7 @@ async fn streamed_text_is_published_but_never_written() {
 
     assert_eq!(log_lines(live.store(), id).len(), before);
     assert!(
-        view.observe().turns()[1]
+        live.session().turns()[1]
             .as_assistant()
             .unwrap()
             .response_text()
@@ -329,7 +328,7 @@ async fn streamed_text_is_published_but_never_written() {
 
 #[tokio::test]
 async fn a_flush_handle_flushes_after_the_live_session_moved_to_another_task() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     let store = live.store().clone();
     let handle = live.flush_handle();
@@ -344,17 +343,17 @@ async fn a_flush_handle_flushes_after_the_live_session_moved_to_another_task() {
 
 #[tokio::test]
 async fn the_first_failed_write_is_published_once_and_the_change_is_kept() {
-    let (_dir, mut live, view) = new_live();
+    let (_dir, mut live) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
     live.flush().await.unwrap();
     live.log_for_test().fail_write_after_for_test(0);
     live.change(|draft| add_finished_user_turn(draft, "two"));
     assert!(live.flush().await.is_err(), "the writer failed");
-    assert!(view.observe().live().error().is_none());
+    assert!(live.session().live().error().is_none());
 
     live.change(|draft| add_finished_user_turn(draft, "three"));
 
-    let observed = view.observe();
+    let observed = live.session().clone();
     assert_eq!(
         observed.turns().len(),
         3,
@@ -368,9 +367,9 @@ async fn the_first_failed_write_is_published_once_and_the_change_is_kept() {
 
     live.change(|draft| draft.emit(crate::agent::types::LiveChange::Error(None)));
     live.change(|draft| add_finished_user_turn(draft, "four"));
-    assert_eq!(view.observe().turns().len(), 4);
+    assert_eq!(live.session().turns().len(), 4);
     assert!(
-        view.observe().live().error().is_none(),
+        live.session().live().error().is_none(),
         "later failures are not published again"
     );
     drop(live);
@@ -397,7 +396,7 @@ fn a_child_whose_log_already_exists_is_refused() {
     let store = SessionStore::for_test(dir.path().into(), project());
     let parent = Uuid::new_v4();
     let child = delegated(Session::default(), parent);
-    let (first, _view) = LiveSession::start_child(store.clone(), child.clone()).unwrap();
+    let (first, _) = LiveSession::start_child(store.clone(), child.clone()).unwrap();
     drop(first);
 
     let second = LiveSession::start_child(store.clone(), child.clone());
@@ -416,7 +415,7 @@ fn a_child_whose_log_already_exists_is_refused() {
 
 #[test]
 fn committing_a_stale_draft_is_an_error_that_writes_nothing() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let mut stale = live.draft();
     add_finished_user_turn(&mut stale, "stale");
     live.change(|draft| draft.live_mut().set_mode("plan"));
@@ -432,7 +431,7 @@ fn committing_a_stale_draft_is_an_error_that_writes_nothing() {
 #[tokio::test]
 #[should_panic(expected = "the session log does not replay to the published Session")]
 async fn closing_a_live_session_whose_published_session_diverged_from_its_log_panics() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "hello"));
     live.edit_for_test(|session| {
         apply_decider(session, |s| {
@@ -445,7 +444,7 @@ async fn closing_a_live_session_whose_published_session_diverged_from_its_log_pa
 
 #[tokio::test]
 async fn a_request_holds_its_commits_and_writes_them_as_one_batch_with_its_id() {
-    let (_dir, mut live, mut view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     let store = live.store().clone();
     let request_id = Uuid::new_v4();
@@ -455,7 +454,7 @@ async fn a_request_holds_its_commits_and_writes_them_as_one_batch_with_its_id() 
     live.change(|draft| add_finished_user_turn(draft, "one"));
     live.change(|draft| add_finished_user_turn(draft, "two"));
     // Published as it goes, written once the request finishes.
-    assert!(view.wait_for(|s| s.turns().len() == 2).await);
+    assert_eq!(live.session().turns().len(), 2);
     live.finish_request();
     let reply = replied.await.unwrap();
     live.close().await;
@@ -480,7 +479,7 @@ async fn a_request_holds_its_commits_and_writes_them_as_one_batch_with_its_id() 
 
 #[tokio::test]
 async fn a_request_whose_write_failed_replies_failed_and_is_not_applied_twice() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "hello"));
     live.flush().await.unwrap();
     let request_id = Uuid::new_v4();
@@ -507,7 +506,7 @@ async fn a_request_whose_write_failed_replies_failed_and_is_not_applied_twice() 
 #[tokio::test]
 async fn a_request_that_starts_a_new_session_is_answered_accepted_once_the_fresh_session_is_published()
  {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let request_id = Uuid::new_v4();
     let (reply, receiver) = crate::agent::protocol::ReplySender::channel();
     assert!(live.begin_request(request_id, reply));
@@ -525,7 +524,7 @@ async fn a_request_that_starts_a_new_session_is_answered_accepted_once_the_fresh
 
 #[tokio::test]
 async fn a_log_first_opened_during_a_streaming_turn_keeps_the_items_before_its_last_tool() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     // The log cannot open while a file stands where its directory belongs.
     let dir = live.store().log_path(id).parent().unwrap().to_path_buf();
