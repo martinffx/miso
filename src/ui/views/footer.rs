@@ -77,7 +77,7 @@ pub fn status_bar_line(
 }
 
 /// `↑<input> ↓<output> ⟳<cached> $<cost>[+] <NN>%`: the cost is left out when nothing is known
-/// and the percentage when there is no context window.
+/// and the percentage when the model's limit is unknown.
 fn usage_segment(usage: &SessionUsage) -> String {
     let tokens = usage.tokens;
     let mut segment = format!(
