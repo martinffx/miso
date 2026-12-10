@@ -1,24 +1,24 @@
+pub(crate) use crate::agent::agent_loop::{LoopConfig, run_agent_loop};
+use crate::agent::live_session::{FlushHandle, LiveSession, SessionView, StartupSessionMode};
+use crate::agent::projection::{PromptProjection, PromptTurn};
+use crate::agent::protocol::{Action, AgentError, Command};
+use crate::agent::shell::ShellOutputChunk;
+use crate::agent::tools::workspace_tools;
+use crate::agent::types::{
+    CallSettings, ItemId, Session, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
+};
+use crate::config::ToolLimits;
+use crate::identity::Same;
+use crate::project::Project;
+use crate::prompt::{PromptMode, PromptModeRegistry};
+use crate::provider::trait_def::Provider;
+use crate::provider::types::{ProviderEvent, StopReason};
+pub(crate) use crate::session_store::seed_record;
+use crate::session_store::{SessionStore, StoredSession};
 use async_stream::stream as async_stream;
 use chrono::{Duration, Utc};
 use futures::StreamExt;
 use futures::stream;
-pub(crate) use miso::agent::agent_loop::{LoopConfig, run_agent_loop};
-use miso::agent::live_session::{FlushHandle, LiveSession, SessionView, StartupSessionMode};
-use miso::agent::projection::{PromptProjection, PromptTurn};
-use miso::agent::protocol::{Action, AgentError, Command};
-use miso::agent::shell::ShellOutputChunk;
-use miso::agent::tools::workspace_tools;
-use miso::agent::types::{
-    CallSettings, ItemId, Session, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurnStatus,
-};
-use miso::config::ToolLimits;
-use miso::identity::Same;
-use miso::project::Project;
-use miso::prompt::{PromptMode, PromptModeRegistry};
-use miso::provider::trait_def::Provider;
-use miso::provider::types::{ProviderEvent, StopReason};
-pub(crate) use miso::session_store::seed_record;
-use miso::session_store::{SessionStore, StoredSession};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -26,22 +26,16 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-#[path = "common/fakes.rs"]
 mod fakes;
 pub(crate) use fakes::*;
-#[path = "common/builders.rs"]
 mod builders;
 pub(crate) use builders::*;
-#[path = "common/published.rs"]
 mod published;
 pub(crate) use published::*;
-#[path = "common/shell.rs"]
 mod shell;
 pub(crate) use shell::*;
-#[path = "common/waiting.rs"]
 mod waiting;
 pub(crate) use waiting::*;
-#[path = "common/turn_views.rs"]
 mod turn_views;
 pub(crate) use turn_views::*;
 
@@ -62,7 +56,7 @@ impl RootCommands {
     pub(crate) fn request(
         &self,
         action: Action,
-    ) -> tokio::sync::oneshot::Receiver<miso::agent::protocol::Reply> {
+    ) -> tokio::sync::oneshot::Receiver<crate::agent::protocol::Reply> {
         self.request_to(self.root, action)
     }
 
@@ -71,8 +65,8 @@ impl RootCommands {
         &self,
         session_id: Uuid,
         action: Action,
-    ) -> tokio::sync::oneshot::Receiver<miso::agent::protocol::Reply> {
-        let (reply, receiver) = miso::agent::protocol::ReplySender::channel();
+    ) -> tokio::sync::oneshot::Receiver<crate::agent::protocol::Reply> {
+        let (reply, receiver) = crate::agent::protocol::ReplySender::channel();
         self.send_command(Command::Request {
             request_id: Uuid::new_v4(),
             session_id,

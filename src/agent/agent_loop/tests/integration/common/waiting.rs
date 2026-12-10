@@ -2,8 +2,8 @@ use super::*;
 
 /// A call waiting for the user's decision, as a snapshot shows it.
 pub(crate) struct WaitingCall {
-    pub(crate) tool_item_id: miso::agent::types::ItemId,
-    pub(crate) request: miso::tool::ApprovalRequest,
+    pub(crate) tool_item_id: crate::agent::types::ItemId,
+    pub(crate) request: crate::tool::ApprovalRequest,
 }
 
 /// The calls a snapshot offers for approval.
@@ -65,24 +65,24 @@ pub(crate) async fn wait_for_error(timeout_ms: u64, predicate: impl Fn(&str) -> 
 /// Waits for the reply to a request and returns why it was rejected. A plain error does not stand
 /// in for it: a refused decision or answer must be a `Rejected` reply.
 pub(crate) async fn wait_for_rejection(
-    reply: tokio::sync::oneshot::Receiver<miso::agent::protocol::Reply>,
-) -> miso::agent::protocol::Rejection {
+    reply: tokio::sync::oneshot::Receiver<crate::agent::protocol::Reply>,
+) -> crate::agent::protocol::Rejection {
     let reply = tokio::time::timeout(tokio::time::Duration::from_secs(5), reply)
         .await
         .expect("timed out waiting for the reply")
         .expect("the Live Session ended before the request was answered");
     match reply {
-        miso::agent::protocol::Reply::Rejected { reason } => reason,
+        crate::agent::protocol::Reply::Rejected { reason } => reason,
         other => panic!("the request was not rejected: {other:?}"),
     }
 }
 
 /// Waits for the reply to an answer the Agent could not apply and returns its text.
 pub(crate) async fn wait_for_question_failure(
-    reply: tokio::sync::oneshot::Receiver<miso::agent::protocol::Reply>,
+    reply: tokio::sync::oneshot::Receiver<crate::agent::protocol::Reply>,
 ) -> String {
     match wait_for_rejection(reply).await {
-        miso::agent::protocol::Rejection::QuestionFailed(message) => message,
+        crate::agent::protocol::Rejection::QuestionFailed(message) => message,
         other => panic!("refused as {other:?}, not as a failed question"),
     }
 }
@@ -102,14 +102,14 @@ pub(crate) async fn wait_for_mode_changed(timeout_ms: u64) -> String {
 
 /// Waits for the reply to a submission and panics when it is not an acceptance.
 pub(crate) async fn wait_for_submission_accepted(
-    sent: tokio::sync::oneshot::Receiver<miso::agent::protocol::Reply>,
+    sent: tokio::sync::oneshot::Receiver<crate::agent::protocol::Reply>,
 ) {
     let reply = tokio::time::timeout(tokio::time::Duration::from_secs(5), sent)
         .await
         .expect("timed out waiting for the submission reply")
         .expect("the Live Session ended before the submission was answered");
     assert!(
-        matches!(reply, miso::agent::protocol::Reply::Accepted { .. }),
+        matches!(reply, crate::agent::protocol::Reply::Accepted { .. }),
         "submission was not accepted: {reply:?}"
     );
 }

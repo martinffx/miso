@@ -1,14 +1,14 @@
-use crate::common::*;
+use super::common::*;
+use crate::agent::live_session::StartupSessionMode;
+use crate::agent::projection::{PromptProjection, PromptTurn};
+use crate::agent::protocol::{Action, Command};
+use crate::agent::types::apply_decider;
+use crate::agent::types::{CallSettings, Session, Turn, TurnStatus, UserMessage, UserTurnStatus};
+use crate::config::ToolLimits;
+use crate::provider::trait_def::Provider;
+use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
 use futures::StreamExt;
 use futures::stream;
-use miso::agent::live_session::StartupSessionMode;
-use miso::agent::projection::{PromptProjection, PromptTurn};
-use miso::agent::protocol::{Action, Command};
-use miso::agent::types::apply_decider;
-use miso::agent::types::{CallSettings, Session, Turn, TurnStatus, UserMessage, UserTurnStatus};
-use miso::config::ToolLimits;
-use miso::provider::trait_def::Provider;
-use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
 use std::fs;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -443,11 +443,11 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
     let seen = seen_settings.lock().unwrap().clone();
     // The pick is saved with the Session, so a resume reopens on it.
     assert_eq!(
-        miso::agent::live_session::stored_model(&initial_record.session),
+        crate::agent::live_session::stored_model(&initial_record.session),
         Some(&"openai/gpt-before".parse().unwrap())
     );
     assert_eq!(
-        miso::agent::live_session::stored_model(&after_set_model.session),
+        crate::agent::live_session::stored_model(&after_set_model.session),
         Some(&"openai/gpt-after".parse().unwrap())
     );
     assert_eq!(

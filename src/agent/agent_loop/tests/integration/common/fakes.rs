@@ -12,7 +12,7 @@ pub(crate) enum StreamScript {
 pub(crate) struct ProviderObservations {
     pub(crate) prompts: Arc<Mutex<Vec<Vec<PromptTurn>>>>,
     pub(crate) tool_names: Arc<Mutex<Vec<Vec<String>>>>,
-    pub(crate) runtime_contexts: Arc<Mutex<Vec<miso::agent::projection::RuntimeContext>>>,
+    pub(crate) runtime_contexts: Arc<Mutex<Vec<crate::agent::projection::RuntimeContext>>>,
     pub(crate) system_contexts: Arc<Mutex<Vec<String>>>,
     pub(crate) session_ids: Arc<Mutex<Vec<Uuid>>>,
     pub(crate) settings: Arc<Mutex<Vec<CallSettings>>>,

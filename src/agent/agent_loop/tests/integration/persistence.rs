@@ -1,12 +1,12 @@
-use crate::common::*;
+use super::common::*;
+use crate::agent::live_session::StartupSessionMode;
+use crate::agent::protocol::{Action, Command};
+use crate::agent::types::apply_decider;
+use crate::agent::types::apply_settings;
+use crate::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus, UserMessage};
+use crate::config::ToolLimits;
+use crate::provider::types::{ProviderEvent, StopReason};
 use chrono::Utc;
-use miso::agent::live_session::StartupSessionMode;
-use miso::agent::protocol::{Action, Command};
-use miso::agent::types::apply_decider;
-use miso::agent::types::apply_settings;
-use miso::agent::types::{CallSettings, Session, ToolItemStatus, TurnStatus, UserMessage};
-use miso::config::ToolLimits;
-use miso::provider::types::{ProviderEvent, StopReason};
 use std::fs;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -74,7 +74,7 @@ async fn resumed_startup_emits_cleaned_snapshot_before_restored_turn() {
             .iter()
             .cloned()
             .collect::<Vec<_>>(),
-        vec![miso::agent::types::RestoredUserTurn {
+        vec![crate::agent::types::RestoredUserTurn {
             turn_id,
             items: vec!["first".to_string(), "second".to_string()]
         }]
@@ -355,33 +355,6 @@ async fn shutdown_while_streaming_persists_interrupted_partial_output() {
 }
 
 #[tokio::test]
-async fn event_receiver_closure_while_idle_exits_without_another_command() {
-    let provider = ScriptedProvider::new(vec![], ProviderObservations::default());
-    let dir = tempfile::tempdir().unwrap();
-    let store = session_store(dir.path());
-    let session = finalized_session("saved", "history");
-    seed_record(&store, &stored_record(session.clone(), Utc::now()));
-    let settings = CallSettings::default();
-    flush_store(&store).await;
-    let (runtime, _session) = start_runtime_with_settings(
-        store,
-        StartupSessionMode::Resume(session.id()),
-        settings.clone(),
-    );
-    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
-
-    let _ = next_snapshot().await;
-    drop(cmd_tx);
-
-    tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
-        .await
-        .expect("agent should observe UI receiver closure while idle")
-        .unwrap()
-        .unwrap();
-}
-
-#[tokio::test]
 async fn event_receiver_closure_while_streaming_persists_interrupted_partial_output() {
     let release = Arc::new(Notify::new());
     let provider = GatedEventProvider {
@@ -593,11 +566,11 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
 /// Runs a root loop on a script that answers once, submits "hello" and waits until the answer
 /// is finalized. Returns the commands, events, task and the Session id.
 async fn answered_session(
-    store: &miso::session_store::SessionStore,
+    store: &crate::session_store::SessionStore,
     script: StreamScript,
 ) -> (
     RootCommands,
-    tokio::task::JoinHandle<Result<(), miso::agent::protocol::AgentError>>,
+    tokio::task::JoinHandle<Result<(), crate::agent::protocol::AgentError>>,
     Uuid,
 ) {
     let provider = ScriptedProvider::new(vec![script], ProviderObservations::default());
@@ -720,7 +693,7 @@ async fn resuming_from_a_copy_of_the_store_taken_mid_run_interrupts_in_flight_wo
         .commands
         .send(Action::ToolApproval {
             tool_item_id,
-            decision: miso::agent::protocol::Decision::Approve { note: None },
+            decision: crate::agent::protocol::Decision::Approve { note: None },
         })
         .unwrap();
     wait_for_snapshot(500, |session| {
@@ -736,7 +709,7 @@ async fn resuming_from_a_copy_of_the_store_taken_mid_run_interrupts_in_flight_wo
     agent.task.abort();
     let _ = agent.task.await;
 
-    let (_resumed, view) = miso::agent::live_session::LiveSession::start_mode(
+    let (_resumed, view) = crate::agent::live_session::LiveSession::start_mode(
         session_store(killed.path()),
         StartupSessionMode::Resume(id),
     )
@@ -796,7 +769,7 @@ async fn approving_a_shell_call_starts_it_without_waiting_for_a_save() {
         .commands
         .send(Action::ToolApproval {
             tool_item_id: waiting.calls[0].tool_item_id,
-            decision: miso::agent::protocol::Decision::Approve { note: None },
+            decision: crate::agent::protocol::Decision::Approve { note: None },
         })
         .unwrap();
 
@@ -839,18 +812,18 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
 
 /// Starts like `main`: read the stored Model ID, overlay it on the config, then start the loop.
 fn startup_settings(
-    store: miso::session_store::SessionStore,
+    store: crate::session_store::SessionStore,
     mode: StartupSessionMode,
-    config: &miso::config::Config,
+    config: &crate::config::Config,
 ) -> (
-    miso::agent::live_session::LiveSession,
+    crate::agent::live_session::LiveSession,
     Session,
     CallSettings,
 ) {
     let (_, stored) =
-        miso::agent::live_session::LiveSession::validate_startup(&store, mode).unwrap();
+        crate::agent::live_session::LiveSession::validate_startup(&store, mode).unwrap();
     let config =
-        miso::agent::live_session::overlay_session_model(config.clone(), stored.model.as_ref());
+        crate::agent::live_session::overlay_session_model(config.clone(), stored.model.as_ref());
     let (runtime, session) = start_runtime(store, mode);
     let settings = CallSettings {
         model: config.model,
@@ -861,9 +834,9 @@ fn startup_settings(
 
 #[tokio::test]
 async fn resume_after_only_a_model_pick_restores_that_model() {
-    let config = miso::config::Config {
+    let config = crate::config::Config {
         model: "openrouter/moonshotai/kimi-k2.6".parse().unwrap(),
-        ..miso::config::Config::default()
+        ..crate::config::Config::default()
     };
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
@@ -893,16 +866,16 @@ async fn resume_after_only_a_model_pick_restores_that_model() {
     assert_eq!(
         resumed.model,
         "openrouter/picked/model"
-            .parse::<miso::config::ModelId>()
+            .parse::<crate::config::ModelId>()
             .unwrap()
     );
 }
 
 #[tokio::test]
 async fn clear_keeps_the_resumed_provider_and_model() {
-    let config = miso::config::Config {
+    let config = crate::config::Config {
         model: "openai/gpt-5".parse().unwrap(),
-        ..miso::config::Config::default()
+        ..crate::config::Config::default()
     };
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());

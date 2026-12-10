@@ -294,8 +294,8 @@ pub(crate) fn downgrade_to_v4(path: &std::path::Path) {
 pub(crate) mod log;
 mod lookup;
 
-#[doc(hidden)]
-pub use log::{LogError, seed_log, seed_record};
+#[cfg(test)]
+pub(crate) use log::seed_record;
 
 #[cfg(test)]
 mod tests;

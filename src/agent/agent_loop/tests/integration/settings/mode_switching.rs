@@ -177,12 +177,14 @@ async fn new_session_keeps_current_runtime_mode_for_future_calls() {
 
 /// Starts a root loop in mode "code" (modes "code" and "plan" exist) and returns its handles.
 fn start_mode_loop(
-    store: miso::session_store::SessionStore,
+    store: crate::session_store::SessionStore,
     startup: StartupSessionMode,
     provider: ScriptedProvider,
 ) -> (
     RootCommands,
-    tokio::task::JoinHandle<Result<miso::agent::types::Session, miso::agent::protocol::AgentError>>,
+    tokio::task::JoinHandle<
+        Result<crate::agent::types::Session, crate::agent::protocol::AgentError>,
+    >,
 ) {
     let (runtime, _session) = start_runtime_with_settings(store, startup, CallSettings::default());
     let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());

@@ -1,7 +1,7 @@
 use super::*;
-use miso::agent::types::apply_certain_decider;
-use miso::agent::types::apply_decider;
-use miso::agent::types::apply_start_assistant_turn;
+use crate::agent::types::apply_certain_decider;
+use crate::agent::types::apply_decider;
+use crate::agent::types::apply_start_assistant_turn;
 
 #[tokio::test]
 async fn each_shell_decision_takes_effect_without_a_confirm_step() {
@@ -82,8 +82,8 @@ async fn each_shell_decision_takes_effect_without_a_confirm_step() {
 
 #[tokio::test]
 async fn approval_and_denial_notes_reach_the_model_and_the_turn_continues() {
-    use miso::agent::projection::PromptTurn;
-    use miso::agent::types::ApprovalNote;
+    use crate::agent::projection::PromptTurn;
+    use crate::agent::types::ApprovalNote;
     let state = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
@@ -259,10 +259,10 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
             )
         })
         .unwrap();
-        let mut gate = miso::tool::GateRequest::new(
+        let mut gate = crate::tool::GateRequest::new(
             serde_json::json!({"command":"printf stale >> executions", "timeout_ms":5000}),
         );
-        gate.approval = Some(miso::tool::ApprovalRequest {
+        gate.approval = Some(crate::tool::ApprovalRequest {
             shell: None,
             title: "Run shell command".into(),
             details: serde_json::json!({}),
@@ -273,7 +273,7 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         .unwrap();
         if status != ToolItemStatus::AwaitingApproval {
             apply_decider(&mut session, |s| {
-                s.approve_provider_tool(tool_item_id, miso::agent::types::Approver::Auto)
+                s.approve_provider_tool(tool_item_id, crate::agent::types::Approver::Auto)
             })
             .unwrap();
         }
@@ -314,9 +314,9 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         assert_eq!(
             result.status(),
             if status == ToolItemStatus::Running {
-                miso::tool::ToolStatus::Interrupted
+                crate::tool::ToolStatus::Interrupted
             } else {
-                miso::tool::ToolStatus::Cancelled
+                crate::tool::ToolStatus::Cancelled
             }
         );
         agent

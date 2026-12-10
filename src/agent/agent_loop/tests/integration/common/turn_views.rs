@@ -21,8 +21,8 @@ pub(crate) fn assistant_reasoning_text(turn: &Turn) -> Option<String> {
             .items()
             .iter()
             .filter_map(|item| match &**item {
-                miso::agent::types::Item::Reasoning(reasoning) => Some(reasoning.text()),
-                miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => None,
+                crate::agent::types::Item::Reasoning(reasoning) => Some(reasoning.text()),
+                crate::agent::types::Item::Response(_) | crate::agent::types::Item::Tool(_) => None,
             })
             .collect()
     })
@@ -33,8 +33,8 @@ pub(crate) fn assistant_reasoning_encrypted_content(turn: &Turn) -> Option<&str>
         .items()
         .iter()
         .find_map(|item| match &**item {
-            miso::agent::types::Item::Reasoning(reasoning) => reasoning.encrypted_content(),
-            miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => None,
+            crate::agent::types::Item::Reasoning(reasoning) => reasoning.encrypted_content(),
+            crate::agent::types::Item::Response(_) | crate::agent::types::Item::Tool(_) => None,
         })
 }
 
@@ -46,16 +46,16 @@ pub(crate) fn assistant_turn_ended_at(turn: &Turn) -> Option<Option<chrono::Date
     turn.as_assistant().map(|assistant| assistant.ended_at())
 }
 
-pub(crate) fn provider_tool_items(turn: &Turn) -> Vec<&miso::agent::types::ToolItem> {
+pub(crate) fn provider_tool_items(turn: &Turn) -> Vec<&crate::agent::types::ToolItem> {
     turn.as_assistant()
         .map(|assistant| {
             assistant
                 .items()
                 .iter()
                 .filter_map(|item| match &**item {
-                    miso::agent::types::Item::Tool(tool) => Some(tool),
-                    miso::agent::types::Item::Response(_)
-                    | miso::agent::types::Item::Reasoning(_) => None,
+                    crate::agent::types::Item::Tool(tool) => Some(tool),
+                    crate::agent::types::Item::Response(_)
+                    | crate::agent::types::Item::Reasoning(_) => None,
                 })
                 .collect()
         })

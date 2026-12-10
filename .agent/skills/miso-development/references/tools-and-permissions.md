@@ -29,5 +29,5 @@ Model: the todo tool, commit `2971e7e` (`src/agent/tools/todo.rs`, `todo.rs`, pr
 2. Export it in `src/agent/tools.rs` and register it in `runtime_tools`.
 3. If the result changes Session state, add the Session field and mutator (copy-on-write, `Same`-aware), persist it in `src/session_store.rs` (bump or extend the format with a golden fixture in `src/session_store/golden_tests.rs`), and surface it in the projection if the model must see it.
 4. Check ADR-0007 first and record the exception in the PR if you widen the set; update the list in that ADR only through a new ADR.
-5. Tests: unit tests in the tool file (see `todo.rs`), plus `tests/agent_loop/<name>.rs` registered in `tests/agent_loop.rs` as `todo.rs` is.
+5. Tests: unit tests in the tool file (see `todo.rs`), plus `src/agent/agent_loop/tests/integration/<name>.rs` registered in `src/agent/agent_loop/tests/integration.rs` as `todo.rs` is.
 6. Update `src/agent/CONTEXT.md`, `README.md` and `docs/usage.md`.

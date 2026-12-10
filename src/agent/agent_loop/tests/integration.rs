@@ -1,0 +1,13 @@
+mod approvals;
+mod call_id_reuse;
+mod common;
+mod file_refs_and_skills;
+mod materialization;
+mod new_session;
+mod persistence;
+mod questions;
+mod settings;
+mod steering;
+mod submitting_gap;
+mod todo;
+mod tool_lifecycle;

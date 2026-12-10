@@ -39,13 +39,16 @@ pub use error::SessionValidationError;
 pub(crate) use note::normalize_note;
 pub use note::{ApprovalNote, NoteError};
 
-pub use decider::{Decided, apply_certain_decider, apply_decider, apply_settings};
+pub(crate) use decider::apply_decider;
+#[cfg(test)]
+pub(crate) use decider::{Decided, apply_certain_decider, apply_settings};
 #[cfg(test)]
 pub(crate) use decider::{
     apply_complete_reasoning, apply_model, apply_reasoning_effort, apply_reasoning_summary,
     apply_start_reasoning,
 };
-pub use decider::{apply_response_text, apply_start_assistant_turn};
+#[cfg(test)]
+pub(crate) use decider::{apply_response_text, apply_start_assistant_turn};
 pub(crate) use live::LiveChange;
 pub use live::LiveState;
 pub use settings::{CallSettings, Effort};

@@ -1,10 +1,10 @@
-use crate::common::*;
-use miso::agent::live_session::StartupSessionMode;
-use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::Action;
-use miso::agent::types::{ToolItemStatus, Turn, TurnStatus};
-use miso::config::ToolLimits;
-use miso::provider::types::{ProviderEvent, StopReason};
+use super::common::*;
+use crate::agent::live_session::StartupSessionMode;
+use crate::agent::projection::PromptTurn;
+use crate::agent::protocol::Action;
+use crate::agent::types::{ToolItemStatus, Turn, TurnStatus};
+use crate::config::ToolLimits;
+use crate::provider::types::{ProviderEvent, StopReason};
 use sha2::Digest;
 use std::path::Path;
 use std::sync::Arc;
@@ -254,7 +254,7 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
     let source = write_review_skill(workspace.path(), "", "UNIQUE BODY A");
     fs::write(workspace.path().join("context.txt"), "file context").unwrap();
     let limits = ToolLimits::default();
-    let catalog = Arc::new(miso::skills::SkillCatalog::discover(
+    let catalog = Arc::new(crate::skills::SkillCatalog::discover(
         None,
         workspace.path(),
         None,
@@ -424,7 +424,7 @@ async fn skill_model_disabled_returns_a_durable_tool_error_and_continues() {
         "PRIVATE BODY",
     );
     let limits = ToolLimits::default();
-    let catalog = Arc::new(miso::skills::SkillCatalog::discover(
+    let catalog = Arc::new(crate::skills::SkillCatalog::discover(
         None,
         workspace.path(),
         None,
@@ -472,7 +472,7 @@ async fn skill_model_disabled_returns_a_durable_tool_error_and_continues() {
 
 #[tokio::test]
 async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
-    use miso::agent::protocol::PreparationFailureReason;
+    use crate::agent::protocol::PreparationFailureReason;
     for scenario in [
         "missing_file",
         "missing_skill",
@@ -492,7 +492,7 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
         if scenario == "output_limit" {
             limits.materialization_output_bytes = std::num::NonZeroUsize::new(12).unwrap();
         }
-        let catalog = Arc::new(miso::skills::SkillCatalog::discover(
+        let catalog = Arc::new(crate::skills::SkillCatalog::discover(
             None,
             workspace.path(),
             None,
@@ -586,7 +586,7 @@ async fn skill_queued_during_streaming_is_prepared_before_next_inference() {
     let store = session_store(state.path());
     write_review_skill(workspace.path(), "", "STEERING INSTRUCTIONS");
     let limits = ToolLimits::default();
-    let catalog = Arc::new(miso::skills::SkillCatalog::discover(
+    let catalog = Arc::new(crate::skills::SkillCatalog::discover(
         None,
         workspace.path(),
         None,

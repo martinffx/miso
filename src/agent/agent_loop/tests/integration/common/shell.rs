@@ -35,7 +35,7 @@ impl ShellTestAgent {
         mode: StartupSessionMode,
         scripts: Vec<StreamScript>,
         limits: ToolLimits,
-        skills: Arc<miso::skills::SkillCatalog>,
+        skills: Arc<crate::skills::SkillCatalog>,
     ) -> Self {
         let observations = ProviderObservations::default();
         let (runtime, view) = LiveSession::start_mode(store.clone(), mode).unwrap();

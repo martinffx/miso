@@ -1,10 +1,10 @@
-use crate::common::*;
-use miso::agent::live_session::StartupSessionMode;
-use miso::agent::protocol::{Action, Command};
-use miso::agent::types::ToolItemStatus;
-use miso::config::ToolLimits;
-use miso::prompt::{PromptMode, PromptModeRegistry};
-use miso::provider::types::{ProviderEvent, StopReason};
+use super::common::*;
+use crate::agent::live_session::StartupSessionMode;
+use crate::agent::protocol::{Action, Command};
+use crate::agent::types::ToolItemStatus;
+use crate::config::ToolLimits;
+use crate::prompt::{PromptMode, PromptModeRegistry};
+use crate::provider::types::{ProviderEvent, StopReason};
 use uuid::Uuid;
 
 #[tokio::test]
