@@ -13,6 +13,7 @@ use crate::session_store::StoredSession;
 use crate::session_store::{downgrade_to_v4, seed_record};
 use chrono::{DateTime, Duration};
 use std::path::Path;
+use tokio::sync::broadcast::error::TryRecvError;
 
 fn project() -> Project {
     Project::from_cwd(Path::new("/tmp/projects/miso")).unwrap()
@@ -197,9 +198,15 @@ impl Follower {
     /// Session changes, so nothing is waited for.
     fn catch_up(&mut self) -> Vec<SessionUpdate> {
         let mut got = Vec::new();
-        while let Ok(update) = self.attached.updates.try_recv() {
-            self.replica.apply(update.clone()).unwrap();
-            got.push(update);
+        loop {
+            match self.attached.updates.try_recv() {
+                Ok(update) => {
+                    self.replica.apply(update.clone()).unwrap();
+                    got.push(update);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(other) => panic!("the Feed's updates ended or lagged: {other:?}"),
+            }
         }
         got
     }

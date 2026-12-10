@@ -10,7 +10,7 @@ async fn a_follower_holds_the_latest_session_after_a_burst() {
     }
     let observed = follower.session().clone();
     assert_eq!(observed.turns().len(), 26);
-    assert_eq!(observed.turns(), live.session().turns());
+    assert_eq!(observed, *live.session());
 }
 
 #[test]
@@ -37,9 +37,13 @@ async fn a_no_op_update_sends_no_update_on_the_feed() {
     let mut follower = Follower::attach(&live).await;
     let before = live.session().clone();
     live.change(|_| {});
+    assert!(
+        follower.catch_up().is_empty(),
+        "a no-op change sends nothing"
+    );
+    // `live_mut` never emits to the Feed, so `before.same` is the pin for this half.
     let mode = live.session().live().mode().to_string();
     live.change(|draft| draft.live_mut().set_mode(&mode));
-    assert!(follower.catch_up().is_empty(), "no-op edits send nothing");
     assert!(before.same(live.session()));
 
     // A real edit is then the very next update the Feed sends.

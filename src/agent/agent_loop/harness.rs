@@ -715,6 +715,11 @@ impl LoopHarness {
         self.follower.get_mut().unwrap().child_started(count).await
     }
 
+    /// Attaches to child `id`'s own Feed, so a wait on it survives the child finishing.
+    pub(super) async fn attach_child(&mut self, id: uuid::Uuid) -> follower::Follower {
+        self.follower.get_mut().unwrap().attach_child(id).await
+    }
+
     /// Waits until child `id`'s own Feed shows a Session satisfying `pred` and returns it.
     pub(super) async fn child_until(
         &mut self,

@@ -26,6 +26,9 @@ pub(in crate::agent::agent_loop) struct Follower {
     /// The children the root announced, in launch order. A root's Feed carries only that a child
     /// started (its own Feed carries the child), so this is where a test learns a child's id.
     started: Vec<Uuid>,
+    /// Child Feeds already found. A child's entry leaves the root's `ChildFeeds` when its loop
+    /// ends, so a later wait on a finished child attaches through the handle kept here.
+    child_feeds: std::collections::HashMap<Uuid, FeedHandle>,
 }
 
 impl Follower {
@@ -39,6 +42,7 @@ impl Follower {
             ended: false,
             reattached_same: false,
             started: Vec::new(),
+            child_feeds: std::collections::HashMap::new(),
         }
     }
 
@@ -62,7 +66,7 @@ impl Follower {
         patience: std::time::Duration,
         mut pred: impl FnMut(&Session) -> bool,
     ) -> Session {
-        let mut deadline = tokio::time::Instant::now() + patience;
+        let deadline = tokio::time::Instant::now() + patience;
         loop {
             self.drain();
             if pred(self.replica.session()) {
@@ -83,7 +87,6 @@ impl Follower {
             match tokio::time::timeout(wait, self.updates.recv()).await {
                 Ok(step) => {
                     self.step(step);
-                    deadline = tokio::time::Instant::now() + patience;
                 }
                 Err(_) => {
                     assert!(
@@ -116,23 +119,37 @@ impl Follower {
         }
     }
 
+    /// Attaches to child `id`'s own Feed now, waiting for the child to have one. The attachment
+    /// outlives the child's removal from the root's `ChildFeeds`, so attach before the cause of
+    /// the child finishing and wait on the result.
+    pub(super) async fn attach_child(&mut self, id: Uuid) -> Follower {
+        let feed = match self.child_feeds.get(&id) {
+            Some(feed) => feed.clone(),
+            None => {
+                let feed = tokio::time::timeout(TIMEOUT, async {
+                    loop {
+                        if let Some(feed) = self.feed.children().get(id) {
+                            return feed;
+                        }
+                        tokio::time::sleep(CHILD_POLL).await;
+                    }
+                })
+                .await
+                .expect("the child's Feed is running");
+                self.child_feeds.insert(id, feed.clone());
+                feed
+            }
+        };
+        Self::attach(feed)
+    }
+
     /// Waits until child `id`'s own Feed shows a Session that satisfies `pred` and returns it.
     pub(super) async fn child_until(
-        &self,
+        &mut self,
         id: Uuid,
         pred: impl FnMut(&Session) -> bool,
     ) -> Session {
-        let feed = tokio::time::timeout(TIMEOUT, async {
-            loop {
-                if let Some(feed) = self.feed.children().get(id) {
-                    return feed;
-                }
-                tokio::time::sleep(CHILD_POLL).await;
-            }
-        })
-        .await
-        .expect("the child's Feed is running");
-        Self::attach(feed).session_until(pred).await
+        self.attach_child(id).await.session_until(pred).await
     }
 
     /// Folds what the Feed already holds, without waiting.
