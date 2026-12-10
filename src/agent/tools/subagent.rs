@@ -234,6 +234,7 @@ mod tests {
         let catalog = AgentCatalog::default();
         let (owner, events) = SubagentCoordinator::start_with(
             CoordinatorConfig {
+                models: crate::model_catalog::ModelCatalog::empty(),
                 delegating_session_id: Uuid::new_v4(),
                 store: store.clone(),
                 catalog: Arc::new(catalog.clone()),

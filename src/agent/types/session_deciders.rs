@@ -230,13 +230,6 @@ impl Session {
 
     /// Records one Provider Call's usage in the Session's totals. Every call is recorded, so this
     /// never decides nothing.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the Provider Call records usage through it; remove with that wiring"
-        )
-    )]
     pub(crate) fn record_usage(&self, usage: CallUsage) -> Decided<()> {
         Decided::new((), vec![SessionEvent::UsageRecorded { usage }])
     }

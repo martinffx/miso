@@ -52,6 +52,7 @@ fn fixture(
         Project::from_cwd(dir.path()).unwrap(),
     );
     let config = CoordinatorConfig {
+        models: crate::model_catalog::ModelCatalog::empty(),
         delegating_session_id: Uuid::new_v4(),
         store: store.clone(),
         catalog: Arc::new(AgentCatalog::default()),
@@ -219,6 +220,7 @@ async fn cancel_all_drains_and_allows_new_work_with_original_attribution() {
 }
 fn config(dir: &tempfile::TempDir) -> CoordinatorConfig {
     CoordinatorConfig {
+        models: crate::model_catalog::ModelCatalog::empty(),
         delegating_session_id: Uuid::new_v4(),
         store: SessionStore::for_test(
             dir.path().to_owned(),

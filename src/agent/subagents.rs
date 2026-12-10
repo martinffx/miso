@@ -194,6 +194,8 @@ pub(crate) struct CoordinatorConfig {
     /// Read access to the root's shell Permission Rules, handed to every child loop. Children
     /// never receive the writer.
     pub shell_rules: ShellPermissions,
+    /// The Model Catalog every child loop prices its usage with.
+    pub models: crate::model_catalog::ModelCatalog,
 }
 
 type Reply<T> = oneshot::Sender<Result<T, AgentError>>;
@@ -550,6 +552,7 @@ async fn coordinate<P, F, Fut>(
                     let limits = config.limits.clone();
                     let admission = config.admission.clone();
                     let shell_rules = config.shell_rules.clone();
+                    let models = config.models.clone();
                     let events = events.clone();
                     let feeds = feeds.clone();
                     #[cfg(test)]
@@ -558,7 +561,7 @@ async fn coordinate<P, F, Fut>(
                         use futures::FutureExt;
                         let result = std::panic::AssertUnwindSafe(launch(
                             session, receipt, parent, settings, store, resolve, command_rx, reply,
-                            events, limits, admission, shell_rules, handoff,
+                            events, limits, admission, shell_rules, models, handoff,
                             feeds,
                             #[cfg(test)] flushers,
                         )).catch_unwind().await;
@@ -627,6 +630,7 @@ async fn launch<P, F, Fut>(
     limits: ToolLimits,
     admission: SharedAdmission,
     shell_rules: ShellPermissions,
+    models: crate::model_catalog::ModelCatalog,
     handoff: ChildHandoff,
     feeds: ChildFeeds,
     #[cfg(test)] flushers: ChildFlushers,
@@ -698,6 +702,7 @@ where
         limits,
         admission,
         shell_rules,
+        models,
         Some(remember_tx),
         Some(handoff),
     );

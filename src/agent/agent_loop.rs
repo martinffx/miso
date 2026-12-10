@@ -24,6 +24,7 @@ use crate::agent::types::event::{Rejection, SessionDraft};
 use crate::agent::types::{CallSettings, LiveChange, Session, SessionKind};
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
+use crate::model_catalog::ModelCatalog;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
@@ -80,6 +81,8 @@ pub struct LoopWiring<P> {
     /// A child loop's handoff to its coordinator: the servicing flag it clears and the reply
     /// index it shares. None for a root loop or a bare loop.
     handoff: Option<ChildHandoff>,
+    /// Prices and context windows for recorded usage; empty by default, and shared with children.
+    pub(crate) models: ModelCatalog,
     /// The config owner a root saves through and follows. None for a child or a bare loop.
     pub(crate) config: Option<ConfigFollow>,
     /// How a daemon root closes itself. None for every other loop.
@@ -95,6 +98,7 @@ impl<P> Default for LoopWiring<P> {
             rules: LoopRules::None,
             provider_switch: None,
             handoff: None,
+            models: ModelCatalog::empty(),
             config: None,
             close: None,
         }
@@ -144,6 +148,7 @@ pub(crate) async fn agent_task_with_subagents(
     let child_limits = config.limits.clone();
     let child_admission = admission.clone();
     let child_providers = providers.clone();
+    let child_models = config.wiring.models.clone();
     let factory = Box::new(move |delegating_session_id| {
         SubagentCoordinator::new(
             CoordinatorConfig {
@@ -154,6 +159,7 @@ pub(crate) async fn agent_task_with_subagents(
                 admission: child_admission.clone(),
                 max_concurrent: max_children,
                 shell_rules: child_shell_rules.clone(),
+                models: child_models.clone(),
             },
             child_providers.clone(),
             child_feeds.clone(),
@@ -281,6 +287,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
                 rules,
                 provider_switch,
                 handoff,
+                models,
                 config: config_follow,
                 close,
             },
@@ -317,7 +324,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     let mut state = LoopState {
         work: Work::new(scheduler, live.session()),
         saves: SaveQueue::new(config_follow),
-        call: ProviderCall::new(),
+        call: ProviderCall::new(models),
         choice,
         close,
     };
@@ -636,6 +643,7 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
     let tool_names = startup_prompt.tool_names();
     let session_id = live.session().id();
     let settings = state.choice.settings().clone();
+    let model = settings.model.clone();
     let provider = state.choice.provider();
     // The startup owns its provider handle so the call can hold it; the choice swaps in a new
     // handle only while no call is open.
@@ -646,6 +654,7 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
     });
     state.call.start(
         startup,
+        model,
         registry.clone(),
         tool_names,
         tool_limits.clone(),
@@ -967,3 +976,6 @@ mod rule_tests;
 
 #[cfg(test)]
 mod submission_tests;
+
+#[cfg(test)]
+mod usage_tests;

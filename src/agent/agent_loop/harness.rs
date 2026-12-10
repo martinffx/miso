@@ -137,6 +137,7 @@ impl LoopHarness {
             LoopRules::None,
             CallSettings::on_openai(),
             None,
+            ModelCatalog::empty(),
         )
     }
 
@@ -169,6 +170,7 @@ impl LoopHarness {
             LoopRules::None,
             CallSettings::on_openai(),
             None,
+            ModelCatalog::empty(),
         )
     }
 
@@ -208,6 +210,43 @@ impl LoopHarness {
             LoopRules::None,
             settings,
             None,
+            ModelCatalog::empty(),
+        )
+    }
+
+    /// A fresh root loop on `model` that prices usage with `models`.
+    pub(super) fn root_with_models<P, C>(
+        model: crate::config::ModelId,
+        models: ModelCatalog,
+        provider: P,
+        child_provider: Arc<C>,
+    ) -> Self
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let (runtime, session_view) =
+            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let settings = CallSettings {
+            model,
+            ..CallSettings::default()
+        };
+        Self::spawn_root(
+            dir,
+            store,
+            runtime,
+            session_view,
+            provider,
+            child_provider,
+            Vec::new(),
+            Arc::default(),
+            LoopRules::None,
+            settings,
+            None,
+            models,
         )
     }
 
@@ -257,6 +296,7 @@ impl LoopHarness {
             LoopRules::None,
             CallSettings::on_openai(),
             Some(switch),
+            ModelCatalog::empty(),
         )
     }
 
@@ -320,6 +360,7 @@ impl LoopHarness {
             rules,
             CallSettings::on_openai(),
             None,
+            ModelCatalog::empty(),
         )
     }
 
@@ -355,6 +396,7 @@ impl LoopHarness {
             LoopRules::None,
             CallSettings::on_openai(),
             None,
+            ModelCatalog::empty(),
         );
         (harness, faults)
     }
@@ -417,6 +459,7 @@ impl LoopHarness {
             rules,
             CallSettings::on_openai(),
             None,
+            ModelCatalog::empty(),
         )
     }
 
@@ -436,6 +479,7 @@ impl LoopHarness {
         rules: LoopRules,
         settings: CallSettings,
         providers: Option<ProviderSwitch<P>>,
+        models: ModelCatalog,
     ) -> Self
     where
         P: Provider + Send + Sync + 'static,
@@ -465,11 +509,13 @@ impl LoopHarness {
         let factory_catalog = catalog.clone();
         let requested_providers = Arc::new(std::sync::Mutex::new(Vec::new()));
         let requested_log = requested_providers.clone();
+        let child_models = models.clone();
         let mut children = RootSubagents::new(
             root,
             Box::new(move |id| {
                 let child_provider = child_provider.clone();
                 let requested_log = requested_log.clone();
+                let models = child_models.clone();
                 SubagentCoordinator::start_with(
                     CoordinatorConfig {
                         delegating_session_id: id,
@@ -479,6 +525,7 @@ impl LoopHarness {
                         admission: SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
                         max_concurrent: 4,
                         shell_rules: child_shell_rules.clone(),
+                        models,
                     },
                     move |requested| {
                         let provider = child_provider.clone();
@@ -514,6 +561,7 @@ impl LoopHarness {
                 subagents: Some(children),
                 rules,
                 provider_switch: providers,
+                models,
                 ..LoopWiring::default()
             },
             ..LoopConfig::new(input, provider, runtime, Arc::new(registry))
