@@ -89,17 +89,15 @@ impl UiHarness {
         clock: Clock,
         adjust: impl FnOnce(RuntimeOpts<FakeTerminal>) -> RuntimeOpts<FakeTerminal>,
     ) -> Self {
-        let (tx, rx) = crate::ui::store::test_support::command_channel();
         let model = Runtime::new_test(adjust(
             RuntimeOpts::test(UiTheme::default())
                 .with_terminal(terminal)
-                .with_command_sink(tx)
                 .with_clock(clock),
         ))
         .unwrap();
         Self {
+            commands_rx: model.receiver(),
             model,
-            commands_rx: rx,
             root: None,
             sessions: Default::default(),
             bases: Default::default(),
@@ -235,9 +233,7 @@ impl UiHarness {
             item,
             crate::agent::protocol::Reply::Rejected { reason },
         );
-        self.model.read_terminal_size();
-        self.model.observe_agent();
-        self.model.prepare_frame();
+        self.model.observe_sent();
     }
 
     /// Actions sent to the agent loop since the last call, in order.

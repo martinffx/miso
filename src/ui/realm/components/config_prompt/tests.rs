@@ -56,8 +56,8 @@ fn rig(config: Option<ConfigState>) -> Rig {
             .live
             .change(|draft| draft.live_mut().set_config(Arc::new(config)));
     }
-    let (tx, rx) = crate::ui::store::test_support::command_channel();
-    let mut store = AgentStore::new(fixture.view.clone(), tx);
+    let rx = fixture.receiver();
+    let mut store = fixture.store();
     store.pin_root();
     let ui = Shared::<UiStore>::default();
     ui.borrow_mut().dispatch(UiAction::OpenConfig(providers()));

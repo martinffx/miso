@@ -26,12 +26,15 @@ fn composer_beside_modal() -> Composer {
 
 /// A Composer whose Agent takes the Commands it sends, which the test reads from the receiver.
 fn sending_composer() -> (Composer, crate::ui::store::test_support::ActionReceiver) {
-    let (tx, rx) = crate::ui::store::test_support::command_channel();
+    let wire = crate::ui::store::agent::remote::fake::FakeConnection::default();
     let composer = Composer::over(
-        AgentStore::detached().with_sink(tx),
+        crate::ui::store::test_support::detached_over(&wire),
         ComposerStore::new(Arc::default()),
     );
-    (composer, rx)
+    (
+        composer,
+        crate::ui::store::test_support::ActionReceiver::over(wire),
+    )
 }
 
 /// A `sending_composer` over a live root Session, so Commands go to a real root id.
@@ -41,8 +44,8 @@ fn rooted_sending_composer() -> (
     crate::ui::store::test_support::LiveFixture,
 ) {
     let fixture = crate::ui::store::test_support::LiveFixture::new();
-    let (tx, rx) = crate::ui::store::test_support::command_channel();
-    let mut store = AgentStore::new(fixture.view.clone(), tx);
+    let rx = fixture.receiver();
+    let mut store = fixture.store();
     store.pin_root();
     let composer = Composer::over(store, ComposerStore::new(Arc::default()));
     (composer, rx, fixture)
@@ -59,7 +62,10 @@ fn skill_composer() -> Composer {
             ("focus", "argument-hint: \"<path>\\e[31m\\nfocus\"\n"),
         ],
     );
-    Composer::over(AgentStore::detached(), ComposerStore::new(Arc::new(skills)))
+    Composer::over(
+        crate::ui::store::test_support::detached(),
+        ComposerStore::new(Arc::new(skills)),
+    )
 }
 
 /// The draft the Composer Store holds.

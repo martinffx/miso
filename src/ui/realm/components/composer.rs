@@ -128,7 +128,10 @@ impl Composer {
     /// A Composer over stores with no Agent behind them, for tests.
     #[cfg(test)]
     pub(crate) fn detached() -> Self {
-        Self::over(AgentStore::detached(), ComposerStore::new(Arc::default()))
+        Self::over(
+            crate::ui::store::test_support::detached(),
+            ComposerStore::new(Arc::default()),
+        )
     }
 
     /// A Composer over `agent` and `store` with fresh UI and turn state, for tests.

@@ -60,7 +60,6 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     use crate::agent::types::RunOutcome;
     use ratatui::style::{Color, Modifier};
     use tuirealm::event::Key;
-    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let clock = FakeClock::new();
     let mut model = Runtime::new_test(
         RuntimeOpts::test(UiTheme::default())
@@ -68,10 +67,10 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
             .with_terminal(FakeTerminal {
                 screen_height: Some(24),
                 ..Default::default()
-            })
-            .with_command_sink(tx),
+            }),
     )
     .unwrap();
+    let mut rx = model.receiver();
     let mut root = Session::new();
     // A streaming root prevents the compact result from entering scrollback yet.
     root.turns_mut_for_test()

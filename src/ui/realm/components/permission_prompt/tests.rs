@@ -97,12 +97,12 @@ fn waiting_undrawn(calls: &[ApprovalCall]) -> Waiting {
         assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
     }
     session.set_id_for_test(live.live.session().id());
-    let (tx, commands) = crate::ui::store::test_support::command_channel();
-    let mut store = AgentStore::new(live.view.clone(), tx);
     let mut live = live;
     if !calls.is_empty() {
-        live.live.edit_for_test(|root| *root = session);
+        live.edit(|root| *root = session);
     }
+    let commands = live.receiver();
+    let mut store = live.store();
     store.pin_root();
     store.observe_prompts();
     let agent = Shared::new(store);
@@ -143,12 +143,13 @@ impl Waiting {
 
     /// The Agent lists `children` in the root's live state; the store reads what waits.
     fn publish_children(&mut self, children: Vec<Session>) {
-        self.live.live.edit_for_test(|root| {
+        self.live.edit(|root| {
             for child in children {
                 root.live_mut().put_child(child);
             }
         });
         let mut agent = self.agent.borrow_mut();
+        agent.drain_inbound();
         agent.pin_root();
         agent.observe_children();
         agent.observe_prompts();
@@ -538,8 +539,9 @@ fn j_and_k_are_not_bound() {
 
 /// The Agent publishes the same waiting calls again, and the store reads them.
 fn republish(waiting: &mut Waiting) {
-    waiting.live.live.edit_for_test(|_| {});
+    waiting.live.edit(|_| {});
     let mut agent = waiting.agent.borrow_mut();
+    agent.drain_inbound();
     agent.pin_root();
     let before = prompt_head(agent.state());
     agent.observe_prompts();

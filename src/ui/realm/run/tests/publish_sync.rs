@@ -18,12 +18,20 @@ fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer(
     model.publish(Session::default());
     let id = submit_pasted(&mut model, &mut rx, "/clear");
 
+    // The Daemon seats this Client on a fresh root and answers the attach with its Snapshot.
     let fresh = Session::default();
-    model.publish_unsynced(fresh.clone());
     rx.reply_to_submission(
         id,
-        crate::ui::store::test_support::accepted(Outcome::NewSession { session_id: None }),
+        crate::ui::store::test_support::accepted(Outcome::NewSession {
+            session_id: Some(fresh.id()),
+        }),
     );
+    let publisher = model.publisher.as_mut().unwrap();
+    publisher
+        .live
+        .edit_for_test(|current| current.live_mut().reset_for_new_session());
+    publisher.publish(&fresh);
+    model.agent.borrow_mut().drain_inbound();
     model.observe_session();
 
     assert_eq!(model.composer_text(), "");

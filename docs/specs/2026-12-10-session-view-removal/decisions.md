@@ -56,3 +56,15 @@ contradiction, the answer adopted, and why it stays inside the approved design a
   for a child a closed Feed means the child ended — so it needs its own design.
 - **Why in bounds:** P2 is test-only; the bug is pre-existing on main, reachable only after a
   disk write failure, and the human asked to take the recommended option for blockers.
+
+## D6 — T8: delete the test-only in-process helpers T8 leaves dead, rather than allow dead code
+
+- **Contradiction:** once T8 moves every UI test onto the Remote fixture, the cfg(test)
+  `AgentStore::with_sink` / `attach_view` (src/ui/store/agent.rs) and the fixture's
+  `command_channel`, `Source::Channel` and `LiveFixture.view` have no users, so
+  `clippy -D warnings` fails. The plan leaves their deletion to T9.
+- **Adopted (recommended):** T8 deletes those test-only items now instead of adding
+  `#[allow(dead_code)]`; T9 still deletes the production transport (`Transport::InProcess`,
+  `AgentStore::new`, `AgentCommandSink`) and the remaining in-process test that exercises it.
+- **Why in bounds:** pure deletion of code T9 already deletes; no behaviour change; avoids
+  lint suppressions.

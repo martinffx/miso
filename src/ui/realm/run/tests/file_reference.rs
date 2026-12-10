@@ -2,12 +2,11 @@ use super::*;
 
 #[test]
 fn selecting_file_reference_replaces_active_token_without_submitting() {
-    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let temp = TempDir::new().unwrap();
     write_file(temp.path(), "src/main.rs");
     let clock = FakeClock::new();
     let mut model = Runtime::<FakeTerminal>::new_test(RuntimeOpts {
-        agent: AgentStore::detached().with_sink(tx),
+        agent: crate::ui::store::test_support::detached(),
         clock: clock.clock(),
         terminal: Some(FakeTerminal {
             screen_height: Some(24),
@@ -21,6 +20,7 @@ fn selecting_file_reference_replaces_active_token_without_submitting() {
         },
     })
     .unwrap();
+    let mut rx = model.receiver();
 
     type_text(&mut model, "@sr");
     finish_file_search(&mut model, &["src/main.rs"]);

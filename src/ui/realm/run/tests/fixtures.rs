@@ -192,16 +192,14 @@ pub(super) fn sink_model() -> (
     Runtime<FakeTerminal>,
     crate::ui::store::test_support::ActionReceiver,
 ) {
-    let (tx, rx) = crate::ui::store::test_support::command_channel();
     let model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme())
-            .with_command_sink(tx)
-            .with_terminal(FakeTerminal {
-                screen_height: Some(24),
-                ..Default::default()
-            }),
+        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
     )
     .unwrap();
+    let rx = model.receiver();
     (model, rx)
 }
 
@@ -297,29 +295,49 @@ pub(super) fn git_snapshot(
     }
 }
 
-/// Wait for one background message (a finished probe) and feed it to the model.
-pub(super) fn deliver_background_message<T: MisoTerminal>(model: &mut Runtime<T>) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let msg = loop {
-        match model.background_rx.try_recv() {
-            Ok(msg) => break msg,
-            Err(_) => {
-                assert!(Instant::now() < deadline, "the probe never reported");
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-    };
-    model.handle_event(vec![msg]);
+/// The Git probes the Runtime asked the Agent for, oldest first.
+pub(super) fn git_probes<T: MisoTerminal>(
+    model: &Runtime<T>,
+) -> Vec<crate::protocol::ClientMessage> {
+    model
+        .publisher
+        .as_ref()
+        .expect("test model has a publisher")
+        .wire
+        .sent()
+        .into_iter()
+        .filter(|message| matches!(message.call, crate::protocol::ClientCall::Git(_)))
+        .collect()
 }
 
-pub(super) fn counting_probe(
-    calls: Arc<std::sync::atomic::AtomicUsize>,
+/// The Agent has answered the latest probe with `snapshot` (none: it failed or timed out), which
+/// arrives at the next drain.
+pub(super) fn git_answers<T: MisoTerminal>(
+    model: &Runtime<T>,
     snapshot: Option<crate::ui::views::footer::GitSnapshot>,
-) -> GitProbeFn {
-    Arc::new(move |_root, _timeout| {
-        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        snapshot.clone()
-    })
+) {
+    let call = git_probes(model).pop().expect("a probe was asked for");
+    model
+        .publisher
+        .as_ref()
+        .expect("test model has a publisher")
+        .wire
+        .arrive(crate::client::Inbound::Message(
+            crate::protocol::ServerMessage::Result {
+                id: call.id,
+                result: crate::protocol::ServerResult::Git(snapshot),
+            },
+        ));
+}
+
+/// The Agent answers the latest probe with `snapshot`, and the Runtime takes the answer in.
+pub(super) fn answer_git<T: MisoTerminal>(
+    model: &mut Runtime<T>,
+    snapshot: Option<crate::ui::views::footer::GitSnapshot>,
+) {
+    git_answers(model, snapshot);
+    model.agent.borrow_mut().drain_inbound();
+    model.take_daemon_git();
 }
 
 pub(super) fn idle_model() -> Runtime<RealmTerminal> {
@@ -382,16 +400,14 @@ pub(super) fn drained_model() -> (
     Runtime<FakeTerminal>,
     crate::ui::store::test_support::ActionReceiver,
 ) {
-    let (tx, rx) = crate::ui::store::test_support::command_channel();
     let model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme())
-            .with_command_sink(tx)
-            .with_terminal(FakeTerminal {
-                screen_height: Some(24),
-                ..Default::default()
-            }),
+        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
     )
     .unwrap();
+    let rx = model.receiver();
     (model, rx)
 }
 
@@ -407,6 +423,16 @@ pub(super) fn publish_unrelated_change<T: MisoTerminal>(model: &mut Runtime<T>) 
             },
         )
     });
+}
+
+/// Rejects a user turn `text` back to the user, leaving it a Pending Restoration.
+pub(super) fn restored_turn(session: &mut Session, text: &str) -> crate::agent::types::TurnId {
+    let id = apply_decider(session, |s| {
+        s.create_pending_user_turn(UserMessage::new(text))
+    })
+    .unwrap();
+    apply_decider(session, |s| s.reject_user_turn(id)).unwrap();
+    id
 }
 
 pub(super) fn append_assistant_turn<T: MisoTerminal>(model: &mut Runtime<T>, text: &str) {

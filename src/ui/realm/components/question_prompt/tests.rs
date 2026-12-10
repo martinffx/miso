@@ -66,8 +66,8 @@ fn asking_undrawn(count: usize) -> Asking {
 /// As `asking_undrawn`, over `session`.
 fn asking_over(session: Session) -> Asking {
     let live = LiveFixture::new();
-    let (tx, commands) = crate::ui::store::test_support::command_channel();
-    let agent = Shared::new(AgentStore::new(live.view.clone(), tx));
+    let commands = live.receiver();
+    let agent = Shared::new(live.store());
     let ui = Shared::<UiStore>::default();
     let prompt = QuestionPrompt::new(
         agent.clone(),
@@ -90,8 +90,14 @@ fn asking_over(session: Session) -> Asking {
 impl Asking {
     /// The Agent publishes `session`; the store reads what waits.
     fn publish(&mut self, session: Session) {
-        self.live.live.edit_for_test(|root| *root = session);
+        if session.id() == self.live.live.session().id() {
+            self.live.edit(|root| *root = session);
+        } else {
+            // Another root: the Client is seated on it, as `/clear` does.
+            self.live.seat_on(&session);
+        }
         let mut agent = self.agent.borrow_mut();
+        agent.drain_inbound();
         agent.pin_root();
         agent.observe_prompts();
     }
@@ -565,11 +571,8 @@ fn a_reply_that_fails_again_with_the_same_text_shows_it_again() {
 #[test]
 fn a_reply_that_cannot_reach_the_agent_is_offered_again_with_its_error() {
     let mut asking = asking(1);
-    // The Agent's receiver is gone: the store reports the reply failed.
-    drop(std::mem::replace(
-        &mut asking.commands,
-        crate::ui::store::test_support::command_channel().1,
-    ));
+    // The connection to the Agent is gone: the store reports the reply failed.
+    crate::ui::store::test_support::disconnect(&asking.live.wire, &mut asking.agent.borrow_mut());
     answer_both(&mut asking.prompt);
     let rows = draw(&mut asking.prompt, 80, 24);
     assert!(shows(&rows, "agent command channel closed"), "{rows:#?}");
@@ -579,10 +582,7 @@ fn a_reply_that_cannot_reach_the_agent_is_offered_again_with_its_error() {
 fn a_decline_that_cannot_reach_the_agent_hides_the_question_and_shows_the_error_summary() {
     use crate::ui::store::turn::TurnSummary;
     let mut asking = asking(1);
-    drop(std::mem::replace(
-        &mut asking.commands,
-        crate::ui::store::test_support::command_channel().1,
-    ));
+    crate::ui::store::test_support::disconnect(&asking.live.wire, &mut asking.agent.borrow_mut());
     tap(&mut asking.prompt, Key::Esc);
 
     assert_eq!(

@@ -77,23 +77,14 @@ fn submit_draft(
     submission_id
 }
 
-fn reject_restored_user_turn(session: &mut Session, text: &str) {
-    let turn_id = apply_decider(session, |s| {
-        s.create_pending_user_turn(UserMessage::new(text))
-    })
-    .unwrap();
-    apply_decider(session, |s| s.reject_user_turn(turn_id)).unwrap();
-}
-
 fn sink_realm_model() -> (
     Runtime<RealmTerminal>,
     crate::ui::store::test_support::ActionReceiver,
 ) {
-    let (tx, rx) = crate::ui::store::test_support::command_channel();
-    let model = Runtime::<RealmTerminal>::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
-    )
-    .unwrap();
+    let model =
+        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+    let rx = model.receiver();
     (model, rx)
 }
 
@@ -102,7 +93,7 @@ fn restorations_appear_in_the_publish_that_rejects_the_submission() {
     let (mut model, mut rx) = sink_realm_model();
     let id = submit_draft(&mut model, &mut rx, "new draft");
 
-    model.update_published_unsynced(|session| reject_restored_user_turn(session, "restored"));
+    model.restores_unsynced(&mut rx, "restored");
     model.reject_submission(&rx, id, crate::agent::types::event::Rejection::NotIdle);
 
     assert_eq!(model.composer_text(), "restored\n\nnew draft");
@@ -116,10 +107,10 @@ fn restorations_appear_in_the_publish_that_rejects_the_submission() {
 fn a_batch_buffered_across_the_wait_lands_behind_the_batch_of_the_settling_publish() {
     let (mut model, mut rx) = sink_realm_model();
     let id = submit_draft(&mut model, &mut rx, "draft");
-    model.update_published(|session| reject_restored_user_turn(session, "A"));
+    model.restores(&mut rx, "A");
     assert_eq!(model.composer_text(), "draft");
 
-    model.update_published_unsynced(|session| reject_restored_user_turn(session, "B"));
+    model.restores_unsynced(&mut rx, "B");
     model.reject_submission(&rx, id, crate::agent::types::event::Rejection::NotIdle);
 
     assert_eq!(model.composer_text(), "B\n\nA\n\ndraft");
@@ -127,37 +118,27 @@ fn a_batch_buffered_across_the_wait_lands_behind_the_batch_of_the_settling_publi
 
 #[test]
 fn a_plain_end_of_work_probes_git_once() {
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (model, _rx) = drained_model();
-    let mut model = model.with_git_probe(counting_probe(
-        calls.clone(),
-        Some(git_snapshot(Some("feature"), Some((2, 0)))),
-    ));
+    let (mut model, _rx) = drained_model();
     model.publish(streaming_root());
     replace_turns(
         &mut model,
         vec![assistant_turn("par", TurnStatus::Finalized)],
     );
-    deliver_background_message(&mut model);
+    answer_git(
+        &mut model,
+        Some(git_snapshot(Some("feature"), Some((2, 0)))),
+    );
     // Later publishes that leave the work ended probe nothing more.
     append_assistant_turn(&mut model, "next");
-    std::thread::sleep(Duration::from_millis(100));
 
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert!(model.background_rx.is_empty());
+    assert_eq!(git_probes(&model).len(), 1);
 }
 
 #[test]
 fn work_ending_under_a_shown_error_still_probes_git() {
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (model, _rx) = drained_model();
-    let mut model = model.with_git_probe(counting_probe(
-        calls.clone(),
-        Some(git_snapshot(Some("feature"), Some((2, 0)))),
-    ));
-    let probes = || calls.load(std::sync::atomic::Ordering::SeqCst);
+    let (mut model, _rx) = drained_model();
     model.publish(streaming_root());
-    assert_eq!(probes(), 0);
+    assert_eq!(git_probes(&model).len(), 0);
 
     // An error is shown over work that goes on: the shown turn stops being active.
     model.update_published(|session| {
@@ -165,8 +146,11 @@ fn work_ending_under_a_shown_error_still_probes_git() {
             .live_mut()
             .set_error(crate::agent::protocol::AgentError::Other("boom".into()))
     });
-    deliver_background_message(&mut model);
-    assert_eq!(probes(), 1);
+    answer_git(
+        &mut model,
+        Some(git_snapshot(Some("feature"), Some((2, 0)))),
+    );
+    assert_eq!(git_probes(&model).len(), 1);
 
     model.update_published(|session| {
         session
@@ -183,10 +167,12 @@ fn work_ending_under_a_shown_error_still_probes_git() {
             assistant_turn("more", TurnStatus::Finalized),
         ],
     );
-    deliver_background_message(&mut model);
-    std::thread::sleep(Duration::from_millis(100));
+    answer_git(
+        &mut model,
+        Some(git_snapshot(Some("feature"), Some((2, 0)))),
+    );
 
-    assert_eq!(probes(), 2);
+    assert_eq!(git_probes(&model).len(), 2);
     assert_eq!(activity_text(&model), "error: boom");
 }
 
@@ -420,6 +406,9 @@ fn the_prompt_gets_the_rows_it_wants() {
 fn ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change() {
     let (mut model, _rx) = drained_model();
     model.publish(streaming_root());
+    let child = viewport_child(model.root().as_ref().unwrap(), "Reviewer");
+    let child_id = child.id();
+    model.publish_child(child);
     model.update_published(|session| {
         session
             .live_mut()
@@ -431,7 +420,10 @@ fn ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change() {
     assert_eq!(activity_text(&model), "interrupted");
 
     // A child's progress is no turn input: the interruption stays.
-    model.publish_child(Session::default());
+    model.child_progress(
+        child_id,
+        crate::agent::types::LiveChange::Mode("plan".into()),
+    );
     assert_eq!(activity_text(&model), "interrupted");
 
     // A turn input moves: the live error is shown again.
@@ -470,11 +462,7 @@ fn a_local_built_in_dismisses_the_shown_error_until_a_new_one_arrives() {
     assert_ne!(activity_text(&model), "error: boom");
 
     // The turn moves on while the same error stays on the Session: it is not shown again.
-    model.update_published(|session| {
-        session
-            .turns_mut_for_test()
-            .push(assistant_turn("more", TurnStatus::Streaming))
-    });
+    model.streams("more");
     assert_ne!(activity_text(&model), "error: boom");
 
     model.update_published(|session| {

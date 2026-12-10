@@ -3,7 +3,10 @@ use crate::agent::protocol::Action;
 use tuirealm::event::{KeyEvent, KeyModifiers};
 
 fn inspector() -> AgentInspector {
-    AgentInspector::new(Shared::new(AgentStore::detached()), Shared::default())
+    AgentInspector::new(
+        Shared::new(crate::ui::store::test_support::detached()),
+        Shared::default(),
+    )
 }
 
 fn key(code: Key) -> Event<NoUserEvent> {
@@ -65,8 +68,7 @@ fn closing_and_opening_the_same_child_again_starts_the_scroll_afresh() {
     use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
 
     let mut fixture = LiveFixture::new();
-    let (tx, _rx) = crate::ui::store::test_support::command_channel();
-    let mut agent = AgentStore::new(fixture.view.clone(), tx);
+    let mut agent = fixture.store();
     let mut child = child_with_outcome(fixture.live.session(), "general", None);
     let text = (0..200)
         .map(|n| format!("row-{n}"))
@@ -113,8 +115,8 @@ fn with_siblings() -> (
 ) {
     use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
     let mut fixture = LiveFixture::new();
-    let (tx, rx) = crate::ui::store::test_support::command_channel();
-    let mut agent = AgentStore::new(fixture.view.clone(), tx);
+    let rx = fixture.receiver();
+    let mut agent = fixture.store();
     let first = child_with_outcome(fixture.live.session(), "first-agent", None);
     let second = child_with_outcome(fixture.live.session(), "second-agent", None);
     publish_child(&mut fixture, &mut agent, first.clone());
@@ -270,8 +272,7 @@ impl Viewer {
 
 fn viewer() -> Viewer {
     let fixture = crate::ui::store::test_support::LiveFixture::new();
-    let (tx, _rx) = crate::ui::store::test_support::command_channel();
-    let agent = Shared::new(AgentStore::new(fixture.view.clone(), tx));
+    let agent = Shared::new(fixture.store());
     let ui = Shared::<UiStore>::default();
     Viewer {
         inspector: AgentInspector::new(agent.clone(), ui.clone()),
@@ -373,10 +374,8 @@ fn a_child_publish_updates_the_transcript_but_a_root_only_publish_does_not() {
     assert!(shows(&before, "first line 1") && !shows(&before, "later line 1"));
 
     // A publish that touches only the root changes nothing on screen.
-    viewer
-        .fixture
-        .live
-        .edit_for_test(|root| root.live_mut().set_mode("plan"));
+    viewer.fixture.edit(|root| root.live_mut().set_mode("plan"));
+    viewer.agent.borrow_mut().drain_inbound();
     viewer.agent.borrow_mut().pin_root();
     assert_eq!(viewer.body(12), before);
 

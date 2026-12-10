@@ -134,9 +134,9 @@ mod tests {
         let mut fixture = LiveFixture::new();
         let mut session = fixture.live.session().clone();
         apply_model(&mut session, "openai/current".parse().unwrap());
-        fixture.live.publish_for_test(&session);
-        let (tx, rx) = crate::ui::store::test_support::command_channel();
-        let mut store = AgentStore::new(fixture.view.clone(), tx);
+        fixture.publish(&session);
+        let rx = fixture.receiver();
+        let mut store = fixture.store();
         store.pin_root();
         Agent {
             store: Shared::new(store),
@@ -166,8 +166,10 @@ mod tests {
             call.cost = CallCost::Billed(billed);
             let mut session = self._fixture.live.session().clone();
             apply_certain_decider(&mut session, |session| session.record_usage(call));
-            self._fixture.live.publish_for_test(&session);
-            self.store.borrow_mut().pin_root();
+            self._fixture.publish(&session);
+            let mut store = self.store.borrow_mut();
+            store.drain_inbound();
+            store.pin_root();
         }
     }
 
@@ -316,19 +318,20 @@ mod tests {
     }
 
     #[test]
-    fn the_startup_model_shows_until_a_session_or_a_pending_model_has_one() {
+    fn a_client_shows_the_model_its_session_carries_never_the_startup_name() {
+        // A Client always attaches to a Session, so the startup name is never consulted.
         let mut bar = StatusBar::new(
-            Shared::new(AgentStore::detached()),
+            agent().store,
             Shared::new(UiStore::default()),
             "startup".into(),
         );
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 1)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 1)).unwrap();
         terminal
             .draw(|frame| bar.view(frame, frame.area()))
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
-        let text: String = (0..20).map(|x| buffer[(x, 0)].symbol()).collect();
-        assert_eq!(text.trim_end(), "  Model: startup");
+        let text: String = (0..40).map(|x| buffer[(x, 0)].symbol()).collect();
+        assert_eq!(text.trim_end(), "  Model: openai/current");
     }
 }

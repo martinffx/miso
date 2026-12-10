@@ -63,16 +63,35 @@ fn a_result_that_arrives_after_typing_ranks_with_the_typed_query() {
 
 #[test]
 fn a_superseded_search_is_ignored_and_the_picker_stays_open() {
-    let mut fixture = fixture();
+    use crate::protocol::{ClientCall, ServerMessage, ServerResult};
+    let live = crate::ui::store::test_support::LiveFixture::new();
+    let mut fixture = fixture_over(live.store(), live.receiver());
     fixture.opens_files_after("");
-    let stale = fixture.picker.search_generation() - 1;
+    fixture.forwards(PickerKey::Close);
+    fixture.opens_files_after("");
+    let asked: Vec<_> = live
+        .wire
+        .sent()
+        .into_iter()
+        .filter(|message| matches!(message.call, ClientCall::Files(_)))
+        .collect();
+    assert_eq!(asked.len(), 2, "each opening asked the Daemon");
+    let answer = |fixture: &mut Fixture, call: &crate::protocol::ClientMessage, path: &str| {
+        live.wire
+            .arrive(crate::client::Inbound::Message(ServerMessage::Result {
+                id: call.id,
+                result: ServerResult::Files(vec![FileReference::from_path(path)]),
+            }));
+        fixture.agent.borrow_mut().drain_inbound();
+        fixture.event();
+    };
 
-    fixture.finds(stale, &["old.rs"]);
+    answer(&mut fixture, &asked[0], "old.rs");
 
     let rows = fixture.drawn();
     assert!(!rows.contains("old.rs"), "{rows}");
     assert!(rows.contains("scanning files"), "{rows}");
-    fixture.finds_latest(&["new.rs"]);
+    answer(&mut fixture, &asked[1], "new.rs");
     assert!(fixture.drawn().contains("new.rs"));
 }
 
@@ -333,7 +352,7 @@ fn behind_the_daemon_the_picker_shows_the_ranked_files_the_daemon_sent() {
         live: Vec::new(),
         children: Vec::new(),
     };
-    let (_, sent) = crate::ui::store::test_support::command_channel();
+    let sent = crate::ui::store::test_support::ActionReceiver::over(wire.clone());
     let mut fixture = fixture_over(
         AgentStore::remote(Box::new(wire.clone()), open, snapshot),
         sent,

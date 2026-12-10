@@ -34,7 +34,7 @@ fn a_frame_folds_what_the_daemon_sent_into_the_session_it_shows() {
         ..Default::default()
     });
     opts.agent = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
-    let mut runtime = Runtime::new_test(opts).unwrap();
+    let mut runtime = Runtime::new_test_over(opts).unwrap();
 
     runtime.draw();
     assert_eq!(mode(&runtime.agent.borrow(), "startup"), "startup");
@@ -70,7 +70,7 @@ fn runtime_over(root: Session) -> (Runtime<FakeTerminal>, FakeConnection) {
         ..Default::default()
     });
     opts.agent = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
-    (Runtime::new_test(opts).unwrap(), wire)
+    (Runtime::new_test_over(opts).unwrap(), wire)
 }
 
 fn screen(runtime: &Runtime<FakeTerminal>) -> String {

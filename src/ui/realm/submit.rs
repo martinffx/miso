@@ -134,17 +134,29 @@ mod tests {
         ui: Shared<UiStore>,
         turn: Shared<SessionTurnMemo>,
         composer: Shared<ComposerStore>,
+        wire: crate::ui::store::agent::remote::fake::FakeConnection,
+    }
+
+    impl Stores {
+        /// The connection to the Agent drops and cannot be made again.
+        fn disconnect(&self) {
+            crate::ui::store::test_support::disconnect(&self.wire, &mut self.agent.borrow_mut());
+        }
     }
 
     fn stores() -> (Stores, crate::ui::store::test_support::ActionReceiver) {
-        let (tx, rx) = crate::ui::store::test_support::command_channel();
+        let wire = crate::ui::store::agent::remote::fake::FakeConnection::default();
         let stores = Stores {
-            agent: Shared::new(AgentStore::detached().with_sink(tx)),
+            agent: Shared::new(crate::ui::store::test_support::detached_over(&wire)),
             ui: Shared::default(),
             turn: Shared::default(),
             composer: Shared::new(ComposerStore::new(std::sync::Arc::default())),
+            wire: wire.clone(),
         };
-        (stores, rx)
+        (
+            stores,
+            crate::ui::store::test_support::ActionReceiver::over(wire),
+        )
     }
 
     fn send(stores: &Stores, text: &str) -> bool {
@@ -174,8 +186,8 @@ mod tests {
 
     #[test]
     fn a_closed_channel_sends_nothing_awaits_nothing_and_says_so() {
-        let (stores, rx) = stores();
-        drop(rx);
+        let (stores, _rx) = stores();
+        stores.disconnect();
 
         assert!(!send(&stores, "hello"));
 
@@ -190,8 +202,8 @@ mod tests {
 
     #[test]
     fn quit_quits_locally_when_the_channel_is_closed_or_the_agent_is_gone() {
-        let (closed, rx) = stores();
-        drop(rx);
+        let (closed, _rx) = stores();
+        closed.disconnect();
         assert!(!send(&closed, "/quit"));
         assert!(closed.ui.borrow().select(quit));
 

@@ -257,28 +257,37 @@ mod tests {
         checklist: Checklist,
         ui: Shared<UiStore>,
         live: LiveFixture,
+        agent: Shared<AgentStore>,
     }
 
     impl Fixture {
         fn new(todos: Vec<TodoItem>) -> Self {
             let live = LiveFixture::new();
-            let (sink, _rx) = crate::ui::store::test_support::command_channel();
-            let agent = Shared::new(AgentStore::new(live.view.clone(), sink));
+            let agent = Shared::new(live.store());
             let ui = Shared::<UiStore>::default();
-            let checklist = Checklist::new(agent, ui.clone());
+            let checklist = Checklist::new(agent.clone(), ui.clone());
             let mut fixture = Self {
                 checklist,
                 ui,
                 live,
+                agent,
             };
             fixture.set_todos(todos);
             fixture
         }
 
+        /// The store folds what the Agent sent and the next frame pins it.
+        fn sync(&self) {
+            let mut agent = self.agent.borrow_mut();
+            agent.drain_inbound();
+            agent.pin_root();
+        }
+
         fn set_todos(&mut self, todos: Vec<TodoItem>) {
             let mut next = self.live.live.session().clone();
             *next.todos_mut_for_test() = todos.into_iter().collect();
-            self.live.live.replace_session_for_test(&next);
+            self.live.replace(&next);
+            self.sync();
         }
 
         fn toggle(&mut self) {
@@ -493,7 +502,7 @@ mod tests {
 
     /// Settles a `todo` call whose snapshot equals the current todos: an identical replacement.
     fn settle_identical_replacement(fixture: &mut Fixture, settle: bool) {
-        fixture.live.live.edit_for_test(|session| {
+        fixture.live.edit(|session| {
             apply_start_assistant_turn(session).unwrap();
             let snapshot = serde_json::json!({"todos": session.todos()});
             let id = apply_decider(session, |s| {
@@ -525,6 +534,7 @@ mod tests {
                 .unwrap();
             }
         });
+        fixture.sync();
     }
 
     fn paged_fixture() -> Fixture {
@@ -554,9 +564,10 @@ mod tests {
         assert_eq!(fixture.rows(30, 3)[1], "○ t0");
         fixture.page(true);
         assert_eq!(fixture.rows(30, 3)[1], "○ t2");
-        fixture.live.live.edit_for_test(|session| {
+        fixture.live.edit(|session| {
             apply_response_text(session, "continuation").unwrap();
         });
+        fixture.sync();
         assert_eq!(fixture.rows(30, 3)[1], "○ t2");
     }
 }
