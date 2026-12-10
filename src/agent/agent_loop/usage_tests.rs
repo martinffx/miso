@@ -2,7 +2,7 @@
 //! and that it never disturbs the delivery of child results.
 use super::harness::{ChannelProvider, LoopHarness, seed};
 use super::provider_switch_tests::{model, submit};
-use super::root_subagent_tests::terminal_child;
+use super::root_subagent_tests::{RootProvider, terminal_child};
 use super::*;
 use crate::agent::types::event::SessionEvent;
 use crate::agent::types::{CallCost, CallUsage, ContextFill, RunOutcome, SessionUsage};
@@ -282,6 +282,63 @@ async fn a_childs_usage_reaches_the_roots_totals_after_import() {
             cost: MicroUsd(100_000),
             cost_incomplete: false,
             last_call: None,
+        }
+    );
+}
+
+/// A child provider whose one call reports `usage` and finishes.
+struct UsageChild(ProviderEvent);
+impl Provider for UsageChild {
+    async fn stream(
+        &self,
+        _: uuid::Uuid,
+        _: &crate::agent::projection::PromptProjection,
+        _: &CallSettings,
+    ) -> std::pin::Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        Box::pin(futures::stream::iter(vec![
+            ProviderEvent::TextDelta("done".into()),
+            self.0.clone(),
+            done(),
+        ]))
+    }
+}
+
+#[tokio::test]
+async fn a_launched_childs_priced_usage_reaches_the_roots_totals() {
+    let mut harness = LoopHarness::root_with_models(
+        model("openai/gpt-test"),
+        catalog(),
+        RootProvider(std::sync::atomic::AtomicUsize::new(0), false),
+        Arc::new(UsageChild(usage_event(tokens(1000, 400, 100), None))),
+    );
+    submit(&harness, "delegate");
+
+    // 600 fresh at 2 + 400 cached at 0.5 + 100 output at 8 micro-USD per token.
+    let session = harness
+        .session_until(|session| !session.usage().is_empty())
+        .await;
+    assert_eq!(
+        *session.usage(),
+        SessionUsage {
+            tokens: tokens(1000, 400, 100),
+            cost: MicroUsd(2200),
+            cost_incomplete: false,
+            last_call: None,
+        }
+    );
+
+    let children = harness.store.children(harness.root).unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(
+        *children[0].session.usage(),
+        SessionUsage {
+            tokens: tokens(1000, 400, 100),
+            cost: MicroUsd(2200),
+            cost_incomplete: false,
+            last_call: Some(ContextFill {
+                used: 1100,
+                window: Some(400_000)
+            }),
         }
     );
 }

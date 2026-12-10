@@ -388,12 +388,13 @@ fn files_are_private_in_private_directories_and_a_symlinked_log_is_refused() {
     assert!(read_log(&link).is_err());
 }
 
-const V5_FIXTURES: [&str; 5] = [
+const V5_FIXTURES: [&str; 6] = [
     include_str!("fixtures/minimal_root_session.json"),
     include_str!("fixtures/root_session_with_turns.json"),
     include_str!("fixtures/delegated_child_session.json"),
     include_str!("fixtures/root_session_with_shell_rules.json"),
     include_str!("fixtures/root_session_with_model.json"),
+    include_str!("fixtures/root_session_with_usage.json"),
 ];
 const V4_FIXTURE: &str = include_str!("fixtures/v4_root_session.json");
 
