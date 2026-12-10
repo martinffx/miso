@@ -17,6 +17,7 @@
 //! unreadable line into a `Fault`.
 
 mod codec;
+mod encode;
 mod error;
 mod message;
 
@@ -30,6 +31,7 @@ pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BU
 pub const MIN_SUPPORTED: &str = "0.1.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, Writer};
+pub(crate) use encode::{Unfollowable, live_changes, progress};
 pub use error::{Fault, RpcError, ServerError};
 pub use message::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, FilesParams, GitParams,

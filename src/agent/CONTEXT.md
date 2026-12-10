@@ -229,6 +229,10 @@ _Avoid_: Subscription, stream (a provider's).
 A Session as of its last written line, which a follower starts from before the Feed's next updates; on the Protocol it also carries the live state as Live Changes and a Snapshot of each child it lists.
 _Avoid_: dump, copy.
 
+**Replica**:
+A follower's copy of a Session, built from a Snapshot and folded from the Session Updates of its Feed. It stays equal to the Session it follows, or is told to attach again for a Snapshot.
+_Avoid_: Session View, mirror, cache.
+
 **Config Owner**:
 The Host's single holder of the published config, replaced by a save from any root Session.
 _Avoid_: Config cache, per-Session config.

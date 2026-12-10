@@ -22,13 +22,13 @@ use std::pin::Pin;
 use futures::stream::{FuturesUnordered, StreamExt};
 use uuid::Uuid;
 
-use super::attach::{attach_snapshot, live_changes, progress};
+use super::attach::attach_snapshot;
 use super::read::{finished_lines, finished_session, take_start};
 use crate::agent::live_session::attach::{
     Attachment, ChildFeeds, FeedHandle, Lagged, SessionUpdate, Start,
 };
 use crate::agent::types::{LiveChange, Session};
-use crate::protocol::{ChildSnapshot, RpcError, ServerMessage, Update};
+use crate::protocol::{ChildSnapshot, RpcError, ServerMessage, Update, live_changes, progress};
 use crate::session_store::SessionStore;
 use crate::session_store::log::LogLine;
 
@@ -175,7 +175,7 @@ impl Follow {
         }
         let message = ServerMessage::SessionUpdate {
             session_id: id,
-            update: wire(update),
+            update: update.into(),
         };
         match ended.filter(|child| self.running.contains(child)) {
             // The child's last updates are queued ahead of this one: its reads send them until
@@ -323,14 +323,6 @@ async fn catch_up(
             tracing::warn!(%child, %error, "could not read a finished child's log");
             None
         }
-    }
-}
-
-fn wire(update: SessionUpdate) -> Update {
-    match update {
-        SessionUpdate::Committed(lines) => Update::Committed { lines },
-        SessionUpdate::Delta { after_seq, delta } => Update::Delta { after_seq, delta },
-        SessionUpdate::Live { after_seq, change } => Update::Live { after_seq, change },
     }
 }
 
