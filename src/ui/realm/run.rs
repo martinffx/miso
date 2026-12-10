@@ -18,7 +18,7 @@ use crate::agent::types::Session;
 use crate::ui::realm::components::activity::activity_props;
 use crate::ui::realm::components::picker::Picker;
 use crate::ui::realm::components::prompt::Clock;
-use crate::ui::realm::git_probe::{GitProbeFn, ProbeSchedule};
+use crate::ui::realm::git_probe::ProbeSchedule;
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, RealmApp, UiMsg};
 use crate::ui::store::screen::{Base, Keys, Screen};
@@ -58,7 +58,6 @@ pub struct Runtime<T: MisoTerminal = RealmTerminal> {
     session_turn: Shared<SessionTurnMemo>,
     /// When the animation phase counts from; see `read_phase`.
     animation_start: Instant,
-    git_probe: Option<GitProbeFn>,
     git_schedule: ProbeSchedule,
     clock: Clock,
     /// When the last frame Tick finished drawing, so Ticks that stacked up behind a slow frame
@@ -67,8 +66,6 @@ pub struct Runtime<T: MisoTerminal = RealmTerminal> {
     /// Set by the process when a signal ends the run; the UI then quits whatever is unsent.
     external_quit: Option<Arc<std::sync::atomic::AtomicBool>>,
     selection_metadata: StartupSelectionMetadata,
-    background_tx: tokio::sync::mpsc::UnboundedSender<UiMsg>,
-    background_rx: tokio::sync::mpsc::UnboundedReceiver<UiMsg>,
     startup_banner_inserted: bool,
 }
 
@@ -140,15 +137,14 @@ impl<T: MisoTerminal> Runtime<T> {
         self.composer_store.borrow().draft().to_string()
     }
 
-    /// The steps of a frame before its draw, in order: the terminal size, the background
-    /// results, what the Daemon sent (daemon build), then `observe_agent` (the published
+    /// The steps of a frame before its draw, in order: the terminal size, what the Daemon
+    /// sent, then `observe_agent` (the published
     /// Session, whether the Agent is gone, then focus). Nothing wakes the UI for these; the
     /// frame Tick reads them. Events handled between frames see the previous frame's Session.
     fn begin_frame(&mut self) {
         let phase = self.read_phase();
         self.ui.borrow_mut().dispatch(UiAction::Phase(phase));
         self.read_terminal_size();
-        self.drain_background_messages();
         // What the Daemon sent since the last frame, folded in before the frame observes the Agent.
         self.agent.borrow_mut().drain_inbound();
         self.take_daemon_git();
@@ -248,7 +244,6 @@ impl<T: MisoTerminal> Runtime<T> {
     fn update(&mut self, msg: UiMsg) {
         match msg {
             UiMsg::Tick => {}
-            UiMsg::GitProbeFinished(snapshot) => self.git_probe_finished(snapshot),
         }
     }
 
@@ -298,12 +293,6 @@ impl<T: MisoTerminal> Runtime<T> {
         self.process_realm_messages(messages);
         self.probe_when_work_ends();
         self.focus_keys(false);
-    }
-
-    fn drain_background_messages(&mut self) {
-        while let Ok(msg) = self.background_rx.try_recv() {
-            self.update(msg);
-        }
     }
 
     pub fn run(&mut self) -> io::Result<()> {

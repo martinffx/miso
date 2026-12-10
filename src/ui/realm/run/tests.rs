@@ -13,7 +13,6 @@ use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::prompt::system_clock;
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
-use crate::ui::realm::file_reference::FileReference;
 use crate::ui::realm::layout::Layout;
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::layout::{MIN_COMPOSER_HEIGHT, MIN_STREAM_HEIGHT, STATUS_HEIGHT};

@@ -2,7 +2,6 @@ use super::*;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::Action;
 use crate::ui::realm::StartupSelectionMetadata;
-use crate::ui::realm::file_reference::FileReference;
 use crate::ui::store::agent::awaiting;
 use crate::ui::store::ui::{PickerKey, PickerRequest, UiAction, picker_open};
 use tuirealm::event::Event;
@@ -79,23 +78,11 @@ impl Fixture {
         self.event();
     }
 
-    /// The search worker, numbered `generation`, finds `paths`; the next event takes them in.
-    fn finds(&mut self, generation: u64, paths: &[&str]) {
-        self.picker.deliver_search(
-            generation,
-            paths
-                .iter()
-                .copied()
-                .map(FileReference::from_path)
-                .collect(),
-        );
+    /// The Daemon finds `paths` for the latest search; the next event takes them in.
+    fn finds(&mut self, paths: &[&str]) {
+        self.sent.finds_files(paths);
+        self.agent.borrow_mut().drain_inbound();
         self.event();
-    }
-
-    /// The latest search finds `paths`.
-    fn finds_latest(&mut self, paths: &[&str]) {
-        let generation = self.picker.search_generation();
-        self.finds(generation, paths);
     }
 
     /// The next event the application would hand the Picker.

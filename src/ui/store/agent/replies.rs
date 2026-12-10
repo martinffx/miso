@@ -153,9 +153,6 @@ impl AgentStore {
     /// reply receiver. Returns whether the request reached the Agent; a request that did not
     /// leaves no entry.
     pub(super) fn send_request(&mut self, session_id: Uuid, action: Action) -> bool {
-        if !self.has_agent() {
-            return false;
-        }
         let to_root = self.select(Session::id).unwrap_or_default() == session_id;
         let moves_counter = to_root && outcome_bearing(&action);
         let watched = match &action {

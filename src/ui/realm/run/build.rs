@@ -2,7 +2,6 @@
 //! listener configuration the live loop uses.
 
 use std::io;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +21,7 @@ use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::components::todos::Checklist;
 use crate::ui::realm::components::{Composer, GlobalEvents};
-use crate::ui::realm::git_probe::{GitProbeFn, ProbeSchedule};
+use crate::ui::realm::git_probe::ProbeSchedule;
 use crate::ui::realm::interrupt::Interrupter;
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, RealmApp};
@@ -40,8 +39,6 @@ pub(super) struct RuntimeParts {
     pub(super) listener_cfg: EventListenerCfg<NoUserEvent>,
     #[cfg(test)]
     pub(super) publisher: Option<crate::ui::store::test_support::LiveFixture>,
-    pub(super) git_probe: Option<GitProbeFn>,
-    pub(super) spawn_file_reference_search: bool,
 }
 
 pub(super) struct RuntimeOpts<T = RealmTerminal> {
@@ -85,8 +82,6 @@ impl<T: MisoTerminal> Runtime<T> {
             listener_cfg: Self::event_listener_config(),
             #[cfg(test)]
             publisher: None,
-            git_probe: Some(Arc::new(crate::git_snapshot::probe) as GitProbeFn),
-            spawn_file_reference_search: true,
         };
         Self::build(opts, parts).map_err(|err| io::Error::other(err.to_string()))
     }
@@ -95,7 +90,6 @@ impl<T: MisoTerminal> Runtime<T> {
     pub(super) fn build(opts: RuntimeOpts<T>, parts: RuntimeParts) -> ApplicationResult<Self> {
         let configured = &opts.selection_metadata.current_theme;
         let theme_name = name_for(&opts.theme, configured);
-        let (background_tx, background_rx) = tokio::sync::mpsc::unbounded_channel();
         let ui = Shared::<UiStore>::default();
         ui.borrow_mut()
             .dispatch(UiAction::Theme(Box::new(ActiveTheme {
@@ -156,19 +150,16 @@ impl<T: MisoTerminal> Runtime<T> {
             composer_store,
             session_turn,
             animation_start: (opts.clock)(),
-            git_probe: parts.git_probe,
             git_schedule: ProbeSchedule::Idle,
             clock: opts.clock.clone(),
             last_tick_frame: None,
             external_quit: None,
             selection_metadata: opts.selection_metadata,
-            background_tx,
-            background_rx,
             startup_banner_inserted: false,
         };
         runtime.mount_checklist()?;
         runtime.mount_inspector()?;
-        runtime.mount_footer(parts.spawn_file_reference_search)?;
+        runtime.mount_footer()?;
         runtime.mount_permissions()?;
         runtime.read_terminal_size();
         Ok(runtime)
@@ -194,7 +185,7 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// Mounts the Activity Row, Status Bar, Mode Line and Picker, which hold handles to the
     /// stores they select from.
-    fn mount_footer(&mut self, spawn_file_search: bool) -> ApplicationResult<()> {
+    fn mount_footer(&mut self) -> ApplicationResult<()> {
         self.app.mount(
             Id::ActivityRow,
             Box::new(ActivityRow::new(
@@ -238,21 +229,14 @@ impl<T: MisoTerminal> Runtime<T> {
         // forwarded as soon as the event that caused it is handled.
         self.app.mount(
             Id::Picker,
-            Box::new(
-                Picker::new(
-                    self.agent.clone(),
-                    self.ui.clone(),
-                    self.composer_store.clone(),
-                    self.session_turn.clone(),
-                    self.selection_metadata.skills.clone(),
-                    self.selection_metadata.clone(),
-                )
-                .with_file_search(
-                    PathBuf::from(&self.selection_metadata.current_working_directory),
-                    Duration::from_millis(self.selection_metadata.file_reference_git_timeout_ms),
-                    spawn_file_search,
-                ),
-            ),
+            Box::new(Picker::new(
+                self.agent.clone(),
+                self.ui.clone(),
+                self.composer_store.clone(),
+                self.session_turn.clone(),
+                self.selection_metadata.skills.clone(),
+                self.selection_metadata.clone(),
+            )),
             vec![Sub::new(EventClause::Any, SubClause::Always)],
         )
     }
@@ -290,7 +274,7 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// Terminal input and the frame Tick. Nothing else wakes the UI: the Agent's Session, its
-    /// closing and the background channel are read at the start of each frame.
+    /// and its closing are read at the start of each frame.
     fn event_listener_config() -> EventListenerCfg<NoUserEvent> {
         EventListenerCfg::default()
             .crossterm_input_listener(Duration::from_millis(16), 8)

@@ -10,15 +10,13 @@
 //! Ctrl-P as UI Store requests. The Command Picker reads its query from the draft token at the
 //! Composer Store's cursor, and shows what it is browsing by writing the token back, ahead of
 //! what the user had in the draft. The File Reference picker reads its query from what follows
-//! its `@`, and writes the chosen reference over it. It owns the File Reference search worker
-//! and drains the results in `on`, so they land on the next event, a Tick at the latest. Behind the
-//! Daemon the Agent Store has the Daemon scan the root's Workspace Root instead, and the Picker ranks
-//! what it sends.
+//! its `@`, and writes the chosen reference over it. The Agent Store has the Daemon scan the
+//! root's Workspace Root; the Picker drains the answer in `on`, so it lands on the next event, a
+//! Tick at the latest, and ranks what the Daemon sends.
 
 use crate::agent::definitions::AgentCatalog;
 use crate::skills::SkillCatalog;
 use crate::ui::realm::StartupSelectionMetadata;
-use crate::ui::realm::file_reference::{FileReference, FileSearch};
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::slash::{PickerState, render_list, render_modal};
 use crate::ui::realm::types::UiMsg;
@@ -29,10 +27,7 @@ use crate::ui::store::ui::{PickerKey, UiAction, picker_keys, picker_open, picker
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use composer_picker::{CommandPicker, FilePicker, Preview};
 use modal::Modal;
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers, NoUserEvent};
@@ -97,16 +92,10 @@ pub(crate) struct Picker {
     open: Option<Open>,
     /// The Agents the `@` token can name.
     catalog: Option<Arc<AgentCatalog>>,
-    /// The File Reference search worker, and where it scans and reports.
-    search: FileSearch,
     /// What the Modal catalogs start from before the Agent publishes a Session.
     startup: StartupSelectionMetadata,
     /// Whether the Picker has the keyboard.
     focused: bool,
-    workspace: PathBuf,
-    git_timeout: Duration,
-    found: Sender<(u64, Vec<FileReference>)>,
-    results: Receiver<(u64, Vec<FileReference>)>,
 }
 
 impl Picker {
@@ -118,7 +107,6 @@ impl Picker {
         skills: Arc<SkillCatalog>,
         startup: StartupSelectionMetadata,
     ) -> Self {
-        let (found, results) = channel();
         Self {
             agent,
             ui,
@@ -128,28 +116,9 @@ impl Picker {
             opens_seen: 0,
             open: None,
             catalog: None,
-            search: FileSearch::new(false),
             startup,
             focused: false,
-            workspace: PathBuf::new(),
-            git_timeout: Duration::ZERO,
-            found,
-            results,
         }
-    }
-
-    /// Has the File Reference picker scan `workspace`, giving git `git_timeout`, on a worker
-    /// thread when `spawn` is set. Without it a search is numbered but never scanned.
-    pub(crate) fn with_file_search(
-        mut self,
-        workspace: PathBuf,
-        git_timeout: Duration,
-        spawn: bool,
-    ) -> Self {
-        self.search = FileSearch::new(spawn);
-        self.workspace = workspace;
-        self.git_timeout = git_timeout;
-        self
     }
 
     pub(crate) fn set_agent_catalog(&mut self, catalog: Arc<AgentCatalog>) {
@@ -252,7 +221,6 @@ impl Picker {
         match open {
             Open::Commands(picker) => self.select_command(picker),
             Open::Files(picker) => {
-                self.search.cancel();
                 if let Some(item) = picker.state.selected_item().filter(|i| !i.value.is_empty()) {
                     self.insert_reference(&item.value);
                 }
@@ -270,25 +238,9 @@ impl Picker {
         self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
         match open {
             Open::Commands(picker) => self.put_back(&picker.rest),
-            Open::Files(_) => self.search.cancel(),
+            Open::Files(_) => {}
             Open::Modal(_) => {}
         }
-    }
-
-    /// Delivers `files` as a search with `generation` would, for a test with no worker.
-    #[cfg(test)]
-    pub(crate) fn deliver_search(&self, generation: u64, files: Vec<FileReference>) {
-        let _ = self.found.send((generation, files));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn search_generation(&self) -> u64 {
-        self.search.generation()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn search_cancelled(&self) -> bool {
-        self.search.is_cancelled()
     }
 }
 

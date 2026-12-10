@@ -11,7 +11,7 @@ fn asked(rig: &Rig) -> ClientMessage {
 #[test]
 fn a_search_asks_for_the_files_of_the_root_and_takes_the_answer_once() {
     let mut rig = Rig::new();
-    assert!(rig.store.search_files());
+    rig.store.search_files();
 
     let call = asked(&rig);
     assert!(matches!(&call.call, ClientCall::Files(files) if files.session_id == rig.root));
@@ -88,7 +88,7 @@ fn a_search_that_cannot_be_sent_finds_nothing() {
     let mut rig = Rig::new();
     rig.wire.stop();
 
-    assert!(rig.store.search_files());
+    rig.store.search_files();
 
     assert_eq!(rig.store.take_files(), Some(Vec::new()));
 }

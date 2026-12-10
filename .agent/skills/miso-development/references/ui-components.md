@@ -19,7 +19,7 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | App view (`Measure`, `measure`, `view`) and the root layout (`Layout`) | `src/ui/realm/app.rs`, `src/ui/realm/layout.rs` |
 | Interrupt order (`interrupt_action`, `Interrupter`) | `src/ui/realm/interrupt.rs` |
 | Picker: Composer Pickers (`/`, `@`) and Modals (help, agents, models, modes, themes, providers; take the keys from the Screen) | `src/ui/realm/components/picker.rs`, `picker/composer_picker.rs`, `picker/modal.rs` |
-| `UiMsg` (only `Tick` and `GitProbeFinished`), `Id`, `RealmApp` (`NoUserEvent`: no custom user event) | `src/ui/realm/types.rs` |
+| `UiMsg` (only `Tick`), `Id`, `RealmApp` (`NoUserEvent`: no custom user event) | `src/ui/realm/types.rs` |
 | Prompt queue and ownership types (`PromptQueue`, `PromptHead`, `Owner`, `WaitingKind`; held by the Agent Store's prompts slice) | `src/ui/store/agent/prompt_queue.rs`; the interrupt a prompt takes is `prompt_interrupt` in `src/ui/realm/interrupt.rs` |
 | Child sessions and the inspector's state | the children are the Agent Store's (`src/ui/store/agent/children.rs`); the hidden and inspected children are UI Store facts; `src/ui/realm/agents.rs` holds the pure picker rows and inspector props |
 | Theme | `src/ui/theme.rs`; the active theme is a UI Store fact (`ActiveTheme`) that components read in their draw and the Composer selects it too |
@@ -51,7 +51,7 @@ reads it too. The Runtime gets mount and frame wiring only.
 
 ## Checklist: add a key handler
 
-1. The component whose Screen `keys` match handles the key in its `on`: it changes its own state or dispatches to the store it holds. Do not add a `UiMsg` variant: `UiMsg` is only `Tick` and `GitProbeFinished`.
+1. The component whose Screen `keys` match handles the key in its `on`: it changes its own state or dispatches to the store it holds. Do not add a `UiMsg` variant: `UiMsg` is only `Tick`.
 2. If the effect needs state another component owns, lift that state into a store both can reach instead of routing through the Runtime.
 3. If the Agent must act, call the named Agent Store action (`submit`, `decide`, `set_setting`, ...); read the returned state's error where a draft must be kept. Never touch the Session.
 4. Test the component through its stores and assert on commands sent and frames.
