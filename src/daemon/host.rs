@@ -21,6 +21,7 @@ use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, Shell
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{Config, ConfigState, ToolLimits};
+use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
@@ -35,6 +36,8 @@ pub(crate) struct HostInputs<'a> {
     pub config_state: ConfigState,
     /// The first Provider and the Provider Profile it was built for; the pool starts with it.
     pub provider: Arc<ActiveProvider>,
+    /// The Model Catalog every root's Agent loops read.
+    pub models: ModelCatalog,
 }
 
 /// The process-wide state every root shares.
@@ -43,6 +46,7 @@ pub(crate) struct Host {
     providers: ProviderPool,
     auth_path: PathBuf,
     config_owner: ConfigOwner,
+    models: ModelCatalog,
 }
 
 impl Host {
@@ -53,6 +57,7 @@ impl Host {
             auth_path,
             config_state,
             provider,
+            models,
         } = inputs;
         Self {
             providers: ProviderPool::new(
@@ -63,6 +68,7 @@ impl Host {
             prompt_modes,
             auth_path,
             config_owner: ConfigOwner::new(config_state),
+            models,
         }
     }
 
@@ -150,6 +156,7 @@ impl Host {
             auth_path: self.auth_path.clone(),
             max_children: saved.max_concurrent_agents.get(),
             config,
+            models: self.models.clone(),
             close: None,
         })
     }
@@ -177,6 +184,7 @@ pub(crate) struct Root {
     auth_path: PathBuf,
     max_children: usize,
     config: ConfigFollow,
+    models: ModelCatalog,
     /// How the root's loop closes itself; the daemon's registry sets it, the in-process build
     /// has none.
     pub(crate) close: Option<RootClose>,
@@ -208,6 +216,7 @@ impl Root {
             let registry = registry?;
             let mut wiring = LoopWiring::default();
             wiring.config = Some(self.config);
+            wiring.models = self.models;
             {
                 wiring.close = self.close;
             }

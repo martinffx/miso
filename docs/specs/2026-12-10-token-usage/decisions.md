@@ -1,0 +1,9 @@
+# Unattended Decisions: token-usage
+
+Decisions taken by spec-loop in place of the human. Review them in the PR.
+
+## T7: the daemon's startup catalog refresh breaks the daemon integration tests
+
+- **Answer:** `tests/daemon/harness.rs` seeds a fresh, empty catalog cache at `cache/miso/models-dev.json` (`{}`) and sets `XDG_CACHE_HOME` for every `miso` it runs. The daemon's startup refresh then finds a fresh cache and never fetches, so the test proxy sees only provider calls again. There are no production code changes and no assertion changes. `tests/daemon/harness.rs` is added to T7's files.
+- **Why:** The design (lines 236-243) assumed only in-crate tests. `tests/daemon.rs` runs the real daemon branch through `HungProxy`, and its startup `CONNECT models.dev` broke the connection count at `tests/daemon.rs:198`. It also satisfied `wait_for_connections(1)` too early at `:209`, so the session was not found at `:221`. A test-only skip switch would add a production setting the design does not have. Loosening the count would weaken the tests and would not fix the race.
+- **Source:** Loop batch 2

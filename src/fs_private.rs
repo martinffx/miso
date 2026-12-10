@@ -88,6 +88,14 @@ pub(crate) fn state_dir_from(xdg_state_home: Option<PathBuf>, home: Option<PathB
         .join("miso")
 }
 
+/// Miso's cache directory: `$XDG_CACHE_HOME/miso`, else `~/.cache/miso`. Holds the Model Catalog.
+pub(crate) fn cache_dir_from(xdg_cache_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    xdg_cache_home
+        .or_else(|| home.map(|home| home.join(".cache")))
+        .unwrap_or_else(|| PathBuf::from(".cache"))
+        .join("miso")
+}
+
 /// The Daemon's runtime directory: `$XDG_RUNTIME_DIR/miso`, else the state directory. It holds
 /// the socket and the instance lock. An empty or relative XDG variable is ignored, as the XDG
 /// spec says.
@@ -114,6 +122,18 @@ fn runtime_dir_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_dir_prefers_xdg_cache_home() {
+        let path = cache_dir_from(Some("/tmp/xdg-cache".into()), Some("/Users/tester".into()));
+        assert_eq!(path, PathBuf::from("/tmp/xdg-cache/miso"));
+    }
+
+    #[test]
+    fn cache_dir_falls_back_to_home_cache() {
+        let path = cache_dir_from(None, Some("/Users/tester".into()));
+        assert_eq!(path, PathBuf::from("/Users/tester/.cache/miso"));
+    }
 
     #[test]
     fn runtime_dir_prefers_xdg_runtime_dir() {

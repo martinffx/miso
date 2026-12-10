@@ -72,6 +72,10 @@ _Avoid_: Session cost, usage stats.
 The last root Provider Call's tokens against the model's context window, as a percentage. A Subagent Run's calls never move it.
 _Avoid_: Context usage, context size.
 
+**Model Catalog**:
+The per-model prices and context windows from models.dev that the Agent reads to estimate a Provider Call's cost and to find its context window. It may not have loaded yet, or may lack a model.
+_Avoid_: Price table, agent catalog (the Agent Catalog holds subagent definitions).
+
 **Work**:
 The tool calls and file-reference reads an Agent loop has in flight, and the Start latch that says whether the loop may start the next Provider Call.
 _Avoid_: Pending work, in-flight state.

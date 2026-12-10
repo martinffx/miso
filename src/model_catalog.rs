@@ -11,6 +11,8 @@ use serde_json::Value;
 use crate::config::{ModelId, ProviderKind};
 use crate::provider::types::{MicroUsd, TokenCounts};
 
+pub mod fetch;
+
 const MICRO_PER_USD: f64 = 1_000_000.0;
 const TOKENS_PER_PRICE_UNIT: u128 = 1_000_000;
 
