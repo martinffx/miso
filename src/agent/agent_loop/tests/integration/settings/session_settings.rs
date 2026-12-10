@@ -94,7 +94,7 @@ async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() 
         start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
     let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings.clone(), runtime));
 
     cmd_tx
         .send(Action::SubmitComposer {
@@ -105,7 +105,6 @@ async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() 
 
     let populated = wait_for_snapshot(500, |session| session.turns().len() == 2).await;
     let old_id = populated.id();
-    let old_settings = populated.settings().clone();
 
     cmd_tx
         .send(Action::SubmitComposer {
@@ -120,10 +119,12 @@ async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() 
     .await;
 
     drop(cmd_tx);
-    let _ = handle.await;
+    // Settings are not on the Feed: the Session the loop ends with is the one `/clear` started.
+    let ended = handle.await.unwrap().unwrap();
 
     assert_ne!(cleared.id(), old_id);
-    assert_eq!(cleared.settings(), &old_settings);
+    assert_eq!(ended.id(), cleared.id());
+    assert_eq!(ended.settings(), &settings);
     assert!(cleared.turns().is_empty());
     assert!(cleared.pending_user_turn_id().is_none());
 }
@@ -144,19 +145,17 @@ async fn set_model_updates_session_settings_model() {
         runtime,
     ));
 
-    cmd_tx
-        .send(Action::SetModel("openai/gpt-after".parse().unwrap()))
-        .unwrap();
-
-    let session = wait_for_snapshot(500, |session| {
-        session.settings().model.model() == "gpt-after"
-    })
+    // A turnless root's model never reaches a Client (miso-qk46.8.25): await the acceptance and
+    // read the Session the loop ends with.
+    wait_for_submission_accepted(
+        cmd_tx.request(Action::SetModel("openai/gpt-after".parse().unwrap())),
+    )
     .await;
 
     drop(cmd_tx);
-    let _ = handle.await;
+    let ended = handle.await.unwrap().unwrap();
 
-    assert_eq!(session.settings().model.model(), "gpt-after");
+    assert_eq!(ended.settings().model.model(), "gpt-after");
 }
 
 #[tokio::test]

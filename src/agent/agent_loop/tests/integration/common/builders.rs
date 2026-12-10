@@ -62,7 +62,7 @@ pub(crate) async fn agent_task<P: Provider + Send + Sync + 'static>(
     provider: P,
     initial_settings: CallSettings,
     session_runtime: LiveSession,
-) -> Result<(), AgentError> {
+) -> Result<Session, AgentError> {
     run_agent_loop(LoopConfig {
         settings: initial_settings,
         ..workspace_config(
@@ -74,7 +74,6 @@ pub(crate) async fn agent_task<P: Provider + Send + Sync + 'static>(
         )
     })
     .await
-    .map(|_| ())
 }
 
 pub(crate) fn project() -> Project {

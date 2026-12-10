@@ -495,12 +495,6 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
-    let snapshot = next_snapshot().await;
-    assert_eq!(
-        snapshot.settings().model,
-        "openrouter/current/model".parse().unwrap()
-    );
-
     cmd_tx
         .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
@@ -510,8 +504,13 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
     let _ = wait_for_snapshot(500, |session| session.turns().len() == 3).await;
 
     drop(cmd_tx);
-    let _ = handle.await;
+    // Settings are not on the Feed: the Session the loop ends with carries the runtime's.
+    let ended = handle.await.unwrap().unwrap();
 
+    assert_eq!(
+        ended.settings().model,
+        "openrouter/current/model".parse().unwrap()
+    );
     assert_eq!(
         observations.settings.lock().unwrap()[0].model,
         "openrouter/current/model".parse().unwrap()

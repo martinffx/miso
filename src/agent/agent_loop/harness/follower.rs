@@ -15,7 +15,7 @@ use uuid::Uuid;
 /// How often a child that has no Feed yet is looked for again.
 const CHILD_POLL: std::time::Duration = std::time::Duration::from_millis(5);
 
-pub(super) struct Follower {
+pub(in crate::agent::agent_loop) struct Follower {
     feed: FeedHandle,
     updates: Attachment,
     replica: Replica,
@@ -30,7 +30,7 @@ pub(super) struct Follower {
 
 impl Follower {
     /// Attaches now, so nothing the loop publishes after this is missed.
-    pub(super) fn attach(feed: FeedHandle) -> Self {
+    pub(in crate::agent::agent_loop) fn attach(feed: FeedHandle) -> Self {
         let (updates, replica) = start(&feed);
         Self {
             feed,
@@ -43,16 +43,26 @@ impl Follower {
     }
 
     /// The Session folded from everything the Feed has broadcast so far.
-    pub(super) fn session(&mut self) -> Session {
+    pub(in crate::agent::agent_loop) fn session(&mut self) -> Session {
         self.drain();
         self.replica.session().clone()
     }
 
     /// Waits until the folded Session satisfies `pred` and returns it.
-    pub(super) async fn session_until(
+    pub(in crate::agent::agent_loop) async fn session_until(
         &mut self,
+        pred: impl FnMut(&Session) -> bool,
+    ) -> Session {
+        self.session_until_within(TIMEOUT, pred).await
+    }
+
+    /// Like `session_until`, giving up when nothing arrives for `patience`.
+    pub(in crate::agent::agent_loop) async fn session_until_within(
+        &mut self,
+        patience: std::time::Duration,
         mut pred: impl FnMut(&Session) -> bool,
     ) -> Session {
+        let mut deadline = tokio::time::Instant::now() + patience;
         loop {
             self.drain();
             if pred(self.replica.session()) {
@@ -62,10 +72,29 @@ impl Follower {
                 !self.ended,
                 "the Feed closed before the Session reached the expected state"
             );
-            let step = tokio::time::timeout(TIMEOUT, self.updates.recv())
-                .await
-                .expect("published Session reached the expected state");
-            self.step(step);
+            // A Feed that closed and showed the same Session may be about to show a new one that
+            // a Snapshot taken in between lacks and nothing announces, so look again as it waits.
+            let wait = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let wait = if self.reattached_same {
+                wait.min(CHILD_POLL)
+            } else {
+                wait
+            };
+            match tokio::time::timeout(wait, self.updates.recv()).await {
+                Ok(step) => {
+                    self.step(step);
+                    deadline = tokio::time::Instant::now() + patience;
+                }
+                Err(_) => {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "published Session reached the expected state"
+                    );
+                    if self.reattached_same {
+                        self.look_again();
+                    }
+                }
+            }
         }
     }
 
@@ -140,11 +169,16 @@ impl Follower {
                     self.ended = true;
                     return;
                 }
-                let before = self.updates.session_id;
-                self.resync();
-                self.reattached_same = self.updates.session_id == before;
+                self.look_again();
             }
         }
+    }
+
+    /// Attaches again for a Snapshot and notes whether it shows the Session it replaces.
+    fn look_again(&mut self) {
+        let before = self.updates.session_id;
+        self.resync();
+        self.reattached_same = self.updates.session_id == before;
     }
 
     fn resync(&mut self) {

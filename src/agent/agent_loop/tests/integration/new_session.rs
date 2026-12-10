@@ -23,7 +23,7 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings.clone(), runtime));
 
     cmd_tx
         .send(Action::SubmitComposer {
@@ -50,7 +50,6 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
     .await;
 
     let old_id = streaming.id();
-    let old_settings = streaming.settings().clone();
 
     cmd_tx
         .send(Action::SubmitComposer {
@@ -68,10 +67,12 @@ async fn new_session_while_streaming_drops_interrupted_work_and_emits_empty_snap
     let persisted = store.read(old_id).unwrap();
 
     drop(cmd_tx);
-    let _ = handle.await;
+    // Settings are not on the Feed: the Session the loop ends with is the one `/clear` started.
+    let ended = handle.await.unwrap().unwrap();
 
     assert_ne!(cleared.id(), old_id);
-    assert_eq!(cleared.settings(), &old_settings);
+    assert_eq!(ended.id(), cleared.id());
+    assert_eq!(ended.settings(), &settings);
     assert_eq!(
         assistant_turn_status(&persisted.session.turns()[1]),
         Some(TurnStatus::Interrupted)

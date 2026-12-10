@@ -316,11 +316,6 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
             && session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Interrupted)
     })
     .await;
-    assert!(
-        session.live().tool_progress().is_empty(),
-        "progress is dropped when the tool is interrupted"
-    );
-
     cmd_tx
         .send(Action::ToolApproval {
             tool_item_id,
@@ -329,7 +324,12 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
         .unwrap();
     // A decision for a call that is no longer waiting is a no-op.
     drop(cmd_tx);
-    handle.await.unwrap().unwrap();
+    // The Feed does not carry the pruning of progress, so it is read from the loop's final Session.
+    let ended = handle.await.unwrap().unwrap();
+    assert!(
+        ended.live().tool_progress().is_empty(),
+        "progress is dropped when the tool is interrupted"
+    );
     assert_eq!(
         fs::read_to_string(workspace.path().join("executions")).unwrap(),
         "run"
@@ -353,9 +353,9 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
         Some(ToolItemStatus::Interrupted)
     );
     flush_store(&store).await;
-    let (_runtime, restored_view) =
+    let (restored_runtime, _view) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(session.id())).unwrap();
-    let restored = restored_view.observe();
+    let restored = published_on(&restored_runtime.feed_handle());
     assert_eq!(
         tool_output(&restored, tool_item_id),
         tool_output(&session, tool_item_id)

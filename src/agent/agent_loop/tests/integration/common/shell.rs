@@ -5,8 +5,8 @@ pub(crate) struct ShellTestAgent {
     pub(crate) commands: RootCommands,
     pub(crate) task: tokio::task::JoinHandle<Result<Session, AgentError>>,
     pub(crate) observations: ProviderObservations,
-    /// What the loop publishes.
-    pub(crate) view: SessionView,
+    /// The Feed a Client follows to see what the loop publishes.
+    pub(crate) feed: FeedHandle,
 }
 
 impl ShellTestAgent {
@@ -38,11 +38,11 @@ impl ShellTestAgent {
         skills: Arc<crate::skills::SkillCatalog>,
     ) -> Self {
         let observations = ProviderObservations::default();
-        let (runtime, view) = LiveSession::start_mode(store.clone(), mode).unwrap();
+        let (runtime, _view) = LiveSession::start_mode(store.clone(), mode).unwrap();
         let (commands, command_rx) = root_channel(runtime.session().id());
         track_flush(store, &runtime);
-        remember_view(&view);
-        let _session = view.observe();
+        let feed = runtime.feed_handle();
+        remember_feed(feed.clone());
         let task = tokio::spawn(run_agent_loop(sh_workspace_config(
             command_rx,
             ScriptedProvider::new(scripts, observations.clone()),
@@ -55,17 +55,17 @@ impl ShellTestAgent {
             commands,
             task,
             observations,
-            view,
+            feed,
         }
     }
 
     pub(crate) async fn assert_no_execution(&self, marker: &Path) {
         let baseline = error_baseline();
         // Observe an idle interval, rather than checking a file before a spawned task can run.
-        let mut view = self.view.clone();
+        let mut follower = Follower::attach(self.feed.clone());
         let idle = tokio::time::timeout(std::time::Duration::from_millis(100), async {
             loop {
-                let session = view.observe();
+                let session = follower.session();
                 assert_no_new_error(&baseline, &session);
                 for turn in session.turns() {
                     assert!(
@@ -78,10 +78,7 @@ impl ShellTestAgent {
                         "an unauthorized call started"
                     );
                 }
-                assert!(
-                    view.wait_for(|next| !next.same(&session)).await,
-                    "agent stopped before the negative execution check"
-                );
+                follower.session_until(|next| !next.same(&session)).await;
             }
         })
         .await;
@@ -90,6 +87,11 @@ impl ShellTestAgent {
             !marker.exists(),
             "an unauthorized command produced a side effect"
         );
+    }
+
+    /// The Session a Client attaching now sees.
+    pub(crate) fn published(&self) -> Session {
+        published_on(&self.feed)
     }
 
     pub(crate) async fn shutdown(self) {

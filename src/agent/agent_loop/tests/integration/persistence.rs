@@ -570,7 +570,9 @@ async fn answered_session(
     script: StreamScript,
 ) -> (
     RootCommands,
-    tokio::task::JoinHandle<Result<(), crate::agent::protocol::AgentError>>,
+    tokio::task::JoinHandle<
+        Result<crate::agent::types::Session, crate::agent::protocol::AgentError>,
+    >,
     Uuid,
 ) {
     let provider = ScriptedProvider::new(vec![script], ProviderObservations::default());
@@ -666,7 +668,7 @@ async fn resuming_from_a_copy_of_the_store_taken_mid_run_interrupts_in_flight_wo
         StartupSessionMode::New,
         vec![answer_script(), shell_calls(&[("slow", "sleep 30")])],
     );
-    let id = agent.view.observe().id();
+    let id = agent.published().id();
     let submit = |text: &str| {
         agent
             .commands
@@ -709,12 +711,12 @@ async fn resuming_from_a_copy_of_the_store_taken_mid_run_interrupts_in_flight_wo
     agent.task.abort();
     let _ = agent.task.await;
 
-    let (_resumed, view) = crate::agent::live_session::LiveSession::start_mode(
+    let (resumed_runtime, _view) = crate::agent::live_session::LiveSession::start_mode(
         session_store(killed.path()),
         StartupSessionMode::Resume(id),
     )
     .unwrap();
-    let resumed = view.observe();
+    let resumed = published_on(&resumed_runtime.feed_handle());
     assert_eq!(
         assistant_turn_status(&resumed.turns()[1]),
         Some(TurnStatus::Finalized)
@@ -852,12 +854,10 @@ async fn resume_after_only_a_model_pick_restores_that_model() {
         settings,
         runtime,
     ));
-    cmd_tx
-        .send(Action::SetModel("openrouter/picked/model".parse().unwrap()))
-        .unwrap();
-    wait_for_snapshot(500, |session| {
-        session.settings().model.model() == "picked/model"
-    })
+    // The model is read from the store on resume below; here the request's acceptance is awaited.
+    wait_for_submission_accepted(
+        cmd_tx.request(Action::SetModel("openrouter/picked/model".parse().unwrap())),
+    )
     .await;
     cmd_tx.send_command(Command::Shutdown).unwrap();
     let _ = handle.await;

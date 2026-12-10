@@ -163,7 +163,7 @@ async fn file_reference_rejection_restores_whole_input_without_partial_provider_
     assert_eq!(restored.pending_restorations().len(), 1);
     assert_eq!(restored.pending_restorations()[0].items, vec![text]);
     assert_eq!(restored.live().preparation_failures().len(), 1);
-    let published = agent.view.observe();
+    let published = agent.published();
     assert!(published.turns().is_empty());
     assert_eq!(published.pending_restorations().len(), 1);
     acknowledge_restorations_and_assert_no_empty_root(&agent.commands, &restored, &store).await;
@@ -388,7 +388,7 @@ async fn skill_loads_deduplicate_across_origins_and_replay_after_package_deletio
         StartupSessionMode::Resume(session_id),
         vec![],
     );
-    let turns_before = resumed.view.observe().turns().len();
+    let turns_before = resumed.published().turns().len();
     resumed
         .commands
         .send(Action::SubmitComposer {
@@ -546,7 +546,7 @@ async fn skill_mixed_preparation_rejects_atomically_and_restores_input() {
                     .any(|f| f.reason == PreparationFailureReason::AggregateLimitExceeded)
             );
         }
-        let published = agent.view.observe();
+        let published = agent.published();
         assert!(published.turns().is_empty(), "{scenario}");
         assert_eq!(published.pending_restorations()[0].items, [text]);
         acknowledge_restorations_and_assert_no_empty_root(&agent.commands, &restored, &store).await;
@@ -665,7 +665,7 @@ async fn a_rejected_first_submission_leaves_nothing_for_continue_to_resume() {
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
     let agent = ShellTestAgent::start(&store, workspace.path(), StartupSessionMode::New, vec![]);
-    let session_id = agent.view.observe().id();
+    let session_id = agent.published().id();
     agent
         .commands
         .send(Action::SubmitComposer {
@@ -677,7 +677,7 @@ async fn a_rejected_first_submission_leaves_nothing_for_continue_to_resume() {
     flush_store(&store).await;
     let turn_ids = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
-            let published = agent.view.observe();
+            let published = agent.published();
             if !published.pending_restorations().is_empty() {
                 break published
                     .pending_restorations()
@@ -698,7 +698,7 @@ async fn a_rejected_first_submission_leaves_nothing_for_continue_to_resume() {
         })
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while !agent.view.observe().pending_restorations().is_empty() {
+        while !agent.published().pending_restorations().is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
     })

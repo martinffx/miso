@@ -337,6 +337,7 @@ async fn submitting_while_streaming_prepares_user_turns_immediately() {
         session.turns().len() == 3 && has_unanswered_user_turn(session)
     })
     .await;
+    let open = attached_now().open_accumulation_turn_id();
 
     drop(cmd_tx);
     let _ = handle.await;
@@ -352,7 +353,7 @@ async fn submitting_while_streaming_prepares_user_turns_immediately() {
     let Turn::User(user) = &*session.turns()[2] else {
         panic!("expected second turn to be a user turn");
     };
-    assert_eq!(session.open_accumulation_turn_id(), Some(user.id()));
+    assert_eq!(open, Some(user.id()));
     assert_eq!(
         user_turn_status(&session.turns()[2]),
         Some(UserTurnStatus::Ready)
