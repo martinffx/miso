@@ -14,15 +14,13 @@ const CACHE_FILE: &str = "models-dev.json";
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Why a fetched catalog did not reach the cache.
+/// Why a fetched catalog was not published.
 #[derive(Debug, thiserror::Error)]
 enum RefreshError {
     #[error("fetch failed: {0}")]
     Fetch(String),
     #[error(transparent)]
     Invalid(#[from] CatalogError),
-    #[error("cache write failed: {0}")]
-    Write(#[from] io::Error),
 }
 
 /// Starts the one refresh of `handle` for this process, on the real cache file, clock and
@@ -51,13 +49,13 @@ pub(crate) async fn refresh<F, Fut>(
 {
     if let Some((catalog, modified)) = read_cache(cache_path) {
         handle.publish(catalog);
-        if now.duration_since(modified).unwrap_or_default() <= MAX_AGE {
+        // A future mtime is not fresh: the clock or the file is wrong.
+        if now.duration_since(modified).is_ok_and(|age| age <= MAX_AGE) {
             return;
         }
     }
-    match fetch_and_cache(cache_path, fetcher).await {
-        Ok(catalog) => handle.publish(catalog),
-        Err(error) => tracing::warn!(%error, "model catalog refresh failed"),
+    if let Err(error) = fetch_and_cache(cache_path, fetcher, handle).await {
+        tracing::warn!(%error, "model catalog refresh failed");
     }
 }
 
@@ -82,15 +80,23 @@ fn read_cache(path: &Path) -> Option<(Catalog, SystemTime)> {
     }
 }
 
-async fn fetch_and_cache<F, Fut>(cache_path: &Path, fetcher: F) -> Result<Catalog, RefreshError>
+/// Publishes the fetched catalog, then caches its bytes; a failed cache write is logged only.
+async fn fetch_and_cache<F, Fut>(
+    cache_path: &Path,
+    fetcher: F,
+    handle: &ModelCatalog,
+) -> Result<(), RefreshError>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<Vec<u8>, String>>,
 {
     let bytes = fetcher().await.map_err(RefreshError::Fetch)?;
     let catalog = Catalog::parse(&bytes)?;
-    write_atomically(cache_path, &bytes)?;
-    Ok(catalog)
+    handle.publish(catalog);
+    if let Err(error) = write_atomically(cache_path, &bytes) {
+        tracing::warn!(%error, path = %cache_path.display(), "model catalog cache write failed");
+    }
+    Ok(())
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -243,6 +249,32 @@ mod tests {
         rig.refresh(Err("offline")).await;
         assert_eq!(rig.fetches.get(), 1);
         assert_eq!(rig.context_of("old"), None);
+        assert_eq!(rig.cached(), None);
+    }
+
+    #[tokio::test]
+    async fn a_cache_with_a_future_mtime_is_stale_and_refetched() {
+        let rig = Rig::new();
+        rig.write_cache(OLD, HOUR);
+        File::options()
+            .write(true)
+            .open(rig.cache())
+            .unwrap()
+            .set_modified(rig.now + HOUR)
+            .unwrap();
+        rig.refresh(Ok(NEW)).await;
+        assert_eq!(rig.fetches.get(), 1);
+        assert_eq!(rig.context_of("new"), Some(2000));
+    }
+
+    #[tokio::test]
+    async fn a_cache_write_failure_still_publishes_the_fetched_catalog() {
+        let rig = Rig::new();
+        // A regular file where the cache directory should be makes the write fail.
+        std::fs::write(rig.dir.path().join("miso"), "in the way").unwrap();
+        rig.refresh(Ok(NEW)).await;
+        assert_eq!(rig.fetches.get(), 1);
+        assert_eq!(rig.context_of("new"), Some(2000));
         assert_eq!(rig.cached(), None);
     }
 
