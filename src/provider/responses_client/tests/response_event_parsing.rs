@@ -1,4 +1,5 @@
 use super::*;
+use crate::provider::types::{MicroUsd, ProviderUsage, TokenCounts};
 
 #[test]
 fn parse_response_event_maps_text_delta() {
@@ -455,4 +456,164 @@ fn parse_response_event_maps_max_output_truncation_to_length_stop() {
             stop_reason: StopReason::Length,
         })
     );
+}
+
+fn sse_events(data: &str) -> Vec<ProviderEvent> {
+    let mut decoder = SseDecoder::default();
+    process_sse_messages(
+        &mut decoder,
+        format!("data: {data}\n\n").as_bytes(),
+        test_policy(),
+    )
+    .unwrap()
+}
+
+fn usage(input: u64, cached: u64, output: u64, billed: Option<u64>) -> ProviderEvent {
+    ProviderEvent::Usage(ProviderUsage {
+        tokens: TokenCounts {
+            input,
+            cached,
+            output,
+        },
+        billed: billed.map(MicroUsd),
+    })
+}
+
+fn end_turn() -> ProviderEvent {
+    ProviderEvent::Done {
+        stop_reason: StopReason::EndTurn,
+    }
+}
+
+#[test]
+fn completed_with_nested_usage_yields_usage_then_done() {
+    let events = sse_events(
+        r#"{"type":"response.completed","response":{"usage":{"input_tokens":1200,"input_tokens_details":{"cached_tokens":800},"output_tokens":300,"output_tokens_details":{"reasoning_tokens":120}}}}"#,
+    );
+
+    assert_eq!(events, vec![usage(1200, 800, 300, None), end_turn()]);
+}
+
+#[test]
+fn flat_usage_is_read() {
+    let events = sse_events(
+        r#"{"type":"response.completed","usage":{"input_tokens":10,"output_tokens":5}}"#,
+    );
+
+    assert_eq!(events, vec![usage(10, 0, 5, None), end_turn()]);
+}
+
+#[test]
+fn done_event_with_usage_yields_usage_then_done() {
+    let events = sse_events(
+        r#"{"type":"response.done","response":{"status":"completed","usage":{"input_tokens":10,"output_tokens":5}}}"#,
+    );
+
+    assert_eq!(events, vec![usage(10, 0, 5, None), end_turn()]);
+}
+
+#[test]
+fn incomplete_max_tokens_with_usage_yields_usage_then_length_done() {
+    let events = sse_events(
+        r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":10,"output_tokens":5}}}"#,
+    );
+
+    assert_eq!(
+        events,
+        vec![
+            usage(10, 0, 5, None),
+            ProviderEvent::Done {
+                stop_reason: StopReason::Length,
+            },
+        ]
+    );
+}
+
+#[test]
+fn failed_with_usage_yields_usage_then_error() {
+    let events = sse_events(
+        r#"{"type":"response.failed","response":{"error":{"message":"denied"},"usage":{"input_tokens":10,"output_tokens":0}}}"#,
+    );
+
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0], usage(10, 0, 0, None));
+    assert!(matches!(events[1], ProviderEvent::Error(_)));
+}
+
+#[test]
+fn non_length_incomplete_with_usage_yields_usage_then_error() {
+    let events = sse_events(
+        r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"},"usage":{"input_tokens":10,"output_tokens":5}}}"#,
+    );
+
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0], usage(10, 0, 5, None));
+    assert!(matches!(events[1], ProviderEvent::Error(_)));
+}
+
+#[test]
+fn stream_error_event_carries_no_usage() {
+    let events = sse_events(
+        r#"{"type":"error","message":"boom","usage":{"input_tokens":10,"output_tokens":5}}"#,
+    );
+
+    assert_eq!(events.len(), 1);
+    assert!(matches!(events[0], ProviderEvent::Error(_)));
+}
+
+#[test]
+fn missing_or_malformed_usage_yields_todays_events() {
+    for body in [
+        r#"{"type":"response.completed"}"#,
+        r#"{"type":"response.completed","response":{"usage":null}}"#,
+        r#"{"type":"response.completed","response":{"usage":"lots"}}"#,
+        r#"{"type":"response.completed","response":{"usage":{"output_tokens":5}}}"#,
+        r#"{"type":"response.completed","response":{"usage":{"input_tokens":5}}}"#,
+        r#"{"type":"response.completed","response":{"usage":{"input_tokens":-5,"output_tokens":5}}}"#,
+        r#"{"type":"response.completed","response":{"usage":{"input_tokens":1.5,"output_tokens":5}}}"#,
+        r#"{"type":"response.completed","response":{"usage":{"input_tokens":"5","output_tokens":5}}}"#,
+    ] {
+        assert_eq!(sse_events(body), vec![end_turn()], "{body}");
+    }
+}
+
+#[test]
+fn openrouter_cost_becomes_billed_micro_usd() {
+    let events = sse_events(
+        r#"{"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":5,"cost":0.00042}}}"#,
+    );
+
+    assert_eq!(events, vec![usage(10, 0, 5, Some(420)), end_turn()]);
+}
+
+#[test]
+fn cost_is_rounded_to_nearest_micro_usd() {
+    let events = sse_events(
+        r#"{"type":"response.completed","usage":{"input_tokens":1,"output_tokens":1,"cost":0.0000015}}"#,
+    );
+
+    assert_eq!(events, vec![usage(1, 0, 1, Some(2)), end_turn()]);
+}
+
+#[test]
+fn negative_or_non_numeric_cost_is_absent() {
+    for cost in ["-0.5", "\"free\"", "null"] {
+        let body = format!(
+            r#"{{"type":"response.completed","usage":{{"input_tokens":10,"output_tokens":5,"cost":{cost}}}}}"#
+        );
+        assert_eq!(
+            sse_events(&body),
+            vec![usage(10, 0, 5, None), end_turn()],
+            "{cost}"
+        );
+    }
+}
+
+#[test]
+fn cached_tokens_above_input_are_capped() {
+    let events = sse_events(
+        r#"{"type":"response.completed","usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":50},"output_tokens":5}}"#,
+    );
+
+    assert_eq!(events, vec![usage(10, 10, 5, None), end_turn()]);
 }

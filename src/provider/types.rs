@@ -27,10 +27,44 @@ pub enum ProviderEvent {
     ToolCallArgumentsDelta { item_id: String, delta: String },
     /// The model finished emitting a function call's arguments.
     ToolCallArgumentsDone { item_id: String, arguments: String },
+    /// Token usage of the call, sent immediately before the terminal `Done` or `Error`.
+    Usage(ProviderUsage),
     /// The model has finished generating.
     Done { stop_reason: StopReason },
     /// Something went wrong during the stream.
     Error(ProviderError),
+}
+
+/// Tokens used by one Provider Call. `input` includes `cached`; `output`
+/// includes reasoning. Defined here, serde unconditionally, because the Session
+/// embeds it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TokenCounts {
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+}
+
+impl TokenCounts {
+    pub fn saturating_add(self, other: Self) -> Self {
+        Self {
+            input: self.input.saturating_add(other.input),
+            cached: self.cached.saturating_add(other.cached),
+            output: self.output.saturating_add(other.output),
+        }
+    }
+}
+
+/// A cost in millionths of a US dollar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MicroUsd(pub u64);
+
+/// What a Provider reported for one call: its tokens and, when the Provider
+/// bills it (OpenRouter), the billed cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderUsage {
+    pub tokens: TokenCounts,
+    pub billed: Option<MicroUsd>,
 }
 
 /// Provider-native reasoning item used for future Responses continuity.
@@ -157,5 +191,21 @@ mod tests {
             ProviderError::Configuration("bad provider".to_string()).to_string(),
             "bad provider"
         );
+    }
+
+    #[test]
+    fn token_counts_saturate_on_add() {
+        let max = TokenCounts {
+            input: u64::MAX,
+            cached: u64::MAX,
+            output: u64::MAX,
+        };
+        let one = TokenCounts {
+            input: 1,
+            cached: 1,
+            output: 1,
+        };
+
+        assert_eq!(max.saturating_add(one), max);
     }
 }
