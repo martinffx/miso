@@ -578,13 +578,13 @@ fn a_model_pick_is_pending_so_the_picker_reopens_on_it_before_any_session() {
     fixture.presses(Key::Enter);
     assert_eq!(
         fixture.sent_commands(),
-        ["openai/gpt-5.6-luna".parse().map(Action::SetModel).unwrap()]
+        ["openai/gpt-6-luna".parse().map(Action::SetModel).unwrap()]
     );
     assert!(!fixture.is_open());
     fixture.asks_for(PickerKind::Models);
 
     let row = current_row(&fixture.drawn());
-    assert!(row.contains("openai/gpt-5.6-luna"), "{row}");
+    assert!(row.contains("openai/gpt-6-luna"), "{row}");
     assert!(
         row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL),
         "it reopens with the pending model highlighted: {row}"

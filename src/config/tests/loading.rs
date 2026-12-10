@@ -9,7 +9,10 @@ fn load_from_missing_file_returns_defaults() {
 
     assert_eq!(
         config.model,
-        ModelId::from_legacy(ProviderKind::OpenAi, "openai/gpt-6.1-sol")
+        ModelId::from_legacy(
+            ProviderKind::OpenRouter,
+            "deepseek/deepseek-v4.1-flash-1017"
+        )
     );
     assert_eq!(config.mode, "code");
     assert!(path.exists());
@@ -160,7 +163,7 @@ fn empty_config_returns_defaults() {
     let config: Config = toml::from_str(empty).unwrap_or_default();
     assert_eq!(config.theme, "");
     assert_eq!(config.log_level, "info");
-    assert_eq!(config.model.provider(), ProviderKind::OpenAi);
+    assert_eq!(config.model.provider(), ProviderKind::OpenRouter);
     assert_eq!(config.mode, "code");
 }
 
@@ -174,7 +177,7 @@ fn load_from_missing_file_creates_default_config() {
     assert!(path.exists());
     let contents = std::fs::read_to_string(&path).unwrap();
     assert!(!contents.contains("provider ="));
-    assert!(contents.contains("model = \"openai/gpt-6.1-sol\""));
+    assert!(contents.contains("model = \"openrouter/deepseek/deepseek-v4.1-flash-1017\""));
     assert!(contents.contains("mode = \"code\""));
     assert!(contents.contains("file_reference_git_timeout_ms = 2000"));
     assert!(contents.contains("[tools.limits]"));
@@ -182,7 +185,10 @@ fn load_from_missing_file_creates_default_config() {
     assert!(!contents.contains("[providers."));
     assert_eq!(
         config.model,
-        ModelId::from_legacy(ProviderKind::OpenAi, "openai/gpt-6.1-sol")
+        ModelId::from_legacy(
+            ProviderKind::OpenRouter,
+            "deepseek/deepseek-v4.1-flash-1017"
+        )
     );
     assert_eq!(config.mode, "code");
 }

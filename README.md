@@ -50,7 +50,7 @@ miso --version
 Configuration lives in `~/.config/miso/miso.toml` (or under `$XDG_CONFIG_HOME`):
 
 ```toml
-model = "openai/gpt-6.1-sol"   # or e.g. openrouter/moonshotai/kimi-k3
+model = "openai/gpt-6.2-sol"   # or e.g. openrouter/moonshotai/kimi-k3
 theme = "catppuccin"
 ```
 

@@ -99,6 +99,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 subagents: Some(children),
                 ..LoopWiring::default()
             },
+            settings: CallSettings::on_openai(),
             ..LoopConfig::new(
                 input,
                 RootProvider(AtomicUsize::new(0), false),

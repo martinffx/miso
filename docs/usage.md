@@ -132,7 +132,7 @@ Miso reads `$XDG_CONFIG_HOME/miso/miso.toml`, or `~/.config/miso/miso.toml` when
 `XDG_CONFIG_HOME` is unset. A default file is created on first run.
 
 ```toml
-model = "openai/gpt-6.1-sol"     # a Model ID: <provider>/<model>
+model = "openai/gpt-6.2-sol"     # a Model ID: <provider>/<model>
 reasoning_effort = "medium"      # low | medium | high; omitted sends none
 mode = "code"
 theme = "catppuccin"
@@ -204,7 +204,7 @@ also budget `@path` reads and explicit skill loads.
 ## Providers and models
 
 A model is named by its **Model ID**: the provider, a slash, then the model sent
-to that provider, such as `openai/gpt-6.1-sol` or `openrouter/moonshotai/kimi-k3`.
+to that provider, such as `openai/gpt-6.2-sol` or `openrouter/moonshotai/kimi-k3`.
 Only the first segment names the provider. `model` in `miso.toml`, `MISO_MODEL`
 and an agent definition's `model` all take a Model ID.
 

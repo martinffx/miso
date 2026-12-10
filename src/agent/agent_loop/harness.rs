@@ -23,6 +23,15 @@ use tokio::task::JoinHandle;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
+/// A config on the OpenAI provider, saving to `<dir>/miso.toml`.
+fn openai_config_state(
+    locks: std::collections::BTreeMap<crate::config::SettingKey, crate::config::EnvLock>,
+    dir: &tempfile::TempDir,
+) -> crate::config::ConfigState {
+    let model = crate::config::Config::on_openai().model;
+    crate::config::ConfigState::for_test_on(model, locks, &dir.path().join("miso.toml"))
+}
+
 /// A Cancel naming the latest turn of `session`.
 pub(super) fn cancel_latest(session: &Session) -> Action {
     Action::Cancel {
@@ -127,7 +136,7 @@ impl LoopHarness {
             tools,
             skills,
             LoopRules::None,
-            CallSettings::default(),
+            CallSettings::on_openai(),
             None,
         )
     }
@@ -147,7 +156,7 @@ impl LoopHarness {
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let (mut runtime, session_view) =
             LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-        let state = crate::config::ConfigState::for_test(locks, &dir.path().join("miso.toml"));
+        let state = openai_config_state(locks, &dir);
         runtime.change(|draft| draft.live_mut().set_config(Arc::new(state)));
         Self::spawn_root(
             dir,
@@ -159,7 +168,7 @@ impl LoopHarness {
             Vec::new(),
             Arc::default(),
             LoopRules::None,
-            CallSettings::default(),
+            CallSettings::on_openai(),
             None,
         )
     }
@@ -186,7 +195,7 @@ impl LoopHarness {
             LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let settings = CallSettings {
             model,
-            ..CallSettings::default()
+            ..CallSettings::on_openai()
         };
         Self::spawn_root(
             dir,
@@ -247,7 +256,7 @@ impl LoopHarness {
             tools,
             Arc::default(),
             LoopRules::None,
-            CallSettings::default(),
+            CallSettings::on_openai(),
             Some(switch),
         )
     }
@@ -310,7 +319,7 @@ impl LoopHarness {
             tools,
             Arc::default(),
             rules,
-            CallSettings::default(),
+            CallSettings::on_openai(),
             None,
         )
     }
@@ -345,7 +354,7 @@ impl LoopHarness {
             tools,
             Arc::default(),
             LoopRules::None,
-            CallSettings::default(),
+            CallSettings::on_openai(),
             None,
         );
         (harness, faults)
@@ -407,7 +416,7 @@ impl LoopHarness {
             tools,
             Arc::default(),
             rules,
-            CallSettings::default(),
+            CallSettings::on_openai(),
             None,
         )
     }
@@ -435,10 +444,13 @@ impl LoopHarness {
     {
         // Like production, every root holds a loaded config, unless the caller published one.
         if runtime.session().live().config().is_none() {
-            let state = crate::config::ConfigState::for_test(
-                Default::default(),
-                &dir.path().join("miso.toml"),
-            );
+            // A save re-reads the file, so it holds the model the Session starts on.
+            std::fs::write(
+                dir.path().join("miso.toml"),
+                format!("model = \"{}\"\n", crate::config::Config::on_openai().model),
+            )
+            .unwrap();
+            let state = openai_config_state(Default::default(), &dir);
             runtime.change(|draft| draft.live_mut().set_config(Arc::new(state)));
         }
         let flush = runtime.flush_handle();
@@ -574,7 +586,7 @@ impl LoopHarness {
         let mut registry = ToolRegistry::default();
         registry.register_all(tools).unwrap();
         let settings = crate::agent::definitions::ChildSettings {
-            call_settings: CallSettings::default(),
+            call_settings: CallSettings::on_openai(),
             mode: PromptModeRegistry::built_in().get("code").unwrap().clone(),
             instructions: InstructionSet::default(),
             tools: registry,

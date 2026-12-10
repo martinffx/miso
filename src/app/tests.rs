@@ -273,7 +273,7 @@ async fn app_runtime_handles_root_question_and_delivers_two_children() {
         provider: ActiveProvider::OpenAi(
             OpenAiProvider::for_api_key_at(SecretValue::from("test"), server.uri()).unwrap(),
         ),
-        initial_settings: CallSettings::default(),
+        initial_settings: CallSettings::on_openai(),
         startup: startup.startup(),
         config: &config,
         prompt_modes: PromptModeRegistry::built_in(),

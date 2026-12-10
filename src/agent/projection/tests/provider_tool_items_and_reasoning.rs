@@ -101,6 +101,7 @@ fn reasoning_replays_only_to_the_provider_that_produced_it() {
             .collect()
     };
 
+    apply_settings(&mut session, crate::agent::types::CallSettings::on_openai());
     assert_eq!(summaries(&session), ["openai", "untagged"]);
 
     apply_settings(

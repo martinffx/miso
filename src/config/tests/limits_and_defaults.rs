@@ -56,7 +56,10 @@ fn default_config_has_all_sensible_defaults() {
     assert_eq!(config.log_level, "info");
     assert_eq!(
         config.model,
-        ModelId::from_legacy(ProviderKind::OpenAi, "openai/gpt-6.1-sol")
+        ModelId::from_legacy(
+            ProviderKind::OpenRouter,
+            "deepseek/deepseek-v4.1-flash-1017"
+        )
     );
     assert_eq!(config.mode, "code");
     assert_eq!(config.reasoning_effort, None);
@@ -92,8 +95,8 @@ fn agent_limits_default_and_validate() {
 fn provider_profiles_resolve_expected_model_catalogs() {
     let openai = models_for_provider(OPENAI_OAUTH_PROVIDER);
     assert_eq!(openai, models_for_provider(OPENAI_API_KEY_PROVIDER));
-    assert_eq!(openai[0].to_string(), "openai/gpt-6-astra");
-    assert!(openai.contains(&"openai/gpt-6.1-sol".parse().unwrap()));
+    assert_eq!(openai[0].to_string(), "openai/gpt-6.2-sol");
+    assert!(openai.contains(&"openai/gpt-6.2-astra".parse().unwrap()));
     assert!(
         openai
             .iter()
@@ -103,7 +106,7 @@ fn provider_profiles_resolve_expected_model_catalogs() {
     let openrouter = models_for_provider(OPENROUTER_PROVIDER);
     assert_eq!(openrouter[0].model(), "moonshotai/kimi-k3.1-pro");
     assert!(openrouter.contains(&"openrouter/moonshotai/kimi-k3".parse().unwrap()));
-    assert!(openrouter.contains(&"openrouter/deepseek/deepseek-v4-pro-0813".parse().unwrap()));
+    assert!(openrouter.contains(&"openrouter/anthropic/claude-fable-5.2".parse().unwrap()));
     assert!(models_for_provider("unknown").is_empty());
 }
 

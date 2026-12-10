@@ -23,11 +23,13 @@ fn a_question_over_an_open_permissions_panel_is_one_screen() {
 fn root_with_config(harness: &mut UiHarness) {
     harness.root(Session::default());
     harness.model.update_published(|root| {
-        root.live_mut()
-            .set_config(std::sync::Arc::new(crate::config::ConfigState::for_test(
+        root.live_mut().set_config(std::sync::Arc::new(
+            crate::config::ConfigState::for_test_on(
+                crate::config::Config::on_openai().model,
                 Default::default(),
                 std::path::Path::new("/cfg/miso.toml"),
-            )));
+            ),
+        ));
     });
 }
 

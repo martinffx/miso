@@ -236,7 +236,7 @@ fn openai_oauth_record_is_preferred_over_env_api_key() {
             account_id: Some("acct-1".to_string()),
         },
     );
-    let config = crate::config::Config::default();
+    let config = crate::config::Config::on_openai();
 
     let resolved = resolve_credentials_for_provider(&config, &store, |key| {
         (key == OPENAI_API_KEY_ENV).then(|| "env-openai-key".to_string())
@@ -248,7 +248,7 @@ fn openai_oauth_record_is_preferred_over_env_api_key() {
 
 #[test]
 fn missing_openai_credentials_produce_setup_instructions() {
-    let config = crate::config::Config::default();
+    let config = crate::config::Config::on_openai();
 
     let err =
         resolve_credentials_for_provider(&config, &AuthStore::default(), |_| None).unwrap_err();
@@ -275,7 +275,7 @@ fn legacy_oauth_record_missing_account_id_requires_reauth() {
             account_id: None,
         },
     );
-    let config = crate::config::Config::default();
+    let config = crate::config::Config::on_openai();
 
     let err = resolve_credentials_for_provider(&config, &store, |_| None).unwrap_err();
 
@@ -432,7 +432,7 @@ fn blank_env_values_do_not_override_stored_credentials() {
 async fn startup_credential_resolution_refreshes_expiring_oauth_records() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    let config = crate::config::Config::default();
+    let config = crate::config::Config::on_openai();
     let mut store = AuthStore::default();
     store.insert(
         OPENAI_OAUTH_PROVIDER,
@@ -478,7 +478,7 @@ async fn startup_credential_resolution_refreshes_expiring_oauth_records() {
 async fn startup_uses_still_valid_oauth_token_when_refresh_fails() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    let config = crate::config::Config::default();
+    let config = crate::config::Config::on_openai();
     let mut store = AuthStore::default();
     store.insert(
         OPENAI_OAUTH_PROVIDER,
@@ -516,7 +516,7 @@ async fn startup_uses_still_valid_oauth_token_when_refresh_fails() {
 async fn startup_falls_back_to_the_env_key_when_an_expired_login_cannot_refresh() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    let config = crate::config::Config::default();
+    let config = crate::config::Config::on_openai();
     let mut store = AuthStore::default();
     store.insert(
         OPENAI_OAUTH_PROVIDER,
@@ -551,7 +551,7 @@ async fn startup_falls_back_to_the_env_key_when_an_expired_login_cannot_refresh(
 async fn startup_reports_the_refresh_failure_when_an_expired_login_has_no_env_key() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    let config = crate::config::Config::default();
+    let config = crate::config::Config::on_openai();
     let mut store = AuthStore::default();
     store.insert(
         OPENAI_OAUTH_PROVIDER,

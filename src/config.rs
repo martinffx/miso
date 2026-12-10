@@ -14,7 +14,7 @@ pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
 pub const OPENAI_API_KEY_PROVIDER: &str = "openai_api_key";
 pub const OPENROUTER_PROVIDER: &str = "openrouter";
 pub(crate) const LEGACY_OPENAI_PROVIDER: &str = "openai";
-const DEFAULT_MODEL: &str = "openai/gpt-6.1-sol";
+const DEFAULT_MODEL: &str = "openrouter/deepseek/deepseek-v4.1-flash-1017";
 pub const DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS: u64 = 2_000;
 
 /// Which LLM provider is configured, parsed once from a TOML or env string.
@@ -376,11 +376,10 @@ impl TryFrom<RawConfig> for Config {
     type Error = String;
 
     fn try_from(raw: RawConfig) -> Result<Self, Self::Error> {
-        let model = resolve_model(
-            raw.provider,
-            ProviderKind::default(),
-            raw.model.as_deref().unwrap_or(DEFAULT_MODEL),
-        )?;
+        let model = match raw.model.as_deref() {
+            Some(model) => resolve_model(raw.provider, ProviderKind::default(), model)?,
+            None => default_model_for(raw.provider),
+        };
         Ok(Self {
             theme: raw.theme,
             log_level: raw.log_level,
@@ -411,12 +410,39 @@ impl Default for Config {
     }
 }
 
+#[cfg(test)]
+impl Config {
+    /// The default Config started on the OpenAI provider, for tests that depend on the starting
+    /// provider rather than on the built-in default.
+    pub(crate) fn on_openai() -> Self {
+        Self {
+            model: ModelId::from_legacy(ProviderKind::OpenAi, "gpt-6.2-sol"),
+            ..Self::default()
+        }
+    }
+}
+
 fn default_log_level() -> String {
     "info".to_string()
 }
 
 fn default_model() -> ModelId {
-    ModelId::from_legacy(ProviderKind::default(), DEFAULT_MODEL)
+    DEFAULT_MODEL
+        .parse()
+        .expect("DEFAULT_MODEL is a valid Model ID")
+}
+
+/// The default model, or the first catalog entry when a config names a different provider
+/// without a model.
+fn default_model_for(provider: Option<ProviderKind>) -> ModelId {
+    let default = default_model();
+    match provider {
+        Some(kind) if kind != default.provider() => models_for_provider(kind.as_str())
+            .into_iter()
+            .next()
+            .unwrap_or(default),
+        _ => default,
+    }
 }
 
 fn default_mode() -> String {
@@ -433,39 +459,40 @@ pub fn models_for_provider(provider: &str) -> Vec<ModelId> {
     };
     let models: &[&str] = match kind {
         ProviderKind::OpenAi => &[
-            "gpt-6-astra",
-            "gpt-6.1-sol",
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
+            "gpt-6.1-terra",
             "gpt-6-luna",
-            "gpt-5.6-sol",
-            "gpt-5.6-terra",
-            "gpt-5.6-luna",
         ],
         ProviderKind::OpenRouter => &[
             "moonshotai/kimi-k3.1-pro",
             "moonshotai/kimi-k3",
+            "anthropic/claude-fable-5.2",
             "anthropic/claude-opus-5.5",
             "anthropic/claude-sonnet-5.5",
-            "anthropic/claude-fable-5.1",
             "anthropic/claude-haiku-5.5",
+            "openai/gpt-6.2-sol",
             "openai/gpt-6-luna",
-            "google/gemini-4-argon",
-            "x-ai/grok-4.7",
-            "z-ai/glm-5.3-prime",
+            "google/gemini-4-neon",
+            "google/gemini-4-hydrogen",
+            "meta/muse-wonder",
+            "amazon/ergo-1.0",
+            "stepfun/step-5",
+            "z-ai/glm-5.4",
             "z-ai/glm-5.3",
             "z-ai/glm-5.3-flash",
-            "xiaomi/mimo-v2.6-pro",
-            "xiaomi/mimo-v2.6-pro-ultraspeed",
-            "xiaomi/mimo-v2.6-flash",
-            "qwen/qwen3.8-max-prime",
-            "qwen/qwen3.8-2.4t-a95b",
-            "qwen/qwen3.8-27b",
-            "qwen/qwen3.8-flash",
-            "deepseek/deepseek-v4-pro-0813",
-            "deepseek/deepseek-v4.1-flash",
-            "minimax/minimax-m3",
+            "qwen/qwen4-max",
+            "qwen/qwen4-35b-a3b",
+            "deepseek/deepseek-v4.1-flash-1017",
+            "minimax/minimax-m4",
             "minimax/minimax-m3.1-flash",
+            "xiaomi/mimo-v2.6-pro",
+            "xiaomi/mimo-v2.6-flash",
+            "tencent/hy4",
+            "tencent/hy4-flash",
+            "thinkingmachines/inkling-2-small",
             "mistralai/mistral-large-4-0",
-            "mistralai/devstral-2512",
+            "mistralai/codestral-2508",
         ],
     };
     models
@@ -792,7 +819,7 @@ fn write_default_config(path: &Path) -> Result<(), ConfigError> {
 
 pub(crate) fn default_config_toml() -> &'static str {
     concat!(
-        "model = \"openai/gpt-6.1-sol\"\n",
+        "model = \"openrouter/deepseek/deepseek-v4.1-flash-1017\"\n",
         "mode = \"code\"\n",
         "theme = \"\"\n",
         "log_level = \"info\"\n",
