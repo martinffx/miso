@@ -70,8 +70,6 @@ impl<T: MisoTerminal> Runtime<T> {
         let parts = RuntimeParts {
             listener_cfg: EventListenerCfg::default(),
             publisher: Some(fixture),
-            git_probe: None,
-            spawn_file_reference_search: false,
         };
         let mut model = Self::build(opts, parts)?;
         model.set_prompt_dwell(Duration::ZERO);

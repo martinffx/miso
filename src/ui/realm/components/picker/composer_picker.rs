@@ -215,22 +215,17 @@ pub(super) fn with_reference(draft: &str, cursor: usize, path: &str) -> Option<(
 }
 
 impl Picker {
-    /// Takes in the files a finished search delivered. Only the latest search counts, and only
-    /// while the File Reference picker is still open: its rows are rebuilt with the query typed
-    /// so far.
+    /// Takes in the files the Daemon found. Only the latest search counts (the Agent Store drops
+    /// an earlier one's answer), and only while the File Reference picker is still open: its rows
+    /// are rebuilt with the query typed so far.
     pub(super) fn drain_search(&mut self) {
-        let mut arrived = Vec::new();
-        while let Ok((generation, files)) = self.results.try_recv() {
-            arrived.extend(self.search.finished(generation, files));
-        }
-        // Behind the Daemon the files come from the Agent Store.
-        arrived.extend(self.agent.borrow_mut().take_files());
-        for files in arrived {
-            if let Some(Open::Files(picker)) = &mut self.open {
-                picker.references = files;
-                let query = picker.state.query().to_string();
-                picker.rebuild(&query, self.catalog.as_deref());
-            }
+        let Some(files) = self.agent.borrow_mut().take_files() else {
+            return;
+        };
+        if let Some(Open::Files(picker)) = &mut self.open {
+            picker.references = files;
+            let query = picker.state.query().to_string();
+            picker.rebuild(&query, self.catalog.as_deref());
         }
     }
 
@@ -247,17 +242,8 @@ impl Picker {
         if draft.chars().nth(at) != Some('@') {
             return;
         }
-        // Behind the Daemon it scans the root's Workspace Root; otherwise a worker scans here.
-        if !self.agent.borrow_mut().search_files() {
-            let found = self.found.clone();
-            self.search.start(
-                self.workspace.clone(),
-                self.git_timeout,
-                move |generation, files| {
-                    let _ = found.send((generation, files));
-                },
-            );
-        }
+        // The Daemon scans the root's Workspace Root.
+        self.agent.borrow_mut().search_files();
         let mut items = file_items(&[], self.catalog.as_deref(), "");
         items.push(PickerItem::new("", "scanning files", ""));
         self.open = Some(Open::Files(FilePicker {

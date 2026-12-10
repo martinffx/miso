@@ -1,7 +1,7 @@
 //! The File Reference scan: walks a Workspace Root for the files a File Reference can name, with
 //! what ranking needs of each (modified time, depth, hidden, changed in git). The Daemon runs it
 //! against a Session's Workspace Root and sends the result to the Client, which ranks it
-//! (`ui::realm::file_reference`); the in-process build runs it on the Picker's worker thread.
+//! (`ui::realm::file_reference`).
 
 use std::collections::HashSet;
 use std::path::Path;

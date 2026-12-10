@@ -1,8 +1,8 @@
-//! The Agent Store's remote transport (daemon build): the Agent is a Daemon behind a Client, and
+//! The Agent Store's connection to the Agent: the Agent is a Daemon behind a Client, and
 //! the store keeps its own copy of the root Session, folded from what the Daemon sends.
 //!
 //! Every action leaves as a protocol `request` under its Request Id; the reply that comes back
-//! is delivered to the same `PendingReplies` entry the in-process transport fills. Session
+//! is delivered to its `PendingReplies` entry. Session
 //! updates fold into the copy: a Snapshot replaces it, committed lines fold one by one and are
 //! validated once per batch, a Live Delta streams, a Live Change applies to the live state. A
 //! copy that cannot follow (`Lagged`, a line that does not fold) attaches again for a Snapshot,
@@ -16,10 +16,10 @@
 //! restoration is hidden from `pin_root`, so the restoration step never offers it.
 //!
 //! A child's Session feed arrives as updates for another Session id and folds into a copy of its
-//! own (`children.rs`), listed in the root copy's live state like an in-process child, so the
-//! children slice, the Agent Blocks and the inspector read it unchanged.
+//! own (`children.rs`), listed in the root copy's live state, so the
+//! children slice, the Agent Blocks and the inspector read it.
 
-use super::{AgentStore, Transport};
+use super::{AgentState, AgentStore};
 use crate::agent::live_session::attach::SessionUpdate;
 use crate::agent::live_session::stored_model;
 use crate::agent::protocol::{
@@ -633,17 +633,19 @@ impl AgentStore {
         snapshot: Snapshot,
     ) -> Self {
         let remote = Remote::new(connection, open, snapshot);
-        let mut store = Self::without_agent();
-        store.state.root = Some(remote.published().clone());
-        store.transport = Transport::Remote(Box::new(remote));
-        store
+        let root = Some(remote.published().clone());
+        Self {
+            state: AgentState {
+                root,
+                ..AgentState::default()
+            },
+            remote: Box::new(remote),
+        }
     }
 
     /// Folds what the Daemon sent since the last frame into the copy: the Runtime calls it once
     /// per frame, before it observes the Agent.
     pub(crate) fn drain_inbound(&mut self) {
-        if let Transport::Remote(remote) = &mut self.transport {
-            remote.drain();
-        }
+        self.remote.drain();
     }
 }

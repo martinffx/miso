@@ -422,6 +422,27 @@ impl ActionReceiver {
         }
     }
 
+    /// The Daemon answers the latest file search with `paths`; it arrives at the store's next
+    /// drain.
+    pub(crate) fn finds_files(&self, paths: &[&str]) {
+        let call = self
+            .wire
+            .sent()
+            .into_iter()
+            .rfind(|message| matches!(message.call, ClientCall::Files(_)))
+            .expect("a file search was asked for");
+        self.wire.arrive(answered(
+            call.id,
+            ServerResult::Files(
+                paths
+                    .iter()
+                    .copied()
+                    .map(crate::file_search::FileReference::from_path)
+                    .collect(),
+            ),
+        ));
+    }
+
     /// The next request: its Request Id, target Session and Action.
     fn next_request(
         &mut self,

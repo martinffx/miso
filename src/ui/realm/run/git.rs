@@ -1,11 +1,7 @@
 //! When the Runtime asks for a Git Snapshot: once at startup and once each time work ends, with
 //! at most one probe running and requests made meanwhile collapsed into a single rerun.
 
-use std::path::PathBuf;
-use std::time::Duration;
-
 use super::Runtime;
-use crate::ui::realm::git_probe;
 use crate::ui::realm::terminal::MisoTerminal;
 use crate::ui::store::turn::{ShownTurn, TurnAction, TurnSummary};
 use crate::ui::store::ui::UiAction;
@@ -49,21 +45,12 @@ impl<T: MisoTerminal> Runtime<T> {
         }
     }
 
-    /// Starts one probe: the Daemon's, of the Session's Workspace Root, when the Agent is behind
-    /// one, else this process's own, of the directory it was launched in.
+    /// Starts one probe: the Daemon's, of the Session's Workspace Root.
     fn start_git_probe(&mut self) {
-        if self.agent.borrow_mut().probe_git() {
-            return;
-        }
-        let Some(probe) = self.git_probe.clone() else {
-            return;
-        };
-        let root = PathBuf::from(&self.selection_metadata.current_working_directory);
-        let timeout = Duration::from_millis(self.selection_metadata.file_reference_git_timeout_ms);
-        git_probe::spawn(probe, root, timeout, self.background_tx.clone());
+        self.agent.borrow_mut().probe_git();
     }
 
-    /// Lands the Daemon's answer to the probe it was asked for, where a local probe's lands.
+    /// Lands the Daemon's answer to the probe it was asked for.
     pub(super) fn take_daemon_git(&mut self) {
         let answer = self.agent.borrow_mut().take_git();
         if let Some(snapshot) = answer {

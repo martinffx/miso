@@ -32,12 +32,9 @@ fn spaced_tick(model: &mut Runtime<FakeTerminal>, clock: &FakeClock) {
 #[test]
 fn a_later_failed_probe_keeps_the_previous_snapshot() {
     let mut model = idle_model();
-    model.handle_event(vec![UiMsg::GitProbeFinished(Some(git_snapshot(
-        Some("main"),
-        Some((3, 1)),
-    )))]);
+    model.git_probe_finished(Some(git_snapshot(Some("main"), Some((3, 1)))));
 
-    model.handle_event(vec![(UiMsg::GitProbeFinished(None))]);
+    model.git_probe_finished(None);
 
     assert_eq!(
         status_text(&model),
@@ -55,10 +52,7 @@ fn model_switch_updates_the_status_bar() {
     model.update_published(|session| {
         crate::agent::types::apply_model(session, "openai/custom/model".parse().unwrap())
     });
-    model.handle_event(vec![UiMsg::GitProbeFinished(Some(git_snapshot(
-        Some("main"),
-        None,
-    )))]);
+    model.git_probe_finished(Some(git_snapshot(Some("main"), None)));
     assert_eq!(status_text(&model), "  Model: openai/custom/model   ⎇ main");
 
     open_picker(&mut model, PickerKind::Models);
@@ -280,11 +274,7 @@ fn file_search_results_from_the_background_are_applied_by_the_frame_tick_without
     let temp = TempDir::new().unwrap();
     let mut model = model_with_cwd(temp.path());
     type_text(&mut model, "@");
-    picker(&model).deliver_search(
-        picker(&model).search_generation(),
-        vec![FileReference::from_path("src/main.rs")],
-    );
-    model.forward_to_picker(&tuirealm::event::Event::Tick);
+    finish_file_search(&mut model, &["src/main.rs"]);
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 
     let rows = rendered_picker(&mut model);

@@ -33,7 +33,11 @@ fn selecting_file_reference_replaces_active_token_without_submitting() {
 
     assert_eq!(model.composer_text(), "@src/main.rs ");
     assert!(
-        picker(&model).search_cancelled(),
+        model
+            .ui
+            .borrow()
+            .select(crate::ui::store::ui::picker_open)
+            .is_none(),
         "selecting a file reference must close the Files picker"
     );
     assert!(
@@ -77,23 +81,4 @@ fn write_file(root: &Path, relative: &str) {
         fs::create_dir_all(parent).unwrap();
     }
     fs::write(path, "content").unwrap();
-}
-
-/// A File Reference search numbered `generation` finds `files`; the next Tick takes them in.
-fn deliver_file_search<T: MisoTerminal>(model: &mut Runtime<T>, generation: u64, files: &[&str]) {
-    picker(model).deliver_search(
-        generation,
-        files
-            .iter()
-            .copied()
-            .map(FileReference::from_path)
-            .collect(),
-    );
-    model.forward_to_picker(&tuirealm::event::Event::Tick);
-}
-
-/// The latest File Reference search finishes with `files`.
-fn finish_file_search<T: MisoTerminal>(model: &mut Runtime<T>, files: &[&str]) {
-    let generation = picker(model).search_generation();
-    deliver_file_search(model, generation, files);
 }

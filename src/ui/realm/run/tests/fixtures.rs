@@ -109,15 +109,6 @@ pub(super) fn set_composer_lines<T: MisoTerminal>(model: &mut Runtime<T>, lines:
         .edit(&"x\n".repeat(lines - 1), 0);
 }
 
-/// The Picker component, as mounted.
-pub(super) fn picker<T: MisoTerminal>(model: &Runtime<T>) -> &Picker {
-    model
-        .app
-        .get_component(&Id::Picker)
-        .and_then(|component| component.as_any().downcast_ref::<Picker>())
-        .unwrap()
-}
-
 /// The rows the Picker asks the layout for.
 pub(super) fn picker_rows<T: MisoTerminal>(model: &mut Runtime<T>) -> u16 {
     model
@@ -452,4 +443,11 @@ pub(super) fn replace_turns<T: MisoTerminal>(model: &mut Runtime<T>, turns: Vec<
             slot.push(turn);
         }
     });
+}
+
+/// The Daemon finds `files` for the latest File Reference search; the next Tick takes them in.
+pub(super) fn finish_file_search<T: MisoTerminal>(model: &mut Runtime<T>, files: &[&str]) {
+    model.receiver().finds_files(files);
+    model.agent.borrow_mut().drain_inbound();
+    model.forward_to_picker(&tuirealm::event::Event::Tick);
 }

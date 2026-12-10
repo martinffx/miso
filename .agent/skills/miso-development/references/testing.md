@@ -6,7 +6,7 @@ Rules (ADR-0003): test at the edges, test behaviour, fake only external dependen
 
 | Layer | How | Where |
 | --- | --- | --- |
-| Component | Inject stores (`AgentStore::detached`, `Shared<UiStore>`) and a frozen clock, draw into a ratatui test buffer, assert on text; keys in, store state and commands out | Inline tests in `src/ui/realm/components/*.rs` and `src/ui/views/*.rs` |
+| Component | Inject stores (`test_support::detached`, `Shared<UiStore>`) and a frozen clock, draw into a ratatui test buffer, assert on text; keys in, store state and commands out | Inline tests in `src/ui/realm/components/*.rs` and `src/ui/views/*.rs` |
 | Store, Memo | its actions reach or fail to reach the sink; `pin_root` and `select`; `Memo` recomputes on changed deps only | `src/ui/store/agent.rs`, `src/ui/component/memo.rs` |
 | Frame step | The steps `Rig` (`src/ui/realm/steps/apply_tests.rs`, `hold_tests.rs`): publish a Session through a real Live Session, assert through selectors and commands sent | `src/ui/realm/steps/` |
 | Key, prompt | Component tests over their stores (see Component) | `src/ui/realm/components/` |

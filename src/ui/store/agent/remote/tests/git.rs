@@ -15,7 +15,7 @@ fn main_branch() -> GitSnapshot {
 #[test]
 fn a_probe_asks_for_the_git_snapshot_of_the_root_and_takes_the_answer_once() {
     let mut rig = Rig::new();
-    assert!(rig.store.probe_git());
+    rig.store.probe_git();
 
     let call = asked(&rig);
     assert!(matches!(&call.call, ClientCall::Git(git) if git.session_id == rig.root));
@@ -81,15 +81,7 @@ fn a_probe_that_cannot_be_sent_is_a_failed_one() {
     let mut rig = Rig::new();
     rig.wire.stop();
 
-    assert!(rig.store.probe_git());
+    rig.store.probe_git();
 
     assert_eq!(rig.store.take_git(), Some(None));
-}
-
-#[test]
-fn an_in_process_store_leaves_the_probe_to_the_runtime() {
-    let mut store = AgentStore::detached();
-
-    assert!(!store.probe_git());
-    assert_eq!(store.take_git(), None);
 }

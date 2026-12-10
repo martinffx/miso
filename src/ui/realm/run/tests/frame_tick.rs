@@ -141,10 +141,7 @@ fn a_streaming_run_draws_at_most_once_per_frame() {
     for frame in 0..20 {
         // Events queued before the frame Tick are handled without drawing.
         for _ in 0..5 {
-            harness
-                .model
-                .frame_or_wake(vec![UiMsg::GitProbeFinished(None)])
-                .unwrap();
+            harness.model.frame_or_wake(Vec::new()).unwrap();
             harness.model.update_published_unsynced(|session| {
                 session
                     .turns_mut_for_test()
