@@ -20,8 +20,9 @@ left a slot for a usage argument on `status_bar_line`.
 - Per Provider Call: input, cached input and output tokens, and a cost that is
   Billed, Estimated or Unknown, recorded in the Session Log.
 - Session totals, saved with the Session and published to Clients.
-- Context fill: the last root Provider Call's tokens as a percentage of the
-  model's context window.
+- Context fill: the last root Provider Call's prompt as a percentage of the
+  model's input limit, or its tokens as a percentage of the context window when
+  no input limit is known.
 - Subagent usage and cost rolled into the Delegating Session's totals.
 - A Model Catalog built from models.dev: a background fetch with a disk cache.
 - A usage segment in the Status Bar.
@@ -54,11 +55,14 @@ Status Bar, so that I know what the Session has used.
 
 ### US-2: See context fill
 
-As a user, I want the context window percentage, so that I know how full the
+As a user, I want the context percentage, so that I know how full the
 conversation is.
 
 - Given the last root call used 148,000 tokens (input + output) and the model's
-  `limit.context` is 400,000, then the Status Bar shows `37%` after the cost.
+  `limit.context` is 400,000 with no `limit.input`, then the Status Bar shows
+  `37%` after the cost.
+- Given the model has a `limit.input` of 272,000 and the last root call's prompt
+  was 136,000 input tokens, then the Status Bar shows `50%`, whatever the output.
 - Given the model is not in the Model Catalog, then the percentage is omitted.
 - Given a subagent call finishes, then the percentage does not change.
 
@@ -194,11 +198,12 @@ the child's result, `import_child_result` also emits
   includes `cached`; `output` includes reasoning. Addition saturates.
 - **`MicroUsd(u64)`**: a cost in millionths of a US dollar.
 - **`CallCost`**: `Billed(MicroUsd) | Estimated(MicroUsd) | Unknown`.
-- **`CallUsage { tokens, cost: CallCost, context_window: Option<u64> }`**: one
+- **`CallUsage { tokens, cost: CallCost, context: ContextFill }`**: one
   Provider Call. It is the `UsageRecorded` payload, so the Session Log keeps the
   per-call history.
-- **`ContextFill { used: u64, window: Option<u64> }`**: the last call's
-  `input + output` and the model's context window when it was recorded.
+- **`ContextFill { used: u64, window: Option<u64> }`**: with an input limit, the
+  call's `input` against it; otherwise `input + output` against the model's
+  context window, when it was recorded.
 - **`SessionUsage { tokens, cost: MicroUsd, cost_incomplete: bool, last_call: Option<ContextFill> }`**:
   - `record(CallUsage)` adds tokens and any known cost, sets `cost_incomplete`
     when the cost is Unknown, and replaces `last_call`.
@@ -330,6 +335,11 @@ Read from `response.usage` (or a flat `usage`) on `response.completed`,
 - `cached_tokens` defaults to 0 and is capped at `input_tokens`.
 - `cost` must be a finite number ≥ 0; it is rounded to the nearest micro-USD.
   Anything else counts as absent.
+- When `is_byok` is JSON `true` and `cost_details.upstream_inference_cost` is a
+  finite number ≥ 0, the billed cost is `cost` plus that upstream cost
+  (saturating, in micro-USD), because OpenRouter's `cost` then covers only its
+  own fee. Otherwise (`is_byok` absent or not `true`, or the upstream cost
+  missing or malformed) the billed cost is `cost` alone.
 - `reasoning_tokens` is ignored; it is already inside `output_tokens`.
 
 ### models.dev fields
@@ -338,6 +348,9 @@ Read from `response.usage` (or a flat `usage`) on `response.completed`,
   converted to micro-USD per 1M tokens. A missing or negative `input` or
   `output` means no price.
 - `[provider].models[id].limit.context`: the context window.
+- `[provider].models[id].limit.input`: the input limit, when present. Context
+  fill measures the prompt against it. A missing, malformed or 0 `limit.context`
+  or `limit.input` is absent.
 - `provider` is `openai` or `openrouter` (from `ModelId.provider()`); `id` is
   `ModelId.model()` unchanged.
 - Unknown fields are ignored.
@@ -362,7 +375,7 @@ names below are illustrative of shape:
 
 ```json
 {"type":"UsageRecorded","usage":{"tokens":{"input":1200,"cached":800,"output":300},
-  "cost":{"Billed":420},"context_window":400000}}
+  "cost":{"Billed":420},"context":{"used":1500,"window":400000}}}
 {"type":"UsageAbsorbed","usage":{"tokens":{"input":5000,"cached":0,"output":900},
   "cost":100000,"cost_incomplete":false,"last_call":{"used":5900,"window":200000}}}
 ```
@@ -429,8 +442,9 @@ limit almost untouched, and needs no protocol change.
 - `/new` starts a new Session, so totals start from zero.
 - A call cancelled mid-stream records no usage: no terminal event arrives,
   though the provider may still bill it.
-- The catalog refreshes only at process start; a long-lived daemon uses the
-  catalog it loaded until `/restart`.
+- The catalog is refreshed only at process start, and only when its cache is
+  more than a day old; a long-lived daemon uses the catalog it loaded until
+  `/restart`.
 - Older builds cannot read Session Logs or `Committed` updates that contain
   usage events; the first daemon release's `MIN_SUPPORTED` covers this.
 - Context fill excludes the next prompt; it reflects the last completed call.
@@ -442,8 +456,9 @@ New terms for `src/agent/CONTEXT.md`, to be added with the implementation:
 - **Call Usage**: the tokens and cost of one Provider Call.
 - **Session Usage**: a Session's running totals of Call Usage, including
   absorbed subagent usage, and its last call's Context Fill.
-- **Context Fill**: the last root Provider Call's tokens against the model's
-  context window.
+- **Context Fill**: the last root Provider Call's prompt against the model's
+  input limit, or its tokens against the context window when no input limit is
+  known.
 - **Model Catalog**: per-model prices and context windows from models.dev.
   _Avoid_: price table, agent catalog (`AgentCatalog` is the subagent
   definitions catalog).
