@@ -60,6 +60,18 @@ _Avoid_: Command payload, raw input line.
 One model request: its provider stream and the tool calls the stream assembles.
 _Avoid_: Call state, stream state.
 
+**Call Usage**:
+The tokens and cost of one Provider Call. Its cost is Billed (the Provider charged it), Estimated (priced from model prices) or Unknown.
+_Avoid_: Call cost, token count.
+
+**Session Usage**:
+A Session's running totals of Call Usage, including the usage of Subagent Runs it has received, and the Context Fill of its last call. A Subagent Run's usage counts toward its Delegating Session's totals.
+_Avoid_: Session cost, usage stats.
+
+**Context Fill**:
+The last root Provider Call's tokens against the model's context window, as a percentage. A Subagent Run's calls never move it.
+_Avoid_: Context usage, window percentage.
+
 **Work**:
 The tool calls and file-reference reads an Agent loop has in flight, and the Start latch that says whether the loop may start the next Provider Call.
 _Avoid_: Pending work, in-flight state.

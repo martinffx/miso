@@ -14,9 +14,9 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
-    Accumulation, AssistantTurn, CallSettings, Item, ItemId, LiveChange, LiveState, RawSession,
-    ReasoningItem, ReasoningItemStatus, ResponseItem, RestoredUserTurn, RunOutcome, Session,
-    SessionKind, SettleError, Text, Turn, TurnHeader, TurnId,
+    Accumulation, AssistantTurn, CallSettings, CallUsage, Item, ItemId, LiveChange, LiveState,
+    RawSession, ReasoningItem, ReasoningItemStatus, ResponseItem, RestoredUserTurn, RunOutcome,
+    Session, SessionKind, SessionUsage, SettleError, Text, Turn, TurnHeader, TurnId,
 };
 use crate::agent::shell_permissions::ShellRules;
 use crate::agent::todo::TodoItem;
@@ -64,6 +64,14 @@ pub(crate) enum SessionEvent {
         turn_id: TurnId,
     },
     SessionSet(SessionField),
+    /// One Provider Call's usage, added to the Session's totals.
+    UsageRecorded {
+        usage: CallUsage,
+    },
+    /// A Subagent Run's totals, added to the Delegating Session's. Its `last_call` is ignored.
+    UsageAbsorbed {
+        usage: SessionUsage,
+    },
     /// A request that changed nothing.
     Rejected {
         reason: Rejection,
@@ -289,6 +297,16 @@ impl Session {
             } => self.with_item_upserted(*turn_id, *after, item)?,
             SessionEvent::TurnRemoved { turn_id } => self.with_turn_removed(*turn_id)?,
             SessionEvent::SessionSet(field) => self.with_field_set(field)?,
+            SessionEvent::UsageRecorded { usage } => {
+                let mut next = self.clone();
+                next.usage.record(*usage);
+                next
+            }
+            SessionEvent::UsageAbsorbed { usage } => {
+                let mut next = self.clone();
+                next.usage.absorb(*usage);
+                next
+            }
             SessionEvent::Rejected { reason: _ } => self.clone(),
         };
         Ok(next)

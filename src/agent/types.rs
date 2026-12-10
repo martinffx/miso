@@ -80,6 +80,8 @@ pub struct Session {
     kind: SessionKind,
     id: Uuid,
     todos: imbl::Vector<super::todo::TodoItem>,
+    #[serde(skip_serializing_if = "SessionUsage::is_empty")]
+    usage: SessionUsage,
     turns: imbl::Vector<Arc<Turn>>,
     #[serde(flatten)]
     intake: UserTurnIntake,
@@ -97,6 +99,7 @@ impl Same for Session {
             kind,
             id,
             todos,
+            usage,
             turns,
             intake,
             settings:
@@ -110,6 +113,7 @@ impl Same for Session {
             kind: other_kind,
             id: other_id,
             todos: other_todos,
+            usage: other_usage,
             turns: other_turns,
             intake: other_intake,
             settings:
@@ -124,6 +128,7 @@ impl Same for Session {
             && model == other_model
             && kind.same(other_kind)
             && same_vec(todos, other_todos)
+            && usage == other_usage
             && same_vec_by(turns, other_turns, |a, b| a.same(b))
             && intake.same(other_intake)
             && live.same(other_live)
@@ -201,6 +206,7 @@ impl Default for Session {
             id: Uuid::new_v4(),
             turns: imbl::Vector::new(),
             todos: imbl::Vector::new(),
+            usage: SessionUsage::default(),
             settings: CallSettings::default(),
             intake: UserTurnIntake::default(),
             live: LiveState::default(),
@@ -275,6 +281,10 @@ impl Session {
 
     pub fn todos(&self) -> &imbl::Vector<super::todo::TodoItem> {
         &self.todos
+    }
+
+    pub fn usage(&self) -> &SessionUsage {
+        &self.usage
     }
 
     /// The shell Permission Rules stored on this Session. Always empty for a Delegated Session.
@@ -451,3 +461,6 @@ mod baseline_tests;
 
 #[cfg(test)]
 mod same_tests;
+
+#[cfg(test)]
+mod usage_tests;

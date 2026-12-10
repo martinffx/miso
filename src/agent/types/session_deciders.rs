@@ -15,8 +15,9 @@ use super::decider::Decided;
 use super::delegation::AlreadySettled;
 use super::event::{ApplyError, SessionDraft, SessionEvent, SessionField, is_logged};
 use super::{
-    CallSettings, DelegatedResultTurn, Effort, ResultAttribution, ResultDeliveryState, RunOutcome,
-    Session, SessionKind, SessionValidationError, SettleError, Turn, TurnHeader, TurnId,
+    CallSettings, CallUsage, DelegatedResultTurn, Effort, ResultAttribution, ResultDeliveryState,
+    RunOutcome, Session, SessionKind, SessionValidationError, SettleError, Turn, TurnHeader,
+    TurnId,
 };
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::todo::TodoItem;
@@ -219,6 +220,19 @@ impl Session {
             ))]
         };
         Ok(Decided::new((), events))
+    }
+
+    /// Records one Provider Call's usage in the Session's totals. Every call is recorded, so this
+    /// never decides nothing.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the Provider Call records usage through it; remove with that wiring"
+        )
+    )]
+    pub(crate) fn record_usage(&self, usage: CallUsage) -> Decided<()> {
+        Decided::new((), vec![SessionEvent::UsageRecorded { usage }])
     }
 
     /// Adds shell rules, skipping ones already present. Refused on a Delegated Session, and when

@@ -65,6 +65,7 @@ fn session_serde_omits_runtime_settings() {
     let session = Session {
         kind: SessionKind::root(),
         todos: imbl::Vector::new(),
+        usage: SessionUsage::default(),
         id: Uuid::new_v4(),
         turns: arcs(vec![
             Turn::User(UserTurn::for_test(
