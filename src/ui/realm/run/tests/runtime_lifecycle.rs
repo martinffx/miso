@@ -59,7 +59,7 @@ fn startup_banner_is_inserted_once_before_first_view() {
 #[test]
 fn current_theme_name_tracks_configured_theme() {
     let model = Runtime::<RealmTerminal>::new_test(RuntimeOpts {
-        agent: AgentStore::detached(),
+        agent: crate::ui::store::test_support::detached(),
         clock: system_clock(),
         terminal: None,
         theme: crate::ui::theme::dracula_theme(),

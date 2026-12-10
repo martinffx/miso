@@ -19,8 +19,8 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let (tx, sent) = crate::ui::store::test_support::command_channel();
-    fixture_over(AgentStore::detached().with_sink(tx), sent)
+    let live = crate::ui::store::test_support::LiveFixture::new();
+    fixture_over(live.store(), live.receiver())
 }
 
 /// A Picker over `agent`, whose Commands arrive on `sent`.

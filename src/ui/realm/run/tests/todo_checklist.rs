@@ -7,7 +7,7 @@ fn a_draw_after_an_applied_publish_shows_the_new_checklist_with_a_matching_layou
     let mut model = todo_model();
     model.publish(Session::default());
     model.draw();
-    model.update_published(|session| *session = todo_session(3));
+    model.publish(todo_session(3));
 
     let rows = rendered_todos(&mut model);
 

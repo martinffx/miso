@@ -253,17 +253,17 @@ mod tests {
             config_path: "/home/u/.config/miso/miso.toml".into(),
             read_roots: vec!["/home/u/code/other-repo".into()],
         });
-        let (tx, commands) = crate::ui::store::test_support::command_channel();
+        let wire = crate::ui::store::agent::remote::fake::FakeConnection::default();
         let ui = Shared::<UiStore>::default();
         let mut fixture = Fixture {
             panel: PermissionsPanel::new(
-                Shared::new(AgentStore::detached().with_sink(tx)),
+                Shared::new(crate::ui::store::test_support::detached_over(&wire)),
                 sources,
                 ui.clone(),
             ),
             session: ShellRules::default(),
             ui,
-            commands,
+            commands: crate::ui::store::test_support::ActionReceiver::over(wire),
         };
         fixture.set_session(session);
         fixture

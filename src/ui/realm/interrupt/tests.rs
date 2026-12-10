@@ -50,9 +50,10 @@ impl Scene {
     fn over(mut session: Session) -> Self {
         let mut live = LiveFixture::new();
         session.set_id_for_test(live.live.session().id());
-        let (tx, commands) = crate::ui::store::test_support::command_channel();
-        let mut agent = AgentStore::new(live.view.clone(), tx);
-        live.live.edit_for_test(|root| *root = session);
+        let commands = live.receiver();
+        let mut agent = live.store();
+        live.edit(|root| *root = session);
+        agent.drain_inbound();
         agent.pin_root();
         agent.observe_prompts();
         Self {
@@ -361,10 +362,8 @@ fn carrying_out_a_child_approval_denies_its_open_calls_only_and_never_cancels() 
     let (waiting, ids) = test_support::approving(3);
     let child = Session::delegated_from(waiting, metadata);
     let child_id = child.id();
-    scene
-        ._live
-        .live
-        .edit_for_test(|root| root.live_mut().put_child(child));
+    scene._live.edit(|root| root.live_mut().put_child(child));
+    scene.agent.borrow_mut().drain_inbound();
     scene.agent.borrow_mut().pin_root();
     scene.agent.borrow_mut().observe_children();
     scene.agent.borrow_mut().observe_prompts();

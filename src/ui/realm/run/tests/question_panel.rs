@@ -115,11 +115,10 @@ fn a_question_over_a_draft_takes_the_keyboard_and_gives_it_back() {
 
 #[test]
 fn question_focus_survives_delayed_composer_acknowledgment() {
-    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
-    let mut model = Runtime::<RealmTerminal>::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx),
-    )
-    .unwrap();
+    let mut model =
+        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
+            .unwrap();
+    let mut rx = model.receiver();
     model.submit_composer("sent".into());
     let Action::SubmitComposer { submission_id, .. } = rx.try_recv().unwrap() else {
         panic!("expected SubmitComposer")

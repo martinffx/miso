@@ -158,26 +158,6 @@ impl AgentStore {
         Self::without_agent()
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_sink(mut self, new_sink: AgentCommandSink) -> Self {
-        match &mut self.transport {
-            Transport::InProcess { sink, .. } => *sink = Some(new_sink),
-            Transport::Remote(_) => {}
-        }
-        self
-    }
-
-    /// Attaches the Agent's view unless one is attached already.
-    #[cfg(test)]
-    pub(crate) fn attach_view(&mut self, new_view: SessionView) {
-        match &mut self.transport {
-            Transport::InProcess { view, .. } => {
-                view.get_or_insert(new_view);
-            }
-            Transport::Remote(_) => {}
-        }
-    }
-
     /// Reads the latest published Session once and pins it as the root, so every selector until
     /// the next pin sees the same Session. The Runtime pins once per frame, so the pinned root is the Session the frame's `observe_session` compares and applies.
     pub(crate) fn pin_root(&mut self) {

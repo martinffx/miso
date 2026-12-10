@@ -2,7 +2,6 @@ use super::*;
 
 #[test]
 fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
-    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
     let first_id = uuid::Uuid::new_v4();
     let second_id = uuid::Uuid::new_v4();
     let session = session_awaiting(
@@ -23,14 +22,13 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
         ],
     );
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme())
-            .with_terminal(FakeTerminal {
-                screen_height: Some(24),
-                ..Default::default()
-            })
-            .with_command_sink(tx),
+        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
     )
     .unwrap();
+    let mut rx = model.receiver();
 
     model.publish(session.clone());
     model.submit_composer("must not enqueue".to_string());

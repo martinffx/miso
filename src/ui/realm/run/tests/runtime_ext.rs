@@ -3,8 +3,10 @@ use super::*;
 impl<T> RuntimeOpts<T> {
     pub(super) fn test(theme: UiTheme) -> Self {
         Self {
-            // Tests attach the Agent's view on their first publish.
-            agent: AgentStore::detached(),
+            // `new_test` replaces it with a Client over the Runtime's fixture.
+            agent: crate::ui::store::test_support::detached_over(
+                &crate::ui::store::agent::remote::fake::FakeConnection::default(),
+            ),
             terminal: None,
             theme,
             selection_metadata: StartupSelectionMetadata::default(),
@@ -19,14 +21,6 @@ impl<T> RuntimeOpts<T> {
 
     pub(super) fn with_terminal(mut self, terminal: T) -> Self {
         self.terminal = Some(terminal);
-        self
-    }
-
-    pub(super) fn with_command_sink(
-        mut self,
-        command_sink: crate::ui::store::agent::AgentCommandSink,
-    ) -> Self {
-        self.agent = self.agent.with_sink(command_sink);
         self
     }
 }
@@ -54,18 +48,50 @@ impl<T: MisoTerminal> Runtime<T> {
         crate::ui::store::agent::awaiting(self.agent.borrow().state()).is_some()
     }
 
-    pub(super) fn new_test(opts: RuntimeOpts<T>) -> ApplicationResult<Self> {
+    /// A Runtime whose Agent Store is a Client over the Runtime's fixture: what the test
+    /// publishes reaches the store as protocol Snapshots, and what the store sends is read with
+    /// `receiver`.
+    pub(super) fn new_test(mut opts: RuntimeOpts<T>) -> ApplicationResult<Self> {
+        let fixture = crate::ui::store::test_support::LiveFixture::new();
+        opts.agent = fixture.store();
+        Self::new_test_with(opts, fixture)
+    }
+
+    /// A Runtime over the store `opts` carries (a test that brings its own connection); the
+    /// fixture is then not the store's Agent.
+    pub(super) fn new_test_over(opts: RuntimeOpts<T>) -> ApplicationResult<Self> {
+        Self::new_test_with(opts, crate::ui::store::test_support::LiveFixture::new())
+    }
+
+    fn new_test_with(
+        opts: RuntimeOpts<T>,
+        fixture: crate::ui::store::test_support::LiveFixture,
+    ) -> ApplicationResult<Self> {
         let parts = RuntimeParts {
             listener_cfg: EventListenerCfg::default(),
-            // The view is attached by the first `publish`, so a Runtime that never publishes
-            // sees no Session.
-            publisher: Some(crate::ui::store::test_support::LiveFixture::new()),
+            publisher: Some(fixture),
             git_probe: None,
             spawn_file_reference_search: false,
         };
         let mut model = Self::build(opts, parts)?;
         model.set_prompt_dwell(Duration::ZERO);
         Ok(model)
+    }
+
+    /// What the Agent receives from this Runtime's store, and a way to answer it.
+    pub(super) fn receiver(&self) -> crate::ui::store::test_support::ActionReceiver {
+        self.publisher
+            .as_ref()
+            .expect("test model has a publisher")
+            .receiver()
+    }
+
+    /// Folds what the Agent sent into the store and observes it, as a frame does.
+    pub(super) fn observe_sent(&mut self) {
+        self.agent.borrow_mut().drain_inbound();
+        self.read_terminal_size();
+        self.observe_agent();
+        self.prepare_frame();
     }
 
     /// Decides the call the approval prompt has selected with the key of its option, as the user
@@ -148,31 +174,95 @@ impl<T: MisoTerminal> Runtime<T> {
         Self::app_with_composer(Composer::detached(), EventListenerCfg::default())
     }
 
-    pub(super) fn with_git_probe(mut self, probe: GitProbeFn) -> Self {
-        self.git_probe = Some(probe);
-        self
-    }
-
     /// Publishes `session` as the Agent would, without letting the UI observe it yet.
     pub(super) fn publish_unsynced(&mut self, session: Session) {
         let publisher = self.publisher.as_mut().expect("test model has a publisher");
-        if publisher.live.session().id() != session.id() {
+        if publisher.live.session().id() == session.id() {
+            publisher.publish(&session);
+        } else {
             // A new Session starts without the previous one's live state, as `/clear` does.
-            publisher
-                .live
-                .edit_for_test(|current| current.live_mut().reset_for_new_session());
+            publisher.seat_on(&session);
         }
-        publisher.live.publish_for_test(&session);
-        let view = publisher.view.clone();
-        self.agent.borrow_mut().attach_view(view);
     }
 
-    /// The Agent goes away: its Live Session is dropped, so the view reports itself closed.
+    /// The connection to the Agent drops and cannot be made again; no frame has seen it yet.
+    pub(super) fn agent_drops(&self) {
+        let wire = &self
+            .publisher
+            .as_ref()
+            .expect("test model has a publisher")
+            .wire;
+        wire.stop();
+        wire.arrive(crate::client::Inbound::Disconnected(None));
+    }
+
+    /// The connection to the Agent drops and cannot be made again, and a frame sees it.
     pub(super) fn disconnect_agent(&mut self) {
-        let publisher = self.publisher.take().expect("test model has a publisher");
-        self.agent.borrow_mut().attach_view(publisher.view.clone());
-        drop(publisher.live);
+        let wire = self
+            .publisher
+            .as_ref()
+            .expect("test model has a publisher")
+            .wire
+            .clone();
+        crate::ui::store::test_support::disconnect(&wire, &mut self.agent.borrow_mut());
         self.observe_agent();
+    }
+
+    /// The Agent restores a rejected turn `text` to this Client: the turn is in the Session, and
+    /// the answer to this Client's Cancel names it (a restoration a Client was not told of stays
+    /// hidden). Nothing observes either yet.
+    pub(super) fn restores_unsynced(
+        &mut self,
+        rx: &mut crate::ui::store::test_support::ActionReceiver,
+        text: &str,
+    ) {
+        let mut turn = None;
+        self.update_published_unsynced(|session| turn = Some(restored_turn(session, text)));
+        assert!(self.agent.borrow_mut().cancel(None));
+        rx.try_recv().expect("the Cancel was sent");
+        let id = rx.last_request_id().unwrap();
+        rx.reply_to(
+            id,
+            crate::ui::store::test_support::accepted(crate::agent::protocol::Outcome::Restored {
+                turn_ids: vec![turn.unwrap()],
+            }),
+        );
+    }
+
+    /// As `restores_unsynced`, then a frame observes it.
+    pub(super) fn restores(
+        &mut self,
+        rx: &mut crate::ui::store::test_support::ActionReceiver,
+        text: &str,
+    ) {
+        self.restores_unsynced(rx, text);
+        self.observe_sent();
+    }
+
+    /// The Agent streams `text` into the turn in progress, as a running Daemon sends it: nothing
+    /// else on the Session is rebuilt.
+    pub(super) fn streams(&mut self, text: &str) {
+        self.publisher
+            .as_mut()
+            .expect("test model has a publisher")
+            .stream(crate::agent::types::event::LiveDelta::TextChunk {
+                item_id: uuid::Uuid::new_v4(),
+                text: text.to_owned(),
+            });
+        self.observe_sent();
+    }
+
+    /// The Agent sends one Live Change of child `id`'s own feed.
+    pub(super) fn child_progress(
+        &mut self,
+        id: uuid::Uuid,
+        change: crate::agent::types::LiveChange,
+    ) {
+        self.publisher
+            .as_mut()
+            .expect("test model has a publisher")
+            .child_live_change(id, change);
+        self.observe_sent();
     }
 
     /// The root lists a new version of a child's Session in its published live state.
@@ -189,17 +279,13 @@ impl<T: MisoTerminal> Runtime<T> {
     /// applies it.
     pub(super) fn update_published(&mut self, f: impl FnOnce(&mut Session)) {
         self.update_published_unsynced(f);
-        self.read_terminal_size();
-        self.observe_agent();
-        self.prepare_frame();
+        self.observe_sent();
     }
 
     /// Like `update_published`, without letting the UI observe the change yet.
     pub(super) fn update_published_unsynced(&mut self, f: impl FnOnce(&mut Session)) {
         let publisher = self.publisher.as_mut().expect("test model has a publisher");
-        publisher.live.edit_for_test(f);
-        let view = publisher.view.clone();
-        self.agent.borrow_mut().attach_view(view);
+        publisher.edit(f);
     }
 
     /// The Agent accepts submission `id`: answers its request with the outcome and observes.
@@ -230,17 +316,13 @@ impl<T: MisoTerminal> Runtime<T> {
         reply: crate::agent::protocol::Reply,
     ) {
         rx.reply_to_submission(id, reply);
-        self.read_terminal_size();
-        self.observe_agent();
-        self.prepare_frame();
+        self.observe_sent();
     }
 
     /// Publishes `session` and applies it, the way one loop iteration does.
     pub(super) fn publish(&mut self, session: Session) {
         self.publish_unsynced(session);
-        self.read_terminal_size();
-        self.observe_agent();
-        self.prepare_frame();
+        self.observe_sent();
     }
 
     pub(super) fn theme(&self) -> UiTheme {

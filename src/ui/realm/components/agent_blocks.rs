@@ -114,7 +114,7 @@ mod tests {
     #[test]
     fn with_no_children_it_wants_no_rows() {
         let mut blocks = AgentBlocks::new(
-            Shared::new(AgentStore::detached()),
+            Shared::new(crate::ui::store::test_support::detached()),
             Shared::<UiStore>::default(),
         );
         assert_eq!(blocks.budgeted_height(80, 10), 0);

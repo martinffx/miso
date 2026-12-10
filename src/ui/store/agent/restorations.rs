@@ -101,7 +101,7 @@ mod tests {
 
     #[test]
     fn a_restoration_is_inserted_once() {
-        let mut store = AgentStore::detached();
+        let mut store = crate::ui::store::test_support::detached();
         let (session, a) = (Uuid::new_v4(), restored("a"));
         store.offer_restorations(session, std::slice::from_ref(&a));
         store.offer_restorations(session, std::slice::from_ref(&a));
@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn the_same_turn_id_in_another_session_is_new() {
-        let mut store = AgentStore::detached();
+        let mut store = crate::ui::store::test_support::detached();
         let a = restored("a");
         let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
         store.offer_restorations(first, std::slice::from_ref(&a));
@@ -129,8 +129,7 @@ mod tests {
 
     #[test]
     fn restorations_are_held_while_a_submission_awaits_and_taken_after() {
-        let (tx, _rx) = crate::ui::store::test_support::command_channel();
-        let mut store = AgentStore::detached().with_sink(tx);
+        let mut store = crate::ui::store::test_support::detached();
         let (session, a) = (Uuid::new_v4(), restored("a"));
         let id = store
             .submit("hi".into(), AwaitingSource::Picker)

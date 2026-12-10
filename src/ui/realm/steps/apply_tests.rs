@@ -7,7 +7,7 @@ use crate::agent::protocol::{
 };
 use crate::agent::question::QuestionReply;
 use crate::agent::types::event::Rejection;
-use crate::agent::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus, UserMessage};
+use crate::agent::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus};
 use crate::agent::types::{apply_decider, apply_model};
 use crate::ui::realm::submit::send_submission;
 use crate::ui::store::agent::SubmissionSource;
@@ -30,8 +30,8 @@ pub(super) struct Rig {
 impl Rig {
     pub(super) fn new() -> Self {
         let fixture = LiveFixture::new();
-        let (tx, sent) = crate::ui::store::test_support::command_channel();
-        let agent = Shared::new(AgentStore::new(fixture.view.clone(), tx));
+        let sent = fixture.receiver();
+        let agent = Shared::new(fixture.store());
         Self {
             fixture,
             agent,
@@ -45,23 +45,21 @@ impl Rig {
     /// The Agent changes its Session, the UI pins it and runs the steps once; returns whether
     /// the keyboard is to be given again.
     pub(super) fn publish(&mut self, change: impl FnOnce(&mut Session)) -> bool {
-        self.fixture.live.edit_for_test(change);
+        self.fixture.edit(change);
         self.observe()
     }
 
     /// The Agent starts another Session.
     fn publish_new_session(&mut self) -> bool {
         let fresh = Session::default();
-        self.fixture
-            .live
-            .edit_for_test(|current| current.live_mut().reset_for_new_session());
-        self.fixture.live.publish_for_test(&fresh);
+        self.fixture.seat_on(&fresh);
         self.observe()
     }
 
     /// What a frame does with the Session: the steps, then the shown-prompt step that follows
     /// them when the keys are derived.
     pub(super) fn observe(&mut self) -> bool {
+        self.agent.borrow_mut().drain_inbound();
         let refocus = observe(&mut self.observed, &self.agent, &self.ui, &self.composer);
         shown_prompt(&self.agent, &self.ui);
         refocus
@@ -74,6 +72,14 @@ impl Rig {
         let id = self.agent.borrow_mut().submit(text.into(), source).unwrap();
         self.sent.try_recv().unwrap();
         id
+    }
+
+    /// The connection to the Agent drops and cannot be made again.
+    fn disconnect(&self) {
+        crate::ui::store::test_support::disconnect(
+            &self.fixture.wire,
+            &mut self.agent.borrow_mut(),
+        );
     }
 
     fn draft(&self) -> String {
@@ -122,14 +128,6 @@ fn accepted_without_outcome() -> Reply {
         seqs: std::ops::RangeInclusive::new(1, 0),
         outcome: None,
     }
-}
-
-fn rejected_turn(session: &mut Session, text: &str) {
-    let id = apply_decider(session, |s| {
-        s.create_pending_user_turn(UserMessage::new(text))
-    })
-    .unwrap();
-    apply_decider(session, |s| s.reject_user_turn(id)).unwrap();
 }
 
 fn asking(session: &mut Session) {
@@ -289,59 +287,6 @@ fn a_builtin_does_not_open_over_a_prompt_that_arrived_meanwhile() {
 }
 
 #[test]
-fn restored_turns_land_ahead_of_the_draft_and_are_acknowledged_once() {
-    let mut rig = Rig::new();
-    rig.publish(|_| {});
-    rig.composer.borrow_mut().edit("next", 4);
-
-    rig.publish(|session| rejected_turn(session, "old"));
-
-    assert_eq!(rig.draft(), "old\n\nnext");
-    let acks = rig
-        .sent()
-        .into_iter()
-        .filter(|command| matches!(command, Action::AcknowledgeRestoration { .. }))
-        .count();
-    assert_eq!(acks, 1);
-    rig.publish(|session| session.live_mut().set_mode("plan"));
-    assert_eq!(rig.draft(), "old\n\nnext");
-    assert_eq!(rig.sent(), vec![], "no second acknowledgement");
-}
-
-#[test]
-fn a_settling_publish_clears_the_draft_before_its_restorations_land() {
-    let mut rig = Rig::new();
-    rig.publish(|_| {});
-    rig.submit("hello");
-
-    rig.fixture
-        .live
-        .edit_for_test(|session| rejected_turn(session, "old"));
-    rig.accept(Outcome::UserTurn);
-
-    assert_eq!(rig.draft(), "old", "settle first, then restore");
-    let acks = rig
-        .sent()
-        .into_iter()
-        .filter(|command| matches!(command, Action::AcknowledgeRestoration { .. }))
-        .count();
-    assert_eq!(acks, 1, "acknowledged in the publish that accepts");
-}
-
-#[test]
-fn restorations_wait_while_a_submission_awaits_and_land_after_it_settles() {
-    let mut rig = Rig::new();
-    rig.publish(|_| {});
-    rig.submit("hello");
-
-    rig.publish(|session| rejected_turn(session, "old"));
-    assert_eq!(rig.draft(), "hello", "held while awaiting");
-    rig.accept(Outcome::UserTurn);
-
-    assert_eq!(rig.draft(), "old");
-}
-
-#[test]
 fn a_prompt_appearing_closes_the_picker_once() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
@@ -449,7 +394,11 @@ fn an_agent_error_drops_the_pending_model_once_and_a_later_pick_survives_it() {
     assert!(pending_model(rig.agent.borrow().state()).is_none());
 
     rig.agent.borrow_mut().set_model(other, startup);
-    rig.publish(|session| session.live_mut().set_mode("plan"));
+    // An update that touches only the mode, as a running Daemon sends it: the error slice keeps
+    // its identity, so the error already handled is not handled again.
+    rig.fixture
+        .live_change(crate::agent::types::LiveChange::Mode("plan".into()));
+    rig.observe();
     assert!(
         pending_model(rig.agent.borrow().state()).is_some(),
         "the handled error does not clear a newer pick"
@@ -596,7 +545,6 @@ fn a_reply_settling_in_the_frame_of_an_unrelated_publish_releases_the_hold() {
 
 #[test]
 fn a_reply_that_arrives_after_the_link_closed_does_not_lapse_the_closed_link_error() {
-    use crate::ui::store::agent::AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
     use crate::ui::store::turn::{SessionTurnMemo, TurnSummary, shown_turn};
     let mut rig = Rig::new();
     rig.publish(|session| {
@@ -608,23 +556,30 @@ fn a_reply_that_arrives_after_the_link_closed_does_not_lapse_the_closed_link_err
     assert!(rig.agent.borrow_mut().cancel(None));
     rig.sent.try_recv().unwrap();
     let held = rig.sent.last_request_id().unwrap();
-    drop(rig.fixture.live);
-
+    rig.disconnect();
+    // The frame pins what the lost link left, then notices the Agent is gone.
+    rig.observe();
     agent_closed(&rig.agent, &rig.ui, &rig.composer, &Shared::default());
+    let shown = |rig: &Rig| {
+        let state = rig.ui.borrow().select(|state| state.turn.clone());
+        shown_turn(&rig.agent.borrow(), &state, &mut SessionTurnMemo::default()).summary
+    };
+    // A Client shows the error its lost link left in the Session.
+    let before = shown(&rig);
+    assert_eq!(
+        before,
+        TurnSummary::Error("lost the daemon: not connected".into())
+    );
+    // The store settled the request when the link was lost: a late answer finds nobody waiting.
     rig.sent.reply_to(
         held,
         Reply::Failed {
             message: "late".into(),
         },
     );
-    observe(&mut rig.observed, &rig.agent, &rig.ui, &rig.composer);
+    rig.observe();
 
-    let state = rig.ui.borrow().select(|state| state.turn.clone());
-    let shown = shown_turn(&rig.agent.borrow(), &state, &mut SessionTurnMemo::default()).summary;
-    assert_eq!(
-        shown,
-        TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into())
-    );
+    assert_eq!(shown(&rig), before);
 }
 
 #[test]
@@ -776,29 +731,13 @@ fn a_built_in_run_from_the_picker_leaves_the_draft_and_the_history_alone() {
 }
 
 #[test]
-fn a_restoration_held_while_a_submission_awaits_lands_ahead_of_the_draft_when_it_is_rejected() {
-    let mut rig = Rig::new();
-    rig.publish(|_| {});
-    rig.submit("new draft");
-    rig.publish(|session| rejected_turn(session, "old"));
-    assert_eq!(rig.draft(), "new draft", "held while awaiting");
-
-    rig.answer(Reply::Rejected {
-        reason: Rejection::NotIdle,
-    });
-    rig.observe();
-
-    assert_eq!(rig.draft(), "old\n\nnew draft");
-}
-
-#[test]
 fn the_agent_going_away_quits_on_an_empty_draft_or_a_quit_and_shows_the_error_on_any_other() {
     for (draft, quits) in [("", true), ("/quit", true), ("keep me", false)] {
         let mut rig = Rig::new();
         rig.publish(|_| {});
         rig.composer.borrow_mut().edit(draft, draft.len());
         let turn = Shared::default();
-        drop(rig.fixture.live);
+        rig.disconnect();
 
         agent_closed(&rig.agent, &rig.ui, &rig.composer, &turn);
 
@@ -837,7 +776,7 @@ fn the_agent_going_away_keeps_an_error_already_shown() {
     assert!(
         matches!(&before, TurnSummary::Error(text) if text.contains("finish or stop the current turn first"))
     );
-    drop(rig.fixture.live);
+    rig.disconnect();
 
     agent_closed(&rig.agent, &rig.ui, &rig.composer, &turn);
 
@@ -852,7 +791,7 @@ fn the_agent_going_away_ends_the_wait_for_a_submission_and_is_handled_once() {
     rig.submit("hello");
     assert!(awaiting(rig.agent.borrow().state()).is_some());
     let turn = Shared::default();
-    drop(rig.fixture.live);
+    rig.disconnect();
 
     agent_closed(&rig.agent, &rig.ui, &rig.composer, &turn);
 
@@ -987,3 +926,5 @@ fn a_question_reply_the_agent_did_not_apply_is_told_unless_that_question_is_the_
         Some("disk full")
     );
 }
+
+mod restorations;

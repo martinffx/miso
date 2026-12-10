@@ -8,10 +8,8 @@ fn sink_model_with_clock() -> (
     FakeClock,
 ) {
     let clock = FakeClock::new();
-    let (tx, rx) = crate::ui::store::test_support::command_channel();
     let model = Runtime::new_test(
         RuntimeOpts::test(crate::ui::theme::default_theme())
-            .with_command_sink(tx)
             .with_clock(clock.clock())
             .with_terminal(FakeTerminal {
                 screen_height: Some(24),
@@ -19,6 +17,7 @@ fn sink_model_with_clock() -> (
             }),
     )
     .unwrap();
+    let rx = model.receiver();
     (model, rx, clock)
 }
 
@@ -42,22 +41,25 @@ fn a_later_failed_probe_keeps_the_previous_snapshot() {
 
     assert_eq!(
         status_text(&model),
-        "  Model: openai/gpt-5.5   ⎇ main  (+3,-1)"
+        "  Model: openai/gpt-6.2-sol   ⎇ main  (+3,-1)"
     );
 }
 
 #[test]
 fn model_switch_updates_the_status_bar() {
-    let (tx, _rx) = crate::ui::store::test_support::command_channel();
-    let mut opts = RuntimeOpts::test(crate::ui::theme::default_theme()).with_command_sink(tx);
+    let mut opts = RuntimeOpts::test(crate::ui::theme::default_theme());
     opts.selection_metadata.provider_profile = crate::config::OPENAI_OAUTH_PROVIDER.to_string();
     opts.selection_metadata.current_model = "custom/model".to_string();
     let mut model = Runtime::<RealmTerminal>::new_test(opts).unwrap();
+    // The Session carries the model in force: a Client always attaches to one.
+    model.update_published(|session| {
+        crate::agent::types::apply_model(session, "openai/custom/model".parse().unwrap())
+    });
     model.handle_event(vec![UiMsg::GitProbeFinished(Some(git_snapshot(
         Some("main"),
         None,
     )))]);
-    assert_eq!(status_text(&model), "  Model: custom/model   ⎇ main");
+    assert_eq!(status_text(&model), "  Model: openai/custom/model   ⎇ main");
 
     open_picker(&mut model, PickerKind::Models);
     send_key(&mut model, tuirealm::event::Key::Up);
@@ -68,11 +70,7 @@ fn model_switch_updates_the_status_bar() {
 
 #[test]
 fn turn_ending_requests_a_probe_and_shows_its_snapshot() {
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut model = idle_model().with_git_probe(counting_probe(
-        calls.clone(),
-        Some(git_snapshot(Some("feature"), Some((2, 0)))),
-    ));
+    let mut model = idle_model();
     start_work(&mut model);
 
     model.update_published(|session| {
@@ -82,9 +80,12 @@ fn turn_ending_requests_a_probe_and_shows_its_snapshot() {
                 "boom".to_string(),
             ))
     });
-    deliver_background_message(&mut model);
+    answer_git(
+        &mut model,
+        Some(git_snapshot(Some("feature"), Some((2, 0)))),
+    );
 
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(git_probes(&model).len(), 1);
     assert!(
         status_text(&model).ends_with("  ⎇ feature  (+2,-0)"),
         "{}",
@@ -94,23 +95,15 @@ fn turn_ending_requests_a_probe_and_shows_its_snapshot() {
 
 #[test]
 fn a_probe_result_reaches_the_status_bar_at_the_start_of_the_next_frame() {
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut model = idle_model().with_git_probe(counting_probe(
-        calls,
-        Some(git_snapshot(Some("feature"), Some((2, 0)))),
-    ));
+    let mut model = idle_model();
     model.request_git_probe();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while model.background_rx.is_empty() {
-        assert!(Instant::now() < deadline, "the probe never reported");
-        std::thread::yield_now();
-    }
+    git_answers(&model, Some(git_snapshot(Some("feature"), Some((2, 0)))));
 
     model.begin_frame();
 
     assert_eq!(
         status_text(&model),
-        "  Model: openai/gpt-5.5   ⎇ feature  (+2,-0)"
+        "  Model: openai/gpt-6.2-sol   ⎇ feature  (+2,-0)"
     );
 }
 
@@ -196,8 +189,7 @@ fn a_frame_notices_the_agent_is_gone_fails_the_awaiting_submission_and_shows_the
     );
     assert!(model.awaiting_any());
     // The Agent drops its Live Session; no event announces it.
-    let publisher = model.publisher.take().unwrap();
-    drop(publisher.live);
+    model.agent_drops();
     assert!(!matches!(model.turn_summary(), TurnSummary::Error(_)));
 
     spaced_tick(&mut model, &clock);
@@ -222,16 +214,9 @@ fn restorations_buffered_while_awaiting_land_ahead_of_the_draft_when_the_agent_c
     let (mut model, mut rx, clock) = sink_model_with_clock();
     model.publish(Session::default());
     submit_pasted(&mut model, &mut rx, "keep me");
-    let mut restored = Session::default();
-    let turn_id = apply_decider(&mut restored, |s| {
-        s.create_pending_user_turn(UserMessage::new("old"))
-    })
-    .unwrap();
-    apply_decider(&mut restored, |s| s.reject_user_turn(turn_id)).unwrap();
-    model.publish(restored);
+    model.restores(&mut rx, "old");
     assert_eq!(model.composer_text(), "keep me", "held while awaiting");
-    let publisher = model.publisher.take().unwrap();
-    drop(publisher.live);
+    model.agent_drops();
 
     spaced_tick(&mut model, &clock);
 
@@ -249,8 +234,7 @@ fn an_outcome_published_just_before_the_agent_closes_still_settles_the_submissio
         id,
         crate::ui::store::test_support::accepted(Outcome::Config(Vec::new())),
     );
-    let publisher = model.publisher.take().unwrap();
-    drop(publisher.live);
+    model.agent_drops();
 
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 
@@ -268,8 +252,7 @@ fn an_outcome_published_just_before_the_agent_closes_still_settles_the_submissio
 fn a_frame_quits_when_the_agent_is_gone_and_nothing_is_left_to_send() {
     let (mut model, _rx) = sink_model();
     model.publish(Session::default());
-    let publisher = model.publisher.take().unwrap();
-    drop(publisher.live);
+    model.agent_drops();
     assert!(!model.quit());
 
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
@@ -279,24 +262,16 @@ fn a_frame_quits_when_the_agent_is_gone_and_nothing_is_left_to_send() {
 
 #[test]
 fn a_probe_result_is_applied_by_the_frame_tick_without_a_wake_event() {
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut model = idle_model().with_git_probe(counting_probe(
-        calls,
-        Some(git_snapshot(Some("feature"), Some((2, 0)))),
-    ));
+    let mut model = idle_model();
     model.request_git_probe();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while model.background_rx.is_empty() {
-        assert!(Instant::now() < deadline, "the probe never reported");
-        std::thread::yield_now();
-    }
-    assert_eq!(status_text(&model), "  Model: openai/gpt-5.5");
+    git_answers(&model, Some(git_snapshot(Some("feature"), Some((2, 0)))));
+    assert_eq!(status_text(&model), "  Model: openai/gpt-6.2-sol");
 
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 
     assert_eq!(
         status_text(&model),
-        "  Model: openai/gpt-5.5   ⎇ feature  (+2,-0)"
+        "  Model: openai/gpt-6.2-sol   ⎇ feature  (+2,-0)"
     );
 }
 
@@ -370,32 +345,23 @@ fn a_session_published_before_the_loop_starts_is_shown_without_another_publish()
 
 #[test]
 fn startup_runs_one_probe() {
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut model = idle_model().with_git_probe(counting_probe(
-        calls.clone(),
-        Some(git_snapshot(Some("main"), Some((0, 0)))),
-    ));
+    let mut model = idle_model();
     model.request_quit();
 
     model.run().unwrap();
-    // The run's own frame may already have drained the result, so frame until it shows.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while status_text(&model) != "  Model: openai/gpt-5.5   ⎇ main  (+0,-0)" {
-        assert!(Instant::now() < deadline, "the probe never reported");
-        model.begin_frame();
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    git_answers(&model, Some(git_snapshot(Some("main"), Some((0, 0)))));
+    model.begin_frame();
 
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        status_text(&model),
+        "  Model: openai/gpt-6.2-sol   ⎇ main  (+0,-0)"
+    );
+    assert_eq!(git_probes(&model).len(), 1);
 }
 
 #[test]
 fn turn_endings_while_a_probe_runs_queue_exactly_one_rerun() {
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut model = idle_model().with_git_probe(counting_probe(
-        calls.clone(),
-        Some(git_snapshot(Some("main"), None)),
-    ));
+    let mut model = idle_model();
     let end_turn = |model: &mut Runtime<RealmTerminal>, text: &str| {
         start_work(model);
         model.update_published(|session| {
@@ -409,32 +375,27 @@ fn turn_endings_while_a_probe_runs_queue_exactly_one_rerun() {
     end_turn(&mut model, "a");
     end_turn(&mut model, "b");
     end_turn(&mut model, "c");
-    deliver_background_message(&mut model);
-    deliver_background_message(&mut model);
+    assert_eq!(git_probes(&model).len(), 1, "one probe is out");
+    answer_git(&mut model, Some(git_snapshot(Some("main"), None)));
+    answer_git(&mut model, Some(git_snapshot(Some("main"), None)));
 
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-    assert!(model.background_rx.try_recv().is_err());
+    assert_eq!(
+        git_probes(&model).len(),
+        2,
+        "the three endings left one rerun"
+    );
 
     // Back to idle: the next turn ending probes immediately.
     end_turn(&mut model, "d");
-    deliver_background_message(&mut model);
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(git_probes(&model).len(), 3);
 }
 
 #[test]
-fn the_probe_gets_the_working_directory_and_configured_timeout() {
-    let seen = Arc::new(Mutex::new(None));
-    let probe_seen = seen.clone();
-    let probe: GitProbeFn = Arc::new(move |root, timeout| {
-        *probe_seen.lock().unwrap() = Some((root.to_path_buf(), timeout));
-        None
-    });
+fn the_probe_names_the_root_session_and_leaves_the_directory_and_timeout_to_the_daemon() {
     let mut opts = RuntimeOpts::test(crate::ui::theme::default_theme());
     opts.selection_metadata.current_working_directory = "/work/tree".to_string();
     opts.selection_metadata.file_reference_git_timeout_ms = 250;
-    let mut model = Runtime::<RealmTerminal>::new_test(opts)
-        .unwrap()
-        .with_git_probe(probe);
+    let mut model = Runtime::<RealmTerminal>::new_test(opts).unwrap();
     start_work(&mut model);
 
     model.update_published(|session| {
@@ -444,17 +405,19 @@ fn the_probe_gets_the_working_directory_and_configured_timeout() {
                 "boom".to_string(),
             ))
     });
-    deliver_background_message(&mut model);
 
-    assert_eq!(
-        *seen.lock().unwrap(),
-        Some((PathBuf::from("/work/tree"), Duration::from_millis(250)))
+    let probes = git_probes(&model);
+    assert_eq!(probes.len(), 1);
+    assert!(
+        matches!(&probes[0].call, crate::protocol::ClientCall::Git(git)
+            if git.session_id == model.root().unwrap().id()),
+        "{probes:?}"
     );
 }
 
 fn model_with_cwd(cwd: &Path) -> Runtime<FakeTerminal> {
     Runtime::new_test(RuntimeOpts {
-        agent: AgentStore::detached(),
+        agent: crate::ui::store::test_support::detached(),
         clock: system_clock(),
         terminal: Some(FakeTerminal {
             screen_height: Some(24),

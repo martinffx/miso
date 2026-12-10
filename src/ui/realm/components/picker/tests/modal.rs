@@ -94,8 +94,8 @@ fn providers(openrouter: CredentialStatus) -> Vec<ProviderStatus> {
 /// A Picker over an Agent whose root lists one running child, `Reviewer`.
 fn with_a_running_child() -> (Fixture, LiveFixture, uuid::Uuid) {
     let mut live = LiveFixture::new();
-    let (tx, sent) = crate::ui::store::test_support::command_channel();
-    let mut agent = AgentStore::new(live.view.clone(), tx);
+    let sent = live.receiver();
+    let mut agent = live.store();
     let child = child_with_outcome(live.live.session(), "Reviewer", None);
     publish_child(&mut live, &mut agent, child.clone());
     (fixture_over(agent, sent), live, child.id())
@@ -524,6 +524,13 @@ fn a_child_published_while_another_modal_is_open_changes_none_of_its_rows() {
     assert_eq!(fixture.drawn(), rows);
 }
 
+/// A Picker over an Agent whose Session is on `model`, as a Client's always is.
+fn fixture_on(model: &str) -> Fixture {
+    let mut live = LiveFixture::new();
+    live.edit(|session| crate::agent::types::apply_model(session, model.parse().unwrap()));
+    fixture_over(live.store(), live.receiver())
+}
+
 /// A startup selection whose model is `custom/model`, which no catalog lists.
 fn custom_model_startup() -> StartupSelectionMetadata {
     StartupSelectionMetadata {
@@ -549,9 +556,7 @@ fn current_row(drawn: &str) -> String {
 
 #[test]
 fn the_models_start_on_the_model_in_force_and_enter_sends_it_unchanged() {
-    let (tx, sent) = crate::ui::store::test_support::command_channel();
-    let mut fixture = fixture_over(AgentStore::detached().with_sink(tx), sent)
-        .with_startup(custom_model_startup());
+    let mut fixture = fixture_on("openai/custom/model").with_startup(custom_model_startup());
     fixture.asks_for(PickerKind::Models);
 
     let drawn = fixture.drawn();
@@ -568,10 +573,8 @@ fn the_models_start_on_the_model_in_force_and_enter_sends_it_unchanged() {
 }
 
 #[test]
-fn a_model_pick_is_pending_so_the_picker_reopens_on_it_before_any_session() {
-    let (tx, sent) = crate::ui::store::test_support::command_channel();
-    let mut fixture = fixture_over(AgentStore::detached().with_sink(tx), sent)
-        .with_startup(custom_model_startup());
+fn a_model_pick_is_pending_so_the_picker_reopens_on_it_before_the_session_carries_it() {
+    let mut fixture = fixture_on("openai/custom/model").with_startup(custom_model_startup());
     fixture.asks_for(PickerKind::Models);
 
     fixture.presses(Key::Up);
@@ -593,11 +596,13 @@ fn a_model_pick_is_pending_so_the_picker_reopens_on_it_before_any_session() {
 
 #[test]
 fn a_model_the_agent_cannot_be_sent_is_not_marked_current() {
-    let (tx, gone) = crate::ui::store::test_support::command_channel();
-    drop(gone);
-    let (_unused, sent) = crate::ui::store::test_support::command_channel();
-    let mut fixture = fixture_over(AgentStore::detached().with_sink(tx), sent)
-        .with_startup(custom_model_startup());
+    let mut live = LiveFixture::new();
+    live.edit(|session| {
+        crate::agent::types::apply_model(session, "openai/custom/model".parse().unwrap())
+    });
+    let mut gone = live.store();
+    crate::ui::store::test_support::disconnect(&live.wire, &mut gone);
+    let mut fixture = fixture_over(gone, live.receiver()).with_startup(custom_model_startup());
     fixture.asks_for(PickerKind::Models);
 
     fixture.presses(Key::Up);
@@ -611,11 +616,11 @@ fn a_model_the_agent_cannot_be_sent_is_not_marked_current() {
 #[test]
 fn the_models_list_the_sessions_provider_and_the_themes_mark_the_one_in_force() {
     let mut live = LiveFixture::new();
-    live.live.edit_for_test(|session| {
+    live.edit(|session| {
         crate::agent::types::apply_model(session, "openrouter/moonshotai/kimi-k3".parse().unwrap())
     });
-    let (tx, sent) = crate::ui::store::test_support::command_channel();
-    let mut agent = AgentStore::new(live.view.clone(), tx);
+    let sent = live.receiver();
+    let mut agent = live.store();
     agent.pin_root();
     let mut fixture = fixture_over(agent, sent);
 
@@ -645,15 +650,16 @@ fn the_models_list_the_sessions_provider_and_the_themes_mark_the_one_in_force() 
 #[test]
 fn the_providers_chain_reads_the_model_in_force_when_a_provider_is_chosen() {
     let mut live = LiveFixture::new();
-    let (tx, sent) = crate::ui::store::test_support::command_channel();
-    let mut agent = AgentStore::new(live.view.clone(), tx);
+    let sent = live.receiver();
+    let mut agent = live.store();
     agent.pin_root();
     let mut fixture = fixture_over(agent, sent);
     fixture.asks_for_providers(providers(CredentialStatus::Available));
 
-    live.live.edit_for_test(|session| {
+    live.edit(|session| {
         crate::agent::types::apply_model(session, "openai/zz-custom".parse().unwrap())
     });
+    fixture.agent.borrow_mut().drain_inbound();
     fixture.agent.borrow_mut().pin_root();
     fixture.presses(Key::Enter);
 

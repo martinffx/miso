@@ -139,7 +139,7 @@ mod tests {
             arm_exit(&ui, &composer);
         }
         let mut line = ModeLine::new(
-            Shared::new(AgentStore::detached()),
+            Shared::new(crate::ui::store::test_support::detached()),
             ui,
             composer,
             mode.into(),
@@ -168,7 +168,7 @@ mod tests {
         let ui = Shared::new(UiStore::default());
         let composer = composer();
         let mut line = ModeLine::new(
-            Shared::new(AgentStore::detached()),
+            Shared::new(crate::ui::store::test_support::detached()),
             ui.clone(),
             composer.clone(),
             "code".into(),
@@ -204,7 +204,7 @@ mod tests {
         let ui = Shared::new(UiStore::default());
         let composer = composer();
         let mut line = ModeLine::new(
-            Shared::new(AgentStore::detached()),
+            Shared::new(crate::ui::store::test_support::detached()),
             ui.clone(),
             composer.clone(),
             "code".into(),

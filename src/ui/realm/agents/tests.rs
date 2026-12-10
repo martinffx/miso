@@ -21,8 +21,7 @@ struct World {
 impl World {
     fn new() -> Self {
         let fixture = LiveFixture::new();
-        let (tx, _rx) = crate::ui::store::test_support::command_channel();
-        let mut store = AgentStore::new(fixture.view.clone(), tx);
+        let mut store = fixture.store();
         store.pin_root();
         Self {
             fixture,
