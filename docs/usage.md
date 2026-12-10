@@ -109,8 +109,8 @@ its context window when no input limit is known. Subagent usage counts
 toward the parent Session. OpenRouter reports its own cost. Other costs are
 estimated from [models.dev](https://models.dev) prices, which Miso caches at
 `$XDG_CACHE_HOME/miso/models-dev.json` (or `~/.cache/miso/models-dev.json`) and
-refreshes at startup when the cache is more than a day old. A `+` after the cost means some calls could
-not be priced. The segment is hidden until the first call reports usage.
+refreshes at startup when the cache is more than a day old. A `+` after the cost
+means some calls could not be priced. The segment is hidden until the first call reports usage.
 
 The bottom row shows the active Mode (`code mode (shift+tab to cycle)`).
 

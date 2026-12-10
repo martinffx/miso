@@ -37,7 +37,7 @@ pub fn spawn_refresh(handle: ModelCatalog) {
 }
 
 /// Publishes the cached catalog if it parses; when the cache is missing, unparseable or older
-/// than 24 hours by mtime, fetches a new one, caches its bytes and publishes it.
+/// than 24 hours by mtime, fetches a new one, publishes it and caches its bytes (a failed write is only logged).
 pub(crate) async fn refresh<F, Fut>(
     cache_path: &Path,
     now: SystemTime,
