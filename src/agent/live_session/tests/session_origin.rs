@@ -180,9 +180,9 @@ fn start_opens_the_resolved_session_even_if_a_newer_one_appears() {
         ),
     );
 
-    let (_live, view) = LiveSession::start(store, target.session).unwrap();
+    let (live, _) = LiveSession::start(store, target.session).unwrap();
 
-    assert_eq!(view.observe().id(), chosen.id());
+    assert_eq!(live.session().id(), chosen.id());
 }
 
 #[tokio::test]
@@ -198,7 +198,7 @@ async fn new_after_resuming_from_elsewhere_writes_with_the_live_sessions_origin(
         LiveSession::validate_startup(&store_b, StartupSessionMode::Resume(record.id())).unwrap();
     // The store handed to `start` carries the origin `validate_startup` resolved.
     let live_store = store_for(tmp.path(), &origin);
-    let (mut live, _view) = LiveSession::start(live_store.clone(), target.session).unwrap();
+    let (mut live, _) = LiveSession::start(live_store.clone(), target.session).unwrap();
 
     let fresh = live.begin_new_session(CallSettings::default()).await;
     live.change(|draft| {
@@ -223,10 +223,10 @@ fn a_resumed_session_whose_origin_was_replaced_logs_the_replacement_once() {
     seed_record(&writer, &record);
     let replaced = SessionStore::new(dir.path().into(), project(), origin("here"));
 
-    let (live, _view) =
+    let (live, _) =
         LiveSession::start_mode(replaced.clone(), StartupSessionMode::Resume(record.id())).unwrap();
     drop(live);
-    let (live, _view) =
+    let (live, _) =
         LiveSession::start_mode(replaced.clone(), StartupSessionMode::Resume(record.id())).unwrap();
     drop(live);
 

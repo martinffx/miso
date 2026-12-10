@@ -10,7 +10,7 @@ fn a_panic_inside_a_change_never_commits_the_partial_change() {
     };
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
-    let (mut live, view) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut live, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     live.change(|draft| {
         draft
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("hello")))
@@ -19,7 +19,7 @@ fn a_panic_inside_a_change_never_commits_the_partial_change() {
             .apply_decider(|s| s.replace_todos(vec![todo("published")]))
             .unwrap();
     });
-    let id = view.observe().id();
+    let id = live.session().id();
 
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         live.change(|draft| {
@@ -67,7 +67,7 @@ fn a_failed_resume_leaves_the_root_log_byte_identical() {
 
 #[tokio::test]
 async fn a_root_that_loses_its_last_turn_leaves_no_resumable_log() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     let rejected = live.change(|draft| {
         draft
@@ -97,7 +97,7 @@ async fn a_root_that_loses_its_last_turn_leaves_no_resumable_log() {
 
 #[tokio::test]
 async fn acknowledging_a_restoration_never_writes_an_empty_root() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     let rejected = live.change(|draft| {
         let turn = draft
@@ -126,9 +126,9 @@ async fn acknowledging_a_recovered_restoration_removes_the_turnless_log() {
     let record = record_for(session, Utc::now());
     seed_record(&store, &record);
 
-    let (mut live, view) =
+    let (mut live, _) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(record.id())).unwrap();
-    let resumed = view.observe();
+    let resumed = live.session().clone();
     assert!(resumed.turns().is_empty());
     assert!(
         store.read(record.id()).is_ok(),
@@ -179,7 +179,7 @@ async fn an_in_memory_only_commit_keeps_a_recovered_log_until_its_restoration_is
     let record = record_for(session, Utc::now());
     seed_record(&store, &record);
 
-    let (mut live, _view) =
+    let (mut live, _) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(record.id())).unwrap();
     live.change(|draft| draft.live_mut().set_mode("plan"));
     live.flush().await.unwrap();
@@ -196,7 +196,7 @@ async fn an_in_memory_only_commit_keeps_a_recovered_log_until_its_restoration_is
 #[tokio::test]
 async fn a_turnless_root_has_a_log_only_while_restorations_are_pending() {
     // No log is created for a turnless root, even one holding restorations.
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     live.change(|draft| {
         let turn = draft
@@ -208,7 +208,7 @@ async fn a_turnless_root_has_a_log_only_while_restorations_are_pending() {
     assert!(live.store().read(id).is_err());
 
     // An existing log keeps the restorations, then is removed on acknowledgment.
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     let rejected = live.change(|draft| {
         draft
@@ -236,7 +236,7 @@ async fn a_turnless_root_has_a_log_only_while_restorations_are_pending() {
 
 #[tokio::test]
 async fn live_only_changes_write_nothing() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let id = live.session().id();
     live.change(|draft| add_finished_user_turn(draft, "hello"));
     live.flush().await.unwrap();
@@ -252,7 +252,7 @@ async fn live_only_changes_write_nothing() {
 
 #[tokio::test]
 async fn acknowledging_a_restoration_of_an_earlier_session_is_a_one_shot_append() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let old = live.session().id();
     let rejected = live.change(|draft| {
         let first = draft
@@ -292,7 +292,7 @@ async fn acknowledging_a_restoration_of_an_earlier_session_is_a_one_shot_append(
 
 #[tokio::test]
 async fn acknowledging_on_a_locked_earlier_session_keeps_the_restoration_queued() {
-    let (_dir, mut live, _view) = new_live();
+    let (_dir, mut live) = new_live();
     let old = live.session().id();
     let rejected = live.change(|draft| {
         let first = draft

@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::live_session::attach::{Attachment, SessionUpdate, Start};
+use crate::agent::replica::Replica;
 use crate::agent::types::apply_certain_decider;
 use crate::agent::types::{
     AssistantTurn, Item, RestoredUserTurn, ToolItem, ToolItemOrigin, ToolItemStatus, Turn,
@@ -159,17 +161,53 @@ fn user_turn_text(turn: &Turn) -> Option<String> {
     turn.as_user().map(|user| user.text())
 }
 
-fn new_live() -> (tempfile::TempDir, LiveSession, SessionView) {
+fn new_live() -> (tempfile::TempDir, LiveSession) {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), project());
-    let (live, view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    (dir, live, view)
+    let (live, _) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    (dir, live)
 }
 
 fn progress() -> crate::tool::context::ToolProgress {
     crate::tool::context::ToolProgress {
         text: "working".into(),
         data: None,
+    }
+}
+
+/// A Replica attached to a Live Session's Feed: what a follower holds of what is published.
+struct Follower {
+    replica: Replica,
+    attached: Attachment,
+}
+
+impl Follower {
+    async fn attach(live: &LiveSession) -> Self {
+        let attached = live.attach(None).await.unwrap();
+        let Start::Snapshot { seq, session } = &attached.start else {
+            panic!("expected a snapshot");
+        };
+        Self {
+            replica: Replica::new(*seq, (**session).clone()),
+            attached,
+        }
+    }
+
+    /// Folds every update the Feed has sent so far and returns them. The Feed sends as the Live
+    /// Session changes, so nothing is waited for.
+    fn catch_up(&mut self) -> Vec<SessionUpdate> {
+        let mut got = Vec::new();
+        while let Ok(update) = self.attached.updates.try_recv() {
+            self.replica.apply(update.clone()).unwrap();
+            got.push(update);
+        }
+        got
+    }
+
+    /// The followed Session once every update sent so far is folded in.
+    fn session(&mut self) -> &Session {
+        self.catch_up();
+        self.replica.session()
     }
 }
 

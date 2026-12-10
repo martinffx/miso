@@ -6,8 +6,8 @@ fn start_new_does_not_create_session_file() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
 
-    let (_runtime, session_view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    let session = session_view.observe();
+    let (runtime, _) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let session = runtime.session().clone();
 
     assert!(session.turns().is_empty());
     assert!(!dir.path().join("sessions").exists());
@@ -25,9 +25,8 @@ fn continue_loads_latest_session_record() {
     seed_record(&store, &older);
     seed_record(&store, &newer);
 
-    let (_runtime, session_view) =
-        LiveSession::start_mode(store, StartupSessionMode::Continue).unwrap();
-    let session = session_view.observe();
+    let (runtime, _) = LiveSession::start_mode(store, StartupSessionMode::Continue).unwrap();
+    let session = runtime.session().clone();
 
     assert_eq!(session.id(), newer.id());
 }
@@ -40,9 +39,8 @@ fn continue_rewrites_stored_submitting_user_turn_to_ready() {
     let record = record_for(session, Utc::now());
     seed_record(&store, &record);
 
-    let (_runtime, session_view) =
-        LiveSession::start_mode(store, StartupSessionMode::Continue).unwrap();
-    let session = session_view.observe();
+    let (runtime, _) = LiveSession::start_mode(store, StartupSessionMode::Continue).unwrap();
+    let session = runtime.session().clone();
 
     assert!(!session.has_submitting_user_turn());
     assert_eq!(
@@ -73,9 +71,9 @@ fn resume_rewrites_stored_submitting_user_turn_to_ready() {
     let record = record_for(session, Utc::now());
     seed_record(&store, &record);
 
-    let (_runtime, resumed_view) =
+    let (runtime, _) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
-    let resumed = resumed_view.observe();
+    let resumed = runtime.session().clone();
 
     assert!(!resumed.has_submitting_user_turn());
     assert_eq!(
@@ -92,9 +90,9 @@ fn resume_preserves_stored_submitting_and_pending_turns() {
     let record = record_for(session, Utc::now());
     seed_record(&store, &record);
 
-    let (_runtime, resumed_view) =
+    let (runtime, _) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
-    let resumed = resumed_view.observe();
+    let resumed = runtime.session().clone();
 
     assert!(!resumed.has_submitting_user_turn());
     assert_eq!(
@@ -129,9 +127,9 @@ async fn resume_checkpoints_materializing_removal_and_exposes_restoration() {
     let record = record_for(session, Utc::now());
     seed_record(&store, &record);
 
-    let (runtime, resumed_view) =
+    let (runtime, _) =
         LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(record.id())).unwrap();
-    let resumed = resumed_view.observe();
+    let resumed = runtime.session().clone();
 
     assert!(resumed.turns().is_empty());
     assert_eq!(
@@ -166,9 +164,9 @@ fn recovery_text_survives_restart_before_ui_receives_it() {
     seed_record(&store, &record);
     let _ =
         LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(record.id())).unwrap();
-    let (_, resumed_view) =
+    let (live, _) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
-    let resumed = resumed_view.observe();
+    let resumed = live.session().clone();
     assert!(
         !resumed.pending_restorations().is_empty(),
         "cleanup must retain a durable restoration copy"
@@ -179,9 +177,8 @@ fn recovery_text_survives_restart_before_ui_receives_it() {
 async fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
-    let (mut runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
+    let (mut runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = runtime.session().clone();
     let turn_id = apply_decider(&mut session, |s| {
         s.create_pending_user_turn(UserMessage::new("restore me"))
     })
@@ -227,8 +224,8 @@ async fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
         .unwrap();
     assert!(runtime.session().pending_restorations().is_empty());
     drop(runtime);
-    let (_, resumed_view) = LiveSession::start_mode(store, StartupSessionMode::Resume(id)).unwrap();
-    let resumed = resumed_view.observe();
+    let (live, _) = LiveSession::start_mode(store, StartupSessionMode::Resume(id)).unwrap();
+    let resumed = live.session().clone();
     assert!(resumed.pending_restorations().is_empty());
     assert_eq!(resumed.turns().len(), 1);
 }
@@ -237,9 +234,8 @@ async fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
 async fn failed_restoration_acknowledgment_for_an_earlier_session_keeps_the_log_recoverable() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
-    let (mut runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
+    let (mut runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = runtime.session().clone();
     let turn_id = apply_decider(&mut session, |s| {
         s.create_pending_user_turn(UserMessage::new("restore me"))
     })
@@ -317,9 +313,9 @@ fn resume_keeps_submitting_turns_distinct_and_ready_snapshots_unchanged() {
     let record = record_for(session, Utc::now());
     seed_record(&store, &record);
 
-    let (_runtime, resumed_view) =
+    let (runtime, _) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
-    let resumed = resumed_view.observe();
+    let resumed = runtime.session().clone();
 
     assert_eq!(resumed.turns().len(), 3);
     assert_eq!(
@@ -348,15 +344,14 @@ fn resume_keeps_submitting_turns_distinct_and_ready_snapshots_unchanged() {
 async fn the_first_commit_creates_the_log_and_later_commits_keep_created_at() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
-    let (mut runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     runtime.change(|draft| {
         draft
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("hello")))
             .unwrap()
     });
     runtime.flush().await.unwrap();
-    let id = session_view.observe().id();
+    let id = runtime.session().id();
     let first = store.read(id).unwrap();
 
     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -385,7 +380,7 @@ async fn a_saved_resumed_session_keeps_the_stored_origin() {
         LiveSession::validate_startup(&store, StartupSessionMode::Resume(session.id())).unwrap();
     // The Live Session's store carries the origin the record resolved to.
     let store = SessionStore::new(dir.path().to_path_buf(), project(), origin);
-    let (mut runtime, _view) = LiveSession::start(store.clone(), target.session).unwrap();
+    let (mut runtime, _) = LiveSession::start(store.clone(), target.session).unwrap();
 
     runtime.change(|draft| draft.set_model("openai/other/model".parse().unwrap()));
     runtime.flush().await.unwrap();

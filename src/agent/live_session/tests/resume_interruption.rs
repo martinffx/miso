@@ -10,9 +10,9 @@ fn resume_interrupts_stored_awaiting_tool_response_turn_and_cancels_open_tools()
     let record = record_for(session, Utc::now());
     seed_record(&store, &record);
 
-    let (_runtime, resumed_view) =
+    let (runtime, _) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
-    let resumed = resumed_view.observe();
+    let resumed = runtime.session().clone();
 
     let Turn::Assistant(assistant) = resumed.turns().back().map(|turn| &**turn).unwrap() else {
         panic!("expected assistant turn");
@@ -58,9 +58,9 @@ fn resume_interrupts_stale_shell_calls_and_cancels_other_open_tools() {
     let record = record_for(session, Utc::now());
     seed_record(&store, &record);
 
-    let (_runtime, resumed_view) =
+    let (runtime, _) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
-    let resumed = resumed_view.observe();
+    let resumed = runtime.session().clone();
 
     assert_eq!(
         resumed.tool_item_status(shell_id),
@@ -118,9 +118,9 @@ fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
     let record = record_for(session, Utc::now());
     seed_record(&store, &record);
 
-    let (_runtime, resumed_view) =
+    let (runtime, _) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(record.id())).unwrap();
-    let resumed = resumed_view.observe();
+    let resumed = runtime.session().clone();
 
     for (index, shell_id) in shell_ids.into_iter().enumerate() {
         let expected = if index == 2 {
@@ -137,9 +137,8 @@ fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
 fn persist_and_recover_streaming_tool_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
-    let (_runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
+    let (runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = runtime.session().clone();
     apply_start_assistant_turn(&mut session).unwrap();
     let tool_id = apply_decider(&mut session, |s| {
         s.append_provider_tool_call("fc_1", "call_1", "read", "{\"path\":\"src/lib.rs\"}")
@@ -147,9 +146,9 @@ fn persist_and_recover_streaming_tool_checkpoint() {
     .unwrap();
 
     seed(&store, &session);
-    let (_, resumed_view) =
+    let (live, _) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(session.id())).unwrap();
-    let resumed = resumed_view.observe();
+    let resumed = live.session().clone();
 
     let Turn::Assistant(assistant) = resumed.turns().back().map(|turn| &**turn).unwrap() else {
         panic!("expected assistant turn");
@@ -165,8 +164,7 @@ fn persist_and_recover_streaming_tool_checkpoint() {
 async fn the_log_drops_text_streamed_after_a_tool_checkpoint_and_retains_the_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
-    let (mut runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let (mut runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     runtime.change(|draft| {
         add_finished_user_turn(draft, "go");
         let delta = draft.session().start_assistant_turn().unwrap();
@@ -183,7 +181,7 @@ async fn the_log_drops_text_streamed_after_a_tool_checkpoint_and_retains_the_che
         draft.stream(&delta).unwrap();
     });
     runtime.flush().await.unwrap();
-    let id = session_view.observe().id();
+    let id = runtime.session().id();
     let stored = store.read(id).unwrap();
 
     let Turn::Assistant(assistant) = stored.session.turns().back().map(|turn| &**turn).unwrap()
