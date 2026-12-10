@@ -255,6 +255,7 @@ mod tests {
                     }
                 }
             },
+            crate::agent::live_session::attach::ChildFeeds::default(),
         );
         let item = Uuid::new_v4();
         let binding = Arc::new(RwLock::new(Some(SpawnBinding {

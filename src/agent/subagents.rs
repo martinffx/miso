@@ -268,13 +268,14 @@ impl SubagentCoordinator {
     pub(crate) fn start_with<P, F, Fut>(
         config: CoordinatorConfig,
         resolve: F,
+        feeds: ChildFeeds,
     ) -> (Self, mpsc::UnboundedReceiver<ChildEvent>)
     where
         P: Provider + Send + Sync + 'static,
         F: Fn(String) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
     {
-        Self::spawn(config, resolve, ChildFeeds::default())
+        Self::spawn(config, resolve, feeds)
     }
     fn spawn<P, F, Fut>(
         config: CoordinatorConfig,

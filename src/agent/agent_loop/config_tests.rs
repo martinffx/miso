@@ -1,5 +1,5 @@
 //! `SetSetting` against the real root loop: it saves to `miso.toml` and publishes the result.
-use super::harness::{ChannelProvider, HoldTool, LoopHarness};
+use super::harness::{ChannelProvider, HoldTool, LoopHarness, shown_model};
 use super::provider_switch_tests::{
     Behaviour, FINISH_FIRST, Resolution, calls, error_text, inert_child, model, resolution_started,
     run_turn, submit, switching, switching_with_tools,
@@ -198,10 +198,9 @@ async fn reasoning_effort_applies_and_the_next_provider_call_carries_it() {
     harness.send(Action::SetSetting(Setting::ReasoningEffort(Some(
         Effort::High,
     ))));
-    let session = harness
+    harness
         .session_until(|s| saved(s).reasoning_effort == Some(Effort::High))
         .await;
-    assert_eq!(session.settings().reasoning_effort, Some(Effort::High));
     run_turn(&mut harness, "hello").await;
 
     assert_eq!(*efforts.lock().unwrap(), vec![Some(Effort::High)]);
@@ -221,7 +220,7 @@ async fn an_idle_model_switch_applies_and_is_saved() {
         .send(Action::SetSetting(Setting::Model(picked.clone())));
     let session = s.harness.session_until(|x| saved(x).model == picked).await;
 
-    assert_eq!(session.settings().model, picked);
+    assert_eq!(shown_model(&session), Some(picked.clone()));
     assert!(file_text(&s.harness).contains("kimi-k3"));
     run_turn(&mut s.harness, "hello").await;
     assert_eq!(calls(&s.log), vec![("switched", picked)]);
@@ -235,7 +234,7 @@ async fn a_cross_provider_model_mid_turn_is_refused_and_nothing_is_saved() {
         Resolution::Succeeds(Behaviour::Answer),
         inert_child(),
     );
-    let before = saved(&s.harness.view().observe()).model.clone();
+    let before = saved(&s.harness.session()).model.clone();
     submit(&s.harness, "hello");
     tokio::time::timeout(Duration::from_secs(5), async {
         while calls(&s.log).is_empty() {
@@ -265,7 +264,7 @@ async fn a_cross_provider_model_with_an_approval_pending_is_refused_and_nothing_
         inert_child(),
         vec![shell as Arc<dyn Tool>],
     );
-    let before = saved(&s.harness.view().observe()).model.clone();
+    let before = saved(&s.harness.session()).model.clone();
     submit(&s.harness, "run it");
     s.harness
         .session_until(|session| !session.awaiting_approvals().is_empty())
@@ -307,7 +306,7 @@ async fn reasoning_effort_while_streaming_applies_and_is_saved() {
         .session_until(|x| saved(x).reasoning_effort == Some(Effort::Low))
         .await;
 
-    assert_eq!(session.settings().reasoning_effort, Some(Effort::Low));
+    assert_eq!(saved(&session).reasoning_effort, Some(Effort::Low));
     assert!(file_text(&s.harness).contains("reasoning_effort"));
 }
 
@@ -338,7 +337,7 @@ async fn a_cancel_right_after_a_setting_mid_stream_takes_effect_and_the_save_sti
 #[tokio::test]
 async fn a_cancel_during_a_provider_switch_saves_nothing() {
     let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
-    let before = saved(&s.harness.view().observe()).model.clone();
+    let before = saved(&s.harness.session()).model.clone();
 
     s.harness.send(Action::SetSetting(Setting::Model(model(
         "openrouter/moonshotai/kimi-k3",
@@ -348,14 +347,17 @@ async fn a_cancel_during_a_provider_switch_saves_nothing() {
     let session = settle(&mut s.harness).await;
 
     assert_eq!(saved(&session).model, before);
-    assert_eq!(session.settings().model.provider(), before.provider());
+    assert_eq!(
+        shown_model(&session).map(|model| model.provider()),
+        Some(before.provider())
+    );
     assert!(file_text(&s.harness).contains(&format!("model = \"{before}\"")));
 }
 
 #[tokio::test]
 async fn a_failed_provider_resolution_saves_nothing() {
     let mut s = switching(Behaviour::Answer, Resolution::Fails, inert_child());
-    let before = saved(&s.harness.view().observe()).model.clone();
+    let before = saved(&s.harness.session()).model.clone();
 
     s.harness.send(Action::SetSetting(Setting::Model(model(
         "openrouter/moonshotai/kimi-k3",
@@ -396,7 +398,7 @@ async fn a_child_does_not_act_on_set_setting() {
     child.send(child.cancel_action());
     let session = child.run_ended().await.ok();
 
-    let session = session.unwrap_or_else(|| child.view().observe());
+    let session = session.unwrap_or_else(|| child.session());
     assert!(session.live().error().is_none());
     assert!(session.live().config().is_none());
 }

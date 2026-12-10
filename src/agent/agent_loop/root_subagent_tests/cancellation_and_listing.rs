@@ -64,6 +64,7 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
                     let provider = provider.clone();
                     async move { Ok(provider) }
                 },
+                crate::agent::live_session::attach::ChildFeeds::default(),
             )
         }),
     );
@@ -248,6 +249,7 @@ fn start_delegating_root<P: Provider + Send + Sync + 'static>(provider: P) -> Ru
                     let provider = provider.clone();
                     async move { Ok(provider) }
                 },
+                crate::agent::live_session::attach::ChildFeeds::default(),
             )
         }),
     );

@@ -52,14 +52,10 @@ fn offered(event: &Session) -> Option<Vec<Offered>> {
     (!calls.is_empty()).then_some(calls)
 }
 
-/// Whether the root lists `child` with `item` settled past approval.
-fn child_settled_call(session: &Session, child: uuid::Uuid, item: ItemId) -> bool {
-    session
-        .live()
-        .children()
-        .iter()
-        .find(|(id, _)| *id == child)
-        .and_then(|(_, child_session)| child_session.provider_tool_item(item))
+/// Whether the child's own Session has `item` settled past approval.
+fn child_settled_call(child: &Session, item: ItemId) -> bool {
+    child
+        .provider_tool_item(item)
         .is_some_and(|tool| tool.status() != ToolItemStatus::AwaitingApproval)
 }
 

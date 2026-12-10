@@ -61,8 +61,11 @@ fn fixture(
         max_concurrent: limit,
         shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
     };
-    let (owner, events) =
-        SubagentCoordinator::start_with(config, |_| async { Ok(Arc::new(Pending)) });
+    let (owner, events) = SubagentCoordinator::start_with(
+        config,
+        |_| async { Ok(Arc::new(Pending)) },
+        crate::agent::live_session::attach::ChildFeeds::default(),
+    );
     (dir, owner, events, store)
 }
 #[tokio::test]
@@ -241,13 +244,17 @@ async fn shutdown_cancels_pending_credentials_without_waiting_for_resolution() {
     let parent = config.delegating_session_id;
     let entered = Arc::new(tokio::sync::Notify::new());
     let signal = entered.clone();
-    let (owner, _events) = SubagentCoordinator::start_with(config, move |_| {
-        let signal = signal.clone();
-        async move {
-            signal.notify_one();
-            std::future::pending::<Result<Arc<Pending>, AgentError>>().await
-        }
-    });
+    let (owner, _events) = SubagentCoordinator::start_with(
+        config,
+        move |_| {
+            let signal = signal.clone();
+            async move {
+                signal.notify_one();
+                std::future::pending::<Result<Arc<Pending>, AgentError>>().await
+            }
+        },
+        crate::agent::live_session::attach::ChildFeeds::default(),
+    );
     let handle = owner.handle();
     let launch = tokio::spawn(async move { handle.spawn(request(), context()).await });
     entered.notified().await;
@@ -276,16 +283,20 @@ async fn credentials_failure_leaves_no_orphan_and_releases_slot() {
     let store = config.store.clone();
     let parent = config.delegating_session_id;
     let attempts = AtomicUsize::new(0);
-    let (owner, _events) = SubagentCoordinator::start_with(config, move |_| {
-        let fail = attempts.fetch_add(1, Ordering::SeqCst) == 0;
-        async move {
-            if fail {
-                Err(AgentError::Config("credentials unavailable".into()))
-            } else {
-                Ok(Arc::new(Pending))
+    let (owner, _events) = SubagentCoordinator::start_with(
+        config,
+        move |_| {
+            let fail = attempts.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if fail {
+                    Err(AgentError::Config("credentials unavailable".into()))
+                } else {
+                    Ok(Arc::new(Pending))
+                }
             }
-        }
-    });
+        },
+        crate::agent::live_session::attach::ChildFeeds::default(),
+    );
     assert!(owner.handle().spawn(request(), context()).await.is_err());
     assert!(store.children(parent).unwrap().is_empty());
     owner.handle().spawn(request(), context()).await.unwrap();
@@ -301,14 +312,18 @@ async fn abandoned_startup_receipt_prevents_model_execution() {
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let (signal, gate) = (entered.clone(), release.clone());
-    let (owner, mut events) = SubagentCoordinator::start_with(config, move |_| {
-        let (signal, gate) = (signal.clone(), gate.clone());
-        async move {
-            signal.notify_one();
-            gate.notified().await;
-            Ok(Arc::new(Pending))
-        }
-    });
+    let (owner, mut events) = SubagentCoordinator::start_with(
+        config,
+        move |_| {
+            let (signal, gate) = (signal.clone(), gate.clone());
+            async move {
+                signal.notify_one();
+                gate.notified().await;
+                Ok(Arc::new(Pending))
+            }
+        },
+        crate::agent::live_session::attach::ChildFeeds::default(),
+    );
     let handle = owner.handle();
     let launch = tokio::spawn(async move { handle.spawn(request(), context()).await });
     entered.notified().await;
@@ -435,15 +450,19 @@ async fn model_execution_observes_durable_startup_and_completion_releases_capaci
     let store = config.store.clone();
     let provider_store = store.clone();
     let delegating_session_id = config.delegating_session_id;
-    let (owner, mut events) = SubagentCoordinator::start_with(config, move |_| {
-        let store = provider_store.clone();
-        async move {
-            Ok(Arc::new(Completed {
-                store,
-                delegating_session_id,
-            }))
-        }
-    });
+    let (owner, mut events) = SubagentCoordinator::start_with(
+        config,
+        move |_| {
+            let store = provider_store.clone();
+            async move {
+                Ok(Arc::new(Completed {
+                    store,
+                    delegating_session_id,
+                }))
+            }
+        },
+        crate::agent::live_session::attach::ChildFeeds::default(),
+    );
     let first = owner.handle().spawn(request(), context()).await.unwrap();
     loop {
         if let ChildEvent::Finished {
@@ -517,8 +536,11 @@ async fn rapid_child_deltas_reach_the_root_as_fewer_versions_but_deliver_the_fin
         }
     }
     let dir = tempfile::tempdir().unwrap();
-    let (owner, mut events) =
-        SubagentCoordinator::start_with(config(&dir), |_| async { Ok(Arc::new(Bursty)) });
+    let (owner, mut events) = SubagentCoordinator::start_with(
+        config(&dir),
+        |_| async { Ok(Arc::new(Bursty)) },
+        crate::agent::live_session::attach::ChildFeeds::default(),
+    );
     let receipt = owner.handle().spawn(request(), context()).await.unwrap();
 
     let mut snapshot_count = 0usize;
@@ -579,8 +601,11 @@ async fn terminal_stop_survives_coordinator_recreation_without_accepting_foreign
     owner.shutdown().await.unwrap();
     let mut resumed_config = config(&dir);
     resumed_config.delegating_session_id = parent;
-    let (resumed, _events) =
-        SubagentCoordinator::start_with(resumed_config, |_| async { Ok(Arc::new(Pending)) });
+    let (resumed, _events) = SubagentCoordinator::start_with(
+        resumed_config,
+        |_| async { Ok(Arc::new(Pending)) },
+        crate::agent::live_session::attach::ChildFeeds::default(),
+    );
     assert_eq!(
         resumed.handle().stop(id).await.unwrap(),
         StopStatus::Terminal(
@@ -597,8 +622,11 @@ async fn terminal_stop_survives_coordinator_recreation_without_accepting_foreign
         )
     );
     resumed.shutdown().await.unwrap();
-    let (foreign, _events) =
-        SubagentCoordinator::start_with(config(&dir), |_| async { Ok(Arc::new(Pending)) });
+    let (foreign, _events) = SubagentCoordinator::start_with(
+        config(&dir),
+        |_| async { Ok(Arc::new(Pending)) },
+        crate::agent::live_session::attach::ChildFeeds::default(),
+    );
     assert!(foreign.handle().stop(id).await.is_err());
     foreign.shutdown().await.unwrap();
 }
@@ -633,13 +661,17 @@ async fn a_cancelled_launch_is_on_disk_before_the_root_imports_the_result() {
     let parent = config.delegating_session_id;
     let caller: Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>> = Arc::default();
     let hook = caller.clone();
-    let (owner, mut events) = SubagentCoordinator::start_with(config, move |_| {
-        // The caller goes away just as the provider resolves, before the receipt is sent.
-        if let Some(caller) = hook.lock().unwrap().take() {
-            caller.abort();
-        }
-        async { Ok(Arc::new(Pending)) }
-    });
+    let (owner, mut events) = SubagentCoordinator::start_with(
+        config,
+        move |_| {
+            // The caller goes away just as the provider resolves, before the receipt is sent.
+            if let Some(caller) = hook.lock().unwrap().take() {
+                caller.abort();
+            }
+            async { Ok(Arc::new(Pending)) }
+        },
+        crate::agent::live_session::attach::ChildFeeds::default(),
+    );
     let handle = owner.handle();
     let launch = tokio::spawn(async move { handle.spawn(request(), context()).await });
     *caller.lock().unwrap() = Some(launch.abort_handle());
@@ -676,8 +708,11 @@ async fn a_cancelled_launch_is_on_disk_before_the_root_imports_the_result() {
 #[tokio::test]
 async fn the_forwarder_sends_the_first_session_at_once_and_never_repeats_an_unchanged_one() {
     let dir = tempfile::tempdir().unwrap();
-    let (owner, mut events) =
-        SubagentCoordinator::start_with(config(&dir), |_| async { Ok(Arc::new(Pending)) });
+    let (owner, mut events) = SubagentCoordinator::start_with(
+        config(&dir),
+        |_| async { Ok(Arc::new(Pending)) },
+        crate::agent::live_session::attach::ChildFeeds::default(),
+    );
     let receipt = owner.handle().spawn(request(), context()).await.unwrap();
 
     let first = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())

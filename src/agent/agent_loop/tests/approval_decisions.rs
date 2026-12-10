@@ -19,5 +19,5 @@ async fn a_decision_while_the_response_streams_is_rejected_as_not_waiting() {
         decision: Decision::Approve { note: None },
     });
     assert_eq!(rejection_of(reply).await, Some(Rejection::NotWaiting));
-    assert!(harness.view().observe().live().error().is_none());
+    assert!(harness.session().live().error().is_none());
 }

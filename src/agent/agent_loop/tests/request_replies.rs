@@ -87,7 +87,7 @@ async fn a_submit_retried_with_the_same_id_returns_the_original_reply_and_adds_n
         Action::SetMode("plan".into()),
     );
     reply_of(marker).await;
-    assert_eq!(user_turns(&harness.view().observe()), 1);
+    assert_eq!(user_turns(&harness.session()), 1);
 }
 
 #[tokio::test]
@@ -455,7 +455,7 @@ async fn a_cancel_naming_a_user_turn_whose_assistant_turn_just_started_interrupt
     );
     harness.send(submit("first"));
     start_streaming(&mut harness, &mut calls, "one", 1).await;
-    let seen = harness.view().observe();
+    let seen = harness.session();
     let user = seen
         .turns()
         .iter()
@@ -498,7 +498,7 @@ async fn a_cancel_naming_an_earlier_turn_is_rejected_as_moved_and_changes_nothin
         .await;
     harness.send(submit("third"));
     let third = start_streaming(&mut harness, &mut calls, "three", 3).await;
-    let before = harness.view().observe();
+    let before = harness.session();
 
     let answered = reply_of(send_request(&harness, uuid::Uuid::new_v4(), stale)).await;
 
@@ -543,7 +543,7 @@ async fn a_clear_request_is_answered_after_the_fresh_session_is_published() {
         ),
         "{reply:?}"
     );
-    assert_ne!(harness.view().observe().id(), old);
+    assert_ne!(harness.session().id(), old);
 }
 
 #[tokio::test]
@@ -620,7 +620,7 @@ async fn a_background_write_failure_wakes_the_idle_loop_and_publishes_the_error(
     // The reply is sent when the batch is enqueued; the writer has not failed it yet.
     let reply = reply_of(send_request(&harness, uuid::Uuid::new_v4(), submit("two"))).await;
     assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
-    let turns = harness.view().observe().turns().len();
+    let turns = harness.session().turns().len();
 
     let session = harness
         .session_until(|session| session.live().error().is_some())

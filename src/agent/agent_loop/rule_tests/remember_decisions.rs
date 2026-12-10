@@ -102,7 +102,7 @@ async fn remember_approves_manually_with_the_note_stores_the_rules_and_covers_th
         ["cargo publish *"]
     );
     assert!(permits(&permissions, &["cargo", "publish", "elsewhere"]));
-    assert!(harness.view().observe().live().error().is_none());
+    assert!(harness.session().live().error().is_none());
     assert_eq!(
         harness
             .record(harness.id)
@@ -232,21 +232,11 @@ async fn root_with_child_awaiting_approval() -> (LoopHarness, uuid::Uuid, ItemId
         submission_id: uuid::Uuid::new_v4(),
         text: ("delegate").into(),
     });
-    let session = harness
-        .session_until(|session| {
-            session
-                .live()
-                .children()
-                .iter()
-                .any(|(_, child)| !child.awaiting_approvals().is_empty())
-        })
+    let child = harness.child_started(1).await;
+    let waiting = harness
+        .child_until(child, |c| !c.awaiting_approvals().is_empty())
         .await;
-    let (child, item) = session
-        .live()
-        .children()
-        .iter()
-        .find_map(|(id, child)| Some((*id, child.awaiting_approvals().first()?.id())))
-        .unwrap();
+    let item = waiting.awaiting_approvals().first().unwrap().id();
     (harness, child, item)
 }
 
@@ -266,17 +256,12 @@ async fn child_remember_approves_manually_and_the_root_stores_the_rules() {
     );
 
     // The child's settled call and the root's rules are both published; either may come first.
-    let published = harness
-        .session_until(|session| {
-            child_settled_call(session, child, item) && session.shell_rules().iter().count() == 1
-        })
+    harness
+        .session_until(|session| session.shell_rules().iter().count() == 1)
         .await;
-    let (_, child_session) = published
-        .live()
-        .children()
-        .iter()
-        .find(|(id, _)| *id == child)
-        .unwrap();
+    let child_session = harness
+        .child_until(child, |c| child_settled_call(c, item))
+        .await;
     let record = serde_json::to_string(child_session.provider_tool_item(item).unwrap()).unwrap();
     assert!(!record.contains("\"Auto\""), "{record}");
     assert!(
@@ -285,7 +270,7 @@ async fn child_remember_approves_manually_and_the_root_stores_the_rules() {
     );
     // Neither an error nor a refusal of the child's decision reached the root.
     assert_eq!(rejection_of(reply).await, None);
-    assert!(harness.view().observe().live().error().is_none());
+    assert!(harness.session().live().error().is_none());
 
     assert_eq!(
         harness
@@ -329,7 +314,7 @@ async fn child_remember_with_a_full_root_reports_an_error_and_the_call_stays_app
     );
 
     harness
-        .session_until(|session| child_settled_call(session, child, item))
+        .child_until(child, |c| child_settled_call(c, item))
         .await;
     harness
         .session_until(|session| session.live().error().is_some())

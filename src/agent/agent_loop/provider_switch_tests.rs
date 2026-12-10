@@ -204,8 +204,18 @@ pub(super) fn submit(
 
 pub(super) async fn snapshot_with_model(harness: &mut LoopHarness, wanted: &ModelId) -> Session {
     harness
-        .session_until(|session| session.settings().model == *wanted)
+        .session_until(|session| super::harness::shown_model(session).as_ref() == Some(wanted))
         .await
+}
+
+/// Switches the Model and waits for the loop's reply. A root with no turns stores no Model and
+/// writes no line, so its Feed does not carry the switch: the reply is what tells a Client.
+pub(super) async fn switch_to(harness: &mut LoopHarness, wanted: ModelId) {
+    let reply = reply_of(harness.request(Action::SetModel(wanted))).await;
+    assert!(
+        matches!(reply, crate::agent::protocol::Reply::Accepted { .. }),
+        "{reply:?}"
+    );
 }
 
 /// The text of the Agent's error, once it publishes one.
@@ -240,7 +250,7 @@ pub(super) async fn answer(
 
 /// Submits `text` and waits until its answer is finalized.
 pub(super) async fn run_turn(harness: &mut LoopHarness, text: &str) {
-    let before = harness.view().observe().turns().len();
+    let before = harness.session().turns().len();
     submit(harness, text);
     harness
         .session_until(|session| {
@@ -268,8 +278,7 @@ async fn the_next_stream_after_a_switch_uses_the_new_provider_and_model() {
         Resolution::Succeeds(Behaviour::Answer),
         inert_child(),
     );
-    s.harness.send(Action::SetModel(picked.clone()));
-    snapshot_with_model(&mut s.harness, &picked).await;
+    switch_to(&mut s.harness, picked.clone()).await;
     run_turn(&mut s.harness, "hello").await;
     assert_eq!(calls(&s.log), vec![("switched", picked)]);
 }
@@ -505,8 +514,7 @@ async fn a_child_launched_after_a_switch_inherits_the_new_provider() {
         Resolution::Succeeds(Behaviour::Delegate),
         Arc::new(ChildProvider(launched)),
     );
-    s.harness.send(Action::SetModel(picked.clone()));
-    snapshot_with_model(&mut s.harness, &picked).await;
+    switch_to(&mut s.harness, picked.clone()).await;
     submit(&s.harness, "delegate");
     tokio::time::timeout(std::time::Duration::from_secs(3), launches.recv())
         .await
@@ -526,9 +534,8 @@ async fn clear_keeps_the_switched_model_id() {
         Resolution::Succeeds(Behaviour::Answer),
         inert_child(),
     );
-    s.harness.send(Action::SetModel(picked.clone()));
-    snapshot_with_model(&mut s.harness, &picked).await;
-    let old = s.harness.view().observe().id();
+    switch_to(&mut s.harness, picked.clone()).await;
+    let old = s.harness.session().id();
     let id = submit(&s.harness, "/clear");
     answer(id).await.unwrap();
     s.harness.session_until(|session| session.id() != old).await;
@@ -544,8 +551,7 @@ async fn a_switch_on_an_empty_session_with_no_record_writes_nothing() {
         Resolution::Succeeds(Behaviour::Answer),
         inert_child(),
     );
-    s.harness.send(Action::SetModel(picked.clone()));
-    snapshot_with_model(&mut s.harness, &picked).await;
+    switch_to(&mut s.harness, picked.clone()).await;
     s.harness.flush().await;
     assert!(s.harness.store.latest().unwrap().is_none());
 }

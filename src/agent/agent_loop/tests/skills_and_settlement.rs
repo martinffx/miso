@@ -358,7 +358,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             // The restored text is back in the composer and the live Session has no turns. Until
             // the UI acknowledges the restoration, a record may remain only to hold it: either the
             // restoration itself or the Materializing turn that resume recovers into one.
-            assert!(harness.view().observe().turns().is_empty());
+            assert!(harness.session().turns().is_empty());
             harness.flush().await;
             if let Ok(record) = harness.store.read(harness.id) {
                 assert!(
