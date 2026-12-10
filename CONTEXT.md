@@ -8,12 +8,8 @@ Miso is a terminal coding-agent interface. This context defines the product-wide
 The product the user launches to work with a coding agent in the terminal.
 _Avoid_: App, client, shell when referring to the product.
 
-**MisoApp**:
-The application runtime that coordinates the UI and the Agent for one active run of Miso. ADR-0015 will retire it: Clients reach the Daemon through the Protocol.
-_Avoid_: Product, shell when the distinction from Miso matters.
-
 **UI**:
-The terminal interface coordinated by MisoApp that accepts user input and renders a Session Projection of the active Session.
+The terminal interface that accepts user input and renders a Session Projection of the active Session.
 _Avoid_: Agent, session owner, transcript owner.
 
 **Agent**:
@@ -219,8 +215,8 @@ flowchart TD
     Auth[Auth]
     Theme[Theme]
     Provider[Provider]
-    MisoApp[MisoApp]
     UI[UI]
+    Daemon[Daemon]
     Agent[Agent]
     Session[Session]
     SessionStore[Session Store]
@@ -228,13 +224,13 @@ flowchart TD
     Config --> Theme
     Config --> Provider
     Auth --> Provider
-    Theme --> MisoApp
-    Provider --> MisoApp
-    MisoApp --> UI
-    MisoApp --> Agent
+    Theme --> UI
+    UI -->|Protocol| Daemon
+    Daemon --> Agent
+    Provider --> Agent
     Agent --> Session
     Session --> SessionStore
-    Session --> UI
+    Session -->|Session Updates| UI
     Agent --> Provider
 ```
 
@@ -244,29 +240,25 @@ flowchart TD
 sequenceDiagram
     participant User
     participant CLI
-    participant Config
-    participant Auth
-    participant Provider
-    participant MisoApp
     participant UI
+    participant Daemon
     participant Agent
 
     User->>CLI: launch Miso
-    CLI->>Config: load config
-    CLI->>Auth: resolve credential source
-    Auth-->>CLI: credential
-    CLI->>Provider: build provider from config + auth
-    Provider-->>CLI: active provider
-    CLI->>MisoApp: create with theme, provider, call settings
-    MisoApp->>UI: start UI
-    MisoApp->>Agent: start Agent
+    CLI->>CLI: load config
+    CLI->>Daemon: connect, starting the Daemon if none runs
+    Note over Daemon: loads config and Auth, builds the Provider
+    CLI->>Daemon: open a Session (new, continue or resume)
+    Daemon->>Agent: start or attach the Session's Agent
+    Daemon-->>UI: Snapshot, then Session Updates
+    CLI->>UI: start UI with theme
 ```
 
 ## Example Dialogue
 
 Developer: "If the user resumes work tomorrow, do we reopen the same app state?"
 
-Domain expert: "No. `MisoApp` is the runtime coordinator for one run. The resumable thing is the `Session`: the `Agent` writes it through its `Live Session`, the `UI` reads it through a `Session View`, and its durable part is what the `Session Store` keeps, as the Session's `Session Log`."
+Domain expert: "No. The app state is gone with the run. The resumable thing is the `Session`: the `Agent` writes it through its `Live Session`, the `UI` reads it through a `Session View`, and its durable part is what the `Session Store` keeps, as the Session's `Session Log`."
 
 Developer: "When a new user message arrives, do we rebuild the whole prompt?"
 

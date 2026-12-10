@@ -5,7 +5,6 @@ pub mod agent;
 pub mod app;
 pub mod auth;
 pub mod cli;
-#[cfg(feature = "daemon")]
 pub(crate) mod client;
 pub(crate) mod command;
 pub mod config;
@@ -19,7 +18,6 @@ pub(crate) mod input_limits;
 pub mod instructions;
 pub mod project;
 pub mod prompt;
-#[cfg(feature = "daemon")]
 pub(crate) mod protocol;
 pub mod provider;
 pub mod session_store;

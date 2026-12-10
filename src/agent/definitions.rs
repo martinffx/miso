@@ -14,8 +14,7 @@ use std::path::{Path, PathBuf};
 const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 
 /// Validated, startup-loaded configuration for a delegated agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AgentDefinition {
     pub name: String,
     pub color: Option<AgentColor>,
@@ -135,16 +134,14 @@ fn valid_agent_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DefinitionDiagnostic {
     pub path: PathBuf,
     pub message: String,
 }
 
 /// An immutable snapshot; changes on disk take effect on the next startup.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AgentCatalog {
     definitions: BTreeMap<String, AgentDefinition>,
     diagnostics: Vec<DefinitionDiagnostic>,

@@ -237,9 +237,8 @@ mod tests {
 
         let catalog = command_catalog(&skills(root.path()));
 
-        assert_eq!(
+        assert!(
             catalog.builtins.contains("restart"),
-            cfg!(feature = "daemon"),
             "{:?}",
             catalog.builtins
         );

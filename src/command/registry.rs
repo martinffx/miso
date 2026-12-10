@@ -16,10 +16,6 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         id: SlashCommandId::Quit,
         name: "quit",
-        // Without a Daemon `/exit` has nothing more to stop, so it is `/quit`.
-        #[cfg(not(feature = "daemon"))]
-        aliases: &["exit"],
-        #[cfg(feature = "daemon")]
         aliases: &[],
         description: "Exit Miso",
     },
@@ -65,14 +61,12 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         aliases: &[],
         description: "Open the config panel",
     },
-    #[cfg(feature = "daemon")]
     SlashCommand {
         id: SlashCommandId::Restart,
         name: "restart",
         aliases: &[],
         description: "Restart on this build",
     },
-    #[cfg(feature = "daemon")]
     SlashCommand {
         id: SlashCommandId::Exit,
         name: "exit",
@@ -94,10 +88,8 @@ pub enum SlashCommandId {
     Permissions,
     Config,
     /// Daemon build only: the Client stops the Daemon and starts one from its own binary.
-    #[cfg(feature = "daemon")]
     Restart,
     /// Daemon build only: the Client quits and stops the Daemon.
-    #[cfg(feature = "daemon")]
     Exit,
 }
 
@@ -242,27 +234,13 @@ mod tests {
                 "agents",
                 "permissions",
                 "config",
-                #[cfg(feature = "daemon")]
                 "restart",
-                #[cfg(feature = "daemon")]
                 "exit",
             ]
         );
-        assert_eq!(
-            commands().len(),
-            if cfg!(feature = "daemon") { 12 } else { 10 }
-        );
+        assert_eq!(commands().len(), 12);
     }
 
-    #[cfg(not(feature = "daemon"))]
-    #[test]
-    fn exit_alias_resolves_to_canonical_quit() {
-        let command = lookup("exit").expect("/exit should resolve");
-        assert_eq!(command.id, SlashCommandId::Quit);
-        assert_eq!(command.name, "quit");
-    }
-
-    #[cfg(feature = "daemon")]
     #[test]
     fn exit_is_its_own_command_and_not_quit() {
         let command = lookup("exit").expect("/exit should resolve");

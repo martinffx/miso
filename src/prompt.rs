@@ -7,8 +7,7 @@ pub const CODE_MODE_ID: &str = "code";
 pub const PLAN_MODE_ID: &str = "plan";
 
 /// A Mode as the UI lists it: its id and label, without its Mode Prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModeCatalogEntry {
     pub id: String,
     pub label: String,
@@ -75,8 +74,7 @@ impl PromptMode {
 }
 
 /// A prompt file that was skipped, and why.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PromptDiagnostic {
     pub path: std::path::PathBuf,
     pub message: String,

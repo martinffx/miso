@@ -1,119 +1,17 @@
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::Command;
-use crate::agent::types::CallSettings;
-use crate::config::{Config, ConfigState};
-use crate::daemon::host::{Host, HostInputs, Root};
-use crate::prompt::{ModeCatalogEntry, PromptModeRegistry};
-use crate::provider::factory::ActiveProvider;
+use crate::config::Config;
+use crate::prompt::ModeCatalogEntry;
 use crate::skills::SkillCatalog;
-use crate::startup::Startup;
 use crate::ui::realm::{LoadWarning, PermissionsOverview, Runtime, StartupSelectionMetadata};
 use crate::ui::store::AgentStore;
 use crate::ui::theme::UiTheme;
-
-pub struct MisoApp {
-    ui: MisoUi,
-    agent: Root,
-}
-
-impl MisoApp {
-    pub fn new(inputs: MisoAppInputs<'_>) -> io::Result<Self> {
-        let MisoAppInputs {
-            theme,
-            provider,
-            initial_settings,
-            startup,
-            config,
-            prompt_modes,
-            auth_path,
-            config_path,
-            config_state,
-        } = inputs;
-        let context = startup.context().clone();
-        let modes = prompt_modes.entries();
-        let load_warnings = LoadWarning::collect(prompt_modes.diagnostics(), &context.agents);
-        let provider = Arc::new(provider);
-        let host = Host::new(HostInputs {
-            config,
-            prompt_modes,
-            auth_path,
-            config_state,
-            provider: provider.clone(),
-        });
-        let agent = host.start_root(startup, initial_settings, provider)?;
-        let read_roots = agent
-            .read_roots
-            .iter()
-            .map(|root| root.path().to_path_buf())
-            .collect();
-
-        Ok(Self {
-            ui: MisoUi {
-                theme,
-                catalog: context.agents.clone(),
-                selection_metadata: selection_metadata(
-                    config,
-                    modes,
-                    context.skills.clone(),
-                    context.origin.workspace_root(),
-                    PermissionsOverview::new(&config.permissions.shell, config_path, read_roots),
-                    load_warnings,
-                ),
-            },
-            agent,
-        })
-    }
-
-    pub async fn run(self) -> io::Result<()> {
-        let (agent_cmd_tx, agent_cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-        let shutdown_tx = agent_cmd_tx.clone();
-        let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let signals = shutdown_on_signals(shutdown_tx.clone(), quit.clone(), hard_exit)?;
-
-        let (view, agent_handle) = self.agent.spawn(agent_cmd_rx);
-        let ui_result = self.ui.run(AgentStore::new(view, agent_cmd_tx), quit).await;
-
-        let _ = shutdown_tx.send(Command::Shutdown);
-        match finish_agent(signals, agent_handle).await {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => {
-                tracing::error!(error = %err, "agent task failed");
-                if ui_result.is_ok() {
-                    return Err(io::Error::other(format!("agent task failed: {err}")));
-                }
-            }
-            Err(err) if !err.is_cancelled() => {
-                tracing::error!(error = %err, "agent task failed");
-                if ui_result.is_ok() {
-                    return Err(io::Error::other(format!("agent task failed: {err}")));
-                }
-            }
-            Err(_) => {}
-        }
-
-        ui_result
-    }
-}
-
-pub struct MisoAppInputs<'a> {
-    pub theme: UiTheme,
-    pub provider: ActiveProvider,
-    pub initial_settings: CallSettings,
-    pub startup: Startup,
-    pub config: &'a Config,
-    pub prompt_modes: PromptModeRegistry,
-    pub auth_path: PathBuf,
-    /// The `miso.toml` the config was read from, shown beside the Config permission rules.
-    pub config_path: PathBuf,
-    /// The Saved Defaults and Env Locks the root Session publishes.
-    pub config_state: ConfigState,
-}
 
 /// The UI for a run: the theme, the Agent Catalog the Picker lists and what the banner and panels
 /// show.
@@ -124,7 +22,7 @@ pub struct MisoUi {
 }
 
 /// What the UI shows at startup, from `config` and from what the Session resolved: the Modes, the
-/// Skill Catalog, the Workspace Root and the permission overview. Both builds make it here.
+/// Skill Catalog, the Workspace Root and the permission overview.
 fn selection_metadata(
     config: &Config,
     modes: Vec<ModeCatalogEntry>,
@@ -210,18 +108,6 @@ fn shutdown_on_signals(
     Ok(tokio::spawn(async {}))
 }
 
-/// Waits for the Agent to finish shutting down. The signal forwarder stays alive meanwhile, so a
-/// second SIGTERM/SIGHUP still reaches `hard_exit` while a hung Agent is awaited; tokio never
-/// restores default signal handling, so aborting the forwarder earlier would swallow it.
-async fn finish_agent<T>(
-    signals: JoinHandle<()>,
-    agent: impl std::future::Future<Output = T>,
-) -> T {
-    let result = agent.await;
-    signals.abort();
-    result
-}
-
 /// How long `hard_exit` waits for the terminal to be given back before leaving anyway.
 const HARD_EXIT_RESTORE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
 
@@ -257,7 +143,6 @@ fn hard_exit_with(
     exit();
 }
 
-#[cfg(feature = "daemon")]
 pub mod remote;
 #[cfg(test)]
 mod tests;

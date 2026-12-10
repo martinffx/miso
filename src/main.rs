@@ -1,3 +1,4 @@
+use miso::agent::live_session::StartupSessionMode;
 use std::sync::Mutex;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
@@ -46,52 +47,12 @@ fn startup_error(kind: std::io::ErrorKind, err: impl std::fmt::Display) -> std::
     std::io::Error::new(kind, err.to_string())
 }
 
-fn startup_session_mode(
-    command: &miso::cli::Command,
-) -> Option<miso::agent::live_session::StartupSessionMode> {
-    match command {
-        miso::cli::Command::Run => Some(miso::agent::live_session::StartupSessionMode::New),
-        miso::cli::Command::Continue => {
-            Some(miso::agent::live_session::StartupSessionMode::Continue)
-        }
-        miso::cli::Command::Resume(session_id) => Some(
-            miso::agent::live_session::StartupSessionMode::Resume(*session_id),
-        ),
-        miso::cli::Command::AuthOpenAi
-        | miso::cli::Command::AuthOpenRouter
-        | miso::cli::Command::AuthLogout(_) => None,
-        #[cfg(feature = "daemon")]
-        miso::cli::Command::Daemon => None,
-    }
-}
-
-fn startup_session_error(
-    command: &miso::cli::Command,
-    e: miso::agent::live_session::LiveSessionError,
-) -> std::io::Error {
-    tracing::error!(error = %e, command = ?command, "failed to validate startup session");
-    miso::startup::map_live_session_error(e)
-}
-
-fn startup_resolve_error(
-    command: &miso::cli::Command,
-    e: miso::startup::StartupError,
-) -> std::io::Error {
-    match e {
-        miso::startup::StartupError::Session(e) => startup_session_error(command, e),
-        miso::startup::StartupError::Project(e) => {
-            tracing::error!(error = %e, command = ?command, "failed to resolve project context");
-            let kind = match e {
-                miso::project::ProjectError::MissingWorkspaceRoot(_) => {
-                    std::io::ErrorKind::NotFound
-                }
-                miso::project::ProjectError::Io(_)
-                | miso::project::ProjectError::Git { .. }
-                | miso::project::ProjectError::InvalidOrigin(_) => std::io::ErrorKind::InvalidData,
-            };
-            startup_error(kind, e)
-        }
-    }
+/// What a command that does not finish at once goes on to run.
+enum Launch {
+    /// Miso as a Client of the Daemon, starting this Session.
+    Client(StartupSessionMode),
+    /// The Daemon, holding its instance lock.
+    Daemon(miso::daemon::InstanceLock),
 }
 
 fn command_defers_config_errors(command: &miso::cli::Command) -> bool {
@@ -194,7 +155,6 @@ fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
     *TRACING_GUARD.lock().expect("tracing guard lock") = Some(guard);
 
     let layer = fmt::layer().with_writer(non_blocking).with_ansi(false);
-    #[cfg(feature = "daemon")]
     let layer = layer.event_format(miso::daemon::log_tag::Tagged::new(
         if matches!(command, miso::cli::Command::Daemon) {
             "daemon"
@@ -202,8 +162,6 @@ fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
             "tui"
         },
     ));
-    #[cfg(not(feature = "daemon"))]
-    let _ = command;
     tracing_subscriber::registry()
         .with(env_filter)
         .with(layer)
@@ -265,12 +223,18 @@ fn run() -> std::io::Result<()> {
         tracing::warn!(prompt_file = %diagnostic.path.display(), warning = %diagnostic.message,
             "skipped prompt file");
     }
-    match command {
-        miso::cli::Command::Run => {}
-        miso::cli::Command::Continue => {}
-        miso::cli::Command::Resume(_) => {}
-        #[cfg(feature = "daemon")]
-        miso::cli::Command::Daemon => {}
+    let launch = match command {
+        miso::cli::Command::Run => Launch::Client(StartupSessionMode::New),
+        miso::cli::Command::Continue => Launch::Client(StartupSessionMode::Continue),
+        miso::cli::Command::Resume(id) => Launch::Client(StartupSessionMode::Resume(id)),
+        // The Daemon takes its instance lock before any other startup work, so a second one
+        // fails before it resolves credentials or builds a Host.
+        miso::cli::Command::Daemon => {
+            Launch::Daemon(miso::daemon::acquire_lock().map_err(|e| {
+                tracing::error!(error = %e, "could not take the daemon instance lock");
+                e
+            })?)
+        }
         miso::cli::Command::AuthOpenAi => {
             let auth_path = miso::auth::auth_store_path().map_err(|e| {
                 tracing::error!(error = %e, "failed to resolve auth store path");
@@ -315,19 +279,8 @@ fn run() -> std::io::Result<()> {
             miso::cli::restart_daemon_for_new_credentials()?;
             return Ok(());
         }
-    }
-
-    // The Daemon takes its instance lock before any other startup work, so a second one fails
-    // before it resolves credentials or builds a Host.
-    #[cfg(feature = "daemon")]
-    let instance_lock = if matches!(command, miso::cli::Command::Daemon) {
-        Some(miso::daemon::acquire_lock().map_err(|e| {
-            tracing::error!(error = %e, "could not take the daemon instance lock");
-            e
-        })?)
-    } else {
-        None
     };
+
     let prompt_modes = startup_config.prompt_modes;
     let loaded = match startup_config.load {
         ConfigLoad::Loaded(loaded) => loaded,
@@ -337,12 +290,12 @@ fn run() -> std::io::Result<()> {
     };
     let config = loaded.config;
     let config_state = miso::config::ConfigState::new(loaded.saved, loaded.env_locks, &config_path);
-    // Miso as a Client of the Daemon: the Daemon holds the credentials and runs the Session, so
-    // nothing below (auth, provider, in-process Agent) is needed.
-    #[cfg(feature = "daemon")]
-    if let Some(start) = startup_session_mode(&command) {
-        return run_client(&config, start);
-    }
+    let lock = match launch {
+        // Miso as a Client of the Daemon: the Daemon holds the credentials and runs the Session,
+        // so nothing below (auth, provider, Agent) is needed.
+        Launch::Client(start) => return run_client(&config, start),
+        Launch::Daemon(lock) => lock,
+    };
     let auth_path = miso::auth::auth_store_path().map_err(|e| {
         tracing::error!(error = %e, "failed to resolve auth store path");
         startup_error(std::io::ErrorKind::InvalidData, e)
@@ -351,68 +304,15 @@ fn run() -> std::io::Result<()> {
         tracing::error!(error = %e, "failed to load auth store");
         startup_error(std::io::ErrorKind::InvalidData, e)
     })?;
-    #[cfg(feature = "daemon")]
-    if let Some(lock) = instance_lock {
-        return run_daemon(
-            lock,
-            config,
-            prompt_modes,
-            auth_path,
-            auth_store,
-            config_path,
-            config_state,
-        );
-    }
-    let canonical_launch_cwd = launch_directory()?;
-    let store_root = config_path
-        .parent()
-        .expect("config path always has a parent")
-        .to_path_buf();
-    let startup_mode = startup_session_mode(&command).expect("auth commands already returned");
-    let startup = miso::startup::resolve_startup(
-        store_root,
-        &miso::project::UserPaths {
-            config_path: config_path.clone(),
-            home: std::env::home_dir(),
-        },
-        miso::project::ClientEnv::capture(),
-        &config.tools.limits,
-        &canonical_launch_cwd,
-        startup_mode,
+    run_daemon(
+        lock,
+        config,
+        prompt_modes,
+        auth_path,
+        auth_store,
+        config_path,
+        config_state,
     )
-    .map_err(|e| startup_resolve_error(&command, e))?;
-    let config = miso::agent::live_session::overlay_session_model(config, startup.model());
-
-    let runtime = tokio::runtime::Runtime::new().map_err(|e| {
-        tracing::error!(error = %e, "failed to create tokio runtime");
-        startup_error(std::io::ErrorKind::Other, e)
-    })?;
-    let (provider, initial_settings) = runtime
-        .block_on(resolve_startup_state(
-            &config,
-            &auth_path,
-            &auth_store,
-            startup.model(),
-        ))
-        .map_err(|e| {
-            tracing::error!(error = %e, "failed to resolve startup state");
-            e
-        })?;
-    runtime
-        .block_on(run_app(AppOpts {
-            config,
-            provider,
-            initial_settings,
-            startup,
-            prompt_modes,
-            auth_path,
-            config_path,
-            config_state,
-        }))
-        .map_err(|e| {
-            tracing::error!(error = %e, "application exited with error");
-            e
-        })
 }
 
 /// The canonical directory `miso` was launched from.
@@ -428,11 +328,7 @@ fn launch_directory() -> std::io::Result<std::path::PathBuf> {
 }
 
 /// Runs `miso`, `miso --continue` and `miso --resume <id>` as a Client of the Daemon.
-#[cfg(feature = "daemon")]
-fn run_client(
-    config: &miso::config::Config,
-    start: miso::agent::live_session::StartupSessionMode,
-) -> std::io::Result<()> {
+fn run_client(config: &miso::config::Config, start: StartupSessionMode) -> std::io::Result<()> {
     let cwd = launch_directory()?;
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
@@ -450,7 +346,6 @@ fn run_client(
 }
 
 /// Runs `miso daemon`: the Agent daemon in the foreground, until it idles out or is signalled.
-#[cfg(feature = "daemon")]
 fn run_daemon(
     lock: miso::daemon::InstanceLock,
     config: miso::config::Config,
@@ -492,50 +387,6 @@ fn run_daemon(
     // Idle exit: the socket is gone, so free the lock now for the next Daemon rather than after
     // the runtime drops.
     drop(lock);
-    Ok(())
-}
-
-struct AppOpts {
-    config: miso::config::Config,
-    provider: miso::provider::factory::ActiveProvider,
-    initial_settings: miso::agent::types::CallSettings,
-    startup: miso::startup::Startup,
-    prompt_modes: miso::prompt::PromptModeRegistry,
-    auth_path: std::path::PathBuf,
-    config_path: std::path::PathBuf,
-    config_state: miso::config::ConfigState,
-}
-
-async fn run_app(opts: AppOpts) -> std::io::Result<()> {
-    let AppOpts {
-        config,
-        provider,
-        initial_settings,
-        startup,
-        prompt_modes,
-        auth_path,
-        config_path,
-        config_state,
-    } = opts;
-    tracing::info!("main started");
-    let theme = miso::ui::theme::resolve(&config.theme);
-
-    tracing::info!("creating app");
-    let app = miso::app::MisoApp::new(miso::app::MisoAppInputs {
-        theme,
-        provider,
-        initial_settings,
-        startup,
-        config: &config,
-        prompt_modes,
-        auth_path,
-        config_path,
-        config_state,
-    })?;
-    tracing::info!("app created, running");
-    app.run().await?;
-    tracing::info!("app finished");
-
     Ok(())
 }
 
@@ -722,49 +573,6 @@ mod tests {
             err.to_string()
                 .starts_with("openrouter/moonshotai/kimi-k3: "),
             "{err}"
-        );
-    }
-
-    #[test]
-    fn run_command_maps_to_new_startup_mode() {
-        assert_eq!(
-            startup_session_mode(&miso::cli::Command::Run),
-            Some(miso::agent::live_session::StartupSessionMode::New)
-        );
-    }
-
-    #[test]
-    fn continue_command_maps_to_continue_startup_mode() {
-        assert_eq!(
-            startup_session_mode(&miso::cli::Command::Continue),
-            Some(miso::agent::live_session::StartupSessionMode::Continue)
-        );
-    }
-
-    #[test]
-    fn resume_command_maps_to_resume_startup_mode() {
-        let session_id = uuid::Uuid::new_v4();
-
-        assert_eq!(
-            startup_session_mode(&miso::cli::Command::Resume(session_id)),
-            Some(miso::agent::live_session::StartupSessionMode::Resume(
-                session_id
-            ))
-        );
-    }
-
-    #[test]
-    fn auth_commands_have_no_startup_mode() {
-        assert_eq!(startup_session_mode(&miso::cli::Command::AuthOpenAi), None);
-        assert_eq!(
-            startup_session_mode(&miso::cli::Command::AuthOpenRouter),
-            None
-        );
-        assert_eq!(
-            startup_session_mode(&miso::cli::Command::AuthLogout(
-                miso::config::ProviderKind::OpenAi
-            )),
-            None
         );
     }
 

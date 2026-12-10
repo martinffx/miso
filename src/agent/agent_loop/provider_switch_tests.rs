@@ -396,7 +396,6 @@ async fn shutdown_during_a_stalled_resolution_exits_with_the_session_unchanged()
     assert!(s.harness.store.read(s.harness.id).is_err());
 }
 
-#[cfg(feature = "daemon")]
 #[tokio::test]
 async fn a_client_attaches_to_the_feed_while_a_switch_is_suspended() {
     use crate::agent::live_session::attach::Start;

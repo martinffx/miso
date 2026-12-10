@@ -194,8 +194,7 @@ impl Serialize for ModelId {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize))]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, serde::Serialize)]
 #[serde(default)]
 pub struct ToolLimits {
     pub arguments_bytes: NonZeroUsize,
@@ -297,8 +296,7 @@ impl Default for AgentsConfig {
 
 /// A parsed `model` setting: pinned to a provider, or a bare model name that takes the provider
 /// of whoever applies it (the default for `Config`, the parent for an agent definition).
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModelSetting {
     Pinned(ModelId),
     Bare(String),

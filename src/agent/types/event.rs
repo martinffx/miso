@@ -88,8 +88,7 @@ pub(crate) enum SessionField {
 }
 
 /// A streaming change: applied and published, never logged.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum LiveDelta {
     AssistantTurnStarted {
         turn_id: TurnId,
@@ -441,7 +440,6 @@ impl Session {
 
     /// Applies one live change to a copy of this Session. Nothing here is logged; a value the
     /// Session already holds keeps its pointer.
-    #[cfg(any(test, feature = "daemon"))]
     pub(crate) fn apply_live(&self, change: &LiveChange) -> Session {
         let mut next = self.clone();
         next.live.apply(change);
@@ -603,10 +601,6 @@ pub(crate) struct SessionDraft {
 /// A streaming or live change a draft applied: followers need it, in order among the draft's
 /// events, since a commit publishes it with them but never logs it.
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    not(feature = "daemon"),
-    expect(dead_code, reason = "only followers read it")
-)]
 pub(crate) struct DraftDelta {
     /// How many of the draft's events were applied before this change.
     pub(crate) after_events: usize,
@@ -615,10 +609,6 @@ pub(crate) struct DraftDelta {
 
 /// What a draft applied in memory without logging it.
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    not(feature = "daemon"),
-    expect(dead_code, reason = "only followers read it")
-)]
 pub(crate) enum DraftUpdate {
     Delta(LiveDelta),
     Live(LiveChange),
@@ -707,7 +697,7 @@ impl SessionDraft {
 #[path = "event_tests.rs"]
 mod tests;
 
-#[cfg(all(test, feature = "daemon"))]
+#[cfg(test)]
 mod wire_tests {
     use super::*;
     use std::time::Duration;

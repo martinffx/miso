@@ -91,7 +91,6 @@ pub(crate) fn state_dir_from(xdg_state_home: Option<PathBuf>, home: Option<PathB
 /// The Daemon's runtime directory: `$XDG_RUNTIME_DIR/miso`, else the state directory. It holds
 /// the socket and the instance lock. An empty or relative XDG variable is ignored, as the XDG
 /// spec says.
-#[cfg(feature = "daemon")]
 pub(crate) fn runtime_dir() -> PathBuf {
     runtime_dir_from(
         std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
@@ -100,7 +99,6 @@ pub(crate) fn runtime_dir() -> PathBuf {
     )
 }
 
-#[cfg(feature = "daemon")]
 fn runtime_dir_from(
     xdg_runtime_dir: Option<PathBuf>,
     xdg_state_home: Option<PathBuf>,
@@ -117,7 +115,6 @@ fn runtime_dir_from(
 mod tests {
     use super::*;
 
-    #[cfg(feature = "daemon")]
     #[test]
     fn runtime_dir_prefers_xdg_runtime_dir() {
         let path = runtime_dir_from(
@@ -128,7 +125,6 @@ mod tests {
         assert_eq!(path, PathBuf::from("/run/user/1000/miso"));
     }
 
-    #[cfg(feature = "daemon")]
     #[test]
     fn runtime_dir_falls_back_to_xdg_state_home() {
         let path = runtime_dir_from(
@@ -139,14 +135,12 @@ mod tests {
         assert_eq!(path, PathBuf::from("/tmp/xdg-state/miso"));
     }
 
-    #[cfg(feature = "daemon")]
     #[test]
     fn runtime_dir_falls_back_to_home_local_state() {
         let path = runtime_dir_from(None, None, Some("/Users/tester".into()));
         assert_eq!(path, PathBuf::from("/Users/tester/.local/state/miso"));
     }
 
-    #[cfg(feature = "daemon")]
     #[test]
     fn empty_or_relative_xdg_directories_are_ignored() {
         let home = Some(PathBuf::from("/Users/tester"));

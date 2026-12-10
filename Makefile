@@ -3,15 +3,13 @@
 help: ## Show available commands
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z_-]+:.*## / { printf "  make %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
-test: ## Run tests in the default (daemon) and in-process builds
+test: ## Run tests
 	cargo test --locked
-	cargo test --locked --no-default-features --lib
 
 lint: ## Check formatting, file sizes and run strict Clippy
 	cargo fmt --check
 	./scripts/check-file-size.sh
 	cargo clippy --all-targets --locked -- -D warnings
-	cargo clippy --all-targets --no-default-features --locked -- -D warnings
 
 fmt: ## Fix formatting
 	cargo fmt

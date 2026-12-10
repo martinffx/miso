@@ -638,7 +638,6 @@ impl SessionLog {
     }
 
     /// The file's path.
-    #[cfg(any(debug_assertions, test, feature = "daemon"))]
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }

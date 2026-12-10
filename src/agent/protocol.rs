@@ -13,31 +13,27 @@ use uuid::Uuid;
 pub type SubmissionId = Uuid;
 
 /// Identifies a questionnaire independently of the currently displayed Session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct QuestionId {
     pub session_id: Uuid,
     pub tool_item_id: ItemId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QuestionResponse {
     pub id: QuestionId,
     pub reply: crate::agent::question::QuestionReply,
 }
 
 /// A concise user-context preparation failure safe to send to the UI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PreparationFailure {
     pub token: String,
     pub reason: PreparationFailureReason,
 }
 
 /// The bounded set of preparation failures that may cross into the UI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PreparationFailureReason {
     UnknownSkill,
     InvalidSkill,
@@ -63,8 +59,7 @@ pub type RequestId = Uuid;
 ///
 /// A request addressed to a child Session is answered by that child's loop on its effect; the
 /// root answers a Cancel to a child itself, and any request whose child is not running.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Reply {
     /// The request took effect. `seqs` are the log lines the request committed, excluding the
     /// `Created` line when its commit created the log; empty when it changed nothing durable.
@@ -141,8 +136,7 @@ impl Command {
 }
 
 /// What a request asks of its target Session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     QuestionResponse(QuestionResponse),
     /// Submit exactly what the Composer held; the Agent decides what it means.
@@ -187,8 +181,7 @@ pub enum Action {
 }
 
 /// What the user decides for one waiting call. The optional note is delivered to the model.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Decision {
     Approve {
         note: Option<ApprovalNote>,
@@ -205,8 +198,7 @@ pub enum Decision {
 
 /// One provider with its credential status: plain data the Client lists in its Providers picker
 /// and Config Panel; the UI never sees `crate::provider`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderStatus {
     pub kind: crate::config::ProviderKind,
     pub status: crate::auth::CredentialStatus,
@@ -244,8 +236,7 @@ pub enum SubmissionError {
 }
 
 /// What an accepted submission became, or what a Cancel restored.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Outcome {
     /// Ordinary input or a Skill request, enqueued as a User Turn.
     UserTurn,
@@ -263,8 +254,7 @@ pub enum Outcome {
 }
 
 /// Errors that can occur in the agent loop.
-#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AgentError {
     /// An error originating from the provider layer.
     #[error("Provider error: {0}")]
@@ -415,7 +405,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "daemon"))]
+#[cfg(test)]
 mod wire_tests {
     use super::*;
     use crate::agent::question::QuestionReply;

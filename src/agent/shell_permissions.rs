@@ -208,8 +208,7 @@ impl ShellRules {
 /// The shell Permission Rules the permissions panel shows read-only, and where the Config ones
 /// came from. The live Session rules are not here: they come from the root Session, so the panel
 /// always reflects what the Agent actually enforces.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(Serialize, Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionsOverview {
     pub defaults: Vec<PermissionRule>,
     pub config: Vec<PermissionRule>,

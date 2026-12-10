@@ -7,15 +7,10 @@ license = "MIT"
 repository = "https://github.com/martinffx/miso"
 readme = "README.md"
 
-[features]
-default = ["daemon"]
-# the Agent daemon; `--no-default-features` runs the Agent in-process.
-daemon = ["tokio/net", "tokio-util/codec", "dep:semver"]
-
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
 ratatui = { version = "0.30", features = ["scrolling-regions", "unstable-rendered-line-info"] }
-tokio = { version = "1.44", features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.44", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 
 # Shared
 serde = { version = "1.0", features = ["derive", "rc"] }
@@ -34,7 +29,7 @@ async-trait = "0.1"
 async-stream = "0.3"
 
 futures = "0.3"
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["codec"] }
 jsonwebtoken = { version = "10", features = ["rust_crypto"] }
 serde_json = "1.0"
 jsonschema = { version = "0.40", default-features = false }
@@ -57,7 +52,7 @@ libc = "0.2"
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "process-group", "kill-on-drop"] }
 serde-saphyr = "1.3.0"
 imbl = { version = "7", features = ["serde"] }
-semver = { version = "1", features = ["serde"], optional = true }
+semver = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
 wiremock = "0.6"
