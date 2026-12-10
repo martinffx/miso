@@ -1,0 +1,262 @@
+//! The Model Catalog's IO edge: keeps the disk cache of models.dev `api.json` fresh and
+//! publishes what it loads. A failure is logged and never stops anything: the handle keeps
+//! whatever it already holds.
+
+use std::future::Future;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use super::{Catalog, CatalogError, ModelCatalog};
+
+const CATALOG_URL: &str = "https://models.dev/api.json";
+const CACHE_FILE: &str = "models-dev.json";
+const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Why a fetched catalog did not reach the cache.
+#[derive(Debug, thiserror::Error)]
+enum RefreshError {
+    #[error("fetch failed: {0}")]
+    Fetch(String),
+    #[error(transparent)]
+    Invalid(#[from] CatalogError),
+    #[error("cache write failed: {0}")]
+    Write(#[from] io::Error),
+}
+
+/// Starts the one refresh of `handle` for this process, on the real cache file, clock and
+/// network. Call it once at startup, inside a tokio runtime.
+pub fn spawn_refresh(handle: ModelCatalog) {
+    let cache_path = crate::fs_private::cache_dir_from(
+        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+    .join(CACHE_FILE);
+    tokio::spawn(async move {
+        refresh(&cache_path, SystemTime::now(), fetch_models_dev, &handle).await;
+    });
+}
+
+/// Publishes the cached catalog if it parses; when the cache is missing, unparseable or older
+/// than 24 hours by mtime, fetches a new one, caches its bytes and publishes it.
+pub(crate) async fn refresh<F, Fut>(
+    cache_path: &Path,
+    now: SystemTime,
+    fetcher: F,
+    handle: &ModelCatalog,
+) where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, String>>,
+{
+    if let Some((catalog, modified)) = read_cache(cache_path) {
+        handle.publish(catalog);
+        if now.duration_since(modified).unwrap_or_default() <= MAX_AGE {
+            return;
+        }
+    }
+    match fetch_and_cache(cache_path, fetcher).await {
+        Ok(catalog) => handle.publish(catalog),
+        Err(error) => tracing::warn!(%error, "model catalog refresh failed"),
+    }
+}
+
+fn read_cache(path: &Path) -> Option<(Catalog, SystemTime)> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "model catalog cache unreadable");
+            return None;
+        }
+    };
+    let modified = std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()?;
+    match Catalog::parse(&bytes) {
+        Ok(catalog) => Some((catalog, modified)),
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "model catalog cache is not valid");
+            None
+        }
+    }
+}
+
+async fn fetch_and_cache<F, Fut>(cache_path: &Path, fetcher: F) -> Result<Catalog, RefreshError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, String>>,
+{
+    let bytes = fetcher().await.map_err(RefreshError::Fetch)?;
+    let catalog = Catalog::parse(&bytes)?;
+    write_atomically(cache_path, &bytes)?;
+    Ok(catalog)
+}
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+async fn fetch_models_dev() -> Result<Vec<u8>, String> {
+    let response = reqwest::Client::builder()
+        .timeout(FETCH_TIMEOUT)
+        .build()
+        .map_err(|error| error.to_string())?
+        .get(CATALOG_URL)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|error| error.to_string())?;
+    let bytes = response.bytes().await.map_err(|error| error.to_string())?;
+    Ok(bytes.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::fs::File;
+
+    use super::*;
+    use crate::config::ModelId;
+
+    const OLD: &str = r#"{"openai":{"models":{"old":{"limit":{"context":1000}}}}}"#;
+    const NEW: &str = r#"{"openai":{"models":{"new":{"limit":{"context":2000}}}}}"#;
+
+    struct Rig {
+        dir: tempfile::TempDir,
+        now: SystemTime,
+        handle: ModelCatalog,
+        fetches: Cell<usize>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            Self {
+                dir: tempfile::tempdir().unwrap(),
+                now: SystemTime::now(),
+                handle: ModelCatalog::empty(),
+                fetches: Cell::new(0),
+            }
+        }
+
+        fn cache(&self) -> PathBuf {
+            self.dir.path().join("miso").join(CACHE_FILE)
+        }
+
+        /// Writes a cache file last modified `age` ago.
+        fn write_cache(&self, body: &str, age: Duration) {
+            std::fs::create_dir_all(self.cache().parent().unwrap()).unwrap();
+            std::fs::write(self.cache(), body).unwrap();
+            File::options()
+                .write(true)
+                .open(self.cache())
+                .unwrap()
+                .set_modified(self.now - age)
+                .unwrap();
+        }
+
+        /// Runs a refresh whose fetcher answers `reply`.
+        async fn refresh(&self, reply: Result<&str, &str>) {
+            let fetcher = || async {
+                self.fetches.set(self.fetches.get() + 1);
+                reply
+                    .map(|body| body.as_bytes().to_vec())
+                    .map_err(String::from)
+            };
+            refresh(&self.cache(), self.now, fetcher, &self.handle).await;
+        }
+
+        fn context_of(&self, model: &str) -> Option<u64> {
+            let id: ModelId = format!("openai/{model}").parse().unwrap();
+            self.handle.lookup(&id).and_then(|info| info.context)
+        }
+
+        fn cached(&self) -> Option<String> {
+            std::fs::read_to_string(self.cache()).ok()
+        }
+    }
+
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+
+    #[tokio::test]
+    async fn a_fresh_cache_is_published_without_a_fetch() {
+        let rig = Rig::new();
+        rig.write_cache(OLD, HOUR);
+        rig.refresh(Ok(NEW)).await;
+        assert_eq!(rig.context_of("old"), Some(1000));
+        assert_eq!(rig.fetches.get(), 0);
+        assert_eq!(rig.cached().as_deref(), Some(OLD));
+    }
+
+    #[tokio::test]
+    async fn a_stale_cache_is_refetched_and_replaced() {
+        let rig = Rig::new();
+        rig.write_cache(OLD, 25 * HOUR);
+        rig.refresh(Ok(NEW)).await;
+        assert_eq!(rig.fetches.get(), 1);
+        assert_eq!(rig.context_of("new"), Some(2000));
+        assert_eq!(rig.context_of("old"), None);
+        assert_eq!(rig.cached().as_deref(), Some(NEW));
+    }
+
+    #[tokio::test]
+    async fn a_missing_cache_is_fetched_written_and_published() {
+        let rig = Rig::new();
+        rig.refresh(Ok(NEW)).await;
+        assert_eq!(rig.fetches.get(), 1);
+        assert_eq!(rig.context_of("new"), Some(2000));
+        assert_eq!(rig.cached().as_deref(), Some(NEW));
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_cache_is_treated_as_missing() {
+        let rig = Rig::new();
+        rig.write_cache("not json", HOUR);
+        rig.refresh(Ok(NEW)).await;
+        assert_eq!(rig.fetches.get(), 1);
+        assert_eq!(rig.context_of("new"), Some(2000));
+        assert_eq!(rig.cached().as_deref(), Some(NEW));
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_leaves_a_stale_cache_published() {
+        let rig = Rig::new();
+        rig.write_cache(OLD, 25 * HOUR);
+        rig.refresh(Err("offline")).await;
+        assert_eq!(rig.fetches.get(), 1);
+        assert_eq!(rig.context_of("old"), Some(1000));
+        assert_eq!(rig.cached().as_deref(), Some(OLD));
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_without_a_cache_publishes_nothing() {
+        let rig = Rig::new();
+        rig.refresh(Err("offline")).await;
+        assert_eq!(rig.fetches.get(), 1);
+        assert_eq!(rig.context_of("old"), None);
+        assert_eq!(rig.cached(), None);
+    }
+
+    #[tokio::test]
+    async fn a_fetched_body_that_does_not_parse_is_not_written() {
+        let rig = Rig::new();
+        rig.write_cache(OLD, 25 * HOUR);
+        rig.refresh(Ok("<html>")).await;
+        assert_eq!(rig.context_of("old"), Some(1000));
+        assert_eq!(rig.cached().as_deref(), Some(OLD));
+
+        let empty = Rig::new();
+        empty.refresh(Ok("<html>")).await;
+        assert_eq!(empty.cached(), None);
+        assert_eq!(empty.context_of("old"), None);
+    }
+}

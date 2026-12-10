@@ -364,6 +364,8 @@ fn run_daemon(
             let (provider, _) = resolve_startup_state(&config, &auth_path, &auth_store, None)
                 .await
                 .inspect_err(|e| tracing::error!(error = %e, "failed to resolve startup state"))?;
+            let models = miso::model_catalog::ModelCatalog::empty();
+            miso::model_catalog::fetch::spawn_refresh(models.clone());
             miso::daemon::run_foreground(
                 &lock,
                 miso::daemon::DaemonInputs {
@@ -373,6 +375,7 @@ fn run_daemon(
                     config_path,
                     config_state,
                     provider,
+                    models,
                 },
             )
             .await

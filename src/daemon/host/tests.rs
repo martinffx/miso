@@ -60,6 +60,7 @@ impl Fixture {
             auth_path: self.tmp.path().join("auth.json"),
             config_state: saved_as(config, &self.config_path()),
             provider: provider.clone(),
+            models: ModelCatalog::empty(),
         });
         (host, provider)
     }
@@ -399,6 +400,7 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
         auth_path: f.tmp.path().join("auth.json"),
         config_state: saved_as(&config, &f.config_path()),
         provider: provider.clone(),
+        models: ModelCatalog::empty(),
     });
     let agent = host
         .start_root(
@@ -584,6 +586,7 @@ async fn a_root_starts_in_the_configured_mode() {
         auth_path: f.tmp.path().join("auth.json"),
         config_state: saved_as(&config, &f.config_path()),
         provider: provider.clone(),
+        models: ModelCatalog::empty(),
     });
     let agent = host
         .start_root(

@@ -24,13 +24,14 @@ use uuid::Uuid;
 pub const WAIT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(20);
 
-/// A throwaway user: runtime, state, config and home directories, and a workspace to open
+/// A throwaway user: runtime, state, config, cache and home directories, and a workspace to open
 /// Sessions in, so nothing touches the real ones. Dropping it removes them.
 pub struct Home {
     _dir: TempDir,
     run: PathBuf,
     state: PathBuf,
     config: PathBuf,
+    cache: PathBuf,
     home: PathBuf,
     pub workspace: PathBuf,
     /// Every daemon's provider calls go here and hang, so no test reaches the network.
@@ -62,6 +63,11 @@ impl Home {
             "model = \"openai/gpt-6.2-sol\"\n",
         )
         .expect("write miso.toml");
+        let cache = make("cache");
+        // A fresh empty catalog stops the daemon's startup refresh from fetching, so the proxy
+        // sees only provider calls.
+        std::fs::create_dir(cache.join("miso")).expect("create cache dir");
+        std::fs::write(cache.join("miso").join("models-dev.json"), "{}").expect("write cache");
         let home = make("home");
         let workspace = make("work");
         Self {
@@ -69,6 +75,7 @@ impl Home {
             run,
             state,
             config,
+            cache,
             home,
             workspace,
             proxy: HungProxy::start(),
@@ -97,6 +104,7 @@ impl Home {
             .env("XDG_RUNTIME_DIR", &self.run)
             .env("XDG_STATE_HOME", &self.state)
             .env("XDG_CONFIG_HOME", &self.config)
+            .env("XDG_CACHE_HOME", &self.cache)
             .env("OPENAI_API_KEY", "sk-test")
             .env("HTTPS_PROXY", &proxy)
             .env("ALL_PROXY", &proxy)

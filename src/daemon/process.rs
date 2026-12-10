@@ -29,6 +29,7 @@ use crate::fs_private::{
     create_private_directory, flock_exclusive, reject_symlink, repair_private_directory,
     repair_private_file, runtime_dir,
 };
+use crate::model_catalog::ModelCatalog;
 use crate::project::UserPaths;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::ActiveProvider;
@@ -58,6 +59,8 @@ pub struct DaemonInputs {
     pub config_path: PathBuf,
     pub config_state: ConfigState,
     pub provider: ActiveProvider,
+    /// The Model Catalog the caller refreshes; the Daemon never fetches it itself.
+    pub models: ModelCatalog,
 }
 
 /// The exclusive hold that makes this process the one Daemon of its runtime directory. The OS lets
@@ -109,6 +112,7 @@ pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Re
         config_path,
         config_state,
         provider,
+        models,
     } = inputs;
     let store_root = config_path
         .parent()
@@ -120,6 +124,7 @@ pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Re
         auth_path,
         config_state,
         provider: Arc::new(provider),
+        models,
     });
     let user = UserPaths {
         config_path,

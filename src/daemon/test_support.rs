@@ -16,6 +16,7 @@ use crate::agent::live_session::attach::Start;
 use crate::agent::types::{Session, TurnStatus};
 use crate::auth::SecretValue;
 use crate::config::{Config, ConfigState, EnvLock, SettingKey};
+use crate::model_catalog::ModelCatalog;
 use crate::project::UserPaths;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::ActiveProvider;
@@ -274,6 +275,7 @@ impl Fixture {
                 &config_path,
             ),
             provider,
+            models: ModelCatalog::empty(),
         });
         let registry = SessionRegistry::new(
             host,
