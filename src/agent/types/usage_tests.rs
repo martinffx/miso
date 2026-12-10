@@ -15,7 +15,10 @@ fn call(input: u64, output: u64, cost: CallCost) -> CallUsage {
             output,
         },
         cost,
-        context_window: Some(1_000),
+        context: ContextFill {
+            used: input + output,
+            window: Some(1_000),
+        },
     }
 }
 

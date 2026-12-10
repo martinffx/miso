@@ -59,6 +59,13 @@ impl TokenCounts {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MicroUsd(pub u64);
 
+impl MicroUsd {
+    /// USD to micro-USD, rounded to the nearest; `None` unless finite and >= 0.
+    pub fn from_usd(usd: f64) -> Option<Self> {
+        (usd.is_finite() && usd >= 0.0).then(|| Self((usd * 1_000_000.0).round() as u64))
+    }
+}
+
 /// What a Provider reported for one call: its tokens and, when the Provider
 /// bills it (OpenRouter), the billed cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

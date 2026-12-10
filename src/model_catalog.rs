@@ -13,7 +13,6 @@ use crate::provider::types::{MicroUsd, TokenCounts};
 
 pub mod fetch;
 
-const MICRO_PER_USD: f64 = 1_000_000.0;
 const TOKENS_PER_PRICE_UNIT: u128 = 1_000_000;
 
 /// A model's price in micro-USD per 1M tokens.
@@ -43,6 +42,8 @@ impl Price {
 pub struct ModelInfo {
     pub price: Option<Price>,
     pub context: Option<u64>,
+    /// The model's prompt limit, when it is smaller than the context window.
+    pub input_limit: Option<u64>,
 }
 
 /// The models.dev document did not parse.
@@ -100,11 +101,18 @@ fn parse_models(provider: &Value) -> HashMap<String, ModelInfo> {
 fn parse_model(entry: &Value) -> ModelInfo {
     ModelInfo {
         price: entry.get("cost").and_then(parse_price),
-        context: entry
-            .get("limit")
-            .and_then(|limit| limit.get("context"))
-            .and_then(Value::as_u64),
+        context: parse_limit(entry, "context"),
+        input_limit: parse_limit(entry, "input"),
     }
+}
+
+/// `limit.<name>` as a token count; `None` when missing, malformed or 0.
+fn parse_limit(entry: &Value, name: &str) -> Option<u64> {
+    entry
+        .get("limit")
+        .and_then(|limit| limit.get(name))
+        .and_then(Value::as_u64)
+        .filter(|tokens| *tokens > 0)
 }
 
 fn parse_price(cost: &Value) -> Option<Price> {
@@ -117,8 +125,7 @@ fn parse_price(cost: &Value) -> Option<Price> {
 
 /// USD per 1M tokens to micro-USD per 1M tokens; `None` unless a finite number >= 0.
 fn micro_usd(usd: &Value) -> Option<u64> {
-    let usd = usd.as_f64().filter(|usd| usd.is_finite() && *usd >= 0.0)?;
-    Some((usd * MICRO_PER_USD).round() as u64)
+    MicroUsd::from_usd(usd.as_f64()?).map(|micro| micro.0)
 }
 
 /// A cheap-to-clone handle on the published Catalog. Empty until a catalog is published.

@@ -596,6 +596,60 @@ fn cost_is_rounded_to_nearest_micro_usd() {
 }
 
 #[test]
+fn byok_upstream_cost_is_added_to_the_billed_cost() {
+    let events = sse_events(
+        r#"{"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":5,"cost":0.00042,"is_byok":true,"cost_details":{"upstream_inference_cost":0.0058}}}}"#,
+    );
+
+    assert_eq!(events, vec![usage(10, 0, 5, Some(6220)), end_turn()]);
+}
+
+#[test]
+fn flat_byok_upstream_cost_is_added_too() {
+    let events = sse_events(
+        r#"{"type":"response.completed","usage":{"input_tokens":10,"output_tokens":5,"cost":0.00042,"is_byok":true,"cost_details":{"upstream_inference_cost":0.0058}}}"#,
+    );
+
+    assert_eq!(events, vec![usage(10, 0, 5, Some(6220)), end_turn()]);
+}
+
+#[test]
+fn non_byok_upstream_cost_is_ignored() {
+    for byok in ["false", "null", "\"true\"", "1"] {
+        let body = format!(
+            r#"{{"type":"response.completed","usage":{{"input_tokens":10,"output_tokens":5,"cost":0.00042,"is_byok":{byok},"cost_details":{{"upstream_inference_cost":0.0058}}}}}}"#
+        );
+        assert_eq!(
+            sse_events(&body),
+            vec![usage(10, 0, 5, Some(420)), end_turn()],
+            "{byok}"
+        );
+    }
+    let absent = sse_events(
+        r#"{"type":"response.completed","usage":{"input_tokens":10,"output_tokens":5,"cost":0.00042,"cost_details":{"upstream_inference_cost":0.0058}}}"#,
+    );
+    assert_eq!(absent, vec![usage(10, 0, 5, Some(420)), end_turn()]);
+}
+
+#[test]
+fn byok_with_a_malformed_or_negative_upstream_cost_is_billed_the_cost_alone() {
+    for upstream in ["-0.5", "\"free\"", "null"] {
+        let body = format!(
+            r#"{{"type":"response.completed","usage":{{"input_tokens":10,"output_tokens":5,"cost":0.00042,"is_byok":true,"cost_details":{{"upstream_inference_cost":{upstream}}}}}}}"#
+        );
+        assert_eq!(
+            sse_events(&body),
+            vec![usage(10, 0, 5, Some(420)), end_turn()],
+            "{upstream}"
+        );
+    }
+    let missing = sse_events(
+        r#"{"type":"response.completed","usage":{"input_tokens":10,"output_tokens":5,"cost":0.00042,"is_byok":true}}"#,
+    );
+    assert_eq!(missing, vec![usage(10, 0, 5, Some(420)), end_turn()]);
+}
+
+#[test]
 fn negative_or_non_numeric_cost_is_absent() {
     for cost in ["-0.5", "\"free\"", "null"] {
         let body = format!(

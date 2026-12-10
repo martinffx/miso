@@ -36,6 +36,14 @@
         "cost": { "input": "free", "output": 4 },
         "limit": { "context": "large" }
       },
+      "gpt-capped": {
+        "cost": { "input": 1.25, "output": 10 },
+        "limit": { "context": 400000, "input": 272000, "output": 128000 }
+      },
+      "gpt-zero-limit": {
+        "cost": { "input": 1, "output": 4 },
+        "limit": { "context": 0, "input": 0 }
+      },
       "gpt-no-cost": {
         "limit": { "context": 32000 }
       }

@@ -12,15 +12,16 @@ pub enum CallCost {
     Unknown,
 }
 
-/// The tokens and cost of one Provider Call, with the model's context window when it was recorded.
+/// The tokens and cost of one Provider Call, with the Context Fill it left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallUsage {
     pub tokens: TokenCounts,
     pub cost: CallCost,
-    pub context_window: Option<u64>,
+    pub context: ContextFill,
 }
 
-/// The last call's `input + output` tokens and the model's context window when it was recorded.
+/// The tokens a call put against a limit: the prompt against the model's input limit when known,
+/// else `input + output` against its context window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextFill {
     pub used: u64,
@@ -44,10 +45,7 @@ impl SessionUsage {
             CallCost::Billed(cost) | CallCost::Estimated(cost) => self.add_cost(cost),
             CallCost::Unknown => self.cost_incomplete = true,
         }
-        self.last_call = Some(ContextFill {
-            used: call.tokens.input.saturating_add(call.tokens.output),
-            window: call.context_window,
-        });
+        self.last_call = Some(call.context);
     }
 
     /// Adds a subagent's totals. `last_call` stays, so a subagent never moves the context fill.
@@ -91,7 +89,10 @@ mod tests {
         CallUsage {
             tokens,
             cost,
-            context_window,
+            context: ContextFill {
+                used: tokens.input + tokens.output,
+                window: context_window,
+            },
         }
     }
 

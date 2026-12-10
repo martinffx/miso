@@ -228,8 +228,8 @@ impl Session {
         Ok(Decided::new((), events))
     }
 
-    /// Records one Provider Call's usage in the Session's totals. Every call is recorded, so this
-    /// never decides nothing.
+    /// Records one Provider Call's usage in the Session's totals. Every call that reports usage
+    /// is recorded, so this never decides nothing.
     pub(crate) fn record_usage(&self, usage: CallUsage) -> Decided<()> {
         Decided::new((), vec![SessionEvent::UsageRecorded { usage }])
     }

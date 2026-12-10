@@ -210,11 +210,24 @@ enum ResponseStreamEvent {
     Unknown,
 }
 
+/// The upstream inference cost of a BYOK call: only when `is_byok` is JSON `true` and
+/// `cost_details.upstream_inference_cost` is a valid cost.
+fn byok_upstream_cost(usage: &Value) -> Option<MicroUsd> {
+    if usage.get("is_byok").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    usage
+        .pointer("/cost_details/upstream_inference_cost")
+        .and_then(Value::as_f64)
+        .and_then(MicroUsd::from_usd)
+}
+
 /// The usage of a terminal event, read from `/response/usage`, else `/usage`
 /// (nested taking priority, like `ResponseOutcomePayload`). `input_tokens` and
 /// `output_tokens` must be non-negative integers, else there is no usage.
 /// `cached_tokens` defaults to 0 and is capped at `input_tokens`. `cost` must be
-/// a finite number >= 0, rounded to micro-USD, else it is absent. Reasoning
+/// a finite number >= 0, rounded to micro-USD, else it is absent. For a BYOK call
+/// (`is_byok` is `true`) a valid `cost_details.upstream_inference_cost` is added to it. Reasoning
 /// tokens are already inside `output_tokens` and are ignored.
 fn parse_usage(value: &Value) -> Option<ProviderUsage> {
     let usage = value
@@ -230,8 +243,11 @@ fn parse_usage(value: &Value) -> Option<ProviderUsage> {
     let billed = usage
         .get("cost")
         .and_then(Value::as_f64)
-        .filter(|cost| cost.is_finite() && *cost >= 0.0)
-        .map(|cost| MicroUsd((cost * 1_000_000.0).round() as u64));
+        .and_then(MicroUsd::from_usd)
+        .map(|cost| match byok_upstream_cost(usage) {
+            Some(upstream) => MicroUsd(cost.0.saturating_add(upstream.0)),
+            None => cost,
+        });
 
     Some(ProviderUsage {
         tokens: TokenCounts {

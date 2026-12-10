@@ -20,7 +20,8 @@ type Streams = mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>;
 const CATALOG: &str = r#"{
     "openai": {"models": {
         "gpt-test": {"cost": {"input": 2.0, "output": 8.0, "cache_read": 0.5}, "limit": {"context": 400000}},
-        "gpt-other": {"cost": {"input": 1.0, "output": 1.0}, "limit": {"context": 100000}}
+        "gpt-other": {"cost": {"input": 1.0, "output": 1.0}, "limit": {"context": 100000}},
+        "gpt-capped": {"cost": {"input": 1.0, "output": 1.0}, "limit": {"context": 400000, "input": 272000}}
     }},
     "openrouter": {"models": {
         "vendor/model": {"cost": {"input": 2.0, "output": 8.0}, "limit": {"context": 200000}}
@@ -133,6 +134,27 @@ async fn an_unbilled_call_with_a_catalog_price_is_estimated_with_its_context_win
 }
 
 #[tokio::test]
+async fn context_fill_measures_the_prompt_against_the_input_limit_when_the_catalog_has_one() {
+    let capped = usage_of_one_call(
+        "openai/gpt-capped",
+        catalog(),
+        usage_event(tokens(136_000, 0, 50_000), None),
+    )
+    .await;
+    // 136,000 / 272,000, ignoring the 50,000 output tokens.
+    assert_eq!(capped.context_percent(), Some(50));
+
+    let uncapped = usage_of_one_call(
+        "openai/gpt-test",
+        catalog(),
+        usage_event(tokens(100_000, 0, 100_000), None),
+    )
+    .await;
+    // (100,000 + 100,000) / 400,000.
+    assert_eq!(uncapped.context_percent(), Some(50));
+}
+
+#[tokio::test]
 async fn an_unknown_model_or_an_empty_catalog_records_unknown_cost_and_no_window() {
     for models in [catalog(), ModelCatalog::empty()] {
         let usage = usage_of_one_call(
@@ -201,7 +223,10 @@ fn child_with_usage(root: uuid::Uuid) -> Session {
     let call = CallUsage {
         tokens: tokens(5000, 0, 900),
         cost: CallCost::Billed(MicroUsd(100_000)),
-        context_window: Some(200_000),
+        context: ContextFill {
+            used: 5900,
+            window: Some(200_000),
+        },
     };
     terminal_child(
         root,

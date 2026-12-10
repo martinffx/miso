@@ -5,7 +5,7 @@ use super::{
 };
 use crate::agent::live_session::LiveSession;
 use crate::agent::types::event::SessionDraft;
-use crate::agent::types::{CallCost, CallUsage};
+use crate::agent::types::{CallCost, CallUsage, ContextFill};
 use crate::agent::types::{ItemId, Session};
 use crate::config::{ModelId, ToolLimits};
 use crate::model_catalog::{ModelCatalog, ModelInfo};
@@ -498,7 +498,8 @@ fn apply_event(
 }
 
 /// Prices one call: Billed when the Provider billed it, else Estimated from the catalog's price,
-/// else Unknown. The context window comes from the catalog.
+/// else Unknown. Context Fill is the prompt against the catalog's input limit when it has one,
+/// else `input + output` against its context window.
 fn call_usage(usage: ProviderUsage, info: Option<ModelInfo>) -> CallUsage {
     let price = info.and_then(|info| info.price);
     let cost = match (usage.billed, price) {
@@ -506,10 +507,20 @@ fn call_usage(usage: ProviderUsage, info: Option<ModelInfo>) -> CallUsage {
         (None, Some(price)) => CallCost::Estimated(price.estimate(usage.tokens)),
         (None, None) => CallCost::Unknown,
     };
+    let context = match info.and_then(|info| info.input_limit) {
+        Some(limit) => ContextFill {
+            used: usage.tokens.input,
+            window: Some(limit),
+        },
+        None => ContextFill {
+            used: usage.tokens.input.saturating_add(usage.tokens.output),
+            window: info.and_then(|info| info.context),
+        },
+    };
     CallUsage {
         tokens: usage.tokens,
         cost,
-        context_window: info.and_then(|info| info.context),
+        context,
     }
 }
 
