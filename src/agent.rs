@@ -8,6 +8,7 @@ pub(crate) mod materialization;
 pub mod projection;
 pub mod protocol;
 pub mod question;
+pub(crate) mod replica;
 pub mod shell;
 pub(crate) mod shell_permissions;
 pub(crate) mod shell_segments;

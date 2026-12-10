@@ -11,6 +11,7 @@ use crate::config::{ConfigState, ModelId, SavedDefaults, ToolLimits};
 use crate::identity::Same;
 use crate::project::SessionOrigin;
 use crate::protocol::{Opened, ServerError};
+use crate::session_store::log::{LogLine, Seq};
 use crate::ui::store::agent::{
     AgentStore, SubmissionSource, awaiting, mode, model_name, replies_settled,
 };
@@ -216,27 +217,6 @@ fn the_snapshot_the_store_starts_from_is_its_root() {
 }
 
 #[test]
-fn committed_lines_fold_into_the_copy() {
-    let mut rig = Rig::new();
-
-    rig.commit(vec![line(1, todos(&["a"])), line(2, todos(&["a", "b"]))]);
-
-    assert_eq!(todo_texts(&rig.session()), ["a", "b"]);
-}
-
-#[test]
-fn a_line_already_folded_publishes_nothing() {
-    let mut rig = Rig::new();
-    rig.commit(vec![line(1, todos(&["a"]))]);
-    let before = rig.session();
-
-    rig.commit(vec![line(1, todos(&["other"]))]);
-
-    assert!(before.same(&rig.session()));
-    assert_eq!(todo_texts(&rig.session()), ["a"]);
-}
-
-#[test]
 fn an_update_that_changes_nothing_publishes_nothing() {
     let mut rig = Rig::new();
     rig.commit(vec![line(1, todos(&["a"]))]);
@@ -254,69 +234,6 @@ fn an_update_that_changes_nothing_publishes_nothing() {
     });
 
     assert!(before.same(&rig.session()));
-}
-
-#[test]
-fn a_live_delta_streams_into_the_copy() {
-    let mut rig = Rig::new();
-    let (turn_id, item_id) = (Uuid::new_v4(), Uuid::new_v4());
-
-    rig.update(Update::Delta {
-        after_seq: 0,
-        delta: LiveDelta::AssistantTurnStarted {
-            turn_id,
-            started_at: Utc::now(),
-        },
-    });
-    rig.update(Update::Delta {
-        after_seq: 0,
-        delta: LiveDelta::TextChunk {
-            item_id,
-            text: "hel".into(),
-        },
-    });
-    rig.update(Update::Delta {
-        after_seq: 0,
-        delta: LiveDelta::TextChunk {
-            item_id,
-            text: "lo".into(),
-        },
-    });
-
-    let session = rig.session();
-    let turn = session.turns().back().expect("the assistant turn started");
-    assert_eq!(turn.id(), turn_id);
-    let texts: Vec<String> = turn
-        .as_assistant()
-        .expect("an assistant turn")
-        .items()
-        .iter()
-        .filter_map(|item| match &**item {
-            crate::agent::types::Item::Response(response) => Some(response.text().into_owned()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(texts, ["hello"]);
-}
-
-#[test]
-fn a_live_change_applies_to_the_live_state() {
-    let mut rig = Rig::new();
-
-    rig.update(Update::Live {
-        after_seq: 0,
-        change: LiveChange::Mode("plan".into()),
-    });
-    rig.update(Update::Live {
-        after_seq: 0,
-        change: LiveChange::Error(Some(AgentError::Other("boom".into()))),
-    });
-
-    assert_eq!(mode(&rig.store, "startup"), "plan");
-    assert_eq!(
-        rig.session().live().error().map(|error| error.to_string()),
-        Some("boom".into())
-    );
 }
 
 #[test]

@@ -9,15 +9,12 @@
 //! rides in the snapshot as Live Changes, except a running tool's progress: that exists only as a
 //! Live Delta, so it is sent right after the response, before any update.
 
-use std::sync::Arc;
-
 use super::follow::Follow;
 use super::read::take_start;
 use crate::agent::live_session::attach::{Attachment, FeedHandle, Start};
-use crate::agent::types::event::LiveDelta;
-use crate::agent::types::{LiveChange, LiveState, Session};
+use crate::agent::types::Session;
 use crate::daemon::sessions::Attached;
-use crate::protocol::{RpcError, ServerError, ServerResult, Snapshot, Update};
+use crate::protocol::{RpcError, ServerError, ServerResult, Snapshot, progress};
 use crate::session_store::log::Seq;
 
 /// Starts a follow of the Session `attached` holds, from a snapshot of it and of its children.
@@ -34,12 +31,7 @@ pub(super) async fn attach(attached: &Attached) -> Result<(ServerResult, Follow)
         listed.extend(follow.child_snapshot(*child, copy).await?);
     }
     follow.watch(root);
-    let result = ServerResult::Snapshot(Box::new(Snapshot {
-        seq,
-        live: live_changes(session.live(), true),
-        session: *session,
-        children: listed,
-    }));
+    let result = ServerResult::Snapshot(Box::new(Snapshot::of(seq, *session, listed)));
     Ok((result, follow))
 }
 
@@ -53,44 +45,6 @@ pub(super) async fn attach_snapshot(
         Start::Snapshot { seq, session } => Ok((attachment, seq, session)),
         Start::Events(_) => Err(io("a feed attached with no seq started from lines")),
     }
-}
-
-/// The live state a snapshot's Session lacks, as the Live Changes that rebuild it. Config is the
-/// root's alone; children are not here, they travel in `children`.
-pub(super) fn live_changes(live: &LiveState, root: bool) -> Vec<LiveChange> {
-    let mut changes = Vec::new();
-    if !live.mode().is_empty() {
-        changes.push(LiveChange::Mode(live.mode().to_owned()));
-    }
-    if let Some(config) = live.config().filter(|_| root) {
-        changes.push(LiveChange::Config(Arc::clone(config)));
-    }
-    if let Some(error) = live.error() {
-        changes.push(LiveChange::Error(Some((**error).clone())));
-    }
-    if let Some(submission_id) = live.preparation_submission() {
-        changes.push(LiveChange::PreparationFailed {
-            submission_id,
-            failures: live.preparation_failures().into_iter().collect(),
-        });
-    }
-    changes
-}
-
-/// Each running tool's latest progress, as the deltas that follow the snapshot at `seq`.
-pub(super) fn progress(session: &Session, seq: Seq) -> Vec<Update> {
-    session
-        .live()
-        .tool_progress()
-        .iter()
-        .map(|(item_id, progress)| Update::Delta {
-            after_seq: seq,
-            delta: LiveDelta::ToolProgress {
-                item_id: *item_id,
-                progress: (**progress).clone(),
-            },
-        })
-        .collect()
 }
 
 /// A store or log failure, which the Client sees as the store failing.

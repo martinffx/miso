@@ -133,7 +133,7 @@ impl Remote {
 
     /// The listed copy of child `id`.
     fn child(&self, id: Uuid) -> Option<&Session> {
-        self.session
+        self.session()
             .live()
             .children()
             .iter()
@@ -147,8 +147,8 @@ impl Remote {
         let Some(child) = child.filter(|child| child.delegation().is_some()) else {
             return;
         };
-        let mut next = self.session.clone();
+        let mut next = self.session().clone();
         next.live_mut().put_child(child);
-        self.session = next;
+        self.set_session(next);
     }
 }

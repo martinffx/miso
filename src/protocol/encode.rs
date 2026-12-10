@@ -1,0 +1,159 @@
+//! The mappings between a followed Session and the Protocol's own types: a Feed's updates as
+//! `Update`s and back, the live state as the Live Changes that rebuild it, and a Snapshot built
+//! from a Session. Pure, so the Server and anything that stands in for it share them.
+
+use super::message::{ChildSnapshot, Snapshot, Update};
+use crate::agent::live_session::attach::SessionUpdate;
+use crate::agent::types::event::LiveDelta;
+use crate::agent::types::{LiveChange, LiveState, Session};
+use crate::session_store::log::Seq;
+use std::sync::Arc;
+
+impl From<SessionUpdate> for Update {
+    fn from(update: SessionUpdate) -> Self {
+        match update {
+            SessionUpdate::Committed(lines) => Self::Committed { lines },
+            SessionUpdate::Delta { after_seq, delta } => Self::Delta { after_seq, delta },
+            SessionUpdate::Live { after_seq, change } => Self::Live { after_seq, change },
+        }
+    }
+}
+
+/// An `Update` that is not a Feed's: it says the Client cannot follow, not what changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unfollowable {
+    /// The root's log was deleted or the root stopped.
+    Closed,
+    /// The Client fell behind.
+    Lagged,
+}
+
+impl TryFrom<Update> for SessionUpdate {
+    type Error = Unfollowable;
+
+    fn try_from(update: Update) -> Result<Self, Unfollowable> {
+        match update {
+            Update::Committed { lines } => Ok(Self::Committed(lines)),
+            Update::Delta { after_seq, delta } => Ok(Self::Delta { after_seq, delta }),
+            Update::Live { after_seq, change } => Ok(Self::Live { after_seq, change }),
+            Update::Closed => Err(Unfollowable::Closed),
+            Update::Lagged => Err(Unfollowable::Lagged),
+        }
+    }
+}
+
+impl Snapshot {
+    /// `session` as of `seq` with its live state as Live Changes, and the `children` it lists.
+    pub(crate) fn of(seq: Seq, session: Session, children: Vec<ChildSnapshot>) -> Self {
+        Self {
+            seq,
+            live: live_changes(session.live(), true),
+            session,
+            children,
+        }
+    }
+}
+
+/// The live state a snapshot's Session lacks, as the Live Changes that rebuild it. Config is the
+/// root's alone; children are not here, they travel in `children`.
+pub(crate) fn live_changes(live: &LiveState, root: bool) -> Vec<LiveChange> {
+    let mut changes = Vec::new();
+    if !live.mode().is_empty() {
+        changes.push(LiveChange::Mode(live.mode().to_owned()));
+    }
+    if let Some(config) = live.config().filter(|_| root) {
+        changes.push(LiveChange::Config(Arc::clone(config)));
+    }
+    if let Some(error) = live.error() {
+        changes.push(LiveChange::Error(Some((**error).clone())));
+    }
+    if let Some(submission_id) = live.preparation_submission() {
+        changes.push(LiveChange::PreparationFailed {
+            submission_id,
+            failures: live.preparation_failures().into_iter().collect(),
+        });
+    }
+    changes
+}
+
+/// Each running tool's latest progress, as the deltas that follow the snapshot at `seq`.
+pub(crate) fn progress(session: &Session, seq: Seq) -> Vec<Update> {
+    session
+        .live()
+        .tool_progress()
+        .iter()
+        .map(|(item_id, progress)| Update::Delta {
+            after_seq: seq,
+            delta: LiveDelta::ToolProgress {
+                item_id: *item_id,
+                progress: (**progress).clone(),
+            },
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::types::event::{SessionEvent, SessionField};
+    use crate::session_store::log::LogLine;
+    use chrono::Utc;
+    use uuid::Uuid;
+
+    fn updates() -> Vec<SessionUpdate> {
+        let line = LogLine {
+            seq: 3,
+            at: Utc::now(),
+            request_id: None,
+            event: SessionEvent::SessionSet(SessionField::Todos(Default::default())),
+            end: true,
+        };
+        vec![
+            SessionUpdate::Committed(vec![line]),
+            SessionUpdate::Delta {
+                after_seq: 3,
+                delta: LiveDelta::TextChunk {
+                    item_id: Uuid::new_v4(),
+                    text: "hi".into(),
+                },
+            },
+            SessionUpdate::Live {
+                after_seq: 3,
+                change: LiveChange::Mode("plan".into()),
+            },
+        ]
+    }
+
+    #[test]
+    fn a_session_update_survives_the_wire_encoding_and_back() {
+        for update in updates() {
+            let sent = format!("{update:?}");
+
+            let back = SessionUpdate::try_from(Update::from(update)).expect("a feed's update");
+
+            assert_eq!(format!("{back:?}"), sent);
+        }
+    }
+
+    #[test]
+    fn closed_and_lagged_are_not_session_updates() {
+        assert_eq!(
+            SessionUpdate::try_from(Update::Closed).unwrap_err(),
+            Unfollowable::Closed
+        );
+        assert_eq!(
+            SessionUpdate::try_from(Update::Lagged).unwrap_err(),
+            Unfollowable::Lagged
+        );
+    }
+
+    #[test]
+    fn a_snapshot_carries_the_live_state_as_live_changes() {
+        let session = Session::default().apply_live(&LiveChange::Mode("plan".into()));
+
+        let snapshot = Snapshot::of(5, session, Vec::new());
+
+        assert_eq!(snapshot.seq, 5);
+        assert!(matches!(snapshot.live.as_slice(), [LiveChange::Mode(mode)] if mode == "plan"));
+    }
+}

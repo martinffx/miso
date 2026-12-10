@@ -20,11 +20,13 @@
 //! children slice, the Agent Blocks and the inspector read it unchanged.
 
 use super::{AgentStore, Transport};
+use crate::agent::live_session::attach::SessionUpdate;
 use crate::agent::live_session::stored_model;
 use crate::agent::protocol::{
     Action, AgentError, Command, Outcome, Reply, ReplySender, RequestId, SubmissionId,
 };
-use crate::agent::types::event::{ApplyError, Rejection, SessionDraft, SessionEvent, SessionField};
+use crate::agent::replica::{NeedsAttach, Replica};
+use crate::agent::types::event::{Rejection, SessionDraft, SessionEvent, SessionField};
 use crate::agent::types::{CallSettings, LiveChange, RestoredUserTurn, Session, TurnId};
 use crate::client::Inbound;
 use crate::file_search::FileReference;
@@ -32,9 +34,9 @@ use crate::git_snapshot::GitSnapshot;
 use crate::identity::Same;
 use crate::protocol::{
     AttachParams, ClientCall, ClientMessage, FilesParams, GitParams, OpenParams, OpenStart,
-    RequestParams, RpcError, ServerMessage, ServerResult, ShutdownParams, Snapshot, Update,
+    RequestParams, RpcError, ServerMessage, ServerResult, ShutdownParams, Snapshot, Unfollowable,
+    Update,
 };
-use crate::session_store::log::{LogLine, Seq};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use uuid::Uuid;
@@ -93,12 +95,11 @@ pub(super) struct Remote {
     open: OpenParams,
     /// The root the store follows.
     root: Uuid,
-    /// The last log line folded into `session`.
-    seq: Seq,
     /// The children followed, each with the last log line folded into its copy.
     children: children::Followed,
-    /// The root as the Daemon's updates leave it, with the children's copies in its live state.
-    session: Session,
+    /// The root as the Daemon's updates leave it, with the children's copies in its live state,
+    /// and the last log line folded into it.
+    replica: Replica,
     /// What `pin_root` pins: `session` without the restorations the store is not entitled to.
     published: Session,
     /// The reply senders of the requests sent and not answered.
@@ -134,9 +135,8 @@ impl Remote {
             connection,
             open,
             root: snapshot.session.id(),
-            seq: 0,
             children: children::Followed::new(),
-            session: Session::default(),
+            replica: Replica::new(0, Session::default()),
             published: Session::default(),
             replies: HashMap::new(),
             recovery: Recovery::Following,
@@ -155,9 +155,14 @@ impl Remote {
         // wire says whose it is without a Reply change (decisions T26). Reconsider if a Snapshot
         // or Reply gains restoration ownership, or users report restored text that never comes
         // back.
-        remote.entitled = pending_ids(&remote.session).collect();
+        remote.entitled = pending_ids(remote.session()).collect();
         remote.published = remote.visible();
         remote
+    }
+
+    /// The root as the Daemon's updates leave it.
+    fn session(&self) -> &Session {
+        self.replica.session()
     }
 
     pub(super) fn is_lost(&self) -> bool {
@@ -280,13 +285,13 @@ impl Remote {
         if arrived.is_empty() {
             return;
         }
-        let (copy, entitled) = (self.session.clone(), self.entitled.len());
+        let (copy, entitled) = (self.session().clone(), self.entitled.len());
         for inbound in arrived {
             self.handle(inbound);
         }
         // `visible` builds a new Session when it hides a restoration, so a batch that changed
         // nothing keeps what was published (ADR-0012: no-ops publish nothing).
-        if self.entitled.len() != entitled || !self.session.same(&copy) {
+        if self.entitled.len() != entitled || !self.session().same(&copy) {
             self.published = self.visible();
         }
     }
@@ -322,9 +327,9 @@ impl Remote {
             });
         }
         // A root without turns has no Session Log to resume.
-        let start = if self.session.id() == self.root
-            && self.session.is_root_without_turns()
-            && self.session.pending_restorations().is_empty()
+        let start = if self.session().id() == self.root
+            && self.session().is_root_without_turns()
+            && self.session().pending_restorations().is_empty()
         {
             OpenStart::New
         } else {
@@ -438,27 +443,22 @@ impl Remote {
         if self.recovery != Recovery::Following {
             return;
         }
-        match update {
-            Update::Committed { lines } => {
-                if let Err(error) = self.fold_lines(&lines) {
-                    tracing::warn!(%error, "committed lines did not fold; attaching again");
+        let change = match &update {
+            Update::Live { change, .. } => Some(change.clone()),
+            _ => None,
+        };
+        match SessionUpdate::try_from(update) {
+            Ok(update) => {
+                if let Err(error) = self.fold(update) {
+                    tracing::warn!(%error, "an update did not fold; attaching again");
                     self.attach();
+                } else if let Some(change) = change {
+                    self.claim_restorations(&change);
+                    self.root_announced(&change);
                 }
             }
-            Update::Delta { delta, .. } => match self.session.stream(&delta) {
-                Ok(next) => self.replace(next),
-                Err(error) => {
-                    tracing::warn!(%error, "a live delta did not apply; attaching again");
-                    self.attach();
-                }
-            },
-            Update::Live { change, .. } => {
-                self.apply(&change);
-                self.claim_restorations(&change);
-                self.root_announced(&change);
-            }
-            Update::Closed => self.reopen(),
-            Update::Lagged => self.attach(),
+            Err(Unfollowable::Closed) => self.reopen(),
+            Err(Unfollowable::Lagged) => self.attach(),
         }
     }
 
@@ -503,40 +503,31 @@ impl Remote {
         // The children it lists replace the copies held.
         self.children = children::install(&mut session, children);
         self.root = session.id();
-        self.seq = seq;
         self.appeared.clear();
-        self.session = with_stored_settings(session);
+        self.replica = Replica::new(seq, with_stored_settings(session));
         self.recovery = Recovery::Following;
     }
 
-    /// Folds the lines newer than the copy, one `fold` per line, validated once after the batch:
-    /// a decider's events are one change, and a line alone may leave an invalid Session.
-    fn fold_lines(&mut self, lines: &[LogLine]) -> Result<(), ApplyError> {
-        let mut next = self.session.clone();
-        let mut seq = self.seq;
-        for line in lines.iter().filter(|line| line.seq > self.seq) {
-            next = next.fold(&line.event)?;
-            seq = line.seq;
+    /// Folds `update` into the copy, and notes the restorations committed lines added: a later
+    /// batch that added none leaves them, for the `PreparationFailed` that follows.
+    fn fold(&mut self, update: SessionUpdate) -> Result<(), NeedsAttach> {
+        let before = self.session().clone();
+        let committed = matches!(update, SessionUpdate::Committed(_));
+        self.replica.apply(update)?;
+        if committed && !self.session().same(&before) {
+            let added: Vec<TurnId> = pending_ids(self.session())
+                .filter(|id| !pending_ids(&before).any(|held| held == *id))
+                .collect();
+            if !added.is_empty() {
+                self.appeared = added;
+            }
         }
-        if seq == self.seq {
-            return Ok(());
+        // Only the settings differ from what the copy folded: they keep what the Daemon stored.
+        let shown = with_stored_settings(self.session().clone());
+        if !shown.same(self.session()) {
+            self.set_session(shown);
         }
-        next.validate_folded()?;
-        let added: Vec<TurnId> = pending_ids(&next)
-            .filter(|id| !pending_ids(&self.session).any(|held| held == *id))
-            .collect();
-        // A later batch that added none leaves them, for the `PreparationFailed` that follows.
-        if !added.is_empty() {
-            self.appeared = added;
-        }
-        self.seq = seq;
-        self.replace(next);
         Ok(())
-    }
-
-    /// Applies a Live Change to the live state: nothing here is logged.
-    fn apply(&mut self, change: &LiveChange) {
-        self.replace(self.session.apply_live(change));
     }
 
     /// A rejected file reference of this store's own submission restores the turn it removed,
@@ -554,14 +545,18 @@ impl Remote {
     }
 
     fn replace(&mut self, next: Session) {
-        self.session = with_stored_settings(next);
+        self.set_session(with_stored_settings(next));
+    }
+
+    /// Makes `next` the copy, at the line the copy had folded.
+    fn set_session(&mut self, next: Session) {
+        self.replica = Replica::new(self.replica.seq(), next);
     }
 
     /// Shows `message` as the Agent's error, until the next Snapshot replaces it.
     fn show_error(&mut self, message: &str) {
-        self.apply(&LiveChange::Error(Some(AgentError::Other(
-            message.to_owned(),
-        ))));
+        let error = LiveChange::Error(Some(AgentError::Other(message.to_owned())));
+        self.replace(self.session().apply_live(&error));
     }
 
     /// The connection is gone for good: nothing more is sent or answered.
@@ -576,20 +571,20 @@ impl Remote {
 
     /// The copy without the Pending Restorations this store is not entitled to.
     fn visible(&self) -> Session {
-        let pending = self.session.pending_restorations();
+        let pending = self.session().pending_restorations();
         let shown: imbl::Vector<RestoredUserTurn> = pending
             .iter()
             .filter(|turn| self.entitled.contains(&turn.turn_id))
             .cloned()
             .collect();
         if shown.len() == pending.len() {
-            return self.session.clone();
+            return self.session().clone();
         }
         let set = |turns| SessionEvent::SessionSet(SessionField::Restorations(turns));
-        self.session.fold(&set(shown)).unwrap_or_else(|error| {
+        self.session().fold(&set(shown)).unwrap_or_else(|error| {
             // Fail closed: show none rather than another Client's restoration.
             tracing::warn!(%error, "could not hide restorations; showing none");
-            self.session
+            self.session()
                 .fold(&set(imbl::Vector::new()))
                 .unwrap_or_default()
         })
