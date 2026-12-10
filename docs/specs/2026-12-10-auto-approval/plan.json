@@ -1,0 +1,559 @@
+{
+  "feature": "auto-approval",
+  "spec": "docs/specs/2026-12-10-auto-approval/design.md",
+  "goal": "When Auto Approval is on, a configured Decision Model approves, denies or escalates every Shell Call that would otherwise prompt the user",
+  "preserved_behavior": [
+    "With Auto Approval off, calls prompt exactly as they do today",
+    "Permission Rules clear a call before and during review, including rules added while it is reviewed",
+    "First decision wins: a user decision on a call under review applies and the model's late ruling is dropped",
+    "No approval decision is applied while a response is streaming",
+    "Recovery never grants approval: waiting calls end Unanswered",
+    "Old session records load unchanged",
+    "make lint and make test pass on both the default (daemon) and --no-default-features builds"
+  ],
+  "phases": [
+    {
+      "id": "P0",
+      "name": "Make room in near-limit files",
+      "tasks": [
+        {
+          "id": "T0",
+          "name": "Move code out of agent_loop.rs and tool_item.rs with no behaviour change",
+          "depends_on": [],
+          "inputs": [
+            "design.md Modules grown table",
+            "1000-line hard limit checked by scripts/check-file-size.sh (make lint)",
+            "agent_loop.rs is 983 lines; tool_item.rs is 941 lines"
+          ],
+          "description": "Pure move refactor. Move the turn-settle and child-assignment helpers (Settled, settle_turn, fresh_child_assignment, revert_submitting_user_turns, around agent_loop.rs:897-947) into a new agent_loop/turn_settle.rs. Move the #[cfg(test)] fixture block of types/tool_item.rs (around lines 700-941) into types/tool_item/fixtures.rs. No signature, behaviour or test changes beyond imports.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/agent/agent_loop/turn_settle.rs",
+              "src/agent/types/tool_item/fixtures.rs"
+            ],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/types/tool_item.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Existing suite passes unchanged"
+            ],
+            "acceptance": [
+              "make lint and make test pass",
+              "agent_loop.rs and tool_item.rs each shrink by at least 50 lines",
+              "No test file changes except import paths"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P1",
+      "name": "Domain and config",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "A waiting call carries its review state",
+          "depends_on": ["T0"],
+          "inputs": [
+            "design.md Session domain and Data Model sections",
+            "ToolItemLifecycle at src/agent/types/tool_item.rs:320; ToolGate at :133; Approver at :172",
+            "awaiting_approvals at src/agent/types.rs:307",
+            "executing.rs assistant_executing",
+            "Recovery cancels waiting calls via recover_open_tool_response_turns (recovery_deciders.rs:82) -> cancel_open_tools (assistant_turn.rs:129-150)"
+          ],
+          "description": "Change the waiting variant to AwaitingApproval { gate: ToolGate, review: GateReview } with enum GateReview { Manual, Reviewing, Escalated(ReviewReason) }; ToolGate itself is unchanged so Approval, Clearance::Denied and Clearance::Unanswered never carry review state. Serde: gate flattened, review #[serde(default)] = Manual and skipped when Manual, so old records load. ReviewReason is a trimmed, bounded (500 chars) non-empty string parsed on load. Put GateReview, ReviewReason and the lifecycle transitions in a new types/tool_item/review.rs. Add Deciders begin_review (Manual -> Reviewing) and escalate_review (Reviewing -> Escalated) that refuse any other state. Split the query: gated_calls() is today's awaiting_approvals() (complete response, any review); awaiting_approvals() (the Prompt) becomes gated_calls() minus Reviewing. Add Approver::Model (no note). assistant_executing counts a Reviewing call as executing; Manual and Escalated do not. Update the raw/fixture lifecycle constructors. Add Review and Ruling entries to src/agent/CONTEXT.md and amend Approver, Clearance and Prompt entries.",
+          "files": {
+            "reuse": [
+              "src/agent/types/note.rs (bounded-text parsing pattern of ApprovalNote)"
+            ],
+            "create": [
+              "src/agent/types/tool_item/review.rs"
+            ],
+            "modify": [
+              "src/agent/types/tool_item.rs",
+              "src/agent/types/tool_item/fixtures.rs",
+              "src/agent/types/tool_deciders.rs",
+              "src/agent/types.rs",
+              "src/agent/types/executing.rs",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "GateReview",
+              "requirement": "Hide the Permission Prompt while the Decision Model judges a call and show its reason on escalation (US-1)",
+              "consumers": ["awaiting_approvals", "review_outcomes", "Reviews::sync", "Permission Prompt", "tool row"]
+            },
+            {
+              "name": "ReviewReason",
+              "requirement": "Bounded, parsed reason shown on escalation and denial (US-1)",
+              "consumers": ["GateReview::Escalated", "Ruling::parse", "Denial::Model"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/types/tool_item.rs",
+              "gains": "The review field on AwaitingApproval and Approver::Model",
+              "why_here": "The lifecycle enum owns which facts each state carries (ADR-0003); the type and its transitions go to the new review.rs submodule"
+            },
+            {
+              "module": "src/agent/types/executing.rs",
+              "gains": "Reviewing counts as executing",
+              "why_here": "This is the single definition the Session Registry reads"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Deciders: begin_review Manual->Reviewing; refused on Reviewing, Escalated and non-waiting calls",
+              "Deciders: escalate_review Reviewing->Escalated; refused otherwise",
+              "awaiting_approvals excludes Reviewing; gated_calls includes it",
+              "Approving or denying a Reviewing or Escalated call drops the review from Approved/Settled records",
+              "Serde: round trip with and without review; an old record loads as Manual; a too-long or empty reason is refused on load",
+              "Recovery: a Session saved with a Reviewing call recovers with that call Unanswered, never Approved",
+              "Executing: true for Reviewing, false for Manual and Escalated"
+            ],
+            "acceptance": [
+              "ToolGate, Approval and Clearance serialization unchanged",
+              "tool_item.rs stays under 1000 lines",
+              "cargo test --locked --lib agent::types passes"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Auto Approval toggle on the root Session",
+          "depends_on": ["T0"],
+          "inputs": [
+            "SessionKind at src/agent/types/delegation.rs:49; impl Same for SessionKind at ~:69-83; SessionKind::root() at ~:106",
+            "Root kind construction at src/agent/types.rs:232",
+            "SessionField fold arms for Shell and Model at src/agent/types/event.rs:~573"
+          ],
+          "description": "Add SessionKind::Root.auto_approval: bool (#[serde(default)]) set through a new SessionField::AutoApproval(bool) folded beside Shell and Model. Add a set_auto_approval Decider that refuses a Delegated Session and emits nothing when the value is unchanged. Update every exhaustive construction and destructure, and impl Same for SessionKind so a toggle publishes (ADR-0012).",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/types/delegation.rs",
+              "src/agent/types/event.rs",
+              "src/agent/types/session_deciders.rs",
+              "src/agent/types.rs",
+              "src/agent/types/same_tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/types/delegation.rs",
+              "gains": "auto_approval field and its Same comparison",
+              "why_here": "Root-only Session facts (shell rules, model) already live on SessionKind::Root"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "set_auto_approval on root emits SessionField::AutoApproval; unchanged value emits nothing; Delegated refused",
+              "A toggled Session is not same as before (same_tests)",
+              "Serde: old root record loads with auto_approval false; round trip true"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib agent::types passes"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "decision_model and auto_approval config keys",
+          "depends_on": [],
+          "inputs": [
+            "design.md API Design > Config",
+            "Config.model ModelId parsing at src/config.rs:~106,340",
+            "SettingKey/Setting at src/config/settings.rs:17,125; config/edit.rs saves",
+            "Config Panel component src/ui/realm/components/config_prompt.rs"
+          ],
+          "description": "Add Config.decision_model: Option<ModelId> (same parsing as model) and Config.auto_approval: bool (default false; when true with no decision_model, warn once at load and treat as false). Add SettingKey and Setting variants so /config can view and save both, and list them in the Config Panel. Document the keys in docs/usage.md configuration section.",
+          "files": {
+            "reuse": [
+              "ModelId parsing in src/config.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/config.rs",
+              "src/config/settings.rs",
+              "src/config/edit.rs",
+              "src/ui/realm/components/config_prompt.rs",
+              "docs/usage.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/config.rs",
+              "gains": "Two keys",
+              "why_here": "All miso.toml keys parse here once at the boundary (ADR-0003)"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Parse: decision_model valid, invalid, absent; auto_approval with and without decision_model (warning, effective false)",
+              "Save via Setting round trips both keys into miso.toml",
+              "Config Panel lists both keys"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib config passes"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Pure review core: request, ruling and rubric",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md auto_approval.rs and Decision Model call sections",
+            "PromptProjection::new at src/agent/projection.rs:39-60",
+            "ShellApproval{command, offer} at src/tool/context.rs:69-85"
+          ],
+          "description": "New src/agent/auto_approval.rs (no IO). ReviewRequest::from_session(&Session, ItemId) -> Option<ReviewRequest>: canonical command, interpreter, Workspace Root, latest User Turn text plus queued steering labelled as steering, assistant text since; each bounded; never tool outputs. Ruling { Approve, Deny(ReviewReason), Escalate(ReviewReason) } with Ruling::parse(&str): strict JSON {ruling, reason}; anything else Escalate(\"unreadable ruling\"); empty reason on Deny/Escalate -> \"no reason given\". Fixed rubric constant and a pure function rendering a ReviewRequest into a PromptProjection with no tools.",
+          "files": {
+            "reuse": [
+              "src/agent/projection.rs PromptProjection",
+              "ReviewReason from T1"
+            ],
+            "create": [
+              "src/agent/auto_approval.rs"
+            ],
+            "modify": [
+              "src/agent.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ReviewRequest",
+              "requirement": "The Decision Model sees call plus intent, not tool outputs (US-1)",
+              "consumers": ["Reviews task"]
+            },
+            {
+              "name": "Ruling",
+              "requirement": "Approve / Deny / Escalate outcome parsed at the untrusted seam (US-1)",
+              "consumers": ["Reviews", "review_outcomes"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "from_session: includes command, interpreter, root, latest user text and steering; excludes tool outputs; bounds long text; None for a non-waiting item",
+              "parse: approve, deny, escalate; missing reason; empty reason; extra fields; non-JSON; wrong ruling value; over-long reason truncated",
+              "Projection: has the rubric as system context, one user message, no tools"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib agent::auto_approval passes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Review in the loop",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Reviews IO edge with tickets and timeout",
+          "depends_on": ["T4"],
+          "inputs": [
+            "design.md Reviews description",
+            "trait Provider (src/provider/trait_def.rs); ProviderEvent::TextDelta/Done/Error (src/provider/types.rs)",
+            "Fake providers used by the agent loop harness (src/agent/agent_loop/harness.rs)"
+          ],
+          "description": "Add Reviews (in auto_approval.rs or auto_approval/reviews.rs if the file grows past ~400 lines): a JoinSet of review tasks, one per ItemId, each with a monotonically increasing ticket. sync(&Session, &AutoApprovalHandle-like resolver) starts a task for each Reviewing call that has none and aborts tasks whose call is no longer Reviewing. next() yields (ItemId, ticket, Ruling) and pends forever when empty (usable as a select arm). is_current(id, ticket). Each task resolves the provider, then under a 30 s timeout streams the projection once, collects TextDelta until Done, and parses; provider resolution failure, stream Error or timeout become Escalate with the failure as reason. The timeout is a constant injectable for tests (tokio time pause).",
+          "files": {
+            "reuse": [
+              "src/agent/auto_approval.rs ReviewRequest, Ruling, projection",
+              "Harness fake provider"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/auto_approval.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Reviews",
+              "requirement": "Run Decision Model calls concurrently without blocking the loop, bounded by a timeout (US-1, US-3)",
+              "consumers": ["root agent loop", "child agent loops"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Fake provider returns approve / deny / escalate JSON -> matching Ruling",
+              "Garbage reply -> Escalate(unreadable ruling)",
+              "Provider Error and resolver failure -> Escalate with the failure",
+              "Timeout (paused time) -> Escalate",
+              "sync aborts a review whose call left Reviewing; a re-started review gets a new ticket and the old ticket is not current",
+              "next() pends when empty"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib agent::auto_approval passes"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Root loop reviews waiting calls and applies rulings",
+          "depends_on": ["T1", "T2", "T3", "T5"],
+          "inputs": [
+            "design.md Flow and Toggle sections",
+            "Top-of-loop had_awaiting/recheck block at src/agent/agent_loop.rs:436-446; rules select arm guarded Idle at :516-517",
+            "prompt_decisions.rs decide_with, Ruling, is_manual (:51-54), approved computation (:223)",
+            "ProviderSwitch resolve pattern src/agent/agent_loop/active_choice.rs:25-73; ProviderPool src/provider/factory.rs",
+            "LoopWiring and agent_task_with_subagents at agent_loop.rs:99-184"
+          ],
+          "description": "Add a cloneable AutoApproval handle (toggle watch::Receiver<bool>, provider resolver built from ProviderPool, decision_model read from the live config) to LoopWiring; the root owns the watch::Sender, seeded from SessionKind::Root.auto_approval, re-seeded on /clear and loop activation. At the top of each loop iteration, guarded by the Session same check: recheck over gated_calls() (so rules clear Reviewing calls too), then when the toggle is on begin_review every Manual call, then Reviews::sync. Add one select arm guarded stage == Idle && !reviews.is_empty() that calls review_outcomes::apply and settles via Applied::settle. New agent_loop/review_outcomes.rs drops outcomes whose ticket is stale or whose call is not Reviewing; Approve -> decide_with(Approve(Approver::Model)); Deny -> decide_with(Deny(Denial::Model(reason))); Escalate -> escalate_review. In prompt_decisions.rs: Ruling::Deny(Denial::{User(Option<ApprovalNote>), Model(ReviewReason)}), replace is_manual with an explicit match on who decided (only user rulings record rejections), compute release with a match (denials never released as approved), model denial text 'denied by decision model: <reason>'. Keep agent_loop.rs additions to the sync call, the arm and the field; all logic in review_outcomes.rs.",
+          "files": {
+            "reuse": [
+              "src/agent/agent_loop/prompt_decisions.rs decide_with, recheck, Applied::settle",
+              "src/agent/agent_loop/rule_watch.rs pattern",
+              "src/agent/agent_loop/harness.rs"
+            ],
+            "create": [
+              "src/agent/agent_loop/review_outcomes.rs",
+              "src/agent/agent_loop/tests/auto_approval.rs"
+            ],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/prompt_decisions.rs",
+              "src/agent/agent_loop/active_choice.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "AutoApproval handle",
+              "requirement": "Root and child loops need the toggle, the Decision Model and a provider for it (US-1, US-2)",
+              "consumers": ["root agent loop", "child agent loops (T8)"]
+            },
+            {
+              "name": "Denial::{User, Model}",
+              "requirement": "The main model reads who denied and why (US-1)",
+              "consumers": ["decide_with", "review_outcomes", "manual ToolApproval"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/agent_loop.rs",
+              "gains": "Loop-top sync call, one select arm, the Reviews field",
+              "why_here": "The select loop is the only place async sources join; logic stays in review_outcomes.rs; room made by T0"
+            },
+            {
+              "module": "src/agent/agent_loop/prompt_decisions.rs",
+              "gains": "Model approver and model denial in the existing decision path",
+              "why_here": "Reusing decide_with keeps first-decision-wins and release semantics in one place"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Harness: model approves -> call runs, Approver::Model recorded, no Permission Prompt ever published for it",
+              "Harness: model denies -> call Denied, model reads 'denied by decision model: <reason>'",
+              "Harness: escalate / timeout / garbage -> call in awaiting_approvals with Escalated reason",
+              "Harness: user approves a Reviewing call -> runs as Manual; the later model ruling is dropped with no rejection recorded",
+              "Harness: stale ticket after re-review is dropped",
+              "Harness: a ruling ready mid-stream is applied only after the response completes",
+              "Harness: a Session Rule added during review clears the Reviewing call as Approver::Auto",
+              "Harness: interrupt during review -> Unanswered, review aborted",
+              "Harness (daemon build): a root with no Client attached stays open while a call is Reviewing and may close once it is Escalated",
+              "Unit: user denial text unchanged ('denied by user[: note]')"
+            ],
+            "acceptance": [
+              "Existing prompt_decisions, rule_tests and refusals tests pass unchanged",
+              "agent_loop.rs under 1000 lines; make lint passes",
+              "make test passes on both builds"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "SetAutoApproval action turns review on and off",
+          "depends_on": ["T6"],
+          "inputs": [
+            "Action enum and command_variants_exist test in src/agent/protocol.rs",
+            "Rejection enum src/agent/types/rejection.rs",
+            "apply_session_rule_change shape at agent_loop.rs:573-601; child_action_allowed at :601-609",
+            "ProviderSwitch credential status at active_choice.rs:56-73"
+          ],
+          "description": "Add Action::SetAutoApproval(bool) and Rejection::AutoApprovalUnavailable(reason). The root handler (in review_outcomes.rs, one dispatch line in agent_loop.rs) refuses when decision_model is unset or its provider reports no local credentials; otherwise commits set_auto_approval then writes the toggle watch. Turning on: the next loop iteration begins reviews for Manual calls. Turning off: escalate_review('auto approval turned off') for each Reviewing call; the next sync aborts their tasks. A Session started from config with auto_approval true and missing credentials starts with it off and reports the reason once. Add daemon serde round trip and extend command_variants_exist.",
+          "files": {
+            "reuse": [
+              "child_action_allowed already refuses non-allowed actions on Delegated Sessions"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/types/rejection.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/review_outcomes.rs",
+              "src/agent/agent_loop/tests/auto_approval.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/protocol.rs",
+              "gains": "One Action variant",
+              "why_here": "All Client -> Agent actions are declared here (ADR-0015)"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Harness: on with a Manual waiting call -> it becomes Reviewing and is reviewed; Escalated calls stay escalated",
+              "Harness: off while Reviewing -> Escalated('auto approval turned off'), task aborted, late ruling dropped",
+              "Harness: refused with no decision_model; refused with missing credentials; Session unchanged and nothing published",
+              "Harness: SetAutoApproval to a Delegated Session is refused",
+              "Protocol: command_variants_exist covers SetAutoApproval; daemon serde round trip"
+            ],
+            "acceptance": [
+              "make test passes on both builds"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Subagent Runs review their own calls and follow the root toggle",
+          "depends_on": ["T6"],
+          "inputs": [
+            "CoordinatorConfig shell_rules at src/agent/subagents.rs:194-197; spawn closure :253-261",
+            "Child LoopWiring at src/agent/agent_loop/child_run.rs:79-85",
+            "child_tests.rs patterns"
+          ],
+          "description": "Pass the AutoApproval handle (receiver side only) to children through CoordinatorConfig next to shell_rules, and into the child LoopWiring. Child loops use the same loop-top begin_review/sync, select arm and review_outcomes path as the root; no child writes the toggle. A toggle change applies to the child's next gated call.",
+          "files": {
+            "reuse": [
+              "src/agent/agent_loop/review_outcomes.rs",
+              "AutoApproval handle from T6"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/subagents.rs",
+              "src/agent/agent_loop/child_run.rs",
+              "src/agent/agent_loop/child_tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/subagents.rs",
+              "gains": "Carries the AutoApproval handle to children",
+              "why_here": "CoordinatorConfig is the only path root wiring reaches child loops"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Child: a gated call is reviewed and approved by the model with no prompt",
+              "Child: root toggled off -> the child's next gated call prompts normally",
+              "Child: root toggled on -> the child's next gated call is reviewed"
+            ],
+            "acceptance": [
+              "Existing child_tests and rule_tests pass unchanged"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "UI and docs",
+      "tasks": [
+        {
+          "id": "T9",
+          "name": "/auto, footer badge, reviewing row and escalation reason",
+          "depends_on": ["T7"],
+          "inputs": [
+            "docs/ui-architecture.md; .agent/skills/miso-development/references/ui-components.md",
+            "Slash registry src/command/registry.rs; Client built-ins resolved in the Client",
+            "Mode line src/ui/realm/components/mode_line.rs; permission_prompt.rs; tool row views under src/ui/views"
+          ],
+          "description": "Add /auto as a Client built-in sending SetAutoApproval(!current) to the root and showing AutoApprovalUnavailable's reason. Mode line shows an 'auto' badge while the root's auto_approval is on (typed prop from an O(1) selector). A tool row whose review is Reviewing shows 'reviewing…'. The Permission Prompt shows an Escalated reason above the command. Add Permission Prompt / footer terms to src/ui/CONTEXT.md and /auto to /help and docs/usage.md keys and commands.",
+          "files": {
+            "reuse": [
+              "Existing selectors and Memo pattern for props"
+            ],
+            "create": [],
+            "modify": [
+              "src/command/registry.rs",
+              "src/ui/realm/components/mode_line.rs",
+              "src/ui/realm/components/permission_prompt.rs",
+              "src/ui/views/stream_section.rs",
+              "src/ui/CONTEXT.md",
+              "docs/usage.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/components/permission_prompt.rs",
+              "gains": "Escalation reason line",
+              "why_here": "The prompt renders the waiting call's facts"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Client: /auto sends SetAutoApproval with the negated current value; refusal reason is shown",
+              "Mode line: badge present iff auto_approval on",
+              "Tool row: Reviewing call renders 'reviewing…'",
+              "Permission Prompt: Escalated reason rendered above the command; Manual call renders as today"
+            ],
+            "acceptance": [
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "ADR-0016 and glossary",
+          "depends_on": ["T8", "T9"],
+          "inputs": [
+            "design.md Decision records and Trade-offs",
+            "docs/adr/0004 and 0005"
+          ],
+          "description": "Write docs/adr/0016-auto-approval-by-a-decision-model.md: Decision Model may approve, deny or escalate; rulings are recorded and shown (amends ADR-0004); Workspace Guard calls may be model-approved (amends ADR-0005); not a security boundary; subagent context gap. Add status notes to ADR-0004 and ADR-0005 pointing to 0016. Add Auto Approval and Decision Model to root CONTEXT.md. Add the ADR to the CLAUDE.md/AGENTS.md documentation map and the README config example.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "docs/adr/0016-auto-approval-by-a-decision-model.md"
+            ],
+            "modify": [
+              "docs/adr/0004-shell-permission-rules.md",
+              "docs/adr/0005-workspace-boundary-guard.md",
+              "CONTEXT.md",
+              "AGENTS.md",
+              "README.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "No glossary term uses an _Avoid_ word; 'Decider' and 'Mode' are not used for the new concepts",
+              "ADR-0004 and ADR-0005 status lines reference ADR-0016"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
