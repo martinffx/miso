@@ -63,10 +63,12 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
 - [Keys and commands](docs/usage.md#keys-and-commands): slash commands, Emacs-style
   editing, steering while the agent works, history recall
 - [Config Prompt](docs/usage.md#the-config-prompt): `/config` to view and save settings
-- [Configuration](docs/usage.md#configuration): every `miso.toml` key, environment
-  overrides, logs
+- [Configuring Miso](docs/usage.md#configuring-miso): where Miso reads
+  configuration, with [`miso.toml`](docs/usage.md#misotoml) keys, environment
+  overrides and logs
 - [Modes](docs/usage.md#modes) and
   [instruction files](docs/usage.md#instruction-files): your system prompts
+- [Providers and models](docs/usage.md#providers-and-models): Model IDs and credentials
 - [Skills](docs/usage.md#skills) and [subagents](docs/usage.md#subagents):
   Markdown definitions you control
 - [File references](docs/usage.md#file-references): `@path` with ranked fuzzy search

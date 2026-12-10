@@ -3,22 +3,31 @@
 Miso is alpha. Any `0.x` release may change configuration keys, keybindings, or
 the session format; see [CHANGELOG.md](../CHANGELOG.md).
 
-- [Keys and commands](#keys-and-commands)
-- [The Composer](#the-composer)
-- [Configuration](#configuration)
-- [Providers and models](#providers-and-models)
-- [Sessions](#sessions)
-- [Modes](#modes)
-- [Instruction files](#instruction-files)
-- [File references](#file-references)
-- [Tools](#tools)
-- [Approval prompts](#approval-prompts)
-- [Shell permission rules](#shell-permission-rules)
-- [Subagents](#subagents)
-- [Skills](#skills)
-- [Checklist](#checklist)
-- [Questions](#questions)
-- [Themes](#themes)
+- [Using Miso](#using-miso)
+  - [Keys and commands](#keys-and-commands)
+  - [The Composer](#the-composer)
+  - [Sessions](#sessions)
+  - [Tools](#tools)
+  - [Approval prompts](#approval-prompts)
+  - [Watching children](#watching-children)
+  - [Results and cancellation](#results-and-cancellation)
+  - [File references](#file-references)
+  - [Checklist](#checklist)
+  - [Questions](#questions)
+- [Configuring Miso](#configuring-miso)
+  - [Where Miso reads configuration](#where-miso-reads-configuration)
+  - [miso.toml](#misotoml): [environment variables](#environment-variables),
+    [tool limits](#tool-limits), [the Config Prompt](#the-config-prompt),
+    [warnings and logs](#warnings-and-logs)
+  - [Instruction files](#instruction-files) (`AGENTS.md`)
+  - [Modes](#modes) (`prompts/`)
+  - [Subagents](#subagents) (`agents/`, `.miso/agents/`)
+  - [Skills](#skills) (`.agents/skills/`)
+  - [Providers and models](#providers-and-models)
+  - [Shell permission rules](#shell-permission-rules)
+  - [Themes](#themes)
+
+# Using Miso
 
 ## Keys and commands
 
@@ -94,159 +103,6 @@ counts hide on a detached `HEAD` or outside a repository. Git state refreshes at
 startup and when a turn ends, within `file_reference_git_timeout_ms`. The bottom
 row shows the active Mode (`code mode (shift+tab to cycle)`).
 
-## The Config Prompt
-
-`/config` opens the Config Prompt in the prompt band, in place of the Composer, with
-four tabs. Each tab is a form of `field: value` rows over `miso.toml`.
-
-| Tab | Fields |
-| --- | --- |
-| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms` |
-| Model | provider (with its credential status), `model`, `reasoning_effort`, `mode` |
-| Permissions | `[permissions]` `shell` rules and `read_roots`, each with `+ Add` and `Remove` |
-| Tools | the 24 `[tools.limits]` values |
-
-| Keys | Action |
-| --- | --- |
-| Left / Right, Tab / Shift+Tab | Previous / next tab |
-| Up / Down, Enter | Choose a row. On a list field Enter shows its values; on a number field or `+ Add` it opens an inline editor |
-| Esc | Back one step (editor, then values, then the form), then close the prompt |
-
-Invalid input in the editor shows an error under it and saves nothing. A choice is
-saved at once, keeping the file's comments and layout, and the form returns. If the
-save fails, the tab shows a `Not saved: ...` banner.
-
-The form shows the saved defaults in `miso.toml`, which can differ from this run
-after `/model`, `/provider`, `/theme` or `/mode`, and from a resumed session. Theme,
-model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
-the permission lists and the tool limits apply on restart. A field whose environment
-variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
-and read-only: its row says `set by VAR` and the tab shows a banner.
-`/theme`, `/model`, `/provider` and `/mode` stay session-only and save nothing.
-`/permissions` and `/agents` are separate: `/permissions` opens the permissions page
-and `/agents` the child agents picker.
-
-## Configuration
-
-Miso reads `$XDG_CONFIG_HOME/miso/miso.toml`, or `~/.config/miso/miso.toml` when
-`XDG_CONFIG_HOME` is unset. A default file is created on first run.
-
-```toml
-model = "openai/gpt-6.2-sol"     # a Model ID: <provider>/<model>
-reasoning_effort = "medium"      # low | medium | high; omitted sends none
-mode = "code"
-theme = "catppuccin"
-log_level = "info"
-file_reference_git_timeout_ms = 2000
-
-[permissions]
-shell = ["cargo test *", "npm run *"]
-read_roots = ["~/code/other-repo"]
-
-[agents]
-max_concurrent = 4
-
-[tools.limits]
-read_output_bytes = 51200        # every limit is optional; see below
-```
-
-Environment variables override scalar settings: `MISO_PROVIDER`, `MISO_MODEL`,
-`MISO_THEME`, `MISO_LOG_LEVEL`, `MISO_REASONING_EFFORT`. `RUST_LOG` overrides
-`log_level`.
-
-**Logs** go to `$XDG_STATE_HOME/miso/miso.log`, or
-`~/.local/state/miso/miso.log`. Skipped permission rules and read roots are
-logged there as warnings.
-
-**Removed keys.** `api_key`, `endpoint`, and `modes` are rejected with a message
-saying what replaced them. Miso rewrites your config file only when you save a
-setting in [`/config`](#the-config-prompt), and then keeps its comments and layout.
-
-### Tool limits
-
-`[tools.limits]` bounds tool workloads. Every value must be positive and omitted
-values use these defaults. Byte limits count bytes; `read_line_chars` and
-`projection_tool_output_chars` count Unicode characters.
-
-```toml
-[tools.limits]
-arguments_bytes = 1048576
-calls_per_turn = 32
-concurrent_tools = 128
-edit_source_bytes = 10485760
-edit_result_bytes = 10485760
-skill_source_bytes = 51200
-materialization_output_bytes = 262144
-read_source_bytes = 10485760
-read_output_bytes = 51200
-read_lines = 2000
-read_line_chars = 2000
-write_content_bytes = 1048576
-shell_command_bytes = 4096
-shell_default_timeout_ms = 120000
-shell_max_timeout_ms = 600000
-shell_drain_timeout_ms = 2000
-shell_output_bytes = 4096
-shell_live_output_bytes = 2048
-shell_live_output_lines = 10
-progress_queue_capacity = 16
-progress_text_bytes = 2048
-progress_data_bytes = 16384
-scheduler_signal_capacity = 32
-projection_tool_output_chars = 24000
-```
-
-The default shell timeout must not exceed the maximum. `concurrent_tools` is the
-shared execution limit across the root and all children. Approval and admission
-waits use no execution slots. `calls_per_turn` and `materialization_output_bytes`
-also budget `@path` reads and explicit skill loads.
-
-## Providers and models
-
-A model is named by its **Model ID**: the provider, a slash, then the model sent
-to that provider, such as `openai/gpt-6.2-sol` or `openrouter/moonshotai/kimi-k3`.
-Only the first segment names the provider. `model` in `miso.toml`, `MISO_MODEL`
-and an agent definition's `model` all take a Model ID.
-
-| Provider | Set up with |
-| --- | --- |
-| `openai` (default) | `miso auth openai`, or `OPENAI_API_KEY` |
-| `openrouter` | `miso auth openrouter` or `OPENROUTER_API_KEY` |
-
-`miso auth logout <provider>` removes that provider's saved credential.
-Environment variables are unaffected.
-
-`openai` uses your ChatGPT login (OAuth) when one is stored and otherwise falls
-back to `OPENAI_API_KEY`. It also falls back to the key when the stored login is
-unusable or cannot be refreshed, and logs a warning.
-
-**Older configs still work.** `provider` plus a bare `model` (and `MISO_PROVIDER`
-with `MISO_MODEL`) give the same provider and model as before. The provider names
-`openai_oauth` and `openai_api_key` are accepted as aliases of `openai`.
-`openai_api_key` no longer means "API key only": a stored ChatGPT login is used
-before `OPENAI_API_KEY`. To use the key instead, run `miso auth logout openai`. A `model` that already starts with
-`openai/` is not doubled. A `model` with no recognised provider prefix and no
-`provider` key is a model for the default provider.
-With a legacy `provider` key in `miso.toml`, `MISO_MODEL` is read as a bare model
-for that provider.
-
-
-`/model` lists the models for the current provider and `/provider` lists the
-providers. `/provider` marks the current one and shows whether each has a
-credential; pick one with a credential, then pick one of its models. Picking a
-provider with no credential closes the picker and shows the error, with what to
-set up, in the Activity Row. Choices apply to the current run and are not written
-to `miso.toml`; the Status Bar shows the full Model ID.
-
-Changing the model within the current provider works at any time. Changing
-provider only works while the assistant is idle (otherwise: "finish or stop the
-current turn first"). If the new provider's credential cannot be resolved the
-switch fails and nothing changes. Running child agents keep the provider they
-launched with. Reasoning from one provider is not replayed to another;
-switching back restores the earlier provider's reasoning.
-
-Reasoning effort has no picker: set `reasoning_effort` or `MISO_REASONING_EFFORT`.
-
 ## Sessions
 
 Miso stores each Session as an append-only log of JSON lines under
@@ -275,52 +131,6 @@ longer open that Session. It does not migrate anything older than v4:
 `--continue` skips such files with a logged warning and resumes the newest readable one;
 `--resume` on one fails with "written by an older miso, not migrated". Those are
 not rewritten or deleted.
-
-## Modes
-
-A Mode chooses the system prompt for future provider calls. The active Mode is
-runtime state and is not stored in the Session.
-
-- `code` (default): coding behavior.
-- `plan`: planning only. File mutations and `shell` are unavailable.
-
-Set the startup Mode with `mode = "plan"`. Add your own as Markdown files in
-`prompts/` beside `miso.toml`: the filename stem is the Mode id and the first `#`
-heading is its label.
-
-```markdown
-<!-- ~/.config/miso/prompts/review.md, then: mode = "review" -->
-# Review
-
-Review the code for correctness, maintainability, and missing tests.
-```
-
-Use `/mode` to pick one, or Shift+Tab to cycle.
-
-## Instruction files
-
-Miso loads `AGENTS.md` files once at startup and appends them to the Mode prompt.
-They are runtime context only and are not saved in the Session. Order:
-
-1. The active Mode prompt
-2. `~/.config/miso/AGENTS.md` (beside `miso.toml`)
-3. `AGENTS.md` at the Git repository root
-4. The nearest `AGENTS.md` above the launch directory, if different from the root
-
-## File references
-
-Type `@` at the start of the text or after whitespace to pick a file (or an agent
-name). Matches are fuzzy, with filename matches boosted. A bare `@` lists visible
-files first, then Git-changed or untracked files, then recent ones. The picker
-respects `.gitignore`, includes hidden files (ranked last unless the query starts
-with `.`), and does not follow symlinks. Paths with spaces insert as `@"a b.rs"`.
-Esc closes the picker and leaves `@query` in place.
-
-On submit, each valid `@path` sends that file's contents with your message (up to
-2,000 lines). The text you see is unchanged. Total file content per turn is capped
-at 256 KiB, and absolute paths and `..` are rejected. If any reference fails, the
-whole message is rejected and its text restored. Mentioning a file again re-reads
-it; unchanged content is not sent to the model twice.
 
 ## Tools
 
@@ -398,82 +208,7 @@ A note on **Run once** or **Run and always allow** reaches the assistant as
 `User note: …` after the output; on **Deny** it is the reason. Notes are plain
 text. Calls that a rule already allows are not shown.
 
-## Shell permission rules
-
-A shell command skips approval when every command in it (split on `|`, `&&`, `||`,
-`;`) matches a rule. Rules come from three places:
-
-- **Defaults:** `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `grep`, `which`, `echo`,
-  `git status`, `git branch`.
-- **`miso.toml`:** `[permissions] shell = [...]`.
-- **Session rules** added with **Run and always allow** or `/permissions`.
-
-A rule is whitespace-separated words with an optional trailing `*` for any further
-arguments (`cargo test *`). **Run and always allow** adds the exact command
-you were shown, never a wildcard; add patterns in `miso.toml` or `/permissions`.
-`read_roots` lists extra directories the agent may read but never write (absolute
-or `~/...`). Rules or roots that no longer parse or exist are skipped with a
-warning in the log.
-
-A command that cannot be fully read, or that names a path outside the workspace,
-always prompts. Git can run hooks from a repository's own config, which the write
-and edit tools can change; `git status` is still a Default (see ADR-0005). This is
-a convenience filter, not a sandbox. Details:
-[ADR-0004](adr/0004-shell-permission-rules.md) and
-[ADR-0005](adr/0005-workspace-boundary-guard.md).
-
-## Subagents
-
-Ask the assistant to delegate independent work, or mention a definition with
-`@general` or `@reviewer`. The assistant writes each assignment and launches it
-with `spawn_agent`; mentioning a name does not launch anything by itself. Children
-share the workspace and can change files. Same-file mutations are serialized, but
-logically conflicting edits are not prevented.
-
-`agents.max_concurrent` (default `4`, excluding the root) must be positive.
-Further launches fail rather than queue. The built-in `general` inherits the
-current provider, model, reasoning effort, Mode, allowed tools, and loaded
-`AGENTS.md`. Each child starts with fresh context and one assignment, without the
-root's conversation. Children cannot launch children, use `question`, or receive
-follow-ups.
-
-### Custom agents
-
-Markdown files with YAML frontmatter, loaded once at startup from `agents/` beside
-`miso.toml`, then `.miso/agents/` in the workspace root. Workspace definitions win,
-and either location can override `general`. Invalid files are diagnosed and skipped.
-
-```markdown
----
-name: Reviewer
-description: Review code for correctness
-color: purple
-tools: [read]
----
-Review the assignment for concrete correctness problems. Explain each finding.
-```
-
-- `description` and a non-empty body are required.
-- `name` is the identity for mentions and display (case preserved); otherwise the
-  filename is used.
-- `color`: `red`, `blue`, `green`, `yellow`, `purple`, `orange`, `pink`, `cyan`.
-  Without it Miso picks a stable theme color from the name.
-- `provider`, `model`, `reasoning_effort`, and `tools` override inherited settings.
-  - A bare `model` (no provider prefix) inherits the parent's provider.
-  - A combined `provider/model` ID pins that provider, whatever the parent uses.
-    A definition written before Model IDs with `model: openai/gpt-5.5` and no
-    `provider` used to inherit an OpenRouter parent; add `provider: openrouter` to
-    keep that.
-  - The legacy `provider` key plus a bare `model` also pins that provider;
-    overriding `provider` requires `model`.
-  - `tools` can only narrow the root's permissions.
-- The body replaces the Mode prompt but keeps loaded `AGENTS.md` and Plan Mode
-  restrictions. Later changes to the root's settings do not affect a running child.
-
-Agent names appear before files in the `@` picker. `@Reviewer` means the agent; use
-`@./Reviewer` for a file with that name.
-
-### Watching children
+## Watching children
 
 Running children appear above the Composer: a pulsing dot, the agent name, its
 assignment, and up to three recent lines. Blocks take at most half the space above
@@ -494,7 +229,7 @@ their owner and queue.
 Finished children appear once as a compact block with the outcome and up to three
 result lines (green completed, red failed, muted canceled or interrupted).
 
-### Results and cancellation
+## Results and cancellation
 
 Completed and failed runs deliver a result to the root. An idle root continues
 automatically; a busy root receives it at its next safe model-call boundary.
@@ -507,12 +242,333 @@ also stops children.
 Child transcripts stay inspectable after completion or restart. Recovery marks
 unfinished children interrupted and never restarts one.
 
+## File references
+
+Type `@` at the start of the text or after whitespace to pick a file (or an agent
+name). Matches are fuzzy, with filename matches boosted. A bare `@` lists visible
+files first, then Git-changed or untracked files, then recent ones. The picker
+respects `.gitignore`, includes hidden files (ranked last unless the query starts
+with `.`), and does not follow symlinks. Paths with spaces insert as `@"a b.rs"`.
+Esc closes the picker and leaves `@query` in place.
+
+On submit, each valid `@path` sends that file's contents with your message (up to
+2,000 lines). The text you see is unchanged. Total file content per turn is capped
+at 256 KiB, and absolute paths and `..` are rejected. If any reference fails, the
+whole message is rejected and its text restored. Mentioning a file again re-reads
+it; unchanged content is not sent to the model twice.
+
+## Checklist
+
+The assistant keeps a per-Session checklist with `todo`, in any Mode and without
+approval. Each item has a description (at most 1,000 characters) and a status:
+`todo`, `in_progress` (at most one), or `done`. A list holds at most 20 items.
+
+The checklist above the Composer shows progress and up to five items: active,
+pending, then completed. **Ctrl+T** opens the full list with wrapped text;
+**Page Up/Page Down** scroll it, and the Composer keeps focus and your draft.
+Ctrl+T again returns to the short view. The checklist is read-only for you; ask the
+assistant to change it. `--continue` and `--resume` restore it, and new Sessions
+start empty.
+
+## Questions
+
+In any Mode, the assistant can ask several single-choice questions in one turn.
+They appear in the same panel as [approvals](#approval-prompts), one tab per
+question, with the same keys and the same rule about the keyboard: with a draft in
+the Composer or a picker open the panel waits for Ctrl+O. A session's approvals come before its
+questions. Each question offers its options plus **None of the above**. Tab attaches
+a note (including an alternative answer) to an option. Notes are plain text:
+`/commands` and `@path` are not interpreted.
+
+Enter confirms the highlighted option and moves to the next unanswered question
+after the current one (it does not wrap back to earlier ones). You can go back
+to an answered question and answer it again. When every question has an
+answer, Miso sends them all at once; there is no review step and no skipping.
+Highlighting alone records nothing.
+
+Esc leaves an open note, then dismisses the whole call; Ctrl+C dismisses it at once. On a tab you already answered, the check mark shows the answer that will be sent; the highlight can move without changing it until you press Enter. Dismissing
+sends no partial answers and does not cancel the turn; the assistant gets a declined
+result and continues. If the agent refuses the reply, the panel reopens with the
+error and keeps your answers.
+History shows each answer and note, and marks dismissed and interrupted questions.
+Restarting does not restore unsent answers or reopen unfinished questions.
+
+Limits per call: 10 questions with up to 10 options each; question text 2,000
+characters, option labels 120, descriptions 500, IDs and headers 64. Oversized
+requests return an error so the assistant can shorten or split them.
+
+# Configuring Miso
+
+Everything Miso reads lives in the files below. Nothing else needs editing.
+
+## Where Miso reads configuration
+
+```
+$XDG_CONFIG_HOME/miso/            (else ~/.config/miso/)
+├── miso.toml                     settings, permission rules, tool limits
+├── AGENTS.md                     personal Instruction File
+├── prompts/                      Mode Prompts
+│   ├── code.md                   replaces the built-in code prompt
+│   ├── plan.md                   replaces the built-in plan prompt
+│   └── <mode>.md                 a custom Mode
+├── agents/
+│   └── <agent>.md                personal agent definitions
+└── sessions/                     written by Miso, not configuration
+
+~/.agents/skills/<skill>/SKILL.md           personal Skills
+
+<git root>/AGENTS.md                        project Instruction File
+<nearest dir above launch dir>/AGENTS.md    nearer project Instruction File
+<workspace root>/.miso/agents/<agent>.md    project agent definitions
+<git root .. launch dir>/.agents/skills/<skill>/SKILL.md   project Skills
+```
+
+Precedence, highest first:
+
+- **Settings:** an environment variable, then `miso.toml`, then the built-in default.
+- **Instruction Files:** concatenated, not overridden; see [Instruction files](#instruction-files).
+- **Mode Prompts:** a file in `prompts/` replaces a built-in of the same id.
+- **Agent definitions:** `.miso/agents/` over `agents/` over the built-in `general`.
+- **Skills:** nearer to the launch directory over farther; `~/.agents/skills/` is farthest.
+
+Prompts, agent definitions, skills and Instruction Files are loaded once at
+startup; restart Miso after changing them (skill bodies are re-read at each
+invocation).
+
+Agent definitions and skills share one frontmatter format: YAML between `---`
+fences, or TOML between `+++` fences.
+
+## miso.toml
+
+Miso reads `$XDG_CONFIG_HOME/miso/miso.toml`, or `~/.config/miso/miso.toml` when
+`XDG_CONFIG_HOME` is unset. A default file is created on first run.
+
+```toml
+model = "openai/gpt-6.2-sol"     # a Model ID: <provider>/<model>
+reasoning_effort = "medium"      # low | medium | high; omitted sends none
+mode = "code"
+theme = "catppuccin"
+log_level = "info"
+file_reference_git_timeout_ms = 2000
+
+[permissions]
+shell = ["cargo test *", "npm run *"]
+read_roots = ["~/code/other-repo"]
+
+[agents]
+max_concurrent = 4
+
+[tools.limits]
+read_output_bytes = 51200        # every limit is optional; see below
+```
+
+**Removed keys.** `api_key`, `endpoint`, and `modes` are rejected with a message
+saying what replaced them. Miso rewrites your config file only when you save a
+setting in [`/config`](#the-config-prompt), and then keeps its comments and layout.
+
+### Environment variables
+
+Environment variables override scalar settings: `MISO_PROVIDER`, `MISO_MODEL`,
+`MISO_THEME`, `MISO_LOG_LEVEL`, `MISO_REASONING_EFFORT`. `RUST_LOG` overrides
+`log_level`.
+
+### Warnings and logs
+
+**Logs** go to `$XDG_STATE_HOME/miso/miso.log`, or `~/.local/state/miso/miso.log`.
+Skipped permission rules and read roots are logged there as warnings.
+
+Prompt files, agent definitions and skills that Miso skips are reported as
+warnings in the startup banner and in the log. Skipped Instruction Files are
+logged only.
+
+### Tool limits
+
+`[tools.limits]` bounds tool workloads. Every value must be positive and omitted
+values use these defaults. Byte limits count bytes; `read_line_chars` and
+`projection_tool_output_chars` count Unicode characters.
+
+```toml
+[tools.limits]
+arguments_bytes = 1048576
+calls_per_turn = 32
+concurrent_tools = 128
+edit_source_bytes = 10485760
+edit_result_bytes = 10485760
+skill_source_bytes = 51200
+materialization_output_bytes = 262144
+read_source_bytes = 10485760
+read_output_bytes = 51200
+read_lines = 2000
+read_line_chars = 2000
+write_content_bytes = 1048576
+shell_command_bytes = 4096
+shell_default_timeout_ms = 120000
+shell_max_timeout_ms = 600000
+shell_drain_timeout_ms = 2000
+shell_output_bytes = 4096
+shell_live_output_bytes = 2048
+shell_live_output_lines = 10
+progress_queue_capacity = 16
+progress_text_bytes = 2048
+progress_data_bytes = 16384
+scheduler_signal_capacity = 32
+projection_tool_output_chars = 24000
+```
+
+The default shell timeout must not exceed the maximum. `concurrent_tools` is the
+shared execution limit across the root and all children. Approval and admission
+waits use no execution slots. `calls_per_turn` and `materialization_output_bytes`
+also budget `@path` reads and explicit skill loads.
+
+### The Config Prompt
+
+`/config` opens the Config Prompt in the prompt band, in place of the Composer, with
+four tabs. Each tab is a form of `field: value` rows over `miso.toml`.
+
+| Tab | Fields |
+| --- | --- |
+| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms` |
+| Model | provider (with its credential status), `model`, `reasoning_effort`, `mode` |
+| Permissions | `[permissions]` `shell` rules and `read_roots`, each with `+ Add` and `Remove` |
+| Tools | the 24 `[tools.limits]` values |
+
+| Keys | Action |
+| --- | --- |
+| Left / Right, Tab / Shift+Tab | Previous / next tab |
+| Up / Down, Enter | Choose a row. On a list field Enter shows its values; on a number field or `+ Add` it opens an inline editor |
+| Esc | Back one step (editor, then values, then the form), then close the prompt |
+
+Invalid input in the editor shows an error under it and saves nothing. A choice is
+saved at once, keeping the file's comments and layout, and the form returns. If the
+save fails, the tab shows a `Not saved: ...` banner.
+
+The form shows the saved defaults in `miso.toml`, which can differ from this run
+after `/model`, `/provider`, `/theme` or `/mode`, and from a resumed session. Theme,
+model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
+the permission lists and the tool limits apply on restart. A field whose environment
+variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
+and read-only: its row says `set by VAR` and the tab shows a banner.
+`/theme`, `/model`, `/provider` and `/mode` stay session-only and save nothing.
+`/permissions` and `/agents` are separate: `/permissions` opens the permissions page
+and `/agents` the child agents picker.
+
+## Instruction files
+
+Miso loads `AGENTS.md` files once at startup and appends them to the Mode Prompt.
+They are runtime context only and are not saved in the Session. Order:
+
+1. The active Mode Prompt
+2. `AGENTS.md` beside `miso.toml` (global: `$XDG_CONFIG_HOME/miso/AGENTS.md`, else
+   `~/.config/miso/AGENTS.md`)
+3. `AGENTS.md` at the Git repository root
+4. The nearest `AGENTS.md` above the launch directory, if different from the root
+
+An Instruction File that cannot be read is skipped and logged (no banner warning).
+
+## Modes
+
+A Mode chooses the system prompt for future provider calls. The active Mode is
+runtime state and is not stored in the Session.
+
+- `code` (default): coding behavior.
+- `plan`: planning only. File mutations and `shell` are unavailable.
+
+Set the startup Mode with `mode = "plan"`; use `/mode` to pick one at runtime, or
+Shift+Tab to cycle.
+
+**Mode Prompts** are Markdown files in `prompts/` beside `miso.toml`:
+
+- Only direct `.md` files are read. The filename stem is the Mode id; the label is
+  the file's first `# ` heading, else the id.
+- `prompts/code.md` and `prompts/plan.md` replace the built-in `code` and `plan`
+  prompts. Any other file adds a custom Mode.
+- Only `plan` restricts tools. A custom Mode gets the Code-mode tools (see
+  [Tools](#tools)).
+- `prompts/` and the files in it may be symlinks.
+- A prompt file that cannot be read or is invalid is skipped with a warning (see
+  [Warnings and logs](#warnings-and-logs)). Startup fails only when `mode` names a
+  Mode that is not available ("unsupported mode").
+
+````markdown
+<!-- ~/.config/miso/prompts/review.md, then: mode = "review" -->
+# Review
+
+Review the code for correctness, maintainability, and missing tests.
+````
+
+## Subagents
+
+Ask the assistant to delegate independent work, or mention a definition with
+`@general` or `@reviewer`. The assistant writes each assignment and launches it
+with `spawn_agent`; mentioning a name does not launch anything by itself. Children
+share the workspace and can change files. Same-file mutations are serialized, but
+logically conflicting edits are not prevented.
+
+`agents.max_concurrent` (default `4`, excluding the root) must be positive.
+Further launches fail rather than queue. The built-in `general` inherits the
+current provider, model, reasoning effort, Mode, allowed tools, and loaded
+`AGENTS.md`. Each child starts with fresh context and one assignment, without the
+root's conversation. Children cannot launch children, use `question`, or receive
+follow-ups.
+
+### Custom agents
+
+Agent definitions are Markdown files, loaded once at startup from `agents/` beside
+`miso.toml` (personal), then `.miso/agents/` in the workspace root (project).
+Either location can override `general`.
+
+- Only `.md` files are read; directories are skipped.
+- Personal `agents/` follows symlinks. `.miso/agents/` refuses symlinks.
+- A project definition that overrides an existing name wins, and Miso warns about it.
+- Invalid files are skipped with a warning (see
+  [Warnings and logs](#warnings-and-logs)).
+
+```markdown
+---
+name: Reviewer
+description: Review code for correctness
+color: purple
+tools: [read]
+---
+Review the assignment for concrete correctness problems. Explain each finding.
+```
+
+Frontmatter keys are exactly `name`, `color`, `description`, `provider`, `model`,
+`reasoning_effort` and `tools`. An unknown key rejects the file (it is skipped).
+
+- `description` and a non-empty body are required.
+- `name` is the identity for mentions and display (case preserved); otherwise the
+  filename stem is used. Either must be 1-64 ASCII letters, digits, `-` or `_`.
+- `color`: `red`, `blue`, `green`, `yellow`, `purple`, `orange`, `pink`, `cyan`.
+  Without it Miso picks a stable theme color from the name.
+- `provider`, `model`, `reasoning_effort`, and `tools` override inherited settings.
+  - A bare `model` (no provider prefix) inherits the parent's provider.
+  - A combined `provider/model` ID pins that provider, whatever the parent uses.
+    A definition written before Model IDs with `model: openai/gpt-5.5` and no
+    `provider` used to inherit an OpenRouter parent; add `provider: openrouter` to
+    keep that.
+  - The legacy `provider` key plus a bare `model` also pins that provider;
+    overriding `provider` requires `model`.
+  - `tools` is a YAML list of Miso tool names from the [Tools](#tools) table:
+    `read`, `write`, `edit`, `shell`, `skill`, `todo`, `question`, `spawn_agent`,
+    `stop_agent`. It can only narrow the root's permissions.
+- The body replaces the Mode Prompt but keeps loaded `AGENTS.md` and Plan Mode
+  restrictions. Later changes to the root's settings do not affect a running child.
+
+Agent names appear before files in the `@` picker. `@Reviewer` means the agent; use
+`@./Reviewer` for a file with that name.
+
+See [Watching children](#watching-children) and
+[Results and cancellation](#results-and-cancellation) for how children run.
+
 ## Skills
 
 A skill is a directory with a `SKILL.md`. Miso finds direct packages in
 `~/.agents/skills/` and in `.agents/skills/` from the Git root down to the launch
 directory (or only the launch directory outside Git). Symlinked packages work;
-nested packages are not searched.
+nested packages are not searched. `SKILL.md` frontmatter is YAML between `---`
+fences or TOML between `+++` fences. Invalid skills are skipped with a warning
+(see [Warnings and logs](#warnings-and-logs)).
 
 ```markdown
 <!-- .agents/skills/review/SKILL.md -->
@@ -554,45 +610,77 @@ skill's metadata. Body edits apply to the next invocation without a restart.
 `skill_source_bytes` (50 KiB default) bounds the whole file; oversized skills are
 rejected, not truncated.
 
-## Checklist
+## Providers and models
 
-The assistant keeps a per-Session checklist with `todo`, in any Mode and without
-approval. Each item has a description (at most 1,000 characters) and a status:
-`todo`, `in_progress` (at most one), or `done`. A list holds at most 20 items.
+A model is named by its **Model ID**: the provider, a slash, then the model sent
+to that provider, such as `openai/gpt-6.2-sol` or `openrouter/moonshotai/kimi-k3`.
+Only the first segment names the provider. `model` in `miso.toml`, `MISO_MODEL`
+and an agent definition's `model` all take a Model ID. Any model ID the provider
+serves works in all three; the `/model` and `/config` pickers show only a built-in
+curated subset.
 
-The checklist above the Composer shows progress and up to five items: active,
-pending, then completed. **Ctrl+T** opens the full list with wrapped text;
-**Page Up/Page Down** scroll it, and the Composer keeps focus and your draft.
-Ctrl+T again returns to the short view. The checklist is read-only for you; ask the
-assistant to change it. `--continue` and `--resume` restore it, and new Sessions
-start empty.
+| Provider | Set up with |
+| --- | --- |
+| `openai` (default) | `miso auth openai`, or `OPENAI_API_KEY` |
+| `openrouter` | `miso auth openrouter` or `OPENROUTER_API_KEY` |
 
-## Questions
+`miso auth logout <provider>` removes that provider's saved credential.
+Environment variables are unaffected.
 
-In any Mode, the assistant can ask several single-choice questions in one turn.
-They appear in the same panel as [approvals](#approval-prompts), one tab per
-question, with the same keys and the same rule about the keyboard: with a draft in
-the Composer or a picker open the panel waits for Ctrl+O. A session's approvals come before its
-questions. Each question offers its options plus **None of the above**. Tab attaches
-a note (including an alternative answer) to an option. Notes are plain text:
-`/commands` and `@path` are not interpreted.
+`openai` uses your ChatGPT login (OAuth) when one is stored and otherwise falls
+back to `OPENAI_API_KEY`. It also falls back to the key when the stored login is
+unusable or cannot be refreshed, and logs a warning.
 
-Enter confirms the highlighted option and moves to the next unanswered question
-after the current one (it does not wrap back to earlier ones). You can go back
-to an answered question and answer it again. When every question has an
-answer, Miso sends them all at once; there is no review step and no skipping.
-Highlighting alone records nothing.
+**Older configs still work.** `provider` plus a bare `model` (and `MISO_PROVIDER`
+with `MISO_MODEL`) give the same provider and model as before. The provider names
+`openai_oauth` and `openai_api_key` are accepted as aliases of `openai`.
+`openai_api_key` no longer means "API key only": a stored ChatGPT login is used
+before `OPENAI_API_KEY`. To use the key instead, run `miso auth logout openai`. A `model` that already starts with
+`openai/` is not doubled. A `model` with no recognised provider prefix and no
+`provider` key is a model for the default provider.
+With a legacy `provider` key in `miso.toml`, `MISO_MODEL` is read as a bare model
+for that provider.
 
-Esc leaves an open note, then dismisses the whole call; Ctrl+C dismisses it at once. On a tab you already answered, the check mark shows the answer that will be sent; the highlight can move without changing it until you press Enter. Dismissing
-sends no partial answers and does not cancel the turn; the assistant gets a declined
-result and continues. If the agent refuses the reply, the panel reopens with the
-error and keeps your answers.
-History shows each answer and note, and marks dismissed and interrupted questions.
-Restarting does not restore unsent answers or reopen unfinished questions.
 
-Limits per call: 10 questions with up to 10 options each; question text 2,000
-characters, option labels 120, descriptions 500, IDs and headers 64. Oversized
-requests return an error so the assistant can shorten or split them.
+`/model` lists the models for the current provider and `/provider` lists the
+providers. `/provider` marks the current one and shows whether each has a
+credential; pick one with a credential, then pick one of its models. Picking a
+provider with no credential closes the picker and shows the error, with what to
+set up, in the Activity Row. Choices apply to the current run and are not written
+to `miso.toml`; the Status Bar shows the full Model ID.
+
+Changing the model within the current provider works at any time. Changing
+provider only works while the assistant is idle (otherwise: "finish or stop the
+current turn first"). If the new provider's credential cannot be resolved the
+switch fails and nothing changes. Running child agents keep the provider they
+launched with. Reasoning from one provider is not replayed to another;
+switching back restores the earlier provider's reasoning.
+
+Reasoning effort has no picker: set `reasoning_effort` or `MISO_REASONING_EFFORT`.
+
+## Shell permission rules
+
+A shell command skips approval when every command in it (split on `|`, `&&`, `||`,
+`;`) matches a rule. Rules come from three places:
+
+- **Defaults:** `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `grep`, `which`, `echo`,
+  `git status`, `git branch`.
+- **`miso.toml`:** `[permissions] shell = [...]`.
+- **Session rules** added with **Run and always allow** or `/permissions`.
+
+A rule is whitespace-separated words with an optional trailing `*` for any further
+arguments (`cargo test *`). **Run and always allow** adds the exact command
+you were shown, never a wildcard; add patterns in `miso.toml` or `/permissions`.
+`read_roots` lists extra directories the agent may read but never write (absolute
+or `~/...`). Rules or roots that no longer parse or exist are skipped with a
+warning in the log.
+
+A command that cannot be fully read, or that names a path outside the workspace,
+always prompts. Git can run hooks from a repository's own config, which the write
+and edit tools can change; `git status` is still a Default (see ADR-0005). This is
+a convenience filter, not a sandbox. Details:
+[ADR-0004](adr/0004-shell-permission-rules.md) and
+[ADR-0005](adr/0005-workspace-boundary-guard.md).
 
 ## Themes
 
