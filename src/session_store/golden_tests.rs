@@ -24,6 +24,7 @@ const DELEGATED_CHILD_SESSION: &str = include_str!("fixtures/delegated_child_ses
 const ROOT_SESSION_WITH_SHELL_RULES: &str =
     include_str!("fixtures/root_session_with_shell_rules.json");
 const ROOT_SESSION_WITH_MODEL: &str = include_str!("fixtures/root_session_with_model.json");
+const ROOT_SESSION_WITH_USAGE: &str = include_str!("fixtures/root_session_with_usage.json");
 
 /// Loads a fixture, deserializes it into `StoredSession`, and asserts that
 /// re-serializing produces the exact same JSON structure (proving a lossless
@@ -403,5 +404,21 @@ fn root_session_with_model_round_trips() {
     assert_eq!(
         reasoning.provider(),
         Some(crate::config::ProviderKind::OpenAi)
+    );
+}
+
+#[test]
+fn root_session_with_usage_round_trips() {
+    let record = assert_round_trips(ROOT_SESSION_WITH_USAGE);
+
+    let usage = record.session.usage();
+    assert_eq!(usage.cost, crate::provider::types::MicroUsd(31_200));
+    assert!(usage.cost_incomplete);
+    assert_eq!(
+        usage.last_call,
+        Some(crate::agent::types::ContextFill {
+            used: 12_900,
+            window: Some(400_000)
+        })
     );
 }

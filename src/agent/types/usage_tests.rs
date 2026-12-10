@@ -106,20 +106,48 @@ fn a_session_without_usage_omits_the_field_and_a_stored_one_without_it_loads_emp
 
 #[test]
 fn the_usage_events_keep_their_logged_shape() {
-    let usage = call(1_200, 300, CallCost::Billed(MicroUsd(420)));
+    let usage = CallUsage {
+        tokens: TokenCounts {
+            input: 1_200,
+            cached: 200,
+            output: 300,
+        },
+        cost: CallCost::Billed(MicroUsd(420)),
+        context: ContextFill {
+            used: 1_500,
+            window: Some(1_000_000),
+        },
+    };
     let mut child = SessionUsage::default();
     child.record(usage);
+    child.record(CallUsage {
+        cost: CallCost::Unknown,
+        ..usage
+    });
 
-    let recorded = serde_json::to_value(SessionEvent::UsageRecorded { usage }).unwrap();
-    let absorbed = serde_json::to_value(SessionEvent::UsageAbsorbed { usage: child }).unwrap();
-
-    assert_eq!(recorded["type"], "UsageRecorded");
     assert_eq!(
-        recorded["usage"]["cost"],
-        serde_json::json!({"Billed": 420})
+        serde_json::to_value(SessionEvent::UsageRecorded { usage }).unwrap(),
+        serde_json::json!({
+            "type": "UsageRecorded",
+            "usage": {
+                "tokens": {"input": 1_200, "cached": 200, "output": 300},
+                "cost": {"Billed": 420},
+                "context": {"used": 1_500, "window": 1_000_000},
+            },
+        })
     );
-    assert_eq!(absorbed["type"], "UsageAbsorbed");
-    assert_eq!(absorbed["usage"]["cost"], 420);
+    assert_eq!(
+        serde_json::to_value(SessionEvent::UsageAbsorbed { usage: child }).unwrap(),
+        serde_json::json!({
+            "type": "UsageAbsorbed",
+            "usage": {
+                "tokens": {"input": 2_400, "cached": 400, "output": 600},
+                "cost": 420,
+                "cost_incomplete": true,
+                "last_call": {"used": 1_500, "window": 1_000_000},
+            },
+        })
+    );
 }
 
 #[test]
