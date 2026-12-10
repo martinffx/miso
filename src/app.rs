@@ -13,7 +13,7 @@ use crate::prompt::{ModeCatalogEntry, PromptModeRegistry};
 use crate::provider::factory::ActiveProvider;
 use crate::skills::SkillCatalog;
 use crate::startup::Startup;
-use crate::ui::realm::{PermissionsOverview, Runtime, StartupSelectionMetadata};
+use crate::ui::realm::{LoadWarning, PermissionsOverview, Runtime, StartupSelectionMetadata};
 use crate::ui::store::AgentStore;
 use crate::ui::theme::UiTheme;
 
@@ -37,6 +37,7 @@ impl MisoApp {
         } = inputs;
         let context = startup.context().clone();
         let modes = prompt_modes.entries();
+        let load_warnings = LoadWarning::collect(prompt_modes.diagnostics(), &context.agents);
         let provider = Arc::new(provider);
         let host = Host::new(HostInputs {
             config,
@@ -62,6 +63,7 @@ impl MisoApp {
                     context.skills.clone(),
                     context.origin.workspace_root(),
                     PermissionsOverview::new(&config.permissions.shell, config_path, read_roots),
+                    load_warnings,
                 ),
             },
             agent,
@@ -129,6 +131,7 @@ fn selection_metadata(
     skills: Arc<SkillCatalog>,
     workspace_root: &Path,
     permissions: PermissionsOverview,
+    load_warnings: Vec<LoadWarning>,
 ) -> StartupSelectionMetadata {
     let current_theme = if config.theme.trim().is_empty() {
         "default".to_string()
@@ -145,6 +148,7 @@ fn selection_metadata(
         current_mode: config.mode.clone(),
         file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
         permissions,
+        load_warnings,
     }
 }
 

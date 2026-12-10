@@ -16,6 +16,37 @@ pub struct StartupSelectionMetadata {
     pub current_mode: String,
     pub file_reference_git_timeout_ms: u64,
     pub permissions: PermissionsOverview,
+    /// Prompt files and agent definitions skipped at startup, shown in the banner.
+    pub load_warnings: Vec<LoadWarning>,
+}
+
+/// A prompt file or agent definition that was skipped at startup, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadWarning {
+    /// What kind of file it was, as the banner names it: `Mode prompt` or `Agent`.
+    pub kind: &'static str,
+    pub path: std::path::PathBuf,
+    pub message: String,
+}
+
+impl LoadWarning {
+    /// The warnings for skipped prompt files, then skipped agent definitions.
+    pub fn collect(
+        prompts: &[crate::prompt::PromptDiagnostic],
+        agents: &crate::agent::definitions::AgentCatalog,
+    ) -> Vec<Self> {
+        let prompts = prompts.iter().map(|d| Self {
+            kind: "Mode prompt",
+            path: d.path.clone(),
+            message: d.message.clone(),
+        });
+        let agents = agents.diagnostics().iter().map(|d| Self {
+            kind: "Agent",
+            path: d.path.clone(),
+            message: d.message.clone(),
+        });
+        prompts.chain(agents).collect()
+    }
 }
 
 impl Default for StartupSelectionMetadata {
@@ -33,6 +64,7 @@ impl Default for StartupSelectionMetadata {
             current_mode: "code".to_string(),
             file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
             permissions: PermissionsOverview::default(),
+            load_warnings: Vec::new(),
         }
     }
 }

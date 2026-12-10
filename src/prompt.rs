@@ -74,15 +74,25 @@ impl PromptMode {
     }
 }
 
+/// A prompt file that was skipped, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+pub struct PromptDiagnostic {
+    pub path: std::path::PathBuf,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptModeRegistry {
     modes: Vec<PromptMode>,
+    diagnostics: Vec<PromptDiagnostic>,
 }
 
 impl PromptModeRegistry {
     pub fn built_in() -> Self {
         Self {
             modes: built_in_modes(),
+            diagnostics: Vec::new(),
         }
     }
 
@@ -103,7 +113,20 @@ impl PromptModeRegistry {
 
         let mut modes = vec![code, plan];
         modes.extend(configured_modes.into_values());
-        Self { modes }
+        Self {
+            modes,
+            diagnostics: Vec::new(),
+        }
+    }
+
+    /// The prompt files skipped while loading this registry.
+    pub fn with_diagnostics(mut self, diagnostics: Vec<PromptDiagnostic>) -> Self {
+        self.diagnostics = diagnostics;
+        self
+    }
+
+    pub fn diagnostics(&self) -> &[PromptDiagnostic] {
+        &self.diagnostics
     }
 
     pub fn modes(&self) -> &[PromptMode] {

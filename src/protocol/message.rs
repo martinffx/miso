@@ -229,6 +229,9 @@ pub struct Catalogs {
     pub skills: SkillCatalog,
     pub agents: AgentCatalog,
     pub modes: Vec<ModeCatalogEntry>,
+    /// The prompt files the daemon skipped, for the banner.
+    #[serde(default)]
+    pub mode_diagnostics: Vec<crate::prompt::PromptDiagnostic>,
     pub permissions: PermissionsOverview,
     /// The Model a Session starts with when it stores none; its provider is the Provider Profile.
     pub model: ModelId,
@@ -241,6 +244,7 @@ impl Default for Catalogs {
             skills: SkillCatalog::default(),
             agents: AgentCatalog::default(),
             modes: crate::prompt::PromptModeRegistry::built_in().entries(),
+            mode_diagnostics: Vec::new(),
             permissions: PermissionsOverview::default(),
             model: crate::config::Config::default().model,
         }

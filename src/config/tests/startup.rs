@@ -137,31 +137,33 @@ fn removed_modes_config_returns_prompt_file_guidance() {
 
 #[cfg(unix)]
 #[test]
-fn symlink_prompt_paths_must_stay_within_prompts_directory() {
+fn a_symlinked_prompt_file_outside_the_prompts_directory_loads() {
     let tempdir = tempfile::tempdir().unwrap();
     let config_path = tempdir.path().join("miso.toml");
     let prompts_dir = tempdir.path().join("prompts");
     std::fs::create_dir(&prompts_dir).unwrap();
-    std::fs::write(tempdir.path().join("outside.md"), "outside prompt").unwrap();
+    std::fs::write(
+        tempdir.path().join("outside.md"),
+        "# Review\n\nreview prompt",
+    )
+    .unwrap();
     std::os::unix::fs::symlink(
         tempdir.path().join("outside.md"),
         prompts_dir.join("review.md"),
     )
     .unwrap();
 
-    let config = Config::default();
+    let registry = Config::default()
+        .load_prompt_mode_registry(&config_path)
+        .unwrap();
 
-    let err = config.load_prompt_mode_registry(&config_path).unwrap_err();
-
-    assert_eq!(
-        err.to_string(),
-        "prompt file for mode 'review' must stay within the prompts directory"
-    );
+    assert_eq!(registry.get("review").unwrap().label(), "Review");
+    assert!(registry.diagnostics().is_empty());
 }
 
 #[cfg(unix)]
 #[test]
-fn prompt_directory_must_not_be_a_symlink() {
+fn a_symlinked_prompts_directory_loads() {
     let tempdir = tempfile::tempdir().unwrap();
     let config_path = tempdir.path().join("miso.toml");
     let outside_dir = tempdir.path().join("outside-prompts");
@@ -169,12 +171,63 @@ fn prompt_directory_must_not_be_a_symlink() {
     std::fs::write(outside_dir.join("review.md"), "# Review\n\nreview prompt").unwrap();
     std::os::unix::fs::symlink(&outside_dir, tempdir.path().join("prompts")).unwrap();
 
-    let err = Config::default()
+    let registry = Config::default()
         .load_prompt_mode_registry(&config_path)
-        .unwrap_err();
+        .unwrap();
 
-    assert!(err.to_string().contains("prompt directory"));
-    assert!(err.to_string().contains("must not be a symlink"));
+    assert_eq!(registry.get("review").unwrap().label(), "Review");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_prompt_file_is_skipped_and_reported() {
+    let tempdir = tempfile::tempdir().unwrap();
+    let config_path = tempdir.path().join("miso.toml");
+    let prompts_dir = tempdir.path().join("prompts");
+    std::fs::create_dir(&prompts_dir).unwrap();
+    std::fs::write(prompts_dir.join("review.md"), "# Review\n\nreview prompt").unwrap();
+    std::os::unix::fs::symlink(
+        tempdir.path().join("missing.md"),
+        prompts_dir.join("broken.md"),
+    )
+    .unwrap();
+
+    let registry = Config::default()
+        .load_prompt_mode_registry(&config_path)
+        .unwrap();
+
+    assert!(registry.get("review").is_some());
+    assert!(registry.get("broken").is_none());
+    assert_eq!(registry.diagnostics().len(), 1);
+    assert_eq!(
+        registry.diagnostics()[0].path,
+        prompts_dir.join("broken.md")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_startup_mode_whose_prompt_file_was_skipped_fails_startup() {
+    let tempdir = tempfile::tempdir().unwrap();
+    let config_path = tempdir.path().join("miso.toml");
+    let prompts_dir = tempdir.path().join("prompts");
+    std::fs::create_dir(&prompts_dir).unwrap();
+    std::os::unix::fs::symlink(
+        tempdir.path().join("missing.md"),
+        prompts_dir.join("review.md"),
+    )
+    .unwrap();
+    let config = Config {
+        mode: "review".to_string(),
+        ..Config::default()
+    };
+
+    let err = config.load_prompt_mode_registry(&config_path).unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "unsupported mode 'review'; configured modes: code, plan"
+    );
 }
 
 #[test]

@@ -24,6 +24,7 @@ use crate::client::{Client, DetachedDaemon, Inbound, Seated};
 use crate::config::Config;
 use crate::project::ClientEnv;
 use crate::protocol::{Catalogs, ClientMessage, OpenParams, OpenStart, Snapshot};
+use crate::ui::realm::LoadWarning;
 use crate::ui::store::AgentStore;
 use crate::ui::store::agent::remote::DaemonConnection;
 use crate::ui::theme::UiTheme;
@@ -92,6 +93,7 @@ impl ClientApp {
             skills,
             agents,
             modes,
+            mode_diagnostics,
             permissions,
             model,
         } = *opened.catalogs;
@@ -108,6 +110,7 @@ impl ClientApp {
             Arc::new(skills),
             opened.origin.workspace_root(),
             permissions,
+            LoadWarning::collect(&mode_diagnostics, &agents),
         );
         let ended = Ended::default();
         let link = Link {

@@ -12,7 +12,7 @@ mod submit;
 mod terminal;
 pub(crate) mod types;
 
-pub use run::{PermissionsOverview, Runtime, StartupSelectionMetadata};
+pub use run::{LoadWarning, PermissionsOverview, Runtime, StartupSelectionMetadata};
 pub use slash::ModeCatalogEntry;
 pub use terminal::restore_terminal_modes;
 pub use types::AgentCommandSink;

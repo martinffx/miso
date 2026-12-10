@@ -1,7 +1,8 @@
 //! The startup banner: the Miso logo beside the selection details, the unsandboxed warning
-//! and any Skill diagnostics, as lines for terminal history.
+//! and any skipped Skill, Mode prompt or agent definition, as lines for terminal history.
 
 use crate::skills::SkillCatalog;
+use crate::ui::realm::LoadWarning;
 use crate::ui::views::text::SafeText;
 use ratatui::text::Line;
 
@@ -14,6 +15,7 @@ pub(crate) fn lines(
     cwd: &str,
     theme: &str,
     skills: &SkillCatalog,
+    load_warnings: &[LoadWarning],
 ) -> Vec<Line<'static>> {
     const BANNER_ART: [&str; 6] = [
         "███╗   ███╗██╗███████╗ ██████╗",
@@ -56,6 +58,18 @@ pub(crate) fn lines(
             .to_string(),
         )
     }));
+    lines.extend(load_warnings.iter().map(|warning| {
+        Line::from(
+            SafeText::from_raw(&format!(
+                "{} {}: {}",
+                warning.kind,
+                warning.path.display(),
+                warning.message
+            ))
+            .as_str()
+            .to_string(),
+        )
+    }));
     lines.insert(0, Line::default());
     lines.push(Line::default());
     lines
@@ -73,7 +87,7 @@ mod tests {
             &[("broken", "name: wrong\n")],
         );
 
-        let text: Vec<String> = lines("openai", "gpt", ".", "default", &skills)
+        let text: Vec<String> = lines("openai", "gpt", ".", "default", &skills, &[])
             .iter()
             .map(|line| {
                 line.spans
@@ -86,6 +100,50 @@ mod tests {
         assert!(
             text.iter()
                 .any(|line| line.contains("Skill") && line.contains("broken")),
+            "{text:?}"
+        );
+    }
+
+    #[test]
+    fn skipped_prompt_files_and_agent_definitions_are_named_in_the_banner() {
+        let warnings = [
+            LoadWarning {
+                kind: "Mode prompt",
+                path: "prompts/broken.md".into(),
+                message: "unreadable".into(),
+            },
+            LoadWarning {
+                kind: "Agent",
+                path: "agents/bad.md".into(),
+                message: "unknown field `model_name`".into(),
+            },
+        ];
+
+        let text: Vec<String> = lines(
+            "openai",
+            "gpt",
+            ".",
+            "default",
+            &SkillCatalog::default(),
+            &warnings,
+        )
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        })
+        .collect();
+
+        assert!(
+            text.iter()
+                .any(|line| line == "Mode prompt prompts/broken.md: unreadable"),
+            "{text:?}"
+        );
+        assert!(
+            text.iter()
+                .any(|line| line.starts_with("Agent agents/bad.md: unknown field")),
             "{text:?}"
         );
     }
