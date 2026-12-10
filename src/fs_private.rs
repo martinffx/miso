@@ -80,9 +80,15 @@ pub(crate) fn reject_symlink(path: &Path) -> io::Result<()> {
     }
 }
 
+/// An XDG base directory value, only when it is absolute; an empty or relative one is ignored, as
+/// the XDG spec says.
+fn absolute(path: Option<PathBuf>) -> Option<PathBuf> {
+    path.filter(|path| path.is_absolute())
+}
+
 /// Miso's state directory: `$XDG_STATE_HOME/miso`, else `~/.local/state/miso`. Holds the log.
 pub(crate) fn state_dir_from(xdg_state_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
-    xdg_state_home
+    absolute(xdg_state_home)
         .or_else(|| home.map(|home| home.join(".local").join("state")))
         .unwrap_or_else(|| PathBuf::from(".local/state"))
         .join("miso")
@@ -90,7 +96,7 @@ pub(crate) fn state_dir_from(xdg_state_home: Option<PathBuf>, home: Option<PathB
 
 /// Miso's cache directory: `$XDG_CACHE_HOME/miso`, else `~/.cache/miso`. Holds the Model Catalog.
 pub(crate) fn cache_dir_from(xdg_cache_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
-    xdg_cache_home
+    absolute(xdg_cache_home)
         .or_else(|| home.map(|home| home.join(".cache")))
         .unwrap_or_else(|| PathBuf::from(".cache"))
         .join("miso")
@@ -112,7 +118,6 @@ fn runtime_dir_from(
     xdg_state_home: Option<PathBuf>,
     home: Option<PathBuf>,
 ) -> PathBuf {
-    let absolute = |path: Option<PathBuf>| path.filter(|path| path.is_absolute());
     match absolute(xdg_runtime_dir) {
         Some(runtime) => runtime.join("miso"),
         None => state_dir_from(absolute(xdg_state_home), home),
@@ -133,6 +138,23 @@ mod tests {
     fn cache_dir_falls_back_to_home_cache() {
         let path = cache_dir_from(None, Some("/Users/tester".into()));
         assert_eq!(path, PathBuf::from("/Users/tester/.cache/miso"));
+    }
+
+    #[test]
+    fn empty_or_relative_xdg_state_and_cache_homes_fall_back_to_home() {
+        let home = Some(PathBuf::from("/Users/tester"));
+        for bad in ["", "relative/dir"] {
+            assert_eq!(
+                state_dir_from(Some(bad.into()), home.clone()),
+                PathBuf::from("/Users/tester/.local/state/miso"),
+                "state {bad:?}"
+            );
+            assert_eq!(
+                cache_dir_from(Some(bad.into()), home.clone()),
+                PathBuf::from("/Users/tester/.cache/miso"),
+                "cache {bad:?}"
+            );
+        }
     }
 
     #[test]
