@@ -25,6 +25,7 @@ mod tool_deciders;
 mod tool_item;
 mod tool_lifecycle;
 mod turn_header;
+mod usage;
 mod user_turn;
 
 pub(crate) use delegation::SessionKind;
@@ -49,6 +50,7 @@ pub(crate) use live::LiveChange;
 pub use live::LiveState;
 pub use settings::{CallSettings, Effort};
 pub use text::Text;
+pub use usage::{CallCost, CallUsage, ContextFill, SessionUsage};
 pub(crate) use user_turn::Accumulation;
 pub use user_turn::{
     RestoredUserTurn, SkillRequest, UserItem, UserMessage, UserTurn, UserTurnStatus,
