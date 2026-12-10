@@ -279,6 +279,10 @@ fn the_banner_and_pickers_show_the_daemons_catalogs_for_the_session() {
             &crate::config::ToolLimits::default(),
         ),
         modes: vec![crate::prompt::ModeCatalogEntry::new("audit", "Audit")],
+        mode_diagnostics: vec![crate::prompt::PromptDiagnostic {
+            path: "/daemon/prompts/broken.md".into(),
+            message: "unreadable".into(),
+        }],
         permissions: crate::agent::shell_permissions::PermissionsOverview::new(
             &["cargo test *".to_owned()],
             "/daemon/miso.toml".into(),
@@ -308,6 +312,12 @@ fn the_banner_and_pickers_show_the_daemons_catalogs_for_the_session() {
         [PathBuf::from("/daemon/data")]
     );
     assert!(app.ui.catalog.get("auditor").is_some());
+    assert_eq!(shown.load_warnings.len(), 1);
+    assert_eq!(shown.load_warnings[0].kind, "Mode prompt");
+    assert_eq!(
+        shown.load_warnings[0].path,
+        PathBuf::from("/daemon/prompts/broken.md")
+    );
 }
 
 #[test]

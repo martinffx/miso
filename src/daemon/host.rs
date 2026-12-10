@@ -87,6 +87,7 @@ impl Host {
             skills: (*context.skills).clone(),
             agents: (*context.agents).clone(),
             modes: self.prompt_modes.entries(),
+            mode_diagnostics: self.prompt_modes.diagnostics().to_vec(),
             permissions: crate::agent::shell_permissions::PermissionsOverview::new(
                 &state.saved.shell_rules,
                 state.path.to_path_buf(),

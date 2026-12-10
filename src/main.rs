@@ -261,6 +261,10 @@ fn run() -> std::io::Result<()> {
     } else {
         tracing::info!(config_path = %config_path.display(), "loaded config");
     }
+    for diagnostic in startup_config.prompt_modes.diagnostics() {
+        tracing::warn!(prompt_file = %diagnostic.path.display(), warning = %diagnostic.message,
+            "skipped prompt file");
+    }
     match command {
         miso::cli::Command::Run => {}
         miso::cli::Command::Continue => {}

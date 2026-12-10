@@ -10,7 +10,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub use self::startup::{PermissionsOverview, StartupSelectionMetadata};
+pub use self::startup::{LoadWarning, PermissionsOverview, StartupSelectionMetadata};
 use super::app;
 use super::steps;
 use crate::agent::types::Session;
@@ -388,6 +388,7 @@ impl<T: MisoTerminal> Runtime<T> {
             &metadata.current_working_directory,
             &metadata.current_theme,
             &metadata.skills,
+            &metadata.load_warnings,
         );
         if let Err(err) = terminal.insert_history(lines) {
             tracing::warn!(error = %err, "failed to insert startup banner into terminal history");

@@ -1,5 +1,7 @@
 use crate::agent::types::Effort;
-use crate::prompt::{CODE_MODE_ID, PromptMode, PromptModeRegistry, label_from_prompt_body};
+use crate::prompt::{
+    CODE_MODE_ID, PromptDiagnostic, PromptMode, PromptModeRegistry, label_from_prompt_body,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::num::NonZeroUsize;
@@ -665,22 +667,15 @@ impl Config {
         Ok(())
     }
 
+    /// Loads the configured Modes. A prompt file that cannot be read or is invalid is skipped and
+    /// reported; only a `mode` naming a Mode that did not load fails.
     pub fn load_prompt_mode_registry(
         &self,
         config_path: &Path,
     ) -> Result<PromptModeRegistry, ConfigError> {
-        let mut configured = Vec::new();
-        for path in prompt_file_paths(config_path)? {
-            let mode_id = mode_id_from_prompt_path(&path)?;
-            let body = read_prompt_file(config_path, &mode_id, &path)?;
-            let label = label_from_prompt_body(&body).unwrap_or_else(|| mode_id.clone());
-            configured.push(
-                PromptMode::new(mode_id, label, body)
-                    .map_err(|err| ConfigError::Validation(err.to_string()))?,
-            );
-        }
-
-        let registry = PromptModeRegistry::with_configured(configured);
+        let (configured, diagnostics) = load_prompt_modes(&prompt_dir(config_path));
+        let registry =
+            PromptModeRegistry::with_configured(configured).with_diagnostics(diagnostics);
         if registry.get(&self.mode).is_none() {
             let supported_modes: Vec<&str> = registry.modes().iter().map(PromptMode::id).collect();
             return Err(ConfigError::Validation(format!(
@@ -694,34 +689,54 @@ impl Config {
     }
 }
 
-fn prompt_file_paths(config_path: &Path) -> Result<Vec<PathBuf>, ConfigError> {
-    let prompt_dir = prompt_dir(config_path);
-    if !prompt_dir.exists() {
-        return Ok(Vec::new());
-    }
-
-    let metadata = fs::symlink_metadata(&prompt_dir)
-        .map_err(|err| ConfigError::PromptReadError(prompt_dir.clone(), err))?;
-    if metadata.file_type().is_symlink() {
-        return Err(ConfigError::Validation(format!(
-            "prompt directory {} must not be a symlink",
-            prompt_dir.display()
-        )));
-    }
-
+/// Every direct `.md` file in `prompt_dir`, following symlinks like the personal `agents/`
+/// directory: it is the user's own config, often managed from elsewhere.
+fn load_prompt_modes(prompt_dir: &Path) -> (Vec<PromptMode>, Vec<PromptDiagnostic>) {
+    let mut diagnostics = Vec::new();
+    let entries = match fs::read_dir(prompt_dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), diagnostics),
+        Err(err) => {
+            diagnostics.push(PromptDiagnostic {
+                path: prompt_dir.to_path_buf(),
+                message: err.to_string(),
+            });
+            return (Vec::new(), diagnostics);
+        }
+    };
     let mut paths = Vec::new();
-    for entry in fs::read_dir(&prompt_dir)
-        .map_err(|err| ConfigError::PromptReadError(prompt_dir.clone(), err))?
-    {
-        let path = entry
-            .map_err(|err| ConfigError::PromptReadError(prompt_dir.clone(), err))?
-            .path();
-        if path.extension().and_then(|extension| extension.to_str()) == Some("md") {
-            paths.push(path);
+    for entry in entries {
+        match entry {
+            Ok(entry) => paths.push(entry.path()),
+            Err(err) => diagnostics.push(PromptDiagnostic {
+                path: prompt_dir.to_path_buf(),
+                message: err.to_string(),
+            }),
         }
     }
+    paths.retain(|path| path.extension().is_some_and(|ext| ext == "md") && !path.is_dir());
     paths.sort();
-    Ok(paths)
+
+    let mut modes = Vec::new();
+    for path in paths {
+        match load_prompt_mode(&path) {
+            Ok(mode) => modes.push(mode),
+            Err(message) => diagnostics.push(PromptDiagnostic { path, message }),
+        }
+    }
+    (modes, diagnostics)
+}
+
+fn load_prompt_mode(path: &Path) -> Result<PromptMode, String> {
+    let mode_id = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.trim().is_empty())
+        .ok_or("prompt file must have a non-empty UTF-8 filename stem")?
+        .to_string();
+    let body = fs::read_to_string(path).map_err(|err| err.to_string())?;
+    let label = label_from_prompt_body(&body).unwrap_or_else(|| mode_id.clone());
+    PromptMode::new(mode_id, label, body).map_err(|err| err.to_string())
 }
 
 fn prompt_dir(config_path: &Path) -> PathBuf {
@@ -729,42 +744,6 @@ fn prompt_dir(config_path: &Path) -> PathBuf {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("prompts")
-}
-
-fn mode_id_from_prompt_path(path: &Path) -> Result<String, ConfigError> {
-    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-        return Err(ConfigError::Validation(format!(
-            "prompt file {} must have a UTF-8 filename stem",
-            path.display()
-        )));
-    };
-
-    if stem.trim().is_empty() {
-        return Err(ConfigError::Validation(format!(
-            "prompt file {} must not have an empty filename stem",
-            path.display()
-        )));
-    }
-
-    Ok(stem.to_string())
-}
-
-fn read_prompt_file(config_path: &Path, mode_id: &str, path: &Path) -> Result<String, ConfigError> {
-    let prompt_dir = prompt_dir(config_path);
-    let canonical_prompt_dir = prompt_dir
-        .canonicalize()
-        .map_err(|err| ConfigError::PromptReadError(prompt_dir, err))?;
-    let canonical_path = path
-        .canonicalize()
-        .map_err(|err| ConfigError::PromptReadError(path.to_path_buf(), err))?;
-    if !canonical_path.starts_with(canonical_prompt_dir) {
-        return Err(ConfigError::Validation(format!(
-            "prompt file for mode '{mode_id}' must stay within the prompts directory"
-        )));
-    }
-
-    std::fs::read_to_string(canonical_path)
-        .map_err(|err| ConfigError::PromptReadError(path.to_path_buf(), err))
 }
 
 fn reject_removed_keys(table: &toml::Table) -> Result<(), ConfigError> {
@@ -887,7 +866,6 @@ fn log_path_from(xdg_state_home: Option<PathBuf>, home: Option<PathBuf>) -> Path
 pub enum ConfigError {
     ReadError(std::path::PathBuf, std::io::Error),
     WriteError(std::path::PathBuf, std::io::Error),
-    PromptReadError(std::path::PathBuf, std::io::Error),
     ParseError(std::path::PathBuf, Box<dyn std::error::Error + Send + Sync>),
     Validation(String),
 }
@@ -900,9 +878,6 @@ impl std::fmt::Display for ConfigError {
             }
             ConfigError::WriteError(path, e) => {
                 write!(f, "Failed to write config file {}: {}", path.display(), e)
-            }
-            ConfigError::PromptReadError(path, e) => {
-                write!(f, "Failed to read prompt file {}: {}", path.display(), e)
             }
             ConfigError::ParseError(path, e) => {
                 write!(f, "Failed to parse config file {}: {}", path.display(), e)
