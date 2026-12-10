@@ -93,6 +93,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                 subagents: Some(children),
                 ..LoopWiring::default()
             },
+            settings: CallSettings::on_openai(),
             ..LoopConfig::new(
                 input,
                 DeliveryProvider(calls),

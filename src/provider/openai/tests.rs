@@ -75,7 +75,7 @@ fn provider_build_request_maps_prompt_turns() {
             content: "hi".to_string(),
         },
     ];
-    let settings = CallSettings::default();
+    let settings = CallSettings::with_model("openai/gpt-6.1-sol".parse().unwrap());
     let request = build_request(&prompt, &settings, OpenAiBackend::PublicApi);
 
     assert_eq!(request.input.len(), 3);

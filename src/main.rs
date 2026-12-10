@@ -628,9 +628,20 @@ mod tests {
         assert_eq!(settings.reasoning_effort, Some(Effort::High));
     }
 
+    /// The default config started on OpenAI, whose credentials these tests resolve.
+    fn openai_config() -> Config {
+        Config {
+            model: miso::config::ModelId::from_legacy(
+                miso::config::ProviderKind::OpenAi,
+                "gpt-6.2-sol",
+            ),
+            ..Config::default()
+        }
+    }
+
     #[tokio::test]
     async fn fail_fast_config_and_auth_errors_stop_before_tui_initialization() {
-        let config = Config::default();
+        let config = openai_config();
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
@@ -649,7 +660,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_reports_clock_errors_without_panicking() {
-        let config = Config::default();
+        let config = openai_config();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
         let mut auth_store = AuthStore::default();

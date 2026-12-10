@@ -25,7 +25,7 @@ fn each_env_override_locks_its_key_with_its_value() {
             "MISO_PROVIDER",
             "openrouter",
             SettingKey::Model,
-            "openrouter/openai/gpt-6.1-sol",
+            "openrouter/deepseek/deepseek-v4.1-flash-1017",
         ),
         ("MISO_LOG_LEVEL", "debug", SettingKey::LogLevel, "debug"),
         ("RUST_LOG", "miso=trace", SettingKey::LogLevel, "miso=trace"),

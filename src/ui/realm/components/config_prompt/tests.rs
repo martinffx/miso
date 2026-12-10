@@ -17,7 +17,11 @@ struct Rig {
 }
 
 fn state(mutate: impl FnOnce(&mut ConfigState)) -> ConfigState {
-    let mut state = ConfigState::for_test(BTreeMap::new(), Path::new("/cfg/miso.toml"));
+    let mut state = ConfigState::for_test_on(
+        crate::config::Config::on_openai().model,
+        BTreeMap::new(),
+        Path::new("/cfg/miso.toml"),
+    );
     mutate(&mut state);
     state
 }
@@ -277,7 +281,7 @@ fn provider_then_model_saves_the_pair() {
     assert!(shows(&screen, "openrouter models"), "{}", screen.join("\n"));
     assert!(shows(&screen, "anthropic/claude-opus-5.5"));
 
-    down(&mut rig, 2);
+    down(&mut rig, 3);
     rig.tap(Key::Enter);
     let expected: ModelId = "openrouter/anthropic/claude-opus-5.5".parse().unwrap();
     assert_eq!(rig.sent(), vec![Setting::Model(expected)]);
@@ -309,7 +313,8 @@ fn a_locked_row_cannot_be_opened_and_the_banner_names_the_variable() {
             value: "openrouter/anthropic/claude-opus-5-5".into(),
         },
     )]);
-    let mut rig = rig(Some(ConfigState::for_test(
+    let mut rig = rig(Some(ConfigState::for_test_on(
+        crate::config::Config::on_openai().model,
         locks,
         Path::new("/cfg/miso.toml"),
     )));

@@ -22,7 +22,11 @@ impl LiveFixture {
         let project =
             crate::project::Project::from_cwd(std::path::Path::new("/tmp/projects/miso")).unwrap();
         let store = crate::session_store::SessionStore::for_test(dir.path().into(), project);
-        let (live, view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+        let (mut live, view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+        // Pin the starting provider: the UI tests that pick models assume the OpenAI one.
+        let mut session = live.session().clone();
+        crate::agent::types::apply_model(&mut session, crate::config::Config::on_openai().model);
+        live.publish_for_test(&session);
         Self {
             live,
             view,

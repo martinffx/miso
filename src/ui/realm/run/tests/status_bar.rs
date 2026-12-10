@@ -63,7 +63,7 @@ fn model_switch_updates_the_status_bar() {
     send_key(&mut model, tuirealm::event::Key::Up);
     send_key(&mut model, tuirealm::event::Key::Enter);
 
-    assert_eq!(status_text(&model), "  Model: openai/gpt-5.6-luna   ⎇ main");
+    assert_eq!(status_text(&model), "  Model: openai/gpt-6-luna   ⎇ main");
 }
 
 #[test]

@@ -79,7 +79,7 @@ fn shared_request_builder_maps_prompt_turns() {
             },
         ],
     );
-    let settings = CallSettings::default();
+    let settings = CallSettings::with_model("openai/gpt-6.1-sol".parse().unwrap());
     let request = build_request(&prompt, &settings, test_policy());
 
     assert_eq!(request.input.len(), 3);

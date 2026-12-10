@@ -265,10 +265,14 @@ impl Fixture {
             OpenAiProvider::for_api_key_at(SecretValue::from("sk-test"), model.uri()).unwrap(),
         ));
         let host = Host::new(HostInputs {
-            config: &Config::default(),
+            config: &Config::on_openai(),
             prompt_modes: PromptModeRegistry::built_in(),
             auth_path: tmp.path().join("auth.json"),
-            config_state: ConfigState::for_test(env_locks, &config_path),
+            config_state: ConfigState::for_test_on(
+                Config::on_openai().model,
+                env_locks,
+                &config_path,
+            ),
             provider,
         });
         let registry = SessionRegistry::new(

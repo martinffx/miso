@@ -138,8 +138,14 @@ fn provider_without_model_keeps_the_default_model_for_that_provider() {
     let config: Config = toml::from_str("provider = \"openrouter\"").unwrap();
     assert_eq!(
         config.model,
-        ModelId::from_legacy(ProviderKind::OpenRouter, "openai/gpt-6.1-sol")
+        ModelId::from_legacy(
+            ProviderKind::OpenRouter,
+            "deepseek/deepseek-v4.1-flash-1017"
+        )
     );
+
+    let config: Config = toml::from_str("provider = \"openai\"").unwrap();
+    assert_eq!(config.model.to_string(), "openai/gpt-6.2-sol");
 }
 
 #[test]
@@ -188,7 +194,7 @@ fn env_model_does_not_flip_a_file_configured_provider() {
 fn env_provider_alone_keeps_the_default_model_string() {
     let config = load_with_env("", &[("MISO_PROVIDER", OPENROUTER_PROVIDER)]).unwrap();
     assert_eq!(config.model.provider(), ProviderKind::OpenRouter);
-    assert_eq!(config.model.model(), "openai/gpt-6.1-sol");
+    assert_eq!(config.model.model(), "deepseek/deepseek-v4.1-flash-1017");
 }
 
 #[test]

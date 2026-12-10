@@ -19,6 +19,13 @@ impl Default for CallSettings {
 }
 
 impl CallSettings {
+    /// Default settings started on the OpenAI provider, for tests that depend on the starting
+    /// provider rather than on the built-in default.
+    #[cfg(test)]
+    pub(crate) fn on_openai() -> Self {
+        Self::with_model(Config::on_openai().model)
+    }
+
     pub fn with_model(model: ModelId) -> Self {
         Self {
             model,

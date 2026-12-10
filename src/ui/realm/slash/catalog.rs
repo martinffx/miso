@@ -128,10 +128,10 @@ mod tests {
     use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
 
     #[test]
-    fn openai_profiles_include_gpt_6_1_sol() {
+    fn openai_profiles_include_gpt_6_2_sol() {
         for provider in [OPENAI_OAUTH_PROVIDER, OPENAI_API_KEY_PROVIDER] {
-            let models = model_catalog(provider, "openai/gpt-6.1-sol");
-            assert!(models.iter().any(|item| item.value == "openai/gpt-6.1-sol"));
+            let models = model_catalog(provider, "openai/gpt-6.2-sol");
+            assert!(models.iter().any(|item| item.value == "openai/gpt-6.2-sol"));
         }
     }
 
@@ -251,7 +251,7 @@ mod tests {
 
         let openrouter = ModelId::from_legacy(ProviderKind::OpenRouter, "moonshotai/kimi-k2.6");
         for (configured, expected) in [
-            (Config::default().model, "openai/gpt-6.1-sol"),
+            (Config::default().model, "deepseek/deepseek-v4.1-flash-1017"),
             (openrouter, "moonshotai/kimi-k2.6"),
         ] {
             let current = picker_model_name(&configured);

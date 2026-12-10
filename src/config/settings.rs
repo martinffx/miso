@@ -2,8 +2,8 @@
 //! environment overrides) and the Env Locks that record which overrides are in force.
 
 use super::{
-    AgentsConfig, DEFAULT_MODEL, ModelId, ProviderKind, ToolLimits, default_log_level,
-    default_mode, effective_log_filter, resolve_model,
+    AgentsConfig, ModelId, ProviderKind, ToolLimits, default_log_level, default_mode,
+    effective_log_filter, resolve_model,
 };
 use crate::agent::types::Effort;
 use crate::identity::Same;
@@ -177,12 +177,9 @@ impl SavedDefaults {
     pub(super) fn from_file(table: &toml::Table) -> Self {
         let text = |key: &str| table.get(key).and_then(toml::Value::as_str);
         let provider = text("provider").and_then(|raw| ProviderKind::parse(raw).ok());
-        let model = resolve_model(
-            provider,
-            ProviderKind::default(),
-            text("model").unwrap_or(DEFAULT_MODEL),
-        )
-        .unwrap_or_else(|_| super::default_model());
+        let model = text("model")
+            .and_then(|model| resolve_model(provider, ProviderKind::default(), model).ok())
+            .unwrap_or_else(|| super::default_model_for(provider));
         let max_concurrent = table
             .get("agents")
             .and_then(|agents| agents.get("max_concurrent"))
@@ -303,9 +300,18 @@ impl ConfigState {
 impl ConfigState {
     /// Default Saved Defaults for tests, saving to `path`.
     pub(crate) fn for_test(env_locks: BTreeMap<SettingKey, EnvLock>, path: &Path) -> Self {
+        Self::for_test_on(super::Config::default().model, env_locks, path)
+    }
+
+    /// Like `for_test`, with `model` as the saved model.
+    pub(crate) fn for_test_on(
+        model: ModelId,
+        env_locks: BTreeMap<SettingKey, EnvLock>,
+        path: &Path,
+    ) -> Self {
         let saved = SavedDefaults {
             theme: "default".into(),
-            model: super::Config::default().model,
+            model,
             mode: "code".into(),
             reasoning_effort: None,
             log_level: "info".into(),

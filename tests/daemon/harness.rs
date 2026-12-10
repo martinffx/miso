@@ -54,6 +54,14 @@ impl Home {
         std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).expect("chmod");
         let state = make("state");
         let config = make("config");
+        // The harness holds an OpenAI key, so pin the model to that provider rather than inherit
+        // the built-in default.
+        std::fs::create_dir(config.join("miso")).expect("create config dir");
+        std::fs::write(
+            config.join("miso").join("miso.toml"),
+            "model = \"openai/gpt-6.2-sol\"\n",
+        )
+        .expect("write miso.toml");
         let home = make("home");
         let workspace = make("work");
         Self {
