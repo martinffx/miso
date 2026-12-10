@@ -239,12 +239,11 @@ imports Agent types.
   for tests.
 - **Handle.** `ModelCatalog` is a cheap clone over `Arc<RwLock<Option<Arc<Catalog>>>>`
   with `lookup(&ModelId) -> Option<ModelInfo>`, `empty()` and `loaded(Catalog)`.
-  One handle is created per process at the real entry points in `src/main.rs`
-  (`run_app` and the daemon branch), which also spawn its refresh once, at
-  startup only; a long-lived daemon keeps the catalog it loaded until
+  One handle is created per process at the real entry point in `src/main.rs`
+  (the daemon branch), which also spawns its refresh once, at startup only; a long-lived daemon keeps the catalog it loaded until
   `/restart`. The handle reaches the Host through `HostInputs` and every loop
   through `LoopWiring.models`; child loops receive the same handle.
-  `MisoApp::new` and `Host::new` never fetch, so tests pass
+  `Host::new` never fetches, so tests pass
   `ModelCatalog::empty()` and never touch the network or the real cache.
 
 ### Provider (`src/provider/`)
@@ -311,7 +310,7 @@ imports Agent types.
 | `src/agent/types/event.rs` (775) | `UsageRecorded`, `UsageAbsorbed` and their folds |
 | `src/agent/types/session_deciders.rs` (304) | `record_usage`; `import_child_result` absorbs |
 | `src/ui/views/footer.rs` (249), `src/ui/views/status_bar.rs`, `src/ui/realm/components/status_bar.rs` (253) | Props, segment, formatting |
-| `src/main.rs` | Create the `ModelCatalog` and spawn its refresh in `run_app` and the daemon branch |
+| `src/main.rs` | Create the `ModelCatalog` and spawn its refresh in the daemon branch |
 | `src/daemon/host.rs` | `HostInputs` carries the handle into `LoopWiring` |
 | `src/fs_private.rs` | `cache_dir_from` helper |
 
