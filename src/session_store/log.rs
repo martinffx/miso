@@ -937,3 +937,7 @@ pub fn seed_record(store: &super::SessionStore, record: &super::StoredSession) {
 #[cfg(test)]
 #[path = "log_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "log_usage_tests.rs"]
+mod usage_tests;

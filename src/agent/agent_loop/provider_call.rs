@@ -309,8 +309,7 @@ impl ProviderCall {
         let CallPhase::Streaming { tools, model, .. } = &mut self.phase else {
             return Ok(CallOutcome::default());
         };
-        let info = self.models.lookup(model);
-        let (outcome, ended) = apply_event(live, event, tools, info)?;
+        let (outcome, ended) = apply_event(live, event, tools, &self.models, model)?;
         if let Some(interrupt_after_tools_settle) = ended {
             self.stop_stream(interrupt_after_tools_settle);
             if let CallPhase::DrainingTools { tools, .. } = &self.phase {
@@ -359,7 +358,8 @@ fn apply_event(
     live: &mut LiveSession,
     maybe_event: Option<ProviderEvent>,
     tool_calls: &mut ToolCallAssembly,
-    model_info: Option<ModelInfo>,
+    models: &ModelCatalog,
+    model: &ModelId,
 ) -> Result<(CallOutcome, Option<bool>), AgentError> {
     if live.session().has_submitting_child_results()
         && matches!(
@@ -444,7 +444,7 @@ fn apply_event(
             false
         }
         Some(ProviderEvent::Usage(usage)) => {
-            let usage = call_usage(usage, model_info);
+            let usage = call_usage(usage, models.lookup(model));
             live.change(|draft| draft.apply_certain_decider(|s| s.record_usage(usage)));
             false
         }
