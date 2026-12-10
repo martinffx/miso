@@ -41,6 +41,7 @@ fn parse_converts_usd_per_million_to_micro_usd() {
                 cache_read: Some(125_000),
             }),
             context: Some(400_000),
+            input_limit: None,
         })
     );
 }
@@ -81,6 +82,22 @@ fn missing_or_bad_limit_gives_no_context() {
 }
 
 #[test]
+fn input_limit_is_parsed_and_missing_gives_none() {
+    let capped = lookup("openai/gpt-capped").unwrap();
+    assert_eq!(capped.input_limit, Some(272_000));
+    assert_eq!(capped.context, Some(400_000));
+    assert_eq!(lookup("openai/gpt-full").unwrap().input_limit, None);
+    assert_eq!(lookup("openai/gpt-bad-types").unwrap().input_limit, None);
+}
+
+#[test]
+fn a_zero_context_or_input_limit_gives_none() {
+    let info = lookup("openai/gpt-zero-limit").unwrap();
+    assert_eq!(info.context, None);
+    assert_eq!(info.input_limit, None);
+}
+
+#[test]
 fn bad_entries_do_not_hide_the_good_part() {
     let info = lookup("openai/gpt-negative").unwrap();
     assert_eq!(info.price, None);
@@ -109,6 +126,19 @@ fn estimate_applies_the_formula_with_cache_read() {
     };
     // 400 * 1.25 + 800 * 0.125 + 300 * 10, per million.
     assert_eq!(price.estimate(tokens(1200, 800, 300)), MicroUsd(3600));
+}
+
+#[test]
+fn estimate_rounds_a_fractional_total_to_the_nearest_micro_usd() {
+    let price = |input| Price {
+        input,
+        output: 0,
+        cache_read: None,
+    };
+    // One token at 1.4, 1.5 and 1.6 micro-USD.
+    assert_eq!(price(1_400_000).estimate(tokens(1, 0, 0)), MicroUsd(1));
+    assert_eq!(price(1_500_000).estimate(tokens(1, 0, 0)), MicroUsd(2));
+    assert_eq!(price(1_600_000).estimate(tokens(1, 0, 0)), MicroUsd(2));
 }
 
 #[test]

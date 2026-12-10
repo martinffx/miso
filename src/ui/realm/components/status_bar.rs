@@ -103,7 +103,9 @@ impl AppComponent<UiMsg, NoUserEvent> for StatusBar {
 mod tests {
     use super::*;
     use crate::agent::types::apply_model;
-    use crate::agent::types::{CallCost, CallUsage, SessionUsage, apply_certain_decider};
+    use crate::agent::types::{
+        CallCost, CallUsage, ContextFill, SessionUsage, apply_certain_decider,
+    };
     use crate::config::ModelId;
     use crate::git_snapshot::DiffStat;
     use crate::ui::store::test_support::LiveFixture;
@@ -151,10 +153,14 @@ mod tests {
             let mut call = CallUsage {
                 tokens: SessionUsage::default().tokens,
                 cost: CallCost::Unknown,
-                context_window: Some(1_000),
+                context: ContextFill {
+                    used: 0,
+                    window: Some(1_000),
+                },
             };
             call.tokens.input = input;
             call.tokens.output = output;
+            call.context.used = input + output;
             let mut billed = SessionUsage::default().cost;
             billed.0 = micro_usd;
             call.cost = CallCost::Billed(billed);

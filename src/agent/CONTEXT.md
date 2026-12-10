@@ -69,7 +69,7 @@ A Session's running totals of Call Usage, including the usage of Subagent Runs i
 _Avoid_: Session cost, usage stats.
 
 **Context Fill**:
-The last root Provider Call's tokens against the model's context window, as a percentage. A Subagent Run's calls never move it.
+The last root Provider Call's prompt against the model's input limit, or its tokens against the context window when no input limit is known, as a percentage. A Subagent Run's calls never move it.
 _Avoid_: Context usage, context size.
 
 **Model Catalog**:

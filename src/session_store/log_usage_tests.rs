@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::types::{CallCost, CallUsage, SessionUsage};
+use crate::agent::types::{CallCost, CallUsage, ContextFill, SessionUsage};
 use crate::provider::types::{MicroUsd, TokenCounts};
 use crate::session_store::test_origin;
 
@@ -7,7 +7,10 @@ fn billed(cost: u64) -> CallUsage {
     CallUsage {
         tokens: TokenCounts::default(),
         cost: CallCost::Billed(MicroUsd(cost)),
-        context_window: None,
+        context: ContextFill {
+            used: 0,
+            window: None,
+        },
     }
 }
 
