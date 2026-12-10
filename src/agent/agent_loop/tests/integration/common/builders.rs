@@ -1,7 +1,7 @@
 use super::*;
-use miso::agent::types::apply_certain_decider;
-use miso::agent::types::apply_decider;
-use miso::agent::types::{apply_response_text, apply_start_assistant_turn};
+use crate::agent::types::apply_certain_decider;
+use crate::agent::types::apply_decider;
+use crate::agent::types::{apply_response_text, apply_start_assistant_turn};
 
 /// A loop config over the real workspace tools, in the Client Environment's shell.
 pub(crate) fn workspace_config<P>(
@@ -11,7 +11,7 @@ pub(crate) fn workspace_config<P>(
     workspace: PathBuf,
     limits: ToolLimits,
 ) -> LoopConfig<P> {
-    let shell = miso::project::ClientEnv::capture().shell();
+    let shell = crate::project::ClientEnv::capture().shell();
     config_in(
         commands,
         provider,
@@ -29,7 +29,7 @@ pub(crate) fn sh_workspace_config<P>(
     live: LiveSession,
     workspace: PathBuf,
     limits: ToolLimits,
-    skills: Arc<miso::skills::SkillCatalog>,
+    skills: Arc<crate::skills::SkillCatalog>,
 ) -> LoopConfig<P> {
     config_in(
         commands,
@@ -47,7 +47,7 @@ fn config_in<P>(
     live: LiveSession,
     (workspace, shell): (PathBuf, PathBuf),
     limits: ToolLimits,
-    skills: Arc<miso::skills::SkillCatalog>,
+    skills: Arc<crate::skills::SkillCatalog>,
 ) -> LoopConfig<P> {
     let registry = workspace_tools(workspace, shell, &limits, skills.clone()).unwrap();
     LoopConfig {
@@ -81,8 +81,8 @@ pub(crate) fn project() -> Project {
     Project::from_cwd(Path::new("/tmp/projects/miso")).unwrap()
 }
 
-pub(crate) fn origin() -> miso::project::SessionOrigin {
-    miso::project::SessionOrigin::new("/tmp/projects/miso".into(), "/tmp/projects/miso".into())
+pub(crate) fn origin() -> crate::project::SessionOrigin {
+    crate::project::SessionOrigin::new("/tmp/projects/miso".into(), "/tmp/projects/miso".into())
         .unwrap()
 }
 
@@ -169,7 +169,7 @@ pub(crate) fn paused_tool_session(
     apply_decider(&mut session, |s| {
         s.prepare_provider_tool(
             tool_item_id,
-            miso::tool::GateRequest::new(serde_json::json!({})),
+            crate::tool::GateRequest::new(serde_json::json!({})),
         )
     })
     .expect("a pending provider call can be prepared");

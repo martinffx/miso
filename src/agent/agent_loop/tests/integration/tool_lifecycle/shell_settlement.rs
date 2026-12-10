@@ -212,7 +212,7 @@ async fn denied_shell_call_does_not_execute_and_starts_native_continuation() {
     assert_eq!(tool.status(), ToolItemStatus::Denied);
     assert_eq!(
         tool.result().unwrap().status(),
-        miso::tool::ToolStatus::Denied
+        crate::tool::ToolStatus::Denied
     );
     assert!(!marker.exists());
     assert!(matches!(

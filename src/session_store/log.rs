@@ -36,9 +36,8 @@ mod probe;
 pub(super) use probe::probe_log;
 
 /// A failed Session Log operation.
-#[doc(hidden)]
 #[derive(Debug, Error)]
-pub enum LogError {
+pub(crate) enum LogError {
     #[error("session log I/O error: {0}")]
     Io(#[from] io::Error),
     #[error("Session {session_id} is open in another Miso process")]
@@ -900,8 +899,8 @@ pub(crate) fn replay_log(path: &Path) -> Result<Option<Session>, LogError> {
 
 /// Test support: stores `session` as a one-line `Created` log in `store`, the way a first commit
 /// does, with the store's origin and branch.
-#[doc(hidden)]
-pub fn seed_log(store: &super::SessionStore, session: &Session) {
+#[cfg(test)]
+pub(crate) fn seed_log(store: &super::SessionStore, session: &Session) {
     seed_record(
         store,
         &super::StoredSession::new(
@@ -916,8 +915,8 @@ pub fn seed_log(store: &super::SessionStore, session: &Session) {
 
 /// Test support: `seed_log` with the origin, branch and times of `record`; the line is stamped
 /// with `record.updated_at`, which is what `--continue` orders by.
-#[doc(hidden)]
-pub fn seed_record(store: &super::SessionStore, record: &super::StoredSession) {
+#[cfg(test)]
+pub(crate) fn seed_record(store: &super::SessionStore, record: &super::StoredSession) {
     use crate::agent::types::SessionKind;
     let session = &record.session;
     let log_path = match session.kind() {

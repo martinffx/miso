@@ -1,10 +1,10 @@
-use crate::common::*;
-use miso::agent::live_session::StartupSessionMode;
-use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{Action, Command, Decision, Rejection};
-use miso::agent::types::{ToolItemStatus, Turn, TurnStatus};
-use miso::config::ToolLimits;
-use miso::provider::types::{ProviderEvent, StopReason};
+use super::common::*;
+use crate::agent::live_session::StartupSessionMode;
+use crate::agent::projection::PromptTurn;
+use crate::agent::protocol::{Action, Command, Decision, Rejection};
+use crate::agent::types::{ToolItemStatus, Turn, TurnStatus};
+use crate::config::ToolLimits;
+use crate::provider::types::{ProviderEvent, StopReason};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::{fs, path::PathBuf};
@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn registered_runtime_tool_persists_continues_and_replays_after_removal() {
-    use miso::tool::{
+    use crate::tool::{
         GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
         ToolRegistry, ToolScope,
     };
@@ -171,7 +171,7 @@ async fn registered_runtime_tool_persists_continues_and_replays_after_removal() 
 
 #[tokio::test]
 async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own() {
-    use miso::tool::{
+    use crate::tool::{
         ApprovalRequest, GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility,
         ToolError, ToolOutput, ToolRegistry, ToolScope,
     };
@@ -464,7 +464,7 @@ async fn both_read_origins_refresh_contents_and_source_hash_after_shell_mutation
 
 #[tokio::test]
 async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_is_cancelled() {
-    use miso::tool::{
+    use crate::tool::{
         ApprovalRequest, GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility,
         ToolError, ToolOutput, ToolRegistry, ToolScope,
     };
@@ -648,7 +648,7 @@ async fn a_refused_decision_is_correlated_to_its_call_not_reported_as_a_plain_er
     assert_eq!(wait_for_rejection(second).await, Rejection::AlreadyDecided);
     assert!(matches!(
         first.await.unwrap(),
-        miso::agent::protocol::Reply::Accepted { .. }
+        crate::agent::protocol::Reply::Accepted { .. }
     ));
     agent.shutdown().await;
 }

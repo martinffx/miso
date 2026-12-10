@@ -177,11 +177,11 @@ async fn reasoning_done_records_the_session_models_provider() {
         .items()
         .iter()
         .find_map(|item| match &**item {
-            miso::agent::types::Item::Reasoning(reasoning) => Some(reasoning.provider()),
-            miso::agent::types::Item::Response(_) | miso::agent::types::Item::Tool(_) => None,
+            crate::agent::types::Item::Reasoning(reasoning) => Some(reasoning.provider()),
+            crate::agent::types::Item::Response(_) | crate::agent::types::Item::Tool(_) => None,
         });
     assert_eq!(
         reasoning_provider,
-        Some(Some(miso::config::ProviderKind::OpenRouter))
+        Some(Some(crate::config::ProviderKind::OpenRouter))
     );
 }

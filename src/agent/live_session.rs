@@ -121,15 +121,14 @@ impl SessionView {
 
 /// A barrier on a `LiveSession`'s log that outlives moving the `LiveSession` into a loop. It
 /// follows whichever log is open, so it is not a `SessionView`.
-#[doc(hidden)]
 #[derive(Clone)]
-pub struct FlushHandle {
+pub(crate) struct FlushHandle {
     flusher: Arc<Mutex<Option<LogFlusher>>>,
 }
 
 impl FlushHandle {
     /// Returns once every commit so far is written and synced, or the error the writer hit.
-    pub async fn flush(&self) -> Result<(), LogError> {
+    pub(crate) async fn flush(&self) -> Result<(), LogError> {
         let flusher = lock(&self.flusher).clone();
         let Some(flusher) = flusher else {
             return Ok(());
@@ -226,8 +225,8 @@ impl LiveSession {
 
     /// Test support: `validate_startup` then `start`, for callers that hold a mode rather than
     /// a target. The store's origin is used as given.
-    #[doc(hidden)]
-    pub fn start_mode(
+    #[cfg(test)]
+    pub(crate) fn start_mode(
         store: SessionStore,
         mode: StartupSessionMode,
     ) -> Result<(Self, SessionView), LiveSessionError> {
@@ -251,8 +250,8 @@ impl LiveSession {
 
     /// Test support: starts a root Live Session holding `session` as built, with no recovery. It
     /// has no log until its first commit, whose `Created` then carries `session`.
-    #[doc(hidden)]
-    pub fn start_with_session(store: SessionStore, session: Session) -> (Self, SessionView) {
+    #[cfg(test)]
+    pub(crate) fn start_with_session(store: SessionStore, session: Session) -> (Self, SessionView) {
         Self::with_log(store, None, session)
     }
 
@@ -604,7 +603,7 @@ impl LiveSession {
     }
 
     /// Waits until every commit so far is written and synced, off the runtime's threads.
-    pub async fn flush(&self) -> Result<(), LogError> {
+    pub(crate) async fn flush(&self) -> Result<(), LogError> {
         self.flush_handle().flush().await
     }
 
@@ -622,8 +621,7 @@ impl LiveSession {
     }
 
     /// A barrier that outlives moving this `LiveSession` into a loop.
-    #[doc(hidden)]
-    pub fn flush_handle(&self) -> FlushHandle {
+    pub(crate) fn flush_handle(&self) -> FlushHandle {
         FlushHandle {
             flusher: Arc::clone(&self.flusher),
         }

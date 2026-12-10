@@ -1,5 +1,5 @@
 use super::*;
-use miso::agent::types::apply_settings;
+use crate::agent::types::apply_settings;
 
 /// Log barriers by store, so a test can wait for the background log writer without holding the
 /// `LiveSession` that the loop owns.

@@ -1,15 +1,15 @@
 //! Questions wait in the session: the agent records a completed `question` call as asked, the
 //! user's reply settles it, and every assertion here reads commands in and snapshots out.
-use crate::common::*;
+use super::common::*;
+use crate::agent::live_session::StartupSessionMode;
+use crate::agent::projection::PromptTurn;
+use crate::agent::protocol::{Action, Command, Decision, QuestionId, QuestionResponse};
+use crate::agent::question::QuestionReply;
+use crate::agent::types::{Session, ToolItemStatus, TurnStatus};
+use crate::config::ToolLimits;
+use crate::prompt::{PromptMode, PromptModeRegistry};
+use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
 use chrono::Utc;
-use miso::agent::live_session::StartupSessionMode;
-use miso::agent::projection::PromptTurn;
-use miso::agent::protocol::{Action, Command, Decision, QuestionId, QuestionResponse};
-use miso::agent::question::QuestionReply;
-use miso::agent::types::{Session, ToolItemStatus, TurnStatus};
-use miso::config::ToolLimits;
-use miso::prompt::{PromptMode, PromptModeRegistry};
-use miso::provider::types::{ProviderError, ProviderEvent, StopReason};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -87,7 +87,10 @@ async fn wait_for_question() -> (QuestionId, Session) {
     (id, session)
 }
 
-async fn saved_status(store: &miso::session_store::SessionStore, id: QuestionId) -> ToolItemStatus {
+async fn saved_status(
+    store: &crate::session_store::SessionStore,
+    id: QuestionId,
+) -> ToolItemStatus {
     flush_store(store).await;
     store
         .read(id.session_id)
@@ -508,11 +511,11 @@ async fn a_malformed_question_call_fails_and_is_never_asked() {
 
 #[tokio::test]
 async fn question_supports_injected_custom_registry_in_custom_mode() {
-    use miso::agent::tools::question::QuestionTool;
+    use crate::agent::tools::question::QuestionTool;
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
     let (runtime, _session) = start_runtime(store, StartupSessionMode::New);
-    let mut registry = miso::tool::ToolRegistry::default();
+    let mut registry = crate::tool::ToolRegistry::default();
     registry.register(Arc::new(QuestionTool::new())).unwrap();
     let (commands, command_rx) = root_channel(runtime.session().id());
     let observations = ProviderObservations::default();
@@ -651,7 +654,7 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
             command_rx,
             ScriptedProvider::new(vec![done()], observations.clone()),
             runtime,
-            Arc::new(miso::tool::ToolRegistry::default()),
+            Arc::new(crate::tool::ToolRegistry::default()),
         )));
         commands
             .send(Action::SubmitComposer {

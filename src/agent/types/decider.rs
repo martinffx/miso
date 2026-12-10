@@ -5,8 +5,10 @@
 //! `update` alone would not leave it so. Accumulation is in-memory only, so it is never an event;
 //! the caller sets it beside the fold.
 
-use super::event::{ApplyError, LiveDelta, SessionDraft, SessionEvent};
-use super::{Accumulation, AssistantTurnUpdateError, CallSettings, Session};
+use super::event::{ApplyError, SessionDraft, SessionEvent};
+use super::{Accumulation, Session};
+#[cfg(test)]
+use super::{AssistantTurnUpdateError, CallSettings, event::LiveDelta};
 
 /// What a decider decided.
 #[derive(Debug)]
@@ -62,8 +64,7 @@ impl SessionDraft {
 
 /// Test support: runs `decider` against `session` and folds the result in: decide, then
 /// `update`. A refused decision leaves `session` untouched.
-#[doc(hidden)]
-pub fn apply_decider<T, E>(
+pub(crate) fn apply_decider<T, E>(
     session: &mut Session,
     decider: impl FnOnce(&Session) -> Result<Decided<T>, E>,
 ) -> Result<T, E> {
@@ -75,8 +76,8 @@ pub fn apply_decider<T, E>(
 
 /// Test support: `apply_decider` for a decider that cannot refuse. A decider whose events do not
 /// apply is a bug, so that panics.
-#[doc(hidden)]
-pub fn apply_certain_decider<T>(
+#[cfg(test)]
+pub(crate) fn apply_certain_decider<T>(
     session: &mut Session,
     decider: impl FnOnce(&Session) -> Decided<T>,
 ) -> T {
@@ -85,8 +86,8 @@ pub fn apply_certain_decider<T>(
 }
 
 /// Test support: replaces the Session's runtime settings and records their model as the stored one.
-#[doc(hidden)]
-pub fn apply_settings(session: &mut Session, settings: CallSettings) {
+#[cfg(test)]
+pub(crate) fn apply_settings(session: &mut Session, settings: CallSettings) {
     let mut draft = SessionDraft::new(session.clone());
     draft.replace_settings(settings);
     *session = draft.into_parts().0;
@@ -110,6 +111,7 @@ pub(crate) fn apply_reasoning_effort(session: &mut Session, effort: Option<super
 
 /// Streams the delta `decide` builds from `session` into it; `None` is a no-op that leaves the
 /// Session (and its `Arc`s) untouched.
+#[cfg(test)]
 fn apply_delta(
     session: &mut Session,
     decide: impl FnOnce(&Session) -> Option<LiveDelta>,
@@ -123,8 +125,10 @@ fn apply_delta(
 }
 
 /// Test support: starts a Streaming assistant turn: decide the delta, then stream it.
-#[doc(hidden)]
-pub fn apply_start_assistant_turn(session: &mut Session) -> Result<(), AssistantTurnUpdateError> {
+#[cfg(test)]
+pub(crate) fn apply_start_assistant_turn(
+    session: &mut Session,
+) -> Result<(), AssistantTurnUpdateError> {
     let delta = session.start_assistant_turn()?;
     *session = session
         .stream(&delta)
@@ -133,8 +137,8 @@ pub fn apply_start_assistant_turn(session: &mut Session) -> Result<(), Assistant
 }
 
 /// Test support: streams response text into the Streaming turn.
-#[doc(hidden)]
-pub fn apply_response_text(
+#[cfg(test)]
+pub(crate) fn apply_response_text(
     session: &mut Session,
     text: &str,
 ) -> Result<(), AssistantTurnUpdateError> {
