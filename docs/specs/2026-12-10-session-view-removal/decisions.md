@@ -43,3 +43,16 @@ contradiction, the answer adopted, and why it stays inside the approved design a
   production race is filed as bug miso-qk46.8.26, not fixed here.
 - **Why in bounds:** no production change; every assert keeps its meaning at an edge a Client
   or the loop's owner sees. Fixing the race changes Feed behaviour outside this plan.
+
+## D5 — P2 review: the failed-write test exposes a Feed divergence; file it, don't fix it here
+
+- **Contradiction:** design.md says "a real bug [a migrated test] exposes is fixed in the same
+  change". Migrating `the_first_failed_write_is_published_once_and_the_change_is_kept` onto a
+  Follower shows that after a failed log write the Feed sends no further lines, so a Client's
+  Replica silently diverges from the writer.
+- **Adopted (recommended by review verification):** the test keeps "the change is kept" on the
+  writer and pins on a Follower only what the Feed carries (the error, once). The divergence is
+  filed as bug miso-qk46.8.28. The obvious fix (close followers on a failed append) is unsafe —
+  for a child a closed Feed means the child ended — so it needs its own design.
+- **Why in bounds:** P2 is test-only; the bug is pre-existing on main, reachable only after a
+  disk write failure, and the human asked to take the recommended option for blockers.

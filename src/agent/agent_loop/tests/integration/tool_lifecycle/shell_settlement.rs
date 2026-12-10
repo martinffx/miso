@@ -316,6 +316,8 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
             && session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Interrupted)
     })
     .await;
+    // Taken before shutdown: the Shutdown drain clears progress unconditionally.
+    let settled = attached_now();
     cmd_tx
         .send(Action::ToolApproval {
             tool_item_id,
@@ -324,10 +326,9 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
         .unwrap();
     // A decision for a call that is no longer waiting is a no-op.
     drop(cmd_tx);
-    // The Feed does not carry the pruning of progress, so it is read from the loop's final Session.
-    let ended = handle.await.unwrap().unwrap();
+    handle.await.unwrap().unwrap();
     assert!(
-        ended.live().tool_progress().is_empty(),
+        settled.live().tool_progress().is_empty(),
         "progress is dropped when the tool is interrupted"
     );
     assert_eq!(

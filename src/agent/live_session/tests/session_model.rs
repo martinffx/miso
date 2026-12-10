@@ -9,7 +9,11 @@ async fn begin_new_session_and_drop_each_sync_the_latest_commit() {
     live.change(|draft| add_finished_user_turn(draft, "last words"));
     let fresh = live.begin_new_session(CallSettings::default()).await;
     assert_ne!(fresh.id(), id);
-    assert_eq!(live.session().id(), fresh.id());
+    assert_eq!(
+        Follower::attach(&live).await.session().id(),
+        fresh.id(),
+        "a follower attaching now gets the fresh Session"
+    );
     assert_eq!(store.read(id).unwrap().session.turns().len(), 1);
 
     live.change(|draft| add_finished_user_turn(draft, "unsaved"));
