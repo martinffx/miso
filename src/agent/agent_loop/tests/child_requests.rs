@@ -300,7 +300,8 @@ async fn a_cancel_to_a_child_naming_another_turn_is_rejected_as_moved() {
 #[tokio::test]
 async fn a_cancel_to_a_child_that_already_finished_is_rejected_as_moved() {
     let (mut harness, child) = root_with_streaming_child().await;
-    harness.child_until(child, |c| !c.turns().is_empty()).await;
+    let mut child_feed = harness.attach_child(child).await;
+    child_feed.session_until(|c| !c.turns().is_empty()).await;
     let current = cancel_of_child(&mut harness, child).await;
 
     let first = reply_of(request_to(
@@ -311,10 +312,8 @@ async fn a_cancel_to_a_child_that_already_finished_is_rejected_as_moved() {
     ))
     .await;
     assert!(matches!(first, Reply::Accepted { .. }), "{first:?}");
-    harness
-        .child_until(child, |c| {
-            c.delegation().is_some_and(|d| d.outcome().is_some())
-        })
+    child_feed
+        .session_until(|c| c.delegation().is_some_and(|d| d.outcome().is_some()))
         .await;
     let again = reply_of(request_to(&harness, child, uuid::Uuid::new_v4(), current)).await;
 
