@@ -293,6 +293,7 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
         Box::new(move |id| {
             SubagentCoordinator::start_with(
                 CoordinatorConfig {
+                    models: crate::model_catalog::ModelCatalog::empty(),
                     delegating_session_id: id,
                     store: store.clone(),
                     catalog: Arc::new(AgentCatalog::default()),
@@ -374,6 +375,7 @@ async fn new_session_with_a_dead_coordinator_publishes_the_error_and_fails_the_l
                 let _entered = dead.enter();
                 SubagentCoordinator::start_with(
                     CoordinatorConfig {
+                        models: crate::model_catalog::ModelCatalog::empty(),
                         delegating_session_id: id,
                         store: store.clone(),
                         catalog: Arc::new(AgentCatalog::default()),

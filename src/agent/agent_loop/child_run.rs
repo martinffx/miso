@@ -10,6 +10,7 @@ use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{LoopRules, RememberSink, ShellPermissions};
 use crate::agent::types::{RunOutcome, Session, Turn, TurnStatus};
 use crate::config::ToolLimits;
+use crate::model_catalog::ModelCatalog;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::trait_def::Provider;
 use crate::tool::SharedAdmission;
@@ -39,6 +40,7 @@ pub(crate) async fn child_task<P: Provider + Send + Sync + 'static>(
         limits,
         admission,
         shell_rules,
+        ModelCatalog::empty(),
         remember,
         None,
     )
@@ -57,6 +59,7 @@ pub(crate) async fn child_task_with_handoff<P: Provider + Send + Sync + 'static>
     limits: ToolLimits,
     admission: SharedAdmission,
     shell_rules: ShellPermissions,
+    models: ModelCatalog,
     remember: Option<RememberSink>,
     handoff: Option<crate::agent::subagents::ChildHandoff>,
 ) -> Result<Session, AgentError> {
@@ -81,6 +84,7 @@ pub(crate) async fn child_task_with_handoff<P: Provider + Send + Sync + 'static>
             admission: Some(admission),
             rules: LoopRules::Child(shell_rules, remember),
             handoff,
+            models,
             ..LoopWiring::default()
         },
     })

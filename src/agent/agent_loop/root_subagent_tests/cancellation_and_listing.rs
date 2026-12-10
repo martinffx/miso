@@ -51,6 +51,7 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
             let provider = child_provider.clone();
             SubagentCoordinator::start_with(
                 CoordinatorConfig {
+                    models: crate::model_catalog::ModelCatalog::empty(),
                     delegating_session_id: id,
                     store: store.clone(),
                     catalog: factory_catalog.clone(),
@@ -234,6 +235,7 @@ fn start_delegating_root<P: Provider + Send + Sync + 'static>(provider: P) -> Ru
             let provider = child_provider.clone();
             SubagentCoordinator::start_with(
                 CoordinatorConfig {
+                    models: crate::model_catalog::ModelCatalog::empty(),
                     delegating_session_id: id,
                     store: factory_store.clone(),
                     catalog: factory_catalog.clone(),

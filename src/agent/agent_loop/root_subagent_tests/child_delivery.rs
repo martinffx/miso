@@ -70,6 +70,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             Box::new(move |id| {
                 SubagentCoordinator::start_with(
                     CoordinatorConfig {
+                        models: crate::model_catalog::ModelCatalog::empty(),
                         delegating_session_id: id,
                         store: factory_store.clone(),
                         catalog: factory_catalog.clone(),
@@ -349,6 +350,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
         Box::new(move |id| {
             SubagentCoordinator::start_with(
                 CoordinatorConfig {
+                    models: crate::model_catalog::ModelCatalog::empty(),
                     delegating_session_id: id,
                     store: factory_store.clone(),
                     catalog: Arc::new(AgentCatalog::default()),

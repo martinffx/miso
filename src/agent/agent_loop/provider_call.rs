@@ -5,9 +5,11 @@ use super::{
 };
 use crate::agent::live_session::LiveSession;
 use crate::agent::types::event::SessionDraft;
+use crate::agent::types::{CallCost, CallUsage};
 use crate::agent::types::{ItemId, Session};
-use crate::config::ToolLimits;
-use crate::provider::types::{ProviderError, ProviderEvent};
+use crate::config::{ModelId, ToolLimits};
+use crate::model_catalog::{ModelCatalog, ModelInfo};
+use crate::provider::types::{ProviderError, ProviderEvent, ProviderUsage};
 use crate::tool::{ToolInvocation, ToolRegistry};
 use futures::StreamExt;
 use std::collections::HashMap;
@@ -49,6 +51,9 @@ enum CallPhase {
     /// `DrainingTools`), which comes back if the startup is dropped.
     Starting {
         startup: Startup,
+        /// The Model this call was requested on, which prices its usage even if a same-provider
+        /// `/model` change lands mid-stream.
+        model: ModelId,
         tool_names: Vec<String>,
         registry: Arc<ToolRegistry>,
         limits: ToolLimits,
@@ -58,6 +63,7 @@ enum CallPhase {
     /// A provider stream is being consumed; `tools` assembles its tool calls.
     Streaming {
         stream: EventStream,
+        model: ModelId,
         tools: ToolCallAssembly,
     },
     /// The stream ended (or was cancelled) but its tool calls may still await
@@ -145,15 +151,18 @@ pub(super) enum AfterEvent {
 /// and the calls its turn has seen across continuation streams.
 pub(super) struct ProviderCall {
     phase: CallPhase,
+    /// Prices and context windows for the usage each call records.
+    models: ModelCatalog,
     /// Tool calls seen so far in the current turn, carried across the
     /// continuation streams of a turn to enforce the per-turn call limit.
     calls_this_turn: usize,
 }
 
 impl ProviderCall {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(models: ModelCatalog) -> Self {
         Self {
             phase: CallPhase::Idle,
+            models,
             calls_this_turn: 0,
         }
     }
@@ -170,10 +179,12 @@ impl ProviderCall {
         }
     }
 
-    /// Request a stream. Once it opens, `next` reports `Started` and the call consumes it.
+    /// Request a stream on `model`. Once it opens, `next` reports `Started` and the call consumes
+    /// it.
     pub(super) fn start(
         &mut self,
         startup: Startup,
+        model: ModelId,
         registry: Arc<ToolRegistry>,
         tool_names: Vec<String>,
         limits: ToolLimits,
@@ -197,6 +208,7 @@ impl ProviderCall {
         };
         self.phase = CallPhase::Starting {
             startup,
+            model,
             tool_names,
             registry,
             limits,
@@ -210,6 +222,7 @@ impl ProviderCall {
     fn open(
         &mut self,
         stream: EventStream,
+        model: ModelId,
         registry: Arc<ToolRegistry>,
         tool_names: Vec<String>,
         limits: ToolLimits,
@@ -219,7 +232,11 @@ impl ProviderCall {
             self.calls_this_turn = 0;
         }
         let tools = ToolCallAssembly::new(registry, tool_names, limits, self.calls_this_turn);
-        self.phase = CallPhase::Streaming { stream, tools };
+        self.phase = CallPhase::Streaming {
+            stream,
+            model,
+            tools,
+        };
     }
 
     /// The next thing the call yields: its stream opening, then the stream's events. Pends
@@ -233,6 +250,7 @@ impl ProviderCall {
             CallPhase::Starting { startup, .. } => {
                 let stream = startup.await;
                 let CallPhase::Starting {
+                    model,
                     tool_names,
                     registry,
                     limits,
@@ -242,7 +260,14 @@ impl ProviderCall {
                 else {
                     unreachable!("the phase was Starting while its startup was polled");
                 };
-                self.open(stream, registry, tool_names, limits, continuation_start);
+                self.open(
+                    stream,
+                    model,
+                    registry,
+                    tool_names,
+                    limits,
+                    continuation_start,
+                );
                 CallEvent::Started { continuation_start }
             }
             CallPhase::Streaming { stream, .. } => CallEvent::Event(stream.next().await),
@@ -281,10 +306,11 @@ impl ProviderCall {
         live: &mut LiveSession,
         event: Option<ProviderEvent>,
     ) -> Result<CallOutcome, AgentError> {
-        let CallPhase::Streaming { tools, .. } = &mut self.phase else {
+        let CallPhase::Streaming { tools, model, .. } = &mut self.phase else {
             return Ok(CallOutcome::default());
         };
-        let (outcome, ended) = apply_event(live, event, tools)?;
+        let info = self.models.lookup(model);
+        let (outcome, ended) = apply_event(live, event, tools, info)?;
         if let Some(interrupt_after_tools_settle) = ended {
             self.stop_stream(interrupt_after_tools_settle);
             if let CallPhase::DrainingTools { tools, .. } = &self.phase {
@@ -333,6 +359,7 @@ fn apply_event(
     live: &mut LiveSession,
     maybe_event: Option<ProviderEvent>,
     tool_calls: &mut ToolCallAssembly,
+    model_info: Option<ModelInfo>,
 ) -> Result<(CallOutcome, Option<bool>), AgentError> {
     if live.session().has_submitting_child_results()
         && matches!(
@@ -416,8 +443,11 @@ fn apply_event(
             outcome.admit = tool_calls.take_admissible();
             false
         }
-        // Recording usage on the Session lands with the Agent's Usage task.
-        Some(ProviderEvent::Usage(_)) => false,
+        Some(ProviderEvent::Usage(usage)) => {
+            let usage = call_usage(usage, model_info);
+            live.change(|draft| draft.apply_certain_decider(|s| s.record_usage(usage)));
+            false
+        }
         Some(ProviderEvent::Done { .. }) => {
             let had_tool_calls = tool_calls.has_calls();
             let overflowed = tool_calls.overflowed();
@@ -465,6 +495,22 @@ fn apply_event(
         outcome.failure = Some(TOOL_CALL_LIMIT_ERROR.into());
     }
     Ok((outcome, ended.then_some(interrupt_after_tools_settle)))
+}
+
+/// Prices one call: Billed when the Provider billed it, else Estimated from the catalog's price,
+/// else Unknown. The context window comes from the catalog.
+fn call_usage(usage: ProviderUsage, info: Option<ModelInfo>) -> CallUsage {
+    let price = info.and_then(|info| info.price);
+    let cost = match (usage.billed, price) {
+        (Some(billed), _) => CallCost::Billed(billed),
+        (None, Some(price)) => CallCost::Estimated(price.estimate(usage.tokens)),
+        (None, None) => CallCost::Unknown,
+    };
+    CallUsage {
+        tokens: usage.tokens,
+        cost,
+        context_window: info.and_then(|info| info.context),
+    }
 }
 
 /// The stream failed (`error`) or ended without a terminal event (`None`).
