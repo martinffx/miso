@@ -29,15 +29,18 @@ pub(crate) fn status_bar_props(
     theme: &UiTheme,
 ) -> StatusBarProps {
     let git = ui.borrow().select(|ui| ui.git.clone());
+    let agent = agent.borrow();
     StatusBarProps {
-        model: model_name(&agent.borrow(), startup_model, ModelId::to_string),
+        model: model_name(&agent, startup_model, ModelId::to_string),
         git,
+        usage: agent.select(|session| *session.usage()).unwrap_or_default(),
         theme: theme.clone(),
     }
 }
 
 /// The Status Bar: selects its props from the stores in its draw and keeps its line in a `Memo`,
-/// so it is rebuilt only when the Model ID, the Git Snapshot or the theme changes.
+/// so it is rebuilt only when the Model ID, the Git Snapshot, the Session usage or the theme
+/// changes.
 pub(crate) struct StatusBar {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
@@ -100,6 +103,7 @@ impl AppComponent<UiMsg, NoUserEvent> for StatusBar {
 mod tests {
     use super::*;
     use crate::agent::types::apply_model;
+    use crate::agent::types::{CallCost, CallUsage, SessionUsage, apply_certain_decider};
     use crate::config::ModelId;
     use crate::git_snapshot::DiffStat;
     use crate::ui::store::test_support::LiveFixture;
@@ -136,6 +140,28 @@ mod tests {
             store: Shared::new(store),
             _fixture: fixture,
             _rx: rx,
+        }
+    }
+
+    impl Agent {
+        /// Plays the Agent recording one call of `input` and `output` tokens, billed `micro_usd`
+        /// with a 1,000 token window, then has the store pin the published Session. The provider
+        /// types are reached through a default `SessionUsage`, never imported.
+        fn record_call(&mut self, input: u64, output: u64, micro_usd: u64) {
+            let mut call = CallUsage {
+                tokens: SessionUsage::default().tokens,
+                cost: CallCost::Unknown,
+                context_window: Some(1_000),
+            };
+            call.tokens.input = input;
+            call.tokens.output = output;
+            let mut billed = SessionUsage::default().cost;
+            billed.0 = micro_usd;
+            call.cost = CallCost::Billed(billed);
+            let mut session = self._fixture.live.session().clone();
+            apply_certain_decider(&mut session, |session| session.record_usage(call));
+            self._fixture.live.publish_for_test(&session);
+            self.store.borrow_mut().pin_root();
         }
     }
 
@@ -209,6 +235,55 @@ mod tests {
             !Arc::ptr_eq(&bar.current_line(), &after_git),
             "a new theme rebuilds the line"
         );
+    }
+
+    #[test]
+    fn a_published_session_with_usage_shows_the_segment_and_without_it_the_row_is_unchanged() {
+        let ui = Shared::new(UiStore::default());
+        let mut agent = agent();
+        set_footer(&agent, &ui, "gpt-5", None);
+        let mut bar = StatusBar::new(agent.store.clone(), ui, "startup".into());
+        assert_eq!(wide(&mut bar), "  Model: openai/gpt-5");
+
+        agent.record_call(500, 20, 420_000);
+
+        assert_eq!(
+            wide(&mut bar),
+            "  Model: openai/gpt-5  ↑500 ↓20 ⟳0 $0.42 52%"
+        );
+        assert_eq!(wide(&mut bar), wide(&mut bar), "a second draw is the same");
+    }
+
+    #[test]
+    fn the_line_is_reused_while_usage_is_unchanged_and_rebuilt_when_it_changes() {
+        let ui = Shared::new(UiStore::default());
+        let mut agent = agent();
+        set_footer(&agent, &ui, "gpt-5", None);
+        let mut bar = StatusBar::new(agent.store.clone(), ui, "startup".into());
+        agent.record_call(500, 20, 420_000);
+        let first = bar.current_line();
+        assert!(Arc::ptr_eq(&bar.current_line(), &first));
+
+        agent.record_call(100, 10, 10_000);
+
+        let second = bar.current_line();
+        assert!(!Arc::ptr_eq(&second, &first), "new usage rebuilds the line");
+        assert!(Arc::ptr_eq(&bar.current_line(), &second));
+    }
+
+    /// The row the Status Bar draws on a wide terminal.
+    fn wide(bar: &mut StatusBar) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 1)).unwrap();
+        terminal
+            .draw(|frame| bar.view(frame, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..80)
+            .map(|x| buffer[(x, 0)].symbol())
+            .collect::<String>()
+            .trim_end()
+            .to_string()
     }
 
     #[test]

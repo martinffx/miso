@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::text::{Line, Span};
 
+use crate::agent::types::SessionUsage;
 use crate::ui::theme::UiTheme;
 use crate::ui::views::text::SafeText;
 
@@ -40,7 +41,12 @@ impl ExitConfirmation {
     }
 }
 
-pub fn status_bar_line(model: &str, git: Option<&GitSnapshot>, theme: &UiTheme) -> Line<'static> {
+pub fn status_bar_line(
+    model: &str,
+    git: Option<&GitSnapshot>,
+    usage: &SessionUsage,
+    theme: &UiTheme,
+) -> Line<'static> {
     let mut spans = vec![
         Span::styled("  Model: ", theme.secondary),
         Span::styled(safe(model), theme.accent_bold),
@@ -64,7 +70,55 @@ pub fn status_bar_line(model: &str, git: Option<&GitSnapshot>, theme: &UiTheme) 
             spans.push(Span::styled(")", theme.secondary));
         }
     }
+    if !usage.is_empty() {
+        spans.push(Span::styled(usage_segment(usage), theme.secondary));
+    }
     Line::from(spans)
+}
+
+/// `↑<input> ↓<output> ⟳<cached> $<cost>[+] <NN>%`: the cost is left out when nothing is known
+/// and the percentage when there is no context window.
+fn usage_segment(usage: &SessionUsage) -> String {
+    let tokens = usage.tokens;
+    let mut segment = format!(
+        "  ↑{} ↓{} ⟳{}",
+        format_tokens(tokens.input),
+        format_tokens(tokens.output),
+        format_tokens(tokens.cached)
+    );
+    if let Some(cost) = format_cost(usage) {
+        segment.push(' ');
+        segment.push_str(&cost);
+    }
+    if let Some(percent) = usage.context_percent() {
+        segment.push_str(&format!(" {percent}%"));
+    }
+    segment
+}
+
+/// A token count as `999`, `1.2k` or `3.4M`, truncated to one decimal.
+pub fn format_tokens(count: u64) -> String {
+    match count {
+        0..1_000 => count.to_string(),
+        1_000..1_000_000 => format!("{}.{}k", count / 1_000, count % 1_000 / 100),
+        _ => format!("{}.{}M", count / 1_000_000, count % 1_000_000 / 100_000),
+    }
+}
+
+/// The Session's cost as `$0.42`, `<$0.01` for a non-zero cost under a cent, and a `+` suffix
+/// when some call's cost is unknown. `None` when no cost is known at all.
+pub fn format_cost(usage: &SessionUsage) -> Option<String> {
+    const MICRO_PER_CENT: u64 = 10_000;
+    let micro = usage.cost.0;
+    if micro == 0 && usage.cost_incomplete {
+        return None;
+    }
+    let suffix = if usage.cost_incomplete { "+" } else { "" };
+    if micro > 0 && micro < MICRO_PER_CENT {
+        return Some(format!("<$0.01{suffix}"));
+    }
+    let cents = micro.saturating_add(MICRO_PER_CENT / 2) / MICRO_PER_CENT;
+    Some(format!("${}.{:02}{suffix}", cents / 100, cents % 100))
 }
 
 fn safe(text: &str) -> String {
@@ -133,42 +187,67 @@ mod tests {
 
     #[test]
     fn status_bar_shows_model_only_without_a_snapshot() {
-        let line = status_bar_line("gpt-5", None, &UiTheme::default());
+        let line = status_bar_line("gpt-5", None, &SessionUsage::default(), &UiTheme::default());
         assert_eq!(text(&line), "  Model: gpt-5");
     }
 
     #[test]
     fn status_bar_shows_branch_and_diff() {
         let git = GitSnapshot::branch("main", Some((3, 1)));
-        let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
+        let line = status_bar_line(
+            "gpt-5",
+            Some(&git),
+            &SessionUsage::default(),
+            &UiTheme::default(),
+        );
         assert_eq!(text(&line), "  Model: gpt-5   ⎇ main  (+3,-1)");
     }
 
     #[test]
     fn status_bar_clean_tree_shows_zero_diff() {
         let git = GitSnapshot::branch("main", Some((0, 0)));
-        let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
+        let line = status_bar_line(
+            "gpt-5",
+            Some(&git),
+            &SessionUsage::default(),
+            &UiTheme::default(),
+        );
         assert_eq!(text(&line), "  Model: gpt-5   ⎇ main  (+0,-0)");
     }
 
     #[test]
     fn status_bar_hides_git_segments_without_a_branch() {
         let git = GitSnapshot::NoBranch;
-        let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
+        let line = status_bar_line(
+            "gpt-5",
+            Some(&git),
+            &SessionUsage::default(),
+            &UiTheme::default(),
+        );
         assert_eq!(text(&line), "  Model: gpt-5");
     }
 
     #[test]
     fn status_bar_unborn_branch_shows_branch_only() {
         let git = GitSnapshot::branch("main", None);
-        let line = status_bar_line("gpt-5", Some(&git), &UiTheme::default());
+        let line = status_bar_line(
+            "gpt-5",
+            Some(&git),
+            &SessionUsage::default(),
+            &UiTheme::default(),
+        );
         assert_eq!(text(&line), "  Model: gpt-5   ⎇ main");
     }
 
     #[test]
     fn status_bar_sanitizes_untrusted_text() {
         let git = GitSnapshot::branch("ma\u{1b}[31min", None);
-        let line = status_bar_line("gp\u{1b}[0mt", Some(&git), &UiTheme::default());
+        let line = status_bar_line(
+            "gp\u{1b}[0mt",
+            Some(&git),
+            &SessionUsage::default(),
+            &UiTheme::default(),
+        );
         assert_eq!(text(&line), "  Model: gpt   ⎇ main");
     }
 
@@ -176,7 +255,7 @@ mod tests {
     fn status_bar_styles_land_on_the_expected_spans() {
         let theme = UiTheme::default();
         let git = GitSnapshot::branch("main", Some((3, 1)));
-        let line = status_bar_line("gpt-5", Some(&git), &theme);
+        let line = status_bar_line("gpt-5", Some(&git), &SessionUsage::default(), &theme);
         let style_of = |needle: &str| {
             line.spans
                 .iter()
@@ -189,6 +268,92 @@ mod tests {
         assert_eq!(style_of("main"), theme.git_accent);
         assert_eq!(style_of("+3"), theme.diff_add);
         assert_eq!(style_of("-1"), theme.diff_delete);
+    }
+
+    /// Usage with the given totals, built from the default so no provider type is named.
+    fn usage(input: u64, cached: u64, output: u64, micro_usd: u64) -> SessionUsage {
+        let mut usage = SessionUsage::default();
+        usage.tokens.input = input;
+        usage.tokens.cached = cached;
+        usage.tokens.output = output;
+        usage.cost.0 = micro_usd;
+        usage
+    }
+
+    fn with_window(mut usage: SessionUsage, used: u64, window: Option<u64>) -> SessionUsage {
+        usage.last_call = Some(crate::agent::types::ContextFill { used, window });
+        usage
+    }
+
+    fn bar(usage: &SessionUsage) -> String {
+        let git = GitSnapshot::branch("main", Some((3, 1)));
+        text(&status_bar_line(
+            "gpt-5",
+            Some(&git),
+            usage,
+            &UiTheme::default(),
+        ))
+    }
+
+    #[test]
+    fn status_bar_is_unchanged_for_empty_usage() {
+        assert_eq!(
+            bar(&SessionUsage::default()),
+            "  Model: gpt-5   ⎇ main  (+3,-1)"
+        );
+    }
+
+    #[test]
+    fn status_bar_appends_totals_cost_and_context_fill_after_the_diff_stat() {
+        let usage = with_window(usage(12_300, 8_000, 4_100, 420_000), 148_000, Some(400_000));
+        assert_eq!(
+            bar(&usage),
+            "  Model: gpt-5   ⎇ main  (+3,-1)  ↑12.3k ↓4.1k ⟳8.0k $0.42 37%"
+        );
+    }
+
+    #[test]
+    fn status_bar_omits_the_percentage_without_a_window() {
+        let usage = with_window(usage(12_300, 8_000, 4_100, 420_000), 148_000, None);
+        assert_eq!(
+            bar(&usage),
+            "  Model: gpt-5   ⎇ main  (+3,-1)  ↑12.3k ↓4.1k ⟳8.0k $0.42"
+        );
+    }
+
+    #[test]
+    fn status_bar_omits_the_cost_when_nothing_is_known() {
+        let mut usage = usage(100, 0, 20, 0);
+        usage.cost_incomplete = true;
+        assert_eq!(
+            text(&status_bar_line("gpt-5", None, &usage, &UiTheme::default())),
+            "  Model: gpt-5  ↑100 ↓20 ⟳0"
+        );
+    }
+
+    #[test]
+    fn format_tokens_reads_999_1_2k_and_3_4m() {
+        assert_eq!(format_tokens(0), "0");
+        assert_eq!(format_tokens(999), "999");
+        assert_eq!(format_tokens(1_000), "1.0k");
+        assert_eq!(format_tokens(1_234), "1.2k");
+        assert_eq!(format_tokens(999_999), "999.9k");
+        assert_eq!(format_tokens(3_400_000), "3.4M");
+    }
+
+    #[test]
+    fn format_cost_shows_cents_a_floor_and_a_plus_when_incomplete() {
+        let cost = |micro, incomplete| {
+            let mut usage = usage(1, 0, 1, micro);
+            usage.cost_incomplete = incomplete;
+            format_cost(&usage)
+        };
+        assert_eq!(cost(420_000, false).as_deref(), Some("$0.42"));
+        assert_eq!(cost(0, false).as_deref(), Some("$0.00"));
+        assert_eq!(cost(9_999, false).as_deref(), Some("<$0.01"));
+        assert_eq!(cost(420_000, true).as_deref(), Some("$0.42+"));
+        assert_eq!(cost(12_340_000, false).as_deref(), Some("$12.34"));
+        assert_eq!(cost(0, true), None);
     }
 
     #[test]
