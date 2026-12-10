@@ -174,7 +174,9 @@ impl LiveFixture {
 
     /// Plays the Agent seating the Client on a new root `session`, as `/clear` does: the live
     /// state starts afresh, and the connection opens again on `session`. A Client follows its
-    /// root only; the reopen is how a fresh one reaches it without a request in flight.
+    /// root only; the reopen is how a fresh one reaches it without a request in flight. It takes the
+    /// reconnect path, which rejects replies still in flight, unlike `/clear`, which goes through
+    /// `Outcome::NewSession` and then attaches.
     pub fn seat_on(&mut self, session: &Session) {
         self.live
             .edit_for_test(|current| current.live_mut().reset_for_new_session());

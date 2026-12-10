@@ -14,7 +14,6 @@ pub struct StartupSelectionMetadata {
     pub current_working_directory: String,
     pub modes: Vec<ModeCatalogEntry>,
     pub current_mode: String,
-    pub file_reference_git_timeout_ms: u64,
     pub permissions: PermissionsOverview,
     /// Prompt files and agent definitions skipped at startup, shown in the banner.
     pub load_warnings: Vec<LoadWarning>,
@@ -62,7 +61,6 @@ impl Default for StartupSelectionMetadata {
                 ModeCatalogEntry::new("plan", "Plan"),
             ],
             current_mode: "code".to_string(),
-            file_reference_git_timeout_ms: crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
             permissions: PermissionsOverview::default(),
             load_warnings: Vec::new(),
         }

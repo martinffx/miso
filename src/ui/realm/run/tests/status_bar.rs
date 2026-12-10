@@ -381,10 +381,8 @@ fn turn_endings_while_a_probe_runs_queue_exactly_one_rerun() {
 }
 
 #[test]
-fn the_probe_names_the_root_session_and_leaves_the_directory_and_timeout_to_the_daemon() {
-    let mut opts = RuntimeOpts::test(crate::ui::theme::default_theme());
-    opts.selection_metadata.current_working_directory = "/work/tree".to_string();
-    opts.selection_metadata.file_reference_git_timeout_ms = 250;
+fn the_probe_names_the_root_session() {
+    let opts = RuntimeOpts::test(crate::ui::theme::default_theme());
     let mut model = Runtime::<RealmTerminal>::new_test(opts).unwrap();
     start_work(&mut model);
 
