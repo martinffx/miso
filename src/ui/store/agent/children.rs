@@ -204,8 +204,7 @@ mod tests {
 
     fn store() -> (AgentStore, LiveFixture) {
         let fixture = LiveFixture::new();
-        let (tx, _rx) = crate::ui::store::test_support::command_channel();
-        let mut store = AgentStore::new(fixture.view.clone(), tx);
+        let mut store = fixture.store();
         store.pin_root();
         (store, fixture)
     }
@@ -451,9 +450,8 @@ mod tests {
 
         // The root drops the DelegatedResult turn (compaction), and the child's own listed
         // Session still says it is running.
-        fixture
-            .live
-            .edit_for_test(|root| root.turns_mut_for_test().clear());
+        fixture.edit(|root| root.turns_mut_for_test().clear());
+        store.drain_inbound();
         store.pin_root();
         store.record_delivered_results();
 

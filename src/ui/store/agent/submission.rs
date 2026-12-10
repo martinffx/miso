@@ -118,17 +118,14 @@ impl AgentStore {
 mod tests {
     use super::*;
     use crate::agent::protocol::AgentError;
-    use crate::agent::types::apply_model;
-    use crate::ui::store::test_support::LiveFixture;
+    use crate::agent::types::{Session, apply_model};
+    use crate::ui::store::agent::remote::fake::FakeConnection;
+    use crate::ui::store::test_support::{ActionReceiver, LiveFixture, disconnect};
 
-    fn store() -> (
-        AgentStore,
-        crate::ui::store::test_support::ActionReceiver,
-        LiveFixture,
-    ) {
+    fn store() -> (AgentStore, ActionReceiver, LiveFixture) {
         let fixture = LiveFixture::new();
-        let (tx, rx) = crate::ui::store::test_support::command_channel();
-        let mut store = AgentStore::new(fixture.view.clone(), tx);
+        let rx = fixture.receiver();
+        let mut store = fixture.store();
         store.pin_root();
         (store, rx, fixture)
     }
@@ -162,8 +159,8 @@ mod tests {
 
     #[test]
     fn submit_to_a_gone_agent_awaits_nothing() {
-        let (mut store, rx, _fixture) = store();
-        drop(rx);
+        let (mut store, _rx, fixture) = store();
+        disconnect(&fixture.wire, &mut store);
 
         assert!(
             store
@@ -209,7 +206,8 @@ mod tests {
 
         let mut next = fixture.live.session().clone();
         apply_model(&mut next, other.clone());
-        fixture.live.publish_for_test(&next);
+        fixture.publish(&next);
+        store.drain_inbound();
         store.pin_root();
         store.settle_pending_model();
         assert_eq!(pending_model(store.state()), None);
@@ -239,7 +237,8 @@ mod tests {
         errored
             .live_mut()
             .set_error(AgentError::Other("boom".into()));
-        fixture.live.publish_for_test(&errored);
+        fixture.publish(&errored);
+        store.drain_inbound();
         store.pin_root();
 
         store.set_model(other.clone(), None);
@@ -251,22 +250,25 @@ mod tests {
     }
 
     #[test]
-    fn before_the_first_session_the_startup_provider_decides_whether_a_pick_shows() {
-        let mut store = AgentStore::detached();
-        let (tx, _rx) = crate::ui::store::test_support::command_channel();
-        store = store.with_sink(tx);
-        let model: ModelId = "openai/gpt-5.5".parse().unwrap();
+    fn the_attached_sessions_provider_decides_whether_a_pick_shows_not_the_startup_one() {
+        // A Client always attaches to a Session, so the startup provider is never consulted.
+        let wire = FakeConnection::default();
+        let mut store = crate::ui::store::test_support::detached_over(&wire);
+        let current = Session::default().settings().model.clone();
+        assert_eq!(current.provider(), ProviderKind::OpenRouter);
+        let same_provider: ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
+        let other_provider: ModelId = "openai/gpt-5.5".parse().unwrap();
 
-        store.set_model(model.clone(), Some(ProviderKind::OpenRouter));
+        store.set_model(other_provider, Some(current.provider()));
         assert_eq!(pending_model(store.state()), None);
-        store.set_model(model.clone(), Some(model.provider()));
-        assert_eq!(pending_model(store.state()), Some(&model));
+        store.set_model(same_provider.clone(), Some(ProviderKind::OpenRouter));
+        assert_eq!(pending_model(store.state()), Some(&same_provider));
     }
 
     #[test]
     fn a_model_that_cannot_be_sent_is_not_pending() {
-        let (mut store, rx, fixture) = store();
-        drop(rx);
+        let (mut store, _rx, fixture) = store();
+        disconnect(&fixture.wire, &mut store);
 
         assert!(!store.set_model(model_other_than_current(&fixture), None));
         assert_eq!(pending_model(store.state()), None);

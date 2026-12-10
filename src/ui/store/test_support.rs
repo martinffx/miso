@@ -6,13 +6,56 @@ use crate::agent::types::{
     AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, Item, RunOutcome,
     Session, ToolItem, ToolItemStatus, Turn, TurnStatus,
 };
+use crate::client::Inbound;
+use crate::protocol::{
+    ChildSnapshot, ClientCall, OpenParams, OpenStart, ServerMessage, ServerResult, Snapshot,
+    live_changes,
+};
+use crate::session_store::log::Seq;
 use crate::ui::store::AgentStore;
 use crate::ui::store::agent::children_slice;
+use crate::ui::store::agent::remote::fake::FakeConnection;
 use std::sync::Arc;
 
+/// The open a test Client made.
+pub(crate) fn open_params() -> OpenParams {
+    OpenParams {
+        start: OpenStart::New,
+        cwd: std::path::PathBuf::from("/tmp/projects/miso"),
+        env: Default::default(),
+    }
+}
+
+/// `result` arriving as the Daemon's answer to call `id`.
+pub(crate) fn answered(id: uuid::Uuid, result: ServerResult) -> Inbound {
+    Inbound::Message(ServerMessage::Result { id, result })
+}
+
+/// A store whose Agent is a fake Daemon connection holding an empty Session: it sees that
+/// Session and sends over `wire`.
+pub(crate) fn detached_over(wire: &FakeConnection) -> AgentStore {
+    let snapshot = Snapshot::of(0, Session::default(), Vec::new());
+    AgentStore::remote(Box::new(wire.clone()), open_params(), snapshot)
+}
+
+/// The connection drops: sends fail, and the store sees the stream end on its next drain, finds
+/// it cannot connect again and is lost.
+pub(crate) fn disconnect(wire: &FakeConnection, store: &mut AgentStore) {
+    wire.stop();
+    wire.arrive(Inbound::Disconnected(None));
+    store.drain_inbound();
+}
+
+/// The Agent stood in for by a real `LiveSession`. `store()` is a Client over a fake Daemon
+/// connection: each `edit`/`publish` reaches it as one protocol Snapshot, which the store folds
+/// on its next `drain_inbound` and shows on the next `pin_root`. A test edit is not a log line,
+/// so the Snapshot is the message that carries it.
 pub(crate) struct LiveFixture {
     pub live: LiveSession,
+    /// The in-process read side of `live`, for the tests not yet over the wire.
     pub view: SessionView,
+    pub wire: FakeConnection,
+    seq: Seq,
     _dir: tempfile::TempDir,
 }
 
@@ -30,8 +73,66 @@ impl LiveFixture {
         Self {
             live,
             view,
+            wire: FakeConnection::default(),
+            seq: 0,
             _dir: dir,
         }
+    }
+
+    /// A store over the fake connection, attached to the Session as it is now.
+    pub fn store(&self) -> AgentStore {
+        AgentStore::remote(Box::new(self.wire.clone()), open_params(), self.snapshot())
+    }
+
+    /// What the store sent, and a way to answer it.
+    pub fn receiver(&self) -> ActionReceiver {
+        ActionReceiver::over(self.wire.clone())
+    }
+
+    /// Plays the Agent: edits the Session and sends the Snapshot of the result.
+    pub fn edit<R>(&mut self, f: impl FnOnce(&mut Session) -> R) -> R {
+        let result = self.live.edit_for_test(f);
+        self.send_snapshot();
+        result
+    }
+
+    /// Plays the Agent: publishes `session` (keeping the live state) and sends the Snapshot.
+    pub fn publish(&mut self, session: &Session) {
+        self.live.publish_for_test(session);
+        self.send_snapshot();
+    }
+
+    /// Plays the Agent: replaces the Session whole and sends the Snapshot.
+    pub fn replace(&mut self, session: &Session) {
+        self.live.replace_session_for_test(session);
+        self.send_snapshot();
+    }
+
+    /// The Session as a Snapshot: its live state as Live Changes and a snapshot per child listed.
+    fn snapshot(&self) -> Snapshot {
+        let session = self.live.session().clone();
+        let children = session
+            .live()
+            .children()
+            .iter()
+            .map(|(id, child)| ChildSnapshot {
+                session_id: *id,
+                seq: 0,
+                live: live_changes(child.live(), false),
+                session: child.clone(),
+            })
+            .collect();
+        Snapshot::of(self.seq, session, children)
+    }
+
+    /// Queues the current Session to arrive at the store's next drain, as the answer to an attach.
+    fn send_snapshot(&mut self) {
+        self.seq += 1;
+        let snapshot = self.snapshot();
+        self.wire.arrive(answered(
+            uuid::Uuid::new_v4(),
+            ServerResult::Snapshot(Box::new(snapshot)),
+        ));
     }
 }
 
@@ -76,9 +177,8 @@ pub(crate) fn publish_child(
     store: &mut AgentStore,
     child: Session,
 ) -> bool {
-    fixture
-        .live
-        .edit_for_test(|root| root.live_mut().put_child(child));
+    fixture.edit(|root| root.live_mut().put_child(child));
+    store.drain_inbound();
     store.pin_root();
     let before = children_slice(store.state());
     store.observe_children();
@@ -92,11 +192,8 @@ pub(crate) fn deliver(
     store: &mut AgentStore,
     settled: &Session,
 ) -> bool {
-    assert!(
-        fixture
-            .live
-            .edit_for_test(|root| apply_certain_decider(root, |s| s.import_child_result(settled)))
-    );
+    assert!(fixture.edit(|root| apply_certain_decider(root, |s| s.import_child_result(settled))));
+    store.drain_inbound();
     store.pin_root();
     let before = children_slice(store.state());
     store.record_delivered_results();
@@ -222,52 +319,104 @@ pub(crate) fn accepted(outcome: crate::agent::protocol::Outcome) -> crate::agent
 /// The prompt a received request answers: the Session that owns it and the tool item.
 type PromptTarget = Option<(uuid::Uuid, uuid::Uuid)>;
 
+/// A request received and not yet answered.
+struct Held {
+    id: crate::agent::protocol::RequestId,
+    submission: Option<uuid::Uuid>,
+    prompt: PromptTarget,
+    /// The reply sender of a request that came over a command channel; none over the wire.
+    sender: Option<crate::agent::protocol::ReplySender>,
+}
+
+/// Where the requests come from: a command channel, or what a store sent over a fake connection.
+enum Source {
+    Channel(tokio::sync::mpsc::UnboundedReceiver<crate::agent::protocol::Command>),
+    /// The connection, and how many of the calls sent have been read.
+    Wire(FakeConnection, usize),
+}
+
 /// What the Agent receives from a test UI: each request's Action, with the Session it names.
-/// The receiver keeps each request's reply sender, so a request stays pending until the test
-/// answers it with `reply_to` (a dropped sender would settle it as failed).
+/// Over a channel the receiver keeps each request's reply sender, so a request stays pending
+/// until the test answers it with `reply_to` (a dropped sender would settle it as failed). Over
+/// the wire the answer arrives at the store's next drain, as a Daemon's does.
 pub(crate) struct ActionReceiver {
-    commands: tokio::sync::mpsc::UnboundedReceiver<crate::agent::protocol::Command>,
-    held: Vec<(
-        crate::agent::protocol::RequestId,
-        Option<uuid::Uuid>,
-        crate::agent::protocol::ReplySender,
-        PromptTarget,
-    )>,
+    source: Source,
+    held: Vec<Held>,
 }
 
 impl ActionReceiver {
+    /// A receiver of the requests a store sent over `wire`.
+    pub(crate) fn over(wire: FakeConnection) -> Self {
+        Self {
+            source: Source::Wire(wire, 0),
+            held: Vec::new(),
+        }
+    }
+
+    /// The next request: its Request Id, target Session, Action and reply sender, if any.
+    fn next_request(
+        &mut self,
+    ) -> Result<
+        (
+            crate::agent::protocol::RequestId,
+            uuid::Uuid,
+            crate::agent::protocol::Action,
+            Option<crate::agent::protocol::ReplySender>,
+        ),
+        tokio::sync::mpsc::error::TryRecvError,
+    > {
+        match &mut self.source {
+            Source::Channel(commands) => match commands.try_recv()? {
+                crate::agent::protocol::Command::Request {
+                    request_id,
+                    session_id,
+                    reply,
+                    action,
+                } => Ok((request_id, session_id, action, Some(reply))),
+                other => panic!("the UI sent {other:?}, not a request"),
+            },
+            Source::Wire(wire, read) => {
+                let sent = wire.sent();
+                // Calls that are not requests (a file search, a git probe) are not the Agent's.
+                while let Some(message) = sent.get(*read) {
+                    *read += 1;
+                    if let ClientCall::Request(params) = &message.call {
+                        return Ok((message.id, params.session_id, params.action.clone(), None));
+                    }
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            }
+        }
+    }
+
     /// The next request's target Session and Action.
     pub(crate) fn try_recv_to(
         &mut self,
     ) -> Result<(uuid::Uuid, crate::agent::protocol::Action), tokio::sync::mpsc::error::TryRecvError>
     {
-        match self.commands.try_recv()? {
-            crate::agent::protocol::Command::Request {
-                request_id,
-                session_id,
-                reply,
-                action,
-            } => {
-                let submission_id = match &action {
-                    crate::agent::protocol::Action::SubmitComposer { submission_id, .. } => {
-                        Some(*submission_id)
-                    }
-                    _ => None,
-                };
-                let prompt = match &action {
-                    crate::agent::protocol::Action::ToolApproval { tool_item_id, .. } => {
-                        Some((session_id, *tool_item_id))
-                    }
-                    crate::agent::protocol::Action::QuestionResponse(response) => {
-                        Some((response.id.session_id, response.id.tool_item_id))
-                    }
-                    _ => None,
-                };
-                self.held.push((request_id, submission_id, reply, prompt));
-                Ok((session_id, action))
+        let (id, session_id, action, sender) = self.next_request()?;
+        let submission = match &action {
+            crate::agent::protocol::Action::SubmitComposer { submission_id, .. } => {
+                Some(*submission_id)
             }
-            other => panic!("the UI sent {other:?}, not a request"),
-        }
+            _ => None,
+        };
+        let prompt = match &action {
+            crate::agent::protocol::Action::ToolApproval { tool_item_id, .. } => {
+                Some((session_id, *tool_item_id))
+            }
+            crate::agent::protocol::Action::QuestionResponse(response) => {
+                Some((response.id.session_id, response.id.tool_item_id))
+            }
+            _ => None,
+        };
+        self.held.push(Held {
+            id,
+            submission,
+            prompt,
+            sender,
+        });
+        Ok((session_id, action))
     }
 
     /// The next request's Action.
@@ -279,7 +428,18 @@ impl ActionReceiver {
 
     /// The Request Id of the request received last.
     pub(crate) fn last_request_id(&self) -> Option<crate::agent::protocol::RequestId> {
-        self.held.last().map(|(id, ..)| *id)
+        self.held.last().map(|held| held.id)
+    }
+
+    /// Answers `held` with `reply`.
+    fn answer(&self, held: &Held, reply: crate::agent::protocol::Reply) {
+        match (&held.sender, &self.source) {
+            (Some(sender), _) => sender.send(reply),
+            (None, Source::Wire(wire, _)) => {
+                wire.arrive(answered(held.id, ServerResult::Reply(reply)));
+            }
+            (None, Source::Channel(_)) => unreachable!("a channel request carries its sender"),
+        }
     }
 
     /// Answers the received request `id` with `reply`.
@@ -288,10 +448,8 @@ impl ActionReceiver {
         id: crate::agent::protocol::RequestId,
         reply: crate::agent::protocol::Reply,
     ) {
-        for (held, _, sender, _) in &self.held {
-            if *held == id {
-                sender.send(reply.clone());
-            }
+        for held in self.held.iter().filter(|held| held.id == id) {
+            self.answer(held, reply.clone());
         }
     }
 
@@ -303,23 +461,23 @@ impl ActionReceiver {
         tool_item_id: uuid::Uuid,
         reply: crate::agent::protocol::Reply,
     ) {
-        let (_, _, sender, _) = self
+        let held = self
             .held
             .iter()
             .rev()
-            .find(|(_, _, _, prompt)| *prompt == Some((session_id, tool_item_id)))
+            .find(|held| held.prompt == Some((session_id, tool_item_id)))
             .unwrap_or_else(|| panic!("no received request answered prompt {tool_item_id}"));
-        sender.send(reply);
+        self.answer(held, reply);
     }
 
     /// Answers the received request that carried submission `id`; panics if none did.
     pub(crate) fn reply_to_submission(&self, id: uuid::Uuid, reply: crate::agent::protocol::Reply) {
-        let (_, _, sender, _) = self
+        let held = self
             .held
             .iter()
-            .find(|(_, held, ..)| *held == Some(id))
+            .find(|held| held.submission == Some(id))
             .unwrap_or_else(|| panic!("no received request carried submission {id}"));
-        sender.send(reply);
+        self.answer(held, reply);
     }
 }
 
@@ -336,7 +494,7 @@ pub(crate) fn command_channel() -> (crate::ui::store::agent::AgentCommandSink, A
     (
         sink,
         ActionReceiver {
-            commands: receiver,
+            source: Source::Channel(receiver),
             held: Vec::new(),
         },
     )
