@@ -730,6 +730,8 @@ fn the_agent_going_away_quits_on_an_empty_draft_or_a_quit_and_shows_the_error_on
         rig.composer.borrow_mut().edit(draft, draft.len());
         let turn = Shared::default();
         rig.disconnect();
+        // The frame pins what the lost link left, then notices the Agent is gone.
+        rig.observe();
 
         agent_closed(&rig.agent, &rig.ui, &rig.composer, &turn);
 
@@ -739,23 +741,17 @@ fn the_agent_going_away_quits_on_an_empty_draft_or_a_quit_and_shows_the_error_on
             draft,
             "{draft:?}: the draft is not discarded"
         );
-        let shown = selected_turn(&rig.agent, &rig.ui, &turn).summary;
-        if quits {
-            assert_ne!(
-                shown,
-                TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into())
-            );
-        } else {
-            assert_eq!(
-                shown,
-                TurnSummary::Error(AGENT_COMMAND_CHANNEL_CLOSED_ERROR.into())
-            );
-        }
+        // A Client shows the error its lost link left in the Session.
+        assert_eq!(
+            selected_turn(&rig.agent, &rig.ui, &turn).summary,
+            TurnSummary::Error("lost the daemon: not connected".into()),
+            "{draft:?}"
+        );
     }
 }
 
 #[test]
-fn the_agent_going_away_keeps_an_error_already_shown() {
+fn the_agent_going_away_shows_the_lost_link_over_an_error_already_shown() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
     rig.submit("keep me");
@@ -769,10 +765,16 @@ fn the_agent_going_away_keeps_an_error_already_shown() {
         matches!(&before, TurnSummary::Error(text) if text.contains("finish or stop the current turn first"))
     );
     rig.disconnect();
+    rig.observe();
+    let lost = selected_turn(&rig.agent, &rig.ui, &turn).summary;
+    assert_eq!(
+        lost,
+        TurnSummary::Error("lost the daemon: not connected".into())
+    );
 
     agent_closed(&rig.agent, &rig.ui, &rig.composer, &turn);
 
-    assert_eq!(selected_turn(&rig.agent, &rig.ui, &turn).summary, before);
+    assert_eq!(selected_turn(&rig.agent, &rig.ui, &turn).summary, lost);
     assert!(!rig.ui.borrow().select(quit));
 }
 
@@ -784,6 +786,7 @@ fn the_agent_going_away_ends_the_wait_for_a_submission_and_is_handled_once() {
     assert!(awaiting(rig.agent.borrow().state()).is_some());
     let turn = Shared::default();
     rig.disconnect();
+    rig.observe();
 
     agent_closed(&rig.agent, &rig.ui, &rig.composer, &turn);
 

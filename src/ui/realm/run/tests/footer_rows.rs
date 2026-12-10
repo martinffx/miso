@@ -121,7 +121,8 @@ fn each_footer_row_rebuilds_only_for_its_own_change() {
     let base = footer_content(&mut model);
 
     // A Git Snapshot reaches only the Status Bar.
-    model.git_probe_finished(Some(git_snapshot(Some("main"), Some((3, 1)))));
+    model.request_git_probe();
+    answer_git(&mut model, Some(git_snapshot(Some("main"), Some((3, 1)))));
     let drawn = frame_text(&mut model);
     assert!(drawn.contains("⎇ main  (+3,-1)"), "{drawn}");
     let after_git = footer_content(&mut model);

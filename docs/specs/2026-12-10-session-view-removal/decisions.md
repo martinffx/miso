@@ -68,3 +68,16 @@ contradiction, the answer adopted, and why it stays inside the approved design a
   `AgentStore::new`, `AgentCommandSink`) and the remaining in-process test that exercises it.
 - **Why in bounds:** pure deletion of code T9 already deletes; no behaviour change; avoids
   lint suppressions.
+
+## D7 — P3 review: fix the tests, keep two production branches the real path no longer reaches
+
+- **Contradiction:** the P3 review found tests that pin states only the deleted in-process
+  transport could produce (an Agent marked gone over a live connection; agent_closed run before
+  the frame pins the lost-link error). Their real-path rewrites leave two production branches
+  unreached from a frame: the `(gone && is_quit)` short-circuit in `realm::submit` and the
+  `write_turn(AGENT_COMMAND_CHANNEL_CLOSED_ERROR)` fallback in `steps::agent_closed`.
+- **Adopted (recommended):** rewrite the tests onto the real path (design.md: "the real path is
+  truth"); leave both production branches as they are and file their removal with the
+  impossible-root follow-up (miso-qk46.8.33), since deleting them is a production change this
+  test-migration phase does not plan.
+- **Why in bounds:** test-only fixes; no behaviour change; the branches are redundant, not wrong.

@@ -33,15 +33,15 @@ pub(crate) use submission::{awaiting, is_awaiting, pending_model};
 /// The error shown when a Command cannot reach the Agent.
 pub(crate) const AGENT_COMMAND_CHANNEL_CLOSED_ERROR: &str = "agent command channel closed";
 
-/// Whether the UI can still reach the Agent. It only moves away from `Connected`, as a closed
-/// channel stays closed.
+/// Whether the UI can still reach the Agent. It only moves away from `Connected`, as a lost
+/// connection stays lost.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum AgentLink {
     #[default]
     Connected,
-    /// A Command found the Agent gone; the frame has not yet seen its Session view close.
+    /// A Command could not be sent; the frame has not yet seen the connection lost.
     SendFailed,
-    /// A frame saw the Agent's Session view close.
+    /// A frame saw the connection to the Daemon lost and not made again.
     Closed,
 }
 

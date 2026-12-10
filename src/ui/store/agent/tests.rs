@@ -8,6 +8,8 @@ use crate::ui::store::turn::{
     SessionTurnMemo, TurnAction, TurnInputs, TurnOverride, TurnState, TurnSummary, shown_turn,
 };
 
+mod reply_loss;
+
 #[test]
 fn a_cancel_reaches_the_daemon() {
     let wire = FakeConnection::default();

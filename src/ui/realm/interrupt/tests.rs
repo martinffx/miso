@@ -80,7 +80,9 @@ impl Scene {
         self
     }
 
+    /// The connection is lost for good, then the frame notices the Agent is gone.
     fn gone(self) -> Self {
+        test_support::disconnect(&self._live.wire, &mut self.agent.borrow_mut());
         self.agent.borrow_mut().mark_closed();
         self
     }

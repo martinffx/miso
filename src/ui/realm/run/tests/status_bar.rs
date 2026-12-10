@@ -32,14 +32,20 @@ fn spaced_tick(model: &mut Runtime<FakeTerminal>, clock: &FakeClock) {
 #[test]
 fn a_later_failed_probe_keeps_the_previous_snapshot() {
     let mut model = idle_model();
-    model.git_probe_finished(Some(git_snapshot(Some("main"), Some((3, 1)))));
+    model.request_git_probe();
+    answer_git(&mut model, Some(git_snapshot(Some("main"), Some((3, 1)))));
 
-    model.git_probe_finished(None);
+    model.request_git_probe();
+    answer_git(&mut model, None);
 
     assert_eq!(
         status_text(&model),
         "  Model: openai/gpt-6.2-sol   ⎇ main  (+3,-1)"
     );
+    // The failed answer freed the probe schedule: the next request reaches the Daemon.
+    let asked = git_probes(&model).len();
+    model.request_git_probe();
+    assert_eq!(git_probes(&model).len(), asked + 1);
 }
 
 #[test]
@@ -52,7 +58,8 @@ fn model_switch_updates_the_status_bar() {
     model.update_published(|session| {
         crate::agent::types::apply_model(session, "openai/custom/model".parse().unwrap())
     });
-    model.git_probe_finished(Some(git_snapshot(Some("main"), None)));
+    model.request_git_probe();
+    answer_git(&mut model, Some(git_snapshot(Some("main"), None)));
     assert_eq!(status_text(&model), "  Model: openai/custom/model   ⎇ main");
 
     open_picker(&mut model, PickerKind::Models);
@@ -270,17 +277,27 @@ fn a_probe_result_is_applied_by_the_frame_tick_without_a_wake_event() {
 }
 
 #[test]
-fn file_search_results_from_the_background_are_applied_by_the_frame_tick_without_a_wake_event() {
-    let temp = TempDir::new().unwrap();
-    let mut model = model_with_cwd(temp.path());
+fn file_search_results_from_the_daemon_are_taken_in_by_the_frame() {
+    let mut model = Runtime::new_test(
+        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
     type_text(&mut model, "@");
-    finish_file_search(&mut model, &["src/main.rs"]);
+    model.receiver().finds_files(&["src/main.rs"]);
+    // Events between frames read the store as the last frame left it: the answer is not in yet.
+    model.forward_to_picker(&tuirealm::event::Event::Tick);
+
+    // The frame drains what the Daemon sent; the Picker takes it in at the next event.
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    model.forward_to_picker(&tuirealm::event::Event::Tick);
 
     let rows = rendered_picker(&mut model);
     assert!(
         rows.iter().any(|row| row.contains("src/main.rs")),
-        "the Tick applied the search result:\n{rows:?}"
+        "the frame took the search result in:\n{rows:?}"
     );
 }
 
@@ -401,22 +418,4 @@ fn the_probe_names_the_root_session() {
             if git.session_id == model.root().unwrap().id()),
         "{probes:?}"
     );
-}
-
-fn model_with_cwd(cwd: &Path) -> Runtime<FakeTerminal> {
-    Runtime::new_test(RuntimeOpts {
-        agent: crate::ui::store::test_support::detached(),
-        clock: system_clock(),
-        terminal: Some(FakeTerminal {
-            screen_height: Some(24),
-            ..Default::default()
-        }),
-        theme: crate::ui::theme::default_theme(),
-        selection_metadata: StartupSelectionMetadata {
-            skills: Arc::default(),
-            current_working_directory: cwd.display().to_string(),
-            ..StartupSelectionMetadata::default()
-        },
-    })
-    .unwrap()
 }

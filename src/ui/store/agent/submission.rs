@@ -259,9 +259,9 @@ mod tests {
         let same_provider: ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
         let other_provider: ModelId = "openai/gpt-5.5".parse().unwrap();
 
-        store.set_model(other_provider, Some(current.provider()));
+        store.set_model(other_provider, Some(ProviderKind::OpenAi));
         assert_eq!(pending_model(store.state()), None);
-        store.set_model(same_provider.clone(), Some(ProviderKind::OpenRouter));
+        store.set_model(same_provider.clone(), Some(ProviderKind::OpenAi));
         assert_eq!(pending_model(store.state()), Some(&same_provider));
     }
 
