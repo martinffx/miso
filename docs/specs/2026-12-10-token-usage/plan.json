@@ -1,0 +1,444 @@
+{
+  "feature": "token-usage",
+  "spec": "docs/specs/2026-12-10-token-usage/design.md",
+  "goal": "Record per-Provider-Call token usage and cost in the Session, roll subagent usage into the parent, price calls from a models.dev Model Catalog, and show totals and context fill in the Status Bar.",
+  "preserved_behavior": [
+    "A stream without usage yields exactly the events it yields today",
+    "Sessions saved before this feature load, and the golden fixtures round-trip unchanged",
+    "The Status Bar is unchanged when a Session has no usage",
+    "Done, Error and stop-reason handling, including accepting or reverting submitted child results, is unchanged",
+    "The UI never imports a provider or the Model Catalog",
+    "make test never touches the network or the real cache directory"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Usage on the wire and in the domain",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Parse wire usage into ProviderEvent::Usage before the terminal event",
+          "depends_on": [],
+          "inputs": [
+            "design.md: Provider, API Design > Wire usage",
+            "ResponseOutcomePayload nested-then-flat lookup rule (src/provider/responses_client/events.rs ~222-258)",
+            "process_sse_messages (events.rs ~553) and parse_response_event (events.rs ~308)",
+            "Acceptance guard in apply_event (src/agent/agent_loop/provider_call.rs ~337-346)"
+          ],
+          "description": "Add TokenCounts {input, cached, output} (u64, saturating add), MicroUsd(u64), ProviderUsage {tokens, billed: Option<MicroUsd>} and ProviderEvent::Usage(ProviderUsage) to src/provider/types.rs. TokenCounts and MicroUsd derive Serialize/Deserialize unconditionally (not behind the daemon feature) because the Session embeds them. Give ResponseStreamEvent::Completed a payload and read usage from /response/usage, else /usage, on completed, done, incomplete and failed. Emit Usage immediately before the terminal Done or Error inside process_sse_messages; parse_response_event keeps its return shape so its existing test calls are untouched. Apply the wire rules: input_tokens and output_tokens required, else no Usage; cached_tokens default 0 and capped at input; cost finite and >= 0, rounded to micro-USD, else absent; reasoning ignored. In apply_event add a no-op Usage arm and exclude Usage from the guard that accepts submitted child results on the first provider event.",
+          "files": {
+            "reuse": [
+              "src/provider/responses_client/events.rs (ResponseOutcomePayload lookup rule)",
+              "src/provider/responses_client/tests/response_event_parsing.rs (inline SSE style)"
+            ],
+            "create": [],
+            "modify": [
+              "src/provider/types.rs",
+              "src/provider/responses_client/events.rs",
+              "src/provider/responses_client/tests/response_event_parsing.rs",
+              "src/provider/openrouter.rs (tests)",
+              "src/provider/openai/tests.rs",
+              "src/agent/agent_loop/provider_call.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ProviderEvent::Usage / ProviderUsage",
+              "requirement": "US-1, US-3: carry tokens and billed cost from the wire",
+              "consumers": ["apply_event in src/agent/agent_loop/provider_call.rs"]
+            },
+            {
+              "name": "TokenCounts, MicroUsd",
+              "requirement": "US-1, US-3: token counts and integer cost (ProviderEvent and Session derive Eq)",
+              "consumers": ["ProviderUsage", "CallUsage", "SessionUsage", "Price::estimate"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/provider/responses_client/events.rs",
+              "gains": "Usage parsing on terminal events",
+              "why_here": "It is the single seam where Responses wire events are parsed"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Wire: completed with nested usage yields [Usage, Done]",
+              "Wire: flat usage is read",
+              "Wire: incomplete (max tokens) with usage yields [Usage, Done{Length}]",
+              "Wire: failed or non-length incomplete with usage yields [Usage, Error]",
+              "Wire: no usage or malformed usage yields today's events exactly",
+              "Wire: OpenRouter cost becomes billed micro-USD; negative or NaN cost is absent",
+              "Wire: cached_tokens above input_tokens is capped"
+            ],
+            "acceptance": [
+              "Existing event-vector tests pass unchanged",
+              "cargo build without the daemon feature compiles",
+              "make lint passes"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Pure Session Usage domain",
+          "depends_on": ["T1"],
+          "inputs": ["design.md: Architecture > Domain model"],
+          "description": "Create src/agent/types/usage.rs with CallCost {Billed(MicroUsd), Estimated(MicroUsd), Unknown}, CallUsage {tokens, cost, context_window: Option<u64>}, ContextFill {used, window: Option<u64>} and SessionUsage {tokens, cost, cost_incomplete, last_call: Option<ContextFill>}. SessionUsage::record adds tokens and known cost, sets cost_incomplete on Unknown and replaces last_call with input+output and the window. absorb adds tokens, cost and cost_incomplete and leaves last_call unchanged. context_percent is used*100/window capped at 100, None without a window or call. is_empty is true when nothing was recorded or absorbed. Serde and Eq derives.",
+          "files": {
+            "reuse": ["src/provider/types.rs (TokenCounts, MicroUsd)"],
+            "create": ["src/agent/types/usage.rs"],
+            "modify": ["src/agent/types.rs (module declaration and re-exports)"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "CallUsage, CallCost",
+              "requirement": "US-3, US-4: one Provider Call's usage, persisted per call",
+              "consumers": ["SessionEvent::UsageRecorded", "apply_event Usage arm"]
+            },
+            {
+              "name": "SessionUsage, ContextFill",
+              "requirement": "US-1, US-2, US-5: totals, context fill and subagent roll-up",
+              "consumers": ["Session.usage", "StatusBarProps"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "record adds tokens and billed or estimated cost",
+              "record with Unknown sets cost_incomplete and adds no cost",
+              "record replaces last_call",
+              "absorb adds tokens, cost and incomplete flag without touching last_call",
+              "context_percent: 148k of 400k is 37; no window is None; over window caps at 100",
+              "is_empty true by default, false after record or absorb"
+            ],
+            "acceptance": ["Focused unit tests pass", "make lint passes"]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Model Catalog pure core and handle",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md: Architecture > Model Catalog, API Design > models.dev fields",
+            "ModelId and ProviderKind (src/config.rs ~26, ~101)"
+          ],
+          "description": "Create src/model_catalog.rs. Price {input, output, cache_read: Option} in micro-USD per 1M tokens, with estimate(TokenCounts) -> MicroUsd applying (input-cached)*input + cached*(cache_read or input) + output*output. ModelInfo {price: Option<Price>, context: Option<u64>}. Catalog::parse(&[u8]) keeps only providers openai and openrouter, keys by (ProviderKind, model id), and turns bad entries into None fields; only an unparseable document is an error. ModelCatalog is a cheap clone over Arc<RwLock<Option<Arc<Catalog>>>> with lookup(&ModelId), empty(), loaded(Catalog) and an internal publish used by the refresh. No IO in this task.",
+          "files": {
+            "reuse": ["src/config.rs (ModelId, ProviderKind)"],
+            "create": [
+              "src/model_catalog.rs",
+              "src/model_catalog/fixtures/api.json"
+            ],
+            "modify": ["src/lib.rs (module declaration)"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Price, ModelInfo, Catalog",
+              "requirement": "US-2, US-3: price estimates and context windows from models.dev",
+              "consumers": ["apply_event Usage arm", "fetch::refresh"]
+            },
+            {
+              "name": "ModelCatalog handle",
+              "requirement": "US-6: catalog loads in the background while loops read it",
+              "consumers": ["ProviderCall", "src/main.rs refresh spawn"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "parse keeps openai and openrouter only",
+              "OpenRouter vendor/model ids look up through ModelId",
+              "missing or negative input/output price gives price None",
+              "missing cache_read gives cache_read None",
+              "missing limit gives context None",
+              "unparseable document is an error",
+              "estimate matches the US-3 formula with and without cache_read; cached capped at input",
+              "empty() looks up nothing; loaded() looks up entries"
+            ],
+            "acceptance": ["model_catalog imports no Agent or UI types", "make lint passes"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Session records usage",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Session.usage field, usage events and record_usage decider",
+          "depends_on": ["T2"],
+          "inputs": [
+            "design.md: Data Model",
+            "SessionField::Todos pattern: src/agent/types/event.rs ~76, ~565; replace_todos in src/agent/types/session_deciders.rs ~211",
+            "Session::same and Default (src/agent/types.rs ~93-130, ~196); RawSession and durable_parts (src/agent/types/durable.rs)",
+            ".agent/skills/miso-development/references/session-store-and-config.md"
+          ],
+          "description": "Add usage: SessionUsage to Session, handled in same, Default, snapshot and durable_parts. RawSession gets #[serde(default, skip_serializing_if = \"SessionUsage::is_empty\")] so old Sessions load at zero and fixtures round-trip unchanged. Add SessionEvent::UsageRecorded and UsageAbsorbed (internally tagged like the other variants) with folds: record and absorb. Add the record_usage decider. No MIN_SUPPORTED or version change: no daemon has been released (design.md Constraints). Add Call Usage, Session Usage and Context Fill to src/agent/CONTEXT.md. New tests go in a new src/agent/types/usage_tests.rs, not event_tests.rs (929 lines).",
+          "files": {
+            "reuse": [
+              "src/session_store/golden_tests.rs",
+              "src/session_store/fixtures/"
+            ],
+            "create": ["src/agent/types/usage_tests.rs"],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/types/durable.rs",
+              "src/agent/types/event.rs",
+              "src/agent/types/session_deciders.rs",
+              "src/session_store/log_tests.rs",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "SessionEvent::UsageRecorded, SessionEvent::UsageAbsorbed",
+              "requirement": "US-4, US-5: usage persists in the Session Log and replays",
+              "consumers": ["record_usage", "import_child_result", "Session fold in daemon clients"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/types/event.rs (775)",
+              "gains": "Two variants and their folds",
+              "why_here": "All Session Events and folds live here; the payload types stay in usage.rs"
+            },
+            {
+              "module": "src/agent/types.rs, src/agent/types/durable.rs",
+              "gains": "The usage field in Session, same, Default and RawSession",
+              "why_here": "Exhaustive destructures require every Session field here"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "record_usage emits UsageRecorded; folding it updates Session.usage",
+              "UsageAbsorbed fold leaves last_call unchanged",
+              "Golden fixtures load with empty usage and round-trip unchanged",
+              "log_tests: a log with UsageRecorded and UsageAbsorbed replays to the same totals as the live Session",
+              "A Session with usage round-trips through RawSession"
+            ],
+            "acceptance": ["make test passes with and without the daemon feature", "make lint passes"]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Roll subagent usage into the parent",
+          "depends_on": ["T4"],
+          "inputs": [
+            "import_child_result (src/agent/types/session_deciders.rs ~71-101)",
+            "design.md: US-5"
+          ],
+          "description": "import_child_result also emits UsageAbsorbed(child.usage()) when the child's usage is not empty, in the same decision as the DelegatedResult turn, so it commits atomically and recovery cannot absorb twice.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/types/session_deciders.rs",
+              "src/agent/types/usage_tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/types/session_deciders.rs (304)",
+              "gains": "Usage absorption on child result import",
+              "why_here": "The import decision is the only point the parent learns the child's final Session"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Importing a child with usage adds its tokens and cost and keeps the parent's last_call",
+              "Importing a child without usage emits no UsageAbsorbed",
+              "Importing the same child twice absorbs once"
+            ],
+            "acceptance": ["make lint passes"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Agent prices and records each call",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Price and record usage in the loop",
+          "depends_on": ["T3", "T5"],
+          "inputs": [
+            "design.md: Architecture > Agent",
+            "ProviderCall and CallPhase (src/agent/agent_loop/provider_call.rs ~44-67, ~144-223); request_stream (src/agent/agent_loop.rs ~651-661)",
+            "LoopWiring (src/agent/agent_loop.rs ~75-104, ~255-274); CoordinatorConfig (src/agent/subagents.rs ~188); child_run.rs ~80",
+            "LoopHarness (src/agent/agent_loop/harness.rs ~501)"
+          ],
+          "description": "ProviderCall::new takes the ModelCatalog handle; ProviderCall::start captures the call's ModelId and carries it in CallPhase::Starting and Streaming. The Usage arm in apply_event looks up the captured ModelId, builds CallUsage (Billed if billed, else Estimated if a price, else Unknown; context_window from the catalog) and calls live.change(record_usage). LoopWiring gains models: ModelCatalog defaulting to empty; CoordinatorConfig carries it so child loops record with the same handle. src/agent/agent_loop.rs must stay at or under 1000 lines; if it does not fit, first move the coordinator set-up out of agent_task_with_subagents into src/agent/agent_loop/root_subagents.rs. Tests use the in-crate LoopHarness; no new StreamScript variant.",
+          "files": {
+            "reuse": [
+              "src/agent/agent_loop/harness.rs",
+              "src/agent/agent_loop/child_tests.rs"
+            ],
+            "create": ["src/agent/agent_loop/usage_tests.rs"],
+            "modify": [
+              "src/agent/agent_loop/provider_call.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/subagents.rs",
+              "src/agent/agent_loop/child_run.rs",
+              "src/agent/agent_loop/harness.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/agent_loop/provider_call.rs (509)",
+              "gains": "Captured ModelId, catalog handle and the Usage arm",
+              "why_here": "ProviderCall owns one call's lifetime; the model must be the one the call started with"
+            },
+            {
+              "module": "src/agent/agent_loop.rs (983)",
+              "gains": "LoopWiring.models and its plumbing, within the 1000-line limit",
+              "why_here": "LoopWiring is the only route for process-wide handles into every loop"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "OpenRouter billed cost is recorded as Billed",
+              "OpenAI usage with a catalog price is recorded as Estimated with the context window",
+              "Unknown model or empty catalog records Unknown and no window",
+              "A same-provider /model switch mid-stream prices at the call's original model",
+              "Usage then Error records usage and still reverts submitted child results",
+              "A child's usage reaches the root's totals after import"
+            ],
+            "acceptance": [
+              "agent_loop.rs at or under 1000 lines",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Refresh the Model Catalog from models.dev at startup",
+          "depends_on": ["T6"],
+          "inputs": [
+            "design.md: Architecture > Model Catalog, US-6, Data Model > Cache file",
+            "state_dir_from (src/fs_private.rs ~84); NamedTempFile persist pattern (src/config/edit.rs ~44)",
+            "HostInputs and Root::spawn (src/daemon/host.rs ~31, ~214); Host::new call sites (src/app.rs, src/daemon/process.rs, src/app/tests.rs, src/daemon/host/tests.rs, src/daemon/test_support.rs)",
+            "run_app and the daemon branch in src/main.rs"
+          ],
+          "description": "Create src/model_catalog/fetch.rs with refresh(cache_path, now, fetcher, handle): load and publish a parseable cache; if the cache is missing, unparseable or older than 24h by mtime, fetch https://models.dev/api.json, parse it, write the raw bytes with a temp file in the same directory and persist, and publish; on failure log with tracing and keep what is published. Add cache_dir_from (XDG_CACHE_HOME, else ~/.cache, plus miso) beside state_dir_from. HostInputs gains the ModelCatalog handle and Root::spawn copies it into LoopWiring; test call sites pass ModelCatalog::empty(). Create one handle and spawn the refresh once, at startup only, in run_app and the daemon branch of src/main.rs; MisoApp::new and Host::new never fetch. Add Model Catalog to src/agent/CONTEXT.md.",
+          "files": {
+            "reuse": [
+              "src/fs_private.rs (state_dir_from style, create_private_directory)",
+              "src/config/edit.rs (temp file persist pattern)",
+              "reqwest"
+            ],
+            "create": ["src/model_catalog/fetch.rs"],
+            "modify": [
+              "src/fs_private.rs",
+              "src/daemon/host.rs",
+              "src/app.rs",
+              "src/daemon/process.rs",
+              "src/main.rs",
+              "src/app/tests.rs",
+              "src/daemon/host/tests.rs",
+              "src/daemon/test_support.rs",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "fetch::refresh",
+              "requirement": "US-6: background fetch with disk cache, 24h staleness, stale fallback",
+              "consumers": ["src/main.rs run_app", "src/main.rs daemon branch"]
+            },
+            {
+              "name": "cache_dir_from",
+              "requirement": "US-6: XDG cache location for models-dev.json",
+              "consumers": ["src/main.rs refresh spawn"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/daemon/host.rs",
+              "gains": "HostInputs carries the ModelCatalog into LoopWiring",
+              "why_here": "Host is the shared in-process and daemon route from the composition root to a root loop"
+            },
+            {
+              "module": "src/main.rs",
+              "gains": "Create the handle and spawn the refresh",
+              "why_here": "Only the real entry points may do network and cache IO, keeping tests offline"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Fresh cache: published, no fetch",
+              "Stale cache: published, then refetched and replaced",
+              "Missing cache: fetched, written, published",
+              "Corrupt cache: treated as missing",
+              "Fetch fails with stale cache: stale stays published",
+              "Fetch fails without cache: nothing published, no panic",
+              "Fetched body that does not parse is not written",
+              "cache_dir_from honours XDG_CACHE_HOME and falls back to ~/.cache"
+            ],
+            "acceptance": [
+              "make test makes no network request and writes no real cache file",
+              "make lint passes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Status Bar",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Show usage, cost and context fill in the Status Bar",
+          "depends_on": ["T4"],
+          "inputs": [
+            "design.md: US-1, US-2",
+            "status_bar_line (src/ui/views/footer.rs ~43); StatusBarProps (src/ui/views/status_bar.rs ~12); status_bar_props selector (src/ui/realm/components/status_bar.rs ~25)",
+            ".agent/skills/miso-development/references/ui-components.md"
+          ],
+          "description": "StatusBarProps gains usage: SessionUsage selected O(1) from the published Session and stays behind the existing Memo. status_bar_line(model, git, usage, theme) appends `↑<input> ↓<output> ⟳<cached> $<cost>[+] <NN>%` after the diff stat; the segment is omitted when usage is empty, the cost is omitted when nothing is known, the percentage is omitted without a window. Pure format_tokens (999, 1.2k, 3.4M) and format_cost (2 decimals, <$0.01, + suffix when incomplete) in footer.rs.",
+          "files": {
+            "reuse": ["src/ui/component/memo.rs"],
+            "create": [],
+            "modify": [
+              "src/ui/views/footer.rs",
+              "src/ui/views/status_bar.rs",
+              "src/ui/realm/components/status_bar.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/ui/views/footer.rs (249)",
+              "gains": "Usage segment and its formatting helpers",
+              "why_here": "The Status Bar line is built here and the Status Bar spec reserved this argument"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Empty usage: line unchanged",
+              "Totals render as ↑12.3k ↓4.1k ⟳8.0k $0.42 37%",
+              "format_tokens: 999, 1.2k, 3.4M",
+              "format_cost: <$0.01, $0.42, $0.42+ when incomplete; no cost when nothing known",
+              "No window: percentage omitted",
+              "Component on TestBackend shows the segment for a published Session with usage",
+              "Memo reused when usage unchanged; rebuilt when it changes",
+              "Draw twice gives the same buffer"
+            ],
+            "acceptance": ["make lint and make test pass"]
+          }
+        }
+      ]
+    }
+  ]
+}
