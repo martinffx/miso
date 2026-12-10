@@ -129,3 +129,74 @@ fn a_decider_result_applies_through_the_draft() {
 
     assert!(session.usage().cost_incomplete);
 }
+
+fn settled_child(parent: &Session, usage: &[CallUsage]) -> Session {
+    let mut child = Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            parent.id(),
+            "spawn-1".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect the code".into(),
+            },
+            "Inspection".into(),
+        )
+        .with_outcome(Some(RunOutcome::Completed {
+            response: "done".into(),
+        })),
+    );
+    for call in usage {
+        recorded(&mut child, *call);
+    }
+    child
+}
+
+#[test]
+fn importing_a_child_with_usage_adds_its_totals_and_keeps_the_last_call() {
+    let mut parent = Session::default();
+    recorded(&mut parent, call(100, 20, CallCost::Billed(MicroUsd(300))));
+    let last_call = parent.usage().last_call;
+    let child = settled_child(
+        &parent,
+        &[call(5_000, 900, CallCost::Billed(MicroUsd(100_000)))],
+    );
+
+    assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&child)));
+
+    assert_eq!(parent.usage().tokens.input, 5_100);
+    assert_eq!(parent.usage().tokens.output, 920);
+    assert_eq!(parent.usage().cost, MicroUsd(100_300));
+    assert_eq!(parent.usage().last_call, last_call);
+}
+
+#[test]
+fn importing_a_child_without_usage_emits_no_usage_absorbed() {
+    let parent = Session::default();
+    let child = settled_child(&parent, &[]);
+
+    let decided = parent.import_child_result(&child);
+
+    assert!(decided.value);
+    assert!(
+        !decided
+            .events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::UsageAbsorbed { .. }))
+    );
+}
+
+#[test]
+fn importing_the_same_child_twice_absorbs_once() {
+    let mut parent = Session::default();
+    let child = settled_child(&parent, &[call(5_000, 900, CallCost::Unknown)]);
+
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&child));
+    let second = parent.import_child_result(&child);
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&child));
+
+    assert!(second.events.is_empty());
+    assert_eq!(parent.usage().tokens.input, 5_000);
+}
