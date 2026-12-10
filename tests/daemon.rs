@@ -288,21 +288,22 @@ fn after_a_shutdown_a_turnless_root_is_opened_new_and_a_root_with_a_turn_is_resu
 }
 
 #[test]
-fn miso_auth_refuses_while_a_daemon_runs_and_changes_nothing() {
+fn miso_auth_logout_shuts_a_running_daemon_down_so_the_next_one_reads_the_credentials() {
     let home = Home::new();
-    let _daemon = home.spawn_daemon();
+    home.write_auth_file(r#"{"openrouter": {"type": "api_key", "key": "sk-or-1"}}"#);
+    let mut daemon = home.spawn_daemon();
     // Once a Client can hello, the daemon holds its Instance Lock.
     home.client();
 
     let output = home
         .miso_command()
-        .args(["auth", "logout", "openai"])
+        .args(["auth", "logout", "openrouter"])
         .stdin(std::process::Stdio::null())
         .output()
         .expect("run miso auth");
 
-    assert!(!output.status.success(), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("a Miso daemon is running"), "{stderr}");
-    assert!(home.files_named("auth.json").is_empty());
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Restarted the Miso daemon"), "{stdout}");
+    daemon.wait_exit();
 }

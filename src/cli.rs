@@ -143,6 +143,16 @@ pub fn prompt_for_openrouter_api_key() -> Result<String, crate::auth::AuthError>
         .map_err(|err| crate::auth::AuthError::Read("<stdin>".into(), err))
 }
 
+/// The Daemon keeps the credentials it resolved until it exits, so after they change it is shut
+/// down; the next Client starts one that reads the new ones. Nothing without the `daemon` feature.
+pub fn restart_daemon_for_new_credentials() -> std::io::Result<()> {
+    #[cfg(feature = "daemon")]
+    if crate::daemon::shutdown_if_running()? {
+        println!("Restarted the Miso daemon so it uses the new credentials.");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -193,7 +193,7 @@ The UI projection-only content block rendered inside an ItemCard or AnswerBlock,
 _Avoid_: Agent Content Block when the UI-derived form matters.
 
 **Slash Command**:
-Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, a bare `/`, and on the daemon build `/restart`, which stops the Daemon so the Client starts one from its own build) itself and submits only text the Agent acts on (`/provider`, `/clear`, `/config`, `/quit`, a Skill). A built-in creates no User Turn.
+Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, a bare `/`, and on the daemon build `/restart`, which stops the Daemon so the Client starts one from its own build, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/provider`, `/clear`, `/config`, `/quit`, a Skill). A built-in creates no User Turn.
 _Avoid_: UI control, session history, prompt text.
 
 **Command Registry**:
@@ -242,7 +242,7 @@ _Avoid_: Persistent settings screen, Agent control.
 
 ## Operational Rules
 
-- Once the Agent has disconnected nothing can answer a submission, so `/quit` and `/exit` exit locally. While it is connected, `/quit` exits the UI as soon as the Agent acknowledges it; the parent process then shuts the Agent down.
+- Once the Agent has disconnected nothing can answer a submission, so `/quit` exits locally (and `/exit` too in the in-process build). While it is connected, `/quit` exits the UI as soon as the Agent acknowledges it; the parent process then shuts the Agent down.
 
 - Running Agent Blocks appear above the Composer by default. `/agents` Space toggles the selected running child's visibility. Identity colors remain consistent across blocks, picker, inspector, and scrollback.
 - Child inspection reuses transcript rendering without a Composer. `/agents` or plain Down from an empty unlocked Composer that is not browsing Composer History opens the picker (Ctrl+N never does); Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.

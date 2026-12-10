@@ -257,9 +257,9 @@ fn builtin_providers_config_exit_and_clear_act_exactly_once() {
     republish_unrelated(&mut model, 3);
     assert!(!model.permissions_open());
 
-    // /exit quits once.
+    // /quit quits once.
     let (mut model, mut rx) = sink_model();
-    let id = submit_pasted(&mut model, &mut rx, "/exit");
+    let id = submit_pasted(&mut model, &mut rx, "/quit");
     model.accept_submission(&rx, id, Outcome::Exit);
     assert!(model.quit());
     model.ui.borrow_mut().dispatch(UiAction::Quit(false));

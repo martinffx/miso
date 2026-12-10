@@ -17,6 +17,9 @@ enum LocalBuiltin {
     /// Daemon build only: stops the Daemon, so the Client starts one from its own binary.
     #[cfg(feature = "daemon")]
     Restart,
+    /// Daemon build only: stops the Daemon and quits.
+    #[cfg(feature = "daemon")]
+    Exit,
 }
 
 /// The UI a pure-UI built-in opens, or `None` for anything the Agent acts on, including a
@@ -35,6 +38,8 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
                 SlashCommandId::Permissions => Some(Permissions),
                 #[cfg(feature = "daemon")]
                 SlashCommandId::Restart => Some(LocalBuiltin::Restart),
+                #[cfg(feature = "daemon")]
+                SlashCommandId::Exit => Some(LocalBuiltin::Exit),
                 SlashCommandId::Provider
                 | SlashCommandId::Config
                 | SlashCommandId::Clear
@@ -103,12 +108,17 @@ pub(crate) fn send_submission(
     true
 }
 
-/// Opens what `local` names. Only `/restart` touches the Agent Store.
+/// Opens what `local` names. Only `/restart` and `/exit` touch the Agent Store.
 #[cfg_attr(not(feature = "daemon"), allow(unused_variables))]
 fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuiltin) {
     match local {
         #[cfg(feature = "daemon")]
         LocalBuiltin::Restart => agent.borrow_mut().restart(),
+        #[cfg(feature = "daemon")]
+        LocalBuiltin::Exit => {
+            agent.borrow_mut().restart();
+            ui.borrow_mut().dispatch(UiAction::Quit(true));
+        }
         LocalBuiltin::Picker(request) => ui.borrow_mut().dispatch(UiAction::OpenPicker(request)),
         LocalBuiltin::Permissions => {
             if !ui.borrow().select(permissions_open) {
@@ -317,5 +327,41 @@ mod tests {
         assert!(awaiting(stores.agent.borrow().state()).is_none());
         assert_eq!(stores.composer.borrow().draft().to_string(), "");
         assert_eq!(stores.ui.borrow().select(picker_open), None);
+    }
+
+    #[cfg(feature = "daemon")]
+    #[test]
+    fn exit_asks_the_daemon_to_shut_down_sends_no_submission_and_quits() {
+        use crate::protocol::{ClientCall, OpenParams, OpenStart, Snapshot};
+        use crate::ui::store::agent::remote::fake::FakeConnection;
+        let wire = FakeConnection::default();
+        let snapshot = Snapshot {
+            seq: 0,
+            session: crate::agent::types::Session::default(),
+            live: Vec::new(),
+            children: Vec::new(),
+        };
+        let open = OpenParams {
+            start: OpenStart::New,
+            cwd: "/work".into(),
+            env: Default::default(),
+        };
+        let (stores, _rx) = stores();
+        *stores.agent.borrow_mut() = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
+        stores.composer.borrow_mut().edit("/exit", 5);
+
+        assert!(send(&stores, "/exit"));
+
+        let calls: Vec<_> = wire
+            .sent()
+            .into_iter()
+            .map(|message| message.call)
+            .collect();
+        assert!(
+            matches!(calls.as_slice(), [ClientCall::Shutdown(_)]),
+            "{calls:?}"
+        );
+        assert!(stores.ui.borrow().select(quit));
+        assert_eq!(stores.composer.borrow().draft().to_string(), "");
     }
 }

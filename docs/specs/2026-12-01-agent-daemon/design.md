@@ -104,7 +104,7 @@ Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (
 
 - `TurnInputs` (`store/turn.rs:57-80`) reads `submission`, `prompt_failures` and `preparation_epoch` to lapse turn overrides and the interrupt hold; moving them to replies changes when an override lapses.
 - The daemon is started by the first Client, so its own env (API keys, env locks) is that Client's env at start. Later Clients with different keys see the daemon's.
-- On the daemon build `miso auth` and logout refuse while the daemon holds its Instance Lock (probed without connecting, so the probe is not a Client), because the daemon keeps the credentials it resolved until it exits (`/restart`, or the Idle Grace after every miso quits and no turn runs).
+- On the daemon build `miso auth` and logout save the credential and then shut a running daemon down (probed without connecting, so the probe is not a Client), because the daemon keeps the credentials it resolved until it exits; the next Client starts one that reads the new ones. A failed or cancelled sign-in leaves the daemon alone.
 - Config saves reply `Accepted` when queued, not when written (`config_saves.rs:111`).
 - `LiveDelta` holds `SystemTime`; wire serde needs a fixed time format.
 - Stream Section resize re-renders the committed prefix (`stream_section.rs:138-153`), so the Client copy keeps the whole Session, not a window.

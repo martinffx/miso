@@ -261,20 +261,6 @@ fn run() -> std::io::Result<()> {
     } else {
         tracing::info!(config_path = %config_path.display(), "loaded config");
     }
-    // The daemon keeps the credentials it resolved until it exits, so a change made now would not
-    // reach it.
-    #[cfg(feature = "daemon")]
-    if matches!(
-        command,
-        miso::cli::Command::AuthOpenAi
-            | miso::cli::Command::AuthOpenRouter
-            | miso::cli::Command::AuthLogout(_)
-    ) && miso::daemon::is_running()?
-    {
-        return Err(std::io::Error::other(
-            "a Miso daemon is running and keeps its credentials until it exits; run /restart or quit every miso, then run this again",
-        ));
-    }
     match command {
         miso::cli::Command::Run => {}
         miso::cli::Command::Continue => {}
@@ -293,6 +279,7 @@ fn run() -> std::io::Result<()> {
                 tracing::error!(error = %e, "openai auth command failed");
                 std::io::Error::other(e.to_string())
             })?;
+            miso::cli::restart_daemon_for_new_credentials()?;
             return Ok(());
         }
         miso::cli::Command::AuthOpenRouter => {
@@ -308,6 +295,7 @@ fn run() -> std::io::Result<()> {
                 tracing::error!(error = %e, "openrouter auth command failed");
                 std::io::Error::other(e.to_string())
             })?;
+            miso::cli::restart_daemon_for_new_credentials()?;
             return Ok(());
         }
         miso::cli::Command::AuthLogout(kind) => {
@@ -320,6 +308,7 @@ fn run() -> std::io::Result<()> {
                 std::io::Error::other(e.to_string())
             })?;
             println!("Logged out of {kind}.");
+            miso::cli::restart_daemon_for_new_credentials()?;
             return Ok(());
         }
     }

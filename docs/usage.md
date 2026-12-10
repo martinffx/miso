@@ -31,7 +31,8 @@ Enter runs it. Esc restores your draft.
 | --- | --- |
 | `/help` | Show available commands (`?` in an empty Composer does the same) |
 | `/clear` | Start a fresh Session |
-| `/quit`, `/exit` | Exit Miso |
+| `/quit` | Exit Miso |
+| `/exit` | Exit Miso and stop the daemon (daemon build; `/quit` alias otherwise) |
 | `/model` | Choose the active model for this run |
 | `/provider` | Choose the active provider, then a model for it |
 | `/theme` | Choose the theme for this run |

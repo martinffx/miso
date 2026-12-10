@@ -282,7 +282,7 @@ fn it_wants_a_row_per_match_and_at_least_one() {
     let all = fixture.picker.desired_height(80);
     assert!(all > 3, "{all}");
 
-    fixture.edits("/mo", 3);
+    fixture.edits("/mod", 4);
     assert_eq!(fixture.picker.desired_height(80), 2, "/mode and /model");
 
     for (text, cursor) in [("/mox", 4), ("/moxx", 5)] {
