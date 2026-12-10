@@ -605,6 +605,22 @@ async fn a_switch_request_abandoned_by_shutdown_is_rejected() {
 }
 
 #[tokio::test]
+async fn a_switch_request_in_flight_when_the_commands_close_is_rejected() {
+    let mut s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
+    let receiver = request_switch(&s.harness, model("openrouter/moonshotai/kimi-k3"));
+    resolution_started(&s).await;
+    s.harness.close_commands();
+
+    assert_eq!(
+        reply_of(receiver).await,
+        crate::agent::protocol::Reply::Rejected {
+            reason: crate::agent::types::event::Rejection::SwitchCancelled
+        }
+    );
+    s.harness.run_ended().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_failed_switch_request_is_rejected_with_the_reason() {
     let mut s = switching(Behaviour::Answer, Resolution::Fails, inert_child());
     let receiver = request_switch(&s.harness, model("openrouter/moonshotai/kimi-k3"));

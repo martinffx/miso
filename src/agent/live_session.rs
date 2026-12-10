@@ -120,8 +120,7 @@ impl SessionView {
 }
 
 /// A barrier on a `LiveSession`'s log that outlives moving the `LiveSession` into a loop. It
-/// follows whichever log is open, so it is not a `SessionView` and holding one never keeps
-/// `closed()` from resolving.
+/// follows whichever log is open, so it is not a `SessionView`.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct FlushHandle {
@@ -602,11 +601,6 @@ impl LiveSession {
             }
             None => Ok(()),
         }
-    }
-
-    /// Resolves when every UI-held `SessionView` has been dropped.
-    pub async fn closed(&self) {
-        self.published.closed().await;
     }
 
     /// Waits until every commit so far is written and synced, off the runtime's threads.

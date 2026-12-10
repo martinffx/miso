@@ -458,7 +458,6 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         let seats = RootClose::seats_changed(&mut state.close);
         let next = tokio::select! {
             biased;
-            () = live.closed() => Next::Shutdown,
             changed = write_failures.changed() => {
                 if changed.is_ok() {
                     let failure = write_failures.borrow_and_update().clone();

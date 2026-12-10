@@ -91,7 +91,7 @@ pub(super) struct LoopHarness {
     flush: FlushHandle,
     /// Follows the loop's Live Session without a command to the loop.
     pub(super) feed: crate::agent::live_session::attach::FeedHandle,
-    commands: mpsc::UnboundedSender<Command>,
+    commands: Option<mpsc::UnboundedSender<Command>>,
     run: JoinHandle<Result<Session, AgentError>>,
     /// Providers the child resolver was asked for, in launch order.
     requested_providers: Arc<std::sync::Mutex<Vec<String>>>,
@@ -552,7 +552,7 @@ impl LoopHarness {
             view: Some(view),
             flush,
             feed,
-            commands,
+            commands: Some(commands),
             run,
             requested_providers,
             child_events,
@@ -632,7 +632,7 @@ impl LoopHarness {
             view: Some(session_view),
             flush,
             feed,
-            commands,
+            commands: Some(commands),
             run,
             requested_providers: Arc::default(),
             child_events: None,
@@ -690,7 +690,11 @@ impl LoopHarness {
     }
 
     pub(super) fn send_command(&self, command: Command) {
-        self.commands.send(command).unwrap();
+        self.commands
+            .as_ref()
+            .expect("the command channel was closed")
+            .send(command)
+            .unwrap();
     }
 
     /// What the loop's Live Session publishes.
@@ -733,9 +737,9 @@ impl LoopHarness {
             .session
     }
 
-    /// Drops the UI's view, as a vanished UI would.
-    pub(super) fn drop_view(&mut self) {
-        self.view = None;
+    /// Drops the harness's command sender, so the loop sees the command channel close.
+    pub(super) fn close_commands(&mut self) {
+        self.commands = None;
     }
 
     /// Awaits the loop's end.

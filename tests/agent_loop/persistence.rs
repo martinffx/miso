@@ -372,14 +372,13 @@ async fn event_receiver_closure_while_idle_exits_without_another_command() {
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
 
     let _ = next_snapshot().await;
-    drop_view();
+    drop(cmd_tx);
 
     tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
         .await
         .expect("agent should observe UI receiver closure while idle")
         .unwrap()
         .unwrap();
-    drop(cmd_tx);
 }
 
 #[tokio::test]
@@ -415,7 +414,7 @@ async fn event_receiver_closure_while_streaming_persists_interrupted_partial_out
     })
     .await;
 
-    drop_view();
+    drop(cmd_tx);
     tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
         .await
         .expect("agent should observe UI receiver closure while provider stream is stalled")
@@ -432,7 +431,6 @@ async fn event_receiver_closure_while_streaming_persists_interrupted_partial_out
         assistant_turn_text(&persisted.session.turns()[1]).as_deref(),
         Some("partial")
     );
-    drop(cmd_tx);
 }
 
 #[tokio::test]
@@ -469,7 +467,7 @@ async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() 
         })
     })
     .await;
-    drop_view();
+    drop(cmd_tx);
     tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
         .await
         .expect("agent should observe UI receiver closure during an incomplete tool call")
@@ -483,7 +481,6 @@ async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() 
         ToolItemStatus::Cancelled
     );
     assert!(!persisted.session.has_open_tool_item());
-    drop(cmd_tx);
 }
 
 #[tokio::test]
@@ -531,7 +528,6 @@ async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_state
         })
     })
     .await;
-    drop_view();
     drop(cmd_tx);
     handle.await.unwrap().unwrap();
 

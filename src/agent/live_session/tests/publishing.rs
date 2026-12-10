@@ -127,25 +127,6 @@ async fn wait_for_resolves_when_the_predicate_becomes_true() {
     assert_eq!(model, "model/3");
 }
 
-#[tokio::test]
-async fn closed_resolves_when_the_last_view_is_dropped() {
-    let (_dir, live, view) = new_live();
-    let second = view.clone();
-    let closed = tokio::spawn(async move {
-        live.closed().await;
-        live
-    });
-    drop(view);
-    tokio::task::yield_now().await;
-    assert!(!closed.is_finished(), "one view is still held");
-    drop(second);
-    let live = tokio::time::timeout(std::time::Duration::from_secs(3), closed)
-        .await
-        .expect("closed resolves once every view is dropped")
-        .unwrap();
-    drop(live);
-}
-
 #[test]
 fn view_reports_closed_once_the_live_session_is_gone() {
     let (_dir, live, view) = new_live();
