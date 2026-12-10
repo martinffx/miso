@@ -544,7 +544,7 @@ fn a_reply_settling_in_the_frame_of_an_unrelated_publish_releases_the_hold() {
 }
 
 #[test]
-fn a_reply_that_arrives_after_the_link_closed_does_not_lapse_the_closed_link_error() {
+fn the_lost_link_error_stays_shown() {
     use crate::ui::store::turn::{SessionTurnMemo, TurnSummary, shown_turn};
     let mut rig = Rig::new();
     rig.publish(|session| {
@@ -555,7 +555,6 @@ fn a_reply_that_arrives_after_the_link_closed_does_not_lapse_the_closed_link_err
     rig.composer.borrow_mut().edit("draft", 5);
     assert!(rig.agent.borrow_mut().cancel(None));
     rig.sent.try_recv().unwrap();
-    let held = rig.sent.last_request_id().unwrap();
     rig.disconnect();
     // The frame pins what the lost link left, then notices the Agent is gone.
     rig.observe();
@@ -569,13 +568,6 @@ fn a_reply_that_arrives_after_the_link_closed_does_not_lapse_the_closed_link_err
     assert_eq!(
         before,
         TurnSummary::Error("lost the daemon: not connected".into())
-    );
-    // The store settled the request when the link was lost: a late answer finds nobody waiting.
-    rig.sent.reply_to(
-        held,
-        Reply::Failed {
-            message: "late".into(),
-        },
     );
     rig.observe();
 

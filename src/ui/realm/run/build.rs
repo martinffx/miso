@@ -273,8 +273,8 @@ impl<T: MisoTerminal> Runtime<T> {
         vec![Sub::new(EventClause::Tick, SubClause::Always)]
     }
 
-    /// Terminal input and the frame Tick. Nothing else wakes the UI: the Agent's Session, its
-    /// and its closing are read at the start of each frame.
+    /// Terminal input and the frame Tick. Nothing else wakes the UI: the Agent's Session, what the
+    /// Daemon sent and its closing are read at the start of each frame.
     fn event_listener_config() -> EventListenerCfg<NoUserEvent> {
         EventListenerCfg::default()
             .crossterm_input_listener(Duration::from_millis(16), 8)

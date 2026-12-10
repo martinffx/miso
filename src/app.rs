@@ -44,7 +44,6 @@ fn selection_metadata(
         current_working_directory: workspace_root.display().to_string(),
         modes,
         current_mode: config.mode.clone(),
-        file_reference_git_timeout_ms: config.file_reference_git_timeout_ms,
         permissions,
         load_warnings,
     }

@@ -121,12 +121,13 @@ impl AgentStore {
         self.state.root = Some(self.remote.published().clone());
     }
 
-    /// The pinned root: None until the first `pin_root` of an attached Agent.
+    /// The pinned root. `AgentStore::remote` pins it at construction and `pin_root` refreshes it, so
+    /// it is `Some` for a Remote store.
     pub(crate) fn root(&self) -> Option<&Session> {
         self.state.root.as_ref()
     }
 
-    /// Reads the pinned root through `f`; None until a root is pinned.
+    /// Reads the pinned root through `f`; None only when no root is pinned (never, for a Remote store).
     pub(crate) fn select<T>(&self, f: impl FnOnce(&Session) -> T) -> Option<T> {
         self.state.root.as_ref().map(f)
     }

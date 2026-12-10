@@ -48,7 +48,7 @@ One named part of a Frame that applies one slice of the published Session, or of
 _Avoid_: Effect, reconcile, sync.
 
 **Runtime**:
-What owns the terminal, the Components' application, the Store handles, the clock and the Frame loop. Each Frame it reads the terminal size and the background results, has the Agent Store pin the root Session, runs the Frame Steps, derives the Screen and sets focus, commits the Stream Section to scrollback and draws through the App View. It holds no UI state: that lives in the Stores and the Components.
+What owns the terminal, the Components' application, the Store handles, the clock and the Frame loop. Each Frame it reads the terminal size and what the Daemon sent since the last Frame, has the Agent Store pin the root Session, runs the Frame Steps, derives the Screen and sets focus, commits the Stream Section to scrollback and draws through the App View. It holds no UI state: that lives in the Stores and the Components.
 _Avoid_: Model, App, controller.
 
 **App View**:

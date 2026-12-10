@@ -239,14 +239,6 @@ impl<T: MisoTerminal> Runtime<T> {
             });
     }
 
-    /// Handles one message, then re-derives who has the keys, so the next event is routed to
-    /// whoever has them now.
-    fn update(&mut self, msg: UiMsg) {
-        match msg {
-            UiMsg::Tick => {}
-        }
-    }
-
     /// The Screen for the published Session and the state the Runtime owns.
     fn screen(&self) -> Screen {
         self.ui
@@ -280,17 +272,10 @@ impl<T: MisoTerminal> Runtime<T> {
         (elapsed.as_millis() / PHASE_PERIOD.as_millis()) as usize
     }
 
-    fn process_realm_messages(&mut self, messages: Vec<UiMsg>) {
-        for msg in messages {
-            self.update(msg);
-        }
-    }
-
     /// One polled event: its messages, then the probe and the keyboard once. A key may have
     /// written a summary (Ctrl-C) without sending a message, and a no-message event may still
     /// have moved the Screen.
-    fn handle_event(&mut self, messages: Vec<UiMsg>) {
-        self.process_realm_messages(messages);
+    fn handle_event(&mut self, _messages: Vec<UiMsg>) {
         self.probe_when_work_ends();
         self.focus_keys(false);
     }
