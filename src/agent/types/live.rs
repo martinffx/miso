@@ -10,12 +10,7 @@ use uuid::Uuid;
 
 /// A change to a Session's live state: emitted on a draft, applied by `Session::apply_live`,
 /// never logged. Children join as their writer converts.
-#[derive(Debug, Clone)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(
-    not(feature = "daemon"),
-    expect(dead_code, reason = "only followers read a child's start and end")
-)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) enum LiveChange {
     /// The loop's active mode id.
     Mode(String),
@@ -530,7 +525,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "daemon"))]
+#[cfg(test)]
 mod wire_tests {
     use super::*;
     use crate::agent::protocol::PreparationFailureReason;

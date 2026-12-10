@@ -317,7 +317,6 @@ fn enter_on_an_agent_row_writes_the_mention_and_launches_nothing() {
 }
 
 /// Behind the Daemon the Picker asks the Daemon for the files and ranks what it sends.
-#[cfg(feature = "daemon")]
 #[test]
 fn behind_the_daemon_the_picker_shows_the_ranked_files_the_daemon_sent() {
     use crate::protocol::{ClientCall, OpenParams, OpenStart, ServerMessage, ServerResult};

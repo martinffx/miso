@@ -17,7 +17,6 @@
 //! builder (src/provider/openai.rs, `build_client`) or a reqwest upgrade changes the default;
 //! the tests then fail waiting for the proxy, and the daemon would have sent one request to
 //! api.openai.com with the fake key.
-#![cfg(feature = "daemon")]
 
 #[path = "daemon/harness.rs"]
 mod harness;

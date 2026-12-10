@@ -12,8 +12,9 @@ use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::Path;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum SettingKey {
     Theme,
     Model,
@@ -31,7 +32,7 @@ pub enum SettingKey {
 macro_rules! tool_limits {
     ($($variant:ident => $field:ident, $group:literal;)*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        #[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+        #[derive(serde::Serialize, serde::Deserialize)]
         pub enum ToolLimit { $($variant),* }
 
         impl ToolLimit {
@@ -120,8 +121,7 @@ impl SettingKey {
 
 /// One change to a saved setting. Theme and log level stay strings: any tracing filter is a
 /// valid `log_level` today.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Setting {
     Theme(String),
     Model(ModelId),
@@ -155,8 +155,7 @@ impl Setting {
 }
 
 /// The Saved Defaults: what `miso.toml` holds, before any environment override.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SavedDefaults {
     pub theme: String,
     pub model: ModelId,
@@ -235,8 +234,7 @@ fn default_max_concurrent() -> NonZeroUsize {
 }
 
 /// An environment variable overriding a setting, with the effective value it sets.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct EnvLock {
     pub var: &'static str,
     pub value: String,
@@ -244,11 +242,10 @@ pub struct EnvLock {
 
 /// The config as published to the UI: Saved Defaults, the overrides that lock rows, and the
 /// outcome of the last save.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConfigState {
     pub saved: Arc<SavedDefaults>,
-    #[cfg_attr(feature = "daemon", serde(with = "wire::env_locks"))]
+    #[serde(with = "wire::env_locks")]
     pub env_locks: Arc<BTreeMap<SettingKey, EnvLock>>,
     pub path: Arc<Path>,
     pub save_error: Option<Arc<(SettingKey, String)>>,
@@ -269,7 +266,6 @@ impl ConfigState {
     }
 }
 
-#[cfg(feature = "daemon")]
 impl ConfigState {
     // review-decision: effective_model and effective_reasoning_effort parse the Env Lock's text
     // back — an Env Lock keeps its value as text for display and the wire, and env_locks wrote that
@@ -371,7 +367,6 @@ pub(super) fn env_locks(
 }
 
 /// Serde for the parts of the config the wire cannot carry as derived.
-#[cfg(feature = "daemon")]
 mod wire {
     use super::{EFFORT_VAR, MODEL_VARS, THEME_VAR};
 
@@ -427,7 +422,7 @@ mod wire {
     }
 }
 
-#[cfg(all(test, feature = "daemon"))]
+#[cfg(test)]
 mod wire_tests {
     use super::*;
     use serde::{Serialize, de::DeserializeOwned};

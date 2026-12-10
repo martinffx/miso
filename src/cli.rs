@@ -13,7 +13,6 @@ pub enum Command {
     AuthOpenRouter,
     AuthLogout(ProviderKind),
     /// Run the Agent daemon in the foreground.
-    #[cfg(feature = "daemon")]
     Daemon,
 }
 
@@ -73,7 +72,6 @@ enum Commands {
         command: AuthCommands,
     },
     /// Run the Agent daemon in the foreground.
-    #[cfg(feature = "daemon")]
     Daemon,
 }
 
@@ -107,7 +105,6 @@ where
         Some(Commands::Auth {
             command: AuthCommands::Logout { provider },
         }) => Command::AuthLogout(provider),
-        #[cfg(feature = "daemon")]
         Some(Commands::Daemon) => Command::Daemon,
     })
 }
@@ -144,9 +141,8 @@ pub fn prompt_for_openrouter_api_key() -> Result<String, crate::auth::AuthError>
 }
 
 /// The Daemon keeps the credentials it resolved until it exits, so after they change it is shut
-/// down; the next Client starts one that reads the new ones. Nothing without the `daemon` feature.
+/// down; the next Client starts one that reads the new ones.
 pub fn restart_daemon_for_new_credentials() -> std::io::Result<()> {
-    #[cfg(feature = "daemon")]
     if crate::daemon::shutdown_if_running()? {
         println!("Restarted the Miso daemon so it uses the new credentials.");
     }
@@ -166,7 +162,6 @@ mod tests {
         assert!(err.to_string().contains(env!("CARGO_PKG_VERSION")));
     }
 
-    #[cfg(feature = "daemon")]
     #[test]
     fn daemon_subcommand_parses() {
         assert_eq!(parse_from(["miso", "daemon"]).unwrap(), Command::Daemon);

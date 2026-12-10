@@ -54,8 +54,7 @@ pub enum StopReason {
 }
 
 /// Errors that can occur in the provider layer.
-#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProviderError {
     /// An error returned by the provider's API.
     #[error("API error: {message}")]

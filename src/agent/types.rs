@@ -13,7 +13,6 @@ mod delegation;
 mod durable;
 mod error;
 pub(crate) mod event;
-#[cfg(feature = "daemon")]
 mod executing;
 mod live;
 mod note;

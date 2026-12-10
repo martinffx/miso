@@ -384,8 +384,7 @@ where
 }
 
 /// Whether a provider can be used right now, and if not, what to do about it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CredentialStatus {
     Available,
     Missing { hint: String },

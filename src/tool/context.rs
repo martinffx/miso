@@ -101,8 +101,7 @@ impl GateRequest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "daemon", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ToolProgress {
     pub text: String,
     pub data: Option<Box<Value>>,
@@ -377,7 +376,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "daemon"))]
+#[cfg(test)]
 mod wire_tests {
     use super::*;
 

@@ -15,7 +15,6 @@ use thiserror::Error;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-#[cfg(feature = "daemon")]
 pub(crate) mod attach;
 mod requests;
 mod write_failure;
@@ -31,10 +30,8 @@ struct Written {
     /// the log. Empty when nothing was written.
     own: SeqRange,
     /// Whether the batch opened the log with a `Created` line of its own.
-    #[cfg(feature = "daemon")]
     created: bool,
     /// The lines the log took, for followers.
-    #[cfg(feature = "daemon")]
     lines: Vec<crate::session_store::log::LogLine>,
 }
 
@@ -89,7 +86,6 @@ pub struct LiveSession {
     /// The request being handled: its commits are held and written as one batch.
     open_request: Option<OpenRequest>,
     /// What followers of this Session are sent.
-    #[cfg(feature = "daemon")]
     feed: attach::Feed,
 }
 
@@ -323,7 +319,6 @@ impl LiveSession {
         // A log passed in here was opened at generation 1 (see `start_child` and `start_stored`);
         // a Live Session with no log starts at 0 and increments on its first open.
         let log_generation = u64::from(log.is_some());
-        #[cfg(feature = "daemon")]
         let feed = attach::Feed::new(flusher.clone(), log.as_ref(), &session);
         (
             Self {
@@ -338,7 +333,6 @@ impl LiveSession {
                 shared_replies: None,
                 requests: Arc::default(),
                 open_request: None,
-                #[cfg(feature = "daemon")]
                 feed,
             },
             SessionView(receiver),
@@ -378,7 +372,6 @@ impl LiveSession {
                     open.before.get_or_insert(before.clone());
                     open.events.extend(events);
                 }
-                #[cfg(feature = "daemon")]
                 for held in &deltas {
                     self.broadcast_update(&held.update);
                 }
@@ -449,7 +442,6 @@ impl LiveSession {
     pub(crate) fn stream(&mut self, delta: LiveDelta) -> Result<(), ApplyError> {
         let next = self.session.stream(&delta)?;
         let before = std::mem::replace(&mut self.session, next);
-        #[cfg(feature = "daemon")]
         self.broadcast_update(&crate::agent::types::event::DraftUpdate::Delta(delta));
         self.publish_if_changed(&before);
         Ok(())
@@ -478,7 +470,6 @@ impl LiveSession {
     fn publish_if_changed(&self, before: &Session) {
         if !before.same(&self.session) {
             self.published.send_replace(self.session.clone());
-            #[cfg(feature = "daemon")]
             self.sync_feed();
         }
     }
@@ -493,14 +484,11 @@ impl LiveSession {
         deltas: Vec<DraftDelta>,
     ) -> Result<Written, LogError> {
         let written = self.append(before, request_id, events);
-        #[cfg(feature = "daemon")]
         {
             let lines = written.as_ref().map_or(&[][..], |written| &written.lines);
             let created = written.as_ref().is_ok_and(|written| written.created);
             self.broadcast_batch(lines, created, deltas);
         }
-        #[cfg(not(feature = "daemon"))]
-        drop(deltas);
         written
     }
 
@@ -514,9 +502,7 @@ impl LiveSession {
             let next = log.map_or(1, SessionLog::next_seq);
             Written {
                 own: next..=next - 1,
-                #[cfg(feature = "daemon")]
                 created: false,
-                #[cfg(feature = "daemon")]
                 lines: Vec::new(),
             }
         };
@@ -556,9 +542,7 @@ impl LiveSession {
         };
         Ok(Written {
             own,
-            #[cfg(feature = "daemon")]
             created,
-            #[cfg(feature = "daemon")]
             lines,
         })
     }
@@ -612,7 +596,6 @@ impl LiveSession {
         match self.take_log() {
             Some(log) => {
                 // Followers of the deleted log must attach again.
-                #[cfg(feature = "daemon")]
                 self.restart_followers();
                 // A file that survives is not ours to reopen: the failure is final.
                 log.delete().inspect_err(|_| self.log = LogState::Broken)
@@ -669,7 +652,6 @@ impl LiveSession {
         self.log_generation += 1;
         self.write_failure.send_replace(None);
         // Followers of the log left behind must attach again.
-        #[cfg(feature = "daemon")]
         self.restart_followers();
         let mut fresh = Session::with_settings(settings);
         let mut live = self.session.live().clone();

@@ -178,7 +178,6 @@ fn subscribe(live: &LiveSession) -> watch::Receiver<Session> {
     live.published.subscribe()
 }
 
-#[cfg(feature = "daemon")]
 mod attach;
 mod child_recovery;
 mod continue_and_resume;

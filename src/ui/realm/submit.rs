@@ -15,10 +15,8 @@ enum LocalBuiltin {
     Picker(PickerRequest),
     Permissions,
     /// Daemon build only: stops the Daemon, so the Client starts one from its own binary.
-    #[cfg(feature = "daemon")]
     Restart,
     /// Daemon build only: stops the Daemon and quits.
-    #[cfg(feature = "daemon")]
     Exit,
 }
 
@@ -36,9 +34,7 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
                 SlashCommandId::Mode => Some(Picker(PickerRequest::Modes)),
                 SlashCommandId::Agents => Some(Picker(PickerRequest::Agents)),
                 SlashCommandId::Permissions => Some(Permissions),
-                #[cfg(feature = "daemon")]
                 SlashCommandId::Restart => Some(LocalBuiltin::Restart),
-                #[cfg(feature = "daemon")]
                 SlashCommandId::Exit => Some(LocalBuiltin::Exit),
                 SlashCommandId::Provider
                 | SlashCommandId::Config
@@ -109,12 +105,9 @@ pub(crate) fn send_submission(
 }
 
 /// Opens what `local` names. Only `/restart` and `/exit` touch the Agent Store.
-#[cfg_attr(not(feature = "daemon"), allow(unused_variables))]
 fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuiltin) {
     match local {
-        #[cfg(feature = "daemon")]
         LocalBuiltin::Restart => agent.borrow_mut().restart(),
-        #[cfg(feature = "daemon")]
         LocalBuiltin::Exit => {
             agent.borrow_mut().restart();
             ui.borrow_mut().dispatch(UiAction::Quit(true));
@@ -279,20 +272,6 @@ mod tests {
             assert_eq!(stores.ui.borrow().select(picker_open), None, "{text}");
         }
     }
-    #[cfg(not(feature = "daemon"))]
-    #[test]
-    fn restart_is_no_built_in_in_process_so_it_is_sent_as_text() {
-        let (stores, mut rx) = stores();
-
-        assert!(send(&stores, "/restart"));
-
-        assert!(matches!(
-            rx.try_recv().unwrap(),
-            Action::SubmitComposer { text, .. } if text == "/restart"
-        ));
-    }
-
-    #[cfg(feature = "daemon")]
     #[test]
     fn restart_asks_the_daemon_to_shut_down_sends_no_submission_and_settles_the_draft() {
         use crate::protocol::{ClientCall, OpenParams, OpenStart, Snapshot};
@@ -329,7 +308,6 @@ mod tests {
         assert_eq!(stores.ui.borrow().select(picker_open), None);
     }
 
-    #[cfg(feature = "daemon")]
     #[test]
     fn exit_asks_the_daemon_to_shut_down_sends_no_submission_and_quits() {
         use crate::protocol::{ClientCall, OpenParams, OpenStart, Snapshot};

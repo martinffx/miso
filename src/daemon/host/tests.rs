@@ -322,3 +322,287 @@ async fn a_roots_tools_take_the_configs_limits() {
     assert!(text.contains("line one"), "{text}");
     assert!(!text.contains("line two"), "{text}");
 }
+
+#[tokio::test]
+async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_children() {
+    use crate::agent::types::{ResultDeliveryState, Turn};
+    use serde_json::{Value, json};
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    let server = MockServer::start().await;
+    let (requests_tx, mut requests_rx) = tokio::sync::mpsc::unbounded_channel();
+    Mock::given(method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            requests_tx.send(body.clone()).unwrap();
+            let root = body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "spawn_agent");
+            let continued = body["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["type"] == "function_call_output");
+            let mut events = Vec::new();
+            if root && !continued {
+                events.push(json!({"type":"response.output_item.added", "item":{
+                    "type":"function_call", "id":"question", "call_id":"question",
+                    "name":"question"
+                }}));
+                events.push(json!({"type":"response.output_item.done", "item":{
+                    "type":"function_call", "id":"question",
+                    "arguments": json!({"questions":[{"id":"scope", "question":"Continue?", "options":[{"label":"Yes"}]}]}).to_string()
+                }}));
+                for number in 1..=2 {
+                    let id = format!("child_{number}");
+                    events.push(json!({"type":"response.output_item.added", "item":{
+                        "type":"function_call", "id":id, "call_id":id,
+                        "name":"spawn_agent"
+                    }}));
+                    events.push(json!({"type":"response.output_item.done", "item":{
+                        "type":"function_call", "id":id,
+                        "arguments": json!({"description":format!("Child {number}"),
+                            "prompt":format!("Complete assignment {number}")}).to_string()
+                    }}));
+                }
+            } else {
+                events.push(json!({"type":"response.output_text.delta",
+                    "delta":if root { "root continues" } else { "child completed" }}));
+            }
+            events.push(json!({"type":"response.completed"}));
+            let stream = events
+                .into_iter()
+                .map(|event| format!("data: {event}\n\n"))
+                .collect::<String>();
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(stream)
+        })
+        .mount(&server)
+        .await;
+    let f = Fixture::new();
+    let config = Config {
+        model: crate::config::ModelId::from_legacy(
+            crate::config::ProviderKind::OpenAi,
+            "openai/gpt-6.1-sol",
+        ),
+        ..Config::default()
+    };
+    let provider = Arc::new(ActiveProvider::OpenAi(
+        OpenAiProvider::for_api_key_at(SecretValue::from("test"), server.uri()).unwrap(),
+    ));
+    let host = Host::new(HostInputs {
+        config: &config,
+        prompt_modes: PromptModeRegistry::built_in(),
+        auth_path: f.tmp.path().join("auth.json"),
+        config_state: saved_as(&config, &f.config_path()),
+        provider: provider.clone(),
+    });
+    let agent = host
+        .start_root(
+            f.startup(&f.launch("work"), sh()),
+            CallSettings::on_openai(),
+            provider,
+        )
+        .unwrap();
+    let root_id = agent.live_session.session().id();
+    let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (view, task) = agent.spawn(command_rx);
+    command_tx
+        .send(Command::request(
+            root_id,
+            Action::SubmitComposer {
+                submission_id: uuid::Uuid::new_v4(),
+                text: "Delegate two assignments and continue".into(),
+            },
+        ))
+        .unwrap();
+    let first_request = tokio::time::timeout(std::time::Duration::from_secs(5), requests_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    for name in ["spawn_agent", "stop_agent", "skill", "todo", "question"] {
+        assert!(
+            first_request["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == name),
+            "a root must advertise {name}"
+        );
+    }
+    // Everything the UI shows, children included, is read from the published Session.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut view = view;
+        let mut delivered = false;
+        let mut question_completed = false;
+        let mut children_settled = false;
+        assert!(view.wait_for(|session| {
+            // The root's question waits in its Session until it is answered:
+            // decline it as soon as it is listed, then wait for it to settle.
+            if let Some((tool_item_id, _)) = session.asked_questions().into_iter().next() {
+                command_tx.send(Command::request(root_id, Action::QuestionResponse(crate::agent::protocol::QuestionResponse {
+                    id: crate::agent::protocol::QuestionId { session_id: root_id, tool_item_id },
+                    reply: crate::agent::question::QuestionReply::Declined {},
+                }))).unwrap();
+            }
+            question_completed |= session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn,
+                Turn::Assistant(turn) if turn.items().iter().any(|item| matches!(&**item,
+                    crate::agent::types::Item::Tool(tool)
+                        if tool.name() == "question" && tool.status() == crate::agent::types::ToolItemStatus::Completed))));
+            let results = session.turns().iter().map(|turn| &**turn).filter(|turn| matches!(turn,
+                Turn::DelegatedResult(turn) if turn.attribution().delivery == ResultDeliveryState::Accepted)).count();
+            let continued = session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn,
+                Turn::Assistant(turn) if turn.response_text().contains("root continues")));
+            delivered |= results == 2 && continued;
+            // The root lists both children, nested in its live state, once they settle.
+            children_settled |= session.live().children().iter()
+                .filter(|(_, child)| child.delegation().is_some_and(|d| d.is_settled()))
+                .count() == 2;
+            delivered && question_completed && children_settled
+        }).await);
+    }).await.expect("the root must finish both delegated assignments");
+    let mut child_requests = 0;
+    while let Ok(request) = requests_rx.try_recv() {
+        let names = request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect::<Vec<_>>();
+        if !names.contains(&"spawn_agent") {
+            child_requests += 1;
+            assert!(
+                !names.contains(&"question"),
+                "children cannot ask questions"
+            );
+            assert!(names.contains(&"todo") && names.contains(&"skill"));
+        }
+    }
+    assert_eq!(child_requests, 2);
+    command_tx.send(Command::Shutdown).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        task.await.unwrap().unwrap();
+    })
+    .await
+    .expect("shutdown must join the runtime");
+}
+
+#[tokio::test]
+async fn the_root_publishes_the_loaded_config_on_its_first_session() {
+    let f = Fixture::new();
+    let config = Config::default();
+    let state = saved_as(&config, &f.config_path());
+    let (host, provider) = f.host(&config);
+    let agent = host
+        .start_root(
+            f.startup(&f.launch("work"), sh()),
+            CallSettings::default(),
+            provider,
+        )
+        .unwrap();
+
+    assert_eq!(
+        **agent.live_session.session().live().config().unwrap(),
+        state
+    );
+    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (view, task) = agent.spawn(command_rx);
+    assert_eq!(**view.observe().live().config().unwrap(), state);
+    commands.send(Command::Shutdown).unwrap();
+    task.await.unwrap().unwrap();
+}
+
+#[test]
+fn a_nested_git_launch_scopes_tools_to_the_whole_worktree() {
+    let f = Fixture::new();
+    let root = f.launch("work");
+    crate::project::test_git::git(&root, &["init", "-q"]);
+    std::fs::write(root.join("sibling.txt"), "sibling").unwrap();
+    let nested = f.launch("work/nested");
+    let (host, provider) = f.host(&Config::default());
+    let agent = host
+        .start_root(f.startup(&nested, sh()), CallSettings::default(), provider)
+        .unwrap();
+
+    assert_eq!(agent.context.origin.workspace_root(), root);
+    assert_eq!(agent.context.origin.launch_directory(), nested);
+    let resolver =
+        crate::tool::WorkspaceResolver::new(agent.context.origin.workspace_root()).unwrap();
+    assert_eq!(
+        resolver.resolve("sibling.txt").unwrap().execution_path(),
+        root.join("sibling.txt")
+    );
+    assert_eq!(
+        resolver.resolve("new.txt").unwrap().execution_path(),
+        root.join("new.txt")
+    );
+    let outside = f.tmp.path().join("outside.txt");
+    assert!(matches!(
+        resolver.resolve(outside),
+        Err(crate::tool::ToolFailure::OutsideWorkspace)
+    ));
+}
+
+#[test]
+fn a_root_uses_the_configured_call_settings() {
+    let f = Fixture::new();
+    let settings = CallSettings {
+        model: "openai/o3-mini".parse().unwrap(),
+        reasoning_effort: Some(crate::agent::types::Effort::High),
+    };
+    let (host, provider) = f.host(&Config::default());
+
+    let agent = host
+        .start_root(
+            f.startup(&f.launch("work"), sh()),
+            settings.clone(),
+            provider,
+        )
+        .unwrap();
+
+    assert_eq!(agent.live_session.session().settings(), &settings);
+}
+
+#[tokio::test]
+async fn a_root_starts_in_the_configured_mode() {
+    let f = Fixture::new();
+    let config = Config {
+        mode: "review".to_string(),
+        ..Config::default()
+    };
+    let provider = Arc::new(ActiveProvider::OpenAi(
+        OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
+    ));
+    let host = Host::new(HostInputs {
+        config: &config,
+        prompt_modes: PromptModeRegistry::with_configured(vec![
+            crate::prompt::PromptMode::new("review", "Review", "review system").unwrap(),
+        ]),
+        auth_path: f.tmp.path().join("auth.json"),
+        config_state: saved_as(&config, &f.config_path()),
+        provider: provider.clone(),
+    });
+    let agent = host
+        .start_root(
+            f.startup(&f.launch("work"), sh()),
+            CallSettings::default(),
+            provider,
+        )
+        .unwrap();
+    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (mut view, task) = agent.spawn(command_rx);
+
+    let seen = tokio::time::timeout(
+        Duration::from_secs(5),
+        view.wait_for(|session| session.live().mode() == "review"),
+    )
+    .await
+    .expect("the root publishes its mode");
+
+    assert!(seen);
+    commands.send(Command::Shutdown).unwrap();
+    task.await.unwrap().unwrap();
+}

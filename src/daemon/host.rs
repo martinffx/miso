@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
-#[cfg(feature = "daemon")]
 use crate::agent::agent_loop::RootClose;
 use crate::agent::agent_loop::{LoopConfig, LoopWiring, agent_task_with_subagents};
 use crate::agent::config_owner::{ConfigFollow, ConfigOwner};
@@ -68,7 +67,6 @@ impl Host {
     }
 
     /// The Saved Defaults and Env Locks as of now: what a new root starts from.
-    #[cfg(feature = "daemon")]
     pub(crate) fn config_state(&self) -> Arc<ConfigState> {
         self.config_owner.follow().current()
     }
@@ -76,7 +74,6 @@ impl Host {
     /// The catalogs of the Session `context` was resolved for: its skills and agents, the Modes,
     /// the Saved Defaults' permission rules with the read roots expanded from the Session's own
     /// Client Environment, and the Model a Session starts with when it stores none.
-    #[cfg(feature = "daemon")]
     pub(crate) fn catalogs(&self, context: &ProjectContext) -> crate::protocol::Catalogs {
         let state = self.config_state();
         let read_roots = ReadRoot::resolve_all(&state.saved.read_roots, &context.env)
@@ -98,13 +95,12 @@ impl Host {
     }
 
     /// The config owner every root follows, for tests that save through it.
-    #[cfg(all(test, feature = "daemon"))]
+    #[cfg(test)]
     pub(crate) fn config_owner(&self) -> &ConfigOwner {
         &self.config_owner
     }
 
     /// The Providers every root shares; a root resolves its own by name.
-    #[cfg(feature = "daemon")]
     pub(crate) fn providers(&self) -> &ProviderPool {
         &self.providers
     }
@@ -154,7 +150,6 @@ impl Host {
             auth_path: self.auth_path.clone(),
             max_children: saved.max_concurrent_agents.get(),
             config,
-            #[cfg(feature = "daemon")]
             close: None,
         })
     }
@@ -184,7 +179,6 @@ pub(crate) struct Root {
     config: ConfigFollow,
     /// How the root's loop closes itself; the daemon's registry sets it, the in-process build
     /// has none.
-    #[cfg(feature = "daemon")]
     pub(crate) close: Option<RootClose>,
 }
 
@@ -214,7 +208,6 @@ impl Root {
             let registry = registry?;
             let mut wiring = LoopWiring::default();
             wiring.config = Some(self.config);
-            #[cfg(feature = "daemon")]
             {
                 wiring.close = self.close;
             }

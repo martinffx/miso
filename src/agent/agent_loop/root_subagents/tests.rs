@@ -164,7 +164,6 @@ fn finished(root: uuid::Uuid, child: &Session, result: Result<Session, AgentErro
 }
 
 /// The live changes waiting for a follower, with the feed's end seen as `None`.
-#[cfg(feature = "daemon")]
 async fn live_changes(
     attached: &mut crate::agent::live_session::attach::Attachment,
 ) -> Vec<Option<crate::agent::types::LiveChange>> {
@@ -182,7 +181,6 @@ async fn live_changes(
     got
 }
 
-#[cfg(feature = "daemon")]
 #[tokio::test]
 async fn a_new_child_emits_started_once_and_a_finishing_child_emits_ended_not_closed() {
     use crate::agent::types::LiveChange;
@@ -289,7 +287,6 @@ async fn only_a_finished_event_settles_a_listed_child() {
         !listed_child_settled(&live, child.id()),
         "a Session event leaves the listed child unsettled"
     );
-    #[cfg(feature = "daemon")]
     assert!(
         live.session().is_executing(),
         "so the unimported result still holds the root"
@@ -328,7 +325,6 @@ async fn a_child_that_finishes_with_an_error_settles_failed_and_stops_holding_th
         &rules,
     )
     .unwrap();
-    #[cfg(feature = "daemon")]
     assert!(
         live.session().is_executing(),
         "the unsettled child holds the root"
@@ -352,7 +348,6 @@ async fn a_child_that_finishes_with_an_error_settles_failed_and_stops_holding_th
     };
     assert!(error.contains("loop broke"));
     assert!(incomplete_response.is_empty());
-    #[cfg(feature = "daemon")]
     assert!(!session.is_executing(), "nothing holds the root any more");
 }
 
@@ -378,7 +373,6 @@ async fn a_child_returned_without_an_outcome_is_tolerated_and_imports_nothing() 
     );
 }
 
-#[cfg(feature = "daemon")]
 #[tokio::test]
 async fn a_child_returned_without_an_outcome_emits_no_end() {
     use crate::agent::types::LiveChange;
@@ -403,7 +397,6 @@ async fn a_child_returned_without_an_outcome_emits_no_end() {
     );
 }
 
-#[cfg(feature = "daemon")]
 #[tokio::test]
 async fn a_child_loop_that_ends_with_an_error_ends_as_failed_with_that_error() {
     use crate::agent::types::{LiveChange, RunOutcome};
@@ -443,7 +436,6 @@ async fn a_child_loop_that_ends_with_an_error_ends_as_failed_with_that_error() {
     assert!(error.contains("loop broke"));
 }
 
-#[cfg(feature = "daemon")]
 #[tokio::test]
 async fn a_child_loop_error_for_a_child_never_listed_ends_nothing() {
     let (_dir, mut live) = live();
@@ -461,7 +453,6 @@ async fn a_child_loop_error_for_a_child_never_listed_ends_nothing() {
     assert!(live_changes(&mut attached).await.is_empty());
 }
 
-#[cfg(feature = "daemon")]
 #[tokio::test]
 async fn a_finished_child_of_another_session_ends_nothing() {
     let (_dir, mut live) = live();

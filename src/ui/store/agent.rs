@@ -14,7 +14,6 @@ use uuid::Uuid;
 mod children;
 mod prompt_queue;
 mod prompts;
-#[cfg(feature = "daemon")]
 pub(crate) mod remote;
 mod replies;
 mod restorations;
@@ -121,7 +120,6 @@ enum Transport {
         view: Option<SessionView>,
         sink: Option<AgentCommandSink>,
     },
-    #[cfg(feature = "daemon")]
     Remote(Box<remote::Remote>),
 }
 
@@ -144,7 +142,6 @@ impl AgentStore {
     }
 
     /// A store with no Agent behind it: it sees no Session and delivers nothing.
-    #[cfg(any(test, feature = "daemon"))]
     fn without_agent() -> Self {
         Self {
             transport: Transport::InProcess {
@@ -165,7 +162,6 @@ impl AgentStore {
     pub(crate) fn with_sink(mut self, new_sink: AgentCommandSink) -> Self {
         match &mut self.transport {
             Transport::InProcess { sink, .. } => *sink = Some(new_sink),
-            #[cfg(feature = "daemon")]
             Transport::Remote(_) => {}
         }
         self
@@ -178,7 +174,6 @@ impl AgentStore {
             Transport::InProcess { view, .. } => {
                 view.get_or_insert(new_view);
             }
-            #[cfg(feature = "daemon")]
             Transport::Remote(_) => {}
         }
     }
@@ -192,7 +187,6 @@ impl AgentStore {
                     self.state.root = Some(view.observe());
                 }
             }
-            #[cfg(feature = "daemon")]
             Transport::Remote(remote) => self.state.root = Some(remote.published().clone()),
         }
     }
@@ -209,7 +203,6 @@ impl AgentStore {
             Some(root) => Some(f(root)),
             None => match &self.transport {
                 Transport::InProcess { view, .. } => view.as_ref().map(|view| f(&view.observe())),
-                #[cfg(feature = "daemon")]
                 Transport::Remote(_) => None,
             },
         }
@@ -223,7 +216,6 @@ impl AgentStore {
     pub(crate) fn is_closed(&self) -> bool {
         match &self.transport {
             Transport::InProcess { view, .. } => view.as_ref().is_some_and(SessionView::is_closed),
-            #[cfg(feature = "daemon")]
             Transport::Remote(remote) => remote.is_lost(),
         }
     }
@@ -299,7 +291,6 @@ impl AgentStore {
     fn has_agent(&self) -> bool {
         match &self.transport {
             Transport::InProcess { sink, .. } => sink.is_some(),
-            #[cfg(feature = "daemon")]
             Transport::Remote(_) => true,
         }
     }
@@ -309,7 +300,6 @@ impl AgentStore {
     pub(crate) fn search_files(&mut self) -> bool {
         match &mut self.transport {
             Transport::InProcess { .. } => false,
-            #[cfg(feature = "daemon")]
             Transport::Remote(remote) => {
                 remote.search_files();
                 true
@@ -319,7 +309,6 @@ impl AgentStore {
 
     /// Asks the Daemon to shut down (`/restart`). The connection then drops and the store
     /// connects again, which starts a Daemon from this build. There is no Daemon in-process.
-    #[cfg(feature = "daemon")]
     pub(crate) fn restart(&mut self) {
         if let Transport::Remote(remote) = &mut self.transport {
             remote.shutdown();
@@ -330,7 +319,6 @@ impl AgentStore {
     pub(crate) fn take_files(&mut self) -> Option<Vec<FileReference>> {
         match &mut self.transport {
             Transport::InProcess { .. } => None,
-            #[cfg(feature = "daemon")]
             Transport::Remote(remote) => remote.take_files(),
         }
     }
@@ -340,7 +328,6 @@ impl AgentStore {
     pub(crate) fn probe_git(&mut self) -> bool {
         match &mut self.transport {
             Transport::InProcess { .. } => false,
-            #[cfg(feature = "daemon")]
             Transport::Remote(remote) => {
                 remote.probe_git();
                 true
@@ -353,7 +340,6 @@ impl AgentStore {
     pub(crate) fn take_git(&mut self) -> Option<Option<GitSnapshot>> {
         match &mut self.transport {
             Transport::InProcess { .. } => None,
-            #[cfg(feature = "daemon")]
             Transport::Remote(remote) => remote.take_git(),
         }
     }
@@ -365,7 +351,6 @@ impl AgentStore {
             Transport::InProcess { sink, .. } => {
                 sink.as_ref().is_some_and(|sink| sink.send(command).is_ok())
             }
-            #[cfg(feature = "daemon")]
             Transport::Remote(remote) => remote.send(command),
         }
     }

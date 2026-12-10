@@ -205,9 +205,7 @@ impl LiveSession {
             Some(before) => self.write(&before, Some(open.id), open.events, Vec::new()),
             None => Ok(Written {
                 own: RangeInclusive::new(1, 0),
-                #[cfg(feature = "daemon")]
                 created: false,
-                #[cfg(feature = "daemon")]
                 lines: Vec::new(),
             }),
         };

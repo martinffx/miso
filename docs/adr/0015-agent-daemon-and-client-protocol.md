@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, not yet implemented (tracked by its beads epic). Once implemented it amends [ADR-0007](0007-minimal-terminal-only-scope.md) (Miso ships a terminal client, and other clients become possible). It also supersedes the parts of [ADR-0008](0008-event-driven-layered-architecture.md), [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md) in which the UI reads the published Session through a Session View, and the Session-observation parts of [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) and [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md). Until then it runs side by side behind a Cargo feature (see Rollout). (Amended 2026-12: the daemon is on by default; `--no-default-features` keeps the in-process build until miso-qk46.8 removes the flag.)
+Accepted, not yet implemented (tracked by its beads epic). Once implemented it amends [ADR-0007](0007-minimal-terminal-only-scope.md) (Miso ships a terminal client, and other clients become possible). It also supersedes the parts of [ADR-0008](0008-event-driven-layered-architecture.md), [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md) in which the UI reads the published Session through a Session View, and the Session-observation parts of [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) and [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md). (Amended 2026-12: the `daemon` Cargo feature is removed and the daemon is the only build; the in-process app is deleted. The Session View is still in the tree and its removal is tracked by `docs/specs/2026-12-10-session-view-removal` (on another branch) and miso-qk46.8.)
 
 ## Context
 
@@ -38,7 +38,7 @@ Other agents keep their own protocol inside and add ACP at the edge. OpenCode us
   - Permission Rules and the workspace boundary (ADR-0005) still apply.
 - **`miso acp` is a thin stdio proxy** from ACP to the shared daemon. Zed's Sessions are the TUI's Sessions. It targets ACP v1 now and v2 once that stabilises, and Miso-only features travel as `_miso` extensions.
 
-- **Rollout: side by side behind a build flag.** The daemon is compiled only with the Cargo feature `daemon`, which is off by default. Without it, Miso runs in-process exactly as today and ships no daemon code. Work lands on `main` in small steps behind the feature; CI lints both builds and tests the daemon build. The feature is removed once the daemon is the default; only then is the shared-memory seam deleted.
+- **Rollout: side by side behind a build flag (historical; the flag is removed, see the Status amendment).** The daemon is compiled only with the Cargo feature `daemon`, which is off by default. Without it, Miso runs in-process exactly as today and ships no daemon code. Work lands on `main` in small steps behind the feature; CI lints both builds and tests the daemon build. The feature is removed once the daemon is the default; only then is the shared-memory seam deleted.
 
 The transport (JSON-RPC 2.0 on a Unix socket, as NDJSON or WebSocket), the timeout default and the Session Store backend (SQLite is the leading candidate) are left to the spec.
 

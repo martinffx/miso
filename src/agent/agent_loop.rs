@@ -7,7 +7,6 @@ mod child_run;
 mod config_saves;
 mod prompt_decisions;
 mod provider_call;
-#[cfg(feature = "daemon")]
 mod root_close;
 mod root_subagents;
 mod rule_watch;
@@ -37,7 +36,6 @@ pub(crate) use child_run::child_task_with_handoff;
 use config_saves::SaveQueue;
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
-#[cfg(feature = "daemon")]
 pub(crate) use root_close::RootClose;
 #[cfg(test)]
 use root_subagents::forward_child_event;
@@ -85,7 +83,6 @@ pub struct LoopWiring<P> {
     /// The config owner a root saves through and follows. None for a child or a bare loop.
     pub(crate) config: Option<ConfigFollow>,
     /// How a daemon root closes itself. None for every other loop.
-    #[cfg(feature = "daemon")]
     pub(crate) close: Option<RootClose>,
 }
 
@@ -99,7 +96,6 @@ impl<P> Default for LoopWiring<P> {
             provider_switch: None,
             handoff: None,
             config: None,
-            #[cfg(feature = "daemon")]
             close: None,
         }
     }
@@ -143,7 +139,6 @@ pub(crate) async fn agent_task_with_subagents(
     let admission = crate::tool::SharedAdmission::new(config.limits.concurrent_tools);
     let child_shell_rules = shell_permissions.clone();
     let store = config.live.store().clone();
-    #[cfg(feature = "daemon")]
     let child_feeds = config.live.feed_handle().children();
     let child_catalog = catalog.clone();
     let child_limits = config.limits.clone();
@@ -161,7 +156,6 @@ pub(crate) async fn agent_task_with_subagents(
                 shell_rules: child_shell_rules.clone(),
             },
             child_providers.clone(),
-            #[cfg(feature = "daemon")]
             child_feeds.clone(),
         )
     });
@@ -257,7 +251,6 @@ struct LoopState<P> {
     saves: SaveQueue,
     call: ProviderCall,
     choice: ActiveChoice<P>,
-    #[cfg(feature = "daemon")]
     close: Option<RootClose>,
 }
 
@@ -289,7 +282,6 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
                 provider_switch,
                 handoff,
                 config: config_follow,
-                #[cfg(feature = "daemon")]
                 close,
             },
     } = config;
@@ -327,7 +319,6 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         saves: SaveQueue::new(config_follow),
         call: ProviderCall::new(),
         choice,
-        #[cfg(feature = "daemon")]
         close,
     };
     let env = LoopEnv {
@@ -448,7 +439,6 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             {
                 request_stream(role, env, live, state);
             }
-            #[cfg(feature = "daemon")]
             if let Some(close) = &mut state.close
                 && close.ready(live, &state.call, command_rx)
             {
@@ -458,11 +448,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         }
 
         let stage = state.call.stage();
-        // A select! branch takes no #[cfg], so the default build gets a seat signal that never fires.
-        #[cfg(feature = "daemon")]
         let seats = RootClose::seats_changed(&mut state.close);
-        #[cfg(not(feature = "daemon"))]
-        let seats = std::future::pending::<()>();
         let next = tokio::select! {
             biased;
             () = live.closed() => Next::Shutdown,

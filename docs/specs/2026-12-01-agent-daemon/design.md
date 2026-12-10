@@ -2,6 +2,8 @@
 
 Spec 3 of 4 for [ADR-0015](../../adr/0015-agent-daemon-and-client-protocol.md) (epic miso-qk46). Spec 1 was [Per-Session Context](../2026-11-13-per-session-context/design.md), spec 2 [Session Log](../2026-11-15-session-log/design.md). It builds on [Delete the Model](../2026-11-27-model-god-object/design.md), which made the Agent Store the UI's whole agent client.
 
+> Note (2026-12): the `daemon` Cargo feature and the in-process build are removed; the daemon is the only build. References below to the feature or the in-process build are historical.
+
 ## Problem
 
 - **The UI and the Agent share one process.** The TUI reads the Agent's Session through an in-memory `watch` (`SessionView`), so turns die with the terminal, one process serves one Session, and nothing else can drive the Agent (ADR-0015 Context).

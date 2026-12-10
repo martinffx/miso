@@ -343,7 +343,6 @@ async fn oversized_input_is_rejected_without_mutation_and_agent_can_continue() {
 /// A follower of a fresh root sees the lines that restore a rejected submission's text before the
 /// Live Change that reports the rejection: the submission's request finishes before its file
 /// references are prepared, so the rejection is written outside it.
-#[cfg(feature = "daemon")]
 #[tokio::test]
 async fn a_follower_sees_the_restoration_lines_before_the_preparation_failure() {
     use super::request_replies::{reply_of, send_request};

@@ -90,7 +90,6 @@ pub(super) struct LoopHarness {
     view: Option<SessionView>,
     flush: FlushHandle,
     /// Follows the loop's Live Session without a command to the loop.
-    #[cfg(feature = "daemon")]
     pub(super) feed: crate::agent::live_session::attach::FeedHandle,
     commands: mpsc::UnboundedSender<Command>,
     run: JoinHandle<Result<Session, AgentError>>,
@@ -454,7 +453,6 @@ impl LoopHarness {
             runtime.change(|draft| draft.live_mut().set_config(Arc::new(state)));
         }
         let flush = runtime.flush_handle();
-        #[cfg(feature = "daemon")]
         let feed = runtime.feed_handle();
         let session = view.observe();
         let root = session.id();
@@ -527,7 +525,6 @@ impl LoopHarness {
             id: root,
             view: Some(view),
             flush,
-            #[cfg(feature = "daemon")]
             feed,
             commands,
             run,
@@ -581,7 +578,6 @@ impl LoopHarness {
         let id = session.id();
         let (runtime, session_view) = LiveSession::start_child(store.clone(), session).unwrap();
         let flush = runtime.flush_handle();
-        #[cfg(feature = "daemon")]
         let feed = runtime.feed_handle();
         let mut registry = ToolRegistry::default();
         registry.register_all(tools).unwrap();
@@ -609,7 +605,6 @@ impl LoopHarness {
             id,
             view: Some(session_view),
             flush,
-            #[cfg(feature = "daemon")]
             feed,
             commands,
             run,

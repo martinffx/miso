@@ -13,13 +13,13 @@ Miso is a minimal, terminal-only, plugin-free coding agent (ADR-0007). Binding d
 2. UI (`src/ui/`): a 16 ms frame tick over tuirealm components. `component/` miso-free kit (`Memo`, `ScrollList`), `store/` Agent Store, UI Store, Screen, `views/` typed props, `realm/` Runtime, App view, steps and components.
 3. Provider and Auth (`src/provider/`, `src/auth/`): models behind `trait Provider`; credentials and OAuth.
 4. Tools and storage (`src/tool/`, `src/agent/tools/`, `src/session_store.rs`): `trait Tool`, scheduler, Session Logs.
-5. Composition root `src/app.rs` (`MisoApp`) wires channels, Agent, UI and provider; `src/main.rs` and `src/cli.rs` are the entry points.
+5. `src/main.rs` and `src/cli.rs` are the entry points: `miso daemon` runs the Agent daemon (`src/daemon/`), every other launch runs the UI as its Client (`src/app/remote.rs`, `src/app.rs`).
 
 ## Commands
 
 ```bash
 make lint   # cargo fmt --check + clippy -D warnings (what CI runs)
-make test   # cargo test --locked, then --no-default-features --lib (in-process build)
+make test   # cargo test --locked
 cargo test --locked --lib <module::path>  # focused tests while iterating
 make fmt    # fix formatting
 ```
