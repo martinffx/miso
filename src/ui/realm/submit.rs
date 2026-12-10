@@ -208,12 +208,14 @@ mod tests {
         assert!(closed.ui.borrow().select(quit));
 
         let (gone, mut rx) = stores();
+        gone.disconnect();
         gone.agent.borrow_mut().mark_closed();
         assert!(!send(&gone, "/quit"));
         assert!(gone.ui.borrow().select(quit));
         assert!(rx.try_recv().is_err(), "there is no Agent to ask");
 
         let (gone, _rx) = stores();
+        gone.disconnect();
         gone.agent.borrow_mut().mark_closed();
         assert!(!send(&gone, "hello"));
         assert!(!gone.ui.borrow().select(quit), "only /quit is honoured");

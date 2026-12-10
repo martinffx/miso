@@ -58,7 +58,7 @@ impl<T: MisoTerminal> Runtime<T> {
         }
     }
 
-    pub(super) fn git_probe_finished(&mut self, snapshot: Option<GitSnapshot>) {
+    fn git_probe_finished(&mut self, snapshot: Option<GitSnapshot>) {
         // A failed or timed-out probe keeps the last snapshot on screen.
         if let Some(snapshot) = snapshot {
             self.ui.borrow_mut().dispatch(UiAction::Git(snapshot));

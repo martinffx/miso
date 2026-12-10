@@ -21,7 +21,7 @@ Shared, typed state that Components read through Selectors. The UI has an Agent 
 _Avoid_: Model, global state.
 
 **Agent Link**:
-Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or because the Session it publishes closed. It never returns to connected.
+Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or the connection to the Daemon was lost and could not be made again. It never returns to connected.
 
 **Agent Store**:
 The UI's agent client: what the UI knows about the Agent. It holds the latest published Session and the Agent Link, sends the Agent every Command, and keeps what the Session does not state: the submission awaiting the Agent's answer, the replies pending to its requests, the Model ID picked, the child agents' launch order and delivered results, the Waiting Sessions with what the user already answered, and the restored text on its way back to the Composer. Behind the Daemon it offers the Composer only the restored text its own requests name (its Cancel, its rejected File References) or that was pending when it first attached.
