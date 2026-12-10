@@ -1,7 +1,8 @@
 use crate::agent::definitions::AgentCatalog;
-use crate::agent::live_session::attach::ChildFeeds;
+use crate::agent::live_session::attach::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
 use crate::agent::live_session::{LiveSession, SharedReplies};
 use crate::agent::protocol::{Action, AgentError, Command, ReplySender, RequestId};
+use crate::agent::replica::Replica;
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{
     AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, RunOutcome,
@@ -652,7 +653,7 @@ where
     let first_session = session.clone();
     let prepared =
         tokio::task::spawn_blocking(move || LiveSession::start_child(store, first_session)).await;
-    let (mut live, mut view) = match prepared {
+    let (mut live, _) = match prepared {
         Ok(Ok(started)) => started,
         Ok(Err(error)) => {
             let _ = reply.send(Err(AgentError::Other(error.to_string())));
@@ -663,7 +664,8 @@ where
             return None;
         }
     };
-    feeds.insert(session.id(), live.feed_handle());
+    let feed = live.feed_handle();
+    feeds.insert(session.id(), feed.clone());
     #[cfg(test)]
     flushers.lock().unwrap().push(live.flush_handle());
     if reply.send(Ok(receipt)).is_err() {
@@ -706,21 +708,27 @@ where
         Some(remember_tx),
         Some(handoff),
     );
+    // The root's copy of the child is folded from the child's Feed, as a Client's is. Following
+    // starts before the task is first polled, so the copy begins at the child's first Session.
+    let mut follower = ChildFollower::attach(feed).await;
+    if let Some(follower) = &follower {
+        let _ = events.send(ChildEvent::Session {
+            delegating_session_id: parent,
+            session: follower.replica.session().clone(),
+        });
+    }
     tokio::pin!(task);
-    // The child's view feeds the root: each newer version it publishes is passed on. A burst of
-    // versions between two looks collapses into the latest, because the view keeps only that.
-    let mut forwarded: Option<Session> = None;
     let result = loop {
         tokio::select! {
             result = &mut task => break result,
-            published = view.wait_for(|session| forwarded.as_ref().is_none_or(|sent| !session.same(sent))) => {
-                if !published {
-                    // The child's Live Session is gone, so its task is finishing.
-                    break (&mut task).await;
+            moved = async { follower.as_mut().expect("guarded").next().await }, if follower.is_some() => {
+                match moved {
+                    Some(session) => {
+                        let _ = events.send(ChildEvent::Session { delegating_session_id: parent, session });
+                    }
+                    // The Feed ended: the child's Live Session is gone, so its task is finishing.
+                    None => follower = None,
                 }
-                let session = view.observe();
-                forwarded = Some(session.clone());
-                let _ = events.send(ChildEvent::Session { delegating_session_id: parent, session });
             }
             Some(rules) = remember_rx.recv() => {
                 let _ = events.send(ChildEvent::RememberRules { delegating_session_id: parent, rules });
@@ -736,6 +744,87 @@ where
         });
     }
     Some(result)
+}
+
+/// A child's Feed followed as a Replica. A burst of updates between two looks folds into one
+/// version, so every wake costs the root one `put_child`.
+struct ChildFollower {
+    feed: FeedHandle,
+    updates: Attachment,
+    replica: Replica,
+}
+
+impl ChildFollower {
+    /// Starts from a Snapshot of the child; `None` when the Feed cannot be followed, in which case
+    /// the root hears of the child only through `Finished`.
+    async fn attach(feed: FeedHandle) -> Option<Self> {
+        let (updates, replica) = Self::start(&feed).await?;
+        Some(Self {
+            feed,
+            updates,
+            replica,
+        })
+    }
+
+    /// An attachment and the Replica of its Snapshot. A Feed attached with no seq always starts
+    /// from a Snapshot, so a start from lines is not one this can follow.
+    async fn start(feed: &FeedHandle) -> Option<(Attachment, Replica)> {
+        let updates = match feed.attach(None).await {
+            Ok(updates) => updates,
+            Err(error) => {
+                tracing::warn!(%error, "a child's feed could not be followed");
+                return None;
+            }
+        };
+        let Start::Snapshot { seq, session } = &updates.start else {
+            tracing::error!("a child's feed started from lines, not a Snapshot");
+            return None;
+        };
+        let replica = Replica::new(*seq, (**session).clone());
+        Some((updates, replica))
+    }
+
+    /// Attaches again for a Snapshot; false when the Feed cannot be followed any more.
+    async fn resync(&mut self) -> bool {
+        match Self::start(&self.feed).await {
+            Some((updates, replica)) => {
+                self.updates = updates;
+                self.replica = replica;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Waits until the Feed changes the copy, folding whatever else is already waiting, and returns
+    /// it. `None` once the Feed has ended (the child's Live Session is gone) or cannot be followed.
+    async fn next(&mut self) -> Option<Session> {
+        use futures::FutureExt;
+        loop {
+            let before = self.replica.session().clone();
+            let mut step = self.updates.recv().await;
+            loop {
+                let folded = match step {
+                    Ok(Some(update)) => self.replica.apply(update).is_ok() || self.resync().await,
+                    // A gap: only a Snapshot closes it.
+                    Err(Lagged(_)) => self.resync().await,
+                    Ok(None) => {
+                        return Some(self.replica.session().clone()).filter(|s| !s.same(&before));
+                    }
+                };
+                if !folded {
+                    return None;
+                }
+                match self.updates.recv().now_or_never() {
+                    Some(next) => step = next,
+                    None => break,
+                }
+            }
+            if !self.replica.session().same(&before) {
+                return Some(self.replica.session().clone());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
