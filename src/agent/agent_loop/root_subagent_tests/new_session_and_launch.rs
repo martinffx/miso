@@ -303,6 +303,7 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
                     shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
                 },
                 |_| async { Ok(Arc::new(RootProvider(AtomicUsize::new(0), false))) },
+                crate::agent::live_session::attach::ChildFeeds::default(),
             )
         }),
     );
@@ -386,6 +387,7 @@ async fn new_session_with_a_dead_coordinator_publishes_the_error_and_fails_the_l
                             crate::agent::shell_permissions::ShellPermissions::prompt_always(),
                     },
                     |_| async { Ok(Arc::new(RootProvider(AtomicUsize::new(0), false))) },
+                    crate::agent::live_session::attach::ChildFeeds::default(),
                 )
             };
             dead.shutdown_background();

@@ -296,7 +296,7 @@ async fn a_command_for_a_finished_child_is_rejected_as_not_waiting() {
     );
     harness.send(submit("delegate"));
     // The root imports a child's result once the coordinator has recorded it as finished.
-    let session = harness
+    harness
         .session_until(|session| {
             session
                 .turns()
@@ -304,7 +304,7 @@ async fn a_command_for_a_finished_child_is_rejected_as_not_waiting() {
                 .any(|turn| matches!(&**turn, Turn::DelegatedResult(_)))
         })
         .await;
-    let child_id = session.live().children()[0].0;
+    let child_id = harness.child_started(1).await;
 
     let command = |action| {
         let (reply, receiver) = crate::agent::protocol::ReplySender::channel();
@@ -379,9 +379,12 @@ async fn a_request_for_an_unknown_session_is_rejected_and_changes_nothing() {
         ids.push(id);
     }
 
-    let after = harness.view().observe();
+    let after = harness.session();
     assert_eq!(after.turns().len(), before.turns().len());
-    assert_eq!(after.settings(), before.settings());
+    assert_eq!(
+        crate::agent::agent_loop::harness::shown_model(&after),
+        crate::agent::agent_loop::harness::shown_model(&before)
+    );
     let lines = log_of(&harness).await;
     let added: Vec<&SessionEvent> = lines[lines_before..].iter().map(|l| &l.event).collect();
     assert_eq!(added.len(), ids.len(), "{added:?}");

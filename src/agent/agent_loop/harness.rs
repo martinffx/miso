@@ -3,7 +3,7 @@
 //! test doubles that let a test hold a tool call open and observe exactly
 //! when it is entered, cancelled and released.
 use super::*;
-use crate::agent::live_session::{FlushHandle, SessionView, StartupSessionMode};
+use crate::agent::live_session::{FlushHandle, StartupSessionMode};
 use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
 use crate::auth::CredentialStatus;
 use crate::config::ProviderKind;
@@ -21,6 +21,9 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
+mod follower;
+use follower::Follower;
+
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A config on the OpenAI provider, saving to `<dir>/miso.toml`.
@@ -30,6 +33,19 @@ fn openai_config_state(
 ) -> crate::config::ConfigState {
     let model = crate::config::Config::on_openai().model;
     crate::config::ConfigState::for_test_on(model, locks, &dir.path().join("miso.toml"))
+}
+
+/// The Model a Client shows for `session`: the one the Session stored, else the config's. A
+/// runtime setting is not in the Feed, and a root with no turns has stored nothing.
+pub(super) fn shown_model(session: &Session) -> Option<crate::config::ModelId> {
+    crate::agent::live_session::stored_model(session)
+        .cloned()
+        .or_else(|| {
+            session
+                .live()
+                .config()
+                .map(|config| config.effective_model())
+        })
 }
 
 /// A Cancel naming the latest turn of `session`.
@@ -86,8 +102,9 @@ pub(super) struct LoopHarness {
     pub(super) root: uuid::Uuid,
     /// The loop's own session id: the root's id for `root`, the child's for `child`.
     pub(super) id: uuid::Uuid,
-    /// What the loop's Live Session publishes.
-    view: Option<SessionView>,
+    /// The Session folded from the loop's Feed, as a Client sees it. Behind a lock so a read
+    /// takes `&self`.
+    follower: std::sync::Mutex<Follower>,
     flush: FlushHandle,
     /// Follows the loop's Live Session without a command to the loop.
     pub(super) feed: crate::agent::live_session::attach::FeedHandle,
@@ -123,13 +140,11 @@ impl LoopHarness {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, session_view) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let (runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         Self::spawn_root(
             dir,
             store,
             runtime,
-            session_view,
             provider,
             child_provider,
             tools,
@@ -154,7 +169,7 @@ impl LoopHarness {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (mut runtime, session_view) =
+        let (mut runtime, _) =
             LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let state = openai_config_state(locks, &dir);
         runtime.change(|draft| draft.live_mut().set_config(Arc::new(state)));
@@ -162,7 +177,6 @@ impl LoopHarness {
             dir,
             store,
             runtime,
-            session_view,
             provider,
             child_provider,
             Vec::new(),
@@ -206,8 +220,7 @@ impl LoopHarness {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, session_view) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let (runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let settings = CallSettings {
             model,
             ..CallSettings::on_openai()
@@ -216,7 +229,6 @@ impl LoopHarness {
             dir,
             store,
             runtime,
-            session_view,
             provider,
             child_provider,
             Vec::new(),
@@ -260,13 +272,11 @@ impl LoopHarness {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, session_view) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let (runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         Self::spawn_root(
             dir,
             store,
             runtime,
-            session_view,
             provider,
             child_provider,
             tools,
@@ -310,7 +320,7 @@ impl LoopHarness {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (mut runtime, session_view) =
+        let (mut runtime, _) =
             LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         // A root without turns has no log, so rule changes become durable only once the Session
         // holds one. Start from a Session that already does.
@@ -330,7 +340,6 @@ impl LoopHarness {
             dir,
             store,
             runtime,
-            session_view,
             provider,
             child_provider,
             tools,
@@ -356,7 +365,7 @@ impl LoopHarness {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (mut runtime, session_view) =
+        let (mut runtime, _) =
             LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         // The first durable commit opens the log, which the fault handle needs.
         runtime.change(|draft| crate::agent::live_session::add_turn(draft, "seed"));
@@ -366,7 +375,6 @@ impl LoopHarness {
             dir,
             store,
             runtime,
-            session_view,
             provider,
             child_provider,
             tools,
@@ -423,13 +431,12 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
-        let (runtime, session_view) =
+        let (runtime, _) =
             LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(session_id)).unwrap();
         Self::spawn_root(
             dir,
             store,
             runtime,
-            session_view,
             provider,
             child_provider,
             tools,
@@ -449,7 +456,6 @@ impl LoopHarness {
         dir: tempfile::TempDir,
         store: SessionStore,
         mut runtime: LiveSession,
-        view: SessionView,
         provider: P,
         child_provider: Arc<C>,
         tools: Vec<Arc<dyn Tool>>,
@@ -476,8 +482,7 @@ impl LoopHarness {
         }
         let flush = runtime.flush_handle();
         let feed = runtime.feed_handle();
-        let session = view.observe();
-        let root = session.id();
+        let root = runtime.session().id();
         let child_shell_rules = rules
             .reader()
             .cloned()
@@ -488,6 +493,7 @@ impl LoopHarness {
         let requested_providers = Arc::new(std::sync::Mutex::new(Vec::new()));
         let requested_log = requested_providers.clone();
         let child_models = models.clone();
+        let child_feeds = feed.children();
         let mut children = RootSubagents::new(
             root,
             Box::new(move |id| {
@@ -510,6 +516,7 @@ impl LoopHarness {
                         requested_log.lock().unwrap().push(requested);
                         async move { Ok(provider) }
                     },
+                    child_feeds.clone(),
                 )
             }),
         );
@@ -549,7 +556,7 @@ impl LoopHarness {
             store,
             root,
             id: root,
-            view: Some(view),
+            follower: std::sync::Mutex::new(Follower::attach(feed.clone())),
             flush,
             feed,
             commands: Some(commands),
@@ -602,7 +609,7 @@ impl LoopHarness {
             ),
         );
         let id = session.id();
-        let (runtime, session_view) = LiveSession::start_child(store.clone(), session).unwrap();
+        let (runtime, _) = LiveSession::start_child(store.clone(), session).unwrap();
         let flush = runtime.flush_handle();
         let feed = runtime.feed_handle();
         let mut registry = ToolRegistry::default();
@@ -629,7 +636,7 @@ impl LoopHarness {
             store,
             root: parent,
             id,
-            view: Some(session_view),
+            follower: std::sync::Mutex::new(Follower::attach(feed.clone())),
             flush,
             feed,
             commands: Some(commands),
@@ -651,11 +658,7 @@ impl LoopHarness {
         &self,
         action: Action,
     ) -> tokio::sync::oneshot::Receiver<crate::agent::protocol::Reply> {
-        let session_id = self
-            .view
-            .as_ref()
-            .map_or(self.id, |view| view.observe().id());
-        self.request_to(session_id, action)
+        self.request_to(self.session().id(), action)
     }
 
     /// Like `request`, addressed to Session `session_id`, a child or one the loop does not know.
@@ -676,12 +679,7 @@ impl LoopHarness {
 
     /// A Cancel naming the latest turn of the Session the loop publishes now.
     pub(super) fn cancel_action(&self) -> Action {
-        self.view.as_ref().map_or(
-            Action::Cancel {
-                turn_id: uuid::Uuid::nil(),
-            },
-            |v| cancel_latest(&v.observe()),
-        )
+        cancel_latest(&self.session())
     }
 
     /// Sends `action` to Session `session_id`, a child or one the loop does not know.
@@ -697,26 +695,33 @@ impl LoopHarness {
             .unwrap();
     }
 
-    /// What the loop's Live Session publishes.
-    pub(super) fn view(&self) -> &SessionView {
-        self.view.as_ref().expect("the view was dropped")
+    /// The Session folded from the Feed so far. After an awaited reply it holds that request's
+    /// effect, because a request's commits are broadcast before its reply is delivered.
+    pub(super) fn session(&self) -> crate::agent::types::Session {
+        self.follower.lock().unwrap().session()
     }
 
-    /// Waits until the published Session satisfies `pred` and returns it. Errors, the mode and
+    /// Waits until the folded Session satisfies `pred` and returns it. Errors, the mode and
     /// restorations are read from it, not from events.
     pub(super) async fn session_until(
         &mut self,
         pred: impl FnMut(&crate::agent::types::Session) -> bool,
     ) -> crate::agent::types::Session {
-        let view = self.view.as_mut().expect("the view was dropped");
-        let held = tokio::time::timeout(TIMEOUT, view.wait_for(pred))
-            .await
-            .expect("published Session reached the expected state");
-        assert!(
-            held,
-            "the view closed before the published Session reached the expected state"
-        );
-        self.view().observe()
+        self.follower.get_mut().unwrap().session_until(pred).await
+    }
+
+    /// Waits until the root has announced `count` children, and returns the last one's id.
+    pub(super) async fn child_started(&mut self, count: usize) -> uuid::Uuid {
+        self.follower.get_mut().unwrap().child_started(count).await
+    }
+
+    /// Waits until child `id`'s own Feed shows a Session satisfying `pred` and returns it.
+    pub(super) async fn child_until(
+        &mut self,
+        id: uuid::Uuid,
+        pred: impl FnMut(&crate::agent::types::Session) -> bool,
+    ) -> crate::agent::types::Session {
+        self.follower.get_mut().unwrap().child_until(id, pred).await
     }
 
     /// Waits until the loop's latest durable state is on disk. Reads of the store go through

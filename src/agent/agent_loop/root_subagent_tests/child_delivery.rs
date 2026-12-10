@@ -81,6 +81,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                             crate::agent::shell_permissions::ShellPermissions::prompt_always(),
                     },
                     |_| async { Ok(Arc::new(RootProvider(AtomicUsize::new(0), false))) },
+                    crate::agent::live_session::attach::ChildFeeds::default(),
                 )
             }),
         );
@@ -360,6 +361,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
                     shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
                 },
                 |_| async { Ok(Arc::new(UnusedProvider)) },
+                crate::agent::live_session::attach::ChildFeeds::default(),
             )
         }),
     );

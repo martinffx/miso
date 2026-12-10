@@ -107,7 +107,10 @@ async fn resumed_session_rules_are_live_before_first_call() {
     // Any command that produces a snapshot proves the loop is running past activation.
     harness.send(Action::SetModel("openai/probe".parse().unwrap()));
     harness
-        .session_until(|session| session.settings().model.model() == "probe")
+        .session_until(|session| {
+            crate::agent::agent_loop::harness::shown_model(session)
+                .is_some_and(|model| model.model() == "probe")
+        })
         .await;
     assert!(permits(&permissions, &["make", "all"]));
 }

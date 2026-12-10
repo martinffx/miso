@@ -76,6 +76,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                         let provider = child_provider.clone();
                         async move { Ok(provider) }
                     },
+                    crate::agent::live_session::attach::ChildFeeds::default(),
                 )
             }),
         );
@@ -249,6 +250,7 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
                 shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
             },
             |_: String| async move { Ok::<_, AgentError>(Arc::new(UnusedProvider)) },
+            crate::agent::live_session::attach::ChildFeeds::default(),
         )
     });
 
@@ -324,6 +326,7 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
                     shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
                 },
                 |_: String| async move { Ok::<_, AgentError>(Arc::new(UnusedProvider)) },
+                crate::agent::live_session::attach::ChildFeeds::default(),
             )
         }),
     );

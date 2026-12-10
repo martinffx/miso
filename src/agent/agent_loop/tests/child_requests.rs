@@ -142,21 +142,11 @@ async fn root_with_waiting_child() -> (LoopHarness, Arc<HoldTool>, uuid::Uuid, I
         vec![shell.clone() as Arc<dyn crate::tool::Tool>],
     );
     harness.send(submit_action("delegate"));
-    let session = harness
-        .session_until(|session| {
-            session
-                .live()
-                .children()
-                .iter()
-                .any(|(_, child)| !child.awaiting_approvals().is_empty())
-        })
+    let child = harness.child_started(1).await;
+    let waiting = harness
+        .child_until(child, |c| !c.awaiting_approvals().is_empty())
         .await;
-    let (child, item) = session
-        .live()
-        .children()
-        .iter()
-        .find_map(|(id, child)| Some((*id, child.awaiting_approvals().first()?.id())))
-        .unwrap();
+    let item = waiting.awaiting_approvals().first().unwrap().id();
     (harness, shell, child, item)
 }
 
@@ -281,29 +271,16 @@ async fn a_non_approval_action_to_a_child_that_is_not_waiting_is_rejected_as_chi
     harness.run_ended().await.unwrap();
 }
 
-/// A Cancel naming the latest turn of `child`, as the root's Session shows it.
-fn cancel_of_child(harness: &LoopHarness, child: uuid::Uuid) -> Action {
-    let session = harness.view().observe();
-    let (_, child) = session
-        .live()
-        .children()
-        .iter()
-        .find(|(id, _)| *id == child)
-        .expect("the root lists the child");
-    super::super::harness::cancel_latest(child)
+/// A Cancel naming the latest turn of `child`, as the child's own Feed shows it.
+async fn cancel_of_child(harness: &mut LoopHarness, child: uuid::Uuid) -> Action {
+    let session = harness.child_until(child, |_| true).await;
+    super::super::harness::cancel_latest(&session)
 }
 
 #[tokio::test]
 async fn a_cancel_to_a_child_naming_another_turn_is_rejected_as_moved() {
     let (mut harness, child) = root_with_streaming_child().await;
-    harness
-        .session_until(|s| {
-            s.live()
-                .children()
-                .iter()
-                .any(|(id, c)| *id == child && !c.turns().is_empty())
-        })
-        .await;
+    harness.child_until(child, |c| !c.turns().is_empty()).await;
 
     let reply = reply_of(request_to(
         &harness,
@@ -323,15 +300,8 @@ async fn a_cancel_to_a_child_naming_another_turn_is_rejected_as_moved() {
 #[tokio::test]
 async fn a_cancel_to_a_child_that_already_finished_is_rejected_as_moved() {
     let (mut harness, child) = root_with_streaming_child().await;
-    harness
-        .session_until(|s| {
-            s.live()
-                .children()
-                .iter()
-                .any(|(id, c)| *id == child && !c.turns().is_empty())
-        })
-        .await;
-    let current = cancel_of_child(&harness, child);
+    harness.child_until(child, |c| !c.turns().is_empty()).await;
+    let current = cancel_of_child(&mut harness, child).await;
 
     let first = reply_of(request_to(
         &harness,
@@ -342,10 +312,8 @@ async fn a_cancel_to_a_child_that_already_finished_is_rejected_as_moved() {
     .await;
     assert!(matches!(first, Reply::Accepted { .. }), "{first:?}");
     harness
-        .session_until(|s| {
-            s.live().children().iter().any(|(id, c)| {
-                *id == child && c.delegation().is_some_and(|d| d.outcome().is_some())
-            })
+        .child_until(child, |c| {
+            c.delegation().is_some_and(|d| d.outcome().is_some())
         })
         .await;
     let again = reply_of(request_to(&harness, child, uuid::Uuid::new_v4(), current)).await;
@@ -360,15 +328,8 @@ async fn a_cancel_to_a_child_that_already_finished_is_rejected_as_moved() {
 #[tokio::test]
 async fn a_cancel_to_a_child_is_answered_by_the_child_on_its_own_log() {
     let (mut harness, child) = root_with_streaming_child().await;
-    harness
-        .session_until(|s| {
-            s.live()
-                .children()
-                .iter()
-                .any(|(id, c)| *id == child && !c.turns().is_empty())
-        })
-        .await;
-    let current = cancel_of_child(&harness, child);
+    harness.child_until(child, |c| !c.turns().is_empty()).await;
+    let current = cancel_of_child(&mut harness, child).await;
     let id = uuid::Uuid::new_v4();
 
     let reply = reply_of(request_to(&harness, child, id, current)).await;
@@ -400,21 +361,11 @@ async fn a_retry_after_the_child_finished_gets_the_original_acceptance() {
         vec![shell.clone() as Arc<dyn crate::tool::Tool>],
     );
     harness.send(submit_action("delegate"));
-    let session = harness
-        .session_until(|session| {
-            session
-                .live()
-                .children()
-                .iter()
-                .any(|(_, child)| !child.awaiting_approvals().is_empty())
-        })
+    let child = harness.child_started(1).await;
+    let waiting = harness
+        .child_until(child, |c| !c.awaiting_approvals().is_empty())
         .await;
-    let (child, item) = session
-        .live()
-        .children()
-        .iter()
-        .find_map(|(id, child)| Some((*id, child.awaiting_approvals().first()?.id())))
-        .unwrap();
+    let item = waiting.awaiting_approvals().first().unwrap().id();
     let id = uuid::Uuid::new_v4();
     let first = reply_of(request_to(&harness, child, id, approve(item))).await;
     assert!(matches!(first, Reply::Accepted { .. }), "{first:?}");

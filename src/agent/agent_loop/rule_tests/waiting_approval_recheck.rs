@@ -196,7 +196,10 @@ async fn a_stale_denial_after_a_rule_approved_the_call_changes_nothing() {
         .send(Action::SetModel("openai/probe".parse().unwrap()));
     let event = waiting
         .harness
-        .session_until(|session| session.settings().model.model() == "probe")
+        .session_until(|session| {
+            crate::agent::agent_loop::harness::shown_model(session)
+                .is_some_and(|model| model.model() == "probe")
+        })
         .await;
     let session = event;
     assert_ne!(session.tool_item_status(id), Some(ToolItemStatus::Denied));

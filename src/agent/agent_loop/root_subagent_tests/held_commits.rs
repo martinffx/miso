@@ -63,6 +63,7 @@ async fn a_root_does_not_close_while_a_childs_request_holds_commits() {
                     shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
                 },
                 |_| async { Ok(Arc::new(CommittingChild(AtomicUsize::new(0)))) },
+                crate::agent::live_session::attach::ChildFeeds::default(),
             );
             *factory_slot.lock().unwrap() = Some(owner.handle());
             (owner, events)

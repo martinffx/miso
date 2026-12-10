@@ -190,7 +190,7 @@ async fn a_same_provider_model_switch_mid_stream_prices_at_the_calls_original_mo
 
     harness.send(Action::SetModel(model("openai/gpt-other")));
     harness
-        .session_until(|s| s.settings().model == model("openai/gpt-other"))
+        .session_until(|s| super::harness::shown_model(s) == Some(model("openai/gpt-other")))
         .await;
     stream
         .send(usage_event(tokens(1000, 0, 100), None))
