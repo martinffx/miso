@@ -1,0 +1,593 @@
+{
+  "feature": "session-view-removal",
+  "spec": "docs/specs/2026-12-10-session-view-removal/design.md",
+  "goal": "Delete SessionView and test every layer on the real Feed -> Remote path Clients use.",
+  "preserved_behavior": [
+    "Protocol, Session Log, Snapshot and wire formats unchanged; Remote still filters seq > last and treats no gap as an error",
+    "src/daemon/server/tests.rs and tests/daemon.rs stay green and unedited",
+    "A root loop ends on command-channel close, Command::Shutdown or RootClose; a child loop ends when idle",
+    "Child Session events reach the root before Finished on the same channel",
+    "The daemon's git probe and file search still serve Clients"
+  ],
+  "prerequisite": "miso-qk46.135 (remove the daemon Cargo feature and MisoApp/run_app) merged to main and this branch rebased on it",
+  "design_deviations": [
+    "Loop tests observe child state on the child's own Feed (Follower::child_until); the root's child copies are internal (put_child via live_mut() broadcasts nothing) and pinned by the T3 coordinator test",
+    "The UI fixture delivers each publish as a full protocol Snapshot (test edits are not log lines); US-1 AC1 reads 'reaches the store only as protocol messages Remote folds'; incremental Updates stay pinned in remote/tests.rs"
+  ],
+  "pr_cut": [
+    "PR1: T1, T2, T3",
+    "PR2: T4, T5a, T5b, T6",
+    "PR3: T7, T8, T9",
+    "PR4: T10a, T10b"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "One Replica fold",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Extract Replica and move protocol encodings into src/protocol (US-4)",
+          "depends_on": [],
+          "inputs": [
+            "Prerequisite merged",
+            "src/ui/store/agent/remote.rs:437-540 update, fold_snapshot, fold_lines, apply, with_stored_settings, appeared",
+            "Session::fold/validate_folded/stream/apply_live (src/agent/types/event.rs:262-445)",
+            "src/daemon/server/follow.rs:329 wire",
+            "src/daemon/server/attach.rs attach_snapshot :47, live_changes :60, progress :81"
+          ],
+          "description": "New pub(crate) Replica (Session + last seq): new(seq, Session), apply(SessionUpdate) -> Result<(), NeedsAttach>, session(), seq(). Folds Committed (lines with seq > last, one validate_folded per batch), Delta (stream) and Live (apply_live); NeedsAttach means only a fold failure (today's trigger); no IO; a no-op fold keeps Same identity (ADR-0012). Remote holds a Replica in place of its session/seq fields: it applies a Snapshot's Live Changes and installs children before Replica::new, computes appeared from before/after apply, and overlays stored settings on read so it never diverges. Move wire to impl From<SessionUpdate> for Update beside Update and add TryFrom<Update> for SessionUpdate (Closed and Lagged stay protocol-only). Move live_changes, progress and a Snapshot builder (Session plus children's snapshots) into src/protocol so the server and the UI fixture share them and the UI never imports daemon::server. Move fold-only tests from remote/tests.rs. Define Replica in src/agent/CONTEXT.md.",
+          "files": {
+            "reuse": [
+              "src/agent/types/event.rs (Session fold methods)",
+              "src/agent/live_session/attach.rs (SessionUpdate)"
+            ],
+            "create": [
+              "src/agent/replica.rs",
+              "src/agent/replica/tests.rs"
+            ],
+            "modify": [
+              "src/agent/mod.rs",
+              "src/agent/CONTEXT.md",
+              "src/ui/store/agent/remote.rs",
+              "src/ui/store/agent/remote/tests.rs",
+              "src/protocol/message.rs",
+              "src/daemon/server/follow.rs",
+              "src/daemon/server/attach.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Replica",
+              "requirement": "One fold from Session Updates to a Session (US-4)",
+              "consumers": [
+                "Remote",
+                "subagent coordinator (T3)",
+                "Follower (T4)"
+              ]
+            },
+            {
+              "name": "protocol Snapshot builder",
+              "requirement": "Encode a Session and its children as a wire Snapshot",
+              "consumers": [
+                "daemon attach",
+                "UI LiveFixture (T7)"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/protocol",
+              "gains": "Session -> wire encodings (From<SessionUpdate>, live_changes, progress, Snapshot builder)",
+              "why_here": "They are pure mappings to its own types; today private in daemon::server, which the UI must not import"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Replica: Committed folds lines past seq, ignores older",
+              "Replica: Delta streams; Live applies",
+              "Replica: failed fold returns NeedsAttach",
+              "Replica: no-op keeps the same Session pointer",
+              "SessionUpdate <-> Update round-trip"
+            ],
+            "acceptance": [
+              "remote/tests.rs (minus moved tests), daemon/server/tests.rs and tests/daemon.rs green and unedited",
+              "make lint && make test green"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "The Agent's tests observe its Feed",
+      "tasks": [
+        {
+          "id": "T2",
+          "name": "Loops stop on commands, not on a dropped view",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "src/agent/agent_loop.rs:468 and agent_loop/active_choice.rs:262 closed() arms",
+            "src/agent/live_session.rs:625 closed()",
+            "harness.rs:716 drop_view",
+            "drop sites: agent_loop/tests/publishing.rs:89,193; tests/shell_protocol_errors.rs:243; tests/agent_loop persistence.rs:375,418,472, submitting_gap.rs:38, questions.rs:356-365"
+          ],
+          "description": "Delete both closed() select arms and LiveSession::closed() (production never drops a view early; the command arm shuts down in every stage). Rename LoopHarness::drop_view to close_commands. In tests/agent_loop replace drop_view() with drop(cmd_tx) and delete the questions.rs 'view' case (duplicates 'commands'). Rewrite the_agent_loop_exits_when_the_ui_drops_its_session_view as exits-when-the-command-channel-closes. Depends on T1 only for the rebase.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/active_choice.rs",
+              "src/agent/live_session.rs",
+              "src/agent/agent_loop/harness.rs",
+              "src/agent/agent_loop/tests/publishing.rs",
+              "src/agent/agent_loop/tests/shell_protocol_errors.rs",
+              "tests/agent_loop/common/published.rs",
+              "tests/agent_loop/persistence.rs",
+              "tests/agent_loop/submitting_gap.rs",
+              "tests/agent_loop/questions.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "loop exits on command-channel close",
+              "loop exits on Shutdown and RootClose",
+              "child exits when idle",
+              "in-flight provider switch ends with SwitchCancelled when commands close"
+            ],
+            "acceptance": [
+              "No closed() in src",
+              "tests/daemon.rs green",
+              "make lint && make test green"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Child copies come from the child's Feed (US-3)",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "src/agent/subagents.rs:627-731 launch (feed_handle() :673, view loop :715-731)",
+            "src/agent/agent_loop/root_subagents.rs:474-484",
+            "src/agent/agent_loop/root_close.rs",
+            "src/agent/types/executing.rs:36-39"
+          ],
+          "description": "Test first: the root's RootClose does not close early while a child's request holds commits; if the Feed path fails it, fix before switching. In launch, keep a clone of the child's FeedHandle, attach after the receipt, build a Replica; per wake receive one update, drain the rest with recv().now_or_never() and send one ChildEvent::Session (keeps coalescing). Re-attach on NeedsAttach or Lagged; stop on recv None (child ended) or the child task ending; all Session events precede Finished. Drop the child SessionView binding. Runs before T4 so child-copy semantics change once.",
+          "files": {
+            "reuse": [
+              "src/agent/replica.rs",
+              "src/agent/live_session/attach.rs (FeedHandle)"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/subagents.rs",
+              "src/agent/agent_loop/root_subagent_tests/"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/subagents.rs",
+              "gains": "Child Feed follow in place of the view wait (net small)",
+              "why_here": "The coordinator already owns the child's FeedHandle and the ChildEvent channel"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "root does not RootClose while a child's request holds commits",
+              "child Session events precede Finished"
+            ],
+            "acceptance": [
+              "root_subagent_tests green",
+              "daemon/server/tests.rs children tests green and unedited",
+              "make lint && make test green"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "LoopHarness waits on a Follower (US-2)",
+          "depends_on": [
+            "T2",
+            "T3"
+          ],
+          "inputs": [
+            "src/agent/agent_loop/harness.rs (830 lines): view :90, spawn_root :428, request :629, cancel_action :657, view() :676, session_until :682",
+            "Attachment::recv, FeedHandle::children() (attach.rs:117-131), restart_followers (live_session.rs:673)"
+          ],
+          "description": "Test-only Follower: an Attachment plus a Replica, no background task. session() drains with recv().now_or_never() so reads after an awaited reply are deterministic; session_until(pred) drains, checks, else awaits recv under the timeout; on None it attaches once and follows a new root (/new), stopping if the id is unchanged and the feed closed; child_until(id, pred) follows feed.children().get(id) with its own Replica. Harness view() becomes session(); session_until, request, cancel_action keep signatures; constructors take live.feed_handle(). Migrate root-only waits first, then the ~25 live().children() waits to child_until (tests/child_requests.rs, tests/refusals.rs:307, root_subagents/tests.rs, rule_tests, root_subagent_tests), then fix in-process assumptions (e.g. states visible only before held commits broadcast); fix any real bug found. One commit per test directory.",
+          "files": {
+            "reuse": [
+              "src/agent/replica.rs"
+            ],
+            "create": [
+              "src/agent/agent_loop/harness/follower.rs"
+            ],
+            "modify": [
+              "src/agent/agent_loop/harness.rs",
+              "src/agent/agent_loop/*_tests.rs",
+              "src/agent/agent_loop/tests/",
+              "src/agent/agent_loop/root_subagent_tests/",
+              "src/agent/agent_loop/root_subagents/tests.rs",
+              "src/agent/agent_loop/rule_tests/"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Follower",
+              "requirement": "Loop tests wait on the Session folded from the Feed (US-2)",
+              "consumers": [
+                "LoopHarness",
+                "tests/integration common (T5b)"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/agent_loop/harness.rs",
+              "gains": "Follower in place of SessionView (net about zero)",
+              "why_here": "The harness is the loop's test rig; Follower lives in a sibling file"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "existing loop tests pass waiting on the Follower",
+              "child waits pass via child_until"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib agent::agent_loop green",
+              "No SessionView in harness.rs",
+              "make lint && make test green"
+            ]
+          }
+        },
+        {
+          "id": "T5a",
+          "name": "Move tests/agent_loop in-crate unchanged (US-2)",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "tests/agent_loop.rs and tests/agent_loop/** (10.3k lines)",
+            "existing src/agent/agent_loop/tests/ (publishing.rs, child_requests.rs, shell harness)",
+            "12 #[doc(hidden)] pub items: live_session.rs:129,234,259,648; decider.rs:65,78,88,126,136; session_store/log.rs:39,904,920; session_store.rs:297 re-export"
+          ],
+          "description": "Move to src/agent/agent_loop/tests/integration/ (avoids name clashes); common/ becomes an in-crate test module; miso:: paths become crate::. Keep common/shell.rs (merging with the in-crate shell harness is out of scope). Narrow the 12 doc(hidden) pub items to pub(crate), or #[cfg(test)] pub(crate) where only tests call them (dead-code lint). No file over 1000 lines (persistence.rs 947, questions.rs 924).",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/agent/agent_loop/tests/integration/"
+            ],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/live_session.rs",
+              "src/agent/decider.rs",
+              "src/session_store/log.rs",
+              "src/session_store.rs"
+            ],
+            "delete": [
+              "tests/agent_loop.rs",
+              "tests/agent_loop/"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "same test count passes in-crate"
+            ],
+            "acceptance": [
+              "tests/agent_loop/ gone",
+              "no #[doc(hidden)] pub left for tests",
+              "make lint && make test green"
+            ]
+          }
+        },
+        {
+          "id": "T5b",
+          "name": "Moved helpers wait on the Follower (US-2)",
+          "depends_on": [
+            "T4",
+            "T5a"
+          ],
+          "inputs": [
+            "integration/common/published.rs LAST_VIEW, wait_for_published, next_snapshot, wait_for_snapshot",
+            "common/shell.rs view",
+            "common/waiting.rs"
+          ],
+          "description": "start_runtime returns or remembers a Follower and the waits fold from it. Change the helpers first, then fix failing tests one file at a time.",
+          "files": {
+            "reuse": [
+              "src/agent/agent_loop/harness/follower.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop/tests/integration/"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "integration tests pass on the Follower"
+            ],
+            "acceptance": [
+              "No SessionView under tests/integration",
+              "make lint && make test green"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "LiveSession tests read the session or the Feed",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "src/agent/live_session/tests.rs:162 new_live",
+            "observe sites: child_recovery 13, continue_and_resume 12, log_commits 10, request_acks 7, others",
+            "live_session/tests/publishing.rs"
+          ],
+          "description": "new_live() returns (dir, LiveSession). observe() becomes live.session() where a test asserts the writer's state, or a Replica folded from attach where it asserts what is published. publishing.rs pins 'a no-op edit sends no update' on the Feed and drops the is_closed/drop-view cases.",
+          "files": {
+            "reuse": [
+              "src/agent/replica.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/live_session/tests.rs",
+              "src/agent/live_session/tests/"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "no-op edit sends no Feed update",
+              "migrated live_session tests pass"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib agent::live_session green",
+              "no observe() in live_session tests",
+              "make lint && make test green"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "The UI drives Remote",
+      "tasks": [
+        {
+          "id": "T7",
+          "name": "UI fixture: Remote over FakeConnection, one Snapshot per publish (US-1)",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "src/ui/store/test_support.rs (LiveFixture, publish_child, deliver, ActionReceiver, command_channel)",
+            "src/ui/store/agent/remote/fake.rs",
+            "AgentStore::remote (remote.rs:635)",
+            "remote/tests.rs:50 Rig::receive/reply",
+            "re-attach path (Lagged -> attach -> ServerResult::Snapshot) and restoration entitlement (remote.rs:151-158)"
+          ],
+          "description": "LiveFixture keeps a real LiveSession and owns a FakeConnection; store() returns AgentStore::remote(wire, ...) over the first Snapshot. After each edit_for_test/publish_for_test the fixture builds a protocol Snapshot with the T1 builder (live.session() plus a ChildSnapshot per listed child) and delivers it as an attach reply; the store sees it on drain_inbound + pin_root. publish_child and deliver keep signatures; ActionReceiver reads wire.sent() and answers with ServerResult::Reply; disconnect is wire.stop(). Tests switching roots send /new through the store; tests publishing restorations answer with Outcome::Restored. detached() is a Remote over a FakeConnection with an empty Session. Migrate store tests: store/agent/tests.rs, store/agent/{submission,children}.rs, prompts/tests.rs, store/turn.rs.",
+          "files": {
+            "reuse": [
+              "src/ui/store/agent/remote/fake.rs",
+              "src/protocol Snapshot builder (T1)"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/store/test_support.rs",
+              "src/ui/store/agent.rs",
+              "src/ui/store/agent/tests.rs",
+              "src/ui/store/agent/submission.rs",
+              "src/ui/store/agent/children.rs",
+              "src/ui/store/agent/prompts/tests.rs",
+              "src/ui/store/turn.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/ui/store/test_support.rs",
+              "gains": "Snapshot delivery into FakeConnection in place of the view",
+              "why_here": "It is the UI's shared test fixture; the dependency it fakes is the daemon connection"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a publish is invisible before drain_inbound and visible after",
+              "a restoration not in the first Snapshot stays hidden until entitled",
+              "migrated store tests pass"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib ui::store green",
+              "make lint && make test green"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Component, step and runtime tests move to the fixture (US-1)",
+          "depends_on": [
+            "T7"
+          ],
+          "inputs": [
+            "runtime_ext.rs update_published :190, update_published_unsynced :198, disconnect_agent :168; run/tests/harness.rs update_child :176; steps Rig::publish",
+            "sites: picker/tests/modal.rs 20, inspector/tests.rs 14, steps/apply_tests.rs 9, runtime_ext.rs 8, question_prompt, permission_prompt, interrupt, todos, status_bar, composer, config_prompt, agents tests"
+          ],
+          "description": "Convert the shared helpers first, then fix failures one directory at a time (one commit each). Fix in-process assumptions: restoration visibility, stored settings, replies only on drain, /new reopening.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/run/tests/runtime_ext.rs",
+              "src/ui/realm/run/tests/harness.rs",
+              "src/ui/realm/steps/apply_tests.rs",
+              "src/ui/realm/steps/hold_tests.rs",
+              "src/ui/realm/components/ (tests listed in inputs)"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "migrated component, step and runtime tests pass"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib ui green",
+              "grep -rn 'AgentStore::new\\|with_sink\\|attach_view' src/ui finds nothing",
+              "make lint && make test green"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Delete Transport::InProcess and the local git-probe and file-scan fallbacks (US-1)",
+          "depends_on": [
+            "T8"
+          ],
+          "inputs": [
+            "InProcess arms in src/ui/store/agent.rs",
+            "realm/run/git.rs:54-63; realm/git_probe.rs spawn/GitProbeFn; UiMsg::GitProbeFinished; Runtime.git_probe; run/build.rs:43,88,250",
+            "picker FileSearch fields and with_file_search; realm/file_reference.rs FileSearch/SearchWorker"
+          ],
+          "description": "AgentStore holds a Remote directly; delete the Transport enum, new, with_sink, attach_view, without_agent and AgentCommandSink. Delete the local probe and scan; keep ProbeSchedule, git_probe_finished, rank_file_references, git_snapshot::probe and the daemon's search. Move run/tests/file_reference.rs (deliver_file_search) and with_git_probe users onto the remote files/git path.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/store/agent.rs",
+              "src/ui/realm/run.rs",
+              "src/ui/realm/run/git.rs",
+              "src/ui/realm/run/build.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/git_probe.rs",
+              "src/ui/realm/file_reference.rs",
+              "src/ui/realm/components/picker.rs",
+              "src/ui/realm/components/picker/composer_picker.rs",
+              "src/ui/realm/run/tests/file_reference.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "picker and git tests pass over FakeConnection"
+            ],
+            "acceptance": [
+              "grep -rn 'Transport::InProcess' src finds nothing",
+              "tests/daemon.rs green",
+              "make lint && make test green"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Delete the Session View",
+      "tasks": [
+        {
+          "id": "T10a",
+          "name": "Delete SessionView and the watch",
+          "depends_on": [
+            "T4",
+            "T5b",
+            "T6",
+            "T9"
+          ],
+          "inputs": [
+            "src/agent/live_session.rs SessionView :104-124, published :63/:323/:480, constructors :235-832",
+            "~130 LiveSession::start* call sites in 38 files (grep -rn 'LiveSession::start' src): daemon/host.rs, host/tests.rs, daemon/sessions.rs, daemon/server/follow.rs tests, startup.rs:156,185, session_store/tests/record_contents.rs, agent_loop/root_subagents/tests.rs, child_tests.rs, cancellation_and_listing.rs:37,206,218"
+          ],
+          "description": "Mechanical: constructors return Self; publish_if_changed only syncs the Feed; delete published and SessionView. Root::spawn returns JoinHandle; watch_root drops _view and its doc line at sessions.rs:6.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/live_session.rs",
+              "src/daemon/host.rs",
+              "src/daemon/sessions.rs",
+              "all LiveSession::start* call sites"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "existing suite passes"
+            ],
+            "acceptance": [
+              "grep -rn 'SessionView' src finds nothing",
+              "make lint && make test green"
+            ]
+          }
+        },
+        {
+          "id": "T10b",
+          "name": "Docs and glossary",
+          "depends_on": [
+            "T10a"
+          ],
+          "inputs": [
+            "CONTEXT.md:87,269",
+            "src/ui/CONTEXT.md:9,28",
+            "src/agent/CONTEXT.md:325",
+            "ADR-0008:19, ADR-0011:13,55, ADR-0015:49",
+            "docs/ui-architecture.md:18",
+            ".agent/skills/miso-development/references/{agent,layers-and-adrs,testing}.md"
+          ],
+          "description": "Remove Session View from the root CONTEXT.md and fix the :269 dialogue; update _Avoid_ lists in src/ui/CONTEXT.md and the src/agent/CONTEXT.md diagram; add amendment notes (not rewrites) to ADR-0008, 0011 and 0015; update docs/ui-architecture.md; skill refs drop SessionView, testing.md moves the integration row in-crate and says detached is a Remote.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "CONTEXT.md",
+              "src/ui/CONTEXT.md",
+              "src/agent/CONTEXT.md",
+              "docs/adr/0008-event-driven-layered-architecture.md",
+              "docs/adr/0011-session-as-persistent-shared-state.md",
+              "docs/adr/0015-agent-daemon-and-client-protocol.md",
+              "docs/ui-architecture.md",
+              ".agent/skills/miso-development/references/agent.md",
+              ".agent/skills/miso-development/references/layers-and-adrs.md",
+              ".agent/skills/miso-development/references/testing.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "grep for 'Session View|SessionView' in docs and skill finds only ADR history notes",
+              "git diff main -- src/daemon/server/tests.rs tests/daemon.rs is empty",
+              "make lint && make test green"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
