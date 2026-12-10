@@ -15,7 +15,7 @@ use crate::ui::realm::agents::{picker_items, toggle_hidden};
 use crate::ui::realm::components::text_editor::EditAction;
 use crate::ui::realm::slash::catalog::picker_model_name;
 use crate::ui::realm::slash::{
-    PickerItem, PickerState, mode_catalog, model_catalog, theme_catalog,
+    PickerItem, PickerState, mode_catalog, model_picker_items, theme_catalog,
 };
 use crate::ui::store::agent::{ChildrenSlice, children_slice, mode, model_name};
 use crate::ui::store::turn::{TurnSummary, write_turn};
@@ -116,7 +116,7 @@ impl Picker {
                     .map_or(self.startup.provider_profile.clone(), |provider| {
                         provider.as_str().to_string()
                     });
-                let items = model_catalog(&provider, &self.picker_model_name());
+                let items = model_picker_items(&provider, &self.picker_model_name());
                 Modal::Catalog(PickerState::new(kind, items))
             }
             PickerKind::Modes => {
@@ -266,7 +266,7 @@ impl Picker {
                 } else {
                     String::new()
                 };
-                let items = model_catalog(provider.as_str(), &current);
+                let items = model_picker_items(provider.as_str(), &current);
                 self.open = Some(Open::Modal(Modal::ProviderModels(PickerState::new(
                     PickerKind::Models,
                     items,

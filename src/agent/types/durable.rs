@@ -21,7 +21,7 @@ pub(crate) struct RawSession {
     id: Uuid,
     #[serde(default)]
     todos: imbl::Vector<crate::agent::todo::TodoItem>,
-    #[serde(default, skip_serializing_if = "SessionUsage::is_empty")]
+    #[serde(default)]
     usage: SessionUsage,
     turns: imbl::Vector<Arc<Turn>>,
     #[serde(default)]

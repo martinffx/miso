@@ -189,29 +189,7 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, session_view) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-        let settings = CallSettings {
-            model,
-            ..CallSettings::on_openai()
-        };
-        Self::spawn_root(
-            dir,
-            store,
-            runtime,
-            session_view,
-            provider,
-            child_provider,
-            Vec::new(),
-            Arc::default(),
-            LoopRules::None,
-            settings,
-            None,
-            ModelCatalog::empty(),
-        )
+        Self::root_with_models(model, ModelCatalog::empty(), provider, child_provider)
     }
 
     /// A fresh root loop on `model` that prices usage with `models`.
@@ -232,7 +210,7 @@ impl LoopHarness {
             LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let settings = CallSettings {
             model,
-            ..CallSettings::default()
+            ..CallSettings::on_openai()
         };
         Self::spawn_root(
             dir,

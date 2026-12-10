@@ -51,7 +51,7 @@ pub fn picker_model_name(model: &ModelId) -> String {
 /// The Model Picker rows for `provider`. A row's value is the full Model ID, so a pick is parsed
 /// back with `FromStr`; its label is the model as the picker shows it. `active_model` is the
 /// current model as the picker spells it, added when it is not one of the provider's models.
-pub fn model_catalog(provider: &str, active_model: &str) -> Vec<PickerItem> {
+pub fn model_picker_items(provider: &str, active_model: &str) -> Vec<PickerItem> {
     let mut models = models_for_provider(provider)
         .iter()
         .map(|model| (model.to_string(), picker_model_name(model)))
@@ -130,14 +130,14 @@ mod tests {
     #[test]
     fn openai_profiles_include_gpt_6_2_sol() {
         for provider in [OPENAI_OAUTH_PROVIDER, OPENAI_API_KEY_PROVIDER] {
-            let models = model_catalog(provider, "openai/gpt-6.2-sol");
+            let models = model_picker_items(provider, "openai/gpt-6.2-sol");
             assert!(models.iter().any(|item| item.value == "openai/gpt-6.2-sol"));
         }
     }
 
     #[test]
     fn openrouter_includes_kimi_k3() {
-        let models = model_catalog(OPENROUTER_PROVIDER, "moonshotai/kimi-k3");
+        let models = model_picker_items(OPENROUTER_PROVIDER, "moonshotai/kimi-k3");
         assert!(models.iter().any(|item| {
             item.value == "openrouter/moonshotai/kimi-k3" && item.label == "moonshotai/kimi-k3"
         }));
@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn current_model_is_included_when_missing_from_defaults() {
-        let models = model_catalog(OPENAI_OAUTH_PROVIDER, "custom/model");
+        let models = model_picker_items(OPENAI_OAUTH_PROVIDER, "custom/model");
         assert!(
             models
                 .iter()
@@ -256,7 +256,7 @@ mod tests {
             let current = picker_model_name(&configured);
             assert_eq!(current, expected);
 
-            let catalog = model_catalog(&configured.provider().to_string(), &current);
+            let catalog = model_picker_items(&configured.provider().to_string(), &current);
             let marked: Vec<_> = catalog.iter().filter(|item| item.current).collect();
             assert_eq!(marked.len(), 1, "exactly one Current entry for {current}");
             assert_eq!(marked[0].label, expected);
@@ -266,8 +266,8 @@ mod tests {
         let default = Config::default().model;
         let provider = default.provider().to_string();
         assert_eq!(
-            model_catalog(&provider, &picker_model_name(&default)).len(),
-            model_catalog(&provider, "").len(),
+            model_picker_items(&provider, &picker_model_name(&default)).len(),
+            model_picker_items(&provider, "").len(),
         );
     }
 }
