@@ -132,6 +132,7 @@ impl ModelCatalog {
         Self::default()
     }
 
+    // review-decision: `loaded` is the planned public constructor (design.md "Handle", plan T3) that tests use to get a published handle in one step; production starts from `empty()` and the refresh calls `publish`. ADR-0003 forbids asserting on private fields or `cfg(test)`-only counters, not a public constructor that only tests call. Reconsider if the handle's interface is redesigned.
     pub fn loaded(catalog: Catalog) -> Self {
         let handle = Self::empty();
         handle.publish(catalog);
