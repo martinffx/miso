@@ -20,14 +20,15 @@
     `cloudflare` profile.
   - A per-model Endpoint Table inside the `cloudflare` provider: Responses for models Cloudflare
     documents as Responses-capable, Chat Completions for the rest.
-  - `[cloudflare]` config section (`account_id`, optional `gateway_id`), the token from
+  - `[cloudflare] url` config (the unified endpoint base URL, account included), the token from
     `CLOUDFLARE_API_TOKEN` or the auth store, `miso auth cloudflare` / `miso auth logout cloudflare`.
   - A static catalog: the OpenRouter list translated to Cloudflare names.
   - `ProviderPool` builds lazily switched providers from the current config.
 - **Out of scope:**
   - Reasoning on Chat Completions (displaying `reasoning_content`, replaying it, sending
     reasoning effort).
-  - Dynamic routes (`dynamic/<name>`), BYOK alias selection, `cf-aig-*` cache/retry/metadata
+  - Non-default gateways (the `cf-aig-gateway-id` header), dynamic routes (`dynamic/<name>`), BYOK
+    alias selection, `cf-aig-*` cache/retry/metadata
     headers.
   - Usage and cost reporting.
   - Fetching the catalog from Cloudflare.
@@ -38,11 +39,11 @@
 
 - **US-1 (must).** As a user with a Cloudflare account, I want to reach the OpenRouter-style catalog
   through my AI Gateway with one Cloudflare token.
-  - Given `[cloudflare] account_id = "…"` in `miso.toml` and a token in `CLOUDFLARE_API_TOKEN` or
+  - Given `[cloudflare] url = "…/accounts/<id>/ai/v1"` in `miso.toml` and a token in `CLOUDFLARE_API_TOKEN` or
     the auth store, when I pick `cloudflare/moonshotai/kimi-k3` via `/provider` or `/model` (or set
     it as `model` in config), then my next message streams from Cloudflare and the Status Bar shows
     that Model ID.
-  - Given `gateway_id` is unset, then requests use the `default` gateway; when set, that gateway.
+  - Requests go to the account's `default` gateway.
 - **US-2 (must).** Given a Chat Completions model, when it calls a tool, then the call executes and
   its output is sent back on the next call, as on Responses models. The same holds for
   `cloudflare/openai/gpt-6-luna` on Responses.
@@ -51,9 +52,9 @@
   then each call succeeds, no reasoning is sent to the Chat Completions endpoint, and the history,
   including tool calls, is preserved.
 - **US-4 (must).**
-  - Given no token or no `account_id`, then `/provider` marks `cloudflare` with a hint naming what
+  - Given no token or no `url`, then `/provider` marks `cloudflare` with a hint naming what
     is missing: `run miso auth cloudflare or set CLOUDFLARE_API_TOKEN` and/or
-    `set [cloudflare] account_id in miso.toml`.
+    `set [cloudflare] url in miso.toml`.
   - Given Cloudflare returns 401, then the error names the token and the required
     Account > Workers AI > Read permission.
 - **US-5 (must).** `miso auth cloudflare` prompts for the token (hidden input, rejects empty) and
@@ -124,7 +125,7 @@ Miso today:
 | Concern | Existing solution | Decision | Current requirement |
 |---|---|---|---|
 | Responses request, decode | `responses_client/` | reuse | Responses-capable Cloudflare models |
-| Backend URL | `ResponsesBackendPolicy.responses_url: &'static str` | modify: owned `String` | URL contains the account ID |
+| Backend URL | `ResponsesBackendPolicy.responses_url: &'static str` | modify: owned `String` | URL comes from config |
 | SSE framing | `SseDecoder` in `responses_client/events.rs` | modify: move to `src/provider/sse.rs`, generic error text | Shared by both endpoint families |
 | HTTP error mapping | `responses_client/errors.rs` | modify: move to `src/provider/http_errors.rs` | Shared by both endpoint families |
 | Chat request building | none | new: Chat request builder | Chat-only models (US-1, US-2) |
@@ -133,7 +134,7 @@ Miso today:
 | Auth and gateway headers | reqwest default headers (`openrouter.rs:45`) | reuse | US-1 |
 | Provider Profile | `ProviderKind` | modify: add `Cloudflare` | US-1 |
 | Catalog | `models_for_provider` | modify: add `cloudflare` arm | US-1 |
-| Account / gateway IDs | none | new: `CloudflareConfig` | US-1, US-4 |
+| Endpoint base URL | none | new: `CloudflareConfig { url }` | US-1, US-4 |
 | Credential | `ResolvedAuth`, `miso auth openrouter` | modify: `CloudflareToken`, `miso auth cloudflare` | US-4, US-5 |
 | Building the provider | `build_provider`, `ActiveProvider` | modify: add variant and arm | US-1 |
 | Lazy switch, subagents | `ProviderPool::get` from `Config::default()` | modify: take a config source | US-1 via `/provider` |
@@ -171,18 +172,16 @@ unchanged; the UI sees the new `ProviderKind` only through existing picker data.
 - **`ResponsesBackendPolicy.responses_url`** (modify) becomes an owned `String`; the `Box::leak`
   test workaround in `openai.rs` goes away.
 - **`CloudflareProvider`** (`src/provider/cloudflare.rs`, new).
-  - One reqwest client with default headers `Authorization: Bearer <token>` (sensitive) and
-    `cf-aig-gateway-id: <gateway_id>`.
-  - A `ResponsesClient` at `…/accounts/{account_id}/ai/v1/responses`
+  - One reqwest client with default header `Authorization: Bearer <token>` (sensitive).
+  - A `ResponsesClient` at `{url}/responses`
     (`auto_reasoning_continuity: false`, passthrough model, no default instructions) and a
-    `ChatClient` at `…/accounts/{account_id}/ai/v1/chat/completions`.
+    `ChatClient` at `{url}/chat/completions`.
   - Endpoint Table: `const RESPONSES_MODELS: &[&str] = &["openai/gpt-6-luna", "z-ai/glm-5.3"]`;
     every other model uses Chat Completions. `stream` picks the client from `settings.model`.
   - Maps an `Api` error with status 401 to one whose message adds the token and
     Account > Workers AI > Read hint.
-- **Config** (`src/config/cloudflare.rs`, new). `CloudflareConfig { account_id: AccountId,
-  gateway_id: GatewayId }`, parsed once from `[cloudflare]`: both IDs non-empty and URL-path-safe
-  (ASCII alphanumerics, `-`, `_`); `gateway_id` defaults to `default`. Carried as
+- **Config** (`src/config/cloudflare.rs`, new). `CloudflareConfig { url: Url }`, parsed once from
+  `[cloudflare] url`: an absolute `https` URL; a trailing `/` is trimmed. Carried as
   `Config.cloudflare: Option<CloudflareConfig>`.
 - **`ProviderKind::Cloudflare`** (modify `config.rs`): `as_str`/`parse`/`ALL` arms and a catalog
   arm in `models_for_provider`.
@@ -209,12 +208,12 @@ unchanged; the UI sees the new `ProviderKind` only through existing picker data.
   checklist last, tools omitted when empty).
 - Chat decoder: byte chunks in, `ProviderEvent`s out (text, interleaved tool calls, finish reasons,
   `[DONE]`, error chunk, premature end, missing first `id`).
-- `CloudflareProvider` over wiremock: URL with account ID, both headers, Responses vs Chat dispatch
+- `CloudflareProvider` over wiremock: the configured URL, the `Authorization` header, Responses vs Chat dispatch
   per model, the 401 hint.
 - Config parsing (`[cloudflare]` valid, missing, invalid IDs, default gateway).
 - Auth resolution (env precedence, store, missing) and `miso auth cloudflare` storing `0600`.
 - `ProviderPool` builds `cloudflare` from the current config; picker status for missing token and
-  missing `account_id`.
+  missing `url`.
 
 ### Existing modules this design grows
 
@@ -245,8 +244,7 @@ Add to `src/provider/CONTEXT.md` during implementation; extend **Provider Profil
 model = "cloudflare/moonshotai/kimi-k3"
 
 [cloudflare]
-account_id = "0123abcd…"   # required for the cloudflare profile
-gateway_id = "miso"        # optional, default "default"
+url = "https://api.cloudflare.com/client/v4/accounts/<account_id>/ai/v1"
 ```
 
 - `CLOUDFLARE_API_TOKEN` takes precedence over the stored token.
@@ -254,9 +252,9 @@ gateway_id = "miso"        # optional, default "default"
 
 ### Outbound HTTP
 
-- `POST https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/responses` or
+- `POST {url}/responses` or
   `…/ai/v1/chat/completions`.
-- Headers: `Authorization: Bearer <token>` (sensitive), `cf-aig-gateway-id: <gateway_id>`,
+- Headers: `Authorization: Bearer <token>` (sensitive),
   `Accept: text/event-stream`.
 - Responses body: unchanged from today's `build_request`.
 - Chat Completions body:
@@ -303,7 +301,7 @@ An assistant message with only tool calls has `"content": null`.
 
 - Non-2xx → shared `non_success_error` → `Api { status, code }`. On `cloudflare`, a 401 message adds:
   "check CLOUDFLARE_API_TOKEN / miso auth cloudflare; the token needs Account > Workers AI > Read".
-- Missing `[cloudflare]` → `Configuration("set [cloudflare] account_id in miso.toml")`.
+- Missing `[cloudflare]` → `Configuration("set [cloudflare] url in miso.toml")`.
 - Missing token → `Credential("run miso auth cloudflare or set CLOUDFLARE_API_TOKEN")`.
 
 ### Catalog
@@ -356,6 +354,8 @@ removed, and models that succeed on Responses are added to the Endpoint Table.
 - **Endpoint carried in `ModelId` or `CallSettings`** — ripples into the pool key, Session format
   and pickers. Rejected: the Endpoint stays hidden behind `trait Provider`.
 - **Account ID in the auth store** — it is not a secret; kept in `miso.toml`.
+- **Separate `account_id` / `gateway_id` keys** — Cloudflare-specific config and URL building;
+  one `url` is simpler and pasteable. Gateways other than `default` are out of scope.
 - **Provider-specific passthrough URL** — reaches only one vendor; the unified endpoint is the
   OpenRouter equivalent.
 
@@ -363,7 +363,7 @@ Known limitations:
 
 - Chat Completions models show no reasoning, replay none, and receive no reasoning effort.
 - The Endpoint Table and catalog are static and will go stale.
-- `account_id` and `gateway_id` changes take effect after `/restart` (the pool caches providers),
+- `url` changes take effect after `/restart` (the pool caches providers),
   as credential changes do today.
 - No usage or cost reporting; no dynamic routes, BYOK aliases or `cf-aig-*` cache headers.
 - Several catalog names come from Cloudflare catalog cards rather than model pages.

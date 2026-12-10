@@ -7,7 +7,8 @@
     "Chat request builder: drop Reasoning turns first, then map each ToolCall to its own assistant message (content = immediately preceding assistant text, else null); no run folding. The projection pairs each ToolCall with its ToolOutput (src/agent/projection.rs:316).",
     "Chat decoder: [DONE] without finish_reason -> Done(EndTurn), matching Responses (events.rs:560); EOF with neither -> Error. finish_reason length -> Done(Length) only, leaving open calls to the loop's incomplete-call handling (events.rs:297).",
     "ProviderPool captures the startup Config (not ConfigFollow) and owns provider statuses; [cloudflare] changes take effect after /restart.",
-    "Daemon version skew: an older TUI cannot decode ProviderStatus 'cloudflare'; documented, fix is /restart (ADR-0015). MIN_SUPPORTED unchanged."
+    "Daemon version skew: ProviderKind::Cloudflare is a new variant on the wire (ProviderStatus), so this release raises MIN_SUPPORTED (src/protocol.rs:30) to its own package version, per agent-daemon decisions.md T33; older TUIs exit cleanly instead of failing to decode.",
+    "Config is a single [cloudflare] url (no account_id/gateway_id); requests use the default gateway; no cf-aig-gateway-id header."
   ],
   "preserved_behavior": [
     "openai and openrouter requests, streams and error texts are byte-identical",
@@ -23,82 +24,162 @@
           "id": "T1",
           "name": "SSE framing lives in a shared module",
           "depends_on": [],
-          "inputs": ["design.md Architecture: Shared streaming pieces", "src/provider/responses_client/events.rs:5-70"],
+          "inputs": [
+            "design.md Architecture: Shared streaming pieces",
+            "src/provider/responses_client/events.rs:5-70"
+          ],
           "description": "Move SseDecoder, parse_sse_message and MAX_SSE_BUFFER_BYTES to src/provider/sse.rs. Keep responses_client re-exports so callers (openai.rs, openrouter.rs) compile unchanged. Make the SSE parse error text endpoint-neutral (it already misnames OpenRouter frames).",
           "files": {
             "reuse": [],
-            "create": ["src/provider/sse.rs"],
-            "modify": ["src/provider/responses_client/events.rs", "src/provider/responses_client.rs", "src/provider.rs", "src/provider/responses_client/tests/sse_decoding.rs"],
+            "create": [
+              "src/provider/sse.rs"
+            ],
+            "modify": [
+              "src/provider/responses_client/events.rs",
+              "src/provider/responses_client.rs",
+              "src/provider.rs",
+              "src/provider/responses_client/tests/sse_decoding.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [],
           "grown_modules": [],
           "validation": {
-            "tests": ["existing sse_decoding tests pass with the generic parse-error text"],
-            "acceptance": ["cargo test --locked --lib provider passes", "no other test assertions change"]
+            "tests": [
+              "existing sse_decoding tests pass with the generic parse-error text"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib provider passes",
+              "no other test assertions change"
+            ]
           }
         },
         {
           "id": "T2",
           "name": "Responses backend policy carries an owned URL",
           "depends_on": [],
-          "inputs": ["src/provider/responses_client.rs:37-46 (ResponsesBackendPolicy, derive Clone+Copy)", "openai.rs:161 Box::leak"],
-          "description": "Change responses_url from &'static str to String so a URL can carry the account id. The policy loses Copy: pass &ResponsesBackendPolicy where it was passed by value (request.rs, errors.rs, events.rs, responses_client.rs, openai.rs). Delete the Box::leak workaround in openai.rs for_api_key_at and openai/tests.rs.",
+          "inputs": [
+            "src/provider/responses_client.rs:37-46 (ResponsesBackendPolicy, derive Clone+Copy)",
+            "openai.rs:161 Box::leak"
+          ],
+          "description": "Change responses_url from &'static str to String so a URL can come from config. The policy loses Copy: pass &ResponsesBackendPolicy where it was passed by value (request.rs, errors.rs, events.rs, responses_client.rs, openai.rs). Delete the Box::leak workaround in openai.rs for_api_key_at and openai/tests.rs.",
           "files": {
             "reuse": [],
             "create": [],
-            "modify": ["src/provider/responses_client.rs", "src/provider/responses_client/request.rs", "src/provider/responses_client/errors.rs", "src/provider/responses_client/events.rs", "src/provider/openai.rs", "src/provider/openai/tests.rs", "src/provider/openrouter.rs"],
+            "modify": [
+              "src/provider/responses_client.rs",
+              "src/provider/responses_client/request.rs",
+              "src/provider/responses_client/errors.rs",
+              "src/provider/responses_client/events.rs",
+              "src/provider/openai.rs",
+              "src/provider/openai/tests.rs",
+              "src/provider/openrouter.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [],
           "grown_modules": [],
           "validation": {
-            "tests": ["all existing provider tests pass unchanged"],
-            "acceptance": ["no Box::leak remains in src/provider", "make lint clean"]
+            "tests": [
+              "all existing provider tests pass unchanged"
+            ],
+            "acceptance": [
+              "no Box::leak remains in src/provider",
+              "make lint clean"
+            ]
           }
         },
         {
           "id": "T3",
           "name": "HTTP error helpers are shared and endpoint-named",
-          "depends_on": ["T2"],
-          "inputs": ["src/provider/responses_client/errors.rs (non_success_error takes the policy; text 'Responses request failed' at :79-80)"],
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "src/provider/responses_client/errors.rs (non_success_error takes the policy; text 'Responses request failed' at :79-80)"
+          ],
           "description": "Create src/provider/http_errors.rs with non_success_error(provider_label, backend_label, endpoint_name, ...), read_error_body_capped, error_body_preview and request_error, independent of ResponsesBackendPolicy. responses_client keeps thin call sites passing \"Responses\" so its error text is byte-identical; Chat will pass \"Chat Completions\".",
           "files": {
             "reuse": [],
-            "create": ["src/provider/http_errors.rs"],
-            "modify": ["src/provider/responses_client/errors.rs", "src/provider/responses_client/request.rs", "src/provider/responses_client/events.rs", "src/provider/responses_client.rs", "src/provider.rs"],
+            "create": [
+              "src/provider/http_errors.rs"
+            ],
+            "modify": [
+              "src/provider/responses_client/errors.rs",
+              "src/provider/responses_client/request.rs",
+              "src/provider/responses_client/events.rs",
+              "src/provider/responses_client.rs",
+              "src/provider.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [
-            {"name": "provider::http_errors", "requirement": "Same non-2xx and transport failure mapping on both endpoint families", "consumers": ["ResponsesClient", "ChatClient (T7)"]}
+            {
+              "name": "provider::http_errors",
+              "requirement": "Same non-2xx and transport failure mapping on both endpoint families",
+              "consumers": [
+                "ResponsesClient",
+                "ChatClient (T7)"
+              ]
+            }
           ],
           "grown_modules": [],
           "validation": {
-            "tests": ["existing stream_failures and request_building tests pass with unchanged error text"],
-            "acceptance": ["http_errors does not import responses_client"]
+            "tests": [
+              "existing stream_failures and request_building tests pass with unchanged error text"
+            ],
+            "acceptance": [
+              "http_errors does not import responses_client"
+            ]
           }
         },
         {
           "id": "T4",
           "name": "ResponsesClient streams a projection end to end",
-          "depends_on": ["T2", "T3"],
-          "inputs": ["src/provider/openrouter.rs:92-170 (send, decode, error loop)"],
+          "depends_on": [
+            "T2",
+            "T3"
+          ],
+          "inputs": [
+            "src/provider/openrouter.rs:92-170 (send, decode, error loop)"
+          ],
           "description": "Extract OpenRouter's send/decode/error stream loop into ResponsesClient::stream(client, session_id, projection, settings). OpenRouterProvider::stream delegates to it. openai.rs keeps its own loop (OAuth specifics).",
           "files": {
-            "reuse": ["src/provider/sse.rs", "src/provider/http_errors.rs"],
+            "reuse": [
+              "src/provider/sse.rs",
+              "src/provider/http_errors.rs"
+            ],
             "create": [],
-            "modify": ["src/provider/responses_client.rs", "src/provider/openrouter.rs"],
+            "modify": [
+              "src/provider/responses_client.rs",
+              "src/provider/openrouter.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [
-            {"name": "ResponsesClient::stream", "requirement": "Stream Responses calls for a Backend", "consumers": ["OpenRouterProvider", "CloudflareProvider (T9)"]}
+            {
+              "name": "ResponsesClient::stream",
+              "requirement": "Stream Responses calls for a Backend",
+              "consumers": [
+                "OpenRouterProvider",
+                "CloudflareProvider (T9)"
+              ]
+            }
           ],
           "grown_modules": [
-            {"module": "src/provider/responses_client.rs", "gains": "the stream loop", "why_here": "two providers need the identical loop; it belongs with the client that owns request and decode"}
+            {
+              "module": "src/provider/responses_client.rs",
+              "gains": "the stream loop",
+              "why_here": "two providers need the identical loop; it belongs with the client that owns request and decode"
+            }
           ],
           "validation": {
-            "tests": ["existing openrouter tests pass unchanged"],
-            "acceptance": ["openrouter.rs no longer contains the decode loop"]
+            "tests": [
+              "existing openrouter tests pass unchanged"
+            ],
+            "acceptance": [
+              "openrouter.rs no longer contains the decode loop"
+            ]
           }
         }
       ]
@@ -111,16 +192,36 @@
           "id": "T5",
           "name": "Prompt Projection becomes a valid Chat Completions request",
           "depends_on": [],
-          "inputs": ["design.md API Design: Chat Completions body", "design_amendments[1]", "src/agent/projection.rs:13-44, 296-317", "prompt_turns_for_pending_call"],
+          "inputs": [
+            "design.md API Design: Chat Completions body",
+            "design_amendments[1]",
+            "src/agent/projection.rs:13-44, 296-317",
+            "prompt_turns_for_pending_call"
+          ],
           "description": "Pure build_request(&PromptProjection, &CallSettings) -> ChatRequest in src/provider/chat_client/request.rs. Drop Reasoning turns first. System context -> system message; User/Assistant -> user/assistant; each ToolCall -> its own assistant message with one tool_calls entry, content = immediately preceding assistant text (absorbed) else null; ToolOutput -> {role: tool, tool_call_id, content}; runtime checklist -> final user message; tools in registration order as {type: function, function: {name, description, parameters}}, omitted when empty; stream true; no reasoning effort.",
           "files": {
-            "reuse": ["src/agent/projection.rs"],
-            "create": ["src/provider/chat_client.rs", "src/provider/chat_client/request.rs", "src/provider/chat_client/tests.rs", "src/provider/chat_client/tests/request.rs"],
-            "modify": ["src/provider.rs"],
+            "reuse": [
+              "src/agent/projection.rs"
+            ],
+            "create": [
+              "src/provider/chat_client.rs",
+              "src/provider/chat_client/request.rs",
+              "src/provider/chat_client/tests.rs",
+              "src/provider/chat_client/tests/request.rs"
+            ],
+            "modify": [
+              "src/provider.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [
-            {"name": "ChatRequest + chat_client::build_request", "requirement": "Chat-only Cloudflare models (US-1, US-2)", "consumers": ["ChatClient (T7)"]}
+            {
+              "name": "ChatRequest + chat_client::build_request",
+              "requirement": "Chat-only Cloudflare models (US-1, US-2)",
+              "consumers": [
+                "ChatClient (T7)"
+              ]
+            }
           ],
           "grown_modules": [],
           "validation": {
@@ -133,23 +234,46 @@
               "checklist is the last user message",
               "no tools -> tools key absent"
             ],
-            "acceptance": ["no Reasoning content ever appears in the body"]
+            "acceptance": [
+              "no Reasoning content ever appears in the body"
+            ]
           }
         },
         {
           "id": "T6",
           "name": "Chat Completions stream decodes into ProviderEvents",
-          "depends_on": ["T1"],
-          "inputs": ["design.md Inbound stream", "design_amendments[0,2]", "src/provider/types.rs", "src/provider/responses_client/events.rs:297, 367, 445, 560"],
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "design.md Inbound stream",
+            "design_amendments[0,2]",
+            "src/provider/types.rs",
+            "src/provider/responses_client/events.rs:297, 367, 445, 560"
+          ],
           "description": "State machine in src/provider/chat_client/events.rs over chat.completion.chunk using the shared SseDecoder. delta.content -> TextDelta. First fragment per tool_calls index -> ToolCallStarted {item_id: call_id, call_id, name}; missing id or name -> Error(Parse). Argument fragments -> ToolCallArgumentsDelta. finish_reason stop/tool_calls -> ArgumentsDone for each open call in index order then Done(EndTurn); length -> Done(Length) only; other -> Done(Other). Top-level error object -> Error(Api). [DONE] without finish_reason -> Done(EndTurn); EOF with neither -> Error. reasoning_content and usage ignored.",
           "files": {
-            "reuse": ["src/provider/sse.rs", "src/provider/types.rs"],
-            "create": ["src/provider/chat_client/events.rs", "src/provider/chat_client/tests/events.rs"],
-            "modify": ["src/provider/chat_client.rs"],
+            "reuse": [
+              "src/provider/sse.rs",
+              "src/provider/types.rs"
+            ],
+            "create": [
+              "src/provider/chat_client/events.rs",
+              "src/provider/chat_client/tests/events.rs"
+            ],
+            "modify": [
+              "src/provider/chat_client.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [
-            {"name": "Chat stream decoder", "requirement": "Chat-only Cloudflare models (US-1, US-2, US-7)", "consumers": ["ChatClient (T7)"]}
+            {
+              "name": "Chat stream decoder",
+              "requirement": "Chat-only Cloudflare models (US-1, US-2, US-7)",
+              "consumers": [
+                "ChatClient (T7)"
+              ]
+            }
           ],
           "grown_modules": [],
           "validation": {
@@ -164,28 +288,51 @@
               "first fragment missing id or name -> Error(Parse)",
               "reasoning_content ignored"
             ],
-            "acceptance": ["byte-chunk tests only, no network"]
+            "acceptance": [
+              "byte-chunk tests only, no network"
+            ]
           }
         },
         {
           "id": "T7",
           "name": "ChatClient streams a projection over HTTP",
-          "depends_on": ["T3", "T5", "T6"],
-          "inputs": ["ResponsesClient::stream (T4) as the shape to mirror"],
+          "depends_on": [
+            "T3",
+            "T5",
+            "T6"
+          ],
+          "inputs": [
+            "ResponsesClient::stream (T4) as the shape to mirror"
+          ],
           "description": "ChatClient {url, label} with stream(client, session_id, projection, settings): build, POST with Accept text/event-stream, map failures with http_errors (endpoint_name \"Chat Completions\"), decode. Covered through CloudflareProvider tests in T9; no separate HTTP tests.",
           "files": {
-            "reuse": ["src/provider/http_errors.rs", "src/provider/sse.rs"],
+            "reuse": [
+              "src/provider/http_errors.rs",
+              "src/provider/sse.rs"
+            ],
             "create": [],
-            "modify": ["src/provider/chat_client.rs"],
+            "modify": [
+              "src/provider/chat_client.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [
-            {"name": "ChatClient", "requirement": "Chat Completions Endpoint (US-1)", "consumers": ["CloudflareProvider (T9)"]}
+            {
+              "name": "ChatClient",
+              "requirement": "Chat Completions Endpoint (US-1)",
+              "consumers": [
+                "CloudflareProvider (T9)"
+              ]
+            }
           ],
           "grown_modules": [],
           "validation": {
-            "tests": ["covered by T9 wiremock tests"],
-            "acceptance": ["make lint clean"]
+            "tests": [
+              "covered by T9 wiremock tests"
+            ],
+            "acceptance": [
+              "make lint clean"
+            ]
           }
         }
       ]
@@ -196,91 +343,201 @@
       "tasks": [
         {
           "id": "T8",
-          "name": "[cloudflare] config parses into CloudflareConfig",
+          "name": "[cloudflare] url parses into CloudflareConfig",
           "depends_on": [],
-          "inputs": ["design.md Configuration", "src/config.rs:337-375 (Config, RawConfig, TryFrom)"],
-          "description": "src/config/cloudflare.rs: CloudflareConfig {account_id: AccountId, gateway_id: GatewayId}; IDs non-empty, ASCII alphanumerics, '-' and '_'; gateway_id defaults to \"default\". Also pub(super) const MODELS with the 17-entry catalog from design.md. Add Config.cloudflare: Option<CloudflareConfig> and the RawConfig field. No ProviderKind change in this task.",
+          "inputs": [
+            "design.md Configuration",
+            "src/config.rs:337-375 (Config, RawConfig, TryFrom)"
+          ],
+          "description": "src/config/cloudflare.rs: CloudflareConfig {url: Url} parsed from [cloudflare] url: absolute https URL, trailing '/' trimmed. Also pub(super) const MODELS with the 17-entry catalog from design.md. Add Config.cloudflare: Option<CloudflareConfig> and the RawConfig field. No ProviderKind change in this task.",
           "files": {
             "reuse": [],
-            "create": ["src/config/cloudflare.rs", "src/config/tests/cloudflare.rs"],
-            "modify": ["src/config.rs", "src/config/tests.rs"],
+            "create": [
+              "src/config/cloudflare.rs",
+              "src/config/tests/cloudflare.rs"
+            ],
+            "modify": [
+              "src/config.rs",
+              "src/config/tests.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [
-            {"name": "CloudflareConfig, AccountId, GatewayId", "requirement": "account id in the URL and optional gateway id (US-1, US-4)", "consumers": ["CloudflareProvider (T9)", "ProviderPool statuses (T11)"]}
+            {
+              "name": "CloudflareConfig",
+              "requirement": "endpoint base URL from miso.toml (US-1, US-4)",
+              "consumers": [
+                "CloudflareProvider (T9)",
+                "ProviderPool statuses (T11)"
+              ]
+            }
           ],
           "grown_modules": [
-            {"module": "src/config.rs (891 lines)", "gains": "one field and one RawConfig entry", "why_here": "Config is the parsed miso.toml; types and the catalog list live in config/cloudflare.rs to keep growth to a few lines"}
+            {
+              "module": "src/config.rs (891 lines)",
+              "gains": "one field and one RawConfig entry",
+              "why_here": "Config is the parsed miso.toml; types and the catalog list live in config/cloudflare.rs to keep growth to a few lines"
+            }
           ],
           "validation": {
-            "tests": ["valid section parses", "missing section -> None", "empty or invalid-char ids rejected", "gateway_id defaults to default"],
-            "acceptance": ["src/config.rs stays under 900 lines"]
+            "tests": [
+              "valid https url parses",
+              "missing section -> None",
+              "non-https or relative url rejected",
+              "trailing slash trimmed"
+            ],
+            "acceptance": [
+              "src/config.rs stays under 900 lines"
+            ]
           }
         },
         {
           "id": "T9",
           "name": "CloudflareProvider routes each model to its Endpoint",
-          "depends_on": ["T2", "T4", "T7", "T8"],
-          "inputs": ["design.md CloudflareProvider", "src/provider/openrouter.rs (client and header pattern)"],
-          "description": "src/provider/cloudflare.rs: CloudflareProvider::new(token, &CloudflareConfig). One reqwest client with default headers Authorization: Bearer (sensitive) and cf-aig-gateway-id. ResponsesClient at .../accounts/{account_id}/ai/v1/responses (passthrough model, no default instructions, auto_reasoning_continuity false) and ChatClient at .../ai/v1/chat/completions. RESPONSES_MODELS = [openai/gpt-6-luna, z-ai/glm-5.3]; other models use Chat. Wrap both streams so Api errors with status 401 gain the token and Workers AI Read hint. Test-only constructor for a base URL override.",
+          "depends_on": [
+            "T2",
+            "T4",
+            "T7",
+            "T8"
+          ],
+          "inputs": [
+            "design.md CloudflareProvider",
+            "src/provider/openrouter.rs (client and header pattern)"
+          ],
+          "description": "src/provider/cloudflare.rs: CloudflareProvider::new(token, &CloudflareConfig). One reqwest client with default header Authorization: Bearer (sensitive). ResponsesClient at {url}/responses (passthrough model, no default instructions, auto_reasoning_continuity false) and ChatClient at {url}/chat/completions. RESPONSES_MODELS = [openai/gpt-6-luna, z-ai/glm-5.3]; other models use Chat. Wrap both streams so Api errors with status 401 gain the token and Workers AI Read hint.",
           "files": {
-            "reuse": ["src/provider/responses_client.rs", "src/provider/chat_client.rs"],
-            "create": ["src/provider/cloudflare.rs", "src/provider/cloudflare/tests.rs"],
-            "modify": ["src/provider.rs"],
+            "reuse": [
+              "src/provider/responses_client.rs",
+              "src/provider/chat_client.rs"
+            ],
+            "create": [
+              "src/provider/cloudflare.rs",
+              "src/provider/cloudflare/tests.rs"
+            ],
+            "modify": [
+              "src/provider.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [
-            {"name": "CloudflareProvider + Endpoint Table", "requirement": "US-1, US-6", "consumers": ["ActiveProvider::Cloudflare (T11)"]}
+            {
+              "name": "CloudflareProvider + Endpoint Table",
+              "requirement": "US-1, US-6",
+              "consumers": [
+                "ActiveProvider::Cloudflare (T11)"
+              ]
+            }
           ],
           "grown_modules": [],
           "validation": {
             "tests": [
-              "wiremock: URL contains the account id; Authorization and cf-aig-gateway-id headers sent",
+              "wiremock (url pointed at the mock server): requests hit {url}/responses and {url}/chat/completions with the Authorization header",
               "gpt-6-luna -> /responses; kimi-k3 -> /chat/completions; unknown model -> /chat/completions",
               "chat body matches T5 contract; streamed chunks -> events",
               "non-2xx -> Api; 401 message contains the token and Workers AI Read hint",
               "every RESPONSES_MODELS entry is in config::cloudflare MODELS"
             ],
-            "acceptance": ["cloudflare.rs under 500 lines"]
+            "acceptance": [
+              "cloudflare.rs under 500 lines"
+            ]
           }
         },
         {
           "id": "T10",
           "name": "ProviderPool builds from the startup Config and owns statuses",
-          "depends_on": ["T8"],
-          "inputs": ["src/provider/factory.rs:34-84", "src/daemon/host.rs:59", "src/agent/agent_loop/active_choice.rs:49-75", "design_amendments[3]"],
+          "depends_on": [
+            "T8"
+          ],
+          "inputs": [
+            "src/provider/factory.rs:34-84",
+            "src/daemon/host.rs:59",
+            "src/agent/agent_loop/active_choice.rs:49-75",
+            "design_amendments[3]"
+          ],
           "description": "Pure refactor: ProviderPool::new takes the startup Config; get builds providers from it with the model swapped to the requested kind (replacing Config::default()). Add ProviderPool::statuses() running credential_status over ProviderKind::ALL; ProviderSwitch::from_pool delegates to it with an unchanged signature, so agent_loop.rs is untouched. Update callers: daemon/host.rs:59 (covers both builds) and tests (factory.rs, agent_loop/tests/publishing.rs:40).",
           "files": {
-            "reuse": ["src/auth.rs credential_status"],
-            "create": ["src/provider/factory/tests.rs"],
-            "modify": ["src/provider/factory.rs", "src/daemon/host.rs", "src/agent/agent_loop/active_choice.rs", "src/agent/agent_loop/tests/publishing.rs"],
+            "reuse": [
+              "src/auth.rs credential_status"
+            ],
+            "create": [
+              "src/provider/factory/tests.rs"
+            ],
+            "modify": [
+              "src/provider/factory.rs",
+              "src/daemon/host.rs",
+              "src/agent/agent_loop/active_choice.rs",
+              "src/agent/agent_loop/tests/publishing.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [],
           "grown_modules": [
-            {"module": "src/provider/factory.rs (527 lines)", "gains": "a Config field and statuses()", "why_here": "the pool already resolves credentials per provider; statuses must read the same captured config"}
+            {
+              "module": "src/provider/factory.rs (527 lines)",
+              "gains": "a Config field and statuses()",
+              "why_here": "the pool already resolves credentials per provider; statuses must read the same captured config"
+            }
           ],
           "validation": {
-            "tests": ["pool get builds with fields from the captured Config", "statuses match today's for openai and openrouter"],
-            "acceptance": ["src/agent/agent_loop.rs unchanged", "new tests in a sibling test module, not inline"]
+            "tests": [
+              "pool get builds with fields from the captured Config",
+              "statuses match today's for openai and openrouter"
+            ],
+            "acceptance": [
+              "src/agent/agent_loop.rs unchanged",
+              "new tests in a sibling test module, not inline"
+            ]
           }
         },
         {
           "id": "T11",
           "name": "cloudflare is a selectable Provider Profile",
-          "depends_on": ["T9", "T10"],
-          "inputs": ["exhaustive matches: config.rs:36,129,435; auth.rs:427,506; factory.rs:128,156; ui/realm/slash/catalog.rs:45; ui/store/agent/submission.rs:277 (test)", "design.md Errors", "design_amendments[4]"],
-          "description": "Atomic wiring, no placeholder arms. ProviderKind::Cloudflare in as_str/parse/ALL/from_legacy and models_for_provider (one line using config::cloudflare::MODELS). picker_model_name returns the model as typed. ResolvedAuth::CloudflareToken: CLOUDFLARE_API_TOKEN, else store key cloudflare; missing -> 'run miso auth cloudflare or set CLOUDFLARE_API_TOKEN'; remove_auth_records arm. ActiveProvider::Cloudflare with build_provider arm (missing config.cloudflare -> Configuration('set [cloudflare] account_id in miso.toml')) and stream arm. ProviderPool::statuses: cloudflare Missing with 'set [cloudflare] account_id in miso.toml, then /restart' when config.cloudflare is None, merged with the token hint when both are missing.",
+          "depends_on": [
+            "T9",
+            "T10"
+          ],
+          "inputs": [
+            "exhaustive matches: config.rs:36,129,435; auth.rs:427,506; factory.rs:128,156; ui/realm/slash/catalog.rs:45; ui/store/agent/submission.rs:277 (test)",
+            "design.md Errors",
+            "design_amendments[4]",
+            "docs/specs/2026-12-01-agent-daemon/decisions.md T33"
+          ],
+          "description": "Atomic wiring, no placeholder arms. ProviderKind::Cloudflare in as_str/parse/ALL/from_legacy and models_for_provider (one line using config::cloudflare::MODELS). picker_model_name returns the model as typed. ResolvedAuth::CloudflareToken: CLOUDFLARE_API_TOKEN, else store key cloudflare; missing -> 'run miso auth cloudflare or set CLOUDFLARE_API_TOKEN'; remove_auth_records arm. ActiveProvider::Cloudflare with build_provider arm (missing config.cloudflare -> Configuration('set [cloudflare] url in miso.toml')) and stream arm. ProviderPool::statuses: cloudflare Missing with 'set [cloudflare] url in miso.toml, then /restart' when config.cloudflare is None, merged with the token hint when both are missing. Raise MIN_SUPPORTED in src/protocol.rs to the package version this release ships as (agent-daemon decisions.md T33).",
           "files": {
-            "reuse": ["src/config/cloudflare.rs", "src/provider/cloudflare.rs"],
-            "create": ["src/auth/tests/cloudflare.rs"],
-            "modify": ["src/config.rs", "src/auth.rs", "src/auth/tests.rs", "src/provider/factory.rs", "src/provider/factory/tests.rs", "src/ui/realm/slash/catalog.rs", "src/ui/store/agent/submission.rs", "src/config/tests/startup.rs", "src/config/tests/limits_and_defaults.rs", "src/agent/protocol.rs"],
+            "reuse": [
+              "src/config/cloudflare.rs",
+              "src/provider/cloudflare.rs"
+            ],
+            "create": [
+              "src/auth/tests/cloudflare.rs"
+            ],
+            "modify": [
+              "src/config.rs",
+              "src/auth.rs",
+              "src/auth/tests.rs",
+              "src/provider/factory.rs",
+              "src/provider/factory/tests.rs",
+              "src/ui/realm/slash/catalog.rs",
+              "src/ui/store/agent/submission.rs",
+              "src/config/tests/startup.rs",
+              "src/config/tests/limits_and_defaults.rs",
+              "src/agent/protocol.rs",
+              "src/protocol.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [],
           "grown_modules": [
-            {"module": "src/auth.rs (619 lines)", "gains": "one ResolvedAuth variant, env constant, resolve and remove arms", "why_here": "auth.rs is the single credential resolution point; tests go in auth/tests/cloudflare.rs"},
-            {"module": "src/provider/factory.rs", "gains": "one ActiveProvider variant and two arms", "why_here": "the enum dispatch is the existing seam for providers"}
+            {
+              "module": "src/auth.rs (619 lines)",
+              "gains": "one ResolvedAuth variant, env constant, resolve and remove arms",
+              "why_here": "auth.rs is the single credential resolution point; tests go in auth/tests/cloudflare.rs"
+            },
+            {
+              "module": "src/provider/factory.rs",
+              "gains": "one ActiveProvider variant and two arms",
+              "why_here": "the enum dispatch is the existing seam for providers"
+            }
           ],
           "validation": {
             "tests": [
@@ -288,69 +545,119 @@
               "catalog pin for cloudflare",
               "auth: env beats store; store used when env unset; missing -> hint",
               "build_provider without [cloudflare] -> Configuration error",
-              "statuses: missing token, missing account_id, both, available",
+              "statuses: missing token, missing url, both, available",
               "daemon wire_tests round-trip a cloudflare ProviderStatus"
             ],
-            "acceptance": ["make lint and make test pass (both feature builds)", "no unreachable or todo arms"]
+            "acceptance": [
+              "make lint and make test pass (both feature builds)",
+              "no unreachable or todo arms",
+              "MIN_SUPPORTED equals the release package version"
+            ]
           }
         },
         {
           "id": "T12",
           "name": "miso auth cloudflare stores the token",
-          "depends_on": ["T11"],
-          "inputs": ["src/cli.rs:141 (OpenRouter prompt)", "src/main.rs:61,101,285"],
+          "depends_on": [
+            "T11"
+          ],
+          "inputs": [
+            "src/cli.rs:141 (OpenRouter prompt)",
+            "src/main.rs:61,101,285"
+          ],
           "description": "Command::AuthCloudflare: hidden prompt 'Cloudflare API token: ', reject empty, store AuthRecord::ApiKey under 'cloudflare' (0600), restart the daemon as miso auth does today. miso auth logout cloudflare already parses via ProviderKind. Keep main.rs growth minimal.",
           "files": {
-            "reuse": ["src/auth.rs write_to"],
+            "reuse": [
+              "src/auth.rs write_to"
+            ],
             "create": [],
-            "modify": ["src/cli.rs", "src/main.rs", "src/auth.rs"],
+            "modify": [
+              "src/cli.rs",
+              "src/main.rs",
+              "src/auth.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [],
           "grown_modules": [
-            {"module": "src/main.rs (786 lines)", "gains": "Command::AuthCloudflare arms", "why_here": "existing auth command dispatch; a generic API-key command is out of scope"}
+            {
+              "module": "src/main.rs (786 lines)",
+              "gains": "Command::AuthCloudflare arms",
+              "why_here": "existing auth command dispatch; a generic API-key command is out of scope"
+            }
           ],
           "validation": {
-            "tests": ["cli parses auth cloudflare and auth logout cloudflare", "stored key round-trips; empty key rejected", "store file mode 0600"],
-            "acceptance": ["main.rs under 820 lines"]
+            "tests": [
+              "cli parses auth cloudflare and auth logout cloudflare",
+              "stored key round-trips; empty key rejected",
+              "store file mode 0600"
+            ],
+            "acceptance": [
+              "main.rs under 820 lines"
+            ]
           }
         },
         {
           "id": "T13",
           "name": "Glossary and user docs describe the cloudflare profile",
-          "depends_on": ["T12"],
-          "inputs": ["design.md Glossary", "src/provider/CONTEXT.md:8 (Provider Profile)"],
-          "description": "src/provider/CONTEXT.md: Provider Profile includes cloudflare; add Chat Completions Endpoint, Chat ProviderClient, Endpoint Table. README.md and docs/usage.md: provider table row, [cloudflare] example, token permission note, /restart after config change, and the daemon version-skew note (old TUI + new daemon -> /restart).",
+          "depends_on": [
+            "T12"
+          ],
+          "inputs": [
+            "design.md Glossary",
+            "src/provider/CONTEXT.md:8 (Provider Profile)"
+          ],
+          "description": "src/provider/CONTEXT.md: Provider Profile includes cloudflare; add Chat Completions Endpoint, Chat ProviderClient, Endpoint Table. README.md and docs/usage.md: provider table row, [cloudflare] url example, token permission note, /restart after config change and that this release raises the minimum supported version.",
           "files": {
             "reuse": [],
             "create": [],
-            "modify": ["src/provider/CONTEXT.md", "README.md", "docs/usage.md"],
+            "modify": [
+              "src/provider/CONTEXT.md",
+              "README.md",
+              "docs/usage.md"
+            ],
             "delete": []
           },
           "new_abstractions": [],
           "grown_modules": [],
           "validation": {
             "tests": [],
-            "acceptance": ["no _Avoid_ words used", "docs match implemented hint texts"]
+            "acceptance": [
+              "no _Avoid_ words used",
+              "docs match implemented hint texts"
+            ]
           }
         },
         {
           "id": "T14",
           "name": "Catalog is verified live against Cloudflare",
-          "depends_on": ["T12"],
-          "inputs": ["User's Cloudflare API token and account id (blocked on the user)", "design.md Open Questions"],
+          "depends_on": [
+            "T12"
+          ],
+          "inputs": [
+            "User's Cloudflare API token and endpoint url (blocked on the user)",
+            "design.md Open Questions"
+          ],
           "description": "For each catalog model: a text turn; a turn with two consecutive tool calls (exercises call-id uniqueness and content null on the follow-up); a further turn. Drop failing models from config::cloudflare MODELS; add models that work over Responses to RESPONSES_MODELS. Record results in the PR description.",
           "files": {
             "reuse": [],
             "create": [],
-            "modify": ["src/config/cloudflare.rs", "src/provider/cloudflare.rs", "src/config/tests/cloudflare.rs"],
+            "modify": [
+              "src/config/cloudflare.rs",
+              "src/provider/cloudflare.rs",
+              "src/config/tests/cloudflare.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [],
           "grown_modules": [],
           "validation": {
-            "tests": ["catalog pin and RESPONSES_MODELS coherence test updated"],
-            "acceptance": ["every listed model passed the live check"]
+            "tests": [
+              "catalog pin and RESPONSES_MODELS coherence test updated"
+            ],
+            "acceptance": [
+              "every listed model passed the live check"
+            ]
           }
         }
       ]
