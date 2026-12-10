@@ -30,3 +30,16 @@ contradiction, the answer adopted, and why it stays inside the approved design a
   request's `Reply::Accepted`. The gap where SetModel on a turnless root never reaches
   Clients is filed as miso-qk46.8.25 (human chose "file it, verify later").
 - **Why in bounds:** no production change; assertions move to the edge the design names.
+
+## D4 — T5b: assertions on state the Feed does not carry; the /new re-attach race
+
+- **Contradiction:** some moved integration asserts read state the Feed never carries
+  (runtime settings, live tool progress pruning, the open accumulation turn), and a
+  multi_thread `/new` test exposed a pre-existing race: `begin_new_session` closes followers
+  before the fresh Session is published, so a re-attach can snapshot the old Session.
+- **Adopted (recommended):** settings and live-only asserts read the loop's final Session
+  (`agent_task` returns it); the accumulation-turn reads take a fresh Snapshot attach
+  (`attached_now`). The test Follower re-attaches briefly while waiting (`look_again`) and the
+  production race is filed as bug miso-qk46.8.26, not fixed here.
+- **Why in bounds:** no production change; every assert keeps its meaning at an edge a Client
+  or the loop's owner sees. Fixing the race changes Feed behaviour outside this plan.

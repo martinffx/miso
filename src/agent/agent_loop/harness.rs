@@ -21,7 +21,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-mod follower;
+pub(in crate::agent::agent_loop) mod follower;
 use follower::Follower;
 
 const TIMEOUT: Duration = Duration::from_secs(3);

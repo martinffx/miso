@@ -1,5 +1,7 @@
+use crate::agent::agent_loop::harness::follower::Follower;
 pub(crate) use crate::agent::agent_loop::{LoopConfig, run_agent_loop};
-use crate::agent::live_session::{FlushHandle, LiveSession, SessionView, StartupSessionMode};
+use crate::agent::live_session::attach::FeedHandle;
+use crate::agent::live_session::{FlushHandle, LiveSession, StartupSessionMode};
 use crate::agent::projection::{PromptProjection, PromptTurn};
 use crate::agent::protocol::{Action, AgentError, Command};
 use crate::agent::shell::ShellOutputChunk;

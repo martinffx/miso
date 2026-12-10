@@ -112,10 +112,11 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     .await;
 
     drop(cmd_tx);
-    let _ = handle.await;
+    // The Feed does not carry the pruning of progress, so it is read from the loop's final Session.
+    let ended = handle.await.unwrap().unwrap();
 
     assert!(
-        session.live().tool_progress().is_empty(),
+        ended.live().tool_progress().is_empty(),
         "progress is pruned when the tool settles"
     );
     let tool = &provider_tool_items(&session.turns()[1])[0];
@@ -149,9 +150,9 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
     flush_store(&store).await;
-    let (_runtime, restored_view) =
+    let (restored_runtime, _view) =
         LiveSession::start_mode(store, StartupSessionMode::Resume(session.id())).unwrap();
-    let restored = restored_view.observe();
+    let restored = published_on(&restored_runtime.feed_handle());
     let persisted_tool = &provider_tool_items(&persisted.session.turns()[1])[0];
     let restored_tool = &provider_tool_items(&restored.turns()[1])[0];
     assert_eq!(persisted_tool, restored_tool);

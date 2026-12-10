@@ -6,9 +6,16 @@ use crate::agent::types::apply_settings;
 static FLUSHERS: Mutex<Vec<(PathBuf, FlushHandle)>> = Mutex::new(Vec::new());
 
 thread_local! {
-    /// The view of the Live Session most recently started on this test's thread. Tests that wait
-    /// on published state (errors, the mode) read it without threading a view through.
-    static LAST_VIEW: std::cell::RefCell<Option<SessionView>> = const { std::cell::RefCell::new(None) };
+    /// A Client's follower of the Live Session most recently started on this test's thread. It
+    /// attaches at the start, so a wait sees what a Client following all along would, such as the
+    /// Session `/clear` replaces the root with. Tests that wait on published state (errors, the
+    /// mode) use it without threading a handle through.
+    static LAST_FOLLOWER: std::cell::RefCell<Option<Follower>> = const { std::cell::RefCell::new(None) };
+}
+
+thread_local! {
+    /// The Feed of that Live Session, for reads that attach afresh.
+    static LAST_FEED: std::cell::RefCell<Option<FeedHandle>> = const { std::cell::RefCell::new(None) };
 }
 
 thread_local! {
@@ -16,19 +23,35 @@ thread_local! {
     pub(super) static SEEN_SESSION: std::cell::RefCell<Option<Session>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn remember_view(view: &SessionView) {
-    SEEN_SESSION.with(|seen| *seen.borrow_mut() = Some(view.observe()));
-    LAST_VIEW.with(|last| *last.borrow_mut() = Some(view.clone()));
+pub(super) fn remember_feed(feed: FeedHandle) {
+    LAST_FEED.with(|last| *last.borrow_mut() = Some(feed.clone()));
+    let mut follower = Follower::attach(feed);
+    SEEN_SESSION.with(|seen| *seen.borrow_mut() = Some(follower.session()));
+    LAST_FOLLOWER.with(|last| *last.borrow_mut() = Some(follower));
+}
+
+/// The Session a Client attaching to `feed` now sees.
+pub(crate) fn published_on(feed: &FeedHandle) -> Session {
+    Follower::attach(feed.clone()).session()
+}
+
+/// The Session a Client attaching now to the Live Session started on this thread is served. Its
+/// Snapshot holds what a following Client's folded Session lacks: the open accumulation turn is
+/// in memory only, so a Client reads it only from a Snapshot.
+pub(crate) fn attached_now() -> Session {
+    LAST_FEED.with(|last| {
+        published_on(
+            last.borrow()
+                .as_ref()
+                .expect("a Live Session was started on this thread"),
+        )
+    })
 }
 
 /// The error the Agent had published when a wait began. The root records errors in its live
 /// state instead of sending them, so a wait fails on any error that differs from this one.
 pub(super) fn error_baseline() -> Option<Arc<AgentError>> {
-    LAST_VIEW.with(|last| {
-        last.borrow()
-            .as_ref()
-            .and_then(|view| view.observe().live().error().cloned())
-    })
+    last_published().live().error().cloned()
 }
 
 pub(super) fn assert_no_new_error(baseline: &Option<Arc<AgentError>>, session: &Session) {
@@ -44,7 +67,12 @@ pub(super) fn assert_no_new_error(baseline: &Option<Arc<AgentError>>, session: &
 
 /// The Session most recently published by the Live Session started on this thread.
 pub(crate) fn last_published() -> Session {
-    last_view().observe()
+    LAST_FOLLOWER.with(|last| {
+        last.borrow_mut()
+            .as_mut()
+            .expect("a Live Session was started on this thread")
+            .session()
+    })
 }
 
 /// A Cancel naming the latest turn of the Session most recently published.
@@ -54,35 +82,19 @@ pub(crate) fn cancel_current() -> Action {
     }
 }
 
-pub(super) fn last_view() -> SessionView {
-    LAST_VIEW
-        .with(|last| last.borrow().clone())
-        .expect("a Live Session was started on this thread")
-}
-
 /// Waits until a published Session satisfies `pred` and returns it.
 pub(crate) async fn wait_for_published(
     timeout_ms: u64,
-    mut pred: impl FnMut(&Session) -> bool,
+    pred: impl FnMut(&Session) -> bool,
 ) -> Session {
-    let mut view = last_view();
-    let mut found = None;
-    let deadline =
-        tokio::time::Instant::now() + tokio::time::Duration::from_millis(timeout_ms.max(5_000));
-    let matched = tokio::time::timeout_at(
-        deadline,
-        view.wait_for(|session| {
-            let matched = pred(session);
-            if matched {
-                found = Some(session.clone());
-            }
-            matched
-        }),
-    )
-    .await
-    .expect("Timed out waiting for the expected published Session");
-    assert!(matched, "the Live Session ended before the expected state");
-    found.expect("a published Session matched")
+    // Taken out for the wait, so no borrow is held across it.
+    let mut follower = LAST_FOLLOWER
+        .with(|last| last.borrow_mut().take())
+        .expect("a Live Session was started on this thread");
+    let patience = tokio::time::Duration::from_millis(timeout_ms.max(5_000));
+    let found = follower.session_until_within(patience, pred).await;
+    LAST_FOLLOWER.with(|last| *last.borrow_mut() = Some(follower));
+    found
 }
 
 fn store_key(store: &SessionStore) -> PathBuf {
@@ -169,18 +181,19 @@ pub(crate) fn start_runtime(
     store: SessionStore,
     mode: StartupSessionMode,
 ) -> (LiveSession, Session) {
-    let (runtime, view) = LiveSession::start_mode(store.clone(), mode).unwrap();
+    let (runtime, _view) = LiveSession::start_mode(store.clone(), mode).unwrap();
     track_flush(&store, &runtime);
-    remember_view(&view);
-    (runtime, view.observe())
+    remember_feed(runtime.feed_handle());
+    let session = last_published();
+    (runtime, session)
 }
 
 /// Starts a Live Session whose Session is `session`, as built, with no recovery: its log is
 /// created by the first commit, with `Created` carrying `session`.
 pub(crate) fn start_runtime_with_session(store: SessionStore, session: Session) -> LiveSession {
-    let (runtime, view) = LiveSession::start_with_session(store.clone(), session);
+    let (runtime, _view) = LiveSession::start_with_session(store.clone(), session);
     track_flush(&store, &runtime);
-    remember_view(&view);
+    remember_feed(runtime.feed_handle());
     runtime
 }
 

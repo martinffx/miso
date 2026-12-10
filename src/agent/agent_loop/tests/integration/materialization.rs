@@ -282,7 +282,7 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
         text: "first steering".into(),
     });
     wait_for_submission_accepted(sent).await;
-    let ready = wait_for_snapshot(500, |session| {
+    wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(2)
@@ -291,7 +291,7 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
             == Some(UserTurnStatus::Ready)
     })
     .await;
-    let open_turn_id = ready.open_accumulation_turn_id().unwrap();
+    let open_turn_id = attached_now().open_accumulation_turn_id().unwrap();
 
     // Not awaited: the reply settles after the Materializing state may already have passed.
     let _sent = cmd_tx.request(Action::SubmitComposer {
@@ -307,11 +307,12 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
         })
     })
     .await;
+    let still_open = attached_now().open_accumulation_turn_id();
 
     drop(cmd_tx);
     let _ = handle.await;
 
-    assert_eq!(ready.open_accumulation_turn_id(), Some(open_turn_id));
+    assert_eq!(still_open, Some(open_turn_id));
     assert_eq!(ready.turns().len(), 3);
     assert_eq!(
         ready

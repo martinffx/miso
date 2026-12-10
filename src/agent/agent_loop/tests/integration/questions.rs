@@ -717,9 +717,9 @@ async fn crash_recovery_withdraws_a_waiting_question_without_reopening_it() {
         recovered.durable_snapshot()
     );
     resumed.commands.send_command(Command::Shutdown).unwrap();
-    resumed.task.await.unwrap().unwrap();
+    let ended = resumed.task.await.unwrap().unwrap();
     assert!(
-        resumed.view.observe().asked_questions().is_empty(),
+        ended.asked_questions().is_empty(),
         "reopened a recovered question"
     );
     assert!(resumed.observations.prompts.lock().unwrap().is_empty());

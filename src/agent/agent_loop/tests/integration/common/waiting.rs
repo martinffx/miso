@@ -89,7 +89,7 @@ pub(crate) async fn wait_for_question_failure(
 
 /// The next mode the Agent publishes, which differs from the mode published when this is called.
 pub(crate) async fn wait_for_mode_changed(timeout_ms: u64) -> String {
-    let before = last_view().observe().live().mode().to_owned();
+    let before = last_published().live().mode().to_owned();
     wait_for_published(timeout_ms, |session| {
         let mode = session.live().mode();
         !mode.is_empty() && mode != before
