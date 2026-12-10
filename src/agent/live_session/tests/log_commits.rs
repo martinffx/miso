@@ -227,7 +227,11 @@ async fn new_session_releases_the_old_logs_lock_and_starts_a_new_log() {
         SessionLog::open_writer(&store.log_path(old), old, store.origin()).unwrap();
     assert_eq!(session.unwrap().turns().len(), 1);
     drop(reopened);
-    assert_eq!(live.session().id(), fresh.id());
+    assert_eq!(
+        Follower::attach(&live).await.session().id(),
+        fresh.id(),
+        "a follower attaching now gets the fresh Session"
+    );
     assert!(
         jsonl_files(&store).len() == 1,
         "the new Session has no log until its first commit"
@@ -346,6 +350,7 @@ async fn the_first_failed_write_is_published_once_and_the_change_is_kept() {
     let (_dir, mut live) = new_live();
     live.change(|draft| add_finished_user_turn(draft, "one"));
     live.flush().await.unwrap();
+    let mut follower = Follower::attach(&live).await;
     live.log_for_test().fail_write_after_for_test(0);
     live.change(|draft| add_finished_user_turn(draft, "two"));
     assert!(live.flush().await.is_err(), "the writer failed");
@@ -354,16 +359,19 @@ async fn the_first_failed_write_is_published_once_and_the_change_is_kept() {
     live.change(|draft| add_finished_user_turn(draft, "three"));
 
     let observed = live.session().clone();
-    assert_eq!(
-        observed.turns().len(),
-        3,
-        "the change is kept and published"
-    );
-    let error = observed.live().error().expect("the failure is published");
+    assert_eq!(observed.turns().len(), 3, "the change is kept");
+    let error = observed.live().error().expect("the failure is recorded");
     assert!(
         error.to_string().contains("no longer being saved"),
         "{error}"
     );
+    // After a failed write the Feed sends no further lines (miso-qk46.8.28); only the error reaches followers.
+    let published = follower
+        .session()
+        .live()
+        .error()
+        .expect("the failure is published");
+    assert_eq!(published.to_string(), error.to_string());
 
     live.change(|draft| draft.emit(crate::agent::types::LiveChange::Error(None)));
     live.change(|draft| add_finished_user_turn(draft, "four"));

@@ -111,12 +111,13 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     })
     .await;
 
+    // Taken before shutdown: the Shutdown drain clears progress unconditionally.
+    let settled = attached_now();
     drop(cmd_tx);
-    // The Feed does not carry the pruning of progress, so it is read from the loop's final Session.
-    let ended = handle.await.unwrap().unwrap();
+    handle.await.unwrap().unwrap();
 
     assert!(
-        ended.live().tool_progress().is_empty(),
+        settled.live().tool_progress().is_empty(),
         "progress is pruned when the tool settles"
     );
     let tool = &provider_tool_items(&session.turns()[1])[0];
