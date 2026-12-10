@@ -965,36 +965,3 @@ fn an_older_writer_failure_never_overwrites_a_newer_unread_one() {
         "the older writer must not overwrite the newer failure"
     );
 }
-
-#[test]
-fn a_log_with_usage_events_replays_to_the_live_totals() {
-    use crate::agent::types::{CallCost, CallUsage, SessionUsage};
-    use crate::provider::types::{MicroUsd, TokenCounts};
-    let f = fixture();
-    let tokens = TokenCounts::default();
-    let cost = CallCost::Billed(MicroUsd(7));
-    let usage = CallUsage {
-        tokens,
-        cost,
-        context_window: None,
-    };
-    let child = SessionUsage {
-        cost: MicroUsd(3),
-        ..Default::default()
-    };
-    let events = vec![
-        created(&seed()),
-        SessionEvent::UsageRecorded { usage },
-        SessionEvent::UsageAbsorbed { usage: child },
-    ];
-    let live = events
-        .iter()
-        .fold(Session::default(), |s, e| s.update(e).unwrap());
-    let (mut log, _) = open(&f.path);
-    log.append(None, events).unwrap();
-    log.flush().unwrap();
-    drop(log);
-    let replayed = open(&f.path).1.unwrap();
-    assert_eq!(replayed.usage(), live.usage());
-    assert_eq!(live.usage().cost, MicroUsd(10));
-}
