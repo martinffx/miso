@@ -1,0 +1,57 @@
+{
+  "anthropic": {
+    "id": "anthropic",
+    "models": {
+      "claude-test": {
+        "cost": { "input": 3, "output": 15 },
+        "limit": { "context": 200000, "output": 8000 }
+      }
+    }
+  },
+  "openai": {
+    "id": "openai",
+    "name": "OpenAI",
+    "models": {
+      "gpt-full": {
+        "id": "gpt-full",
+        "cost": { "input": 1.25, "output": 10, "cache_read": 0.125, "context_over_200k": { "input": 2.5 } },
+        "limit": { "context": 400000, "output": 128000 }
+      },
+      "gpt-no-cache": {
+        "cost": { "input": 2, "output": 8 },
+        "limit": { "context": 128000, "output": 16000 }
+      },
+      "gpt-no-limit": {
+        "cost": { "input": 1, "output": 4 }
+      },
+      "gpt-negative": {
+        "cost": { "input": -1, "output": 4, "cache_read": 0.1 },
+        "limit": { "context": 64000 }
+      },
+      "gpt-no-output-price": {
+        "cost": { "input": 1 },
+        "limit": { "context": 64000 }
+      },
+      "gpt-bad-types": {
+        "cost": { "input": "free", "output": 4 },
+        "limit": { "context": "large" }
+      },
+      "gpt-no-cost": {
+        "limit": { "context": 32000 }
+      }
+    }
+  },
+  "openrouter": {
+    "id": "openrouter",
+    "models": {
+      "moonshotai/kimi-test": {
+        "cost": { "input": 0.6, "output": 2.5, "cache_read": 0.15 },
+        "limit": { "context": 262144, "output": 32000 }
+      },
+      "openai/gpt-full": {
+        "cost": { "input": 1.25, "output": 10 },
+        "limit": { "context": 400000 }
+      }
+    }
+  }
+}
