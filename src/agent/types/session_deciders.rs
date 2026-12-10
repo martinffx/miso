@@ -68,7 +68,8 @@ impl Session {
     }
 
     /// Imports a committed terminal child outcome once, only into its owner, as a Pending
-    /// delegated result. The value is whether a result was imported.
+    /// delegated result, absorbing the child's usage when it has any. The value is whether a
+    /// result was imported.
     pub(crate) fn import_child_result(&self, child: &Session) -> Decided<bool> {
         let Some(delegation) = child.delegation() else {
             return Decided::new(false, Vec::new());
@@ -81,24 +82,29 @@ impl Session {
         }) {
             return Decided::new(false, Vec::new());
         }
-        Decided::new(
-            true,
-            vec![SessionEvent::TurnUpserted {
-                after: self.logged_predecessor(None),
-                turn: TurnHeader::DelegatedResult(DelegatedResultTurn {
-                    id: Uuid::new_v4(),
-                    delivered_at: Utc::now(),
-                    attribution: ResultAttribution {
-                        child_session_id: child.id,
-                        definition: delegation.definition.clone(),
-                        color: delegation.color,
-                        label: delegation.label.clone(),
-                        outcome: outcome.clone(),
-                        delivery: ResultDeliveryState::Pending,
-                    },
-                }),
-            }],
-        )
+        let mut events = vec![SessionEvent::TurnUpserted {
+            after: self.logged_predecessor(None),
+            turn: TurnHeader::DelegatedResult(DelegatedResultTurn {
+                id: Uuid::new_v4(),
+                delivered_at: Utc::now(),
+                attribution: ResultAttribution {
+                    child_session_id: child.id,
+                    definition: delegation.definition.clone(),
+                    color: delegation.color,
+                    label: delegation.label.clone(),
+                    outcome: outcome.clone(),
+                    delivery: ResultDeliveryState::Pending,
+                },
+            }),
+        }];
+        // In the same decision as the result turn, so they commit together and a replay or
+        // recovery that finds the turn never absorbs the child's usage a second time.
+        if !child.usage().is_empty() {
+            events.push(SessionEvent::UsageAbsorbed {
+                usage: *child.usage(),
+            });
+        }
+        Decided::new(true, events)
     }
 
     /// A Pending result (in particular a Cancelled outcome, which waits for `explicit_prompt`)
