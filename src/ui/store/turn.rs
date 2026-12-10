@@ -431,8 +431,8 @@ mod tests {
     impl Rooted {
         fn new() -> Self {
             let fixture = crate::ui::store::test_support::LiveFixture::new();
-            let (tx, rx) = crate::ui::store::test_support::command_channel();
-            let mut store = AgentStore::new(fixture.view.clone(), tx);
+            let rx = fixture.receiver();
+            let mut store = fixture.store();
             store.pin_root();
             Self {
                 fixture,
@@ -444,7 +444,8 @@ mod tests {
 
         /// The Agent publishes the root after `change`.
         fn publish(&mut self, change: impl FnOnce(&mut Session)) -> Session {
-            self.fixture.live.edit_for_test(change);
+            self.fixture.edit(change);
+            self.store.drain_inbound();
             self.store.pin_root();
             self.store.root().unwrap().clone()
         }
@@ -483,9 +484,16 @@ mod tests {
         }));
         let mut memo = SessionTurnMemo::default();
 
+        // A Client always attaches to a Session, so an override over none lapses at once.
+        let wire = crate::ui::store::agent::remote::fake::FakeConnection::default();
         assert_eq!(
-            shown_turn(&AgentStore::detached(), &state, &mut memo).summary,
-            TurnSummary::Interrupted
+            shown_turn(
+                &crate::ui::store::test_support::detached_over(&wire),
+                &state,
+                &mut memo
+            )
+            .summary,
+            TurnSummary::Idle
         );
         assert_eq!(Rooted::new().shown(&state), TurnSummary::Idle);
     }
@@ -524,10 +532,10 @@ mod tests {
     #[test]
     fn a_turn_override_lapses_when_a_request_reply_settles() {
         use crate::agent::protocol::Reply;
-        use crate::ui::store::test_support::{LiveFixture, command_channel};
+        use crate::ui::store::test_support::LiveFixture;
         let fixture = LiveFixture::new();
-        let (tx, mut rx) = command_channel();
-        let mut store = AgentStore::new(fixture.view.clone(), tx);
+        let mut rx = fixture.receiver();
+        let mut store = fixture.store();
         store.pin_root();
         let replies_settled = replies_settled(store.state());
         let inputs = store.select(TurnInputs::of);
@@ -551,6 +559,7 @@ mod tests {
                 message: "no".into(),
             },
         );
+        store.drain_inbound();
         assert!(store.drain_replies().moved);
 
         assert_eq!(

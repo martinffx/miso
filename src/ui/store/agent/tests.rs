@@ -2,15 +2,17 @@ use super::*;
 use crate::agent::protocol::Reply;
 use crate::agent::types::apply_decider;
 use crate::identity::Same;
-use crate::ui::store::test_support::LiveFixture;
+use crate::ui::store::agent::remote::fake::FakeConnection;
+use crate::ui::store::test_support::{ActionReceiver, LiveFixture, disconnect};
 use crate::ui::store::turn::{
     SessionTurnMemo, TurnAction, TurnInputs, TurnOverride, TurnState, TurnSummary, shown_turn,
 };
 
 #[test]
-fn a_cancel_reaches_the_sink() {
-    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
-    let mut store = AgentStore::detached().with_sink(tx);
+fn a_cancel_reaches_the_daemon() {
+    let wire = FakeConnection::default();
+    let mut rx = ActionReceiver::over(wire.clone());
+    let mut store = crate::ui::store::test_support::detached_over(&wire);
 
     assert!(store.cancel(None));
     assert_eq!(agent_error(store.state()), None);
@@ -18,10 +20,10 @@ fn a_cancel_reaches_the_sink() {
 }
 
 #[test]
-fn a_cancel_to_a_closed_sink_returns_state_with_the_error() {
-    let (tx, rx) = crate::ui::store::test_support::command_channel();
-    drop(rx);
-    let mut store = AgentStore::detached().with_sink(tx);
+fn a_cancel_after_the_connection_is_lost_returns_state_with_the_error() {
+    let wire = FakeConnection::default();
+    let mut store = crate::ui::store::test_support::detached_over(&wire);
+    disconnect(&wire, &mut store);
 
     assert!(!store.cancel(None));
     assert_eq!(
@@ -35,10 +37,23 @@ fn a_cancel_to_a_closed_sink_returns_state_with_the_error() {
 }
 
 #[test]
-fn a_cancel_without_a_sink_reports_no_error() {
-    let mut store = AgentStore::detached();
+fn a_cancel_before_any_turn_names_the_nil_turn_and_reports_no_error() {
+    let wire = FakeConnection::default();
+    let mut rx = ActionReceiver::over(wire.clone());
+    let mut store = crate::ui::store::test_support::detached_over(&wire);
+    let root = store.select(Session::id).unwrap();
 
-    assert!(!store.cancel(None));
+    assert!(store.cancel(None));
+
+    assert_eq!(
+        rx.try_recv_to().unwrap(),
+        (
+            root,
+            Action::Cancel {
+                turn_id: Uuid::nil()
+            }
+        )
+    );
     assert_eq!(agent_error(store.state()), None);
 }
 
@@ -51,18 +66,12 @@ fn rule(text: &str) -> PermissionRule {
 #[test]
 fn every_request_gets_a_fresh_request_id() {
     let fixture = LiveFixture::new();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut store = AgentStore::new(fixture.view.clone(), tx);
+    let mut store = fixture.store();
 
     assert!(store.set_mode("plan".into()));
     assert!(store.set_mode("plan".into()));
 
-    let ids: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
-        .map(|command| match command {
-            Command::Request { request_id, .. } => request_id,
-            other => panic!("expected a request, got {other:?}"),
-        })
-        .collect();
+    let ids: Vec<_> = fixture.wire.sent().iter().map(|call| call.id).collect();
     assert_eq!(ids.len(), 2);
     assert_ne!(ids[0], ids[1]);
 }
@@ -70,15 +79,7 @@ fn every_request_gets_a_fresh_request_id() {
 /// A root Session with a question waiting for an answer and, when `approval`, a call waiting
 /// for approval (which shows first), a store over it, the commands it sends, and the call and
 /// question ids.
-fn waiting_store(
-    approval: bool,
-) -> (
-    AgentStore,
-    crate::ui::store::test_support::ActionReceiver,
-    LiveFixture,
-    Uuid,
-    Uuid,
-) {
+fn waiting_store(approval: bool) -> (AgentStore, ActionReceiver, LiveFixture, Uuid, Uuid) {
     use crate::agent::types::{apply_certain_decider, apply_start_assistant_turn};
     let mut fixture = LiveFixture::new();
     let mut session = Session::default();
@@ -118,8 +119,8 @@ fn waiting_store(
     apply_decider(&mut session, |s| s.ask_provider_question(question)).unwrap();
     assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
     fixture.live.edit_for_test(|live| *live = session.clone());
-    let (tx, rx) = crate::ui::store::test_support::command_channel();
-    let mut store = AgentStore::new(fixture.view.clone(), tx);
+    let rx = fixture.receiver();
+    let mut store = fixture.store();
     store.pin_root();
     store.observe_prompts();
     (store, rx, fixture, call, question)
@@ -356,6 +357,8 @@ fn a_set_mode_reply_settling_leaves_an_interrupted_override_shown() {
     assert_eq!(shown(&store, &state), TurnSummary::Interrupted);
 
     rx.reply_to(id, rejected());
+
+    store.drain_inbound();
     store.drain_replies();
 
     assert_eq!(shown(&store, &state), TurnSummary::Interrupted);
@@ -372,6 +375,8 @@ fn a_submit_reply_settling_lapses_an_interrupted_override() {
     assert_eq!(shown(&store, &state), TurnSummary::Interrupted);
 
     rx.reply_to(id, rejected());
+
+    store.drain_inbound();
     store.drain_replies();
 
     assert_eq!(shown(&store, &state), TurnSummary::AwaitingToolResponse);
@@ -388,6 +393,8 @@ fn a_submission_reply_is_handed_over_once_in_the_frame_it_settles() {
     assert!(store.drain_replies().submission.is_none());
 
     rx.reply_to(id, rejected());
+
+    store.drain_inbound();
     let settled = store.drain_replies();
 
     assert_eq!(settled.submission, Some((submission_id, rejected())));
@@ -411,16 +418,17 @@ fn only_a_refused_cancel_to_the_root_is_flagged() {
         rx.try_recv().unwrap();
         let id = rx.last_request_id().unwrap();
         rx.reply_to(id, reply);
+        store.drain_inbound();
         assert_eq!(store.drain_replies().cancel_refused, refused);
     }
 }
 
 #[test]
-fn a_dropped_reply_sender_lapses_an_interrupted_override() {
-    let (mut store, rx, _fixture, _, _) = waiting_store(true);
+fn a_dropped_connection_lapses_an_interrupted_override() {
+    let (mut store, _rx, fixture, _, _) = waiting_store(true);
     let state = interrupted(&store);
     assert!(store.cancel(None));
-    drop(rx);
+    disconnect(&fixture.wire, &mut store);
 
     store.drain_replies();
 
@@ -444,7 +452,9 @@ fn a_closed_link_fails_every_pending_request() {
     // A request left pending would settle here and lapse the override written after the fail.
     let fresh = interrupted(&store);
     rx.reply_to(first, rejected());
+    store.drain_inbound();
     rx.reply_to(second, rejected());
+    store.drain_inbound();
     store.drain_replies();
     assert_eq!(shown(&store, &fresh), TurnSummary::Interrupted);
 }
@@ -469,6 +479,8 @@ fn a_reply_to_a_child_addressed_cancel_leaves_an_interrupted_override_shown() {
     let id = rx.last_request_id().unwrap();
 
     rx.reply_to(id, rejected());
+
+    store.drain_inbound();
     assert!(!store.drain_replies().moved);
 
     assert_eq!(shown(&store, &state), TurnSummary::Interrupted);
@@ -550,6 +562,8 @@ fn each_actions_root_reply_lapses_an_interrupted_override_only_if_it_bears_an_ou
         let request = rx.last_request_id().unwrap();
 
         rx.reply_to(request, rejected());
+
+        store.drain_inbound();
         store.drain_replies();
 
         let expected = if lapses {
@@ -564,10 +578,8 @@ fn each_actions_root_reply_lapses_an_interrupted_override_only_if_it_bears_an_ou
 #[test]
 fn a_request_that_did_not_reach_the_agent_keeps_no_pending_reply() {
     let fixture = LiveFixture::new();
-    let (tx, rx) = crate::ui::store::test_support::command_channel();
-    drop(rx);
-    let mut store = AgentStore::new(fixture.view.clone(), tx);
-    store.pin_root();
+    let mut store = fixture.store();
+    disconnect(&fixture.wire, &mut store);
     let state = interrupted(&store);
 
     assert!(!store.cancel(None));
@@ -590,9 +602,9 @@ fn each_action_reports_a_closed_link() {
         Box::new(|s| s.set_setting(Setting::Theme("dracula".into()))),
     ];
     for act in actions {
-        let (tx, rx) = crate::ui::store::test_support::command_channel();
-        drop(rx);
-        let mut store = AgentStore::detached().with_sink(tx);
+        let wire = FakeConnection::default();
+        let mut store = crate::ui::store::test_support::detached_over(&wire);
+        disconnect(&wire, &mut store);
         assert!(!act(&mut store));
         assert_eq!(
             agent_error(store.state()),
@@ -604,11 +616,17 @@ fn each_action_reports_a_closed_link() {
 #[test]
 fn mode_is_the_sessions_once_published_else_the_startup_mode() {
     let fixture = LiveFixture::new();
-    let (tx, _rx) = crate::ui::store::test_support::command_channel();
-    let store = AgentStore::new(fixture.view.clone(), tx);
+    let store = fixture.store();
     let published = fixture.live.session().live().mode().to_owned();
 
-    assert_eq!(mode(&AgentStore::detached(), "startup"), "startup");
+    let wire = FakeConnection::default();
+    assert_eq!(
+        mode(
+            &crate::ui::store::test_support::detached_over(&wire),
+            "startup"
+        ),
+        "startup"
+    );
     let shown = mode(&store, "startup");
     assert_eq!(
         shown,
@@ -623,14 +641,19 @@ fn mode_is_the_sessions_once_published_else_the_startup_mode() {
 #[test]
 fn model_name_is_pending_then_the_sessions_then_the_startup_name() {
     let fixture = LiveFixture::new();
-    let (tx, _rx) = crate::ui::store::test_support::command_channel();
-    let mut store = AgentStore::new(fixture.view.clone(), tx);
+    let mut store = fixture.store();
     let spell: fn(&ModelId) -> String = |model| model.to_string();
     let current = fixture.live.session().settings().model.clone();
 
+    // A Client always has the Session it attached to, so the startup name never shows.
+    let wire = FakeConnection::default();
     assert_eq!(
-        model_name(&AgentStore::detached(), "startup", spell),
-        "startup"
+        model_name(
+            &crate::ui::store::test_support::detached_over(&wire),
+            "startup",
+            spell
+        ),
+        Session::default().settings().model.to_string()
     );
     assert_eq!(model_name(&store, "startup", spell), current.to_string());
 
@@ -667,39 +690,105 @@ fn with_todo(session: &Session, content: &str) -> Session {
 #[test]
 fn select_reads_the_pinned_root_until_the_next_pin() {
     let mut fixture = LiveFixture::new();
-    let view = fixture.view.clone();
-    let (tx, _rx) = crate::ui::store::test_support::command_channel();
-    let mut store = AgentStore::new(view, tx);
+    let mut store = fixture.store();
     store.pin_root();
-    let pinned = fixture.live.session().clone();
+    let pinned = store.root().unwrap().clone();
 
-    let next = with_todo(&pinned, "later");
-    fixture.live.replace_session_for_test(&next);
-    assert!(!next.same(&pinned));
+    let next = with_todo(fixture.live.session(), "later");
+    fixture.replace(&next);
+    store.drain_inbound();
 
     assert!(store.select(|session| session.same(&pinned)).unwrap());
     store.pin_root();
-    assert!(store.select(|session| session.same(&next)).unwrap());
+    assert!(!store.select(|session| session.same(&pinned)).unwrap());
+    assert_eq!(store.select(todo_texts), Some(vec!["later".to_owned()]));
 }
 
 #[test]
-fn select_returns_the_latest_root() {
+fn a_publish_is_invisible_before_drain_inbound_and_visible_after() {
     let mut fixture = LiveFixture::new();
-    let view = fixture.view.clone();
-    let (tx, _rx) = crate::ui::store::test_support::command_channel();
-    let store = AgentStore::new(view, tx);
+    let mut store = fixture.store();
+    store.pin_root();
+
+    let next = with_todo(fixture.live.session(), "later");
+    fixture.replace(&next);
+    store.pin_root();
+    assert_eq!(
+        store.select(todo_texts),
+        Some(Vec::new()),
+        "not yet drained"
+    );
+
+    store.drain_inbound();
+    assert_eq!(store.select(todo_texts), Some(Vec::new()), "not yet pinned");
+
+    store.pin_root();
+    assert_eq!(store.select(todo_texts), Some(vec!["later".to_owned()]));
+}
+
+#[test]
+fn a_restoration_not_in_the_first_snapshot_stays_hidden_until_entitled() {
+    use crate::agent::protocol::Outcome;
+    use crate::agent::types::RestoredUserTurn;
+    use crate::agent::types::event::{SessionEvent, SessionField};
+    let mut fixture = LiveFixture::new();
+    let mut store = fixture.store();
+    let mut rx = fixture.receiver();
+    let restored = RestoredUserTurn {
+        turn_id: Uuid::new_v4(),
+        items: vec!["draft".to_owned()],
+    };
+    let event = SessionEvent::SessionSet(SessionField::Restorations(
+        std::iter::once(restored.clone()).collect(),
+    ));
+    fixture.edit(|session| *session = session.fold(&event).unwrap());
+    let shown = |store: &mut AgentStore| {
+        store.drain_inbound();
+        store.pin_root();
+        store.select(|session| session.pending_restorations().len())
+    };
+
+    // Another Client's restoration: pending in the Session, not offered to this store.
+    assert_eq!(shown(&mut store), Some(0));
+    assert!(store.cancel(None));
+    rx.try_recv().unwrap();
+    let id = rx.last_request_id().unwrap();
+    assert_eq!(shown(&mut store), Some(0));
+
+    // Its own Cancel's reply names the restoration: now it is entitled.
+    rx.reply_to(
+        id,
+        crate::ui::store::test_support::accepted(Outcome::Restored {
+            turn_ids: vec![restored.turn_id],
+        }),
+    );
+    assert_eq!(shown(&mut store), Some(1));
+}
+
+fn todo_texts(session: &Session) -> Vec<String> {
+    session
+        .todos()
+        .iter()
+        .map(|todo| todo.content.clone())
+        .collect()
+}
+
+#[test]
+fn select_reads_the_attached_root_and_a_lost_connection_closes_the_store() {
+    let fixture = LiveFixture::new();
+    let mut store = fixture.store();
     assert_eq!(
         store.select(|session| session.id()),
         Some(fixture.live.session().id())
     );
-
-    let next = with_todo(fixture.live.session(), "later");
-    assert!(!next.same(fixture.live.session()));
-    fixture.live.replace_session_for_test(&next);
-
-    assert!(store.select(|session| session.same(&next)).unwrap());
     assert!(!store.is_closed());
-    drop(fixture.live);
+
+    disconnect(&fixture.wire, &mut store);
+
     assert!(store.is_closed());
-    assert_eq!(AgentStore::detached().select(|session| session.id()), None);
+    let wire = FakeConnection::default();
+    assert_eq!(
+        crate::ui::store::test_support::detached_over(&wire).select(Session::is_root_without_turns),
+        Some(true)
+    );
 }

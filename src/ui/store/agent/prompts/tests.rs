@@ -4,32 +4,29 @@ use crate::agent::protocol::Reply;
 use crate::agent::types::Session;
 use crate::agent::types::apply_decider;
 use crate::agent::types::event::Rejection;
-use crate::ui::store::test_support::{LiveFixture, approving, asking};
+use crate::ui::store::test_support::{ActionReceiver, LiveFixture, approving, asking, disconnect};
 use uuid::Uuid;
 
 /// The Agent answers the decision or reply sent for `tool_item_id` of `session_id` with
 /// `reason`, and the store's drain reopens what it names. Returns how many it reopened.
 fn reject_reply(
     store: &mut AgentStore,
-    rx: &crate::ui::store::test_support::ActionReceiver,
+    rx: &ActionReceiver,
     session_id: Uuid,
     tool_item_id: ItemId,
     reason: Rejection,
 ) -> usize {
     rx.reply_to_prompt(session_id, tool_item_id, Reply::Rejected { reason });
+    store.drain_inbound();
     let failures = store.drain_replies().prompt_failures;
     store.reopen_prompts(&failures);
     failures.len()
 }
 
-fn store() -> (
-    AgentStore,
-    crate::ui::store::test_support::ActionReceiver,
-    LiveFixture,
-) {
+fn store() -> (AgentStore, ActionReceiver, LiveFixture) {
     let fixture = LiveFixture::new();
-    let (tx, rx) = crate::ui::store::test_support::command_channel();
-    let mut store = AgentStore::new(fixture.view.clone(), tx);
+    let rx = fixture.receiver();
+    let mut store = fixture.store();
     store.pin_root();
     (store, rx, fixture)
 }
@@ -45,12 +42,16 @@ fn publish(
     let waiting =
         |store: &AgentStore| (prompt_head(store.state()), sessions_waiting(store.state()));
     let before = waiting(store);
-    fixture.live.edit_for_test(|live| {
-        *live = root.clone();
+    // The store follows the root it attached to: a Snapshot of another Session is not its root's.
+    let mut root = root.clone();
+    root.set_id_for_test(fixture.live.session().id());
+    fixture.edit(|live| {
+        *live = root;
         for child in children {
             live.live_mut().put_child((*child).clone());
         }
     });
+    store.drain_inbound();
     store.pin_root();
     store.observe_prompts();
     waiting(store) != before
@@ -219,11 +220,11 @@ fn decide_is_refused_for_a_call_of_a_session_that_is_not_the_head() {
 
 #[test]
 fn decide_to_a_gone_agent_marks_nothing_sent() {
-    let (mut store, rx, mut fixture) = store();
+    let (mut store, _rx, mut fixture) = store();
     let (mut root, ids) = approving(1);
     root.set_id_for_test(fixture.live.session().id());
     publish(&mut fixture, &mut store, &root, &[]);
-    drop(rx);
+    disconnect(&fixture.wire, &mut store);
 
     assert!(!store.decide(ids[0], approve()));
     assert_eq!(
@@ -273,11 +274,11 @@ fn a_reply_is_sent_only_for_the_open_question_on_screen() {
 
 #[test]
 fn a_reply_that_cannot_be_sent_offers_the_question_again_with_the_error() {
-    let (mut store, rx, mut fixture) = store();
+    let (mut store, _rx, mut fixture) = store();
     let (mut root, ids) = asking(1);
     root.set_id_for_test(fixture.live.session().id());
     publish(&mut fixture, &mut store, &root, &[]);
-    drop(rx);
+    disconnect(&fixture.wire, &mut store);
 
     let outcome = store.reply(answer(
         &root,
@@ -358,9 +359,8 @@ fn a_plain_error_in_the_session_leaves_a_sent_decision_sent() {
     publish(&mut fixture, &mut store, &root, &[]);
     assert!(store.decide(ids[0], approve()));
 
-    fixture
-        .live
-        .edit_for_test(|live| live.live_mut().set_error(AgentError::Other("boom".into())));
+    fixture.edit(|live| live.live_mut().set_error(AgentError::Other("boom".into())));
+    store.drain_inbound();
     store.pin_root();
     store.observe_prompts();
 
@@ -372,11 +372,11 @@ fn a_plain_error_in_the_session_leaves_a_sent_decision_sent() {
 
 #[test]
 fn a_question_declined_with_the_agent_gone_stays_hidden_until_a_new_session() {
-    let (mut store, rx, mut fixture) = store();
+    let (mut store, _rx, mut fixture) = store();
     let (mut root, ids) = asking(1);
     root.set_id_for_test(fixture.live.session().id());
     publish(&mut fixture, &mut store, &root, &[]);
-    drop(rx);
+    disconnect(&fixture.wire, &mut store);
     // The first send finds the Agent gone.
     store.cancel(None);
     assert!(agent_gone(store.state()));
@@ -397,12 +397,12 @@ fn a_question_declined_with_the_agent_gone_stays_hidden_until_a_new_session() {
 
 #[test]
 fn declining_with_the_agent_gone_hides_every_waiting_session_until_a_new_session() {
-    let (mut store, rx, mut fixture) = store();
+    let (mut store, _rx, mut fixture) = store();
     let (mut root, ids) = asking(2);
     root.set_id_for_test(fixture.live.session().id());
     let (child, _) = approving(1);
     publish(&mut fixture, &mut store, &root, &[&child]);
-    drop(rx);
+    disconnect(&fixture.wire, &mut store);
     store.cancel(None);
 
     let outcome = store.reply(answer(&root, ids[0], QuestionReply::Declined {}));
@@ -421,11 +421,11 @@ fn declining_with_the_agent_gone_hides_every_waiting_session_until_a_new_session
 
 #[test]
 fn a_declined_reply_that_fails_to_send_hides_the_question_and_says_why() {
-    let (mut store, rx, mut fixture) = store();
+    let (mut store, _rx, mut fixture) = store();
     let (mut root, ids) = asking(1);
     root.set_id_for_test(fixture.live.session().id());
     publish(&mut fixture, &mut store, &root, &[]);
-    drop(rx);
+    disconnect(&fixture.wire, &mut store);
 
     let outcome = store.reply(answer(&root, ids[0], QuestionReply::Declined {}));
 
@@ -507,6 +507,7 @@ fn an_accepted_or_failed_reply_reopens_nothing() {
             message: "disk full".into(),
         },
     );
+    store.drain_inbound();
 
     assert_eq!(store.drain_replies().prompt_failures, vec![]);
     assert!(
