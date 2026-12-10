@@ -1,6 +1,9 @@
 use super::ResponsesBackendPolicy;
 use super::errors::error_body_preview;
-use crate::provider::types::{ProviderError, ProviderEvent, ProviderReasoningItem, StopReason};
+use crate::provider::types::{
+    MicroUsd, ProviderError, ProviderEvent, ProviderReasoningItem, ProviderUsage, StopReason,
+    TokenCounts,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -187,7 +190,7 @@ enum ResponseStreamEvent {
         part: Value,
     },
     #[serde(rename = "response.completed")]
-    Completed {},
+    Completed(ResponseOutcomePayload),
     // `response.done`/`response.failed`/`response.incomplete` share the same
     // outcome shape (status/error/incomplete_details, sometimes nested under
     // a `response` object, sometimes flat) - see `ResponseOutcomePayload`.
@@ -207,6 +210,51 @@ enum ResponseStreamEvent {
     Unknown,
 }
 
+/// The usage of a terminal event, read from `/response/usage`, else `/usage`
+/// (nested taking priority, like `ResponseOutcomePayload`). `input_tokens` and
+/// `output_tokens` must be non-negative integers, else there is no usage.
+/// `cached_tokens` defaults to 0 and is capped at `input_tokens`. `cost` must be
+/// a finite number >= 0, rounded to micro-USD, else it is absent. Reasoning
+/// tokens are already inside `output_tokens` and are ignored.
+fn parse_usage(value: &Value) -> Option<ProviderUsage> {
+    let usage = value
+        .pointer("/response/usage")
+        .or_else(|| value.get("usage"))?;
+    let input = usage.get("input_tokens")?.as_u64()?;
+    let output = usage.get("output_tokens")?.as_u64()?;
+    let cached = usage
+        .pointer("/input_tokens_details/cached_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(input);
+    let billed = usage
+        .get("cost")
+        .and_then(Value::as_f64)
+        .filter(|cost| cost.is_finite() && *cost >= 0.0)
+        .map(|cost| MicroUsd((cost * 1_000_000.0).round() as u64));
+
+    Some(ProviderUsage {
+        tokens: TokenCounts {
+            input,
+            cached,
+            output,
+        },
+        billed,
+    })
+}
+
+/// The usage a terminal `response.completed`, `.done`, `.incomplete` or
+/// `.failed` message carries. A mid-stream `error` event carries none.
+fn terminal_usage(data: &str) -> Option<ProviderUsage> {
+    match serde_json::from_str(data).ok()? {
+        ResponseStreamEvent::Completed(payload)
+        | ResponseStreamEvent::Done(payload)
+        | ResponseStreamEvent::Failed(payload)
+        | ResponseStreamEvent::Incomplete(payload) => payload.usage,
+        _ => None,
+    }
+}
+
 /// The outcome payload shared by `response.done`, `response.failed`,
 /// `response.incomplete` and the mid-stream `error` event. Some backends nest
 /// it under a `response` object (matching the non-streaming Responses API
@@ -224,6 +272,7 @@ struct ResponseOutcomePayload {
     error_message: Option<String>,
     error_code: Option<String>,
     incomplete_reason: Option<String>,
+    usage: Option<ProviderUsage>,
 }
 
 impl<'de> Deserialize<'de> for ResponseOutcomePayload {
@@ -254,6 +303,7 @@ impl<'de> Deserialize<'de> for ResponseOutcomePayload {
             incomplete_reason: str_at("/response/incomplete_details/reason")
                 .or_else(|| str_at("/incomplete_details/reason"))
                 .map(str::to_string),
+            usage: parse_usage(&value),
         })
     }
 }
@@ -364,7 +414,7 @@ pub(crate) fn parse_response_event(
             Ok(extract_content_part_delta(&delta, &part)
                 .map(|delta| ProviderEvent::TextDelta(delta.to_string())))
         }
-        ResponseStreamEvent::Completed {} => Ok(Some(ProviderEvent::Done {
+        ResponseStreamEvent::Completed(_) => Ok(Some(ProviderEvent::Done {
             stop_reason: StopReason::EndTurn,
         })),
         ResponseStreamEvent::Done(payload) => {
@@ -571,6 +621,11 @@ pub(crate) fn process_sse_messages(
 
         match parse_response_event(policy.provider_label, &message.data) {
             Ok(Some(event)) => {
+                if matches!(event, ProviderEvent::Done { .. } | ProviderEvent::Error(_))
+                    && let Some(usage) = terminal_usage(&message.data)
+                {
+                    events.push(ProviderEvent::Usage(usage));
+                }
                 if matches!(event, ProviderEvent::Error(_)) {
                     events.push(event);
                     return Ok(events);

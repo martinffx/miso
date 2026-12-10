@@ -335,7 +335,10 @@ fn apply_event(
     tool_calls: &mut ToolCallAssembly,
 ) -> Result<(CallOutcome, Option<bool>), AgentError> {
     if live.session().has_submitting_child_results()
-        && matches!(&maybe_event, Some(event) if !matches!(event, ProviderEvent::Error(_)))
+        && matches!(
+            &maybe_event,
+            Some(event) if !matches!(event, ProviderEvent::Error(_) | ProviderEvent::Usage(_))
+        )
     {
         live.change(accept_submitting_turn_on_first_provider_event)?;
     }
@@ -413,6 +416,8 @@ fn apply_event(
             outcome.admit = tool_calls.take_admissible();
             false
         }
+        // Recording usage on the Session lands with the Agent's Usage task.
+        Some(ProviderEvent::Usage(_)) => false,
         Some(ProviderEvent::Done { .. }) => {
             let had_tool_calls = tool_calls.has_calls();
             let overflowed = tool_calls.overflowed();
