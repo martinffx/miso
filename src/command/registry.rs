@@ -16,7 +16,11 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         id: SlashCommandId::Quit,
         name: "quit",
+        // Without a Daemon `/exit` has nothing more to stop, so it is `/quit`.
+        #[cfg(not(feature = "daemon"))]
         aliases: &["exit"],
+        #[cfg(feature = "daemon")]
+        aliases: &[],
         description: "Exit Miso",
     },
     SlashCommand {
@@ -68,6 +72,13 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         aliases: &[],
         description: "Restart on this build",
     },
+    #[cfg(feature = "daemon")]
+    SlashCommand {
+        id: SlashCommandId::Exit,
+        name: "exit",
+        aliases: &[],
+        description: "Exit Miso and stop the daemon",
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -85,6 +96,9 @@ pub enum SlashCommandId {
     /// Daemon build only: the Client stops the Daemon and starts one from its own binary.
     #[cfg(feature = "daemon")]
     Restart,
+    /// Daemon build only: the Client quits and stops the Daemon.
+    #[cfg(feature = "daemon")]
+    Exit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,7 +147,7 @@ pub fn recognize(input: &str) -> RecognizedSlash<'_> {
     }
 }
 
-/// Whether `input` is exactly the `/quit` (or `/exit`) built-in.
+/// Whether `input` is exactly the `/quit` built-in (also `/exit` without a Daemon).
 pub fn is_quit(input: &str) -> bool {
     matches!(
         recognize(input),
@@ -230,19 +244,31 @@ mod tests {
                 "config",
                 #[cfg(feature = "daemon")]
                 "restart",
+                #[cfg(feature = "daemon")]
+                "exit",
             ]
         );
         assert_eq!(
             commands().len(),
-            if cfg!(feature = "daemon") { 11 } else { 10 }
+            if cfg!(feature = "daemon") { 12 } else { 10 }
         );
     }
 
+    #[cfg(not(feature = "daemon"))]
     #[test]
     fn exit_alias_resolves_to_canonical_quit() {
         let command = lookup("exit").expect("/exit should resolve");
         assert_eq!(command.id, SlashCommandId::Quit);
         assert_eq!(command.name, "quit");
+    }
+
+    #[cfg(feature = "daemon")]
+    #[test]
+    fn exit_is_its_own_command_and_not_quit() {
+        let command = lookup("exit").expect("/exit should resolve");
+        assert_eq!(command.id, SlashCommandId::Exit);
+        assert!(!is_quit("/exit"));
+        assert!(is_quit("/quit"));
     }
 
     #[test]

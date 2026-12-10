@@ -96,21 +96,16 @@ impl Home {
         command
     }
 
-    /// Every file named `name` under this home, however the platform lays out its data directory.
-    pub fn files_named(&self, name: &str) -> Vec<PathBuf> {
-        let mut found = Vec::new();
-        let mut pending = vec![self.home.clone(), self.state.clone(), self.config.clone()];
-        while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    pending.push(path);
-                } else if path.file_name().is_some_and(|n| n == name) {
-                    found.push(path);
-                }
-            }
-        }
-        found
+    /// Writes `contents` as this home's `auth.json`, where `miso auth` looks for it.
+    pub fn write_auth_file(&self, contents: &str) {
+        let data = if cfg!(target_os = "macos") {
+            self.home.join("Library").join("Application Support")
+        } else {
+            self.home.join(".local").join("share")
+        };
+        let dir = data.join("miso");
+        std::fs::create_dir_all(&dir).expect("create the auth directory");
+        std::fs::write(dir.join("auth.json"), contents).expect("write auth.json");
     }
 
     /// Starts `miso daemon` in the foreground on this home.

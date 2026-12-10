@@ -17,6 +17,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,7 +29,7 @@ use crate::daemon::SOCKET_FILE;
 use crate::fs_private::runtime_dir;
 use crate::protocol::{
     AttachParams, ClientCall, ClientMessage, Fault, Incoming, MAX_LINE_BYTES, OpenParams, Opened,
-    ServerMessage, ServerResult, Snapshot,
+    ServerMessage, ServerResult, ShutdownParams, Snapshot,
 };
 
 /// How long a connect attempt waits before the next, while the Daemon comes up.
@@ -193,6 +194,30 @@ impl Client {
     /// What has arrived since the last call, without waiting: the Runtime's per-frame drain.
     pub fn drain(&self) -> impl Iterator<Item = Inbound> + '_ {
         self.inbox.try_iter()
+    }
+}
+
+/// Refuses to start a Daemon: `shutdown_daemon` only ever talks to one that is running.
+struct NoLaunch;
+
+impl Launcher for NoLaunch {
+    fn launch(&self) -> io::Result<()> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+}
+
+/// Asks the running Daemon to shut down, as `/restart` does, and never starts one.
+pub fn shutdown_daemon() -> Result<(), ConnectError> {
+    shutdown_daemon_at(&Target::current(Arc::new(NoLaunch)))
+}
+
+fn shutdown_daemon_at(target: &Target) -> Result<(), ConnectError> {
+    let (mut client, _) = Client::connect_greeted(target)?;
+    match client.call(ClientCall::Shutdown(ShutdownParams {}))? {
+        ServerResult::Shutdown => Ok(()),
+        _ => Err(ConnectError::Open(
+            "the daemon answered shutdown with something else".into(),
+        )),
     }
 }
 

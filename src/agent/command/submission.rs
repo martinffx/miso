@@ -68,7 +68,7 @@ fn builtin_for(id: SlashCommandId) -> Builtin {
         | SlashCommandId::Agents
         | SlashCommandId::Permissions => Builtin::ClientOnly,
         #[cfg(feature = "daemon")]
-        SlashCommandId::Restart => Builtin::ClientOnly,
+        SlashCommandId::Restart | SlashCommandId::Exit => Builtin::ClientOnly,
         SlashCommandId::Provider => Builtin::ChooseProvider,
         SlashCommandId::Config => Builtin::OpenConfig,
         SlashCommandId::Clear => Builtin::NewSession,
@@ -133,7 +133,6 @@ mod tests {
             ("/config", OpenConfig),
             ("/clear", NewSession),
             ("/quit", Exit),
-            ("/exit", Exit),
         ] {
             assert_eq!(builtin(text), expected, "{text}");
         }
@@ -144,7 +143,7 @@ mod tests {
         for text in [
             "/help extra words",
             "/clear the cache",
-            "/exit code 1",
+            "/quit now",
             "/permissions list",
             "/config now",
         ] {

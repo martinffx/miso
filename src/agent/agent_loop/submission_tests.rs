@@ -453,8 +453,8 @@ async fn quit_during_the_startup_gap_persists_the_recovered_user_turn_as_ready()
 }
 
 #[tokio::test]
-async fn quit_and_exit_are_acknowledged_and_the_parent_shuts_the_loop_down() {
-    for text in ["/quit", "/exit"] {
+async fn quit_is_acknowledged_and_the_parent_shuts_the_loop_down() {
+    for text in ["/quit"] {
         let mut harness =
             LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
         let id = submit(&harness, text);

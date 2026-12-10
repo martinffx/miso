@@ -204,3 +204,58 @@ fn a_daemon_that_only_ever_closes_is_given_up_on_at_the_patience() {
 
     assert!(matches!(error, ConnectError::Hello(_)), "{error}");
 }
+
+#[test]
+fn shutdown_daemon_greets_then_asks_the_daemon_to_shut_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let daemon = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap());
+        let mut stream = stream;
+        let mut calls = Vec::new();
+        for _ in 0..2 {
+            let mut line = String::new();
+            lines.read_line(&mut line).unwrap();
+            let message = ClientMessage::parse(&line).unwrap();
+            let result = match message.call {
+                ClientCall::Hello(_) => ServerResult::Hello(HelloResult {
+                    version: THIS_RELEASE.version.parse().unwrap(),
+                    min_supported: THIS_RELEASE.min_supported.parse().unwrap(),
+                }),
+                _ => ServerResult::Shutdown,
+            };
+            calls.push(message.call);
+            let answer = ServerMessage::ok(message.id, result);
+            writeln!(stream, "{}", serde_json::to_string(&answer).unwrap()).unwrap();
+        }
+        calls
+    });
+
+    crate::client::shutdown_daemon_at(&target_at(socket)).unwrap();
+
+    let calls = daemon.join().unwrap();
+    assert!(
+        matches!(
+            calls.as_slice(),
+            [ClientCall::Hello(_), ClientCall::Shutdown(_)]
+        ),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn shutdown_daemon_starts_nothing_when_no_daemon_is_listening() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = Target {
+        socket: dir.path().join("daemon.sock"),
+        launcher: Arc::new(crate::client::NoLaunch),
+        patience: SOON,
+    };
+
+    let error = crate::client::shutdown_daemon_at(&target).unwrap_err();
+
+    assert!(matches!(error, ConnectError::Launch(_)), "{error}");
+    assert!(!target.socket.exists());
+}
