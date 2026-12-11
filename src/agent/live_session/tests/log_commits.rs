@@ -86,14 +86,19 @@ async fn one_request_with_chained_steps_publishes_once() {
 #[tokio::test]
 async fn a_commit_with_nothing_to_change_publishes_and_writes_nothing() {
     let (_dir, mut live) = new_live();
+    // A root with no turns has no log and no Feed: give it one.
+    live.change(|draft| add_finished_user_turn(draft, "hello"));
+    live.flush().await.unwrap();
     let mut follower = Follower::attach(&live).await;
     let before = live.session().clone();
+    let lines_before = log_lines(live.store(), before.id()).len();
 
     live.commit(live.draft()).unwrap();
+    live.flush().await.unwrap();
 
     assert!(follower.catch_up().is_empty());
     assert!(before.same(live.session()));
-    assert!(jsonl_files(live.store()).is_empty());
+    assert_eq!(log_lines(live.store(), before.id()).len(), lines_before);
 }
 
 #[test]

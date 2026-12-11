@@ -13,8 +13,8 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-        let mut session_view = Follower::attach(runtime.feed_handle());
-        let session = session_view.session();
+        let mut follower = Follower::attach(runtime.feed_handle());
+        let session = follower.session();
         let root = session.id();
         let catalog = Arc::new(AgentCatalog::default());
         let limits = ToolLimits {
@@ -149,7 +149,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 },
             )
             .unwrap();
-        assert_eq!(session_view.child_started(1).await, child);
+        assert_eq!(follower.child_started(1).await, child);
         assert!(
             store
                 .read_child(root, child)
@@ -162,7 +162,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 .is_none()
         );
         match action {
-            "cancel" => commands.send(cancel_latest(&session_view.session())),
+            "cancel" => commands.send(cancel_latest(&follower.session())),
             "new" => commands.send(Action::SubmitComposer {
                 submission_id: uuid::Uuid::new_v4(),
                 text: "/clear".into(),
@@ -170,7 +170,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
             "shutdown" => commands.send_command(Command::Shutdown),
             _ => {
                 // The child's own Feed carries the child; the root's carries only its listing.
-                let child_session = session_view
+                let child_session = follower
                     .child_until(child, |session| !session.turns().is_empty())
                     .await;
                 commands.send_to(child, cancel_latest(&child_session))
@@ -180,7 +180,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         if action != "shutdown" {
             // Synchronize through a root snapshot after cancellation/transition, then shut down.
             if action != "targeted" {
-                session_view
+                follower
                     .session_until_within(std::time::Duration::from_secs(3), |snapshot| {
                         (action == "cancel" && snapshot.id() == root && !snapshot.is_in_flight())
                             || (action == "new" && snapshot.id() != root)
@@ -299,8 +299,8 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session_view = Follower::attach(runtime.feed_handle());
-    let session = session_view.session();
+    let mut follower = Follower::attach(runtime.feed_handle());
+    let session = follower.session();
     let root = session.id();
     let children = RootSubagents::new(
         root,
@@ -375,7 +375,7 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     // `Command::Shutdown` is biased ahead of the active stream in the loop's
     // select!, so sending it before the deltas are actually delivered would
     // preempt them. Wait for the finalized turn with the full text first.
-    session_view
+    follower
         .session_until_within(std::time::Duration::from_secs(3), |session| {
             matches!(
                 session.turns().back().map(|turn| &**turn),

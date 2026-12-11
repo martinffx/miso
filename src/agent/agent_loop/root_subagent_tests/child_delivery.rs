@@ -61,7 +61,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         // The stored root's log is opened for appending, not made again.
         let runtime =
             LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(root)).unwrap();
-        let mut session_view = Follower::attach(runtime.feed_handle());
+        let mut follower = Follower::attach(runtime.feed_handle());
         let flush = runtime.flush_handle();
         let catalog = Arc::new(AgentCatalog::default());
         let factory_store = store.clone();
@@ -127,9 +127,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         let child_id = child.id();
         seed(&store, &child);
         if scenario == "cancel" {
-            commands
-                .send(cancel_latest(&session_view.session()))
-                .unwrap();
+            commands.send(cancel_latest(&follower.session())).unwrap();
         }
         if scenario == "switch" {
             commands
@@ -148,10 +146,10 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             .unwrap();
         // A child of the Session the loop has switched away from is not listed by the new one.
         if scenario != "switch" {
-            child_listed(&mut session_view, child_id).await;
+            child_listed(&mut follower, child_id).await;
         }
         if scenario == "switch" {
-            next_delivery_event(&mut session_view, |session| session.id() != root).await;
+            next_delivery_event(&mut follower, |session| session.id() != root).await;
             assert!(prompts.try_recv().is_err());
             flush.flush().await.unwrap();
             assert!(
@@ -163,7 +161,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             );
             commands
                 .send_to(
-                    session_view.session().id(),
+                    follower.session().id(),
                     Action::SubmitComposer {
                         submission_id: uuid::Uuid::new_v4(),
                         text: "new root".into(),
@@ -203,7 +201,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                         text: "human steering".into(),
                     })
                     .unwrap();
-                child_listed(&mut session_view, second_id).await;
+                child_listed(&mut follower, second_id).await;
             }
             assert!(prompts.try_recv().is_err());
             stream
@@ -217,7 +215,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         }
         if scenario == "cancel" || matches!(outcome, RunOutcome::Cancelled { .. }) {
             if scenario == "busy_cancel" {
-                next_delivery_event(&mut session_view, |session| {
+                next_delivery_event(&mut follower, |session| {
                     session.has_pending_child_results() && !session.has_active_assistant_turn()
                 })
                 .await;
@@ -282,12 +280,12 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             .await
             .expect("the loop answers the model switch")
             .unwrap();
-        next_delivery_event(&mut session_view, |session| {
+        next_delivery_event(&mut follower, |session| {
             session.has_submitting_child_results()
         })
         .await;
         drop(stream); // No first provider event: retain delivery without retrying.
-        next_delivery_event(&mut session_view, |session| {
+        next_delivery_event(&mut follower, |session| {
             session.has_pending_child_results() && !session.has_submitting_child_results()
         })
         .await;
@@ -307,7 +305,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                 result: Ok(child),
             })
             .unwrap();
-        child_listed(&mut session_view, child_id).await;
+        child_listed(&mut follower, child_id).await;
         assert!(prompts.try_recv().is_err());
         commands
             .send(Action::SubmitComposer {
@@ -327,7 +325,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                 stop_reason: StopReason::EndTurn,
             })
             .unwrap();
-        next_delivery_event(&mut session_view, |session| {
+        next_delivery_event(&mut follower, |session| {
             !session.has_pending_child_results()
                 && !session.has_submitting_child_results()
                 && session
@@ -354,8 +352,8 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session_view = Follower::attach(runtime.feed_handle());
-    let session = session_view.session();
+    let mut follower = Follower::attach(runtime.feed_handle());
+    let session = follower.session();
     let root = session.id();
     let factory_store = store.clone();
     let mut children = RootSubagents::new(
@@ -460,7 +458,7 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
             result: Ok(child),
         })
         .unwrap();
-    session_view
+    follower
         .session_until_within(
             std::time::Duration::from_secs(2),
             Session::has_pending_child_results,

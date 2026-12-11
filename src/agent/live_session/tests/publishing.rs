@@ -149,7 +149,10 @@ async fn begin_new_session_publishes_the_fresh_session() {
         .await;
     // The followers of the Session left see their Feed end, and a Client that attaches again is
     // served the fresh Session.
-    assert!(old.attached.recv().await.unwrap().is_none());
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(2), old.attached.recv())
+        .await
+        .expect("the old Feed ends within 2s of begin_new_session");
+    assert!(ended.unwrap().is_none());
     let mut next = Follower::attach(&live).await;
     let observed = next.session().clone();
     assert_ne!(observed.id(), old_id);
