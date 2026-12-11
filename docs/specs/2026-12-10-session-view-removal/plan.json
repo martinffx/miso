@@ -3,7 +3,7 @@
   "spec": "docs/specs/2026-12-10-session-view-removal/design.md",
   "goal": "Delete SessionView and test every layer on the real Feed -> Remote path Clients use.",
   "preserved_behavior": [
-    "Protocol, Session Log, Snapshot and wire formats unchanged; Remote still filters seq > last and treats no gap as an error",
+    "Protocol, Session Log, Snapshot and wire formats unchanged; Remote still filters seq > last and does not treat a gap as an error",
     "src/daemon/server/tests.rs and tests/daemon.rs stay green and unedited",
     "A root loop ends on command-channel close, Command::Shutdown or RootClose; a child loop ends when idle",
     "Child Session events reach the root before Finished on the same channel",
@@ -36,7 +36,7 @@
             "src/daemon/server/follow.rs:329 wire",
             "src/daemon/server/attach.rs attach_snapshot :47, live_changes :60, progress :81"
           ],
-          "description": "New pub(crate) Replica (Session + last seq): new(seq, Session), apply(SessionUpdate) -> Result<(), NeedsAttach>, session(), seq(). Folds Committed (lines with seq > last, one validate_folded per batch), Delta (stream) and Live (apply_live); NeedsAttach means only a fold failure (today's trigger); no IO; a no-op fold keeps Same identity (ADR-0012). Remote holds a Replica in place of its session/seq fields: it applies a Snapshot's Live Changes and installs children before Replica::new, computes appeared from before/after apply, and overlays stored settings on read so it never diverges. Move wire to impl From<SessionUpdate> for Update beside Update and add TryFrom<Update> for SessionUpdate (Closed and Lagged stay protocol-only). Move live_changes, progress and a Snapshot builder (Session plus children's snapshots) into src/protocol so the server and the UI fixture share them and the UI never imports daemon::server. Move fold-only tests from remote/tests.rs. Define Replica in src/agent/CONTEXT.md.",
+          "description": "New pub(crate) Replica (Session + last seq): new(seq, Session), apply(SessionUpdate) -> Result<(), NeedsAttach>, session(), seq(). Folds Committed (lines with seq > last, one validate_folded per batch), Delta (stream) and Live (apply_live); NeedsAttach means only a fold failure (today's trigger); no IO; a no-op fold keeps Same identity (ADR-0012). Remote holds a Replica in place of its session/seq fields: it applies a Snapshot's Live Changes and installs children before Replica::new, computes appeared from before/after apply, and re-applies stored settings, child copies and local errors when it rebuilds its Replica at the same seq (set_session) (corrected 2026-12-11: not 'on read' or 'on each fold'). Move wire to impl From<SessionUpdate> for Update beside Update and add TryFrom<Update> for SessionUpdate (Closed and Lagged stay protocol-only). Move live_changes, progress and a Snapshot builder (Session plus children's snapshots) into src/protocol so the server and the UI fixture share them and the UI never imports daemon::server. Move fold-only tests from remote/tests.rs. Define Replica in src/agent/CONTEXT.md.",
           "files": {
             "reuse": [
               "src/agent/types/event.rs (Session fold methods)",
@@ -47,7 +47,7 @@
               "src/agent/replica/tests.rs"
             ],
             "modify": [
-              "src/agent/mod.rs",
+              "src/agent.rs",
               "src/agent/CONTEXT.md",
               "src/ui/store/agent/remote.rs",
               "src/ui/store/agent/remote/tests.rs",
@@ -551,7 +551,7 @@
             "T10a"
           ],
           "inputs": [
-            "CONTEXT.md:87,269",
+            "CONTEXT.md (the Session View entries and the dialogue; line numbers drifted, corrected 2026-12-11)",
             "src/ui/CONTEXT.md:9,28",
             "src/agent/CONTEXT.md:325",
             "ADR-0008:19, ADR-0011:13,55, ADR-0015:49",

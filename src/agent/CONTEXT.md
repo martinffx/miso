@@ -230,7 +230,7 @@ A Session as of its last written line, which a follower starts from before the F
 _Avoid_: dump, copy.
 
 **Replica**:
-A follower's copy of a Session, built from a Snapshot and folded from the Session Updates of its Feed. It stays equal to the Session it follows, or is told to attach again for a Snapshot.
+A follower's copy of a Session, built from a Snapshot and folded from the Session Updates of its Feed. Its fold tracks the Session it follows, or it is told to attach again for a Snapshot. A follower may overlay state of its own on top of it (a Remote keeps stored settings, child copies and local errors).
 _Avoid_: mirror, cache.
 
 **Config Owner**:

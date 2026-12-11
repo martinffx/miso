@@ -103,9 +103,9 @@
 | Loop test harness | `LoopHarness`, `tests/agent_loop/common` | modify (wait on a Replica); move tests in-crate | US-2 |
 
 ## Architecture
-- **Replica** (new module, `src/agent/replica.rs`; "Replica" is already the glossary term, `CONTEXT.md:56`)
+- **Replica** (new module, `src/agent/replica.rs`; "Replica" is already the glossary term in `src/agent/CONTEXT.md`) (Corrected 2026-12-11: the cite pointed at the wrong file)
   - A pure value: a Session plus the last seq seen.
-  - `from_start(Start)` builds it from a Feed's Start, and `apply(SessionUpdate) -> Result<(), NeedsAttach>` folds each update.
+  - `new(seq, Session)` builds it from a Feed's Start (Corrected 2026-12-11: not `from_start`), and `apply(SessionUpdate) -> Result<(), NeedsAttach>` folds each update.
   - It owns the Committed/Delta/Live/Snapshot fold that `Remote` has today. It does no IO.
   - Tested as a pure function. The tests move from `remote/tests.rs` where they cover the fold.
 - **`Remote`** (`ui/store/agent/remote.rs`, shrinks)
@@ -125,7 +125,7 @@
 - **Test rigs**
   - **Loop:** `LoopHarness` holds a `Follower`: a Feed attachment plus a Replica, driven by a task that applies updates and wakes waiters. `session_until(pred)`, `view()`, `request()` and `cancel_action()` keep their signatures, and `drop_view()` becomes `close_commands()`.
   - **`tests/agent_loop`:** moves to `src/agent/agent_loop/tests/` and its `common/` helpers use the same `Follower`.
-  - **UI:** `LiveFixture` keeps a real `LiveSession` and pumps its Feed through the server's encoding into a `FakeConnection` behind `AgentStore::remote(...)`. Helper names stay the same (`fixture.live.edit_for_test`, `publish_for_test`, …), but each publish needs a `drain_inbound` + `pin_root` (via the existing `deliver`/runtime helpers). The `ActionReceiver` helpers read `wire.sent()` and answer with `ServerResult::Reply`. `detached()` is a `Remote` over a `FakeConnection` holding an empty Session.
+  - **UI:** `LiveFixture` keeps a real `LiveSession` and sends one protocol Snapshot per test publish, and single Updates for `live_change` and `stream`, encoded with `protocol::encode`, into a `FakeConnection` (Corrected 2026-12-11: it does not pump the Feed) behind `AgentStore::remote(...)`. Helper names stay the same (`fixture.live.edit_for_test`, `publish_for_test`, …), but each publish needs a `drain_inbound` + `pin_root` (via the existing `deliver`/runtime helpers). The `ActionReceiver` helpers read `wire.sent()` and answer with `ServerResult::Reply`. `detached()` is a `Remote` over a `FakeConnection` holding an empty Session.
 - **Modules that grow:**
 
 | Module | Gains |
@@ -142,7 +142,7 @@
   - `Replica` is `pub(crate)`.
   - `Root::spawn` returns `JoinHandle`.
   - `AgentStore::new(view, sink)`, `with_sink`, `attach_view` and `AgentCommandSink` are deleted.
-  - The `daemon::server` update encoding is exposed `pub(crate)` to the UI test support.
+  - The update encodings live in `src/protocol` (Corrected 2026-12-11: not exposed from `daemon::server`), shared by the server and the UI test support.
 
 ## Data Model
 No changes. Session Log, Snapshot and wire formats are untouched.
@@ -159,7 +159,7 @@ No changes. Session Log, Snapshot and wire formats are untouched.
 - **Considered: UI tests over a real in-process `Server`.**
   - Rejected for the UI layer: its dependency is the daemon connection, which is faked. The `Server`'s behaviour is pinned at its own layer.
 - **Known limitations:**
-  - Watch coalescing is lost for child copies, so every child update becomes one cheap `put_child`. Coalesce in `next_child_event` if profiling shows a need.
+  - (Corrected 2026-12-11: the coalescing is not kept.) Watch coalescing is lost for child copies, so every child update becomes one cheap `put_child`. Coalesce in `next_child_event` if profiling shows a need.
   - Child copies lag a request's held commits, as Clients do.
   - Migrating about 600 test sites will surface in-process assumptions; each is fixed to the real path.
 

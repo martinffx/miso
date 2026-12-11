@@ -1,5 +1,5 @@
 //! The Runtime: owns the terminal, the tuirealm Application, the store handles, the clock, the
-//! previous root Session, the git probe schedule and the background channel, and runs the 16 ms
+//! previous root Session, the git probe schedule and the Daemon connection, and runs the 16 ms
 //! frame loop. It holds no UI state: what the UI knows lives in the stores and the components.
 
 mod build;
@@ -126,7 +126,7 @@ impl<T: MisoTerminal> Runtime<T> {
         activity_props(&self.agent, &self.ui, &self.session_turn)
     }
 
-    /// The root Session the Agent Store pinned this frame; none before the first frame.
+    /// The root Session the Agent Store pinned this frame.
     fn root(&self) -> Option<Session> {
         self.agent.borrow().root().cloned()
     }
@@ -151,11 +151,9 @@ impl<T: MisoTerminal> Runtime<T> {
         self.observe_agent();
     }
 
-    /// The frame steps that read the Agent. Whether it is gone is read before the Session is
-    /// pinned: the closed flag and the Session version share one atomic, so a pin taken after
-    /// seeing the close sees every publish made before it, and an outcome published just before
-    /// the Agent closed still settles its submission. Acting on the earlier reading means a
-    /// publish between the pin and the check cannot be failed by the close.
+    /// The frame steps that read the Agent. Whether it is gone (`is_closed`, the Remote has lost
+    /// its connection) is read before the Session is observed. The Remote changes only in
+    /// `drain_inbound`, so the reading cannot move between the check and the observation.
     fn observe_agent(&mut self) {
         let closed = self.agent.borrow().is_closed();
         self.observe_session();
