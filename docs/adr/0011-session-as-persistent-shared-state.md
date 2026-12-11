@@ -10,7 +10,7 @@ The Agent showed the UI its work through two routes: a full `Session` clone sent
 
 ## Decision
 
-The Session is persistent immutable data, cheap to clone at every level. The Agent owns it through a Live Session and publishes it on a `watch` channel after every change. The UI reads it through a Session View, and everything it shows comes from that value. `AgentEvent` is deleted; `Command` is unchanged. Live-only state (mode, tool progress, submission outcome, error, prompt failures, Subagent Run Sessions) sits in one skipped field and never reaches a Session Record, so the record format is unchanged by it. `miso-session-v5` adds the Session Origin; v4 records are read and rewritten as v5 on their next save, and other unknown formats are still not migrated.
+The Session is persistent immutable data, cheap to clone at every level. The Agent owns it through a Live Session and publishes it on a `watch` channel after every change. The UI reads it through a Session View, and everything it shows comes from that value. (Amended 2026-12-11: SessionView and the published watch were removed; Clients and tests read the Session through the Feed (a Replica) — see `docs/specs/2026-12-10-session-view-removal/`.) `AgentEvent` is deleted; `Command` is unchanged. Live-only state (mode, tool progress, submission outcome, error, prompt failures, Subagent Run Sessions) sits in one skipped field and never reaches a Session Record, so the record format is unchanged by it. `miso-session-v5` adds the Session Origin; v4 records are read and rewritten as v5 on their next save, and other unknown formats are still not migrated.
 
 Saving is best effort. A background loop writes the latest durable state when it changes, one write at a time, coalescing what was published meanwhile. A failed save is logged and retried on the next change. The Live Session also saves on drop, which covers `/exit`, SIGTERM, SIGHUP (mapped to `Command::Shutdown`) and a panic in an Agent loop. `SessionStore::write` is a temp file and rename with no lock, so a process crash never leaves a torn record. A record's first write also fsyncs the file and its directory; rewrites do not. A child's first record is still written, and awaited, before the root receives its receipt.
 
@@ -52,7 +52,7 @@ The Decision's saving paragraph and the record format are replaced:
 - An exclusive lock on the log allows one Miso process per Session. This closes the overwrite gap noted above.
 - A Session-changing request carries a Request Id, logged with its effect, so a retry gets the original reply, also after a restart when the request's effect reached the Session Log. A request that wrote no line, or ended Failed, is answered only by the live process.
 
-What stands: the Session is persistent immutable data, the Live Session is its single writer, the UI reads the published Session through a Session View, and ADR-0012's change detection by pointer is unchanged.
+What stands: the Session is persistent immutable data, the Live Session is its single writer, the UI reads the published Session through a Session View, and ADR-0012's change detection by pointer is unchanged. (Amended 2026-12-11: SessionView and the published watch were removed; Clients and tests read the Session through the Feed (a Replica) — see `docs/specs/2026-12-10-session-view-removal/`.)
 
 Consequences that change:
 
