@@ -231,7 +231,7 @@ _Avoid_: dump, copy.
 
 **Replica**:
 A follower's copy of a Session, built from a Snapshot and folded from the Session Updates of its Feed. It stays equal to the Session it follows, or is told to attach again for a Snapshot.
-_Avoid_: Session View, mirror, cache.
+_Avoid_: mirror, cache.
 
 **Config Owner**:
 The Host's single holder of the published config, replaced by a save from any root Session.
@@ -342,7 +342,7 @@ sequenceDiagram
     Provider-->>Agent: more Provider Events
     Agent->>Session: update Assistant Items
     Session-->>SessionStore: Session Events appended to the Session Log
-    Session-->>UI: Session View
+    Session-->>UI: Feed Session Updates, folded into the Replica
     UI-->>User: render updated session
 ```
 

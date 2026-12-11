@@ -16,7 +16,7 @@ Miso is three components with different reasons to change: the UI renders and ta
 
 **The layers are separated by direction of dependency:**
 
-- The UI reaches the Agent only through `Command` and `SessionView`. The UI does not call Agent methods or hold Agent state, and the Agent does not import `crate::ui`.
+- The UI reaches the Agent only through `Command` and `SessionView`. The UI does not call Agent methods or hold Agent state, and the Agent does not import `crate::ui`. (Amended 2026-12-11: SessionView and the published watch were removed; Clients and tests read the Session through the Feed (a Replica) — see `docs/specs/2026-12-10-session-view-removal/`.)
 - The Agent reaches a model service only through `trait Provider` (`src/provider/trait_def.rs`). The UI does not import `crate::provider`.
 - Providers take Miso types in and return Miso types out. Wire formats are parsed into `ProviderEvent`s once, inside the provider (ADR-0003, parse, don't validate), and nothing downstream sees them.
 - Providers may use the Agent's domain types (`PromptProjection`, `CallSettings`) but never `crate::ui`.

@@ -4,9 +4,9 @@ Flow and diagram: `docs/ui-architecture.md` section 1. Decisions: ADR-0011 (Sess
 
 ## Path of a publish
 
-1. Agent: `LiveSession` (`src/agent/live_session.rs`) updates the Session copy-on-write and publishes on a `watch` channel only if `!before.same(&after)`.
+1. Agent: `LiveSession` (`src/agent/live_session.rs`) updates the Session copy-on-write and feeds its followers only if `!before.same(&after)`. The Daemon sends the Feed's updates; the Agent Store's `Remote` (`src/ui/store/agent/remote.rs`) folds them.
 2. Nothing wakes the UI. The 16 ms frame `Tick` runs `Runtime::begin_frame` (`src/ui/realm/run.rs`): terminal size, what the Daemon sent (`drain_inbound`, `take_daemon_git`), then `observe_agent`.
-3. `observe_agent` reads the Agent-closed flag first, then `observe_session`, which calls `AgentStore::pin_root`, then `steps::agent_closed` if it was closed, then `probe_when_work_ends` and `focus_keys`. The closed flag is read first so a publish made before the close still settles its submission.
+3. `observe_agent` reads whether the Agent is closed, then `observe_session`, which calls `AgentStore::pin_root`, then `steps::agent_closed` if it was closed, then `probe_when_work_ends` and `focus_keys`. The Remote changes only in `drain_inbound`, which runs earlier in the frame, so the closed state and the pinned Session agree and an update folded before the loss still settles its submission.
 4. `observe` first drains the replies that settled, then returns early when the root is `Same` as the last one (an outcome-bearing reply that settled can still release the interrupt hold). Otherwise it runs the named steps, each running only when its slice moved between the previous root (`Runtime.observed`) and the new one (`src/ui/realm/steps.rs`): new-session reset, checklist, agents, prompt queue and arrival, then settle the submission, restorations, refused prompts (the submission and refusals come from replies, not Session cursors), error and `pending_model`, hold release.
 5. `Runtime::prepare_frame` then runs `commit_stream_section` once, before `view`. A keypress or a publish shows up to one frame later.
 

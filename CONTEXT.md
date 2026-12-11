@@ -80,10 +80,6 @@ _Avoid_: Session runtime, session service.
 The environment variables captured from a Client for a Live Session, never stored.
 _Avoid_: Process env, ambient environment.
 
-**Session View**:
-Read-only access to the latest published Session, held by the UI. ADR-0015 will retire it and replace it with the Client's replica.
-_Avoid_: Session Projection, which is the rendered form.
-
 **Project**:
 The session-storage scope for one workspace, resolved from the repository identity shared by linked worktrees, or from the current working directory when no repository exists.
 _Avoid_: Worktree, clone when the storage scope matters.
@@ -258,7 +254,7 @@ sequenceDiagram
 
 Developer: "If the user resumes work tomorrow, do we reopen the same app state?"
 
-Domain expert: "No. The app state is gone with the run. The resumable thing is the `Session`: the `Agent` writes it through its `Live Session`, the `UI` reads it through a `Session View`, and its durable part is what the `Session Store` keeps, as the Session's `Session Log`."
+Domain expert: "No. The app state is gone with the run. The resumable thing is the `Session`: the `Agent` writes it through its `Live Session`, the `UI` follows it through a `Replica`, and its durable part is what the `Session Store` keeps, as the Session's `Session Log`."
 
 Developer: "When a new user message arrives, do we rebuild the whole prompt?"
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, not yet implemented (tracked by its beads epic). Once implemented it amends [ADR-0007](0007-minimal-terminal-only-scope.md) (Miso ships a terminal client, and other clients become possible). It also supersedes the parts of [ADR-0008](0008-event-driven-layered-architecture.md), [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md) in which the UI reads the published Session through a Session View, and the Session-observation parts of [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) and [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md). (Amended 2026-12: the `daemon` Cargo feature is removed and the daemon is the only build; the in-process app is deleted. The Session View is still in the tree and its removal is tracked by `docs/specs/2026-12-10-session-view-removal` (on another branch) and miso-qk46.8.)
+Accepted, not yet implemented (tracked by its beads epic). Once implemented it amends [ADR-0007](0007-minimal-terminal-only-scope.md) (Miso ships a terminal client, and other clients become possible). It also supersedes the parts of [ADR-0008](0008-event-driven-layered-architecture.md), [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md) in which the UI reads the published Session through a Session View, and the Session-observation parts of [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) and [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md). (Amended 2026-12: the `daemon` Cargo feature is removed and the daemon is the only build; the in-process app is deleted. The Session View was still in the tree then; it was removed on 2026-12-11, see `docs/specs/2026-12-10-session-view-removal/`.)
 
 ## Context
 
@@ -46,7 +46,7 @@ The transport (JSON-RPC 2.0 on a Unix socket, as NDJSON or WebSocket), the timeo
 
 ## Considered Options
 
-- **Keep shared memory (`watch` plus Session View):** rejected. It keeps the UI and the Agent in one process, keeps the identity tricks, and leaves no way for another client to attach.
+- **Keep shared memory (`watch` plus Session View):** rejected. It keeps the UI and the Agent in one process, keeps the identity tricks, and leaves no way for another client to attach. (Amended 2026-12-11: SessionView and the published watch were removed; Clients and tests read the Session through the Feed (a Replica) — see `docs/specs/2026-12-10-session-view-removal/`.)
 - **Make ACP the internal protocol:** rejected for now. v2 is a draft, the SDK churns, and Miso's richest features would all be extensions. The protocol is shaped so that switching later is cheap.
 - **gRPC:** not favoured. It adds a second type system to map, and browsers need a proxy.
 - **Drain or rolling handover on upgrade:** rejected as unnecessary. A second recovery path would be exercised rarely, and crash recovery has to exist anyway.
