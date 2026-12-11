@@ -723,7 +723,8 @@ fn a_built_in_run_from_the_picker_leaves_the_draft_and_the_history_alone() {
 }
 
 #[test]
-fn the_agent_going_away_quits_on_an_empty_draft_or_a_quit_and_shows_the_error_on_any_other() {
+fn the_agent_going_away_quits_on_an_empty_draft_or_a_quit_and_always_shows_the_error_keeping_the_draft()
+ {
     for (draft, quits) in [("", true), ("/quit", true), ("keep me", false)] {
         let mut rig = Rig::new();
         rig.publish(|_| {});

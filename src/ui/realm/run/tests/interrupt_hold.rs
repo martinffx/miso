@@ -13,7 +13,7 @@ fn settle_cancelled_turn_then_finish<T: MisoTerminal>(model: &mut Runtime<T>) {
 
 #[test]
 fn the_git_probe_is_requested_once_when_work_ends_even_after_an_interrupt() {
-    let (mut model, _rx) = drained_model();
+    let (mut model, _rx) = sink_model();
     model.publish(streaming_root());
     ctrl_c(&mut model);
     model.update_published(|session| {
@@ -32,7 +32,7 @@ fn the_git_probe_is_requested_once_when_work_ends_even_after_an_interrupt() {
 
 #[test]
 fn a_steering_reply_ending_after_the_hold_releases_probes_git_again() {
-    let (mut model, _rx) = drained_model();
+    let (mut model, _rx) = sink_model();
     model.publish(streaming_root());
     ctrl_c(&mut model);
     replace_turns(

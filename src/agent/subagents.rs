@@ -806,7 +806,7 @@ impl ChildFollower {
             let mut step = self.updates.recv().await;
             loop {
                 let folded = match step {
-                    Ok(Some(update)) => self.replica.apply(update).is_ok() || self.resync().await,
+                    Ok(Some(update)) => self.replica.apply(&update).is_ok() || self.resync().await,
                     // A gap: only a Snapshot closes it.
                     Err(Lagged(_)) => self.resync().await,
                     Ok(None) => {

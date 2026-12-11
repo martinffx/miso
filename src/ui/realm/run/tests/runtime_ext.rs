@@ -54,22 +54,22 @@ impl<T: MisoTerminal> Runtime<T> {
     pub(super) fn new_test(mut opts: RuntimeOpts<T>) -> ApplicationResult<Self> {
         let fixture = crate::ui::store::test_support::LiveFixture::new();
         opts.agent = fixture.store();
-        Self::new_test_with(opts, fixture)
+        Self::new_test_with(opts, Some(fixture))
     }
 
-    /// A Runtime over the store `opts` carries (a test that brings its own connection); the
-    /// fixture is then not the store's Agent.
+    /// A Runtime over the store `opts` carries (a test that brings its own connection): it has no
+    /// publisher.
     pub(super) fn new_test_over(opts: RuntimeOpts<T>) -> ApplicationResult<Self> {
-        Self::new_test_with(opts, crate::ui::store::test_support::LiveFixture::new())
+        Self::new_test_with(opts, None)
     }
 
     fn new_test_with(
         opts: RuntimeOpts<T>,
-        fixture: crate::ui::store::test_support::LiveFixture,
+        fixture: Option<crate::ui::store::test_support::LiveFixture>,
     ) -> ApplicationResult<Self> {
         let parts = RuntimeParts {
             listener_cfg: EventListenerCfg::default(),
-            publisher: Some(fixture),
+            publisher: fixture,
         };
         let mut model = Self::build(opts, parts)?;
         model.set_prompt_dwell(Duration::ZERO);
@@ -84,7 +84,8 @@ impl<T: MisoTerminal> Runtime<T> {
             .receiver()
     }
 
-    /// Folds what the Agent sent into the store and observes it, as a frame does.
+    /// Folds what the Agent sent into the store and observes it, as a frame does for the Session
+    /// (it skips the Phase and the Daemon's Git answer, `take_daemon_git`).
     pub(super) fn observe_sent(&mut self) {
         self.agent.borrow_mut().drain_inbound();
         self.read_terminal_size();
@@ -215,9 +216,15 @@ impl<T: MisoTerminal> Runtime<T> {
         text: &str,
     ) {
         let mut turn = None;
-        self.update_published_unsynced(|session| turn = Some(restored_turn(session, text)));
+        self.update_published_unsynced(|session| {
+            turn = Some(crate::ui::store::test_support::rejected_turn(session, text))
+        });
         assert!(self.agent.borrow_mut().cancel(None));
-        rx.try_recv().expect("the Cancel was sent");
+        let sent = rx.try_recv().expect("the Cancel was sent");
+        assert!(
+            matches!(sent, crate::agent::protocol::Action::Cancel { .. }),
+            "{sent:?}"
+        );
         let id = rx.last_request_id().unwrap();
         rx.reply_to(
             id,

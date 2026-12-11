@@ -194,14 +194,14 @@ fn agent_blocks_and_the_inspector_render_from_the_child_feed() {
     assert!(ended.contains("general label"), "{ended}");
 }
 
-fn git_calls(wire: &FakeConnection) -> Vec<crate::protocol::ClientMessage> {
+fn git_calls_on(wire: &FakeConnection) -> Vec<crate::protocol::ClientMessage> {
     wire.sent()
         .into_iter()
         .filter(|message| matches!(message.call, crate::protocol::ClientCall::Git(_)))
         .collect()
 }
 
-fn answer_git(wire: &FakeConnection, call: &crate::protocol::ClientMessage, git: GitSnapshot) {
+fn answer_git_call(wire: &FakeConnection, call: &crate::protocol::ClientMessage, git: GitSnapshot) {
     wire.arrive(Inbound::Message(ServerMessage::Result {
         id: call.id,
         result: crate::protocol::ServerResult::Git(Some(git)),
@@ -215,12 +215,12 @@ fn the_daemons_git_snapshot_reaches_the_status_bar() {
 
     runtime.request_git_probe();
 
-    let calls = git_calls(&wire);
+    let calls = git_calls_on(&wire);
     assert_eq!(calls.len(), 1);
     assert!(
         matches!(&calls[0].call, crate::protocol::ClientCall::Git(git) if git.session_id == root.id())
     );
-    answer_git(
+    answer_git_call(
         &wire,
         &calls[0],
         GitSnapshot::branch("feature", Some((2, 0))),
@@ -240,23 +240,23 @@ fn one_probe_is_in_flight_and_requests_meanwhile_collapse_into_one_rerun() {
     runtime.request_git_probe();
     runtime.draw();
     assert_eq!(
-        git_calls(&wire).len(),
+        git_calls_on(&wire).len(),
         1,
         "a second probe waits for the first"
     );
 
-    answer_git(
+    answer_git_call(
         &wire,
-        &git_calls(&wire)[0],
+        &git_calls_on(&wire)[0],
         GitSnapshot::branch("main", None),
     );
     runtime.draw();
-    let calls = git_calls(&wire);
+    let calls = git_calls_on(&wire);
     assert_eq!(calls.len(), 2, "the three requests left one rerun");
 
-    answer_git(&wire, &calls[1], GitSnapshot::branch("main", Some((1, 0))));
+    answer_git_call(&wire, &calls[1], GitSnapshot::branch("main", Some((1, 0))));
     runtime.draw();
-    assert_eq!(git_calls(&wire).len(), 2, "nothing more was queued");
+    assert_eq!(git_calls_on(&wire).len(), 2, "nothing more was queued");
     let bar = screen(&runtime);
     assert!(bar.contains("⎇ main  (+1,-0)"), "{bar}");
 }

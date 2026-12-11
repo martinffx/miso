@@ -118,7 +118,7 @@ fn a_batch_buffered_across_the_wait_lands_behind_the_batch_of_the_settling_publi
 
 #[test]
 fn a_plain_end_of_work_probes_git_once() {
-    let (mut model, _rx) = drained_model();
+    let (mut model, _rx) = sink_model();
     model.publish(streaming_root());
     replace_turns(
         &mut model,
@@ -136,7 +136,7 @@ fn a_plain_end_of_work_probes_git_once() {
 
 #[test]
 fn work_ending_under_a_shown_error_still_probes_git() {
-    let (mut model, _rx) = drained_model();
+    let (mut model, _rx) = sink_model();
     model.publish(streaming_root());
     assert_eq!(git_probes(&model).len(), 0);
 
@@ -404,7 +404,7 @@ fn the_prompt_gets_the_rows_it_wants() {
 }
 #[test]
 fn ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change() {
-    let (mut model, _rx) = drained_model();
+    let (mut model, _rx) = sink_model();
     model.publish(streaming_root());
     let child = viewport_child(model.root().as_ref().unwrap(), "Reviewer");
     let child_id = child.id();
@@ -447,7 +447,7 @@ fn asked_two_questions(tool_item_id: uuid::Uuid) -> Item {
 
 #[test]
 fn a_local_built_in_dismisses_the_shown_error_until_a_new_one_arrives() {
-    let (mut model, _rx) = drained_model();
+    let (mut model, _rx) = sink_model();
     model.publish(streaming_root());
     model.update_published(|session| {
         session

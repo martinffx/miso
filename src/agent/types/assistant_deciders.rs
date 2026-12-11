@@ -149,7 +149,7 @@ impl Session {
     }
 
     /// Moves the Streaming turn to AwaitingToolResponse. `false` when no turn is Streaming.
-    pub fn await_tool_response(&self) -> Decided<bool> {
+    pub(crate) fn await_tool_response(&self) -> Decided<bool> {
         let Some(turn) = self.streaming_assistant_turn() else {
             return Decided::new(false, Vec::new());
         };
@@ -159,7 +159,7 @@ impl Session {
     }
 
     /// Moves the AwaitingToolResponse turn back to Streaming. `false` when none is waiting.
-    pub fn resume_assistant_continuation(&self) -> Decided<bool> {
+    pub(crate) fn resume_assistant_continuation(&self) -> Decided<bool> {
         let Some(turn) = self.awaiting_assistant_turn() else {
             return Decided::new(false, Vec::new());
         };
@@ -173,7 +173,7 @@ impl Session {
     }
 
     /// Ends the Streaming turn, settling every open tool and reasoning item.
-    pub fn finalize_assistant_turn(&self) -> Result<Decided<()>, AssistantTurnUpdateError> {
+    pub(crate) fn finalize_assistant_turn(&self) -> Result<Decided<()>, AssistantTurnUpdateError> {
         let turn = self
             .streaming_assistant_turn()
             .ok_or(AssistantTurnUpdateError::NoStreamingAssistantTurn)?;
@@ -187,7 +187,7 @@ impl Session {
 
     /// Interrupts the open assistant turn, settling every open tool and reasoning item so a
     /// terminal turn never holds one. Nothing changes when no turn is open.
-    pub fn interrupt_assistant_turn(&self) -> Decided<()> {
+    pub(crate) fn interrupt_assistant_turn(&self) -> Decided<()> {
         let Some(turn) = self.open_assistant_turn() else {
             return Decided::new((), Vec::new());
         };

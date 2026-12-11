@@ -14,7 +14,7 @@ fn clear_submit_outcome(session: &Session) -> Session {
 #[test]
 fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer() {
     use crate::agent::protocol::Outcome;
-    let (mut model, mut rx) = drained_model();
+    let (mut model, mut rx) = sink_model();
     model.publish(Session::default());
     let id = submit_pasted(&mut model, &mut rx, "/clear");
 
@@ -40,7 +40,7 @@ fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer(
 
 #[test]
 fn an_interrupted_turn_stays_interrupted_when_a_publish_changes_nothing() {
-    let (mut model, _rx) = drained_model();
+    let (mut model, _rx) = sink_model();
     model.publish(Session::default());
     model.write_turn(TurnSummary::Streaming);
 
@@ -60,7 +60,7 @@ fn an_interrupted_turn_stays_interrupted_when_a_publish_changes_nothing() {
 
 #[test]
 fn ctrl_c_while_awaiting_with_an_idle_root_survives_a_child_publish() {
-    let (mut model, mut rx) = drained_model();
+    let (mut model, mut rx) = sink_model();
     model.publish(Session::default());
     submit_pasted(&mut model, &mut rx, "hello");
     ctrl_c(&mut model);
@@ -158,7 +158,7 @@ fn an_approval_decided_in_a_child_retires_the_prompt_once() {
 
 #[test]
 fn a_prompt_in_a_published_session_is_shown_without_any_event() {
-    let (mut model, _rx) = drained_model();
+    let (mut model, _rx) = sink_model();
     let base = Session::default();
     model.publish(base.clone());
     assert_eq!(model.app.focus(), Some(&Id::Composer));

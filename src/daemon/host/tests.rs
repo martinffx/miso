@@ -46,7 +46,7 @@ impl Follower {
                 return self.replica.session().clone();
             }
             match self.updates.recv().await {
-                Ok(Some(update)) => self.replica.apply(update).expect("the update folds"),
+                Ok(Some(update)) => self.replica.apply(&update).expect("the update folds"),
                 ended => panic!("the Feed ended or lagged before the expected Session: {ended:?}"),
             }
         }

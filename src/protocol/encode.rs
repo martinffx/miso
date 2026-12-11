@@ -8,6 +8,7 @@ use crate::agent::types::event::LiveDelta;
 use crate::agent::types::{LiveChange, LiveState, Session};
 use crate::session_store::log::Seq;
 use std::sync::Arc;
+use uuid::Uuid;
 
 impl From<SessionUpdate> for Update {
     fn from(update: SessionUpdate) -> Self {
@@ -54,9 +55,22 @@ impl Snapshot {
     }
 }
 
+impl ChildSnapshot {
+    /// A child `session` as of `seq`, with the Live Changes of `live`: its own, or for a finished
+    /// child the root copy's. Config is the root's alone, so none is carried.
+    pub(crate) fn of(session_id: Uuid, seq: Seq, session: Session, live: &LiveState) -> Self {
+        Self {
+            session_id,
+            seq,
+            session,
+            live: live_changes(live, false),
+        }
+    }
+}
+
 /// The live state a snapshot's Session lacks, as the Live Changes that rebuild it. Config is the
 /// root's alone; children are not here, they travel in `children`.
-pub(crate) fn live_changes(live: &LiveState, root: bool) -> Vec<LiveChange> {
+fn live_changes(live: &LiveState, root: bool) -> Vec<LiveChange> {
     let mut changes = Vec::new();
     if !live.mode().is_empty() {
         changes.push(LiveChange::Mode(live.mode().to_owned()));

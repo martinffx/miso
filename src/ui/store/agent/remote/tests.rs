@@ -6,7 +6,7 @@ use super::*;
 use crate::agent::protocol::{PreparationFailure, PreparationFailureReason};
 use crate::agent::todo::{TodoItem, TodoStatus};
 use crate::agent::types::event::LiveDelta;
-use crate::agent::types::{Effort, RawSession};
+use crate::agent::types::{Effort, Item, RawSession};
 use crate::config::{ConfigState, ModelId, SavedDefaults, ToolLimits};
 use crate::identity::Same;
 use crate::project::SessionOrigin;
@@ -409,6 +409,48 @@ fn lines_that_do_not_fold_attach_again() {
             ..
         }]
     ));
+}
+
+#[test]
+fn a_streamed_delta_reaches_the_shown_session() {
+    let mut rig = Rig::new();
+    let (turn_id, item_id) = (Uuid::new_v4(), Uuid::new_v4());
+
+    for delta in [
+        LiveDelta::AssistantTurnStarted {
+            turn_id,
+            started_at: Utc::now(),
+        },
+        LiveDelta::TextChunk {
+            item_id,
+            text: "hel".into(),
+        },
+        LiveDelta::TextChunk {
+            item_id,
+            text: "lo".into(),
+        },
+    ] {
+        rig.update(Update::Delta {
+            after_seq: 0,
+            delta,
+        });
+    }
+
+    let session = rig.session();
+    let turn = session.turns().back().expect("the assistant turn started");
+    assert_eq!(turn.id(), turn_id);
+    let text: String = turn
+        .as_assistant()
+        .expect("an assistant turn")
+        .items()
+        .iter()
+        .filter_map(|item| match &**item {
+            Item::Response(response) => Some(response.text().into_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "hello");
+    assert!(rig.calls().is_empty(), "a delta that folds does not attach");
 }
 
 #[test]

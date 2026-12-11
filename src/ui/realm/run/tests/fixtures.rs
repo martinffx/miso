@@ -387,21 +387,6 @@ pub(super) fn ctrl_c<T: MisoTerminal>(model: &mut Runtime<T>) {
     );
 }
 
-pub(super) fn drained_model() -> (
-    Runtime<FakeTerminal>,
-    crate::ui::store::test_support::ActionReceiver,
-) {
-    let model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
-            screen_height: Some(24),
-            ..Default::default()
-        }),
-    )
-    .unwrap();
-    let rx = model.receiver();
-    (model, rx)
-}
-
 /// Publishes a real change that no view of the UI shows: progress for a tool item that does
 /// not exist. `update` publishes nothing for a closure that changes nothing.
 pub(super) fn publish_unrelated_change<T: MisoTerminal>(model: &mut Runtime<T>) {
@@ -414,16 +399,6 @@ pub(super) fn publish_unrelated_change<T: MisoTerminal>(model: &mut Runtime<T>) 
             },
         )
     });
-}
-
-/// Rejects a user turn `text` back to the user, leaving it a Pending Restoration.
-pub(super) fn restored_turn(session: &mut Session, text: &str) -> crate::agent::types::TurnId {
-    let id = apply_decider(session, |s| {
-        s.create_pending_user_turn(UserMessage::new(text))
-    })
-    .unwrap();
-    apply_decider(session, |s| s.reject_user_turn(id)).unwrap();
-    id
 }
 
 pub(super) fn append_assistant_turn<T: MisoTerminal>(model: &mut Runtime<T>, text: &str) {

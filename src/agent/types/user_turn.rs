@@ -399,7 +399,7 @@ impl Session {
         })
     }
 
-    pub fn select_ready_user_turns(&self) -> Decided<Vec<TurnId>> {
+    pub(crate) fn select_ready_user_turns(&self) -> Decided<Vec<TurnId>> {
         if self.has_submitting_user_turn() {
             return Decided::new(Vec::new(), Vec::new());
         }

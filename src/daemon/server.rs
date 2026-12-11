@@ -43,9 +43,7 @@ use self::follow::Follow;
 use super::sessions::{Attached, OpenError, SessionRegistry};
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::protocol::{Action, Builtin, Command, Outcome, Reply, ReplySender, RequestId};
-use crate::file_search::{
-    FileReferenceSearchOptions, discover_file_references_with_git_timeout_until,
-};
+use crate::file_search::{FileReferenceSearchOptions, discover_file_references};
 use crate::git_snapshot;
 use crate::project::ClientEnv;
 use crate::protocol::{
@@ -329,12 +327,7 @@ impl<'a> Serving<'a> {
 /// `open`.
 async fn files(root: PathBuf, git_timeout: Duration) -> Result<ServerResult, RpcError> {
     tokio::task::spawn_blocking(move || {
-        discover_file_references_with_git_timeout_until(
-            &root,
-            FileReferenceSearchOptions::default(),
-            git_timeout,
-            || false,
-        )
+        discover_file_references(&root, FileReferenceSearchOptions::default(), git_timeout)
     })
     .await
     .map(ServerResult::Files)

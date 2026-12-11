@@ -28,7 +28,7 @@ use crate::agent::live_session::attach::{
     Attachment, ChildFeeds, FeedHandle, Lagged, SessionUpdate, Start,
 };
 use crate::agent::types::{LiveChange, Session};
-use crate::protocol::{ChildSnapshot, RpcError, ServerMessage, Update, live_changes, progress};
+use crate::protocol::{ChildSnapshot, RpcError, ServerMessage, Update, progress};
 use crate::session_store::SessionStore;
 use crate::session_store::log::LogLine;
 
@@ -239,12 +239,7 @@ impl Follow {
             return Ok(
                 match finished_session(&self.store, self.root, child).await {
                     // Only the root's copy of a finished child holds what happened to it (its error).
-                    Ok((seq, session)) => Some(ChildSnapshot {
-                        session_id: child,
-                        seq,
-                        session,
-                        live: live_changes(copy.live(), false),
-                    }),
+                    Ok((seq, session)) => Some(ChildSnapshot::of(child, seq, session, copy.live())),
                     Err(error) => {
                         tracing::warn!(%child, %error, "skipping a finished child that cannot be read");
                         None
@@ -257,12 +252,8 @@ impl Follow {
             self.send(child, update);
         }
         self.watch(attachment);
-        Ok(Some(ChildSnapshot {
-            session_id: child,
-            seq,
-            live: live_changes(session.live(), false),
-            session: *session,
-        }))
+        let live = session.live().clone();
+        Ok(Some(ChildSnapshot::of(child, seq, *session, &live)))
     }
 }
 

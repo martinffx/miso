@@ -162,7 +162,7 @@ impl Follower {
                 {
                     self.started.push(*session_id);
                 }
-                if self.replica.apply(update).is_err() {
+                if self.replica.apply(&update).is_err() {
                     self.resync();
                 }
             }
