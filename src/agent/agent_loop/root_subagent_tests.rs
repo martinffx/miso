@@ -130,7 +130,7 @@ pub(super) fn terminal_child(parent: uuid::Uuid, outcome: RunOutcome) -> Session
 
 /// Waits until the root's followed Session holds the delegated result of child `id`: the root
 /// took the child's completion in.
-async fn child_listed(view: &mut Follower, id: uuid::Uuid) {
+async fn child_result_taken(view: &mut Follower, id: uuid::Uuid) {
     view.session_until_within(std::time::Duration::from_secs(3), |session| {
         session.turns().iter().any(|turn| {
             matches!(&**turn, crate::agent::types::Turn::DelegatedResult(result) if result.attribution().child_session_id == id)
