@@ -11,7 +11,6 @@ async fn tool_progress_from_the_scheduler_is_published_to_followers() {
         Project::from_cwd(state.path()).unwrap(),
     );
     let mut runtime = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    let mut view = Follower::attach(runtime.feed_handle());
     let mut session = runtime.session().clone();
     apply_start_assistant_turn(&mut session).unwrap();
     let id = apply_decider(&mut session, |s| {
@@ -24,6 +23,9 @@ async fn tool_progress_from_the_scheduler_is_published_to_followers() {
     .unwrap();
     apply_decider(&mut session, |s| s.start_provider_tool_item(id)).unwrap();
     runtime.replace_session_for_test(&session);
+    // Attached after the replace: a test replace tells attached followers nothing, so the
+    // ToolProgress Delta must fold onto a Snapshot that already holds the running item.
+    let mut view = Follower::attach(runtime.feed_handle());
 
     let mut work = Work::new(Scheduler::new(), runtime.session());
     work.reduce(
