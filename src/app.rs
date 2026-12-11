@@ -5,7 +5,6 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 use crate::agent::definitions::AgentCatalog;
-use crate::agent::protocol::Command;
 use crate::config::Config;
 use crate::prompt::ModeCatalogEntry;
 use crate::skills::SkillCatalog;
@@ -69,13 +68,12 @@ impl MisoUi {
     }
 }
 
-/// Turns SIGHUP (terminal closed) and SIGTERM into `Command::Shutdown`, so each loop saves its
-/// last published Session and exits, and tells the UI to quit even with an unsent draft. A second
+/// Turns SIGHUP (terminal closed) and SIGTERM into a quit for the UI, even with an unsent draft;
+/// the Session stays in the Daemon. A second
 /// signal means the shutdown is stuck: `hard_exit` runs. The handlers are registered before this
 /// returns, so a signal that arrives right after cannot take the default action.
 #[cfg(unix)]
 fn shutdown_on_signals(
-    commands: tokio::sync::mpsc::UnboundedSender<Command>,
     quit: Arc<std::sync::atomic::AtomicBool>,
     hard_exit: impl FnOnce() + Send + 'static,
 ) -> io::Result<JoinHandle<()>> {
@@ -87,7 +85,6 @@ fn shutdown_on_signals(
             _ = hangup.recv() => {}
             _ = terminate.recv() => {}
         }
-        let _ = commands.send(Command::Shutdown);
         quit.store(true, std::sync::atomic::Ordering::SeqCst);
         // The handlers stay installed, so a second signal arrives here instead of killing us.
         tokio::select! {
@@ -100,7 +97,6 @@ fn shutdown_on_signals(
 
 #[cfg(not(unix))]
 fn shutdown_on_signals(
-    _commands: tokio::sync::mpsc::UnboundedSender<Command>,
     _quit: Arc<std::sync::atomic::AtomicBool>,
     _hard_exit: impl FnOnce() + Send + 'static,
 ) -> io::Result<JoinHandle<()>> {

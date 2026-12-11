@@ -289,6 +289,11 @@ fn file_search_results_from_the_daemon_are_taken_in_by_the_frame() {
     model.receiver().finds_files(&["src/main.rs"]);
     // Events between frames read the store as the last frame left it: the answer is not in yet.
     model.forward_to_picker(&tuirealm::event::Event::Tick);
+    let before = rendered_picker(&mut model);
+    assert!(
+        !before.iter().any(|row| row.contains("src/main.rs")),
+        "the answer is not in before the frame:\n{before:?}"
+    );
 
     // The frame drains what the Daemon sent; the Picker takes it in at the next event.
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();

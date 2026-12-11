@@ -1,21 +1,30 @@
 //! Test fixture: a real `LiveSession` over a throwaway store, standing in for the Agent.
 
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
-use crate::agent::types::apply_certain_decider;
 use crate::agent::types::{
     AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, Item, RunOutcome,
     Session, ToolItem, ToolItemStatus, Turn, TurnStatus,
 };
+use crate::agent::types::{UserMessage, apply_certain_decider, apply_decider};
 use crate::client::Inbound;
 use crate::protocol::{
-    ChildSnapshot, ClientCall, OpenParams, OpenStart, ServerMessage, ServerResult, Snapshot,
-    Update, live_changes,
+    ChildSnapshot, ClientCall, OpenParams, OpenStart, ServerMessage, ServerResult, Snapshot, Update,
 };
 use crate::session_store::log::Seq;
 use crate::ui::store::AgentStore;
 use crate::ui::store::agent::children_slice;
 use crate::ui::store::agent::remote::fake::FakeConnection;
 use std::sync::Arc;
+
+/// Rejects a user turn `text` back to the user, leaving it a Pending Restoration.
+pub(crate) fn rejected_turn(session: &mut Session, text: &str) -> crate::agent::types::TurnId {
+    let id = apply_decider(session, |s| {
+        s.create_pending_user_turn(UserMessage::new(text))
+    })
+    .unwrap();
+    apply_decider(session, |s| s.reject_user_turn(id)).unwrap();
+    id
+}
 
 /// The open a test Client made.
 pub(crate) fn open_params() -> OpenParams {
@@ -193,12 +202,7 @@ impl LiveFixture {
             .live()
             .children()
             .iter()
-            .map(|(id, child)| ChildSnapshot {
-                session_id: *id,
-                seq: 0,
-                live: live_changes(child.live(), false),
-                session: child.clone(),
-            })
+            .map(|(id, child)| ChildSnapshot::of(*id, 0, child.clone(), child.live()))
             .collect();
         Snapshot::of(self.seq, session, children)
     }

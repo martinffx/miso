@@ -62,7 +62,7 @@ impl SessionDraft {
     }
 }
 
-/// Test support: runs `decider` against `session` and folds the result in: decide, then
+/// Runs `decider` against `session` and folds the result in: decide, then
 /// `update`. A refused decision leaves `session` untouched.
 pub(crate) fn apply_decider<T, E>(
     session: &mut Session,

@@ -5,7 +5,6 @@ use super::Runtime;
 use crate::ui::realm::terminal::MisoTerminal;
 use crate::ui::store::turn::{ShownTurn, TurnAction, TurnSummary};
 use crate::ui::store::ui::UiAction;
-use crate::ui::views::footer::GitSnapshot;
 
 impl<T: MisoTerminal> Runtime<T> {
     /// Asks for a fresh Git Snapshot, once, when work ended: the summary shown went from active
@@ -53,12 +52,9 @@ impl<T: MisoTerminal> Runtime<T> {
     /// Lands the Daemon's answer to the probe it was asked for.
     pub(super) fn take_daemon_git(&mut self) {
         let answer = self.agent.borrow_mut().take_git();
-        if let Some(snapshot) = answer {
-            self.git_probe_finished(snapshot);
-        }
-    }
-
-    fn git_probe_finished(&mut self, snapshot: Option<GitSnapshot>) {
+        let Some(snapshot) = answer else {
+            return;
+        };
         // A failed or timed-out probe keeps the last snapshot on screen.
         if let Some(snapshot) = snapshot {
             self.ui.borrow_mut().dispatch(UiAction::Git(snapshot));

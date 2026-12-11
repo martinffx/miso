@@ -2,23 +2,15 @@ use super::*;
 
 #[test]
 fn selecting_file_reference_replaces_active_token_without_submitting() {
-    let temp = TempDir::new().unwrap();
-    write_file(temp.path(), "src/main.rs");
     let clock = FakeClock::new();
-    let mut model = Runtime::<FakeTerminal>::new_test(RuntimeOpts {
-        agent: crate::ui::store::test_support::detached(),
-        clock: clock.clock(),
-        terminal: Some(FakeTerminal {
-            screen_height: Some(24),
-            ..Default::default()
-        }),
-        theme: crate::ui::theme::default_theme(),
-        selection_metadata: StartupSelectionMetadata {
-            skills: Arc::default(),
-            current_working_directory: temp.path().display().to_string(),
-            ..StartupSelectionMetadata::default()
-        },
-    })
+    let mut model = Runtime::<FakeTerminal>::new_test(
+        RuntimeOpts::test(crate::ui::theme::default_theme())
+            .with_clock(clock.clock())
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            }),
+    )
     .unwrap();
     let mut rx = model.receiver();
 
@@ -73,12 +65,4 @@ fn picker_state_changes_do_not_affect_projection_state() {
         (model.ui.borrow().live_tail().committed_line_cursor, text),
         before_projection
     );
-}
-
-fn write_file(root: &Path, relative: &str) {
-    let path = root.join(relative);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, "content").unwrap();
 }

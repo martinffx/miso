@@ -23,7 +23,7 @@ use super::{AgentState, AgentStore};
 use crate::agent::live_session::attach::SessionUpdate;
 use crate::agent::live_session::stored_model;
 use crate::agent::protocol::{
-    Action, AgentError, Command, Outcome, Reply, ReplySender, RequestId, SubmissionId,
+    Action, AgentError, Outcome, Reply, ReplySender, RequestId, SubmissionId,
 };
 use crate::agent::replica::{NeedsAttach, Replica};
 use crate::agent::types::event::{Rejection, SessionDraft, SessionEvent, SessionField};
@@ -174,18 +174,14 @@ impl Remote {
         &self.published
     }
 
-    /// Sends `command` as a protocol request and keeps its reply sender until the answer comes.
-    pub(super) fn send(&mut self, command: Command) -> bool {
-        // `Shutdown` is in-process only.
-        let Command::Request {
-            request_id,
-            session_id,
-            reply,
-            action,
-        } = command
-        else {
-            return false;
-        };
+    /// Sends `action` as a protocol request and keeps its reply sender until the answer comes.
+    pub(super) fn send(
+        &mut self,
+        request_id: RequestId,
+        session_id: Uuid,
+        reply: ReplySender,
+        action: Action,
+    ) -> bool {
         if self.lost {
             return false;
         }
@@ -443,18 +439,14 @@ impl Remote {
         if self.recovery != Recovery::Following {
             return;
         }
-        let change = match &update {
-            Update::Live { change, .. } => Some(change.clone()),
-            _ => None,
-        };
         match SessionUpdate::try_from(update) {
             Ok(update) => {
-                if let Err(error) = self.fold(update) {
+                if let Err(error) = self.fold(&update) {
                     tracing::warn!(%error, "an update did not fold; attaching again");
                     self.attach();
-                } else if let Some(change) = change {
-                    self.claim_restorations(&change);
-                    self.root_announced(&change);
+                } else if let SessionUpdate::Live { change, .. } = &update {
+                    self.claim_restorations(change);
+                    self.root_announced(change);
                 }
             }
             Err(Unfollowable::Closed) => self.reopen(),
@@ -510,7 +502,7 @@ impl Remote {
 
     /// Folds `update` into the copy, and notes the restorations committed lines added: a later
     /// batch that added none leaves them, for the `PreparationFailed` that follows.
-    fn fold(&mut self, update: SessionUpdate) -> Result<(), NeedsAttach> {
+    fn fold(&mut self, update: &SessionUpdate) -> Result<(), NeedsAttach> {
         let before = self.session().clone();
         let committed = matches!(update, SessionUpdate::Committed(_));
         self.replica.apply(update)?;
@@ -639,7 +631,7 @@ impl AgentStore {
                 root,
                 ..AgentState::default()
             },
-            remote: Box::new(remote),
+            remote,
         }
     }
 

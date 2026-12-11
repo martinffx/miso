@@ -1,5 +1,4 @@
 use super::*;
-use crate::agent::protocol::Command;
 
 /// Signals are process-wide, so the tests that raise them must not overlap.
 #[cfg(unix)]
@@ -32,24 +31,23 @@ fn hard_exit_restores_the_terminal_before_leaving() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn signals_shut_the_agent_down_quit_the_ui_and_a_second_one_exits_hard() {
+async fn a_signal_quits_the_ui_and_a_second_one_exits_hard() {
     let _serial = SIGNAL_TESTS.lock().await;
     for signal in [libc::SIGTERM, libc::SIGHUP] {
-        let (commands, mut received) = tokio::sync::mpsc::unbounded_channel();
         let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (hard, hard_exited) = tokio::sync::oneshot::channel();
-        let forwarder = shutdown_on_signals(commands, quit.clone(), move || {
+        let forwarder = shutdown_on_signals(quit.clone(), move || {
             let _ = hard.send(());
         })
         .unwrap();
         // The handlers are registered, so the signal is caught instead of ending the test.
         // SAFETY: raising a signal in this process has no memory-safety preconditions.
         assert_eq!(unsafe { libc::raise(signal) }, 0);
-        let command = tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
-            .await
-            .expect("the signal reaches the agent as a command");
-        assert!(matches!(command, Some(Command::Shutdown)), "{command:?}");
-        assert!(quit.load(std::sync::atomic::Ordering::SeqCst));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !quit.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < until, "the signal quits the UI");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
 
         assert_eq!(unsafe { libc::raise(signal) }, 0);
         tokio::time::timeout(std::time::Duration::from_secs(2), hard_exited)

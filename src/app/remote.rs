@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{MisoUi, hard_exit, selection_metadata, shutdown_on_signals};
 use crate::agent::live_session::{StartupSessionMode, overlay_session_model, stored_model};
-use crate::agent::protocol::{AgentError, Command};
+use crate::agent::protocol::AgentError;
 use crate::agent::types::LiveChange;
 use crate::client::hello::{Standing, Target};
 use crate::client::{Client, DetachedDaemon, Inbound, Seated};
@@ -133,10 +133,8 @@ impl ClientApp {
     pub(crate) async fn run(self) -> io::Result<()> {
         let Self { ui, store, ended } = self;
         let quit = Arc::new(AtomicBool::new(false));
-        // A signal ends the UI. There is no in-process Agent to shut down, so its command goes
-        // nowhere; the receiver is held so the send does not fail.
-        let (commands, _unread) = tokio::sync::mpsc::unbounded_channel::<Command>();
-        let signals = shutdown_on_signals(commands, quit.clone(), hard_exit)?;
+        // A signal ends the UI; the Session stays in the Daemon.
+        let signals = shutdown_on_signals(quit.clone(), hard_exit)?;
         let result = ui.run(store, quit).await;
         signals.abort();
         // The terminal is restored by now, so this is seen.

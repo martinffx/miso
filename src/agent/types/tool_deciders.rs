@@ -161,7 +161,10 @@ impl Session {
     }
 
     /// Records a completed `question` call as waiting for the user. A question never runs.
-    pub fn ask_provider_question(&self, id: ItemId) -> Result<Decided<()>, ToolItemUpdateError> {
+    pub(crate) fn ask_provider_question(
+        &self,
+        id: ItemId,
+    ) -> Result<Decided<()>, ToolItemUpdateError> {
         self.change_provider_tool(id, |tool| {
             if tool.kind() != ToolKind::Question {
                 return Err(ToolItemUpdateError::InvalidToolStatus);
@@ -233,13 +236,13 @@ impl Session {
     }
 
     /// Cancels every open tool of the open turn. `false`, with no events, when none is open.
-    pub fn cancel_running_tool_items(&self) -> Decided<bool> {
+    pub(crate) fn cancel_running_tool_items(&self) -> Decided<bool> {
         let cancelled = self.cancelled_tools(|tool| tool.lifecycle.is_open());
         Decided::new(!cancelled.is_empty(), cancelled)
     }
 
     /// Withdraws every question still waiting in the open turn, as an interrupt would.
-    pub fn withdraw_asked_questions(&self) -> Decided<()> {
+    pub(crate) fn withdraw_asked_questions(&self) -> Decided<()> {
         Decided::new((), self.cancelled_tools(|tool| tool.lifecycle.is_asked()))
     }
 

@@ -6,7 +6,7 @@
 //! inputs) notices an outcome landed.
 
 use super::{AgentState, AgentStore};
-use crate::agent::protocol::{Action, Command, QuestionId, Reply, ReplySender, RequestId};
+use crate::agent::protocol::{Action, QuestionId, Reply, ReplySender, RequestId};
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{ItemId, Session};
 use std::collections::HashMap;
@@ -164,13 +164,7 @@ impl AgentStore {
         };
         let request_id = Uuid::new_v4();
         let (reply, receiver) = ReplySender::channel();
-        let command = Command::Request {
-            request_id,
-            session_id,
-            reply,
-            action,
-        };
-        if !self.deliver(command) {
+        if !self.remote.send(request_id, session_id, reply, action) {
             return false;
         }
         self.state.replies.pending.insert(

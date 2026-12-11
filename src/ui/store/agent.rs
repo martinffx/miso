@@ -1,7 +1,7 @@
 //! The Agent Store: the UI's one seam to the Agent. It reads the latest Session the Agent
 //! published, sends the Agent Commands, and records that the Agent is gone.
 
-use crate::agent::protocol::{Action, Command};
+use crate::agent::protocol::Action;
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::Session;
 use crate::config::{ModelId, Setting};
@@ -110,7 +110,7 @@ pub(crate) fn model_name(
 /// copy of the root.
 #[derive(Debug)]
 pub struct AgentStore {
-    remote: Box<remote::Remote>,
+    remote: remote::Remote,
     state: AgentState,
 }
 
@@ -231,11 +231,6 @@ impl AgentStore {
     /// timed out, which keeps the Git Snapshot on screen.
     pub(crate) fn take_git(&mut self) -> Option<Option<GitSnapshot>> {
         self.remote.take_git()
-    }
-
-    /// Hands `command` to the Agent and says whether it reached it.
-    fn deliver(&mut self, command: Command) -> bool {
-        self.remote.send(command)
     }
 }
 

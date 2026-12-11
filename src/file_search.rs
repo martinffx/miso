@@ -50,25 +50,10 @@ impl Default for FileReferenceSearchOptions {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn discover_file_references_until(
-    root: &Path,
-    options: FileReferenceSearchOptions,
-    is_cancelled: impl FnMut() -> bool,
-) -> Vec<FileReference> {
-    discover_file_references_with_git_timeout_until(
-        root,
-        options,
-        Duration::from_millis(crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS),
-        is_cancelled,
-    )
-}
-
-pub(crate) fn discover_file_references_with_git_timeout_until(
+pub(crate) fn discover_file_references(
     root: &Path,
     options: FileReferenceSearchOptions,
     git_timeout: Duration,
-    mut is_cancelled: impl FnMut() -> bool,
 ) -> Vec<FileReference> {
     if options.max_walk_entries == 0 || options.max_discovered == 0 {
         return Vec::new();
@@ -85,9 +70,6 @@ pub(crate) fn discover_file_references_with_git_timeout_until(
     let mut files = Vec::new();
 
     for result in walker.take(options.max_walk_entries) {
-        if is_cancelled() {
-            return Vec::new();
-        }
         let Ok(entry) = result else {
             continue;
         };
@@ -104,13 +86,7 @@ pub(crate) fn discover_file_references_with_git_timeout_until(
         files.push(file);
     }
 
-    if is_cancelled() {
-        return Vec::new();
-    }
     let git_changed = git_changed_paths(root, git_timeout);
-    if is_cancelled() {
-        return Vec::new();
-    }
     for file in &mut files {
         file.git_changed = git_changed.contains(&file.path);
     }
@@ -266,8 +242,19 @@ mod tests {
         fs::write(path, "content").unwrap();
     }
 
+    fn discover_with_default_timeout(
+        root: &Path,
+        options: FileReferenceSearchOptions,
+    ) -> Vec<FileReference> {
+        discover_file_references(
+            root,
+            options,
+            Duration::from_millis(crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS),
+        )
+    }
+
     fn discovered_paths(root: &Path) -> Vec<String> {
-        discover_file_references_until(root, FileReferenceSearchOptions::default(), || false)
+        discover_with_default_timeout(root, FileReferenceSearchOptions::default())
             .into_iter()
             .map(|file| file.path)
             .collect()
@@ -285,11 +272,8 @@ mod tests {
             .set_modified(SystemTime::UNIX_EPOCH - day)
             .unwrap();
 
-        let files = discover_file_references_until(
-            temp.path(),
-            FileReferenceSearchOptions::default(),
-            || false,
-        );
+        let files =
+            discover_with_default_timeout(temp.path(), FileReferenceSearchOptions::default());
 
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].modified, None);
@@ -419,13 +403,12 @@ mod tests {
         write_file(temp.path(), "b.txt");
         write_file(temp.path(), "c.txt");
 
-        let paths = discover_file_references_until(
+        let paths = discover_with_default_timeout(
             temp.path(),
             FileReferenceSearchOptions {
                 max_walk_entries: 10_000,
                 max_discovered: 2,
             },
-            || false,
         )
         .into_iter()
         .map(|file| file.path)
@@ -439,37 +422,16 @@ mod tests {
         let temp = TempDir::new().unwrap();
         write_file(temp.path(), "a.txt");
 
-        let paths = discover_file_references_until(
+        let paths = discover_with_default_timeout(
             temp.path(),
             FileReferenceSearchOptions {
                 max_walk_entries: 1,
                 max_discovered: 200,
             },
-            || false,
         )
         .into_iter()
         .map(|file| file.path)
         .collect::<Vec<_>>();
-
-        assert!(paths.is_empty());
-    }
-
-    #[test]
-    fn stops_walking_when_search_is_cancelled() {
-        let temp = TempDir::new().unwrap();
-        write_file(temp.path(), "a.txt");
-        write_file(temp.path(), "b.txt");
-        write_file(temp.path(), "c.txt");
-        let mut cancellation_checks = 0;
-
-        let paths = discover_file_references_until(
-            temp.path(),
-            FileReferenceSearchOptions::default(),
-            || {
-                cancellation_checks += 1;
-                cancellation_checks > 2
-            },
-        );
 
         assert!(paths.is_empty());
     }

@@ -2,7 +2,7 @@
 //! of it, and only once the submission that awaits has settled.
 
 use super::*;
-use crate::agent::types::UserMessage;
+use crate::ui::store::test_support::rejected_turn;
 
 impl Rig {
     /// The Agent restores a rejected turn `text` to this Client: the turn is in the Session, and
@@ -20,16 +20,6 @@ impl Rig {
             }),
         );
     }
-}
-
-/// Rejects a user turn `text` back to the user, leaving it a Pending Restoration.
-fn rejected_turn(session: &mut Session, text: &str) -> crate::agent::types::TurnId {
-    let id = apply_decider(session, |s| {
-        s.create_pending_user_turn(UserMessage::new(text))
-    })
-    .unwrap();
-    apply_decider(session, |s| s.reject_user_turn(id)).unwrap();
-    id
 }
 
 #[test]

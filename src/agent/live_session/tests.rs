@@ -201,7 +201,7 @@ impl Follower {
         loop {
             match self.attached.updates.try_recv() {
                 Ok(update) => {
-                    self.replica.apply(update.clone()).unwrap();
+                    self.replica.apply(&update).unwrap();
                     got.push(update);
                 }
                 Err(TryRecvError::Empty) => break,

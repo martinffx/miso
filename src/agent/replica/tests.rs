@@ -3,7 +3,7 @@ use crate::agent::live_session::attach::SessionUpdate;
 use crate::agent::protocol::AgentError;
 use crate::agent::todo::{TodoItem, TodoStatus};
 use crate::agent::types::event::{LiveDelta, SessionEvent, SessionField};
-use crate::agent::types::{Item, LiveChange};
+use crate::agent::types::{AssistantTurn, Item, LiveChange, Turn, TurnHeader, TurnStatus};
 use crate::identity::Same;
 use crate::session_store::log::LogLine;
 use chrono::Utc;
@@ -45,13 +45,13 @@ fn replica() -> Replica {
 
 fn committed(replica: &mut Replica, lines: Vec<LogLine>) {
     replica
-        .apply(SessionUpdate::Committed(lines))
+        .apply(&SessionUpdate::Committed(lines))
         .expect("the lines fold");
 }
 
 fn live(replica: &mut Replica, change: LiveChange) {
     replica
-        .apply(SessionUpdate::Live {
+        .apply(&SessionUpdate::Live {
             after_seq: replica.seq(),
             change,
         })
@@ -130,7 +130,7 @@ fn a_live_delta_streams_into_the_copy() {
 
     for delta in deltas {
         replica
-            .apply(SessionUpdate::Delta {
+            .apply(&SessionUpdate::Delta {
                 after_seq: 0,
                 delta,
             })
@@ -184,7 +184,7 @@ fn lines_that_do_not_fold_need_an_attach_and_change_nothing() {
     committed(&mut replica, vec![line(1, todos(&["a"]))]);
     let before = replica.session().clone();
 
-    let result = replica.apply(SessionUpdate::Committed(vec![
+    let result = replica.apply(&SessionUpdate::Committed(vec![
         line(2, todos(&["b"])),
         line(
             3,
@@ -205,7 +205,7 @@ fn a_delta_that_does_not_apply_needs_an_attach_and_changes_nothing() {
     let before = replica.session().clone();
 
     // Text for an item of a turn that never started.
-    let result = replica.apply(SessionUpdate::Delta {
+    let result = replica.apply(&SessionUpdate::Delta {
         after_seq: 0,
         delta: LiveDelta::TextChunk {
             item_id: Uuid::new_v4(),
@@ -229,4 +229,57 @@ fn an_update_that_changes_nothing_keeps_the_session() {
     live(&mut replica, LiveChange::Mode("plan".into()));
 
     assert!(before.same(replica.session()));
+}
+
+fn upsert(turn: &Turn) -> SessionEvent {
+    SessionEvent::TurnUpserted {
+        turn: TurnHeader::from(turn),
+        after: None,
+    }
+}
+
+fn assistant(status: TurnStatus) -> Turn {
+    Turn::Assistant(AssistantTurn::for_test(status, Utc::now(), vec![]))
+}
+
+#[test]
+fn a_batch_that_folds_line_by_line_but_ends_invalid_needs_an_attach_and_changes_nothing() {
+    let mut replica = replica();
+    let first = assistant(TurnStatus::Streaming);
+    committed(&mut replica, vec![line(1, upsert(&first))]);
+    let before = replica.session().clone();
+
+    // Each line folds; the batch leaves a second active assistant turn.
+    let result = replica.apply(&SessionUpdate::Committed(vec![
+        line(2, todos(&["a"])),
+        line(3, upsert(&assistant(TurnStatus::AwaitingToolResponse))),
+    ]));
+
+    assert!(result.is_err());
+    assert!(before.same(replica.session()));
+    assert_eq!(replica.seq(), 1);
+}
+
+#[test]
+fn a_batch_invalid_mid_way_but_valid_at_the_end_folds() {
+    let mut replica = replica();
+    let first = assistant(TurnStatus::Streaming);
+    committed(&mut replica, vec![line(1, upsert(&first))]);
+
+    // After line 2 two turns are active; line 3 removes the first.
+    committed(
+        &mut replica,
+        vec![
+            line(2, upsert(&assistant(TurnStatus::AwaitingToolResponse))),
+            line(
+                3,
+                SessionEvent::TurnRemoved {
+                    turn_id: first.id(),
+                },
+            ),
+        ],
+    );
+
+    assert_eq!(replica.session().turns().len(), 1);
+    assert_eq!(replica.seq(), 3);
 }
