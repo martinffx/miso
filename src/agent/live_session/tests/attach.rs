@@ -218,6 +218,32 @@ async fn a_follower_of_a_log_left_by_a_new_session_sees_it_end_and_attaches_to_t
     assert!(matches!(lines[0].event, SessionEvent::Created { .. }));
 }
 
+/// A Follower re-attaches the moment its feed closes, on another thread, while `/new` is still
+/// swapping the fresh Session in: whenever it lands, it must be given the fresh Session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_that_re_attaches_as_a_new_session_begins_gets_the_fresh_session() {
+    for round in 0..300 {
+        let (_dir, mut live) = new_live();
+        commit_turn(&mut live, "old");
+        let feed = live.feed_handle();
+        let mut follower = feed.attach(None).await.unwrap();
+        let reattached = tokio::spawn(async move {
+            assert!(follower.recv().await.unwrap().is_none(), "the feed closed");
+            feed.attach(None).await.unwrap()
+        });
+
+        let settings = live.session().settings().clone();
+        live.begin_new_session(settings).await;
+
+        let next = reattached.await.unwrap();
+        assert_eq!(
+            next.session_id,
+            live.session().id(),
+            "round {round}: the re-attached Follower was given the Session that was left"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_follower_of_a_turnless_roots_deleted_log_sees_it_end() {
     let (_dir, mut live) = new_live();
