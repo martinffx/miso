@@ -1,13 +1,13 @@
-//! Startup on the daemon build: the terminal UI as a Client of the Daemon.
+//! Startup: the terminal UI as a Client of the Daemon.
 //!
 //! `miso`, `miso --continue` and `miso --resume <id>` connect to the Daemon (starting it when it is
 //! not running), `open` a root Session from the Client's directory and environment, `attach` for
-//! its Snapshot, and run the same UI as the in-process build over an Agent Store that follows the
+//! its Snapshot, and run the UI over an Agent Store that follows the
 //! Daemon (`MisoUi`). The Daemon keeps the turn running when this process ends.
 //!
 //! The banner and panels are built from what `open` answered: the Daemon's catalogs for the
 //! Session (its skills, agents, Modes, permission overview and Model, read from the Session's own
-//! Workspace Root), with the Client's own theme, Mode and file-search timeout from its config.
+//! Workspace Root), with the Client's own theme and settings from its config.
 
 use std::collections::BTreeMap;
 use std::io;

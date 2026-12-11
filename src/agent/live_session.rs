@@ -53,7 +53,7 @@ enum LogState {
 }
 
 /// The Live Session: the one writer of a Session. A change is a `SessionDraft`, committed once;
-/// the commit logs the draft's events, takes its in-memory changes and publishes the Session.
+/// the commit logs the draft's events, takes its in-memory changes and tells followers.
 pub struct LiveSession {
     store: SessionStore,
     session: Session,
@@ -303,7 +303,8 @@ impl LiveSession {
         }
     }
 
-    /// The latest published Session.
+    /// The writer's current Session. Followers see its written lines and deltas, and a request's
+    /// held commits when the request finishes.
     pub fn session(&self) -> &Session {
         &self.session
     }
@@ -314,10 +315,11 @@ impl LiveSession {
     }
 
     /// Commits `draft`: sends its events to the log writer as one batch (the last line ends the
-    /// commit), takes its in-memory changes, and publishes once, only if the Session changed. The
-    /// draft must come from `draft()` with nothing committed since, else nothing is changed or
-    /// written and the commit is `StaleDraft`. A write failure leaves the in-memory change in
-    /// place and published; the error says the log did not take it.
+    /// commit), takes its in-memory changes, and brings the Feed's start state up to the new
+    /// Session when it changed. The draft must come from `draft()` with nothing committed since,
+    /// else nothing is changed or written and the commit is `StaleDraft`. A write failure keeps
+    /// the in-memory change, and followers get only its live deltas; the error says the log did
+    /// not take it (miso-qk46.8.28).
     ///
     /// A log is created by its first durable commit, with `Created` as its first line. A root
     /// left with no turns and no Pending Restorations has no log, and a commit made only of
@@ -343,7 +345,7 @@ impl LiveSession {
             }
             None => self.write(&before, None, events, deltas).map(|_| ()),
         };
-        self.publish_if_changed(&before);
+        self.sync_feed_if_changed(&before);
         written
     }
 
@@ -366,9 +368,9 @@ impl LiveSession {
         result
     }
 
-    /// Commits `draft` with no request id. A failed log write leaves the change in memory and
-    /// published, is logged, and is published once as an error saying the Session is no longer
-    /// being saved; the loop goes on.
+    /// Commits `draft` with no request id. A failed log write keeps the change in memory, is
+    /// logged, and is reported once as an error saying the Session is no longer being saved; the
+    /// loop goes on.
     pub(crate) fn commit_or_report(&mut self, draft: SessionDraft) {
         if let Err(error) = self.commit(draft) {
             self.report_write_failure(&error);
@@ -384,17 +386,18 @@ impl LiveSession {
         }
     }
 
-    /// Test support: makes `session` the published Session. Nothing is written, so it is for a
+    /// Test support: makes `session` the writer's Session. Attached followers are not told; only a
+    /// later attach sees the change. Nothing is written, so it is for a
     /// Live Session whose log is not open yet: the first commit's `Created` then carries what
     /// was set here.
     #[cfg(test)]
     pub(crate) fn replace_session_for_test(&mut self, session: &Session) {
         let before = std::mem::replace(&mut self.session, session.clone());
-        self.publish_if_changed(&before);
+        self.sync_feed_if_changed(&before);
     }
 
     /// Test support: `replace_session_for_test` keeping this Live Session's live state, as the
-    /// Agent does when it publishes a Session it holds.
+    /// Agent does when it replaces the Session it holds.
     #[cfg(test)]
     pub(crate) fn publish_for_test(&mut self, session: &Session) {
         let mut next = session.clone();
@@ -402,8 +405,8 @@ impl LiveSession {
         self.replace_session_for_test(&next);
     }
 
-    /// Test support: edits a copy of the published Session in place and publishes it, writing
-    /// nothing.
+    /// Test support: edits a copy of the writer's Session in place, writing nothing. Attached
+    /// followers are not told; only a later attach sees the change.
     #[cfg(test)]
     pub(crate) fn edit_for_test<R>(&mut self, f: impl FnOnce(&mut Session) -> R) -> R {
         let mut next = self.session.clone();
@@ -412,12 +415,11 @@ impl LiveSession {
         result
     }
 
-    /// Applies a streaming change and publishes it; nothing is written.
+    /// Applies a streaming change and tells followers; nothing is written.
     pub(crate) fn stream(&mut self, delta: LiveDelta) -> Result<(), ApplyError> {
         let next = self.session.stream(&delta)?;
-        let before = std::mem::replace(&mut self.session, next);
+        self.session = next;
         self.broadcast_update(&crate::agent::types::event::DraftUpdate::Delta(delta));
-        self.publish_if_changed(&before);
         Ok(())
     }
 
@@ -441,7 +443,7 @@ impl LiveSession {
         }
     }
 
-    fn publish_if_changed(&self, before: &Session) {
+    fn sync_feed_if_changed(&self, before: &Session) {
         if !before.same(&self.session) {
             self.sync_feed();
         }
@@ -614,7 +616,7 @@ impl LiveSession {
 
     /// Syncs and releases the old log (its lock with it), then starts a fresh Session whose log
     /// is created by its first durable commit. What the open request committed belongs to the
-    /// Session being left; its reply is delivered once the fresh Session is published.
+    /// Session being left; its reply is delivered once the fresh Session is replaced.
     pub async fn begin_new_session(&mut self, settings: CallSettings) -> Session {
         let delivery = self.settle_request();
         *lock(&self.flusher) = None;
@@ -679,7 +681,7 @@ impl LiveSession {
 impl Drop for LiveSession {
     /// Syncs and releases the log, so what was committed is on disk when this returns. Runs on
     /// shutdown, close and panic unwinding. Debug builds then replay the log and check it equals
-    /// the Session that was last published.
+    /// the Session the writer holds.
     fn drop(&mut self) {
         if let Some(delivery) = self.settle_request() {
             delivery();
@@ -702,7 +704,7 @@ impl Drop for LiveSession {
 
 #[cfg(debug_assertions)]
 impl LiveSession {
-    /// Panics unless replaying the log at `path` gives the Session that was last published.
+    /// Panics unless replaying the log at `path` gives the Session the writer holds.
     fn assert_log_replays_to_published(&self, path: &std::path::Path) {
         match crate::session_store::log::replay_log(path) {
             Ok(Some(replayed)) => match (replayed.durable_value(), self.session.durable_value()) {

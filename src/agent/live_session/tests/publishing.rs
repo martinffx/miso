@@ -77,6 +77,8 @@ async fn no_op_changes_write_nothing_more() {
 #[tokio::test]
 async fn an_update_returning_err_without_a_change_sends_no_update() {
     let (_dir, mut live) = new_live();
+    // A root with no turns has no log, so its changes reach no Feed: give it one.
+    live.change(|draft| add_finished_user_turn(draft, "hello"));
     let mut follower = Follower::attach(&live).await;
     let before = live.session().clone();
     let result: Result<(), &str> = live.change(|_| Err("nothing applied"));
@@ -85,8 +87,8 @@ async fn an_update_returning_err_without_a_change_sends_no_update() {
     assert!(before.same(live.session()));
 }
 
-#[test]
-fn an_update_returning_err_after_a_partial_change_still_publishes() {
+#[tokio::test]
+async fn an_update_returning_err_after_a_partial_change_still_publishes() {
     let (_dir, mut live) = new_live();
     let result: Result<(), &str> = live.change(|draft| {
         draft.set_model("openai/a/b".parse().unwrap());
@@ -94,15 +96,19 @@ fn an_update_returning_err_after_a_partial_change_still_publishes() {
     });
     assert!(result.is_err());
     assert_eq!(live.session().settings().model.model(), "a/b");
+    let mut later = Follower::attach(&live).await;
+    assert_eq!(later.session().settings().model.model(), "a/b");
 }
 
-#[test]
-fn a_live_only_change_publishes() {
+#[tokio::test]
+async fn a_live_only_change_publishes() {
     let (_dir, mut live) = new_live();
     let before = live.session().clone();
     let id = Uuid::new_v4();
     live.change(|draft| draft.live_mut().set_tool_progress(id, progress()));
     assert!(!before.same(live.session()));
+    let mut later = Follower::attach(&live).await;
+    assert!(later.session().live().tool_progress().contains_key(&id));
 }
 
 #[tokio::test]

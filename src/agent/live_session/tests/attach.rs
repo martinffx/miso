@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent::live_session::attach::{Attachment, Lagged, SessionUpdate, Start};
 use crate::agent::protocol::ReplySender;
+use crate::agent::replica::Replica;
 use crate::agent::types::event::LiveDelta;
 use tokio::sync::broadcast::error::TryRecvError;
 
@@ -29,22 +30,22 @@ fn seqs(lines: &[crate::session_store::log::LogLine]) -> Vec<u64> {
     lines.iter().map(|line| line.seq).collect()
 }
 
+/// A Replica started from the Snapshot `attached` began with, as a follower holds it.
+fn replica_of(attached: &Attachment) -> Replica {
+    let Start::Snapshot { seq, session } = &attached.start else {
+        panic!("expected a snapshot");
+    };
+    Replica::new(*seq, (**session).clone())
+}
+
 /// The updates already waiting for `attached`, folded into `client` as a follower would.
-async fn apply_updates(client: &mut Session, attached: &mut Attachment) -> Vec<SessionUpdate> {
+async fn apply_updates(client: &mut Replica, attached: &mut Attachment) -> Vec<SessionUpdate> {
     let mut got = Vec::new();
     while let Ok(update) =
         tokio::time::timeout(std::time::Duration::from_millis(50), attached.recv()).await
     {
         let Some(update) = update.unwrap() else { break };
-        match &update {
-            SessionUpdate::Committed(lines) => {
-                for line in lines {
-                    *client = client.fold(&line.event).unwrap();
-                }
-            }
-            SessionUpdate::Delta { delta, .. } => *client = client.stream(delta).unwrap(),
-            SessionUpdate::Live { .. } => {}
-        }
+        client.apply(&update).unwrap();
         got.push(update);
     }
     got
@@ -61,7 +62,7 @@ async fn attach_none_gives_a_snapshot_then_committed_lines_and_deltas() {
     let seq = *seq;
     assert_eq!(seq, logged(&live).await.len() as u64);
     assert!(session.same(live.session()));
-    let mut client = (**session).clone();
+    let mut client = replica_of(&attached);
 
     commit_turn(&mut live, "second");
     // One commit that applies events and then streams: the delta follows the events' lines.
@@ -91,7 +92,7 @@ async fn attach_none_gives_a_snapshot_then_committed_lines_and_deltas() {
             assert_eq!(*after_seq, last_line, "after the lines the draft applied");
         }
     }
-    assert_eq!(client.turns(), live.session().turns());
+    assert_eq!(client.session().turns(), live.session().turns());
 }
 
 #[tokio::test]
@@ -333,10 +334,7 @@ async fn a_follower_receives_tool_progress_as_a_delta_and_can_apply_it() {
     commit_turn(&mut live, "one");
     let item_id = start_running_tool(&mut live);
     let mut attached = live.attach(None).await.unwrap();
-    let Start::Snapshot { session, .. } = &attached.start else {
-        panic!("expected a snapshot");
-    };
-    let mut client = (**session).clone();
+    let mut client = replica_of(&attached);
 
     live.stream(LiveDelta::ToolProgress {
         item_id,
@@ -354,6 +352,7 @@ async fn a_follower_receives_tool_progress_as_a_delta_and_can_apply_it() {
     ));
     assert_eq!(
         client
+            .session()
             .live()
             .tool_progress()
             .get(&item_id)
@@ -470,7 +469,7 @@ async fn an_emitted_live_change_reaches_a_follower_after_the_lines_it_followed()
     live.change(|draft| draft.emit(LiveChange::Mode("plan".into())));
 
     let last_line = *logged(&live).await.last().map(|l| &l.seq).unwrap();
-    let got = apply_updates(&mut Session::default(), &mut attached).await;
+    let got = apply_updates(&mut replica_of(&attached), &mut attached).await;
     let shape: Vec<&str> = got
         .iter()
         .map(|update| match update {

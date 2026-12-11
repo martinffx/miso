@@ -470,7 +470,7 @@ async fn a_request_holds_its_commits_and_writes_them_as_one_batch_with_its_id() 
     assert!(live.begin_request(request_id, reply));
     live.change(|draft| add_finished_user_turn(draft, "one"));
     live.change(|draft| add_finished_user_turn(draft, "two"));
-    // Published as it goes, written once the request finishes.
+    // Held in memory as it goes, written (and told to followers) once the request finishes.
     assert_eq!(live.session().turns().len(), 2);
     live.finish_request();
     let reply = replied.await.unwrap();
