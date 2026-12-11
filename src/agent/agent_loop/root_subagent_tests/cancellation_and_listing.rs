@@ -219,7 +219,6 @@ fn start_delegating_root<P: Provider + Send + Sync + 'static>(provider: P) -> Ru
     let mut follower = Follower::attach(runtime.feed_handle());
     let session = follower.session();
     let root = session.id();
-    seed(&store, &session);
     let catalog = Arc::new(AgentCatalog::default());
     let admission = crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap());
     let child_dropped = Arc::new(tokio::sync::Notify::new());

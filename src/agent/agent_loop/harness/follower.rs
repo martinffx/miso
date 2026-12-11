@@ -76,27 +76,16 @@ impl Follower {
                 !self.ended,
                 "the Feed closed before the Session reached the expected state"
             );
-            // A Feed that closed and showed the same Session may be about to show a new one that
-            // a Snapshot taken in between lacks and nothing announces, so look again as it waits.
-            let wait = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let wait = if self.reattached_same {
-                wait.min(CHILD_POLL)
-            } else {
-                wait
-            };
-            match tokio::time::timeout(wait, self.updates.recv()).await {
+            match tokio::time::timeout(
+                deadline.saturating_duration_since(tokio::time::Instant::now()),
+                self.updates.recv(),
+            )
+            .await
+            {
                 Ok(step) => {
                     self.step(step);
                 }
-                Err(_) => {
-                    assert!(
-                        tokio::time::Instant::now() < deadline,
-                        "published Session reached the expected state"
-                    );
-                    if self.reattached_same {
-                        self.look_again();
-                    }
-                }
+                Err(_) => panic!("published Session reached the expected state"),
             }
         }
     }
@@ -203,6 +192,13 @@ impl Follower {
 
     fn resync(&mut self) {
         (self.updates, self.replica) = start(&self.feed);
+        // A Snapshot taken after a child started carries it as a running child, not as the
+        // announcement the Feed sent before the Snapshot, so learn it from there too.
+        for (id, _) in self.replica.session().live().children() {
+            if !self.started.contains(id) {
+                self.started.push(*id);
+            }
+        }
     }
 }
 

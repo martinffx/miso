@@ -72,6 +72,9 @@ pub struct LiveSession {
     log_generation: u64,
     /// Whether a failed log write has been published as an error: it is told once.
     write_failure_reported: bool,
+    /// Whether a durable change that no log line carries (a root with no turns has no log) asks
+    /// followers to attach again for a Snapshot that holds it. Off only for the loop's startup.
+    announce_unwritten: bool,
     /// A child's settled request replies, shared with the coordinator that launched it. None for
     /// a root or bare Live Session.
     shared_replies: Option<SharedReplies>,
@@ -292,6 +295,7 @@ impl LiveSession {
             write_failure,
             log_generation,
             write_failure_reported: false,
+            announce_unwritten: true,
             shared_replies: None,
             requests: Arc::default(),
             open_request: None,
@@ -349,6 +353,16 @@ impl LiveSession {
         let mut draft = self.draft();
         let result = f(&mut draft);
         self.commit_or_report(draft);
+        result
+    }
+
+    /// Drafts the loop's startup settings with `f` and commits them. A root with no turns holds
+    /// them in memory only, and a follower that attached before the loop began already shows what
+    /// they say (the configured model), so it is not asked to attach again for them.
+    pub(crate) fn change_at_startup<R>(&mut self, f: impl FnOnce(&mut SessionDraft) -> R) -> R {
+        self.announce_unwritten = false;
+        let result = self.change(f);
+        self.announce_unwritten = true;
         result
     }
 
@@ -471,10 +485,20 @@ impl LiveSession {
         if self.session.is_root_without_turns() {
             // A root with no turns has no log, as today's record: one that held turns keeps its
             // log only while Pending Restorations remain, and none is created for it.
+            let had_log = self.log().is_some();
             if self.session.pending_restorations().is_empty() {
                 self.delete_log()?;
             }
             if self.log().is_none() {
+                // No line carries the change, so followers must attach again for a Snapshot that
+                // holds it. Deleting a log already did that. Only a root's Feed is closed here,
+                // never a child's: a closed child Feed means the child ended.
+                let durable = events
+                    .iter()
+                    .any(|event| !matches!(event, SessionEvent::Rejected { .. }));
+                if durable && self.announce_unwritten && !had_log && !before.same(&self.session) {
+                    self.restart_followers();
+                }
                 return Ok(nothing(None));
             }
         }
@@ -604,14 +628,15 @@ impl LiveSession {
         self.write_failure_reported = false;
         self.log_generation += 1;
         self.write_failure.send_replace(None);
-        // Followers of the log left behind must attach again.
-        self.restart_followers();
         let mut fresh = Session::with_settings(settings);
         let mut live = self.session.live().clone();
         live.reset_for_new_session();
         *fresh.live_mut() = live;
-        let before = std::mem::replace(&mut self.session, fresh);
-        self.publish_if_changed(&before);
+        self.session = fresh;
+        // Followers of the log left behind must attach again. The fresh Session is in place
+        // first: `restart_followers` brings the feed's start state up to it under the feed lock,
+        // so a Follower that re-attaches at once is given the fresh Session, never the old one.
+        self.restart_followers();
         if let Some(delivery) = delivery {
             delivery();
         }

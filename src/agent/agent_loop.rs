@@ -316,7 +316,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         || Scheduler::with_limits(tool_limits.concurrent_tools, &tool_limits),
         |admission| Scheduler::with_shared_admission_and_limits(admission, &tool_limits),
     );
-    live.change(|draft| {
+    live.change_at_startup(|draft| {
         draft.replace_settings(choice.settings().clone());
         draft.emit(LiveChange::Mode(choice.mode().id().to_string()));
     });
