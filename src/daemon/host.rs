@@ -182,8 +182,8 @@ pub(crate) struct Root {
     max_children: usize,
     config: ConfigFollow,
     models: ModelCatalog,
-    /// How the root's loop closes itself; the daemon's registry sets it, the in-process build
-    /// has none.
+    /// How the root's loop closes itself; the daemon's registry sets it; a root spawned
+    /// outside the registry (host tests) has none.
     pub(crate) close: Option<RootClose>,
 }
 

@@ -14,9 +14,9 @@ use crate::ui::views::Activity;
 enum LocalBuiltin {
     Picker(PickerRequest),
     Permissions,
-    /// Daemon build only: stops the Daemon, so the Client starts one from its own binary.
+    /// Stops the Daemon, so the Client starts one from its own binary.
     Restart,
-    /// Daemon build only: stops the Daemon and quits.
+    /// Stops the Daemon and quits.
     Exit,
 }
 

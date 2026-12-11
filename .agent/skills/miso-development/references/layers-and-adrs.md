@@ -26,7 +26,7 @@ Read the ADR itself before changing the area. One line each:
 | 0008-event-driven-layered-architecture | Layered UI / Agent / Provider; Agent actor owns Session. |
 | 0009-native-scrollback-inline-viewport | Inline Viewport plus Native Scrollback. |
 | 0010-stateless-provider-calls | Every provider request carries the whole projection. |
-| 0011-session-as-persistent-shared-state | Session is persistent immutable data on a `watch` channel; it changes only by Session Events, saved in an append-only Session Log (amended). |
+| 0011-session-as-persistent-shared-state | Session is persistent immutable data; it changes only by Session Events, saved in an append-only Session Log (amended). |
 | 0012-change-detection-by-structural-sharing | Copy-on-write plus `Same` by pointer; no-ops publish nothing. |
 | 0013-lazy-typed-views-over-the-published-session | Typed props from O(1) selectors, `Same`-gated; the frame tick replaces the wake (amended). |
 | 0014-react-style-components-stores-and-a-frame-tick | tuirealm components with local state, Agent and UI Stores, a 16 ms frame tick with named steps. |
