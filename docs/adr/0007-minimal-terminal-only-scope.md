@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Amended by [ADR-0015](0015-agent-daemon-and-client-protocol.md) once implemented: Miso ships a terminal client, and the Agent daemon makes other clients, including graphical ones, possible but not promised. The rest stands.
+Accepted. Amended by [ADR-0015](0015-agent-daemon-and-client-protocol.md): Miso ships a terminal client, and the Agent daemon makes other clients, including graphical ones, possible but not promised. The rest stands.
 
 ## Context
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Supersedes the `AgentEvent` contract of [ADR-0008](0008-event-driven-layered-architecture.md) and amends the approval-durability sentence of [ADR-0001](0001-approved-unsandboxed-shell-execution.md). Amended by [ADR-0012](0012-change-detection-by-structural-sharing.md): the Session publishes only when it changed, and a turnless root's existing record may hold Pending Restorations. [ADR-0015](0015-agent-daemon-and-client-protocol.md) will supersede the UI reading the published Session once implemented. The Live Session stands. Amended on 2026-11-16 by the Session Log (see Amendment below): a Session changes only by Session Events, and an append-only Session Log replaces the whole-file record and the saver.
+Accepted. Supersedes the `AgentEvent` contract of [ADR-0008](0008-event-driven-layered-architecture.md) and amends the approval-durability sentence of [ADR-0001](0001-approved-unsandboxed-shell-execution.md). Amended by [ADR-0012](0012-change-detection-by-structural-sharing.md): the Session publishes only when it changed, and a turnless root's existing record may hold Pending Restorations. The UI reading the published Session is superseded by [ADR-0015](0015-agent-daemon-and-client-protocol.md) (2026-12-11): the `watch` is gone, and Clients follow the Session's Feed into a Replica. The Live Session stands. Amended on 2026-11-16 by the Session Log (see Amendment below): a Session changes only by Session Events, and an append-only Session Log replaces the whole-file record and the saver.
 
 ## Context
 
