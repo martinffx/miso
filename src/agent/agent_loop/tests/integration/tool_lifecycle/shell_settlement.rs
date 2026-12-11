@@ -354,7 +354,7 @@ async fn interrupted_shell_call_persists_partial_output_without_continuation() {
         Some(ToolItemStatus::Interrupted)
     );
     flush_store(&store).await;
-    let (restored_runtime, _view) =
+    let restored_runtime =
         LiveSession::start_mode(store, StartupSessionMode::Resume(session.id())).unwrap();
     let restored = published_on(&restored_runtime.feed_handle());
     assert_eq!(

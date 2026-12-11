@@ -38,7 +38,7 @@ impl ShellTestAgent {
         skills: Arc<crate::skills::SkillCatalog>,
     ) -> Self {
         let observations = ProviderObservations::default();
-        let (runtime, _view) = LiveSession::start_mode(store.clone(), mode).unwrap();
+        let runtime = LiveSession::start_mode(store.clone(), mode).unwrap();
         let (commands, command_rx) = root_channel(runtime.session().id());
         track_flush(store, &runtime);
         let feed = runtime.feed_handle();

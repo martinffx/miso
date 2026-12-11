@@ -151,7 +151,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     flush_store(&store).await;
     let persisted = store.read(session.id()).unwrap();
     flush_store(&store).await;
-    let (restored_runtime, _view) =
+    let restored_runtime =
         LiveSession::start_mode(store, StartupSessionMode::Resume(session.id())).unwrap();
     let restored = published_on(&restored_runtime.feed_handle());
     let persisted_tool = &provider_tool_items(&persisted.session.turns()[1])[0];

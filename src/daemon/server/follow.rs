@@ -348,8 +348,7 @@ mod tests {
     async fn a_follower_gets_closed_when_the_roots_feed_ends() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
-        let (mut live, _view) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let mut live = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let attachment = live.attach(None).await.unwrap();
         let root = attachment.session_id;
         let mut follow = Follow::new(root, ChildFeeds::default(), store);
@@ -419,7 +418,7 @@ mod tests {
             ),
         );
         let child = session.id();
-        let (live, _view) = LiveSession::start_child(store.clone(), session).unwrap();
+        let live = LiveSession::start_child(store.clone(), session).unwrap();
         let feed = live.feed_handle();
         // A closed Live Session has released its flusher, so its feed can no longer read lines,
         // while its log stays readable on disk.

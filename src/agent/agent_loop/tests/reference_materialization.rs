@@ -18,9 +18,8 @@ fn seeded_root(workspace: &std::path::Path) -> (tempfile::TempDir, SessionStore,
         state.path().to_path_buf(),
         Project::from_cwd(workspace).unwrap(),
     );
-    let (_runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let session = session_view.observe();
+    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let session = runtime.session().clone();
     let id = session.id();
     seed(&store, &session);
     (state, store, id)
@@ -33,9 +32,8 @@ fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
         state.path().to_path_buf(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (_runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
+    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = runtime.session().clone();
     let turn_id = apply_decider(&mut session, |s| {
         s.create_pending_user_turn(UserMessage::new("first"))
     })
@@ -46,9 +44,10 @@ fn checkpointed_append_cannot_recover_as_ready_before_reading_new_reference() {
     let session = draft.into_parts().0;
     seed(&store, &session);
 
-    let (_, recovered_view) =
-        LiveSession::start_mode(store, StartupSessionMode::Resume(session.id())).unwrap();
-    let recovered = recovered_view.observe();
+    let recovered = LiveSession::start_mode(store, StartupSessionMode::Resume(session.id()))
+        .unwrap()
+        .session()
+        .clone();
     assert!(
         !recovered.has_ready_user_turn(),
         "unread references must not be provider eligible"
@@ -236,9 +235,8 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
         state.path().to_path_buf(),
         Project::from_cwd(workspace.path()).unwrap(),
     );
-    let (_runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
+    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = runtime.session().clone();
     let turn_id = apply_decider(&mut session, |s| {
         s.create_pending_user_turn(UserMessage::new("@first.txt"))
     })

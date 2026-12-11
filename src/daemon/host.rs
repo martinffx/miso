@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use crate::agent::agent_loop::RootClose;
 use crate::agent::agent_loop::{LoopConfig, LoopWiring, agent_task_with_subagents};
 use crate::agent::config_owner::{ConfigFollow, ConfigOwner};
-use crate::agent::live_session::{LiveSession, SessionView};
+use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::types::{CallSettings, LiveChange};
@@ -120,7 +120,7 @@ impl Host {
         provider: Arc<ActiveProvider>,
     ) -> io::Result<Root> {
         let (session_store, target, context) = startup.into_parts();
-        let (mut live_session, view) =
+        let mut live_session =
             LiveSession::start(session_store, target.session).map_err(map_live_session_error)?;
         let mut config = self.config_owner.follow();
         // The Session the loop starts from: its settings (the model is set before the log's
@@ -145,7 +145,6 @@ impl Host {
             providers: self.providers.clone(),
             initial_settings: settings,
             live_session,
-            view,
             prompt_modes: self.prompt_modes.clone(),
             initial_mode_id: saved.mode.clone(),
             context,
@@ -168,8 +167,6 @@ pub(crate) struct Root {
     providers: ProviderPool,
     initial_settings: CallSettings,
     pub(crate) live_session: LiveSession,
-    /// What the UI reads: the Session `live_session` publishes.
-    view: SessionView,
     prompt_modes: PromptModeRegistry,
     initial_mode_id: String,
     /// The Workspace Root, Instruction Set, Skill Catalog and Agent Catalog the Session runs in.
@@ -204,15 +201,13 @@ impl Root {
         )
     }
 
-    /// Starts the Agent loop and hands back what the UI reads. The Agent keeps no view of its
-    /// own: it exits once the UI drops this one.
+    /// Starts the Agent loop and hands back its task.
     pub(crate) fn spawn(
         self,
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
-    ) -> (SessionView, JoinHandle<Result<(), AgentError>>) {
+    ) -> JoinHandle<Result<(), AgentError>> {
         let registry = self.tool_registry();
-        let view = self.view;
-        let handle = tokio::spawn(async move {
+        tokio::spawn(async move {
             let registry = registry?;
             let mut wiring = LoopWiring::default();
             wiring.config = Some(self.config);
@@ -245,8 +240,7 @@ impl Root {
                 self.rule_writer,
             )
             .await
-        });
-        (view, handle)
+        })
     }
 }
 

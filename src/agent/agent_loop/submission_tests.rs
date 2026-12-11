@@ -2,6 +2,7 @@
 use super::harness::{ChannelProvider, LoopHarness, RootCommands, root_channel};
 use super::provider_switch_tests::{answer, submit};
 use super::*;
+use crate::agent::agent_loop::harness::follower::Follower;
 use crate::agent::protocol::Outcome;
 use crate::agent::types::Turn;
 use crate::agent::types::event::Rejection;
@@ -265,8 +266,8 @@ struct Forwarded {
     store: crate::session_store::SessionStore,
     root: uuid::Uuid,
     commands: RootCommands,
-    /// The root Session as the UI reads it.
-    view: crate::agent::live_session::SessionView,
+    /// The root Session as a Client sees it.
+    view: Follower,
     flush: crate::agent::live_session::FlushHandle,
 }
 
@@ -277,12 +278,10 @@ fn forwarded_root<P: Provider + Send + Sync + 'static>(provider: P) -> Forwarded
         dir.path().into(),
         crate::project::Project::from_cwd(dir.path()).unwrap(),
     );
-    let (runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let view = session_view.clone();
+    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let view = Follower::attach(runtime.feed_handle());
     let flush = runtime.flush_handle();
-    let session = session_view.observe();
-    let root = session.id();
+    let root = runtime.session().id();
     let (commands, input) = root_channel(runtime.session().id());
     tokio::spawn(async move {
         let _ = run_agent_loop(LoopConfig::new(
@@ -328,8 +327,7 @@ async fn assert_clear_acknowledged_under_new_root(forwarded: &mut Forwarded, old
         answer(sent).await,
         Ok(Outcome::NewSession { session_id: None })
     );
-    assert!(forwarded.view.wait_for(|s| s.id() != old).await);
-    let fresh = forwarded.view.observe();
+    let fresh = forwarded.view.session_until(|s| s.id() != old).await;
     assert_ne!(fresh.id(), old);
     assert!(fresh.turns().is_empty());
 }
@@ -355,7 +353,7 @@ async fn clear_while_idle_starts_a_session_and_is_acknowledged_by_the_new_root()
         .unwrap();
     forwarded
         .view
-        .wait_for(|s| {
+        .session_until(|s| {
             matches!(s.turns().get(1).map(|turn| &**turn), Some(Turn::Assistant(t)) if t.status() == crate::agent::types::TurnStatus::Finalized)
         })
         .await;
@@ -381,7 +379,7 @@ async fn clear_while_streaming_interrupts_persists_and_is_acknowledged_by_the_ne
     stream
         .send(ProviderEvent::TextDelta("partial".into()))
         .unwrap();
-    forwarded.view.wait_for(|s| s.turns().len() == 2).await;
+    forwarded.view.session_until(|s| s.turns().len() == 2).await;
 
     let old = forwarded.root;
     assert_clear_acknowledged_under_new_root(&mut forwarded, old).await;

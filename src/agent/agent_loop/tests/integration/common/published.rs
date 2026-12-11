@@ -181,7 +181,7 @@ pub(crate) fn start_runtime(
     store: SessionStore,
     mode: StartupSessionMode,
 ) -> (LiveSession, Session) {
-    let (runtime, _view) = LiveSession::start_mode(store.clone(), mode).unwrap();
+    let runtime = LiveSession::start_mode(store.clone(), mode).unwrap();
     track_flush(&store, &runtime);
     remember_feed(runtime.feed_handle());
     let session = last_published();
@@ -191,7 +191,7 @@ pub(crate) fn start_runtime(
 /// Starts a Live Session whose Session is `session`, as built, with no recovery: its log is
 /// created by the first commit, with `Created` carrying `session`.
 pub(crate) fn start_runtime_with_session(store: SessionStore, session: Session) -> LiveSession {
-    let (runtime, _view) = LiveSession::start_with_session(store.clone(), session);
+    let runtime = LiveSession::start_with_session(store.clone(), session);
     track_flush(&store, &runtime);
     remember_feed(runtime.feed_handle());
     runtime

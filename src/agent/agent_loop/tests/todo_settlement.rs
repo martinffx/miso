@@ -91,9 +91,8 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
+    let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = runtime.session().clone();
     let id = running_todo(&mut session, "first");
     let expected = todo_snapshot("Keep the complete text", "in_progress");
     let mut work = Work::new(Scheduler::new(), runtime.session());
@@ -114,7 +113,7 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
         stored.provider_tool_item(id).unwrap().result(),
         session.provider_tool_item(id).unwrap().result()
     );
-    assert_eq!(session_view.observe().todos(), stored.todos());
+    assert_eq!(runtime.session().clone().todos(), stored.todos());
     assert!(work.may_start(&session));
     let before = session.clone();
     finish_todo(
@@ -137,9 +136,8 @@ async fn todo_settlement_validates_success_and_preserves_state_for_other_outcome
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, session_view) =
-        LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
+    let mut runtime = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let mut session = runtime.session().clone();
     apply_decider(&mut session, |s| {
         s.replace_todos(
             serde_json::from_value(todo_snapshot("previous", "todo")["todos"].clone()).unwrap(),
@@ -194,9 +192,8 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session = session_view.observe();
+    let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = runtime.session().clone();
     let mut work = Work::new(Scheduler::new(), runtime.session());
     let first = running_todo(&mut session, "first");
     let second = running_todo(&mut session, "second");
@@ -281,9 +278,8 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
             state.path().into(),
             Project::from_cwd(state.path()).unwrap(),
         );
-        let (mut runtime, session_view) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-        let mut session = session_view.observe();
+        let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let mut session = runtime.session().clone();
         let original_id = session.id();
         // The scheduler must perform the pending -> running transition itself.
         let id = pending_todo(&mut session, "drained");

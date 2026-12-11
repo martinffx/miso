@@ -13,18 +13,23 @@ async fn a_follower_holds_the_latest_session_after_a_burst() {
     assert_eq!(observed, *live.session());
 }
 
-#[test]
-fn a_real_change_publishes_exactly_once() {
+#[tokio::test]
+async fn a_real_change_publishes_exactly_once() {
     let (_dir, mut live) = new_live();
-    let mut woken = subscribe(&live);
+    // A root with no turns has no log, so its changes reach no Feed: give it one.
+    live.change(|draft| add_finished_user_turn(draft, "hello"));
+    let mut follower = Follower::attach(&live).await;
     let before = live.session().clone();
     live.change(|draft| {
         draft.set_model("openai/a/b".parse().unwrap());
         draft.set_model("openai/c/d".parse().unwrap());
     });
-    assert!(woken.has_changed().unwrap());
-    woken.borrow_and_update();
-    assert!(!woken.has_changed().unwrap(), "one publish per update call");
+    let sent = follower.catch_up();
+    assert!(
+        matches!(sent.as_slice(), [SessionUpdate::Committed(_)]),
+        "one publish per update call: {sent:?}"
+    );
+    assert!(follower.catch_up().is_empty(), "nothing more follows");
     let after = live.session().clone();
     assert!(!before.same(&after));
     assert_eq!(after.settings().model.model(), "c/d");
@@ -127,7 +132,7 @@ fn start_child_creates_and_persists_the_child_record() {
     let store = SessionStore::for_test(dir.path().into(), project());
     let parent = Uuid::new_v4();
     let child = delegated(Session::default(), parent);
-    let (live, _) = LiveSession::start_child(store.clone(), child.clone()).unwrap();
+    let live = LiveSession::start_child(store.clone(), child.clone()).unwrap();
     assert_eq!(store.read_child(parent, child.id()).unwrap().session, child);
     assert_eq!(live.session(), &child);
 }
@@ -135,15 +140,19 @@ fn start_child_creates_and_persists_the_child_record() {
 #[tokio::test]
 async fn begin_new_session_publishes_the_fresh_session() {
     let (_dir, mut live) = new_live();
-    let woken = subscribe(&live);
+    let mut old = Follower::attach(&live).await;
     let old_id = live.session().id();
     let fresh = live
         .begin_new_session(CallSettings::with_model(
             "openai/custom/model".parse().unwrap(),
         ))
         .await;
-    assert!(woken.has_changed().unwrap());
-    let observed = woken.borrow().clone();
+    // The followers of the Session left see their Feed end, and a Client that attaches again is
+    // served the fresh Session.
+    assert!(old.attached.recv().await.unwrap().is_none());
+    let mut next = Follower::attach(&live).await;
+    let observed = next.session().clone();
     assert_ne!(observed.id(), old_id);
     assert_eq!(observed.id(), fresh.id());
+    assert_eq!(observed, fresh);
 }

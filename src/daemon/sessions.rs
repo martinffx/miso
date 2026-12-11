@@ -3,8 +3,7 @@
 //! `open` joins a live root by id or starts one, and hands back an `Attached`. A root stays live
 //! while a Client is attached or work is executing. The root's loop decides when neither holds it,
 //! because only the loop sees all of its own state, and then asks the registry to confirm under
-//! the registry's lock that no Client has joined. The registry keeps one `SessionView` per root
-//! until its loop has ended: the loop shuts down when every view is dropped.
+//! the registry's lock that no Client has joined.
 //!
 //! A root goes Starting or Live, then Closing, then gone. Each change of state is made under one
 //! lock that is never held across an await, and a slot that is Starting or Closing carries a
@@ -24,7 +23,7 @@ use uuid::Uuid;
 use super::host::Host;
 use crate::agent::agent_loop::RootClose;
 use crate::agent::live_session::attach::FeedHandle;
-use crate::agent::live_session::{LiveSessionError, SessionView, StartupSessionMode};
+use crate::agent::live_session::{LiveSessionError, StartupSessionMode};
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::types::CallSettings;
 use crate::project::{ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths};
@@ -265,8 +264,8 @@ impl SessionRegistry {
             Box::new(move || roots.begin_close(&live, 0))
         };
         root.close = Some(RootClose::new(live.clients.subscribe(), handshake));
-        let (view, handle) = root.spawn(command_rx);
-        tokio::spawn(watch_root(roots, live, view, handle));
+        let handle = root.spawn(command_rx);
+        tokio::spawn(watch_root(roots, live, handle));
         Ok(seat)
     }
 }
@@ -491,12 +490,11 @@ async fn wait(mut done: watch::Receiver<()>) {
     let _ = done.changed().await;
 }
 
-/// Holds a root until its loop has ended, then lets it go. Owns the view that keeps the loop's
-/// Live Session open; the loop decides for itself when it is done.
+/// Holds a root until its loop has ended, then lets it go. The loop decides for itself when it
+/// is done.
 async fn watch_root(
     roots: Arc<Roots>,
     root: Arc<LiveRoot>,
-    _view: SessionView,
     handle: JoinHandle<Result<(), AgentError>>,
 ) {
     report(handle.await);

@@ -52,15 +52,16 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (fresh, view) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-        let session = view.observe();
+        let fresh = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let mut view = Follower::attach(fresh.feed_handle());
+        let session = view.session();
         let root = session.id();
         seed(&store, &session);
         drop((fresh, view));
         // The stored root's log is opened for appending, not made again.
-        let (runtime, mut session_view) =
+        let runtime =
             LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(root)).unwrap();
+        let mut session_view = Follower::attach(runtime.feed_handle());
         let flush = runtime.flush_handle();
         let catalog = Arc::new(AgentCatalog::default());
         let factory_store = store.clone();
@@ -127,7 +128,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         seed(&store, &child);
         if scenario == "cancel" {
             commands
-                .send(cancel_latest(&session_view.observe()))
+                .send(cancel_latest(&session_view.session()))
                 .unwrap();
         }
         if scenario == "switch" {
@@ -162,7 +163,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             );
             commands
                 .send_to(
-                    session_view.observe().id(),
+                    session_view.session().id(),
                     Action::SubmitComposer {
                         submission_id: uuid::Uuid::new_v4(),
                         text: "new root".into(),
@@ -266,12 +267,23 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                 .session
                 .has_submitting_child_results()
         );
+        // The model is a runtime setting the Feed does not carry, so the loop's reply to the
+        // request is the barrier: it handled the switch after the delivery attempt began.
+        let (reply, barrier) = crate::agent::protocol::ReplySender::channel();
         commands
-            .send(Action::SetModel("openai/delivery-barrier".parse().unwrap()))
+            .send_command(Command::Request {
+                request_id: uuid::Uuid::new_v4(),
+                session_id: root,
+                reply,
+                action: Action::SetModel("openai/delivery-barrier".parse().unwrap()),
+            })
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), barrier)
+            .await
+            .expect("the loop answers the model switch")
             .unwrap();
         next_delivery_event(&mut session_view, |session| {
-            session.settings().model.model() == "delivery-barrier"
-                && session.has_submitting_child_results()
+            session.has_submitting_child_results()
         })
         .await;
         drop(stream); // No first provider event: retain delivery without retrying.
@@ -341,9 +353,9 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
 async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, mut session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let session = session_view.observe();
+    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session_view = Follower::attach(runtime.feed_handle());
+    let session = session_view.session();
     let root = session.id();
     let factory_store = store.clone();
     let mut children = RootSubagents::new(
@@ -448,14 +460,12 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
             result: Ok(child),
         })
         .unwrap();
-    assert!(
-        tokio::time::timeout(
+    session_view
+        .session_until_within(
             std::time::Duration::from_secs(2),
-            session_view.wait_for(Session::has_pending_child_results),
+            Session::has_pending_child_results,
         )
-        .await
-        .unwrap()
-    );
+        .await;
     flush.flush().await.unwrap();
     assert!(
         store

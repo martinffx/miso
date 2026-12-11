@@ -286,7 +286,7 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
             response: "done".into(),
         },
     );
-    let (runtime, _) = LiveSession::start_child(store.clone(), child.clone()).unwrap();
+    let runtime = LiveSession::start_child(store.clone(), child.clone()).unwrap();
     let catalog = Arc::new(AgentCatalog::default());
     let children = RootSubagents::new(
         child.id(),
@@ -359,9 +359,9 @@ async fn child_launch_records_the_provider_it_was_asked_for() {
 async fn new_session_with_a_dead_coordinator_publishes_the_error_and_fails_the_loop() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let session = session_view.observe();
+    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session_view = Follower::attach(runtime.feed_handle());
+    let session = session_view.session();
     let root = session.id();
     let catalog = Arc::new(AgentCatalog::default());
     let children = RootSubagents::new(
@@ -421,7 +421,7 @@ async fn new_session_with_a_dead_coordinator_publishes_the_error_and_fails_the_l
     .expect("the loop ends");
 
     assert!(matches!(&result, Err(AgentError::Other(message)) if message.contains("closed")));
-    let published = session_view.observe();
+    let published = session_view.session();
     assert_eq!(published.id(), root, "no new Session began");
     assert!(
         matches!(published.live().error().map(|e| &**e), Some(AgentError::Other(message)) if message.contains("closed")),
