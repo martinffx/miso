@@ -26,7 +26,7 @@ pub(crate) enum LiveChange {
         failures: Vec<PreparationFailure>,
     },
     /// A child started: its own feed follows. Root only. A follower learns of the child from
-    /// this; the in-process build lists it through the root's `children`, so applying it changes
+    /// this; the Live Session lists it through the root's `children`, so applying it changes
     /// nothing.
     ChildStarted {
         session_id: Uuid,

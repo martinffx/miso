@@ -15,14 +15,20 @@ use uuid::Uuid;
 /// How often a child that has no Feed yet is looked for again.
 const CHILD_POLL: std::time::Duration = std::time::Duration::from_millis(5);
 
+/// Whether the Feed can still send.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Link {
+    Following,
+    /// The Feed closed and attaching again found the same Session behind a Feed that is closed:
+    /// nothing more will arrive.
+    Ended,
+}
+
 pub(in crate::agent::agent_loop) struct Follower {
     feed: FeedHandle,
     updates: Attachment,
     replica: Replica,
-    /// The Feed closed and attaching again found the same Session: nothing more will arrive.
-    ended: bool,
-    /// The last attach after a close found the same Session, and nothing has arrived since.
-    reattached_same: bool,
+    link: Link,
     /// The children the root announced, in launch order. A root's Feed carries only that a child
     /// started (its own Feed carries the child), so this is where a test learns a child's id.
     started: Vec<Uuid>,
@@ -39,8 +45,7 @@ impl Follower {
             feed,
             updates,
             replica,
-            ended: false,
-            reattached_same: false,
+            link: Link::Following,
             started: Vec::new(),
             child_feeds: std::collections::HashMap::new(),
         }
@@ -60,7 +65,7 @@ impl Follower {
         self.session_until_within(TIMEOUT, pred).await
     }
 
-    /// Like `session_until`, giving up when nothing arrives for `patience`.
+    /// Like `session_until`, giving up `patience` from now.
     pub(in crate::agent::agent_loop) async fn session_until_within(
         &mut self,
         patience: std::time::Duration,
@@ -73,7 +78,7 @@ impl Follower {
                 return self.replica.session().clone();
             }
             assert!(
-                !self.ended,
+                self.link == Link::Following,
                 "the Feed closed before the Session reached the expected state"
             );
             match tokio::time::timeout(
@@ -85,7 +90,7 @@ impl Follower {
                 Ok(step) => {
                     self.step(step);
                 }
-                Err(_) => panic!("published Session reached the expected state"),
+                Err(_) => panic!("timed out waiting for the Session to reach the expected state"),
             }
         }
     }
@@ -98,7 +103,7 @@ impl Follower {
                 return *id;
             }
             assert!(
-                !self.ended,
+                self.link == Link::Following,
                 "the Feed closed before {count} children started"
             );
             let step = tokio::time::timeout(TIMEOUT, self.updates.recv())
@@ -141,10 +146,11 @@ impl Follower {
         self.attach_child(id).await.session_until(pred).await
     }
 
-    /// Folds what the Feed already holds, without waiting.
+    /// Folds what the Feed already holds, without waiting. The read is exempt from tokio's
+    /// cooperative budget, which would otherwise cut the fold short and leave a partial Session.
     fn drain(&mut self) {
-        while !self.ended {
-            match self.updates.recv().now_or_never() {
+        while self.link == Link::Following {
+            match tokio::task::coop::unconstrained(self.updates.recv()).now_or_never() {
                 Some(step) => self.step(step),
                 None => break,
             }
@@ -154,7 +160,6 @@ impl Follower {
     fn step(&mut self, step: Result<Option<SessionUpdate>, Lagged>) {
         match step {
             Ok(Some(update)) => {
-                self.reattached_same = false;
                 if let SessionUpdate::Live {
                     change: LiveChange::ChildStarted { session_id, .. },
                     ..
@@ -168,26 +173,18 @@ impl Follower {
             }
             // A gap: only a Snapshot closes it.
             Err(Lagged(_)) => self.resync(),
-            // The Feed closed: a new Session (`/new`) is followed by attaching again. The same
-            // Session behind a Feed that is closed again has ended.
+            // The Feed closed: a new Session (`/new`) is followed by attaching again. A close can
+            // also be a turnless root's log deleted or `/clear`, which leaves a live Feed behind
+            // the same Session. Only a Feed that is closed again behind the same Session has
+            // ended.
             Ok(None) => {
-                // Always attach again: a close can be a turnless root's log deleted or `/clear`,
-                // and only the Session id says which. Closed twice behind the same Session is
-                // an end.
-                let closed_before = self.reattached_same;
-                self.look_again();
-                if closed_before && self.reattached_same {
-                    self.ended = true;
+                let before = self.updates.session_id;
+                self.resync();
+                if self.updates.session_id == before && self.updates.updates.is_closed() {
+                    self.link = Link::Ended;
                 }
             }
         }
-    }
-
-    /// Attaches again for a Snapshot and notes whether it shows the Session it replaces.
-    fn look_again(&mut self) {
-        let before = self.updates.session_id;
-        self.resync();
-        self.reattached_same = self.updates.session_id == before;
     }
 
     fn resync(&mut self) {
