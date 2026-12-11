@@ -1,7 +1,8 @@
 use super::harness::{HoldTool, LoopHarness, RootCommands, cancel_latest, root_channel, seed};
 use super::root_subagents::CoordinatorFactory;
 use super::*;
-use crate::agent::live_session::{SessionView, StartupSessionMode};
+use crate::agent::agent_loop::harness::follower::Follower;
+use crate::agent::live_session::StartupSessionMode;
 use crate::agent::projection::{PromptProjection, PromptTurn};
 use crate::agent::subagents::ChildEvent;
 use crate::agent::types::RunOutcome;
@@ -127,30 +128,20 @@ pub(super) fn terminal_child(parent: uuid::Uuid, outcome: RunOutcome) -> Session
     )
 }
 
-/// Waits until the root's published Session lists child `id` in its live state.
-async fn child_listed(view: &mut crate::agent::live_session::SessionView, id: uuid::Uuid) {
-    let listed = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        view.wait_for(|session| {
-            session
-                .live()
-                .children()
-                .iter()
-                .any(|(known, _)| *known == id)
-        }),
-    )
-    .await
-    .expect("the root lists the child");
-    assert!(listed);
+/// Waits until the root's followed Session holds the delegated result of child `id`: the root
+/// took the child's completion in.
+async fn child_listed(view: &mut Follower, id: uuid::Uuid) {
+    view.session_until_within(std::time::Duration::from_secs(3), |session| {
+        session.turns().iter().any(|turn| {
+            matches!(&**turn, crate::agent::types::Turn::DelegatedResult(result) if result.attribution().child_session_id == id)
+        })
+    })
+    .await;
 }
 
-async fn next_delivery_event(view: &mut SessionView, matches: impl FnMut(&Session) -> bool) {
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_secs(2), view.wait_for(matches))
-            .await
-            .expect("runtime reached expected boundary"),
-        "the Live Session ended before the expected boundary"
-    );
+async fn next_delivery_event(view: &mut Follower, matches: impl FnMut(&Session) -> bool) {
+    view.session_until_within(std::time::Duration::from_secs(2), matches)
+        .await;
 }
 
 struct UnusedProvider;

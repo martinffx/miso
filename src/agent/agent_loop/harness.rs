@@ -140,7 +140,7 @@ impl LoopHarness {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         Self::spawn_root(
             dir,
             store,
@@ -169,8 +169,7 @@ impl LoopHarness {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (mut runtime, _) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let state = openai_config_state(locks, &dir);
         runtime.change(|draft| draft.live_mut().set_config(Arc::new(state)));
         Self::spawn_root(
@@ -220,7 +219,7 @@ impl LoopHarness {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let settings = CallSettings {
             model,
             ..CallSettings::on_openai()
@@ -272,7 +271,7 @@ impl LoopHarness {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         Self::spawn_root(
             dir,
             store,
@@ -320,8 +319,7 @@ impl LoopHarness {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (mut runtime, _) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         // A root without turns has no log, so rule changes become durable only once the Session
         // holds one. Start from a Session that already does.
         runtime.change(|draft| {
@@ -365,8 +363,7 @@ impl LoopHarness {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (mut runtime, _) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         // The first durable commit opens the log, which the fault handle needs.
         runtime.change(|draft| crate::agent::live_session::add_turn(draft, "seed"));
         runtime.flush_blocking_for_test().unwrap();
@@ -431,7 +428,7 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
-        let (runtime, _) =
+        let runtime =
             LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(session_id)).unwrap();
         Self::spawn_root(
             dir,
@@ -609,7 +606,7 @@ impl LoopHarness {
             ),
         );
         let id = session.id();
-        let (runtime, _) = LiveSession::start_child(store.clone(), session).unwrap();
+        let runtime = LiveSession::start_child(store.clone(), session).unwrap();
         let flush = runtime.flush_handle();
         let feed = runtime.feed_handle();
         let mut registry = ToolRegistry::default();

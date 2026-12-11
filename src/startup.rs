@@ -153,7 +153,7 @@ mod tests {
     /// Starts the Live Session, makes it save once and returns its Session id.
     async fn create_session(f: &Fixture, launch: &Path) -> Uuid {
         let startup = start(f, launch, StartupSessionMode::New).unwrap();
-        let (mut live, _view) = LiveSession::start(startup.store, startup.target.session).unwrap();
+        let mut live = LiveSession::start(startup.store, startup.target.session).unwrap();
         live.change(|draft| add_turn(draft, "hello"));
         live.flush().await.unwrap();
         live.session().id()
@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(startup.context.origin.launch_directory(), f.a);
         assert_eq!(startup.store.origin(), &startup.context.origin);
         let store = startup.store.clone();
-        let (mut live, _view) = LiveSession::start(startup.store, startup.target.session).unwrap();
+        let mut live = LiveSession::start(startup.store, startup.target.session).unwrap();
         live.change(|draft| add_turn(draft, "again"));
         live.flush().await.unwrap();
 

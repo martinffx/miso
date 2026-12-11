@@ -10,7 +10,7 @@ fn a_panic_inside_a_change_never_commits_the_partial_change() {
     };
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
-    let (mut live, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut live = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     live.change(|draft| {
         draft
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("hello")))
@@ -126,7 +126,7 @@ async fn acknowledging_a_recovered_restoration_removes_the_turnless_log() {
     let record = record_for(session, Utc::now());
     seed_record(&store, &record);
 
-    let (mut live, _) =
+    let mut live =
         LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(record.id())).unwrap();
     let resumed = live.session().clone();
     assert!(resumed.turns().is_empty());
@@ -179,7 +179,7 @@ async fn an_in_memory_only_commit_keeps_a_recovered_log_until_its_restoration_is
     let record = record_for(session, Utc::now());
     seed_record(&store, &record);
 
-    let (mut live, _) =
+    let mut live =
         LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(record.id())).unwrap();
     live.change(|draft| draft.live_mut().set_mode("plan"));
     live.flush().await.unwrap();

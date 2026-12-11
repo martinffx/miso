@@ -60,8 +60,8 @@ pub(super) fn seeded_store() -> (tempfile::TempDir, SessionStore, uuid::Uuid) {
         state.path().to_path_buf(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (_runtime, view) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let session = view.observe();
+    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let session = runtime.session().clone();
     seed(&store, &session);
     (state, store, session.id())
 }
@@ -199,8 +199,7 @@ async fn a_rejection_on_disk_is_answered_again_after_reopening() {
     first_run.run_ended().await.unwrap();
     drop(first_run);
 
-    let (reopened, _view) =
-        LiveSession::start_mode(store, StartupSessionMode::Resume(session_id)).unwrap();
+    let reopened = LiveSession::start_mode(store, StartupSessionMode::Resume(session_id)).unwrap();
 
     assert_eq!(reopened.settled_reply(id), Some(rejected));
 }

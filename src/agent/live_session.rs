@@ -57,7 +57,6 @@ enum LogState {
 pub struct LiveSession {
     store: SessionStore,
     session: Session,
-    published: watch::Sender<Session>,
     /// The Session's log: a stored Session's is opened at start, a new one's by its first
     /// durable commit.
     log: LogState,
@@ -97,30 +96,8 @@ impl std::fmt::Debug for LiveSession {
     }
 }
 
-/// Read-only access to the Session a `LiveSession` publishes. Held by the UI.
-#[derive(Debug, Clone)]
-pub struct SessionView(watch::Receiver<Session>);
-
-impl SessionView {
-    /// The latest published Session. An O(1) clone.
-    pub fn observe(&self) -> Session {
-        self.0.borrow().clone()
-    }
-
-    /// Resolves once a published Session satisfies `pred` (true), or once the `LiveSession`
-    /// is gone without one doing so (false).
-    pub async fn wait_for(&mut self, pred: impl FnMut(&Session) -> bool) -> bool {
-        self.0.wait_for(pred).await.is_ok()
-    }
-
-    /// True once the owning `LiveSession` is gone.
-    pub fn is_closed(&self) -> bool {
-        self.0.has_changed().is_err()
-    }
-}
-
 /// A barrier on a `LiveSession`'s log that outlives moving the `LiveSession` into a loop. It
-/// follows whichever log is open, so it is not a `SessionView`.
+/// follows whichever log is open.
 #[derive(Clone)]
 pub(crate) struct FlushHandle {
     flusher: Arc<Mutex<Option<LogFlusher>>>,
@@ -229,7 +206,7 @@ impl LiveSession {
     pub(crate) fn start_mode(
         store: SessionStore,
         mode: StartupSessionMode,
-    ) -> Result<(Self, SessionView), LiveSessionError> {
+    ) -> Result<Self, LiveSessionError> {
         let (_origin, target) = Self::validate_startup(&store, mode)?;
         Self::start(store, target.session)
     }
@@ -238,10 +215,7 @@ impl LiveSession {
     /// taken) here, recovered, and the recovery committed before this returns; a new Session has
     /// no log until its first durable commit. The store's origin is the one every new log
     /// stamps, including after `/new`.
-    pub fn start(
-        store: SessionStore,
-        session: StartupSession,
-    ) -> Result<(Self, SessionView), LiveSessionError> {
+    pub fn start(store: SessionStore, session: StartupSession) -> Result<Self, LiveSessionError> {
         match session {
             StartupSession::New => Ok(Self::with_log(store, None, Session::default())),
             StartupSession::Stored(session_id) => start_stored(store, session_id),
@@ -251,16 +225,13 @@ impl LiveSession {
     /// Test support: starts a root Live Session holding `session` as built, with no recovery. It
     /// has no log until its first commit, whose `Created` then carries `session`.
     #[cfg(test)]
-    pub(crate) fn start_with_session(store: SessionStore, session: Session) -> (Self, SessionView) {
+    pub(crate) fn start_with_session(store: SessionStore, session: Session) -> Self {
         Self::with_log(store, None, session)
     }
 
     /// Starts a child's Live Session and writes its `Created` log, waiting until it is on disk,
     /// before returning: the parent gets its receipt only after.
-    pub fn start_child(
-        store: SessionStore,
-        session: Session,
-    ) -> Result<(Self, SessionView), LiveSessionError> {
+    pub fn start_child(store: SessionStore, session: Session) -> Result<Self, LiveSessionError> {
         let SessionKind::Delegated(metadata) = session.kind() else {
             return Err(SessionStoreError::Validation(
                 "only a delegated Session starts as a child".into(),
@@ -297,11 +268,7 @@ impl LiveSession {
         ))
     }
 
-    fn with_log(
-        store: SessionStore,
-        log: Option<SessionLog>,
-        session: Session,
-    ) -> (Self, SessionView) {
+    fn with_log(store: SessionStore, log: Option<SessionLog>, session: Session) -> Self {
         let (write_failure, _receiver) = watch::channel(None);
         Self::with_log_and_failure(store, log, session, write_failure)
     }
@@ -311,30 +278,25 @@ impl LiveSession {
         log: Option<SessionLog>,
         session: Session,
         write_failure: watch::Sender<Option<(u64, Uuid, String)>>,
-    ) -> (Self, SessionView) {
-        let (published, receiver) = watch::channel(session.clone());
+    ) -> Self {
         let flusher = Arc::new(Mutex::new(log.as_ref().and_then(|log| log.flusher().ok())));
         // A log passed in here was opened at generation 1 (see `start_child` and `start_stored`);
         // a Live Session with no log starts at 0 and increments on its first open.
         let log_generation = u64::from(log.is_some());
         let feed = attach::Feed::new(flusher.clone(), log.as_ref(), &session);
-        (
-            Self {
-                store,
-                session,
-                published,
-                log: log.map_or(LogState::Unopened, LogState::Open),
-                flusher,
-                write_failure,
-                log_generation,
-                write_failure_reported: false,
-                shared_replies: None,
-                requests: Arc::default(),
-                open_request: None,
-                feed,
-            },
-            SessionView(receiver),
-        )
+        Self {
+            store,
+            session,
+            log: log.map_or(LogState::Unopened, LogState::Open),
+            flusher,
+            write_failure,
+            log_generation,
+            write_failure_reported: false,
+            shared_replies: None,
+            requests: Arc::default(),
+            open_request: None,
+            feed,
+        }
     }
 
     /// The latest published Session.
@@ -467,7 +429,6 @@ impl LiveSession {
 
     fn publish_if_changed(&self, before: &Session) {
         if !before.same(&self.session) {
-            self.published.send_replace(self.session.clone());
             self.sync_feed();
         }
     }
@@ -803,10 +764,7 @@ fn amend_log(
     Ok(())
 }
 
-fn start_stored(
-    store: SessionStore,
-    session_id: Uuid,
-) -> Result<(LiveSession, SessionView), LiveSessionError> {
+fn start_stored(store: SessionStore, session_id: Uuid) -> Result<LiveSession, LiveSessionError> {
     let path = store.log_path(session_id);
     let (write_failure, _receiver) = watch::channel(None);
     let (mut log, session) = SessionLog::open_writer_with_failure(
@@ -837,14 +795,13 @@ fn start_stored(
     let settled = recover_children_in(&store, &mut draft)?;
     write_child_settlements(&store, session_id, settled)?;
     let requests = log.take_requests();
-    let (mut live, view) =
-        LiveSession::with_log_and_failure(store, Some(log), session, write_failure);
+    let mut live = LiveSession::with_log_and_failure(store, Some(log), session, write_failure);
     *lock(&live.requests) = requests
         .into_iter()
         .map(|(id, reply)| (id, Known::Settled(reply)))
         .collect();
     live.commit(draft)?;
-    Ok((live, view))
+    Ok(live)
 }
 
 /// Settles each unsettled child of the root `draft` (Interrupted, its open turns settled first),

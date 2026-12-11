@@ -50,14 +50,14 @@ fn a_turns_settled_changes_appear_as_lines_in_order_and_a_reopen_replays_them() 
         2,
         "each commit ends on its last line"
     );
-    let (live, _) = LiveSession::start_mode(store, StartupSessionMode::Resume(id)).unwrap();
+    let live = LiveSession::start_mode(store, StartupSessionMode::Resume(id)).unwrap();
     assert_eq!(live.session().durable_value().unwrap(), published);
 }
 
 #[tokio::test]
 async fn one_request_with_chained_steps_publishes_once() {
     let (_dir, mut live) = new_live();
-    let mut woken = subscribe(&live);
+    let mut follower = Follower::attach(&live).await;
 
     let mut draft = live.draft();
     add_finished_user_turn(&mut draft, "one");
@@ -65,9 +65,13 @@ async fn one_request_with_chained_steps_publishes_once() {
     draft.set_model("openai/a/b".parse().unwrap());
     live.commit(draft).unwrap();
 
-    assert!(woken.has_changed().unwrap());
-    woken.borrow_and_update();
-    assert!(!woken.has_changed().unwrap());
+    let sent = follower.catch_up();
+    assert!(
+        matches!(sent.as_slice(), [SessionUpdate::Committed(_)]),
+        "{sent:?}"
+    );
+    assert!(follower.catch_up().is_empty());
+    assert_eq!(follower.session().turns(), live.session().turns());
     assert_eq!(live.session().turns().len(), 2);
     live.flush().await.unwrap();
     let lines = log_lines(live.store(), live.session().id());
@@ -79,15 +83,15 @@ async fn one_request_with_chained_steps_publishes_once() {
     assert!(lines.last().unwrap().end);
 }
 
-#[test]
-fn a_commit_with_nothing_to_change_publishes_and_writes_nothing() {
+#[tokio::test]
+async fn a_commit_with_nothing_to_change_publishes_and_writes_nothing() {
     let (_dir, mut live) = new_live();
-    let woken = subscribe(&live);
+    let mut follower = Follower::attach(&live).await;
     let before = live.session().clone();
 
     live.commit(live.draft()).unwrap();
 
-    assert!(!woken.has_changed().unwrap());
+    assert!(follower.catch_up().is_empty());
     assert!(before.same(live.session()));
     assert!(jsonl_files(live.store()).is_empty());
 }
@@ -98,7 +102,7 @@ fn a_second_live_session_on_the_same_session_fails_locked() {
     let store = SessionStore::for_test(dir.path().into(), project());
     let root = finalized_session("first");
     seed(&store, &root);
-    let (_first, _) =
+    let _first =
         LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(root.id())).unwrap();
 
     let second = LiveSession::start_mode(store, StartupSessionMode::Resume(root.id()));
@@ -181,7 +185,7 @@ fn a_child_log_exists_before_start_child_returns() {
     let parent = Uuid::new_v4();
     let child = delegated(Session::default(), parent);
 
-    let (live, _) = LiveSession::start_child(store.clone(), child.clone()).unwrap();
+    let live = LiveSession::start_child(store.clone(), child.clone()).unwrap();
 
     // Read while the writer is still live: the first line is already on disk.
     assert_eq!(store.read_child(parent, child.id()).unwrap().session, child);
@@ -194,7 +198,7 @@ async fn a_childs_outcome_is_on_disk_after_flush_and_before_the_parent_imports_i
     let store = SessionStore::for_test(dir.path().into(), project());
     let parent = Uuid::new_v4();
     let child = delegated(Session::default(), parent);
-    let (mut live, _) = LiveSession::start_child(store.clone(), child.clone()).unwrap();
+    let mut live = LiveSession::start_child(store.clone(), child.clone()).unwrap();
 
     live.change(|draft| {
         draft
@@ -276,7 +280,7 @@ async fn a_crash_after_the_settled_lines_reopens_with_them_and_the_turn_interrup
     std::fs::copy(live.store().log_path(id), &target).unwrap();
     drop(live);
 
-    let (live, _) = LiveSession::start_mode(crashed_store, StartupSessionMode::Resume(id)).unwrap();
+    let live = LiveSession::start_mode(crashed_store, StartupSessionMode::Resume(id)).unwrap();
 
     let recovered = live.session().clone();
     assert_eq!(
@@ -404,7 +408,7 @@ fn a_child_whose_log_already_exists_is_refused() {
     let store = SessionStore::for_test(dir.path().into(), project());
     let parent = Uuid::new_v4();
     let child = delegated(Session::default(), parent);
-    let (first, _) = LiveSession::start_child(store.clone(), child.clone()).unwrap();
+    let first = LiveSession::start_child(store.clone(), child.clone()).unwrap();
     drop(first);
 
     let second = LiveSession::start_child(store.clone(), child.clone());

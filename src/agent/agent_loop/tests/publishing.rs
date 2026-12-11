@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::agent_loop::harness::follower::Follower;
 use crate::agent::types::ToolItemStatus;
 use crate::agent::types::Turn;
 use crate::agent::types::UserMessage;
@@ -17,8 +18,9 @@ async fn the_loop_start_publishes_the_initial_root_once_with_its_settings() {
         state.path().to_path_buf(),
         Project::from_cwd(workspace.path()).unwrap(),
     );
-    let (runtime, mut view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    let session = view.observe();
+    let runtime = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let mut view = Follower::attach(runtime.feed_handle());
+    let session = runtime.session().clone();
     let initial = session.clone();
     let id = session.id();
     let root = Arc::new(
@@ -60,14 +62,12 @@ async fn the_loop_start_publishes_the_initial_root_once_with_its_settings() {
 
     // No command is sent and the session has no turns, so only the loop start (its settings and
     // mode, one commit) can change it.
-    let held = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        view.wait_for(|session| !session.same(&initial)),
-    )
-    .await
-    .expect("the startup snapshot is published");
-    assert!(held);
-    assert_eq!(view.observe().id(), id);
+    let published = view
+        .session_until_within(std::time::Duration::from_secs(2), |session| {
+            *session != initial
+        })
+        .await;
+    assert_eq!(published.id(), id);
     task.abort();
 }
 
@@ -115,7 +115,8 @@ async fn each_streamed_delta_is_published_once() {
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let mut runtime = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let mut view = Follower::attach(runtime.feed_handle());
     runtime.change(|draft| {
         let id = draft
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("hi")))
@@ -133,9 +134,9 @@ async fn each_streamed_delta_is_published_once() {
             delta: "b".into(),
         },
     ] {
-        let before = view.observe();
+        let before = view.session();
         call.apply(&mut runtime, Some(event)).unwrap();
-        assert!(!before.same(&view.observe()), "the delta is published");
+        assert!(!before.same(&view.session()), "the delta is published");
     }
 }
 
@@ -148,7 +149,8 @@ async fn tool_argument_and_reasoning_text_deltas_under_the_limit_publish_nothing
         state.path().into(),
         Project::from_cwd(state.path()).unwrap(),
     );
-    let (mut runtime, view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let mut runtime = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let mut view = Follower::attach(runtime.feed_handle());
     runtime.change(|draft| {
         let id = draft
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("hi")))
@@ -168,7 +170,7 @@ async fn tool_argument_and_reasoning_text_deltas_under_the_limit_publish_nothing
         }),
     )
     .unwrap();
-    let published = view.observe();
+    let published = view.session();
     for event in [
         ProviderEvent::ToolCallArgumentsDelta {
             item_id: "shell-item".into(),
@@ -181,7 +183,7 @@ async fn tool_argument_and_reasoning_text_deltas_under_the_limit_publish_nothing
     ] {
         call.apply(&mut runtime, Some(event)).unwrap();
         assert!(
-            published.same(&view.observe()),
+            published.same(&view.session()),
             "a delta that changes nothing publishes nothing"
         );
     }

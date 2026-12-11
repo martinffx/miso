@@ -1,6 +1,7 @@
 use super::harness::{ChannelProvider, HoldTool, LoopHarness, root_channel};
 use super::tool_call_assembly::TOOL_CALL_LIMIT_ERROR;
 use super::*;
+use crate::agent::agent_loop::harness::follower::Follower;
 use crate::agent::protocol::Decision;
 use crate::agent::types::ToolItemStatus;
 use crate::agent::types::Turn;
@@ -97,8 +98,7 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
         );
         let mut session = Session::default();
         let parent = child_session(&mut session);
-        let (runtime, _session_view) =
-            LiveSession::start_child(store.clone(), session.clone()).unwrap();
+        let runtime = LiveSession::start_child(store.clone(), session.clone()).unwrap();
         let flush = runtime.flush_handle();
         let id = session.id();
         let prompts = Arc::new(Mutex::new(Vec::new()));
@@ -204,7 +204,8 @@ async fn child_tools_require_approval_then_continue_assignment() {
     );
     let mut session = Session::default();
     child_session(&mut session);
-    let (runtime, session_view) = LiveSession::start_child(store, session.clone()).unwrap();
+    let runtime = LiveSession::start_child(store, session.clone()).unwrap();
+    let mut session_view = Follower::attach(runtime.feed_handle());
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let provider = Scripted {
         events: Mutex::new(vec![
@@ -252,16 +253,11 @@ async fn child_tools_require_approval_then_continue_assignment() {
         crate::agent::shell_permissions::ShellPermissions::prompt_always(),
         None,
     ));
-    let mut view = session_view.clone();
-    assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            view.wait_for(|snapshot| !snapshot.awaiting_approvals().is_empty()),
-        )
-        .await
-        .unwrap()
-    );
-    let snapshot = view.observe();
+    let snapshot = session_view
+        .session_until_within(std::time::Duration::from_secs(2), |snapshot| {
+            !snapshot.awaiting_approvals().is_empty()
+        })
+        .await;
     let waiting = snapshot.awaiting_approvals();
     assert!(!dir.path().join("result").exists());
     assert_eq!(waiting.len(), 1);
@@ -305,7 +301,8 @@ async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
     );
     let mut session = Session::default();
     child_session(&mut session);
-    let (runtime, session_view) = LiveSession::start_child(store, session.clone()).unwrap();
+    let runtime = LiveSession::start_child(store, session.clone()).unwrap();
+    let mut session_view = Follower::attach(runtime.feed_handle());
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let provider = Scripted {
         events: Mutex::new(vec![
@@ -337,16 +334,11 @@ async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
         crate::agent::shell_permissions::ShellPermissions::prompt_always(),
         None,
     ));
-    let mut view = session_view.clone();
-    assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            view.wait_for(|snapshot| !snapshot.awaiting_approvals().is_empty()),
-        )
-        .await
-        .unwrap()
-    );
-    let snapshot = view.observe();
+    let snapshot = session_view
+        .session_until_within(std::time::Duration::from_secs(2), |snapshot| {
+            !snapshot.awaiting_approvals().is_empty()
+        })
+        .await;
     let waiting = snapshot.awaiting_approvals();
     commands
         .send(Action::ToolApproval {
@@ -396,8 +388,7 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
     );
     let mut session = Session::default();
     let parent = child_session(&mut session);
-    let (runtime, _session_view) =
-        LiveSession::start_child(store.clone(), session.clone()).unwrap();
+    let runtime = LiveSession::start_child(store.clone(), session.clone()).unwrap();
     let flush = runtime.flush_handle();
     let id = session.id();
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -502,23 +493,21 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
         );
         let mut session = Session::default();
         child_session(&mut session);
-        let (runtime, session_view) = LiveSession::start_child(store, session.clone()).unwrap();
+        let runtime = LiveSession::start_child(store, session.clone()).unwrap();
+        let mut watch = Follower::attach(runtime.feed_handle());
         let started = Arc::new(tokio::sync::Notify::new());
         let (commands, rx) = root_channel(runtime.session().id());
         let seen_text = started.clone();
-        let mut watch = session_view.clone();
         tokio::spawn(async move {
-            if watch
-                .wait_for(|session| {
+            watch
+                .session_until(|session| {
                     session.turns().iter().rev().find_map(|turn| match &**turn {
                         Turn::Assistant(turn) => Some(turn.response_text()),
                         _ => None,
                     }) == Some("partial".into())
                 })
-                .await
-            {
-                seen_text.notify_one();
-            }
+                .await;
+            seen_text.notify_one();
         });
         let task = tokio::spawn(child_task(
             rx,
@@ -564,7 +553,7 @@ async fn recovered_child_cannot_restart() {
     );
     let mut session = Session::default();
     child_session(&mut session);
-    let (mut runtime, _session_view) = LiveSession::start_child(store, session).unwrap();
+    let mut runtime = LiveSession::start_child(store, session).unwrap();
     runtime.change(|draft| {
         draft
             .apply_decider(|s| {
@@ -605,8 +594,7 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
     );
     let mut session = Session::default();
     let parent = child_session(&mut session);
-    let (runtime, _session_view) =
-        LiveSession::start_child(store.clone(), session.clone()).unwrap();
+    let runtime = LiveSession::start_child(store.clone(), session.clone()).unwrap();
     let flush = runtime.flush_handle();
     let id = session.id();
     let prompts = Arc::new(Mutex::new(Vec::new()));

@@ -66,8 +66,8 @@ async fn a_setting_with_no_config_loaded_is_rejected() {
     // Every harness root holds a config, so this loop is run directly on a Session without one.
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    let id = view.observe().id();
+    let runtime = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let id = runtime.session().id();
     let (commands, input) = mpsc::unbounded_channel();
     let run = tokio::spawn(run_agent_loop(LoopConfig::new(
         input,

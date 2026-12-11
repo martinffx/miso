@@ -34,9 +34,9 @@ impl Provider for ObservedChild {
 async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let session = session_view.observe();
+    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session_view = Follower::attach(runtime.feed_handle());
+    let session = session_view.session();
     let root = session.id();
     let catalog = Arc::new(AgentCatalog::default());
     let admission = crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap());
@@ -115,7 +115,7 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
         .await
         .unwrap();
     commands
-        .send(cancel_latest(&session_view.observe()))
+        .send(cancel_latest(&session_view.session()))
         .unwrap();
     let cancelled =
         tokio::time::timeout(std::time::Duration::from_secs(1), child_dropped.notified()).await;
@@ -136,7 +136,7 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
 async fn a_late_child_version_from_a_root_the_loop_has_left_is_not_listed() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (mut live, _view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let mut live = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     let first = live.session().id();
     let late = ChildEvent::Session {
         delegating_session_id: first,
@@ -171,7 +171,7 @@ async fn a_late_child_version_from_a_root_the_loop_has_left_is_not_listed() {
 async fn a_finished_child_is_listed_and_its_result_imported_exactly_once() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (mut live, _view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let mut live = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     let root = live.session().id();
     let child = terminal_child(
         root,
@@ -205,7 +205,7 @@ async fn a_finished_child_is_listed_and_its_result_imported_exactly_once() {
 struct RunningRoot {
     _dir: tempfile::TempDir,
     store: SessionStore,
-    session_view: crate::agent::live_session::SessionView,
+    session_view: Follower,
     root: uuid::Uuid,
     commands: RootCommands,
     child_tx: mpsc::UnboundedSender<ChildEvent>,
@@ -217,9 +217,9 @@ struct RunningRoot {
 fn start_delegating_root<P: Provider + Send + Sync + 'static>(provider: P) -> RunningRoot {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let session = session_view.observe();
+    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session_view = Follower::attach(runtime.feed_handle());
+    let session = session_view.session();
     let root = session.id();
     seed(&store, &session);
     let catalog = Arc::new(AgentCatalog::default());
@@ -228,6 +228,7 @@ fn start_delegating_root<P: Provider + Send + Sync + 'static>(provider: P) -> Ru
     let child_started = Arc::new(tokio::sync::Notify::new());
     let child_provider = Arc::new(ObservedChild(child_dropped.clone(), child_started.clone()));
     let factory_store = store.clone();
+    let child_feeds = runtime.feed_handle().children();
     let factory_catalog = catalog.clone();
     let factory_admission = admission.clone();
     let mut children = RootSubagents::new(
@@ -249,7 +250,7 @@ fn start_delegating_root<P: Provider + Send + Sync + 'static>(provider: P) -> Ru
                     let provider = provider.clone();
                     async move { Ok(provider) }
                 },
-                crate::agent::live_session::attach::ChildFeeds::default(),
+                child_feeds.clone(),
             )
         }),
     );
@@ -358,7 +359,7 @@ async fn cancel_arriving_with_a_child_completion_cancels_children_and_starts_no_
     let (finished_id, finished) = finished_child(root.root, &root.store, "answer");
     // Neither send yields, so both are ready the next time the loop selects.
     root.commands
-        .send(cancel_latest(&root.session_view.observe()))
+        .send(cancel_latest(&root.session_view.session()))
         .unwrap();
     root.child_tx.send(finished).unwrap();
 
@@ -368,7 +369,8 @@ async fn cancel_arriving_with_a_child_completion_cancels_children_and_starts_no_
     )
     .await
     .expect("the root cancelled its running child");
-    child_listed(&mut root.session_view, finished_id).await;
+    // The root took the completion in: a Client is told of the child it lists then.
+    assert_eq!(root.session_view.child_started(1).await, finished_id);
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -463,7 +465,7 @@ async fn message_arriving_with_a_child_completion_in_idle_starts_the_call_with_t
 async fn cancel_arriving_with_a_child_completion_in_idle_starts_no_call() {
     let calls = Arc::new(AtomicUsize::new(0));
     let (prompts, mut prompt_rx) = mpsc::unbounded_channel();
-    let root = start_delegating_root(IdleRoot(calls.clone(), prompts));
+    let mut root = start_delegating_root(IdleRoot(calls.clone(), prompts));
     tokio::time::timeout(
         std::time::Duration::from_secs(3),
         root.child_started.notified(),
@@ -476,7 +478,7 @@ async fn cancel_arriving_with_a_child_completion_in_idle_starts_no_call() {
     let (_, finished) = finished_child(root.root, &root.store, "child answer");
     // Neither send yields, so both are ready the next time the loop selects.
     root.commands
-        .send(cancel_latest(&root.session_view.observe()))
+        .send(cancel_latest(&root.session_view.session()))
         .unwrap();
     root.child_tx.send(finished).unwrap();
 

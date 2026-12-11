@@ -102,7 +102,7 @@ impl Follower {
     }
 
     /// Waits until the root has announced `count` children and returns the id of the last one.
-    pub(super) async fn child_started(&mut self, count: usize) -> Uuid {
+    pub(in crate::agent::agent_loop) async fn child_started(&mut self, count: usize) -> Uuid {
         loop {
             self.drain();
             if let Some(id) = self.started.get(count - 1) {
@@ -122,7 +122,7 @@ impl Follower {
     /// Attaches to child `id`'s own Feed now, waiting for the child to have one. The attachment
     /// outlives the child's removal from the root's `ChildFeeds`, so attach before the cause of
     /// the child finishing and wait on the result.
-    pub(super) async fn attach_child(&mut self, id: Uuid) -> Follower {
+    pub(in crate::agent::agent_loop) async fn attach_child(&mut self, id: Uuid) -> Follower {
         let feed = match self.child_feeds.get(&id) {
             Some(feed) => feed.clone(),
             None => {
@@ -144,7 +144,7 @@ impl Follower {
     }
 
     /// Waits until child `id`'s own Feed shows a Session that satisfies `pred` and returns it.
-    pub(super) async fn child_until(
+    pub(in crate::agent::agent_loop) async fn child_until(
         &mut self,
         id: Uuid,
         pred: impl FnMut(&Session) -> bool,
@@ -182,11 +182,14 @@ impl Follower {
             // The Feed closed: a new Session (`/new`) is followed by attaching again. The same
             // Session behind a Feed that is closed again has ended.
             Ok(None) => {
-                if self.reattached_same {
-                    self.ended = true;
-                    return;
-                }
+                // Always attach again: a close can be a turnless root's log deleted or `/clear`,
+                // and only the Session id says which. Closed twice behind the same Session is
+                // an end.
+                let closed_before = self.reattached_same;
                 self.look_again();
+                if closed_before && self.reattached_same {
+                    self.ended = true;
+                }
             }
         }
     }

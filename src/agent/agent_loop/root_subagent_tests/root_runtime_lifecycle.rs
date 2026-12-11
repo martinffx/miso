@@ -12,9 +12,9 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (runtime, mut session_view) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-        let session = session_view.observe();
+        let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let mut session_view = Follower::attach(runtime.feed_handle());
+        let session = session_view.session();
         let root = session.id();
         let catalog = Arc::new(AgentCatalog::default());
         let limits = ToolLimits {
@@ -53,6 +53,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         let (launched, mut launches) = mpsc::unbounded_channel();
         let child_provider = Arc::new(ChildProvider(launched));
         let factory_store = store.clone();
+        let child_feeds = runtime.feed_handle().children();
         let factory_catalog = catalog.clone();
         let factory_admission = admission.clone();
         let factory_limits = limits.clone();
@@ -76,7 +77,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                         let provider = child_provider.clone();
                         async move { Ok(provider) }
                     },
-                    crate::agent::live_session::attach::ChildFeeds::default(),
+                    child_feeds.clone(),
                 )
             }),
         );
@@ -148,7 +149,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 },
             )
             .unwrap();
-        child_listed(&mut session_view, child).await;
+        assert_eq!(session_view.child_started(1).await, child);
         assert!(
             store
                 .read_child(root, child)
@@ -161,40 +162,30 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 .is_none()
         );
         match action {
-            "cancel" => commands.send(cancel_latest(&session_view.observe())),
+            "cancel" => commands.send(cancel_latest(&session_view.session())),
             "new" => commands.send(Action::SubmitComposer {
                 submission_id: uuid::Uuid::new_v4(),
                 text: "/clear".into(),
             }),
             "shutdown" => commands.send_command(Command::Shutdown),
             _ => {
-                let snapshot = session_view.observe();
-                let (_, child_session) = snapshot
-                    .live()
-                    .children()
-                    .iter()
-                    .find(|(id, _)| *id == child)
-                    .unwrap();
-                commands.send_to(child, cancel_latest(child_session))
+                // The child's own Feed carries the child; the root's carries only its listing.
+                let child_session = session_view
+                    .child_until(child, |session| !session.turns().is_empty())
+                    .await;
+                commands.send_to(child, cancel_latest(&child_session))
             }
         }
         .unwrap();
         if action != "shutdown" {
             // Synchronize through a root snapshot after cancellation/transition, then shut down.
             if action != "targeted" {
-                assert!(
-                    tokio::time::timeout(
-                        std::time::Duration::from_secs(3),
-                        session_view.wait_for(|snapshot| {
-                            (action == "cancel"
-                                && snapshot.id() == root
-                                && !snapshot.is_in_flight())
-                                || (action == "new" && snapshot.id() != root)
-                        }),
-                    )
-                    .await
-                    .unwrap()
-                );
+                session_view
+                    .session_until_within(std::time::Duration::from_secs(3), |snapshot| {
+                        (action == "cancel" && snapshot.id() == root && !snapshot.is_in_flight())
+                            || (action == "new" && snapshot.id() != root)
+                    })
+                    .await;
             }
             commands.send_command(Command::Shutdown).unwrap();
         }
@@ -307,9 +298,9 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
 async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, mut session_view) =
-        LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let session = session_view.observe();
+    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session_view = Follower::attach(runtime.feed_handle());
+    let session = session_view.session();
     let root = session.id();
     let children = RootSubagents::new(
         root,
@@ -384,19 +375,16 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     // `Command::Shutdown` is biased ahead of the active stream in the loop's
     // select!, so sending it before the deltas are actually delivered would
     // preempt them. Wait for the finalized turn with the full text first.
-    tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        session_view.wait_for(|session| {
+    session_view
+        .session_until_within(std::time::Duration::from_secs(3), |session| {
             matches!(
                 session.turns().back().map(|turn| &**turn),
                 Some(Turn::Assistant(turn))
                     if turn.status() == crate::agent::types::TurnStatus::Finalized
                         && turn.response_text() == expected
             )
-        }),
-    )
-    .await
-    .expect("delta delivery must complete within the timeout");
+        })
+        .await;
     assert_eq!(
         launch_tools(),
         Some(launched_with),

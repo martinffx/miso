@@ -267,9 +267,8 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             state.path().to_path_buf(),
             Project::from_cwd(workspace.path()).unwrap(),
         );
-        let (_runtime, session_view) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-        let mut session = session_view.observe();
+        let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let mut session = runtime.session().clone();
         let text = "/review plain arguments";
         let message = UserMessage::with_skill(
             text,

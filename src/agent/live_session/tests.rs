@@ -165,7 +165,7 @@ fn user_turn_text(turn: &Turn) -> Option<String> {
 fn new_live() -> (tempfile::TempDir, LiveSession) {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), project());
-    let (live, _) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let live = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     (dir, live)
 }
 
@@ -216,11 +216,6 @@ impl Follower {
         self.catch_up();
         self.replica.session()
     }
-}
-
-/// Whether a subscriber registered now would be woken by a publish.
-fn subscribe(live: &LiveSession) -> watch::Receiver<Session> {
-    live.published.subscribe()
 }
 
 mod attach;

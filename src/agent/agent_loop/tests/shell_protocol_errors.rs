@@ -242,12 +242,13 @@ async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_sh
         // The loop releases the Session's log when it ends, so recovery can open it.
         harness.close_commands();
         let _ = harness.run_ended().await;
-        let (_, recovered) = LiveSession::start_mode(
+        let recovered = LiveSession::start_mode(
             harness.store.clone(),
             StartupSessionMode::Resume(harness.id),
         )
-        .unwrap();
-        let recovered = recovered.observe();
+        .unwrap()
+        .session()
+        .clone();
         assert_eq!(recovered.pending_restorations()[0].items, ["@context.txt"]);
         assert!(!recovered.has_ready_user_turn());
     }

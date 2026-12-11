@@ -43,7 +43,7 @@ impl Provider for CommittingChild {
 async fn a_root_does_not_close_while_a_childs_request_holds_commits() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (runtime, _view) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let root = runtime.session().id();
     let catalog = Arc::new(AgentCatalog::default());
     let spawner: Arc<Mutex<Option<SubagentHandle>>> = Arc::default();

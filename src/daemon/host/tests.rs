@@ -1,12 +1,57 @@
 use super::*;
 use crate::agent::live_session::StartupSessionMode;
+use crate::agent::live_session::attach::{Attachment, FeedHandle, Start};
 use crate::agent::protocol::Action;
+use crate::agent::replica::Replica;
+use crate::agent::types::Session;
 use crate::auth::SecretValue;
 use crate::config::Setting;
 use crate::project::{ClientEnv, UserPaths};
 use crate::provider::openai::OpenAiProvider;
 use std::path::Path;
 use std::time::Duration;
+
+/// A Client of a root: a Replica folded from the root's Feed, which is all a Client sees of it.
+struct Follower {
+    updates: Attachment,
+    replica: Replica,
+}
+
+impl Follower {
+    /// Attaches to `root`'s Feed now, so nothing the loop publishes after this is missed.
+    async fn attach(root: &Root) -> Self {
+        Self::attach_feed(&root.live_session.feed_handle()).await
+    }
+
+    /// Attaches to `feed` now: a Client that joins a root that may already be running.
+    async fn attach_feed(feed: &FeedHandle) -> Self {
+        let updates = feed.attach(None).await.unwrap();
+        let Start::Snapshot { seq, session } = &updates.start else {
+            unreachable!("a Feed attached with no seq starts from a Snapshot");
+        };
+        let replica = Replica::new(*seq, (**session).clone());
+        Self { updates, replica }
+    }
+
+    /// The Session folded from what the Feed has sent so far.
+    fn session(&self) -> &Session {
+        self.replica.session()
+    }
+
+    /// Waits until the folded Session satisfies `pred` and returns it. A Feed that ends or lags
+    /// first fails the test.
+    async fn session_until(&mut self, mut pred: impl FnMut(&Session) -> bool) -> Session {
+        loop {
+            if pred(self.replica.session()) {
+                return self.replica.session().clone();
+            }
+            match self.updates.recv().await {
+                Ok(Some(update)) => self.replica.apply(update).expect("the update folds"),
+                ended => panic!("the Feed ended or lagged before the expected Session: {ended:?}"),
+            }
+        }
+    }
+}
 
 /// A user directory holding the shared `miso.toml` and the Session Store, plus one directory per
 /// Client to launch from.
@@ -113,9 +158,11 @@ async fn a_config_save_in_one_root_is_seen_by_another() {
     let first_id = first.live_session.session().id();
     let (first_tx, first_rx) = tokio::sync::mpsc::unbounded_channel();
     let (second_tx, second_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (mut first_view, first_task) = first.spawn(first_rx);
-    let (mut second_view, second_task) = second.spawn(second_rx);
-    assert_eq!(theme(&second_view.observe()).as_deref(), Some("default"));
+    let mut first_view = Follower::attach(&first).await;
+    let mut second_view = Follower::attach(&second).await;
+    let first_task = first.spawn(first_rx);
+    let second_task = second.spawn(second_rx);
+    assert_eq!(theme(second_view.session()).as_deref(), Some("default"));
 
     first_tx
         .send(Command::request(
@@ -125,13 +172,12 @@ async fn a_config_save_in_one_root_is_seen_by_another() {
         .unwrap();
 
     for view in [&mut second_view, &mut first_view] {
-        let seen = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(5),
-            view.wait_for(|session| theme(session).as_deref() == Some("dracula")),
+            view.session_until(|session| theme(session).as_deref() == Some("dracula")),
         )
         .await
         .expect("the saved theme reaches every root");
-        assert!(seen);
     }
     let on_disk = std::fs::read_to_string(f.config_path()).unwrap();
     assert!(on_disk.contains("dracula"), "{on_disk}");
@@ -159,7 +205,8 @@ async fn saves_from_two_roots_both_survive_in_the_shared_config() {
             .unwrap();
         let id = root.live_session.session().id();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let (view, task) = root.spawn(rx);
+        let view = Follower::attach(&root).await;
+        let task = root.spawn(rx);
         senders.push((id, tx));
         views.push(view);
         tasks.push(task);
@@ -174,9 +221,9 @@ async fn saves_from_two_roots_both_survive_in_the_shared_config() {
     }
 
     for view in &mut views {
-        let seen = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(5),
-            view.wait_for(|session| {
+            view.session_until(|session| {
                 session.live().config().is_some_and(|config| {
                     config.saved.theme == "dracula" && config.saved.log_level == "debug"
                 })
@@ -184,7 +231,6 @@ async fn saves_from_two_roots_both_survive_in_the_shared_config() {
         )
         .await
         .expect("both saves reach every root");
-        assert!(seen);
     }
     let on_disk = std::fs::read_to_string(f.config_path()).unwrap();
     assert!(
@@ -285,7 +331,7 @@ async fn a_resumed_session_runs_in_its_stored_root_not_the_launch_directory() {
     std::fs::write(a.join("only-in-a.txt"), "from a").unwrap();
     let (created_store, created_target, _) =
         f.startup_as(&a, sh(), StartupSessionMode::New).into_parts();
-    let (mut live, _view) =
+    let mut live =
         crate::agent::live_session::LiveSession::start(created_store, created_target.session)
             .unwrap();
     live.change(|draft| crate::agent::live_session::add_turn(draft, "hi"));
@@ -411,7 +457,9 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
         .unwrap();
     let root_id = agent.live_session.session().id();
     let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (view, task) = agent.spawn(command_rx);
+    let view = Follower::attach(&agent).await;
+    let feed = agent.live_session.feed_handle();
+    let task = agent.spawn(command_rx);
     command_tx
         .send(Command::request(
             root_id,
@@ -435,13 +483,12 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
             "a root must advertise {name}"
         );
     }
-    // Everything the UI shows, children included, is read from the published Session.
+    // Everything a Client shows is read from the Session folded from the root's Feed.
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let mut view = view;
         let mut delivered = false;
         let mut question_completed = false;
-        let mut children_settled = false;
-        assert!(view.wait_for(|session| {
+        view.session_until(|session| {
             // The root's question waits in its Session until it is answered:
             // decline it as soon as it is listed, then wait for it to settle.
             if let Some((tool_item_id, _)) = session.asked_questions().into_iter().next() {
@@ -459,13 +506,20 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
             let continued = session.turns().iter().map(|turn| &**turn).any(|turn| matches!(turn,
                 Turn::Assistant(turn) if turn.response_text().contains("root continues")));
             delivered |= results == 2 && continued;
-            // The root lists both children, nested in its live state, once they settle.
-            children_settled |= session.live().children().iter()
-                .filter(|(_, child)| child.delegation().is_some_and(|d| d.is_settled()))
-                .count() == 2;
-            delivered && question_completed && children_settled
-        }).await);
+            delivered && question_completed
+        }).await;
     }).await.expect("the root must finish both delegated assignments");
+    // A Client that joins now is served both children, settled, nested in the root's live state.
+    let late = Follower::attach_feed(&feed).await;
+    assert_eq!(
+        late.session()
+            .live()
+            .children()
+            .iter()
+            .filter(|(_, child)| child.delegation().is_some_and(|d| d.is_settled()))
+            .count(),
+        2
+    );
     let mut child_requests = 0;
     while let Ok(request) = requests_rx.try_recv() {
         let names = request["tools"]
@@ -511,8 +565,9 @@ async fn the_root_publishes_the_loaded_config_on_its_first_session() {
         state
     );
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (view, task) = agent.spawn(command_rx);
-    assert_eq!(**view.observe().live().config().unwrap(), state);
+    let view = Follower::attach(&agent).await;
+    let task = agent.spawn(command_rx);
+    assert_eq!(**view.session().live().config().unwrap(), state);
     commands.send(Command::Shutdown).unwrap();
     task.await.unwrap().unwrap();
 }
@@ -596,16 +651,16 @@ async fn a_root_starts_in_the_configured_mode() {
         )
         .unwrap();
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (mut view, task) = agent.spawn(command_rx);
+    let mut view = Follower::attach(&agent).await;
+    let task = agent.spawn(command_rx);
 
-    let seen = tokio::time::timeout(
+    tokio::time::timeout(
         Duration::from_secs(5),
-        view.wait_for(|session| session.live().mode() == "review"),
+        view.session_until(|session| session.live().mode() == "review"),
     )
     .await
     .expect("the root publishes its mode");
 
-    assert!(seen);
     commands.send(Command::Shutdown).unwrap();
     task.await.unwrap().unwrap();
 }

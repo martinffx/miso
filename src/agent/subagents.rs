@@ -654,7 +654,7 @@ where
     let first_session = session.clone();
     let prepared =
         tokio::task::spawn_blocking(move || LiveSession::start_child(store, first_session)).await;
-    let (mut live, _) = match prepared {
+    let mut live = match prepared {
         Ok(Ok(started)) => started,
         Ok(Err(error)) => {
             let _ = reply.send(Err(AgentError::Other(error.to_string())));

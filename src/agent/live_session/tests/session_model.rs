@@ -25,7 +25,7 @@ async fn begin_new_session_and_drop_each_sync_the_latest_commit() {
 async fn the_log_stores_the_settings_model() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
-    let (mut runtime, _) = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let model: crate::config::ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
     let fresh = runtime
         .begin_new_session(CallSettings::with_model(model.clone()))
