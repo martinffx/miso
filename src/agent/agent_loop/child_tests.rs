@@ -205,7 +205,7 @@ async fn child_tools_require_approval_then_continue_assignment() {
     let mut session = Session::default();
     child_session(&mut session);
     let runtime = LiveSession::start_child(store, session.clone()).unwrap();
-    let mut session_view = Follower::attach(runtime.feed_handle());
+    let mut follower = Follower::attach(runtime.feed_handle());
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let provider = Scripted {
         events: Mutex::new(vec![
@@ -253,7 +253,7 @@ async fn child_tools_require_approval_then_continue_assignment() {
         crate::agent::shell_permissions::ShellPermissions::prompt_always(),
         None,
     ));
-    let snapshot = session_view
+    let snapshot = follower
         .session_until_within(std::time::Duration::from_secs(2), |snapshot| {
             !snapshot.awaiting_approvals().is_empty()
         })
@@ -302,7 +302,7 @@ async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
     let mut session = Session::default();
     child_session(&mut session);
     let runtime = LiveSession::start_child(store, session.clone()).unwrap();
-    let mut session_view = Follower::attach(runtime.feed_handle());
+    let mut follower = Follower::attach(runtime.feed_handle());
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let provider = Scripted {
         events: Mutex::new(vec![
@@ -334,7 +334,7 @@ async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
         crate::agent::shell_permissions::ShellPermissions::prompt_always(),
         None,
     ));
-    let snapshot = session_view
+    let snapshot = follower
         .session_until_within(std::time::Duration::from_secs(2), |snapshot| {
             !snapshot.awaiting_approvals().is_empty()
         })

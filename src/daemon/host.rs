@@ -124,7 +124,7 @@ impl Host {
             LiveSession::start(session_store, target.session).map_err(map_live_session_error)?;
         let mut config = self.config_owner.follow();
         // The Session the loop starts from: its settings (the model is set before the log's
-        // `Created`) and the shared config, committed once before any view is read.
+        // `Created`) and the shared config, committed once before the first Client can attach.
         let mut initial = live_session.draft();
         initial.replace_settings(settings.clone());
         let config_state = config.current();

@@ -360,8 +360,8 @@ async fn new_session_with_a_dead_coordinator_publishes_the_error_and_fails_the_l
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let mut session_view = Follower::attach(runtime.feed_handle());
-    let session = session_view.session();
+    let mut follower = Follower::attach(runtime.feed_handle());
+    let session = follower.session();
     let root = session.id();
     let catalog = Arc::new(AgentCatalog::default());
     let children = RootSubagents::new(
@@ -421,7 +421,7 @@ async fn new_session_with_a_dead_coordinator_publishes_the_error_and_fails_the_l
     .expect("the loop ends");
 
     assert!(matches!(&result, Err(AgentError::Other(message)) if message.contains("closed")));
-    let published = session_view.session();
+    let published = follower.session();
     assert_eq!(published.id(), root, "no new Session began");
     assert!(
         matches!(published.live().error().map(|e| &**e), Some(AgentError::Other(message)) if message.contains("closed")),

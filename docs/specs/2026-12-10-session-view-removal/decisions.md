@@ -81,3 +81,13 @@ contradiction, the answer adopted, and why it stays inside the approved design a
   impossible-root follow-up (miso-qk46.8.33), since deleting them is a production change this
   test-migration phase does not plan.
 - **Why in bounds:** test-only fixes; no behaviour change; the branches are redundant, not wrong.
+
+## D8 — Keep the indexed child_started(1) wait in the cancel-race test
+
+- **Contradiction:** batch-4 review asked `cancellation_and_listing.rs` to wait on "the root took
+  the finished child in" instead of `child_started(1) == finished_id`. In that test (Cancel
+  served before the completion) no DelegatedResult turn appears and ChildStarted is not folded
+  into the Session's children, so the only signal is the harness Follower's announcement list.
+- **Adopted (recommended):** keep the indexed wait (deterministic today); a predicate helper on
+  the harness Follower ("started contains id") is filed with the P3 test-fixture follow-up.
+- **Why in bounds:** no behaviour or coverage change; the alternative needs new test surface.
