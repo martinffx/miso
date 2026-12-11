@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Amends [ADR-0011](0011-session-as-persistent-shared-state.md). Under [ADR-0015](0015-agent-daemon-and-client-protocol.md), once implemented, structural sharing drives the daemon's diff of the Session into protocol upserts, not the UI's reads.
+Accepted. Amends [ADR-0011](0011-session-as-persistent-shared-state.md). Under [ADR-0015](0015-agent-daemon-and-client-protocol.md), structural sharing drives the daemon's diff of the Session into protocol upserts, not the UI's reads.
 
 ## Context
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. The `AgentEvent` contract is superseded by [ADR-0011](0011-session-as-persistent-shared-state.md): the Agent now reaches the UI by publishing its Session, and the UI holds a read-only view of it. How the UI observes that Session is set by [ADR-0013](0013-lazy-typed-views-over-the-published-session.md), as amended by [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md): the UI renders on a 16 ms frame tick, and components own their local state and select from stores, so `Model::update` is no longer the one place UI state changes. The rest stands. [ADR-0015](0015-agent-daemon-and-client-protocol.md) will supersede the `SessionView` seam once implemented: clients reach the Agent daemon through a protocol and keep their own replica.
+Accepted. The `AgentEvent` contract is superseded by [ADR-0011](0011-session-as-persistent-shared-state.md): the Agent now reaches the UI by publishing its Session, and the UI holds a read-only view of it. How the UI observes that Session is set by [ADR-0013](0013-lazy-typed-views-over-the-published-session.md), as amended by [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md): the UI renders on a 16 ms frame tick, and components own their local state and select from stores, so `Model::update` is no longer the one place UI state changes. The rest stands. The `SessionView` seam is superseded by [ADR-0015](0015-agent-daemon-and-client-protocol.md) (2026-12-11): Clients reach the Agent daemon through a protocol and keep their own Replica.
 
 ## Context
 
