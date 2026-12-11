@@ -494,21 +494,25 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
         let mut session = Session::default();
         child_session(&mut session);
         let runtime = LiveSession::start_child(store, session.clone()).unwrap();
-        let mut watch = Follower::attach(runtime.feed_handle());
         let started = Arc::new(tokio::sync::Notify::new());
         let (commands, rx) = root_channel(runtime.session().id());
-        let seen_text = started.clone();
-        tokio::spawn(async move {
-            watch
-                .session_until(|session| {
-                    session.turns().iter().rev().find_map(|turn| match &**turn {
-                        Turn::Assistant(turn) => Some(turn.response_text()),
-                        _ => None,
-                    }) == Some("partial".into())
-                })
-                .await;
-            seen_text.notify_one();
-        });
+        // Streaming: the test waits for the text to reach the Feed. At startup the provider
+        // notifies `started` itself, and no text ever arrives.
+        if !startup {
+            let mut watch = Follower::attach(runtime.feed_handle());
+            let seen_text = started.clone();
+            tokio::spawn(async move {
+                watch
+                    .session_until(|session| {
+                        session.turns().iter().rev().find_map(|turn| match &**turn {
+                            Turn::Assistant(turn) => Some(turn.response_text()),
+                            _ => None,
+                        }) == Some("partial".into())
+                    })
+                    .await;
+                seen_text.notify_one();
+            });
+        }
         let task = tokio::spawn(child_task(
             rx,
             WaitingProvider {

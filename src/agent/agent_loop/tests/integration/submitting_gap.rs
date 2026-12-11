@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 #[tokio::test]
-async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn() {
+async fn command_channel_closure_during_provider_startup_recovers_submitting_turn() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
@@ -39,7 +39,9 @@ async fn event_receiver_closure_during_provider_startup_recovers_submitting_turn
 
     tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
         .await
-        .expect("agent should observe UI receiver closure while provider startup is stalled")
+        .expect(
+            "agent should observe its command channel closing while provider startup is stalled",
+        )
         .unwrap()
         .unwrap();
 

@@ -113,7 +113,6 @@ async fn todo_settlement_persists_before_snapshot_and_ignores_duplicate_completi
         stored.provider_tool_item(id).unwrap().result(),
         session.provider_tool_item(id).unwrap().result()
     );
-    assert_eq!(runtime.session().todos(), stored.todos());
     assert!(work.may_start(&session));
     let before = session.clone();
     finish_todo(

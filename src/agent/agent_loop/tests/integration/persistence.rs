@@ -355,7 +355,7 @@ async fn shutdown_while_streaming_persists_interrupted_partial_output() {
 }
 
 #[tokio::test]
-async fn event_receiver_closure_while_streaming_persists_interrupted_partial_output() {
+async fn command_channel_closure_while_streaming_persists_interrupted_partial_output() {
     let release = Arc::new(Notify::new());
     let provider = GatedEventProvider {
         before_release: ProviderEvent::TextDelta("partial".to_string()),
@@ -390,7 +390,9 @@ async fn event_receiver_closure_while_streaming_persists_interrupted_partial_out
     drop(cmd_tx);
     tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
         .await
-        .expect("agent should observe UI receiver closure while provider stream is stalled")
+        .expect(
+            "agent should observe its command channel closing while the provider stream is stalled",
+        )
         .unwrap()
         .unwrap();
 
@@ -407,7 +409,7 @@ async fn event_receiver_closure_while_streaming_persists_interrupted_partial_out
 }
 
 #[tokio::test]
-async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() {
+async fn command_channel_closure_during_incomplete_tool_call_cancels_open_item() {
     let release = Arc::new(Notify::new());
     let provider = GatedEventProvider {
         before_release: ProviderEvent::ToolCallStarted {
@@ -443,7 +445,7 @@ async fn event_receiver_closure_during_incomplete_tool_call_cancels_open_item() 
     drop(cmd_tx);
     tokio::time::timeout(tokio::time::Duration::from_secs(2), handle)
         .await
-        .expect("agent should observe UI receiver closure during an incomplete tool call")
+        .expect("agent should observe its command channel closing during an incomplete tool call")
         .unwrap()
         .unwrap();
 
@@ -910,7 +912,7 @@ async fn clear_keeps_the_resumed_provider_and_model() {
     let _ = handle.await;
 
     assert_eq!(
-        cleared.settings().model,
-        "openrouter/moonshotai/kimi-k2.6".parse().unwrap()
+        crate::agent::agent_loop::harness::shown_model(&cleared),
+        Some("openrouter/moonshotai/kimi-k2.6".parse().unwrap())
     );
 }

@@ -146,7 +146,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             .unwrap();
         // A child of the Session the loop has switched away from is not listed by the new one.
         if scenario != "switch" {
-            child_listed(&mut follower, child_id).await;
+            child_result_taken(&mut follower, child_id).await;
         }
         if scenario == "switch" {
             next_delivery_event(&mut follower, |session| session.id() != root).await;
@@ -201,7 +201,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                         text: "human steering".into(),
                     })
                     .unwrap();
-                child_listed(&mut follower, second_id).await;
+                child_result_taken(&mut follower, second_id).await;
             }
             assert!(prompts.try_recv().is_err());
             stream
@@ -305,7 +305,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                 result: Ok(child),
             })
             .unwrap();
-        child_listed(&mut follower, child_id).await;
+        child_result_taken(&mut follower, child_id).await;
         assert!(prompts.try_recv().is_err());
         commands
             .send(Action::SubmitComposer {

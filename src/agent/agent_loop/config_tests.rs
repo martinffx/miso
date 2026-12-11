@@ -301,12 +301,10 @@ async fn reasoning_effort_while_streaming_applies_and_is_saved() {
         .send(Action::SetSetting(Setting::ReasoningEffort(Some(
             Effort::Low,
         ))));
-    let session = s
-        .harness
+    s.harness
         .session_until(|x| saved(x).reasoning_effort == Some(Effort::Low))
         .await;
 
-    assert_eq!(saved(&session).reasoning_effort, Some(Effort::Low));
     assert!(file_text(&s.harness).contains("reasoning_effort"));
 }
 
