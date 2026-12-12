@@ -322,3 +322,132 @@ fn chunks_split_across_byte_boundaries_still_decode() {
     assert_eq!(decode_chunks(&pieces), whole);
     assert_eq!(whole.last(), Some(&done(StopReason::EndTurn)));
 }
+
+fn tool_no_index(id: Option<&str>, name: Option<&str>, args: &str) -> Value {
+    let mut call = tool(0, id, name, args);
+    call.as_object_mut().unwrap().remove("index");
+    call
+}
+
+#[test]
+fn parallel_calls_without_index_stay_separate() {
+    let stream = [
+        delta(json!({"tool_calls": [tool_no_index(Some("call_a"), Some("read"), "{\"p\":1}")]})),
+        delta(json!({"tool_calls": [tool_no_index(Some("call_b"), Some("write"), "{\"q\":2}")]})),
+        finish("tool_calls"),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            started("call_a", "read"),
+            args_delta("call_a", "{\"p\":1}"),
+            started("call_b", "write"),
+            args_delta("call_b", "{\"q\":2}"),
+            args_done("call_a", "{\"p\":1}"),
+            args_done("call_b", "{\"q\":2}"),
+            done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[test]
+fn same_index_with_a_different_id_opens_a_new_call() {
+    let stream = [
+        delta(json!({"tool_calls": [tool(0, Some("call_a"), Some("read"), "{}")]})),
+        delta(json!({"tool_calls": [tool(0, Some("call_b"), Some("write"), "{}")]})),
+        finish("tool_calls"),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            started("call_a", "read"),
+            args_delta("call_a", "{}"),
+            started("call_b", "write"),
+            args_delta("call_b", "{}"),
+            args_done("call_a", "{}"),
+            args_done("call_b", "{}"),
+            done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[test]
+fn fragment_without_index_or_id_continues_the_last_call() {
+    let stream = [
+        delta(json!({"tool_calls": [tool_no_index(Some("call_a"), Some("read"), "")]})),
+        delta(json!({"tool_calls": [tool_no_index(Some("call_b"), Some("write"), "{\"x\"")]})),
+        delta(json!({"tool_calls": [tool_no_index(None, None, ":1}")]})),
+        finish("stop"),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            started("call_a", "read"),
+            started("call_b", "write"),
+            args_delta("call_b", "{\"x\""),
+            args_delta("call_b", ":1}"),
+            args_done("call_a", "{}"),
+            args_done("call_b", "{\"x\":1}"),
+            done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[test]
+fn fragment_without_index_or_id_and_no_open_call_is_a_parse_error() {
+    let events = decode(&delta(
+        json!({"tool_calls": [tool_no_index(None, None, "{}")]}),
+    ));
+
+    assert!(
+        matches!(
+            events.as_slice(),
+            [ProviderEvent::Error(ProviderError::Parse(_))]
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn call_with_no_arguments_closes_with_empty_object() {
+    let stream = [
+        delta(json!({"tool_calls": [tool(0, Some("call_a"), Some("read"), "")]})),
+        finish("tool_calls"),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            started("call_a", "read"),
+            args_done("call_a", "{}"),
+            done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[test]
+fn empty_finish_reason_is_not_terminal() {
+    let stream = [
+        delta(json!({"content": "a"})),
+        finish(""),
+        delta(json!({"content": "b"})),
+        finish("stop"),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            ProviderEvent::TextDelta("a".into()),
+            ProviderEvent::TextDelta("b".into()),
+            done(StopReason::EndTurn),
+        ]
+    );
+}

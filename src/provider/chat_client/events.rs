@@ -29,8 +29,7 @@ struct Delta {
 
 #[derive(Debug, Deserialize)]
 struct ToolCallFragment {
-    #[serde(default)]
-    index: u64,
+    index: Option<u64>,
     id: Option<String>,
     function: Option<FunctionFragment>,
 }
@@ -43,7 +42,7 @@ struct FunctionFragment {
 
 /// A tool call whose arguments are still streaming. `id` is both the item id and the call id.
 struct OpenCall {
-    index: u64,
+    index: Option<u64>,
     id: String,
     arguments: String,
 }
@@ -86,7 +85,7 @@ impl ChatStreamDecoder {
         }
     }
 
-    pub(crate) fn push_message(&mut self, message: SseMessage) -> Vec<ProviderEvent> {
+    fn push_message(&mut self, message: SseMessage) -> Vec<ProviderEvent> {
         let StreamState::Streaming { calls } = &mut self.state else {
             return Vec::new();
         };
@@ -161,7 +160,7 @@ fn apply_chunk(calls: &mut Vec<OpenCall>, chunk: Chunk) -> Outcome {
         }
     }
 
-    let Some(reason) = choice.finish_reason else {
+    let Some(reason) = choice.finish_reason.filter(|reason| !reason.is_empty()) else {
         return Outcome::Continue(events);
     };
     let stop_reason = match reason.as_str() {
@@ -171,13 +170,16 @@ fn apply_chunk(calls: &mut Vec<OpenCall>, chunk: Chunk) -> Outcome {
         _ => StopReason::Other,
     };
     if stop_reason != StopReason::Length {
-        calls.sort_by_key(|call| call.index);
         events.extend(
             calls
                 .drain(..)
                 .map(|call| ProviderEvent::ToolCallArgumentsDone {
                     item_id: call.id,
-                    arguments: call.arguments,
+                    arguments: if call.arguments.is_empty() {
+                        "{}".to_string()
+                    } else {
+                        call.arguments
+                    },
                 }),
         );
     }
@@ -197,12 +199,13 @@ fn apply_fragment(
     } = fragment;
     let (name, arguments) = function.map_or((None, None), |f| (f.name, f.arguments));
 
-    let position = match calls.iter().position(|call| call.index == index) {
+    let position = match resolve(calls, index, id.as_deref()) {
         Some(position) => position,
         None => {
             let (Some(id), Some(name)) = (id, name) else {
                 return Err(ProviderError::Parse(format!(
-                    "Chat Completions tool call {index} started without an id and a name"
+                    "Chat Completions tool call {} started without an id and a name",
+                    index.map_or_else(|| "(no index)".to_string(), |index| index.to_string())
                 )));
             };
             events.push(ProviderEvent::ToolCallStarted {
@@ -228,6 +231,20 @@ fn apply_fragment(
         });
     }
     Ok(())
+}
+
+/// The open call a fragment continues, or `None` when it opens a new one. An `index` names the
+/// latest call opened at it unless the fragment carries a different `id`; without an `index` the
+/// `id` names the call, and with neither the fragment continues the most recently opened call.
+fn resolve(calls: &[OpenCall], index: Option<u64>, id: Option<&str>) -> Option<usize> {
+    match (index, id) {
+        (Some(index), id) => calls
+            .iter()
+            .rposition(|call| call.index == Some(index))
+            .filter(|&position| id.is_none_or(|id| calls[position].id == id)),
+        (None, Some(id)) => calls.iter().rposition(|call| call.id == id),
+        (None, None) => calls.len().checked_sub(1),
+    }
 }
 
 fn api_error(error: &Value) -> ProviderError {
