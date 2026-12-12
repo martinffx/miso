@@ -74,7 +74,7 @@ cancelled or interrupted ones enter it only in a Stopped Reply. Results include 
 UI-only metadata. Domain error codes are owned by implementations.
 
 The Agent snapshots eligible definitions from its Tool Registry for each Provider
-call. Both Responses backends serialize those definitions in registration order;
+call. Every Provider backend serializes those definitions in registration order;
 they do not construct their own catalog. Plan Mode advertises `read`; code and
 custom Modes advertise all current built-ins through registration metadata.
 

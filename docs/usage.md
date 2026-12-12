@@ -188,7 +188,8 @@ when no input limit is known), coloured green, yellow from 50% and red from 80%;
 and output tokens, cached tokens and the cost. In a narrow terminal parts drop out
 in this order: input and output tokens, diff counts, cached tokens, cost, branch. Last the
 model name is cut; the context fill stays. Subagent usage counts
-toward the parent Session. OpenRouter reports its own cost. Cloudflare models show no cost. Other costs are
+toward the parent Session. OpenRouter reports its own cost. Miso has no price or context-window data for Cloudflare
+models, so no cost or context fill percentage is shown. Other costs are
 estimated from [models.dev](https://models.dev) prices, which Miso caches at
 `$XDG_CACHE_HOME/miso/models-dev.json` (or `~/.cache/miso/models-dev.json`) and
 refreshes at startup when the cache is more than a day old. A `+` after the cost
@@ -975,23 +976,6 @@ curated subset.
 | `claude-agent` | install [Claude Code](https://code.claude.com/docs) and run `claude auth login`; see [Claude plans](#claude-plans) |
 | `cloudflare` | `miso auth cloudflare` or `CLOUDFLARE_API_TOKEN`, plus `[cloudflare] url` |
 
-### Cloudflare
-
-`cloudflare` sends requests through your account's AI Gateway. Set its URL in
-`miso.toml`:
-
-```toml
-[cloudflare]
-url = "https://api.cloudflare.com/client/v4/accounts/<account_id>/ai/v1"
-```
-
-- Requests use the account's `default` gateway.
-- The API token needs Account > Workers AI > Read.
-- Example models: `cloudflare/moonshotai/kimi-k3` and `cloudflare/@cf/qwen/qwen3.8-27b`.
-- Models served over Chat Completions show and replay no reasoning.
-- Miso has no price data for Cloudflare models, so no cost is shown.
-- After editing `[cloudflare] url`, run `/restart`.
-
 `miso auth logout <provider>` removes that provider's saved credential.
 Environment variables are unaffected.
 
@@ -1018,6 +1002,22 @@ before `OPENAI_API_KEY`. To use the key instead, run `miso auth logout openai`. 
 With a legacy `provider` key in `miso.toml`, `MISO_MODEL` is read as a bare model
 for that provider.
 
+### Cloudflare
+
+`cloudflare` sends requests through your account's AI Gateway. Set its URL in
+`miso.toml`:
+
+```toml
+[cloudflare]
+url = "https://api.cloudflare.com/client/v4/accounts/<account_id>/ai/v1"
+```
+
+- Requests use the account's `default` gateway.
+- The API token needs Account > Workers AI > Read.
+- Example models: `cloudflare/moonshotai/kimi-k3` and `cloudflare/@cf/qwen/qwen3.8-27b`.
+- Models served over Chat Completions show and replay no reasoning.
+- Miso has no price or context-window data for Cloudflare models, so no cost or context fill percentage is shown.
+- After editing `[cloudflare] url`, run `/restart`.
 
 `/model` lists the models for the current provider and `/provider` lists the
 providers. `/provider` marks the current one and shows whether each has a
