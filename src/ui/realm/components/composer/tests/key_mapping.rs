@@ -1,36 +1,299 @@
 use super::*;
 
+/// The Composer's UI Store takes the keymap `[keybinds]` entries of action ID and keys describe.
+fn rebind(composer: &Composer, entries: &[(&str, &str)]) {
+    let table: toml::Table = entries
+        .iter()
+        .map(|(id, keys)| ((*id).to_owned(), toml::Value::String((*keys).to_owned())))
+        .collect();
+    let keymap = Keymap::parse(Some(&table)).unwrap_or_else(|e| panic!("{e}"));
+    composer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::Keymap(Arc::new(keymap)));
+}
+
+fn type_text(composer: &mut Composer, text: &str) {
+    for ch in text.chars() {
+        composer.on(&key(Key::Char(ch)));
+    }
+}
+
+/// The draft after typing `hello world`, pressing `keys` and typing `X`.
+fn after(keys: &[Event<NoUserEvent>]) -> String {
+    let mut composer = Composer::detached();
+    type_text(&mut composer, "hello world");
+    for event in keys {
+        assert_eq!(composer.on(event), None);
+        assert_in_step(&composer);
+    }
+    composer.on(&key(Key::Char('X')));
+    draft(&composer)
+}
+
+fn home() -> Event<NoUserEvent> {
+    ctrl_key(Key::Char('a'))
+}
+
+fn right(times: usize) -> Vec<Event<NoUserEvent>> {
+    vec![key(Key::Right); times]
+}
+
 #[test]
-fn locked_composer_preserves_text_and_only_allows_interrupt() {
-    let (mut composer, mut rx, fixture) = rooted_sending_composer();
+fn the_default_keymap_edits_the_draft() {
+    let alt_backspace = key_with_modifiers(Key::Backspace, KeyModifiers::ALT);
+    let cases: Vec<(&str, Vec<Event<NoUserEvent>>, &str)> = vec![
+        ("ctrl+b", vec![ctrl_key(Key::Char('b'))], "hello worlXd"),
+        ("left", vec![key(Key::Left)], "hello worlXd"),
+        (
+            "ctrl+f",
+            vec![home(), ctrl_key(Key::Char('f'))],
+            "hXello world",
+        ),
+        ("right", vec![home(), key(Key::Right)], "hXello world"),
+        ("ctrl+a", vec![home()], "Xhello world"),
+        ("home", vec![key(Key::Home)], "Xhello world"),
+        (
+            "ctrl+e",
+            vec![home(), ctrl_key(Key::Char('e'))],
+            "hello worldX",
+        ),
+        ("end", vec![home(), key(Key::End)], "hello worldX"),
+        (
+            "ctrl+k",
+            [vec![home()], right(5), vec![ctrl_key(Key::Char('k'))]].concat(),
+            "helloX",
+        ),
+        (
+            "ctrl+u",
+            [vec![home()], right(6), vec![ctrl_key(Key::Char('u'))]].concat(),
+            "Xworld",
+        ),
+        ("ctrl+w", vec![ctrl_key(Key::Char('w'))], "hello X"),
+        ("alt+backspace", vec![alt_backspace], "hello X"),
+        ("alt+b", vec![alt_key(Key::Char('b'))], "hello Xworld"),
+        (
+            "alt+f",
+            vec![home(), alt_key(Key::Char('f'))],
+            "hello Xworld",
+        ),
+        ("alt+d", vec![home(), alt_key(Key::Char('d'))], "X world"),
+        ("backspace", vec![key(Key::Backspace)], "hello worlX"),
+        ("delete", vec![home(), key(Key::Delete)], "Xello world"),
+        ("tab", vec![key(Key::Tab)], "hello world X"),
+        (
+            "ctrl+1 is not bound",
+            vec![ctrl_key(Key::Char('1'))],
+            "hello worldX",
+        ),
+        (
+            "alt+x is not bound",
+            vec![alt_key(Key::Char('x'))],
+            "hello worldX",
+        ),
+    ];
+    for (name, keys, expected) in cases {
+        assert_eq!(after(&keys), expected, "{name}");
+    }
+}
+
+#[test]
+fn shift_characters_type() {
+    let mut composer = Composer::detached();
+
+    composer.on(&key_with_modifiers(Key::Char('A'), KeyModifiers::SHIFT));
+    composer.on(&key(Key::Char('a')));
+
+    assert_eq!(draft(&composer), "Aa");
+}
+
+#[test]
+fn up_and_down_move_within_multi_line_text() {
+    for (name, up, down) in [
+        ("arrows", key(Key::Up), key(Key::Down)),
+        (
+            "ctrl+p and ctrl+n",
+            ctrl_key(Key::Char('p')),
+            ctrl_key(Key::Char('n')),
+        ),
+    ] {
+        let mut composer = Composer::detached();
+        type_text(&mut composer, "ab");
+        composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
+        type_text(&mut composer, "cd");
+
+        assert_eq!(composer.on(&up), None, "{name}");
+        composer.on(&key(Key::Char('X')));
+        assert_eq!(draft(&composer), "abX\ncd", "{name}");
+
+        assert_eq!(composer.on(&down), None, "{name}");
+        composer.on(&key(Key::Char('Y')));
+        assert_eq!(draft(&composer), "abX\ncdY", "{name}");
+    }
+}
+
+#[test]
+fn enter_with_a_modifier_inserts_a_newline_and_plain_enter_submits() {
+    for modifiers in [
+        KeyModifiers::SHIFT,
+        KeyModifiers::CONTROL,
+        KeyModifiers::ALT,
+    ] {
+        let (mut composer, mut rx) = sending_composer();
+        type_text(&mut composer, "h");
+
+        assert_eq!(
+            composer.on(&key_with_modifiers(Key::Enter, modifiers)),
+            None
+        );
+
+        assert_eq!(draft(&composer), "h\n", "{modifiers:?}");
+        assert!(rx.try_recv().is_err(), "{modifiers:?}");
+    }
+
+    let (mut composer, mut rx) = sending_composer();
+    type_text(&mut composer, "h");
+    composer.on(&key(Key::Enter));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Action::SubmitComposer { text, .. }) if text == "h"
+    ));
+}
+
+fn mode_composer() -> (Composer, crate::ui::store::test_support::ActionReceiver) {
+    let (composer, rx) = sending_composer();
+    let modes = vec![
+        ModeCatalogEntry::new("code", "Code"),
+        ModeCatalogEntry::new("plan", "Plan"),
+    ];
+    (composer.with_modes(modes, "code".into()), rx)
+}
+
+#[test]
+fn shift_tab_cycles_the_mode() {
+    let (mut composer, mut rx) = mode_composer();
+    type_text(&mut composer, "h");
+
+    assert_eq!(
+        composer.on(&key_with_modifiers(Key::BackTab, KeyModifiers::SHIFT)),
+        None
+    );
+
+    assert_eq!(rx.try_recv().unwrap(), Action::SetMode("plan".into()));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(draft(&composer), "h");
+}
+
+#[test]
+fn a_rebound_submit_sends_on_the_new_key_and_not_the_old() {
+    let (mut composer, mut rx) = sending_composer();
+    rebind(&composer, &[("composer.submit", "ctrl+s")]);
+    type_text(&mut composer, "hi");
+
+    composer.on(&key(Key::Enter));
+    assert!(rx.try_recv().is_err(), "enter no longer submits");
+    assert_eq!(draft(&composer), "hi");
+
+    composer.on(&ctrl_key(Key::Char('s')));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Action::SubmitComposer { text, .. }) if text == "hi"
+    ));
+}
+
+#[test]
+fn a_rebound_newline_inserts_on_the_new_key_and_not_the_old() {
+    let mut composer = Composer::detached();
+    rebind(&composer, &[("composer.newline", "ctrl+j")]);
+    type_text(&mut composer, "h");
+
+    composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
+    assert_eq!(draft(&composer), "h", "shift+enter no longer inserts");
+
+    composer.on(&ctrl_key(Key::Char('j')));
+    assert_eq!(draft(&composer), "h\n");
+}
+
+#[test]
+fn a_rebound_cycle_mode_cycles_on_the_new_key_and_not_the_old() {
+    let (mut composer, mut rx) = mode_composer();
+    rebind(&composer, &[("composer.cycle_mode", "ctrl+y")]);
+
+    composer.on(&key_with_modifiers(Key::BackTab, KeyModifiers::SHIFT));
+    assert!(rx.try_recv().is_err(), "shift+tab no longer cycles");
+
+    composer.on(&ctrl_key(Key::Char('y')));
+    assert_eq!(rx.try_recv().unwrap(), Action::SetMode("plan".into()));
+}
+
+#[test]
+fn a_single_chord_command_opens_its_picker_and_leaves_the_draft_alone() {
+    let mut composer = Composer::detached();
+    rebind(&composer, &[("command.model", "ctrl+o")]);
+    type_text(&mut composer, "hi");
+
+    assert_eq!(composer.on(&ctrl_key(Key::Char('o'))), None);
+
+    assert_eq!(
+        composer.ui.borrow().select(picker_open),
+        Some(PickerKind::Models)
+    );
+    assert_eq!(draft(&composer), "hi");
+}
+
+#[test]
+fn a_single_chord_command_the_agent_acts_on_is_sent() {
+    let (mut composer, mut rx) = sending_composer();
+    rebind(&composer, &[("command.clear", "ctrl+l")]);
+    type_text(&mut composer, "hi");
+
+    composer.on(&ctrl_key(Key::Char('l')));
+
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Action::SubmitComposer { text, .. }) if text == "/clear"
+    ));
+    assert_eq!(draft(&composer), "hi");
+}
+
+/// The default leader sequences wait for T7; their first key does nothing now.
+#[test]
+fn the_leader_alone_does_nothing() {
+    let mut composer = Composer::detached();
+    type_text(&mut composer, "hi");
+
+    composer.on(&ctrl_key(Key::Char('x')));
+
+    assert_eq!(draft(&composer), "hi");
+    assert_eq!(composer.ui.borrow().select(picker_open), None);
+}
+
+/// The key sent after `submitted` was accepted for sending, and what the Agent was asked.
+fn locked_after_sending(
+    entries: &[(&str, &str)],
+) -> (
+    Composer,
+    crate::ui::store::test_support::ActionReceiver,
+    crate::ui::store::test_support::LiveFixture,
+) {
+    let (mut composer, rx, fixture) = rooted_sending_composer();
+    rebind(&composer, entries);
     composer.on(&Event::Paste("submitted".into()));
     composer
         .agent
         .borrow_mut()
         .submit("submitted".into(), SubmissionSource::Picker)
         .unwrap();
+    (composer, rx, fixture)
+}
+
+#[test]
+fn locked_composer_preserves_text_and_only_allows_interrupt() {
+    let (mut composer, mut rx, fixture) = locked_after_sending(&[]);
     assert_eq!(composer.on(&Event::Paste("more".into())), None);
-    assert_eq!(
-        composer.on(&Event::Keyboard(KeyEvent {
-            code: Key::Enter,
-            modifiers: KeyModifiers::NONE
-        })),
-        None
-    );
-    assert_eq!(
-        composer.on(&Event::Keyboard(KeyEvent {
-            code: Key::Char('x'),
-            modifiers: KeyModifiers::NONE
-        })),
-        None
-    );
-    assert_eq!(
-        composer.on(&Event::Keyboard(KeyEvent {
-            code: Key::Char('c'),
-            modifiers: KeyModifiers::CONTROL
-        })),
-        None
-    );
+    assert_eq!(composer.on(&key(Key::Enter)), None);
+    assert_eq!(composer.on(&key(Key::Char('x'))), None);
+    assert_eq!(composer.on(&ctrl_key(Key::Char('c'))), None);
     // The awaited submission is active work: the interrupt cancels it.
     let root = fixture.live.session().id();
     let sent: Vec<_> = std::iter::from_fn(|| rx.try_recv_to().ok()).collect();
@@ -46,121 +309,48 @@ fn locked_composer_preserves_text_and_only_allows_interrupt() {
 }
 
 #[test]
-fn key_to_action_maps_all_bindings() {
+fn locked_composer_interrupts_on_esc_and_ctrl_c() {
+    for event in [key(Key::Esc), ctrl_key(Key::Char('c'))] {
+        let (mut composer, mut rx, fixture) = locked_after_sending(&[]);
+        while rx.try_recv_to().is_ok() {}
+
+        assert_eq!(composer.on(&event), None);
+
+        let sent: Vec<_> = std::iter::from_fn(|| rx.try_recv_to().ok()).collect();
+        assert_eq!(
+            sent.last(),
+            Some(&(
+                fixture.live.session().id(),
+                crate::ui::store::test_support::cancel_of(fixture.live.session())
+            )),
+            "{event:?}"
+        );
+    }
+}
+
+#[test]
+fn locked_composer_follows_a_rebound_interrupt_and_drops_other_bound_keys() {
+    let (mut composer, mut rx, fixture) = locked_after_sending(&[
+        ("composer.interrupt", "ctrl+g"),
+        ("command.model", "ctrl+o"),
+    ]);
+    while rx.try_recv_to().is_ok() {}
+
+    composer.on(&key(Key::Esc));
+    composer.on(&key(Key::Enter));
+    composer.on(&ctrl_key(Key::Char('o')));
+    composer.on(&key_with_modifiers(Key::BackTab, KeyModifiers::SHIFT));
+    assert!(rx.try_recv_to().is_err(), "nothing but an interrupt acts");
+    assert_eq!(composer.ui.borrow().select(picker_open), None);
+
+    composer.on(&ctrl_key(Key::Char('g')));
+    let sent: Vec<_> = std::iter::from_fn(|| rx.try_recv_to().ok()).collect();
     assert_eq!(
-        key_to_action(&key_event(Key::Enter, KeyModifiers::SHIFT)),
-        Some(ComposerAction::Edit(EditAction::Newline))
+        sent.last(),
+        Some(&(
+            fixture.live.session().id(),
+            crate::ui::store::test_support::cancel_of(fixture.live.session())
+        ))
     );
-    assert_eq!(
-        key_to_action(&key_event(Key::Enter, KeyModifiers::NONE)),
-        Some(ComposerAction::Submit)
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('c'), KeyModifiers::CONTROL)),
-        Some(ComposerAction::Interrupt(InterruptSource::CtrlC))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('b'), KeyModifiers::CONTROL)),
-        Some(ComposerAction::Edit(EditAction::Move(Direction::Left)))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('f'), KeyModifiers::CONTROL)),
-        Some(ComposerAction::Edit(EditAction::Move(Direction::Right)))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('a'), KeyModifiers::CONTROL)),
-        Some(ComposerAction::Edit(EditAction::GoTo(Position::Begin)))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('e'), KeyModifiers::CONTROL)),
-        Some(ComposerAction::Edit(EditAction::GoTo(Position::End)))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('k'), KeyModifiers::CONTROL)),
-        Some(ComposerAction::Edit(EditAction::DelLineByEnd))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('u'), KeyModifiers::CONTROL)),
-        Some(ComposerAction::Edit(EditAction::DelLineByHead))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('w'), KeyModifiers::CONTROL)),
-        Some(ComposerAction::Edit(EditAction::DelWord))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('b'), KeyModifiers::ALT)),
-        Some(ComposerAction::Edit(EditAction::MoveWordBack))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('f'), KeyModifiers::ALT)),
-        Some(ComposerAction::Edit(EditAction::MoveWordForward))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('d'), KeyModifiers::ALT)),
-        Some(ComposerAction::Edit(EditAction::DelNextWord))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Backspace, KeyModifiers::ALT)),
-        Some(ComposerAction::Edit(EditAction::DelWord))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Esc, KeyModifiers::NONE)),
-        Some(ComposerAction::Interrupt(InterruptSource::Esc))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Backspace, KeyModifiers::NONE)),
-        Some(ComposerAction::Edit(EditAction::Delete))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Delete, KeyModifiers::NONE)),
-        Some(ComposerAction::Edit(EditAction::Cancel))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Left, KeyModifiers::NONE)),
-        Some(ComposerAction::Edit(EditAction::Move(Direction::Left)))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Right, KeyModifiers::NONE)),
-        Some(ComposerAction::Edit(EditAction::Move(Direction::Right)))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Up, KeyModifiers::NONE)),
-        Some(ComposerAction::Edit(EditAction::Move(Direction::Up)))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Down, KeyModifiers::NONE)),
-        Some(ComposerAction::Edit(EditAction::Move(Direction::Down)))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Home, KeyModifiers::NONE)),
-        Some(ComposerAction::Edit(EditAction::GoTo(Position::Begin)))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::End, KeyModifiers::NONE)),
-        Some(ComposerAction::Edit(EditAction::GoTo(Position::End)))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Tab, KeyModifiers::NONE)),
-        Some(ComposerAction::Edit(EditAction::Type('\t')))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::BackTab, KeyModifiers::SHIFT)),
-        Some(ComposerAction::CycleMode)
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('a'), KeyModifiers::NONE)),
-        Some(ComposerAction::Edit(EditAction::Type('a')))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('A'), KeyModifiers::SHIFT)),
-        Some(ComposerAction::Edit(EditAction::Type('A')))
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('1'), KeyModifiers::CONTROL)),
-        None
-    );
-    assert_eq!(
-        key_to_action(&key_event(Key::Char('x'), KeyModifiers::ALT)),
-        None
-    );
+    assert_eq!(draft(&composer), "submitted");
 }

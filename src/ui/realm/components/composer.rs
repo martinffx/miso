@@ -1,6 +1,7 @@
+use crate::command::registry::{SlashCommandId, commands};
 use crate::input_limits::{INPUT_LIMIT_ERROR, input_fits};
 use crate::ui::realm::agents::agent_rows;
-use crate::keymap::Keymap;
+use crate::keymap::{Action, Chord, Keymap, Resolution};
 use crate::ui::realm::components::picker::picker_key;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
@@ -14,10 +15,11 @@ use crate::ui::store::agent::{awaiting, composer_free, mode};
 use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::PickerKind;
 use crate::ui::store::ui::{
-    ActiveTheme, PickerKey, PickerRequest, UiAction, modal_picker_open, picker_open, picker_opens,
+    ActiveTheme, PickerKey, PickerRequest, UiAction, keymap, modal_picker_open, picker_open,
+    picker_opens,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult, Direction};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::NoUserEvent;
@@ -29,49 +31,6 @@ use tuirealm::ratatui::style::Style;
 use tuirealm::ratatui::text::{Line, Text};
 use tuirealm::ratatui::widgets::Paragraph;
 use tuirealm::state::State;
-
-/// Actions the composer can perform in response to input events.
-///
-/// Separating the keybinding table from the execution logic makes the
-/// composer easier to audit and test: the table is a pure function from
-/// key events to actions, and `on()` only applies the resulting action.
-#[derive(Debug, Clone, PartialEq)]
-enum ComposerAction {
-    Submit,
-    Interrupt(InterruptSource),
-    CycleMode,
-    Edit(EditAction),
-}
-
-/// The edit `key` stands for under the default keymap, until the Composer resolves through the
-/// user's.
-fn edit_for(key: &KeyEvent) -> Option<EditAction> {
-    static DEFAULT: LazyLock<Keymap> = LazyLock::new(Keymap::default);
-    EditAction::resolve(&DEFAULT, key)
-}
-
-fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
-    let is_modified_enter = key
-        .modifiers
-        .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
-
-    match key {
-        KeyEvent {
-            code: Key::Enter, ..
-        } if !is_modified_enter => Some(ComposerAction::Submit),
-        KeyEvent {
-            code: Key::Char('c' | 'C'),
-            modifiers,
-        } if modifiers.contains(KeyModifiers::CONTROL) => {
-            Some(ComposerAction::Interrupt(InterruptSource::CtrlC))
-        }
-        KeyEvent { code: Key::Esc, .. } => Some(ComposerAction::Interrupt(InterruptSource::Esc)),
-        KeyEvent {
-            code: Key::BackTab, ..
-        } => Some(ComposerAction::CycleMode),
-        _ => edit_for(key).map(ComposerAction::Edit),
-    }
-}
 
 /// A recall of Composer History: an Up or Down that would leave the draft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +146,32 @@ impl Composer {
         self.agent
             .borrow_mut()
             .set_mode(self.modes[next].id.clone());
+    }
+
+    /// The Keymap the UI Store holds, selected where a key is handled.
+    fn keymap(&self) -> Arc<Keymap> {
+        self.ui.borrow().select(keymap)
+    }
+
+    /// What `key` does on its own, as a single Chord.
+    fn resolve(&self, key: &KeyEvent) -> Resolution {
+        self.keymap().resolve(&[], Chord::from(key))
+    }
+
+    /// Runs the built-in command `id` as the Command Picker would: its pure-UI built-ins open
+    /// at once and the rest are sent, and the draft is left alone.
+    fn run_command(&self, id: SlashCommandId) {
+        let Some(command) = commands().iter().find(|command| command.id == id) else {
+            return;
+        };
+        send_submission(
+            &self.agent,
+            &self.ui,
+            &self.turn,
+            &self.store,
+            format!("/{}", command.name),
+            SubmissionSource::Picker,
+        );
     }
 
     /// An interrupt key. The prompt owns the keys once it is drawn, so one that reaches the
@@ -313,7 +298,7 @@ impl Composer {
         if !bare_arrow && !ctrl_letter {
             return None;
         }
-        match edit_for(key)? {
+        match EditAction::resolve(&self.keymap(), key)? {
             EditAction::Move(Direction::Up) => self
                 .editor
                 .is_at_vertical_edge(-1)
@@ -369,7 +354,7 @@ impl Composer {
     /// typing, Backspace and a modified Enter (a newline) edit it; the keys the Picker takes go
     /// to it; every other key does nothing.
     fn file_picker_key(&mut self, key: &KeyEvent) {
-        if let Some(ComposerAction::Edit(edit)) = key_to_action(key)
+        if let Some(edit) = EditAction::resolve(&self.keymap(), key)
             && !self.editor.admits(&edit)
         {
             return;
@@ -489,16 +474,14 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         self.resync();
         let modal = self.ui.borrow().select(modal_picker_open);
         if self.locked() {
-            return ev
-                .as_keyboard()
-                .and_then(key_to_action)
-                .and_then(|action| match action {
-                    ComposerAction::Interrupt(source) => {
-                        self.interrupt(source);
-                        None
-                    }
-                    _ => None,
-                });
+            if let Some(key) = ev.as_keyboard() {
+                match self.resolve(key) {
+                    Resolution::Bound(Action::Interrupt) => self.interrupt(InterruptSource::Esc),
+                    Resolution::Bound(Action::Cancel) => self.interrupt(InterruptSource::CtrlC),
+                    _ => {}
+                }
+            }
+            return None;
         }
 
         if let Event::Paste(text) = ev {
@@ -534,8 +517,18 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             self.recall(step);
             return None;
         }
-        let action = key_to_action(key);
-        if let Some(ComposerAction::Edit(edit)) = &action
+        let resolution = self.resolve(key);
+        // What the key edits: a bound edit or newline, or typing. An opener key not taken below
+        // is typed too.
+        let edit = match resolution {
+            Resolution::Bound(Action::Edit(command)) => Some(EditAction::from(command)),
+            Resolution::Bound(Action::Newline) => Some(EditAction::Newline),
+            Resolution::Unbound | Resolution::Bound(Action::OpenPicker(_)) => {
+                EditAction::typed(key)
+            }
+            _ => None,
+        };
+        if let Some(edit) = &edit
             && !self.editor.admits(edit)
         {
             return None;
@@ -597,22 +590,21 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             return None;
         }
 
-        match action? {
-            ComposerAction::Submit => self.submit(),
-            ComposerAction::Interrupt(source) => {
-                self.interrupt(source);
-                None
-            }
-            ComposerAction::CycleMode => {
-                self.cycle_mode();
-                None
-            }
-            ComposerAction::Edit(edit) => {
-                let result = self.editor.edit(&edit);
-                self.edited(result);
-                None
-            }
+        if let Some(edit) = edit {
+            let result = self.editor.edit(&edit);
+            self.edited(result);
+            return None;
         }
+        match resolution {
+            Resolution::Bound(Action::Submit) => return self.submit(),
+            Resolution::Bound(Action::Interrupt) => self.interrupt(InterruptSource::Esc),
+            Resolution::Bound(Action::Cancel) => self.interrupt(InterruptSource::CtrlC),
+            Resolution::Bound(Action::CycleMode) => self.cycle_mode(),
+            Resolution::Bound(Action::Command(id)) => self.run_command(id),
+            // The Checklist keys and the openers are T6b's; a sequence waits on T7.
+            Resolution::Bound(_) | Resolution::Prefix | Resolution::Unbound => {}
+        }
+        None
     }
 }
 

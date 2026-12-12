@@ -1,6 +1,5 @@
 use super::*;
 
-use tuirealm::command::Position;
 use tuirealm::component::AppComponent;
 use tuirealm::event::NoUserEvent;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
@@ -119,10 +118,6 @@ fn alt_key(code: Key) -> Event<NoUserEvent> {
 
 fn key_with_modifiers(code: Key, modifiers: KeyModifiers) -> Event<NoUserEvent> {
     Event::Keyboard(KeyEvent { code, modifiers })
-}
-
-fn key_event(code: Key, modifiers: KeyModifiers) -> KeyEvent {
-    KeyEvent { code, modifiers }
 }
 
 fn composer_lines(composer: &Composer) -> Vec<String> {
