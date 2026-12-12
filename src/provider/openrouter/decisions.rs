@@ -1,7 +1,7 @@
 //! OpenRouter Decisions Endpoint: model lookup and one-shot typed questions.
 
 use super::OpenRouterProvider;
-use crate::provider::responses_client::{self, MAX_ERROR_BODY_BYTES, read_error_body_capped};
+use crate::provider::http_errors::{MAX_ERROR_BODY_BYTES, read_error_body_capped, request_error};
 use crate::provider::types::{
     Answer, ChoiceQuestion, DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError,
 };
@@ -36,12 +36,7 @@ impl OpenRouterProvider {
 
     async fn fetch_model_record(&self, model: &str) -> Result<ModelRecord, ProviderError> {
         let url = format!("{}/api/v1/model/{model}", self.base_url);
-        let response = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .map_err(responses_client::request_error)?;
+        let response = self.client.get(url).send().await.map_err(request_error)?;
         let status = response.status();
         if !status.is_success() {
             return Err(ProviderError::Api {
@@ -77,7 +72,7 @@ impl OpenRouterProvider {
             .json(&decision_body(model, request))
             .send()
             .await
-            .map_err(responses_client::request_error)?;
+            .map_err(request_error)?;
         let status = response.status();
         if !status.is_success() {
             let headers = response.headers().clone();

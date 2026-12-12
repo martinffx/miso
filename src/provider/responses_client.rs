@@ -1,21 +1,19 @@
-//! OpenAI Responses API client, split along the outbound/inbound/error seams:
+//! OpenAI Responses API client, split along the outbound/inbound seams:
 //!
 //! - [`request`]: builds and sends the outbound `ResponsesRequest`.
 //! - [`events`]: parses the inbound SSE stream (`StreamEvent`-shaped
 //!   payloads) into [`crate::provider::types::ProviderEvent`]s.
-//! - [`errors`]: turns non-2xx responses and capped error bodies into
-//!   [`crate::provider::types::ProviderError`].
 //!
 //! [`ResponsesClient`] is the thin facade backends (`openai`, `openrouter`)
 //! call through; it just dispatches to the submodules above with its
 //! [`ResponsesBackendPolicy`].
 
-mod errors;
 mod events;
 mod request;
 
 use crate::agent::projection::PromptProjection;
 use crate::agent::types::CallSettings;
+use crate::provider::http_errors;
 use crate::provider::types::{ProviderError, ProviderEvent};
 use reqwest::header::HeaderMap;
 use reqwest::{Response, StatusCode};
@@ -23,9 +21,6 @@ use reqwest_middleware::ClientWithMiddleware;
 use uuid::Uuid;
 
 pub(crate) use crate::provider::sse::SseDecoder;
-pub(crate) use errors::{
-    MAX_ERROR_BODY_BYTES, non_success_error, read_error_body_capped, request_error,
-};
 pub(crate) use events::{process_sse_messages, stream_end_error};
 pub(crate) use request::{ResponsesRequest, build_request};
 
@@ -59,6 +54,24 @@ pub(crate) struct ResponsesBackendPolicy {
 #[derive(Clone, Debug)]
 pub(crate) struct ResponsesClient {
     policy: ResponsesBackendPolicy,
+}
+
+/// Maps a non-2xx Responses reply to a [`ProviderError`] for `policy`'s labels.
+pub(crate) fn non_success_error(
+    policy: &ResponsesBackendPolicy,
+    status: StatusCode,
+    headers: &HeaderMap,
+    body: &str,
+) -> ProviderError {
+    http_errors::non_success_error(
+        policy.provider_label,
+        policy.backend_label,
+        "Responses",
+        policy.model_not_found,
+        status,
+        headers,
+        body,
+    )
 }
 
 impl ResponsesClient {

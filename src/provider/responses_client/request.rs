@@ -1,7 +1,7 @@
 use super::ResponsesBackendPolicy;
-use super::errors::request_error;
 use crate::agent::projection::{PromptProjection, PromptTurn};
 use crate::agent::types::{CallSettings, Effort};
+use crate::provider::http_errors::request_error;
 use crate::provider::types::ProviderError;
 use reqwest::Response;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};

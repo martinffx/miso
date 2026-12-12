@@ -3,9 +3,8 @@ use crate::agent::types::CallSettings;
 use crate::auth::SecretValue;
 #[cfg(test)]
 use crate::prompt::SystemContext;
-use crate::provider::responses_client::{
-    self, ResponsesBackendPolicy, ResponsesClient, SseDecoder,
-};
+use crate::provider::http_errors;
+use crate::provider::responses_client::{ResponsesBackendPolicy, ResponsesClient, SseDecoder};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{
     CallScope, DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
@@ -144,11 +143,9 @@ impl Provider for OpenRouterProvider {
         if !response.status().is_success() {
             let status = response.status();
             let headers = response.headers().clone();
-            let body = responses_client::read_error_body_capped(
-                response,
-                responses_client::MAX_ERROR_BODY_BYTES,
-            )
-            .await;
+            let body =
+                http_errors::read_error_body_capped(response, http_errors::MAX_ERROR_BODY_BYTES)
+                    .await;
             return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
                 responses_client.non_success_error(status, &headers, &body),
             )]));
@@ -210,6 +207,7 @@ impl Provider for OpenRouterProvider {
 mod tests {
     use super::*;
     use crate::agent::projection::{PromptProjection, PromptTurn};
+    use crate::provider::responses_client;
     use crate::provider::responses_client::ResponsesContentPart;
     use crate::provider::types::StopReason;
 
