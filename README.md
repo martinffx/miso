@@ -62,6 +62,8 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
 
 - [Keys and commands](docs/usage.md#keys-and-commands): slash commands, Emacs-style
   editing, steering while the agent works, history recall
+- [Keybindings](docs/usage.md#keybindings): rebind any key, with a leader key and
+  key sequences
 - [Config Prompt](docs/usage.md#the-config-prompt): `/config` to view and save settings
 - [Configuring Miso](docs/usage.md#configuring-miso): where Miso reads
   configuration, with [`miso.toml`](docs/usage.md#misotoml) keys, environment
@@ -77,6 +79,27 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
 - [Sessions](docs/usage.md#sessions), [checklist](docs/usage.md#checklist),
   [questions](docs/usage.md#questions), [themes](docs/usage.md#themes),
   [spinner verbs](docs/usage.md#spinner-verbs)
+
+## Keybindings
+
+Rebind keys in the `[keybinds]` table of `miso.toml`. Commas separate
+alternatives, spaces make a sequence, `"none"` or `""` unbinds, and an entry
+replaces that action's defaults.
+
+```toml
+[keybinds]
+leader = "ctrl+x"                      # "none" disables leader bindings
+"command.model" = "<leader>m,ctrl+o"
+"command.theme" = "<leader>t y"
+"composer.cycle_mode" = "none"
+```
+
+After the leader, a which-key popup lists the next keys (sequences and the popup
+apply only in the Composer; picker and prompt keys are fixed). Default leader
+bindings: `h` help, `n` clear, `q` quit, `m` model, `p` provider, `t` theme,
+`o` mode, `a` agents, `s` permissions, `c` config, `r` restart, `x` exit. An
+invalid entry stops Miso at startup with an error naming it. All actions and
+defaults are in [docs/usage.md](docs/usage.md#keybindings).
 
 ## Development
 
