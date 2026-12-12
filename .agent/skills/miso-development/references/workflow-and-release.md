@@ -16,7 +16,7 @@ Substantial work lives in `docs/specs/<date>-<slug>/`: `design.md` (requirements
 
 ## Commits
 
-Conventional Commits with a scope, for example `feat(ui): ...`, `refactor(agent)!: ...`, `docs(ui): ...`, `build(release): ...` (see `git log`). Use `!` or a `BREAKING CHANGE:` footer for any breaking change to config, the session format or CLI flags: release-plz derives the version and `CHANGELOG.md` from them, so a missed `!` ships a breaking change as a patch (ADR-0006). The `code-commit` skill validates the message.
+Conventional Commits with a scope, for example `feat(ui): ...`, `refactor(agent)!: ...`, `docs(ui): ...`, `build(release): ...` (see `git log`). Use `!` or a `BREAKING CHANGE:` footer for any breaking change to config, the session format or CLI flags: `scripts/release.sh` derives the version and release notes from them, so a missed `!` ships a breaking change as a patch (ADR-0006). The `code-commit` skill validates the message.
 
 ## Rebasing
 
@@ -32,8 +32,7 @@ When the base moved (for example, an earlier PR on the branch merged), rebase on
 
 ## Release pipeline (ADR-0006)
 
-- Versioning is plain `0.x`: a breaking change bumps the minor, everything else the patch. No pre-release tags.
-- release-plz (`.github/workflows/release-plz.yml`, `release-plz.toml`) opens a release PR with the version bump and `CHANGELOG.md` on each push to `main`; merging it pushes the `vX.Y.Z` tag. It does not publish or create the GitHub Release. It authenticates with the `RELEASE_PLZ_TOKEN` secret, because tags pushed with `GITHUB_TOKEN` start no workflows.
-- cargo-dist (`.github/workflows/release.yml`, `dist-workspace.toml`) builds on the tag for `aarch64`/`x86_64` macOS and Linux musl, creates the GitHub Release and the shell installer.
+- Semver from commits (`scripts/release.sh`): breaking bumps the minor while on `0.x` (major after), `feat` the minor, anything else the patch. No pre-release tags.
+- `.github/workflows/release.yml` runs on each push to `main`: it builds `aarch64`/`x86_64` macOS and Linux musl with the version stamped into `Cargo.toml`/`Cargo.lock`, then replaces the one draft GitHub Release with the binaries, checksums, `miso-installer.sh` (`scripts/install.sh`) and notes from the commit messages. Publishing the draft creates the `vX.Y.Z` tag. It needs only `GITHUB_TOKEN`.
 - Distribution is GitHub Releases and `cargo install --git`; there is no crates.io publish. Older session files are not migrated.
-- You do not hand-edit versions or the changelog; get the commit type right and let the release PR do it.
+- You do not hand-edit versions; get the commit type right and publish the draft.
