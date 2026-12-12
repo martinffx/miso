@@ -151,7 +151,7 @@ fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_or
         "first question",
         "first answer",
         "q2",
-        "REVIEW",
+        "completed",
         "second answer",
     ] {
         assert_eq!(
@@ -163,6 +163,34 @@ fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_or
         assert!(at >= previous, "{needle:?} out of order:\n{history}");
         previous = at;
     }
+    assert!(
+        !history.contains("REVIEW"),
+        "the result body stays out of scrollback:\n{history}"
+    );
+}
+
+/// An accepted Delegated Result is one scrollback line, whatever its response says.
+#[test]
+fn accepted_delegated_result_commits_exactly_one_line() {
+    let mut model = scrollback_model(40);
+    let mut root = Session::new();
+    root.turns_mut_for_test().push(user_turn("ask q1"));
+    model.publish(root.clone());
+    let rows = |model: &Runtime<FakeTerminal>| {
+        inserted_text(model)
+            .lines()
+            .filter(|row| !row.trim().is_empty())
+            .count()
+    };
+    let before = rows(&model);
+
+    let child = completed_child_of(&root, "REVIEW one\nREVIEW two\nREVIEW three");
+    assert!(apply_certain_decider(&mut root, |s| s.import_child_result(&child)));
+    apply_certain_decider(&mut root, |s| s.select_child_results(true));
+    apply_certain_decider(&mut root, Session::accept_child_results);
+    model.publish(root.clone());
+
+    assert_eq!(rows(&model), before + 1, "{}", inserted_text(&model));
 }
 
 #[test]
@@ -188,7 +216,7 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
     model.publish(root.clone());
     let history = inserted_text(&model);
     assert!(
-        !history.contains("REVIEW"),
+        !history.contains("completed"),
         "Submitting is not committed:\n{history}"
     );
 
@@ -204,7 +232,7 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
 
     let history = inserted_text(&model);
     let mut previous = 0;
-    for needle in ["q1", "a1", "q2", "REVIEW", "a2"] {
+    for needle in ["q1", "a1", "q2", "completed", "a2"] {
         assert_eq!(history.matches(needle).count(), 1, "{needle}:\n{history}");
         let at = history.find(needle).unwrap();
         assert!(at >= previous, "{needle:?} out of order:\n{history}");
@@ -308,7 +336,10 @@ fn resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback(
     model.publish(root.clone());
 
     // Needles are short enough to survive wrapping at every width used.
-    assert_once_in_order(&inserted_text(&model), &["q1", "a1", "q2", "Z9", "a2"]);
+    assert_once_in_order(
+        &inserted_text(&model),
+        &["q1", "a1", "q2", "completed", "a2"],
+    );
     assert_scrollback_matches_unresized_reference(&model, &[&root]);
 }
 

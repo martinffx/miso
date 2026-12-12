@@ -199,7 +199,7 @@ fn agent_row_badges_and_completion_follow_events_without_runtime_commands() {
     assert_eq!(text.matches("Reviewer").count(), 1);
     assert!(text.contains("completed"));
     assert!(!text.contains("Old line"));
-    assert!(text.contains("First finding"));
+    assert!(!text.contains("First finding"));
     let header = lines
         .iter()
         .find(|line| line.to_string().contains("Reviewer"))
