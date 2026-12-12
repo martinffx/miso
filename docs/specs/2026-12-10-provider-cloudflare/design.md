@@ -23,7 +23,8 @@
   - `[cloudflare] url` config (the unified endpoint base URL, account included), the token from
     `CLOUDFLARE_API_TOKEN` or the auth store, `miso auth cloudflare` / `miso auth logout cloudflare`.
   - A static catalog: the OpenRouter list translated to Cloudflare names.
-  - `ProviderPool` builds lazily switched providers from the current config.
+  - `ProviderPool` builds lazily switched providers from the startup config and owns the provider
+    statuses the picker reads.
 - **Out of scope:**
   - Reasoning on Chat Completions (displaying `reasoning_content`, replaying it, sending
     reasoning effort).
@@ -54,7 +55,8 @@
 - **US-4 (must).**
   - Given no token or no `url`, then `/provider` marks `cloudflare` with a hint naming what
     is missing: `run miso auth cloudflare or set CLOUDFLARE_API_TOKEN` and/or
-    `set [cloudflare] url in miso.toml`.
+    `set [cloudflare] url in miso.toml, then /restart`. When both are missing the hints are
+    joined with `; `.
   - Given Cloudflare returns 401, then the error names the token and the required
     Account > Workers AI > Read permission.
 - **US-5 (must).** `miso auth cloudflare` prompts for the token (hidden input, rejects empty) and
@@ -96,14 +98,13 @@ Miso today:
 
 - `OpenRouterProvider` (`src/provider/openrouter.rs`) is a thin wrapper: a `ResponsesBackendPolicy`
   for the shared `ResponsesClient` plus `Authorization` in the reqwest client's default headers.
-- `ResponsesBackendPolicy.responses_url` is `&'static str` (`responses_client.rs:46`); the OpenAI
-  test path works around it with `Box::leak` (`openai.rs:161`).
-- `build_request` (`responses_client/request.rs:120`) maps the five `PromptTurn` variants
+- `build_request` (`responses_client/request.rs`) maps the five `PromptTurn` variants
   (`User`, `Assistant`, `Reasoning`, `ToolCall`, `ToolOutput`; `src/agent/projection.rs:13-36`)
   plus system context and the runtime checklist (sent as a final user message).
-- `SseDecoder` (`responses_client/events.rs:9-42`) is endpoint-agnostic framing (its parse error
-  text says "OpenAI Responses"). Event mapping (`parse_response_event`, `process_sse_messages`)
-  is Responses-specific. `errors.rs` maps non-2xx and transport failures.
+- SSE framing (`SseDecoder`, `src/provider/sse.rs`) and HTTP error mapping
+  (`src/provider/http_errors.rs`, helpers take the endpoint name) are shared by both endpoint
+  families. Event mapping (`parse_response_event`, `process_sse_messages`) is Responses-specific.
+  `ResponsesClient::stream` is shared by OpenRouter and Cloudflare.
 - `ProviderEvent` (`src/provider/types.rs:3-35`): `TextDelta`, reasoning events, `ToolCallStarted
   {item_id, call_id, name}`, `ToolCallArgumentsDelta`, `ToolCallArgumentsDone`, `Done {stop_reason}`,
   `Error`. `StopReason`: `EndTurn`, `Length`, `Other`. No usage event.
@@ -111,9 +112,8 @@ Miso today:
   absent or equals the active kind (`projection.rs:298-303`). The tag cannot distinguish endpoints.
 - `ProviderKind` (`config.rs:29-51`), catalog `models_for_provider` (`config.rs:430`).
 - `ActiveProvider`, `build_provider`, `ProviderPool` (`src/provider/factory.rs`). `ProviderPool::get`
-  builds from `Config::default()` (`factory.rs:60`), so any per-provider config is lost on a lazy
-  switch or subagent launch. The daemon seeds one pool (`src/daemon/host.rs:63`); Session config is
-  read live via `ConfigFollow` (`src/agent/config_owner.rs`).
+  used to build from `Config::default()`, so any per-provider config was lost on a lazy switch or
+  subagent launch. The daemon seeds one pool (`src/daemon/host.rs`).
 - Credentials: `ResolvedAuth`, `resolve_credentials_for_kind` (env first, then store,
   `auth.rs:461`), `credential_status` (pure, per `ProviderKind`, `auth.rs:395`) used by the picker
   through `src/agent/agent_loop/active_choice.rs:70`.
@@ -127,7 +127,8 @@ Miso today:
 | Responses request, decode | `responses_client/` | reuse | Responses-capable Cloudflare models |
 | Backend URL | `ResponsesBackendPolicy.responses_url: &'static str` | modify: owned `String` | URL comes from config |
 | SSE framing | `SseDecoder` in `responses_client/events.rs` | modify: move to `src/provider/sse.rs`, generic error text | Shared by both endpoint families |
-| HTTP error mapping | `responses_client/errors.rs` | modify: move to `src/provider/http_errors.rs` | Shared by both endpoint families |
+| HTTP error mapping | `responses_client/errors.rs` | modify: move to `src/provider/http_errors.rs`, endpoint-named | Shared by both endpoint families |
+| Responses streaming | per-provider loops | modify: `ResponsesClient::stream`, shared by OpenRouter and Cloudflare | Responses-capable Cloudflare models |
 | Chat request building | none | new: Chat request builder | Chat-only models (US-1, US-2) |
 | Chat stream decoding | none | new: Chat decoder | Chat-only models (US-1, US-2, US-7) |
 | Endpoint per model | none | new: Endpoint Table in `CloudflareProvider` | US-6 |
@@ -137,8 +138,8 @@ Miso today:
 | Endpoint base URL | none | new: `CloudflareConfig { url }` | US-1, US-4 |
 | Credential | `ResolvedAuth`, `miso auth openrouter` | modify: `CloudflareToken`, `miso auth cloudflare` | US-4, US-5 |
 | Building the provider | `build_provider`, `ActiveProvider` | modify: add variant and arm | US-1 |
-| Lazy switch, subagents | `ProviderPool::get` from `Config::default()` | modify: take a config source | US-1 via `/provider` |
-| Picker availability | `credential_status` | modify caller (`active_choice.rs`) | US-4 |
+| Lazy switch, subagents | `ProviderPool::get` from `Config::default()` | modify: capture the startup `Config` | US-1 via `/provider` |
+| Picker availability | `credential_status` | modify: `ProviderPool::statuses` adds the url hint; `ProviderSwitch::from_pool` delegates | US-4 |
 | Reasoning replay | `ProviderKind` tag filter | reuse: Chat builder drops `Reasoning` turns | US-3 |
 | HTTP tests | wiremock, byte-chunk decoder tests | reuse | All |
 
@@ -154,24 +155,30 @@ unchanged; the UI sees the new `ProviderKind` only through existing picker data.
   - `request.rs`: pure `build_request(&PromptProjection, &CallSettings) -> ChatRequest`.
     - System context → one `system` message.
     - `User` / `Assistant` → `user` / `assistant` messages.
-    - A run of consecutive `ToolCall` turns → one `assistant` message with `tool_calls`; an
-      immediately preceding `Assistant` turn's text becomes that message's `content`.
+    - `Reasoning` turns are dropped first.
+    - Each `ToolCall` turn → its own `assistant` message with one `tool_calls` entry; an
+      immediately preceding `Assistant` turn's text becomes that message's `content`, else it is
+      `null`. The projection pairs each call with its output.
     - `ToolOutput` → `{role: "tool", tool_call_id, content}`.
-    - `Reasoning` turns are dropped.
-    - The runtime checklist → final `user` message, as on Responses.
+    - The runtime checklist → final `user` message, its text shared with Responses through the
+      Prompt Projection.
     - Tool definitions → `{type: "function", function: {name, description, parameters}}`, in
       registration order; `tools` omitted when empty.
     - `stream: true`; reasoning effort is not sent.
   - `events.rs`: a decoder state machine over `chat.completion.chunk` that yields
-    `ProviderEvent`s (see API Design). Holds open tool calls by `index` with accumulated arguments.
+    `ProviderEvent`s (see API Design). Holds open tool calls (id, optional `index`, accumulated
+    arguments).
   - `ChatClient` holds the endpoint URL and a label; `send_request` POSTs with
     `Accept: text/event-stream` and maps failures with the shared HTTP error helpers.
 - **Shared streaming pieces** (modify). `SseDecoder` moves to `src/provider/sse.rs` with a generic
-  parse error message; `responses_client/errors.rs` moves to `src/provider/http_errors.rs`. Neither
-  endpoint family imports the other's internals.
-- **`ResponsesBackendPolicy.responses_url`** (modify) becomes an owned `String`; the `Box::leak`
-  test workaround in `openai.rs` goes away.
+  parse error message; `responses_client/errors.rs` moves to `src/provider/http_errors.rs`, whose
+  helpers take the endpoint name. `ResponsesClient::stream` is shared by OpenRouter and Cloudflare.
+  Neither endpoint family imports the other's internals.
+- **`ResponsesBackendPolicy.responses_url`** (modify) becomes an owned `String`.
 - **`CloudflareProvider`** (`src/provider/cloudflare.rs`, new).
+  - `new(token, &CloudflareConfig)` delegates to a private base-URL constructor that does all
+    construction; tests call it with the wiremock URL, so `CloudflareConfig` keeps its https-only
+    invariant (decisions.md T9).
   - One reqwest client with default header `Authorization: Bearer <token>` (sensitive).
   - A `ResponsesClient` at `{url}/responses`
     (`auto_reasoning_continuity: false`, passthrough model, no default instructions) and a
@@ -191,10 +198,16 @@ unchanged; the UI sees the new `ProviderKind` only through existing picker data.
 - **Factory** (modify `factory.rs`).
   - `ActiveProvider::Cloudflare`, its `build_provider` arm (missing `config.cloudflare` →
     `ProviderError::Configuration`), and its `stream` arm.
-  - `ProviderPool` takes a config source (the existing `ConfigFollow` current config) instead of
-    building from `Config::default()`, so lazy switches and subagents see `[cloudflare]`.
-- **Picker availability** (modify `active_choice.rs`). `cloudflare` is Available only when its
-  credential resolves and `config.cloudflare` is present; the hint names whichever is missing.
+  - `ProviderPool` captures the startup `Config` and builds from it instead of `Config::default()`,
+    so lazy switches and subagents see `[cloudflare]`; changes need `/restart`. It also owns the
+    provider statuses.
+- **Picker availability** (`factory.rs`). `ProviderPool::statuses` marks `cloudflare` Available only
+  when its credential resolves and `config.cloudflare` is present. A missing url reads
+  `set [cloudflare] url in miso.toml, then /restart`, appended with `; ` after the token hint when
+  both are missing. `ProviderSwitch::from_pool` (`active_choice.rs`) delegates to the pool.
+- **Protocol version** (`src/protocol.rs`). `ProviderKind::Cloudflare` is a new wire variant, but
+  `MIN_SUPPORTED` stays `0.1.0`: no release has shipped, so no older peer exists (decisions.md
+  T11). Before merge, check `git ls-remote --tags origin`; if a release tag exists, raise it.
 
 ### Where untrusted input is parsed
 
@@ -204,16 +217,16 @@ unchanged; the UI sees the new `ProviderKind` only through existing picker data.
 
 ### Test seams
 
-- Chat request builder: Prompt Projection in, JSON out (tool-call folding, reasoning dropped,
-  checklist last, tools omitted when empty).
+- Chat request builder: Prompt Projection in, JSON out (one assistant message per tool call,
+  reasoning dropped, checklist last, tools omitted when empty).
 - Chat decoder: byte chunks in, `ProviderEvent`s out (text, interleaved tool calls, finish reasons,
   `[DONE]`, error chunk, premature end, missing first `id`).
 - `CloudflareProvider` over wiremock: the configured URL, the `Authorization` header, Responses vs Chat dispatch
   per model, the 401 hint.
 - Config parsing (`[cloudflare]` valid, missing, invalid IDs, default gateway).
 - Auth resolution (env precedence, store, missing) and `miso auth cloudflare` storing `0600`.
-- `ProviderPool` builds `cloudflare` from the current config; picker status for missing token and
-  missing `url`.
+- `ProviderPool` builds `cloudflare` from the startup config; picker status for missing token,
+  missing `url` and both.
 
 ### Existing modules this design grows
 
@@ -221,10 +234,10 @@ unchanged; the UI sees the new `ProviderKind` only through existing picker data.
 |---|---|
 | `src/config.rs` (891 lines) | `ProviderKind::Cloudflare` arms, catalog arm, `cloudflare` field; types in `config/cloudflare.rs` |
 | `src/auth.rs` (619 lines) | one `ResolvedAuth` variant, env constant, resolve and status arms |
-| `src/provider/factory.rs` (527 lines) | one variant, two match arms; pool config source |
+| `src/provider/factory.rs` | one variant, two match arms; pool config and statuses |
 | `src/provider/responses_client` | owned URL; loses SSE framing and error helpers to shared modules |
 | `src/cli.rs`, `src/main.rs` | the `auth cloudflare` subcommand |
-| `src/agent/agent_loop/active_choice.rs` | `cloudflare` availability includes config presence |
+| `src/agent/agent_loop/active_choice.rs` | `ProviderSwitch::from_pool` delegates statuses to the pool |
 
 ### Glossary
 
@@ -252,8 +265,7 @@ url = "https://api.cloudflare.com/client/v4/accounts/<account_id>/ai/v1"
 
 ### Outbound HTTP
 
-- `POST {url}/responses` or
-  `…/ai/v1/chat/completions`.
+- `POST {url}/responses` or `{url}/chat/completions`.
 - Headers: `Authorization: Bearer <token>` (sensitive),
   `Accept: text/event-stream`.
 - Responses body: unchanged from today's `build_request`.
@@ -287,21 +299,26 @@ An assistant message with only tool calls has `"content": null`.
   `reasoning_content` and `usage`.
 - Mapping:
   - non-empty `delta.content` → `TextDelta`.
-  - first fragment for a `tool_calls` index → `ToolCallStarted { item_id: "chat-call-{index}",
-    call_id: <id>, name }`; a first fragment without `id` or `name` → `Error(Parse)`.
-  - `function.arguments` fragments → `ToolCallArgumentsDelta { item_id, delta }`.
-  - `finish_reason` → `ToolCallArgumentsDone { item_id, arguments }` for each open call in index
-    order, then `Done { stop_reason }`: `stop`/`tool_calls` → `EndTurn`, `length` → `Length`,
-    anything else → `Other`.
+  - a fragment resolves to an open call by `index`, or by `id` when `index` is missing or the `id`
+    differs from the call at that index (a new call); with neither, it continues the last call.
+  - a fragment that opens a new call → `ToolCallStarted { item_id: <id>, call_id: <id>, name }`
+    (`item_id = call_id`, as the Agent loop rejects repeated item ids); without `id` or `name` →
+    `Error(Parse)`.
+  - non-empty `function.arguments` fragments → `ToolCallArgumentsDelta { item_id, delta }`.
+  - a non-empty `finish_reason` → `ToolCallArgumentsDone { item_id, arguments }` for each open
+    call in opening order (empty arguments close as `"{}"`), then `Done { stop_reason }`:
+    `stop`/`tool_calls` → `EndTurn`, anything else → `Other`. `length` → `Done(Length)` only,
+    leaving open calls to the Agent loop's incomplete-call handling. An empty `finish_reason` is
+    not terminal.
   - a chunk with a top-level `error` object → `Error(Api)`.
-  - stream end (or `[DONE]`) before any `finish_reason` → `Error`, matching the Responses
-    premature-end behaviour.
+  - `[DONE]` without a `finish_reason` → `Done(EndTurn)`, as on Responses; stream end with
+    neither → `Error`.
 
 ### Errors
 
 - Non-2xx → shared `non_success_error` → `Api { status, code }`. On `cloudflare`, a 401 message adds:
   "check CLOUDFLARE_API_TOKEN / miso auth cloudflare; the token needs Account > Workers AI > Read".
-- Missing `[cloudflare]` → `Configuration("set [cloudflare] url in miso.toml")`.
+- Missing `[cloudflare]` when building → `Configuration("set [cloudflare] url in miso.toml")`.
 - Missing token → `Credential("run miso auth cloudflare or set CLOUDFLARE_API_TOKEN")`.
 
 ### Catalog
@@ -363,17 +380,19 @@ Known limitations:
 
 - Chat Completions models show no reasoning, replay none, and receive no reasoning effort.
 - The Endpoint Table and catalog are static and will go stale.
-- `url` changes take effect after `/restart` (the pool caches providers),
-  as credential changes do today.
+- `url` changes take effect after `/restart` (the pool captures the startup config and caches
+  providers), as credential changes do today.
 - No usage or cost reporting; no dynamic routes, BYOK aliases or `cf-aig-*` cache headers.
+- Cloudflare models have no price or context-window data (`model_catalog` returns `None`).
 - Several catalog names come from Cloudflare catalog cards rather than model pages.
 
 ## Open Questions
 
-Resolved by the implementer during the live smoke test, not by design:
+Decisions taken during implementation are in [decisions.md](decisions.md). Still open, resolved by
+the live smoke test (T14), not by design:
 
 1. Which catalog models work over the unified endpoint with text and tool calls; which also work
    over Responses (add to the Endpoint Table).
 2. Whether Cloudflare's Chat Completions stream sends `[DONE]`, and whether tool-call `id` and
-   `name` arrive only in the first fragment. The decoder accepts both forms of termination and
-   treats a missing first `id` as a parse error.
+   `name` arrive only in the first fragment. The decoder handles both forms of termination and
+   resolves fragments by index or id.
