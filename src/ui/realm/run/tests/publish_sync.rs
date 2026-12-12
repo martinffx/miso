@@ -66,7 +66,8 @@ fn ctrl_c_while_awaiting_with_an_idle_root_survives_a_child_publish() {
     ctrl_c(&mut model);
     assert_eq!(activity_text(&model), "interrupted");
 
-    model.publish_child(Session::default());
+    let child = viewport_child(model.root().as_ref().unwrap(), "Reviewer");
+    model.publish_child(child);
 
     assert_eq!(activity_text(&model), "interrupted");
 }

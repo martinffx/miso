@@ -52,6 +52,10 @@ fn a_tool_progress_publish_leaves_the_status_and_mode_rows_unchanged() {
         )
     });
     let after = frame_text(&mut model);
+    assert!(
+        after.contains("progress"),
+        "the progress reached the store: {after}"
+    );
 
     assert_eq!(
         footer_kept(&content, &footer_content(&mut model)),

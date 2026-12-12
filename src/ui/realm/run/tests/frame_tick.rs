@@ -138,15 +138,17 @@ fn a_streaming_run_draws_at_most_once_per_frame() {
     harness.model.draw();
     let before = harness.model.terminal.as_ref().unwrap().draws;
 
-    for frame in 0..20 {
+    for frame in 0..20_usize {
         // Events queued before the frame Tick are handled without drawing.
         for _ in 0..5 {
             // No messages: an event that produced none, such as a key.
             harness.model.frame_or_wake(Vec::new()).unwrap();
+            // The one streaming turn grows.
+            let text = format!("more {frame}");
             harness.model.update_published_unsynced(|session| {
-                session
-                    .turns_mut_for_test()
-                    .push(assistant_turn("more", TurnStatus::Streaming))
+                let mut turns = session.turns_mut_for_test();
+                turns.clear();
+                turns.push(assistant_turn(&text, TurnStatus::Streaming));
             });
         }
         assert_eq!(

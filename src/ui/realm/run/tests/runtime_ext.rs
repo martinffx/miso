@@ -270,6 +270,38 @@ impl<T: MisoTerminal> Runtime<T> {
         self.observe_sent();
     }
 
+    /// The Agent streams one delta of child `id`'s own feed.
+    pub(super) fn child_stream(
+        &mut self,
+        id: uuid::Uuid,
+        delta: crate::agent::types::event::LiveDelta,
+    ) {
+        self.publisher
+            .as_mut()
+            .expect("test model has a publisher")
+            .child_stream(id, delta);
+        self.observe_sent();
+    }
+
+    /// Child `id` starts an assistant turn and streams `text` into it, as two deltas of its feed.
+    pub(super) fn child_says(&mut self, id: uuid::Uuid, text: &str) {
+        use crate::agent::types::event::LiveDelta;
+        self.child_stream(
+            id,
+            LiveDelta::AssistantTurnStarted {
+                turn_id: uuid::Uuid::new_v4(),
+                started_at: chrono::Utc::now(),
+            },
+        );
+        self.child_stream(
+            id,
+            LiveDelta::TextChunk {
+                item_id: uuid::Uuid::new_v4(),
+                text: text.into(),
+            },
+        );
+    }
+
     /// The root lists a new version of a child's Session in its published live state.
     pub(super) fn publish_child(&mut self, child: Session) {
         self.update_published(|root| root.live_mut().put_child(child));

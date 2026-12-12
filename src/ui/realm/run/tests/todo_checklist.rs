@@ -182,6 +182,11 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
     // takes over the whole frame while active (see `rendered_todos`'s doc
     // comment), but nothing resets the view when the approval ends, so the
     // collapsed state is observable right after clearing it.
+    // The streaming turn ends before the approval turn starts: a Session has one active turn.
+    session.turns_mut_for_test().pop();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("streaming", TurnStatus::Finalized));
     let base = session.clone();
     let waiting = || {
         session_awaiting(

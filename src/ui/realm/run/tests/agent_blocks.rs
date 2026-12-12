@@ -39,11 +39,7 @@ fn opening_and_closing_the_inspector_keeps_the_agent_blocks_projection() {
     harness.frame();
     let model = &mut harness.model;
 
-    let mut updated = child.clone();
-    updated
-        .turns_mut_for_test()
-        .push(assistant_turn("second turn", TurnStatus::Streaming));
-    model.publish_child(updated);
+    model.child_says(child.id(), "second turn");
     observe_agent_blocks(model, 80);
     let after = agent_blocks_view(model)
         .rendered_for_test(child.id())

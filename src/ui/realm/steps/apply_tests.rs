@@ -14,7 +14,7 @@ use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::agent::{
     ReplyOutcome, awaiting, is_awaiting, pending_model, question_failure,
 };
-use crate::ui::store::test_support::{LiveFixture, accepted};
+use crate::ui::store::test_support::{LiveFixture, accepted, child_with_outcome};
 use crate::ui::store::turn::{TurnAction, TurnSummary};
 use crate::ui::store::ui::{PickerRequest, UiAction, config_open, picker_open, quit};
 
@@ -610,7 +610,7 @@ fn the_root_and_each_child_report_their_own_preparation_batch_once() {
 
     rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
     rig.publish(|session| {
-        let mut child = Session::default();
+        let mut child = child_with_outcome(session, "general", None);
         child
             .live_mut()
             .set_preparation_failures(uuid::Uuid::new_v4(), batch("@child"));
@@ -620,7 +620,10 @@ fn the_root_and_each_child_report_their_own_preparation_batch_once() {
     assert_eq!(rig.notice().as_deref(), Some("@child: file not found"));
 
     rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
-    rig.publish(|session| session.live_mut().put_child(Session::default()));
+    rig.publish(|session| {
+        let child = child_with_outcome(session, "general", None);
+        session.live_mut().put_child(child)
+    });
     assert_eq!(rig.notice(), None, "neither batch is reported again");
 }
 
@@ -637,7 +640,10 @@ fn a_child_publish_with_no_failures_does_not_report_the_root_batch_again() {
 
     rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
     // The children moved, so the preparation step runs; the root's batch is already reported.
-    rig.publish(|session| session.live_mut().put_child(Session::default()));
+    rig.publish(|session| {
+        let child = child_with_outcome(session, "general", None);
+        session.live_mut().put_child(child)
+    });
 
     assert_eq!(rig.notice(), None);
 }

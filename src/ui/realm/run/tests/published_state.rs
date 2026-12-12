@@ -152,11 +152,13 @@ fn work_ending_under_a_shown_error_still_probes_git() {
     );
     assert_eq!(git_probes(&model).len(), 1);
 
-    model.update_published(|session| {
-        session
-            .turns_mut_for_test()
-            .push(assistant_turn("more", TurnStatus::Streaming))
-    });
+    replace_turns(
+        &mut model,
+        vec![
+            assistant_turn("par", TurnStatus::Finalized),
+            assistant_turn("more", TurnStatus::Streaming),
+        ],
+    );
     assert_eq!(activity_text(&model), "error: boom");
 
     // The work ends under the error: it probes again.
@@ -427,11 +429,13 @@ fn ctrl_c_over_a_live_error_shows_interrupted_until_the_turn_inputs_change() {
     assert_eq!(activity_text(&model), "interrupted");
 
     // A turn input moves: the live error is shown again.
-    model.update_published(|session| {
-        session
-            .turns_mut_for_test()
-            .push(assistant_turn("more", TurnStatus::Streaming))
-    });
+    replace_turns(
+        &mut model,
+        vec![
+            assistant_turn("par", TurnStatus::Finalized),
+            assistant_turn("more", TurnStatus::Streaming),
+        ],
+    );
     assert_eq!(activity_text(&model), "error: boom");
 }
 
