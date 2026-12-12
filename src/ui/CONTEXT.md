@@ -152,6 +152,10 @@ _Avoid_: Checklist navigation focus.
 The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`, and the exceptional state of the last Turn: `interrupted` or `error: …`. It hides again after the next submission.
 _Avoid_: Thought content, status metadata.
 
+**Current Run**:
+The turns after the last finished or interrupted Assistant Turn; what the Activity Row calls "the turn". Its start is the first of those turns: the submitted user turn, or the Assistant Turn that subagent results started on an idle Session. Steering joins the run without moving its start.
+_Avoid_: Last user turn, request.
+
 **Status Bar**:
 The one-line footer under the Composer that shows the active Model ID, the Git branch and the diff stat, then the Session Usage and Context Fill (see the Agent glossary), for example `Model: openai/gpt-5   ⎇ main  (+3,-1)  ↑12.3k ↓4.1k ⟳8.0k $0.42 37%`. Those read input, output and cached tokens, the cost (`+` after it when some of it is unknown) and the Context Fill. It leaves out the usage when the Session has none, the cost when nothing is known, and the Context Fill when the model's limit is unknown. It carries no interruption or error state. A picker replaces it while open.
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
