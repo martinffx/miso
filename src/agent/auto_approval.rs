@@ -104,12 +104,15 @@ fn extract_turn_context(session: &Session) -> (String, String) {
     });
 
     let mut request_parts = Vec::new();
-    if let Some(idx) = latest_submitted_idx
-        && let Some(user) = turns[idx].as_user()
-    {
+    if let Some(user) = latest_submitted_idx.and_then(|idx| turns[idx].as_user()) {
         let text = user.text();
         if !text.trim().is_empty() {
             request_parts.push(text);
+        }
+    } else if let Some(delegation) = session.delegation() {
+        let text = &delegation.assignment.text;
+        if !text.trim().is_empty() {
+            request_parts.push(text.clone());
         }
     }
 
@@ -246,8 +249,9 @@ fn display_or_none(text: &str) -> &str {
 mod tests {
     use super::*;
     use crate::agent::types::{
-        AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, ResponseItem, ToolItem,
-        ToolItemOrigin, ToolItemStatus, Turn, TurnStatus, UserTurn, fixture_tool_result,
+        AssignmentProvenance, AssistantTurn, CallSettings, DelegatedAssignment, DelegationMetadata,
+        Item, ReasoningItem, ReasoningItemStatus, ResponseItem, ToolItem, ToolItemOrigin,
+        ToolItemStatus, Turn, TurnStatus, UserTurn, fixture_tool_result,
     };
     use crate::tool::{ApprovalRequest, ShellApproval};
     use chrono::Utc;
@@ -487,6 +491,157 @@ mod tests {
 
         let canonical_req = ReviewRequest::from_session(&session, canonical_id).unwrap();
         assert_eq!(canonical_req.command, "canonical_cmd");
+    }
+
+    #[test]
+    fn from_session_uses_delegation_assignment_for_subagent_run() {
+        let now = Utc::now();
+        let prior_read = ToolItem::fixture(
+            "read",
+            r#"{"path":"Cargo.toml"}"#,
+            ToolItemStatus::Completed,
+            Some(fixture_tool_result(
+                ToolItemStatus::Completed,
+                "PRIOR_TOOL_OUTPUT_MUST_NOT_APPEAR".into(),
+            )),
+        );
+        let current_read = ToolItem::fixture(
+            "read",
+            r#"{"path":"notes.txt"}"#,
+            ToolItemStatus::Completed,
+            Some(fixture_tool_result(
+                ToolItemStatus::Completed,
+                "TOOL_OUTPUT_MUST_NOT_APPEAR".into(),
+            )),
+        );
+        let gated = awaiting_shell_tool("cargo test --locked", "/bin/zsh", "/repo/work");
+        let gated_id = gated.id();
+
+        let mut session = Session::delegated(
+            CallSettings::default(),
+            DelegationMetadata::new(
+                Uuid::new_v4(),
+                "spawn-1".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "Inspect src/agent and run cargo test".into(),
+                },
+                "Run tests".into(),
+            ),
+        );
+        session
+            .turns_mut_for_test()
+            .push(Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::Finalized,
+                now,
+                vec![
+                    Item::Response(ResponseItem::for_test("Checked Cargo.toml.")),
+                    Item::Tool(prior_read),
+                ],
+            )));
+        session
+            .turns_mut_for_test()
+            .push(Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::AwaitingToolResponse,
+                now,
+                vec![
+                    Item::Reasoning(ReasoningItem::new(
+                        "HIDDEN_REASONING_MUST_NOT_APPEAR",
+                        ReasoningItemStatus::Completed,
+                    )),
+                    Item::Response(ResponseItem::for_test("Running the test suite now.")),
+                    Item::Tool(current_read),
+                    Item::Tool(gated),
+                ],
+            )));
+
+        let request = ReviewRequest::from_session(&session, gated_id)
+            .expect("waiting shell call in delegated run should produce a ReviewRequest");
+
+        assert_eq!(request.command, "cargo test --locked");
+        assert_eq!(request.interpreter, "/bin/zsh");
+        assert_eq!(request.workspace_root, "/repo/work");
+        assert_eq!(request.user_request, "Inspect src/agent and run cargo test");
+        assert_eq!(
+            request.recent_assistant_text,
+            "Checked Cargo.toml.\n\nRunning the test suite now."
+        );
+        assert!(
+            !request
+                .recent_assistant_text
+                .contains("PRIOR_TOOL_OUTPUT_MUST_NOT_APPEAR")
+        );
+        assert!(
+            !request
+                .recent_assistant_text
+                .contains("TOOL_OUTPUT_MUST_NOT_APPEAR")
+        );
+        assert!(
+            !request
+                .recent_assistant_text
+                .contains("HIDDEN_REASONING_MUST_NOT_APPEAR")
+        );
+    }
+
+    #[test]
+    fn from_session_ignores_whitespace_delegation_assignment_and_bounds_long_assignment() {
+        let now = Utc::now();
+
+        let gated_ws = awaiting_shell_tool("pwd", "/bin/zsh", "/repo");
+        let gated_ws_id = gated_ws.id();
+        let mut ws_session = Session::delegated(
+            CallSettings::default(),
+            DelegationMetadata::new(
+                Uuid::new_v4(),
+                "spawn-ws".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "   \n\t  ".into(),
+                },
+                "Whitespace".into(),
+            ),
+        );
+        ws_session
+            .turns_mut_for_test()
+            .push(Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::AwaitingToolResponse,
+                now,
+                vec![Item::Tool(gated_ws)],
+            )));
+        let ws_req = ReviewRequest::from_session(&ws_session, gated_ws_id).unwrap();
+        assert_eq!(ws_req.user_request, "");
+
+        let gated_long = awaiting_shell_tool("pwd", "/bin/zsh", "/repo");
+        let gated_long_id = gated_long.id();
+        let long_assignment = "é".repeat(MAX_TEXT_CHARS + 50);
+        let mut long_session = Session::delegated(
+            CallSettings::default(),
+            DelegationMetadata::new(
+                Uuid::new_v4(),
+                "spawn-long".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: long_assignment,
+                },
+                "Long".into(),
+            ),
+        );
+        long_session
+            .turns_mut_for_test()
+            .push(Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::AwaitingToolResponse,
+                now,
+                vec![Item::Tool(gated_long)],
+            )));
+        let long_req = ReviewRequest::from_session(&long_session, gated_long_id).unwrap();
+        assert_eq!(long_req.user_request.chars().count(), MAX_TEXT_CHARS);
+        assert!(long_req.user_request.starts_with('é'));
     }
 
     #[test]
