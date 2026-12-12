@@ -89,7 +89,7 @@ fn sent(wire: &FakeConnection, session_id: uuid::Uuid, update: Update) {
 }
 
 #[test]
-fn agent_blocks_and_the_inspector_render_from_the_child_feed() {
+fn agent_rows_and_the_inspector_render_from_the_child_feed() {
     let root = Session::default();
     let child = child_with_outcome(&root, "general", None);
     let (mut runtime, wire) = runtime_over(root.clone());

@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::startup::StartupSelectionMetadata;
 use super::{FRAME_INTERVAL, Runtime};
 use crate::ui::realm::components::activity::ActivityRow;
-use crate::ui::realm::components::agent_blocks::AgentBlocks;
+use crate::ui::realm::components::agent_rows::AgentRows;
 use crate::ui::realm::components::config_prompt::ConfigPrompt;
 use crate::ui::realm::components::inspector::AgentInspector;
 use crate::ui::realm::components::mode_line::ModeLine;
@@ -208,8 +208,8 @@ impl<T: MisoTerminal> Runtime<T> {
             Vec::new(),
         )?;
         self.app.mount(
-            Id::AgentBlocks,
-            Box::new(AgentBlocks::new(self.agent.clone(), self.ui.clone())),
+            Id::AgentRows,
+            Box::new(AgentRows::new(self.agent.clone(), self.ui.clone())),
             Vec::new(),
         )?;
         self.app.mount(

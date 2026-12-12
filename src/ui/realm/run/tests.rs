@@ -8,7 +8,7 @@ use crate::agent::types::{
 use crate::auth::CredentialStatus;
 use crate::ui::realm::components::Composer;
 use crate::ui::realm::components::activity::ActivityRow;
-use crate::ui::realm::components::agent_blocks::AgentBlocks;
+use crate::ui::realm::components::agent_rows::AgentRows;
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::prompt::{WallClock, system_clock};
 use crate::ui::realm::components::status_bar::StatusBar;
@@ -34,8 +34,8 @@ use tuirealm::application::ApplicationResult;
 use tuirealm::listener::EventListenerCfg;
 use tuirealm::props::Attribute;
 
-mod agent_blocks;
 mod agent_events;
+mod agent_rows;
 mod approval_queue;
 mod builtin_commands;
 mod child_inspector;

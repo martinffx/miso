@@ -11,7 +11,7 @@ use ratatui::layout::Rect;
 
 use super::components::Composer;
 use super::components::activity::ActivityRow;
-use super::components::agent_blocks::AgentBlocks;
+use super::components::agent_rows::AgentRows;
 use super::components::config_prompt::ConfigPrompt;
 use super::components::permission_prompt::PermissionPrompt;
 use super::components::picker::Picker;
@@ -100,8 +100,8 @@ pub(super) fn measure(
         prompt_rows: prompt_wanted,
     };
     let layout = layout::measure(inputs, |budget| {
-        component_mut::<AgentBlocks>(app, Id::AgentBlocks)
-            .map_or(0, |blocks| blocks.budgeted_height(width, budget))
+        component_mut::<AgentRows>(app, Id::AgentRows)
+            .map_or(0, |rows| rows.budgeted_height(width, budget))
     });
     Measured {
         layout,
@@ -166,7 +166,7 @@ pub(super) fn view<T: MisoTerminal>(
         app.view(&Id::Stream, frame, areas.stream);
         app.view(&Id::ActivityRow, frame, areas.activity);
         app.view(&Id::Checklist, frame, areas.todos);
-        app.view(&Id::AgentBlocks, frame, areas.agents);
+        app.view(&Id::AgentRows, frame, areas.agents);
         if let Some(id) = &prompt {
             app.view(id, frame, areas.prompt);
         }

@@ -53,9 +53,6 @@ pub(crate) struct ChildrenSlice {
     /// Keeps counting up for the life of the Session, so every child that ever launched gets a
     /// distinct sequence number.
     next_launch_seq: u64,
-    /// Children whose result the root has delivered, or that were first seen already settled. A
-    /// delivered child drops out of the agent blocks but stays known (picker, inspector).
-    delivered: imbl::HashSet<Uuid>,
 }
 
 impl std::ops::Deref for Children {
@@ -80,7 +77,6 @@ impl Children {
             if existing.is_some_and(|view| view.session.same(session)) {
                 continue;
             }
-            let known_is_new = existing.is_none();
             let known = existing.map(|view| (view.launch_seq, view.delivered_outcome.clone()));
             let data = Arc::make_mut(&mut self.data);
             let (launch_seq, delivered_outcome) = known.unwrap_or_else(|| {
@@ -88,11 +84,6 @@ impl Children {
                 data.next_launch_seq += 1;
                 (sequence, None)
             });
-            // A brand-new child whose very first Session already carries an outcome (no prior
-            // running observation) was never shown in the live viewport: it counts as delivered.
-            if known_is_new && session.delegation().is_some_and(|d| d.is_settled()) {
-                data.delivered.insert(*owner);
-            }
             data.views.insert(
                 *owner,
                 ChildView {
@@ -115,14 +106,12 @@ impl Children {
                 let Some(view) = self.data.views.get(&id) else {
                     continue;
                 };
-                let newly_delivered = !self.data.delivered.contains(&id);
                 let outcome_moved = view.delivered_outcome.as_ref() != Some(&result.outcome);
-                if !newly_delivered && !outcome_moved {
+                if !outcome_moved {
                     continue;
                 }
                 // Copy-on-write only when something moved, so an unchanged pass keeps the `Arc`.
                 let data = Arc::make_mut(&mut self.data);
-                data.delivered.insert(id);
                 if outcome_moved && let Some(view) = data.views.get_mut(&id) {
                     view.delivered_outcome = Some(result.outcome.clone());
                 }
@@ -152,12 +141,6 @@ pub(crate) fn children_in_launch_order(state: &AgentState) -> Vec<&ChildView> {
     let mut views: Vec<&ChildView> = state.children.views.values().collect();
     views.sort_by_key(|view| (view.launch_seq, view.session.id()));
     views
-}
-
-/// Selector: the children whose result already landed in the root's turns, or that were first
-/// seen already settled.
-pub(crate) fn delivered(state: &AgentState) -> imbl::HashSet<Uuid> {
-    state.children.delivered.clone()
 }
 
 /// Selector: the label of child `id`'s delegation, which names the Waiting Session on the prompt
@@ -384,28 +367,25 @@ mod tests {
     }
 
     #[test]
-    fn delivery_marks_the_child_and_survives_a_repeated_settled_snapshot() {
+    fn delivery_records_the_outcome_and_survives_a_repeated_settled_snapshot() {
         let (mut store, mut fixture) = store();
         let running = child_with_outcome(fixture.live.session(), "general", None);
         publish_child(&mut fixture, &mut store, running.clone());
-        assert!(delivered(store.state()).is_empty());
+        let id = running.id();
+        assert!(self::child(store.state(), id).unwrap().outcome().is_none());
 
         let settled = with_outcome(&running, completed());
         publish_child(&mut fixture, &mut store, settled.clone());
-        assert!(
-            delivered(store.state()).is_empty(),
-            "settled, not delivered"
-        );
 
         assert!(deliver(&mut fixture, &mut store, &settled));
-        assert!(delivered(store.state()).contains(&running.id()));
+        assert!(self::child(store.state(), id).unwrap().outcome().is_some());
 
         let mut resent = settled;
         resent
             .live_mut()
             .set_error(AgentError::Other("later".into()));
         assert!(publish_child(&mut fixture, &mut store, resent));
-        assert!(delivered(store.state()).contains(&running.id()));
+        assert!(self::child(store.state(), id).unwrap().outcome().is_some());
     }
 
     #[test]
@@ -420,17 +400,8 @@ mod tests {
             &with_outcome(&running, completed())
         ));
 
-        assert!(delivered(store.state()).contains(&running.id()));
-    }
-
-    #[test]
-    fn a_child_first_seen_already_settled_counts_as_delivered() {
-        let (mut store, mut fixture) = store();
-        let settled = child_with_outcome(fixture.live.session(), "general", completed());
-
-        assert!(publish_child(&mut fixture, &mut store, settled.clone()));
-
-        assert!(delivered(store.state()).contains(&settled.id()));
+        let view = self::child(store.state(), running.id()).unwrap();
+        assert!(matches!(view.outcome(), Some(RunOutcome::Completed { .. })));
     }
 
     #[test]
@@ -455,7 +426,6 @@ mod tests {
         store.pin_root();
         store.record_delivered_results();
 
-        assert!(delivered(store.state()).contains(&id));
         let outcome = self::child(store.state(), id).unwrap().outcome();
         assert!(matches!(outcome, Some(RunOutcome::Failed { .. })));
     }
@@ -469,7 +439,6 @@ mod tests {
         store.clear_children();
 
         assert!(!has_children(store.state()));
-        assert!(delivered(store.state()).is_empty());
         store.clear_children();
         assert!(!has_children(store.state()), "nothing left to clear");
     }

@@ -51,7 +51,7 @@ mod tests {
     use crate::ui::theme::UiTheme;
     use crate::ui::views::projection::{RenderedSession, Verbosity};
     use crate::ui::views::{
-        AgentBlocksProps, AgentBlocksView, InspectorProps, InspectorView, StreamSection,
+        AgentRow, AgentRowsProps, AgentRowsView, InspectorProps, InspectorView, StreamSection,
         stream_section::SyncInputs,
     };
     use uuid::Uuid;
@@ -135,11 +135,15 @@ mod tests {
 
     fn block_text(child: &Session) -> Vec<String> {
         let theme = UiTheme::default();
-        let mut view = AgentBlocksView::default();
-        let props = AgentBlocksProps::new(
-            std::iter::once((child.id(), child.clone())).collect(),
-            Default::default(),
-            Default::default(),
+        let mut view = AgentRowsView::default();
+        let props = AgentRowsProps::new(
+            std::iter::once(AgentRow {
+                id: child.id(),
+                session: child.clone(),
+                outcome: None,
+            })
+            .collect(),
+            None,
             0,
             60,
             &theme,
