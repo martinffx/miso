@@ -25,6 +25,15 @@ pub(crate) fn system_clock() -> Clock {
     Arc::new(Instant::now)
 }
 
+/// Source of the wall-clock time, which turn start times are measured on. Separate from
+/// [`Clock`], which is monotonic and only orders frames.
+pub(crate) type WallClock = Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>;
+
+/// The system's wall clock, for everything that is not a test.
+pub(crate) fn system_wall_clock() -> WallClock {
+    Arc::new(chrono::Utc::now)
+}
+
 /// How long Enter stays off after a tab is shown or a key moved the choice, so a keystroke already
 /// on its way when the selection moved cannot land on a call nobody has had time to read.
 const DWELL: Duration = Duration::from_millis(300);

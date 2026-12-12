@@ -17,6 +17,8 @@ pub struct StartupSelectionMetadata {
     pub permissions: PermissionsOverview,
     /// Prompt files and agent definitions skipped at startup, shown in the banner.
     pub load_warnings: Vec<LoadWarning>,
+    /// What the Activity Row says for a working turn.
+    pub spinner_verbs: crate::config::SpinnerVerbs,
 }
 
 /// A prompt file or agent definition that was skipped at startup, and why.
@@ -63,6 +65,8 @@ impl Default for StartupSelectionMetadata {
             current_mode: "code".to_string(),
             permissions: PermissionsOverview::default(),
             load_warnings: Vec::new(),
+            // Only config defaults to verbs on, so a bare startup says `working...`.
+            spinner_verbs: crate::config::SpinnerVerbs::Off,
         }
     }
 }

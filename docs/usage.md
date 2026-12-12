@@ -361,6 +361,7 @@ mode = "code"
 theme = "catppuccin"
 log_level = "info"
 file_reference_git_timeout_ms = 2000
+spinner_verbs = ["Cooking", "Hyperspacing"]  # see below
 
 [permissions]
 shell = ["cargo test *", "npm run *"]
@@ -376,6 +377,26 @@ read_output_bytes = 51200        # every limit is optional; see below
 **Removed keys.** `api_key`, `endpoint`, and `modes` are rejected with a message
 saying what replaced them. Miso rewrites your config file only when you save a
 setting in [`/config`](#the-config-prompt), and then keeps its comments and layout.
+
+### Spinner verbs
+
+While a turn works, the row above the Composer reads
+`⠋ Fermenting… (16s · ↓ 886 tokens)`: a verb, the time since the turn began and
+the output tokens it has produced so far. The count is an estimate from the
+streamed text until each model call ends, then exact; it is left out when it is
+0. `spinner_verbs` sets the verb:
+
+```toml
+spinner_verbs = true                         # default: a built-in list of 20 verbs
+spinner_verbs = false                        # no verb: ⠋ working... (16s)
+spinner_verbs = ["Cooking", "Hyperspacing"]  # your own words
+```
+
+A verb is picked once per turn and kept until the turn ends, steering included.
+In a list, blank entries are dropped, a trailing `…` or `...` is stripped and
+`…` is appended when the verb is shown. An empty list, or one with only blank
+entries, behaves as `false`. Any other value fails config loading with a message
+naming `spinner_verbs`. Only `miso.toml` sets it; `/config` does not.
 
 ### Environment variables
 

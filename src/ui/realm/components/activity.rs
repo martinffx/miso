@@ -4,11 +4,12 @@ use crate::ui::component::Memo;
 use crate::ui::realm::layout::{ACTIVITY_HEIGHT, Measure};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{agent_error, agent_gone, awaiting};
-use crate::ui::store::turn::TurnSummary;
+use crate::ui::store::turn::{CurrentRun, TurnSummary};
 use crate::ui::store::turn::{SessionTurnMemo, selected_turn};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::ActivityProps;
 use crate::ui::views::text::SafeText;
+use crate::ui::views::thinking_indicator::{TurnProgress, Working};
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
@@ -42,6 +43,37 @@ pub(crate) fn activity_props(
     // A failure is shown over an interruption.
     let interrupted = hold && !matches!(turn, TurnSummary::Error(_));
     ActivityProps::new(turn, interrupted, gone, shown.materializing, awaiting, tick)
+        .with_working(working(agent, ui, shown.current))
+}
+
+/// The working row's figures for the Current Run: its Spinner Verb, and how long it has run and
+/// how many output tokens it has produced. `None` before the Agent has a turn for a submission.
+fn working(
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    current: Option<CurrentRun>,
+) -> Working {
+    let (now, verb) = ui.borrow().select(|state| {
+        let verb = current.and_then(|run| state.spinner_verbs.verb_for(run.first));
+        (state.now, verb.map(Arc::<str>::from))
+    });
+    let progress = current.map(|run| {
+        let output_tokens = run
+            .assistant
+            .and_then(|assistant| {
+                agent
+                    .borrow()
+                    .root()
+                    .and_then(|root| root.live().turn_output().tokens_for(assistant))
+            })
+            .unwrap_or(0);
+        TurnProgress {
+            // A clock that ran backwards reads as no time yet.
+            elapsed_secs: u64::try_from((now - run.started_at).num_seconds()).unwrap_or(0),
+            output_tokens,
+        }
+    });
+    Working { verb, progress }
 }
 
 /// The Activity Row: selects its props from the stores in its draw and keeps its text in a
@@ -151,7 +183,10 @@ mod tests {
             agent
                 .borrow_mut()
                 .submit("hi".into(), SubmissionSource::Picker);
-            ui.borrow_mut().dispatch(UiAction::Phase(tick));
+            ui.borrow_mut().dispatch(UiAction::Phase {
+                phase: tick,
+                now: chrono::DateTime::UNIX_EPOCH,
+            });
         };
         awaiting(0);
         assert_eq!(drawn(&mut row), "⠋ working...");

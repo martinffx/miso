@@ -17,7 +17,7 @@ use crate::agent::types::Session;
 #[cfg(test)]
 use crate::ui::realm::components::activity::activity_props;
 use crate::ui::realm::components::picker::Picker;
-use crate::ui::realm::components::prompt::Clock;
+use crate::ui::realm::components::prompt::{Clock, WallClock};
 use crate::ui::realm::git_probe::ProbeSchedule;
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, RealmApp, UiMsg};
@@ -60,6 +60,8 @@ pub struct Runtime<T: MisoTerminal = RealmTerminal> {
     animation_start: Instant,
     git_schedule: ProbeSchedule,
     clock: Clock,
+    /// The wall clock each frame's `now` is read from.
+    wall_clock: WallClock,
     /// When the last frame Tick finished drawing, so Ticks that stacked up behind a slow frame
     /// are merged into it instead of each drawing again.
     last_tick_frame: Option<Instant>,
@@ -143,7 +145,10 @@ impl<T: MisoTerminal> Runtime<T> {
     /// frame Tick reads them. Events handled between frames see the previous frame's Session.
     fn begin_frame(&mut self) {
         let phase = self.read_phase();
-        self.ui.borrow_mut().dispatch(UiAction::Phase(phase));
+        let now = (self.wall_clock)();
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::Phase { phase, now });
         self.read_terminal_size();
         // What the Daemon sent since the last frame, folded in before the frame observes the Agent.
         self.agent.borrow_mut().drain_inbound();

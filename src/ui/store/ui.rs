@@ -4,11 +4,13 @@
 //! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
 use crate::agent::protocol::ProviderStatus;
+use crate::config::SpinnerVerbs;
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
 use crate::ui::views::StreamSection;
 use crate::ui::views::agent_header::TickReprojectionMemo;
 use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
+use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
@@ -79,6 +81,11 @@ pub(crate) struct UiState {
     /// The animation phase of the current frame, written once at the start of each frame; 0
     /// before the first.
     pub phase: usize,
+    /// The wall-clock time of the current frame, written with `phase`; the Unix epoch before the
+    /// first. The Activity Row measures elapsed time against it.
+    pub now: DateTime<Utc>,
+    /// What the Activity Row says for a working turn, from the startup config.
+    pub spinner_verbs: SpinnerVerbs,
     /// The latest Git Snapshot, once a probe has returned one.
     pub git: Option<GitSnapshot>,
     /// Whether the Exit Confirmation window is open.
@@ -115,6 +122,9 @@ impl Default for UiState {
             size: FALLBACK_TERMINAL_SIZE,
             checklist_expanded: false,
             phase: 0,
+            now: DateTime::UNIX_EPOCH,
+            // Only config defaults to verbs on, so a UI that was told nothing says `working...`.
+            spinner_verbs: SpinnerVerbs::Off,
             git: None,
             exit: ExitConfirmation::Disarmed,
             quit: false,
@@ -141,8 +151,10 @@ pub(crate) enum UiAction {
     ToggleChecklist,
     /// The Checklist goes back to compact (a new Session, no todos, or a permission prompt).
     CollapseChecklist,
-    /// A frame began in this animation phase.
-    Phase(usize),
+    /// A frame began in this animation phase, at this wall-clock time.
+    Phase { phase: usize, now: DateTime<Utc> },
+    /// The startup config says what the Activity Row shows for a working turn.
+    SpinnerVerbs(SpinnerVerbs),
     /// A probe returned this Git Snapshot.
     Git(GitSnapshot),
     /// The Exit Confirmation window opened at `at`, on this draft.
@@ -254,7 +266,15 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             state.picker.keys.drain(..count);
             state
         }
-        UiAction::Phase(phase) => UiState { phase, ..state },
+        UiAction::Phase { phase, now } => UiState {
+            phase,
+            now,
+            ..state
+        },
+        UiAction::SpinnerVerbs(spinner_verbs) => UiState {
+            spinner_verbs,
+            ..state
+        },
         UiAction::Git(snapshot) => UiState {
             git: Some(snapshot),
             ..state

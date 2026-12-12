@@ -29,3 +29,9 @@
 - **Answer:** `live_changes` writes `LiveChange::TurnOutput` whenever the tally is not `Default`, not only when it has a turn.
 - **Why:** A `UsageRecorded` outside a started turn leaves `recorded > 0` with no turn id; carrying it keeps a Replica's `LiveState` equal to the Agent's (US-3).
 - **Source:** Loop batch 1 review
+
+## T4: a run with no whole second and no tokens yet would read `(0s)`
+
+- **Answer:** `live_activity_status` draws the parenthesis only when elapsed is at least 1 s or the count is above 0, so the first second reads `⠋ Fermenting…`. `activity_props` still builds progress whenever a Current Run exists.
+- **Why:** No acceptance criterion requires `(0s)`. Design Architecture > UI says the fixed test wall clock keeps existing `working...` assertions passing, and plan T4 requires them unchanged; `(0s)` breaks two of them (`interrupt_hold.rs:104`, `stream_replanning.rs:43`).
+- **Source:** Loop batch 2

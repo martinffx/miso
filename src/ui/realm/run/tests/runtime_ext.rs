@@ -11,11 +11,22 @@ impl<T> RuntimeOpts<T> {
             theme,
             selection_metadata: StartupSelectionMetadata::default(),
             clock: frozen_clock(),
+            wall_clock: fixed_wall_clock(),
         }
     }
 
     pub(super) fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    pub(super) fn with_wall_clock(mut self, wall_clock: WallClock) -> Self {
+        self.wall_clock = wall_clock;
+        self
+    }
+
+    pub(super) fn with_spinner_verbs(mut self, verbs: crate::config::SpinnerVerbs) -> Self {
+        self.selection_metadata.spinner_verbs = verbs;
         self
     }
 

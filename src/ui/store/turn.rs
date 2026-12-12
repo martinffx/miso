@@ -354,6 +354,8 @@ pub(crate) struct ShownTurn {
     pub materializing: bool,
     /// The Session's own summary, before the UI's override, the error and the hold.
     pub own: TurnSummary,
+    /// The Current Run, if there is one.
+    pub current: Option<CurrentRun>,
 }
 
 /// Selector: the turn summary, from the Agent Store's root, the failure on show, the hold and
@@ -369,6 +371,7 @@ pub(crate) fn shown_turn(
     let shown = |session: Option<&Session>, from_session: SessionTurn| ShownTurn {
         summary: shown_summary(state, session, settled, from_session.summary.clone()),
         materializing: from_session.materializing,
+        current: from_session.current,
         own: from_session.summary,
     };
     agent
