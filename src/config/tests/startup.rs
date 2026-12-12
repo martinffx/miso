@@ -12,6 +12,7 @@ fn env_values_override_file_values_for_supported_scalar_settings() {
         tools: ToolsConfig::default(),
         agents: AgentsConfig::default(),
         permissions: PermissionsConfig::default(),
+        spinner_verbs: SpinnerVerbs::default(),
     };
 
     config

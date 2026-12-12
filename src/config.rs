@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 mod edit;
 mod settings;
+mod spinner_verbs;
 pub use edit::save;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
+pub use spinner_verbs::SpinnerVerbs;
 
 pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
 pub const OPENAI_API_KEY_PROVIDER: &str = "openai_api_key";
@@ -344,6 +346,7 @@ pub struct Config {
     pub tools: ToolsConfig,
     pub agents: AgentsConfig,
     pub permissions: PermissionsConfig,
+    pub spinner_verbs: SpinnerVerbs,
 }
 
 /// The config file as written: the `provider` key is only meaningful next to a
@@ -370,6 +373,8 @@ struct RawConfig {
     agents: AgentsConfig,
     #[serde(default)]
     permissions: PermissionsConfig,
+    #[serde(default)]
+    spinner_verbs: spinner_verbs::RawSpinnerVerbs,
 }
 
 impl TryFrom<RawConfig> for Config {
@@ -390,6 +395,7 @@ impl TryFrom<RawConfig> for Config {
             tools: raw.tools,
             agents: raw.agents,
             permissions: raw.permissions,
+            spinner_verbs: raw.spinner_verbs.into(),
         })
     }
 }
@@ -406,6 +412,7 @@ impl Default for Config {
             tools: ToolsConfig::default(),
             agents: AgentsConfig::default(),
             permissions: PermissionsConfig::default(),
+            spinner_verbs: SpinnerVerbs::default(),
         }
     }
 }
