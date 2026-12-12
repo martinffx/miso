@@ -111,7 +111,7 @@ fn run_loop_inserts_startup_banner_before_rendering() {
     assert_eq!(terminal.inserted.len(), 1);
     let inserted = line_texts(&terminal.inserted[0]);
     assert_eq!(inserted[0], "");
-    assert!(inserted[1].contains("version: 0.1.0"));
+    assert!(inserted[1].contains(concat!("version: ", env!("CARGO_PKG_VERSION"))));
 }
 
 #[test]
