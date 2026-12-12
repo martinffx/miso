@@ -15,7 +15,7 @@ use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{ApprovalCall, ItemState, Owner};
 use crate::ui::store::agent::{prompt_head, session_label, sessions_waiting};
-use crate::ui::store::ui::active_theme;
+use crate::ui::store::ui::{active_theme, keymap};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::{Frame, layout::Rect};
@@ -87,12 +87,15 @@ impl PermissionPrompt {
         clock: super::prompt::Clock,
         interrupter: Interrupter,
     ) -> Self {
-        let active = ui.borrow().select(active_theme);
+        let (active, keymap) = {
+            let ui = ui.borrow();
+            (ui.select(active_theme), ui.select(keymap))
+        };
         Self {
             agent,
             ui,
             interrupter,
-            panel: PromptPanel::new(active, clock),
+            panel: PromptPanel::new(active, clock).with_keymap(keymap),
             pushed: None,
             chip: String::new(),
             calls: Vec::new(),

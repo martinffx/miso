@@ -1,5 +1,6 @@
 use super::cursor::move_cursor_by_word;
 use super::*;
+use crate::ui::realm::components::prompt::test_support::keymap_binding;
 use crate::ui::theme::default_theme;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
@@ -98,4 +99,59 @@ fn set_text_over_the_limit_can_shrink_but_not_grow() {
 #[test]
 fn backward_word_hint_skips_trailing_whitespace() {
     assert_eq!(move_cursor_by_word("one two ", 8, false), 4);
+}
+
+fn press(editor: &mut TextEditor, code: Key, modifiers: KeyModifiers) {
+    editor.on_key(&KeyEvent { code, modifiers });
+}
+
+fn typed(editor: &mut TextEditor, text: &str) {
+    for ch in text.chars() {
+        editor.on_key(&key(Key::Char(ch)));
+    }
+}
+
+#[test]
+fn a_rebound_edit_runs_on_its_new_key_and_not_the_old_one() {
+    let mut editor = editor().with_keymap(keymap_binding("editor.line.start", "ctrl+o"));
+    typed(&mut editor, "abc");
+    press(&mut editor, Key::Char('o'), KeyModifiers::CONTROL);
+    typed(&mut editor, "X");
+    assert_eq!(editor.text(), "Xabc");
+    press(&mut editor, Key::Right, KeyModifiers::NONE);
+    press(&mut editor, Key::Char('a'), KeyModifiers::CONTROL);
+    press(&mut editor, Key::Home, KeyModifiers::NONE);
+    typed(&mut editor, "Y");
+    assert_eq!(editor.text(), "XaYbc", "ctrl+a and home are unbound now");
+}
+
+#[test]
+fn the_default_keys_still_edit() {
+    let mut editor = editor();
+    typed(&mut editor, "abc");
+    press(&mut editor, Key::Char('a'), KeyModifiers::CONTROL);
+    typed(&mut editor, "X");
+    assert_eq!(editor.text(), "Xabc");
+    press(&mut editor, Key::Char('k'), KeyModifiers::CONTROL);
+    assert_eq!(editor.text(), "X");
+}
+
+#[test]
+fn a_modified_arrow_moves_one_character() {
+    for modifiers in [KeyModifiers::SHIFT, KeyModifiers::CONTROL] {
+        let mut editor = editor();
+        typed(&mut editor, "ab");
+        press(&mut editor, Key::Left, modifiers);
+        typed(&mut editor, "X");
+        assert_eq!(editor.text(), "aXb", "{modifiers:?}");
+    }
+}
+
+#[test]
+fn a_bound_newline_inserts_a_line_break() {
+    let mut editor = editor();
+    typed(&mut editor, "a");
+    press(&mut editor, Key::Enter, KeyModifiers::CONTROL);
+    typed(&mut editor, "b");
+    assert_eq!(editor.text(), "a\nb");
 }

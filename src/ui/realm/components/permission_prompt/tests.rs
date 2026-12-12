@@ -63,6 +63,11 @@ fn waiting(calls: &[ApprovalCall]) -> Waiting {
 }
 
 fn waiting_undrawn(calls: &[ApprovalCall]) -> Waiting {
+    waiting_with(calls, std::sync::Arc::default())
+}
+
+/// As `waiting_undrawn`, with `keymap` in the UI Store before the prompt is built.
+fn waiting_with(calls: &[ApprovalCall], keymap: std::sync::Arc<crate::keymap::Keymap>) -> Waiting {
     let live = LiveFixture::new();
     let mut session = Session::default();
     apply_start_assistant_turn(&mut session).unwrap();
@@ -107,6 +112,7 @@ fn waiting_undrawn(calls: &[ApprovalCall]) -> Waiting {
     store.observe_prompts();
     let agent = Shared::new(store);
     let ui = Shared::<UiStore>::default();
+    ui.borrow_mut().dispatch(UiAction::Keymap(keymap));
     let prompt = PermissionPrompt::new(
         agent.clone(),
         ui.clone(),
@@ -350,6 +356,32 @@ fn v_on_a_short_command_is_not_bound() {
     let mut waiting = waiting(&[shell_call("pwd", &[])]);
     waiting.tap(Key::Char('v'));
     assert_eq!(waiting.sent(), vec![]);
+}
+
+#[test]
+fn the_note_applies_an_edit_rebound_in_the_keymap() {
+    let keymap = test_support::keymap_binding("editor.line.start", "ctrl+o");
+    let mut waiting = waiting_with(&[shell_call("pwd", &[])], keymap);
+    draw(&mut waiting.prompt, 80, 30);
+    waiting.tap(Key::Tab);
+    for ch in "abc".chars() {
+        waiting.tap(Key::Char(ch));
+    }
+    waiting.prompt.on_key(&KeyEvent {
+        code: Key::Char('o'),
+        modifiers: KeyModifiers::CONTROL,
+    });
+    waiting.tap(Key::Char('X'));
+    waiting.tap(Key::Enter);
+    assert_eq!(
+        waiting.sent(),
+        vec![(
+            waiting.ids[0],
+            Decision::Approve {
+                note: Some(ApprovalNote::parse("Xabc").unwrap())
+            }
+        )]
+    );
 }
 
 #[test]

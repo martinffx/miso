@@ -1,5 +1,6 @@
 use crate::input_limits::{INPUT_LIMIT_ERROR, input_fits};
 use crate::ui::realm::agents::agent_rows;
+use crate::keymap::Keymap;
 use crate::ui::realm::components::picker::picker_key;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
@@ -16,7 +17,7 @@ use crate::ui::store::ui::{
     ActiveTheme, PickerKey, PickerRequest, UiAction, modal_picker_open, picker_open, picker_opens,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tuirealm::command::{Cmd, CmdResult, Direction};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::NoUserEvent;
@@ -42,6 +43,13 @@ enum ComposerAction {
     Edit(EditAction),
 }
 
+/// The edit `key` stands for under the default keymap, until the Composer resolves through the
+/// user's.
+fn edit_for(key: &KeyEvent) -> Option<EditAction> {
+    static DEFAULT: LazyLock<Keymap> = LazyLock::new(Keymap::default);
+    EditAction::resolve(&DEFAULT, key)
+}
+
 fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
     let is_modified_enter = key
         .modifiers
@@ -61,7 +69,7 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
         KeyEvent {
             code: Key::BackTab, ..
         } => Some(ComposerAction::CycleMode),
-        _ => EditAction::from_key(key).map(ComposerAction::Edit),
+        _ => edit_for(key).map(ComposerAction::Edit),
     }
 }
 
@@ -305,7 +313,7 @@ impl Composer {
         if !bare_arrow && !ctrl_letter {
             return None;
         }
-        match EditAction::from_key(key)? {
+        match edit_for(key)? {
             EditAction::Move(Direction::Up) => self
                 .editor
                 .is_at_vertical_edge(-1)

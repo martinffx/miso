@@ -65,10 +65,16 @@ fn asking_undrawn(count: usize) -> Asking {
 
 /// As `asking_undrawn`, over `session`.
 fn asking_over(session: Session) -> Asking {
+    asking_with(session, std::sync::Arc::default())
+}
+
+/// As `asking_over`, with `keymap` in the UI Store before the prompt is built.
+fn asking_with(session: Session, keymap: std::sync::Arc<crate::keymap::Keymap>) -> Asking {
     let live = LiveFixture::new();
     let commands = live.receiver();
     let agent = Shared::new(live.store());
     let ui = Shared::<UiStore>::default();
+    ui.borrow_mut().dispatch(UiAction::Keymap(keymap));
     let prompt = QuestionPrompt::new(
         agent.clone(),
         ui.clone(),
@@ -185,6 +191,42 @@ fn answering_the_last_tab_sends_one_reply_with_every_selection() {
                     QuestionSelection::Option {
                         option_index: 1,
                         note: Some("because".into())
+                    }
+                ),
+                ("b", QuestionSelection::None { note: None }),
+            ])
+        )]
+    );
+}
+
+#[test]
+fn the_note_applies_an_edit_rebound_in_the_keymap() {
+    let keymap = test_support::keymap_binding("editor.line.start", "ctrl+o");
+    let mut asking = asking_with(asked(1), keymap);
+    draw(&mut asking.prompt, 80, 24);
+    let question = asking.questions().remove(0);
+    tap(&mut asking.prompt, Key::Down);
+    tap(&mut asking.prompt, Key::Tab);
+    type_text(&mut asking.prompt, "abc");
+    asking.prompt.on_key(&KeyEvent {
+        code: Key::Char('o'),
+        modifiers: KeyModifiers::CONTROL,
+    });
+    type_text(&mut asking.prompt, "X");
+    tap(&mut asking.prompt, Key::Tab);
+    tap(&mut asking.prompt, Key::Char('2'));
+    draw(&mut asking.prompt, 80, 24);
+    tap(&mut asking.prompt, Key::Char('3'));
+    assert_eq!(
+        asking.sent(),
+        vec![response(
+            &question,
+            answered([
+                (
+                    "a",
+                    QuestionSelection::Option {
+                        option_index: 1,
+                        note: Some("Xabc".into())
                     }
                 ),
                 ("b", QuestionSelection::None { note: None }),

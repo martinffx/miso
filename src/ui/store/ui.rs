@@ -322,8 +322,6 @@ pub(crate) fn theme(state: &UiState) -> UiTheme {
 }
 
 /// Selector: the user's key bindings.
-// No component reads it until the Composer and the Modals resolve keys through it.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn keymap(state: &UiState) -> Arc<Keymap> {
     state.keymap.clone()
 }
