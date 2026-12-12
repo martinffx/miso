@@ -291,9 +291,8 @@ impl Composer {
             HistoryStep::Newer { views_agent } => !self.store.borrow_mut().newer() && views_agent,
         };
         self.resync();
-        let draft_empty = self.store.borrow().draft().is_empty();
-        let rows = agent_rows(self.agent.borrow().state(), None);
-        if let Some(id) = rows.first().filter(|_| views_agent && draft_empty) {
+        let views_first = views_agent && self.store.borrow().draft().is_empty();
+        if views_first && let Some(id) = agent_rows(self.agent.borrow().state(), None).first() {
             self.ui.borrow_mut().dispatch(UiAction::Inspect(Some(*id)));
         }
     }

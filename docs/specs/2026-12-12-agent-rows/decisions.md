@@ -19,3 +19,8 @@
 
 - **Answer:** The inspector hint keeps "Ctrl-C stop viewed agent" after "↑↓ agents · PgUp/PgDn scroll · Esc back". `run/tests/agent_events.rs` and `run/tests/model_theme_picker.rs` now expect Down to view the first Agent Row directly instead of opening the Agents picker.
 - **Why:** Ctrl-C still stops the viewed child and existing tests assert the hint names it. Both run tests asserted the Down-opens-picker behaviour T4 replaces.
+
+## Batch 1 review: docs/usage.md describes the removed blocks
+
+- **Answer:** T6 also updates `docs/usage.md`'s "Watching children" section (rows under the Status Bar, Down/Up/Esc, one-line outcome; no Space, Left/Right or three-line blocks).
+- **Why:** The batch reviewer found the section still describes Agent Blocks; plan.json T6 missed the file.

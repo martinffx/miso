@@ -79,7 +79,7 @@ fn line_text(line: &Line<'_>) -> String {
         .join("")
 }
 
-/// The rows the agent blocks draw for the children the root lists, within `height` rows.
+/// The rows the Agent Rows draw for the children the root lists, within `height` rows.
 fn viewport_rows(world: &World, theme: &UiTheme, width: u16, height: u16) -> Vec<Line<'static>> {
     let mut view = AgentRowsView::default();
     let props = agent_rows_props(&world.agent, &world.ui, 0, width, theme);

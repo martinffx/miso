@@ -1,5 +1,5 @@
 //! The children of a remote store: each child's feed folds into its own copy, listed for the
-//! children slice's selectors (the Agent Blocks, the inspector and the `/agents` picker read
+//! children slice's selectors (the Agent Rows, the inspector and the `/agents` picker read
 //! them; `run/tests/remote_transport.rs` draws them).
 
 use super::*;
