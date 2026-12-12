@@ -42,7 +42,7 @@ fn sse_decoder_rejects_frames_larger_than_buffer_cap() {
     assert_eq!(
         err,
         ProviderError::Parse(format!(
-            "OpenAI Responses SSE frame exceeded {MAX_SSE_BUFFER_BYTES} byte buffer limit"
+            "SSE frame exceeded {MAX_SSE_BUFFER_BYTES} byte buffer limit"
         ))
     );
 }
