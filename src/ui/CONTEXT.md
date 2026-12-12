@@ -291,3 +291,19 @@ Domain expert: "The committed portion in `Native Scrollback`, not the live `View
 Developer: "What is the stream showing?"
 
 Domain expert: "The `Stream Section` shows the visible tail of the `Rendered Session Lines`."
+
+**Keymap**:
+The user's key bindings: the Leader and the Key Sequences that each run one Action. It starts from Miso's defaults and is changed only by the `[keybinds]` table in `miso.toml`.
+_Avoid_: Shortcuts, hotkeys.
+
+**Action**:
+A named thing a Key Sequence can run, such as a built-in slash command, submitting the draft, interrupting or moving the cursor. Each Action has an ID that config names, a description and default keys.
+_Avoid_: Command (a Command is what the UI sends the Agent), handler.
+
+**Key Sequence**:
+One to four key presses, in order, bound to an Action. While only the start of one has been pressed, the UI waits for the next key.
+_Avoid_: Chord sequence, combo, shortcut.
+
+**Leader**:
+The key that begins grouped Key Sequences, `ctrl+x` by default. A binding written `<leader>` stands for it, and it can be turned off.
+_Avoid_: Prefix key, modifier key.

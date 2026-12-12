@@ -3,6 +3,10 @@
 //! A leaf module: it uses `tuirealm::event` key types as plain data and imports nothing from
 //! the UI.
 
+mod action;
 mod chord;
+mod map;
 
+pub use action::{Action, EditCommand, PickerKind};
 pub use chord::{Chord, ParseChordError};
+pub use map::{Entry, Keymap, Resolution, Sequence};
