@@ -5,7 +5,7 @@ This context defines the language for the external model-service boundary and th
 ## Language
 
 **Provider Profile**:
-The named Provider selection, `openai`, `openrouter` or `claude-agent`. Startup config and `/provider` choose one; `openai_oauth` and `openai_api_key` are accepted only as alternative spellings of `openai`. `openai` uses an OAuth Credential when one is stored, otherwise `OPENAI_API_KEY`. `claude-agent` serves Claude's models through the user's own Claude Code and uses no Credential Miso holds.
+The named Provider selection, `openai`, `openrouter`, `claude-agent` or `cloudflare`. Startup config and `/provider` choose one; `openai_oauth` and `openai_api_key` are accepted only as alternative spellings of `openai`. `openai` uses an OAuth Credential when one is stored, otherwise `OPENAI_API_KEY`. `claude-agent` serves Claude's models through the user's own Claude Code and uses no Credential Miso holds. `cloudflare` takes its credential from `CLOUDFLARE_API_TOKEN` or a stored token, and its Backend URL from `[cloudflare] url`.
 _Avoid_: Credential, backend.
 
 **Model ID**:
@@ -39,6 +39,18 @@ _Avoid_: Responses Endpoint, route, URL.
 **Responses ProviderClient**:
 The internal client that sends `Prompt Projection` to a Backend's `Responses Endpoint` and normalizes the stream into `ProviderEvent`s.
 _Avoid_: Provider, Agent, session.
+
+**Chat Completions Endpoint**:
+The `chat/completions` API family used for model interaction on a Provider Backend.
+_Avoid_: Responses Endpoint, route, URL.
+
+**Chat ProviderClient**:
+The internal client that sends `Prompt Projection` to a Backend's `Chat Completions Endpoint` and normalizes the stream into `ProviderEvent`s. It carries no `Responses Reasoning Items`.
+_Avoid_: Provider, Agent, session.
+
+**Endpoint Table**:
+The per-model choice of `Endpoint` within one Provider Profile. Models not listed use the `Chat Completions Endpoint`.
+_Avoid_: Route table, model map.
 
 **ProviderEvent**:
 The normalized stream output emitted by the Provider boundary.
