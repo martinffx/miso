@@ -7,11 +7,13 @@ use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
+mod cloudflare;
 mod edit;
 mod sandbox;
 mod settings;
 mod spinner_verbs;
 mod trust;
+pub use cloudflare::CloudflareConfig;
 pub use edit::save;
 pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
@@ -368,6 +370,7 @@ pub struct Config {
     pub claude_code_prompt: bool,
     /// From the `[keybinds]` table, which `RawConfig` ignores: see `load_with_state_from_env`.
     pub keymap: crate::keymap::Keymap,
+    pub cloudflare: Option<CloudflareConfig>,
 }
 
 /// The config file as written: the `provider` key is only meaningful next to a
@@ -405,6 +408,7 @@ struct RawConfig {
     spinner_verbs: spinner_verbs::RawSpinnerVerbs,
     #[serde(default = "default_claude_code_prompt")]
     claude_code_prompt: bool,
+    cloudflare: Option<CloudflareConfig>,
 }
 
 impl TryFrom<RawConfig> for Config {
@@ -435,6 +439,7 @@ impl TryFrom<RawConfig> for Config {
             spinner_verbs: raw.spinner_verbs.into(),
             claude_code_prompt: raw.claude_code_prompt,
             keymap: crate::keymap::Keymap::default(),
+            cloudflare: raw.cloudflare,
         })
     }
 }
@@ -455,6 +460,7 @@ impl Default for Config {
             spinner_verbs: SpinnerVerbs::default(),
             claude_code_prompt: default_claude_code_prompt(),
             keymap: crate::keymap::Keymap::default(),
+            cloudflare: None,
         }
     }
 }

@@ -41,6 +41,7 @@ fn load_with_env(contents: &str, env: &[(&str, &str)]) -> Result<Config, ConfigE
     })
 }
 
+mod cloudflare;
 mod config_state;
 mod editing;
 mod limits_and_defaults;
