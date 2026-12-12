@@ -469,7 +469,10 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
         CallSettings::default(),
     );
     let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
-    // Queue both submissions before polling the loop, so they accumulate into one turn.
+    // Queue both submissions and the Cancel before polling the loop. The loop takes a queued
+    // command before any work event (`biased` select), so the Cancel lands while the turn is
+    // still Materializing, however slow the read: only then is its text restored. A nil turn id
+    // says the Client saw no turns, which is all it can name before the loop has started.
     for text in ["read @context.txt", "and explain it"] {
         cmd_tx
             .send(Action::SubmitComposer {
@@ -478,6 +481,11 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
             })
             .unwrap();
     }
+    cmd_tx
+        .send(Action::Cancel {
+            turn_id: Uuid::nil(),
+        })
+        .unwrap();
     let handle = tokio::spawn(run_agent_loop(workspace_config(
         cmd_rx,
         BlockingStartupProvider,
@@ -485,9 +493,6 @@ async fn cancel_materialization_restores_all_accumulated_text_and_remains_usable
         workspace.path().to_path_buf(),
         ToolLimits::default(),
     )));
-    // A Cancel names a turn, so it can only follow the turn it stops.
-    let _ = wait_for_published(2000, |session| !session.turns().is_empty()).await;
-    cmd_tx.send(cancel_current()).unwrap();
     let restored_session =
         wait_for_published(2000, |session| !session.pending_restorations().is_empty()).await;
     let restored = restored_session
