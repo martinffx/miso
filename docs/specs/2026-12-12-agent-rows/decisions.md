@@ -14,3 +14,8 @@
 
 - **Answer:** `run/tests/footer_rows.rs` now compares the Status Bar and Mode Line text before and after a child-only publish (keeping the `footer_kept` pointer check) instead of the last two frame rows; `run/tests/agent_events.rs` expects the "Enter inspect" hint.
 - **Why:** With Agent Rows between the Status Bar and the Mode Line, the last two rows are an Agent Row and the Mode Line, and the row legitimately changes on a child publish. The hint test asserted the deleted Space toggle text.
+
+## T4: inspector hint and two run tests outside the owned files
+
+- **Answer:** The inspector hint keeps "Ctrl-C stop viewed agent" after "↑↓ agents · PgUp/PgDn scroll · Esc back". `run/tests/agent_events.rs` and `run/tests/model_theme_picker.rs` now expect Down to view the first Agent Row directly instead of opening the Agents picker.
+- **Why:** Ctrl-C still stops the viewed child and existing tests assert the hint names it. Both run tests asserted the Down-opens-picker behaviour T4 replaces.

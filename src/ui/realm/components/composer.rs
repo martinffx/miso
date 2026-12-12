@@ -1,4 +1,5 @@
 use crate::input_limits::{INPUT_LIMIT_ERROR, input_fits};
+use crate::ui::realm::agents::agent_rows;
 use crate::ui::realm::components::picker::picker_key;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
@@ -68,9 +69,9 @@ fn key_to_action(key: &KeyEvent) -> Option<ComposerAction> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HistoryStep {
     Older,
-    /// Only plain Down carries the Agents shortcut; Ctrl+N does not.
+    /// Only plain Down can view the first Agent Row; Ctrl+N cannot.
     Newer {
-        agents_shortcut: bool,
+        views_agent: bool,
     },
 }
 
@@ -276,27 +277,24 @@ impl Composer {
     }
 
     /// Recalls Composer History, but only while the Composer is free: no submission awaits, and
-    /// no approval or question owns the keys. Down with nothing to recall on an empty draft asks
-    /// for the Agents picker.
+    /// no approval or question owns the keys. Down with nothing to recall on an empty draft views
+    /// the first Agent Row, if there is one.
     fn recall(&mut self, step: HistoryStep) {
         if !composer_free(self.agent.borrow().state()) {
             return;
         }
-        let opens_agents = match step {
+        let views_agent = match step {
             HistoryStep::Older => {
                 self.store.borrow_mut().older();
                 false
             }
-            HistoryStep::Newer { agents_shortcut } => {
-                let shown = self.store.borrow_mut().newer();
-                !shown && agents_shortcut && self.store.borrow().draft().is_empty()
-            }
+            HistoryStep::Newer { views_agent } => !self.store.borrow_mut().newer() && views_agent,
         };
         self.resync();
-        if opens_agents {
-            self.ui
-                .borrow_mut()
-                .dispatch(UiAction::OpenPicker(PickerRequest::Agents));
+        let draft_empty = self.store.borrow().draft().is_empty();
+        let rows = agent_rows(self.agent.borrow().state(), None);
+        if let Some(id) = rows.first().filter(|_| views_agent && draft_empty) {
+            self.ui.borrow_mut().dispatch(UiAction::Inspect(Some(*id)));
         }
     }
 
@@ -317,7 +315,7 @@ impl Composer {
                 self.editor
                     .is_at_vertical_edge(1)
                     .then_some(HistoryStep::Newer {
-                        agents_shortcut: key.code == Key::Down && key.modifiers.is_empty(),
+                        views_agent: key.code == Key::Down && key.modifiers.is_empty(),
                     })
             }
             _ => None,

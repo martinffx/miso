@@ -63,7 +63,7 @@ fn a_modal_picker_takes_focus_from_the_screen_and_gives_it_back_on_close() {
 }
 
 #[test]
-fn the_down_key_on_an_empty_draft_opens_the_agents_picker_over_real_children() {
+fn the_down_key_on_an_empty_draft_views_the_first_agent_row_over_real_children() {
     use tuirealm::event::Key;
     let mut harness = UiHarness::new();
     let root = harness.root(Session::default());
@@ -71,6 +71,6 @@ fn the_down_key_on_an_empty_draft_opens_the_agents_picker_over_real_children() {
 
     harness.key(Key::Down);
 
-    assert_eq!(harness.focus(), Some(Id::Picker));
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
     assert!(harness.frame().contains("Reviewer"), "{}", harness.frame());
 }

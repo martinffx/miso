@@ -3,7 +3,7 @@
 //!
 //! The children and their launch order are the Agent Store's children slice; the inspected child
 //! is a UI Store fact. This module holds the pure decisions over them: [`agent_rows`],
-//! [`picker_items`], [`sibling`] and [`inspector_props`].
+//! [`picker_items`] and [`inspector_props`].
 
 use super::slash::PickerItem;
 use crate::agent::types::SessionKind;
@@ -42,8 +42,6 @@ impl Default for Scroll {
 /// What can happen to the inspector's scroll. The Inspector Component maps keys to these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InspectorMsg {
-    Up,
-    Down,
     PageUp,
     PageDown,
     Home,
@@ -61,9 +59,7 @@ impl InspectorState {
                 Some(max) => Scroll::Top(max),
                 None => Scroll::End(0),
             },
-            (InspectorMsg::Up, scroll) => self.toward_top(scroll, 1),
             (InspectorMsg::PageUp, scroll) => self.toward_top(scroll, Self::PAGE),
-            (InspectorMsg::Down, scroll) => self.toward_end(scroll, 1),
             (InspectorMsg::PageDown, scroll) => self.toward_end(scroll, Self::PAGE),
         };
     }
@@ -109,22 +105,6 @@ pub(crate) fn agent_rows(agent: &AgentState, viewed: Option<Uuid>) -> Vec<Uuid> 
         .filter(|view| view.outcome().is_none() || viewed == Some(view.session().id()))
         .map(|view| view.session().id())
         .collect()
-}
-
-/// The child after (`forward`) or before `from` in launch order, wrapping around; `None` if
-/// `from` is not a known child.
-pub(crate) fn sibling(agent: &AgentState, from: Uuid, forward: bool) -> Option<Uuid> {
-    let ids: Vec<Uuid> = children_in_launch_order(agent)
-        .iter()
-        .map(|view| view.session().id())
-        .collect();
-    let index = ids.iter().position(|id| *id == from)?;
-    let next = if forward {
-        (index + 1) % ids.len()
-    } else {
-        (index + ids.len() - 1) % ids.len()
-    };
-    Some(ids[next])
 }
 
 /// Props for the inspector view over the child `inspected`, or `None` if the inspector isn't

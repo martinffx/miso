@@ -39,17 +39,17 @@ fn esc_closes_the_inspector_through_the_ui_store() {
 }
 
 #[test]
-fn a_sibling_key_and_opening_start_the_scroll_afresh() {
+fn a_row_key_and_opening_start_the_scroll_afresh() {
     let mut viewer = viewer();
     let first = viewer.list("transcript", 30).id();
     viewer.open(first);
     viewer.list("other", 60);
     viewer.body(12);
 
-    // Scrolled, then a sibling key before the next draw: the sibling shows from its top.
+    // Scrolled, then a row key before the next draw: the next row shows from its top.
     viewer.key(Key::PageDown);
     viewer.key(Key::PageDown);
-    viewer.key(Key::Right);
+    viewer.key(Key::Down);
     let body = viewer.body(12);
     assert!(shows(&body, "other line 1"), "{body:?}");
     assert!(!shows(&body, "other line 20"), "{body:?}");
@@ -140,7 +140,8 @@ fn keys_without_an_open_inspector_do_nothing() {
 
     for key in [
         KeyEvent::new(Key::Esc, KeyModifiers::NONE),
-        KeyEvent::new(Key::Right, KeyModifiers::NONE),
+        KeyEvent::new(Key::Down, KeyModifiers::NONE),
+        KeyEvent::new(Key::Up, KeyModifiers::NONE),
         ctrl_c(),
     ] {
         inspector.handle_key(key);
@@ -180,8 +181,8 @@ fn scroll_keys_leave_the_inspector_open_and_send_nothing() {
     open(&mut inspector, first);
 
     for code in [
-        Key::Up,
-        Key::Down,
+        Key::Left,
+        Key::Right,
         Key::PageUp,
         Key::PageDown,
         Key::Home,
@@ -194,16 +195,42 @@ fn scroll_keys_leave_the_inspector_open_and_send_nothing() {
 }
 
 #[test]
-fn sibling_keys_cycle_by_launch_order() {
+fn down_and_up_step_the_rows_and_up_from_the_first_returns_to_the_root() {
     let (mut inspector, ui, _rx, [first, second], _fixture) = with_siblings();
     open(&mut inspector, first);
 
-    inspector.handle_key(KeyEvent::new(Key::Right, KeyModifiers::NONE));
+    inspector.handle_key(KeyEvent::new(Key::Down, KeyModifiers::NONE));
     assert_eq!(viewed(&ui), Some(second));
-    inspector.handle_key(KeyEvent::new(Key::Right, KeyModifiers::NONE));
+    inspector.handle_key(KeyEvent::new(Key::Down, KeyModifiers::NONE));
+    assert_eq!(viewed(&ui), Some(second), "Down on the last row stays");
+    inspector.handle_key(KeyEvent::new(Key::Up, KeyModifiers::NONE));
     assert_eq!(viewed(&ui), Some(first));
-    inspector.handle_key(KeyEvent::new(Key::Left, KeyModifiers::NONE));
-    assert_eq!(viewed(&ui), Some(second));
+    inspector.handle_key(KeyEvent::new(Key::Up, KeyModifiers::NONE));
+    assert_eq!(viewed(&ui), None);
+}
+
+#[test]
+fn left_and_right_do_nothing() {
+    let (mut inspector, ui, mut rx, [first, _], _fixture) = with_siblings();
+    open(&mut inspector, first);
+
+    for code in [Key::Left, Key::Right] {
+        assert_eq!(inspector.on(&key(code)), None);
+        assert_eq!(viewed(&ui), Some(first));
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn up_or_down_from_a_child_without_a_row_returns_to_the_root() {
+    for code in [Key::Up, Key::Down] {
+        let (mut inspector, ui, _rx, _, _fixture) = with_siblings();
+        open(&mut inspector, uuid::Uuid::new_v4());
+
+        inspector.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+
+        assert_eq!(viewed(&ui), None);
+    }
 }
 
 /// An inspector over real stores: children whose transcripts are numbered lines, drawn at a
@@ -295,32 +322,32 @@ fn shows(body: &[String], text: &str) -> bool {
 }
 
 #[test]
-fn end_then_up_moves_exactly_one_line_even_in_one_wake() {
+fn end_then_page_up_moves_a_page_even_in_one_wake() {
     let mut viewer = on_a_long_transcript();
     viewer.body(12);
     viewer.key(Key::End);
     let at_end = viewer.body(12);
     assert!(shows(&at_end, "transcript line 30"), "{at_end:?}");
 
-    viewer.key(Key::Up);
-    let up_one = viewer.body(12);
-    assert_eq!(up_one[1..], at_end[..at_end.len() - 1]);
-    assert_ne!(up_one[0], at_end[0]);
+    viewer.key(Key::PageUp);
+    let up_page = viewer.body(12);
+    assert_ne!(up_page, at_end);
+    assert!(!shows(&up_page, "transcript line 30"), "{up_page:?}");
 
-    // End and Up handled before the next draw: still one line from the end.
+    // End and PageUp handled before the next draw: still one page from the end.
     viewer.key(Key::Home);
     viewer.body(12);
     viewer.key(Key::End);
-    viewer.key(Key::Up);
-    assert_eq!(viewer.body(12), up_one);
+    viewer.key(Key::PageUp);
+    assert_eq!(viewer.body(12), up_page);
 
-    // Past the bottom and back in one wake: still one line.
+    // Past the bottom and back in one wake: still one page.
     viewer.key(Key::End);
     viewer.body(12);
-    viewer.key(Key::Down);
-    viewer.key(Key::Down);
-    viewer.key(Key::Up);
-    assert_eq!(viewer.body(12), up_one);
+    viewer.key(Key::PageDown);
+    viewer.key(Key::PageDown);
+    viewer.key(Key::PageUp);
+    assert_eq!(viewer.body(12), up_page);
 }
 
 #[test]
@@ -331,12 +358,12 @@ fn end_before_the_first_draw_lands_at_the_bottom() {
 }
 
 #[test]
-fn end_after_a_sibling_key_in_one_batch_reaches_the_siblings_bottom() {
+fn end_after_a_row_key_in_one_batch_reaches_the_next_rows_bottom() {
     let mut viewer = on_a_long_transcript();
     viewer.list("other", 60);
     viewer.body(12);
 
-    viewer.key(Key::Right);
+    viewer.key(Key::Down);
     viewer.key(Key::End);
 
     let body = viewer.body(12);
@@ -354,15 +381,15 @@ fn the_scroll_is_a_row_that_a_resize_keeps_consistent_with_the_drawn_frame() {
     let shrunk = viewer.body(8);
     assert_eq!(shrunk[0], at_end[0], "the scroll is a row, not the end");
 
-    // Growing back past the content anchors at the end, and Up moves one line from there.
+    // Growing back past the content anchors at the end, and a page up moves a page from there.
     viewer.body(12);
     viewer.key(Key::End);
     viewer.body(12);
     let taller = viewer.body(20);
     assert!(shows(&taller, "transcript line 30"), "{taller:?}");
-    viewer.key(Key::Up);
-    let up_one = viewer.body(20);
-    assert_eq!(up_one[1..], taller[..taller.len() - 1]);
+    viewer.key(Key::PageUp);
+    let up_page = viewer.body(20);
+    assert_eq!(up_page[10..], taller[..taller.len() - 10]);
 }
 
 #[test]

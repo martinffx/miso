@@ -4,13 +4,13 @@ use super::*;
 fn above_footer(frame: &str) -> String {
     let hint = frame
         .lines()
-        .position(|row| row.starts_with("↑↓ scroll"))
+        .position(|row| row.starts_with("↑↓ agents"))
         .map_or(frame.lines().count(), |at| at + 1);
     frame.lines().take(hint).collect::<Vec<_>>().join("\n")
 }
 
 #[test]
-fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
+fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     use crate::agent::types::{
         AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome,
     };
@@ -29,18 +29,15 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
         .map(|line| format!("transcript line {line}"))
         .collect::<Vec<_>>()
         .join("\n");
+    // The first child still runs, so it has a row; the second is settled and has one only
+    // while it is viewed.
     for (label, outcome) in [
-        (
-            "Completed child",
-            RunOutcome::Completed {
-                response: "done".into(),
-            },
-        ),
+        ("Completed child", None),
         (
             "Recovered child",
-            RunOutcome::Interrupted {
+            Some(RunOutcome::Interrupted {
                 incomplete_response: "partial".into(),
-            },
+            }),
         ),
     ] {
         let mut child = Session::delegated(
@@ -56,7 +53,7 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
                 },
                 label.into(),
             )
-            .settled(outcome),
+            .with_outcome(outcome),
         );
         child
             .turns_mut_for_test()
@@ -123,13 +120,21 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
 
     harness.key(Key::Home);
     harness.key(Key::Left);
+    assert!(
+        harness.frame().contains("Recovered child"),
+        "Left does nothing"
+    );
+    harness.key(Key::Up);
     let inspecting_first = harness.frame();
     assert!(inspecting_first.contains("Completed child"));
     assert!(!inspecting_first.contains("Recovered child"));
 
-    harness.key(Key::Right);
-    let back_to_second = harness.frame();
-    assert!(back_to_second.contains("Recovered child"));
+    // The settled child left its row when the Viewed Agent moved off it, so Down on the last
+    // row stays.
+    harness.key(Key::Down);
+    let still_first = harness.frame();
+    assert!(still_first.contains("Completed child"));
+    assert!(!still_first.contains("Recovered child"));
 
     harness.waiting(
         root_id,
@@ -152,11 +157,11 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
 
     harness.clear_waiting(root_id);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
-    // The inspector must still be showing the sibling selected before the
+    // The inspector must still be showing the row selected before the
     // approval interlude, at the new terminal size. (A single word, since at
     // width 40 the label may wrap between words.)
     let after_approval = harness.frame();
-    assert!(after_approval.contains("Recovered"));
+    assert!(after_approval.contains("Completed"));
 
     harness.key(Key::Char('x'));
     assert_eq!(harness.model.composer_text(), "draft stays");
@@ -270,4 +275,47 @@ fn child_inspector_resize_does_not_recommit_existing_root_history() {
     harness.key(Key::Esc);
     harness.frame();
     assert_eq!(harness.model.terminal.as_ref().unwrap().inserted, before);
+}
+
+#[test]
+fn a_viewed_child_that_finishes_keeps_its_row_until_leaving_and_esc_restores_the_draft() {
+    use crate::agent::types::{RunOutcome, apply_decider};
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
+    let root = Session::new();
+    let root_id = harness.root(root.clone());
+    let child_id = harness.child(root_id, viewport_child(&root, "Reviewer"));
+    for ch in "my draft".chars() {
+        harness.key(Key::Char(ch));
+    }
+    harness.inspect_first_agent();
+    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+
+    harness.update_child(child_id, |child| {
+        apply_decider(child, |s| {
+            s.settle_delegation(RunOutcome::Completed {
+                response: "done".into(),
+            })
+        })
+        .unwrap();
+    });
+    let finished = harness.frame();
+    assert!(
+        finished
+            .lines()
+            .any(|row| row.contains("Reviewing Authentication · completed")),
+        "the Viewed Agent keeps its row after finishing:\n{finished}"
+    );
+
+    harness.key(Key::Esc);
+    let left = harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Composer));
+    assert_eq!(harness.model.composer_text(), "my draft");
+    assert!(
+        !left.contains("Reviewing Authentication"),
+        "the finished child's row is gone once left:\n{left}"
+    );
 }

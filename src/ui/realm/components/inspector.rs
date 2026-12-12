@@ -1,4 +1,4 @@
-use crate::ui::realm::agents::{InspectorMsg, InspectorState, inspector_props, sibling};
+use crate::ui::realm::agents::{InspectorMsg, InspectorState, agent_rows, inspector_props};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::{UiAction, inspected, phase, terminal_size, theme, verbosity};
 use crate::ui::store::{AgentStore, Shared, UiStore};
@@ -13,12 +13,12 @@ use tuirealm::ratatui::layout::Rect;
 use tuirealm::ratatui::widgets::Paragraph;
 use tuirealm::state::State;
 
-const HINT: &str = "↑↓ scroll · ←→ siblings · Esc root · Ctrl-C stop viewed agent";
+const HINT: &str = "↑↓ agents · PgUp/PgDn scroll · Esc back · Ctrl-C stop viewed agent";
 
 /// The Agent Inspector Component: one child's transcript, scrolled by its own keys. It selects
 /// its props (the viewed child, its outcome, the width, the phase) in its draw and owns the
 /// scroll, which it clamps there and resets when the inspector opens (the Agents picker asks the
-/// UI Store for it) or the viewed child changes. Esc, Ctrl-C and the sibling keys act through the
+/// UI Store for it) or the viewed child changes. Esc, Ctrl-C and the row keys act through the
 /// stores in `on`.
 pub(crate) struct AgentInspector {
     agent: Shared<AgentStore>,
@@ -41,7 +41,7 @@ impl AgentInspector {
     }
 
     /// Starts the scroll at the top when the viewed child is not the one it belongs to: the
-    /// inspector was just opened, or a sibling is now viewed.
+    /// inspector was just opened, or another row is now viewed.
     fn follow_viewed(&mut self) {
         let viewed = self.ui.borrow().select(inspected);
         if viewed != self.scrolled {
@@ -50,7 +50,8 @@ impl AgentInspector {
         }
     }
 
-    /// Esc closes, Ctrl-C stops the viewed child, a sibling key switches to the next child.
+    /// Esc closes, Ctrl-C stops the viewed child, Up and Down step through the Agent Rows: Up from
+    /// the first returns to the root, Down on the last stays.
     pub fn handle_key(&mut self, key: tuirealm::event::KeyEvent) {
         let Some(viewed) = self.ui.borrow().select(inspected) else {
             return;
@@ -60,11 +61,18 @@ impl AgentInspector {
             Key::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.agent.borrow_mut().cancel(Some(viewed));
             }
-            Key::Left | Key::Right => {
-                let next = sibling(self.agent.borrow().state(), viewed, key.code == Key::Right);
-                if let Some(next) = next {
-                    self.ui.borrow_mut().dispatch(UiAction::Inspect(Some(next)));
-                }
+            Key::Up | Key::Down => {
+                let rows = agent_rows(self.agent.borrow().state(), Some(viewed));
+                let at = rows.iter().position(|id| *id == viewed);
+                let next = match (at, key.code) {
+                    (Some(at), Key::Down) => match rows.get(at + 1) {
+                        Some(next) => Some(*next),
+                        None => return,
+                    },
+                    (Some(at), _) => at.checked_sub(1).map(|before| rows[before]),
+                    (None, _) => None,
+                };
+                self.ui.borrow_mut().dispatch(UiAction::Inspect(next));
             }
             _ => {}
         }
@@ -74,8 +82,6 @@ impl AgentInspector {
 /// The scroll a key asks for, if it is one of the inspector's scroll keys.
 fn scroll_msg(key: Key) -> Option<InspectorMsg> {
     match key {
-        Key::Up => Some(InspectorMsg::Up),
-        Key::Down => Some(InspectorMsg::Down),
         Key::PageUp => Some(InspectorMsg::PageUp),
         Key::PageDown => Some(InspectorMsg::PageDown),
         Key::Home => Some(InspectorMsg::Home),
@@ -136,8 +142,8 @@ impl Component for AgentInspector {
 
 impl AppComponent<UiMsg, NoUserEvent> for AgentInspector {
     /// Scroll keys change the scroll here. Every other key acts through the stores (Esc closes,
-    /// Ctrl-C stops the viewed child, a sibling key switches the viewed child) and the Screen
-    /// re-derives focus. A sibling key also starts the scroll afresh, so keys after it in the same
+    /// Ctrl-C stops the viewed child, Up and Down switch the viewed child) and the Screen
+    /// re-derives focus. Switching also starts the scroll afresh, so keys after it in the same
     /// frame scroll the new child rather than the old one.
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         let Event::Keyboard(key) = ev else {
@@ -150,9 +156,6 @@ impl AppComponent<UiMsg, NoUserEvent> for AgentInspector {
                 None
             }
             None => {
-                if matches!(key.code, Key::Left | Key::Right) {
-                    self.state = InspectorState::default();
-                }
                 self.handle_key(*key);
                 self.follow_viewed();
                 None
