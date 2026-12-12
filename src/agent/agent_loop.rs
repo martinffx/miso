@@ -9,18 +9,20 @@ mod prompt_decisions;
 mod provider_call;
 mod root_close;
 mod root_subagents;
+mod rule_changes;
 mod rule_watch;
 mod submission;
 mod tool_call_assembly;
+mod turn_settle;
 mod work;
 use crate::agent::config_owner::ConfigFollow;
 use crate::agent::live_session::LiveSession;
-use crate::agent::shell_permissions::{
-    LoopRules, PermissionRule, SessionRuleWriter, ShellPermissions,
-};
+use crate::agent::shell_permissions::{LoopRules, SessionRuleWriter, ShellPermissions};
 use crate::agent::subagents::{ChildEvent, ChildHandoff, CoordinatorConfig, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
-use crate::agent::types::event::{Rejection, SessionDraft};
+use crate::agent::types::event::Rejection;
+#[cfg(test)]
+use crate::agent::types::event::SessionDraft;
 use crate::agent::types::{CallSettings, LiveChange, Session, SessionKind};
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
@@ -44,11 +46,13 @@ use root_subagents::{
     ChildSignal, RootSubagents, Routed, answer_drained, cancel_children, cancels_stream,
     drain_children, forward_and_wake, route_command,
 };
+use rule_changes::{SessionRuleChange, activate_session_rules, apply_session_rule_change};
 use rule_watch::RuleWatch;
 use std::path::PathBuf;
 use std::sync::Arc;
 use submission::{SubmissionStep, handle_submission, prepare_activated_session};
 use tokio::sync::mpsc;
+use turn_settle::{fresh_child_assignment, revert_submitting_user_turns, settle_turn};
 use work::{StopPoint, TurnActivity, Work};
 
 /// Everything one agent loop needs to run. Tests build it with `LoopConfig::new` and override
@@ -546,52 +550,6 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
     Ok(())
 }
 
-/// Makes the live rule handle reflect `session`'s stored shell rules. Only the root loop holds a
-/// writer, so a child loop (or a loop with no rules) leaves the handle alone.
-fn activate_session_rules(rules: &LoopRules, session: &Session) {
-    if let Some(writer) = rules.writer() {
-        writer.replace(session.shell_rules().clone());
-    }
-}
-
-enum SessionRuleChange {
-    Add(Vec<PermissionRule>),
-    Remove(PermissionRule),
-}
-
-/// Applies a shell rule change to the root Session: draft, decide, then commit and publish,
-/// the same order as a tool approval. A refused change reports an error and leaves both the
-/// Session and the live rules as they were.
-fn apply_session_rule_change(rules: &LoopRules, live: &mut LiveSession, change: SessionRuleChange) {
-    let Some(writer) = rules.writer() else {
-        send_error(
-            live,
-            AgentError::Other("shell permission rules are not available here".to_string()),
-        );
-        return live.record_rejection(Rejection::RulesRefused);
-    };
-    let mut prepared = live.draft();
-    let changed = match change {
-        SessionRuleChange::Add(added) => prepared
-            .apply_decider(|s| s.add_shell_rules(&added))
-            .map(|()| true),
-        SessionRuleChange::Remove(rule) => prepared.apply_decider(|s| s.remove_shell_rule(&rule)),
-    };
-    match changed {
-        Err(error) => {
-            send_error(live, AgentError::Other(error.request_message()));
-            return live.record_rejection(Rejection::RulesRefused);
-        }
-        Ok(false) => return,
-        Ok(true) => {}
-    }
-    if prepared.events().is_empty() {
-        return;
-    }
-    live.commit_or_report(prepared);
-    writer.replace(live.session().shell_rules().clone());
-}
-
 fn child_action_allowed(session: &Session, action: &Action) -> bool {
     matches!(session.kind(), SessionKind::Root { .. })
         || matches!(
@@ -886,58 +844,6 @@ async fn acknowledge_restorations(
         // The request committed no event, so it would otherwise settle as `Accepted`.
         live.fail_request(message);
     }
-}
-
-/// What the loop does once the calls of a response have all settled.
-#[derive(Debug, PartialEq, Eq)]
-enum Settled {
-    /// A call is still open, or nothing is ready to continue.
-    Waiting,
-    /// A queued User Turn ended the turn, so the loop may start its call.
-    Interrupted,
-    /// Every call has a result and the turn can continue.
-    Continue,
-}
-
-impl Settled {
-    /// True when the loop may start its next provider call.
-    fn opens_latch(&self) -> bool {
-        *self != Self::Waiting
-    }
-}
-
-/// The one rule for what follows a settled call, read from Session state alone: a queued User
-/// Turn interrupts the turn once no call is open, otherwise the turn continues when its
-/// continuation is ready. Every settle path (a scheduler result, a decision, an answer, the end
-/// of a response) goes through here.
-fn settle_turn(draft: &mut SessionDraft) -> Settled {
-    let session = draft.session();
-    if session.has_open_tool_item() {
-        return Settled::Waiting;
-    }
-    if session.has_ready_user_turn() {
-        assistant_turns::interrupt(draft);
-        Settled::Interrupted
-    } else if session.has_assistant_continuation_ready() {
-        Settled::Continue
-    } else {
-        Settled::Waiting
-    }
-}
-
-/// A delegated child's assignment that no turn has begun.
-fn fresh_child_assignment(session: &Session) -> bool {
-    session
-        .delegation()
-        .is_some_and(|metadata| !metadata.is_settled())
-        && session.turns().is_empty()
-}
-
-/// Puts the submitting User Turns back to Ready, after a call that never accepted them.
-fn revert_submitting_user_turns(draft: &mut SessionDraft) -> Result<(), AgentError> {
-    draft
-        .apply_decider(|s| s.revert_submitting_user_turns_to_ready(&s.submitting_user_turn_ids()))
-        .map_err(AgentError::from)
 }
 
 /// Reports a refusal as the Session's error, worded as its Rejection, and records it as the open
