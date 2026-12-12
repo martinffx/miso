@@ -143,19 +143,22 @@ fn history_still_works_after_a_delete_word_that_deleted_nothing() {
 }
 
 #[test]
-fn modified_arrows_do_not_recall_history() {
-    let mut composer = Composer::detached();
-    remember(&composer, "earlier");
-
+fn modified_arrows_recall_history_as_the_bare_arrow_they_fall_back_to() {
     for modifiers in [
         KeyModifiers::SHIFT,
         KeyModifiers::ALT,
         KeyModifiers::CONTROL,
     ] {
-        for code in [Key::Up, Key::Down] {
-            assert_eq!(composer.on(&key_with_modifiers(code, modifiers)), None);
-            assert_eq!(draft(&composer), "");
-        }
+        let mut composer = Composer::detached();
+        remember(&composer, "earlier");
+
+        assert_eq!(
+            composer.on(&key_with_modifiers(Key::Up, modifiers)),
+            None,
+            "{modifiers:?}"
+        );
+
+        assert_eq!(draft(&composer), "earlier", "{modifiers:?}");
     }
 }
 
@@ -212,6 +215,19 @@ fn down_on_an_empty_draft_without_children_does_nothing_and_opens_no_picker() {
 
     assert_eq!(viewed(&composer), None);
     assert_eq!(composer.ui.borrow().select(picker_open), None);
+}
+
+#[test]
+fn a_rebound_cursor_up_recalls_the_older_entry_and_the_old_ctrl_p_does_not() {
+    let mut composer = Composer::detached();
+    remember(&composer, "earlier");
+    rebind(&composer, &[("editor.cursor.up", "alt+k")]);
+
+    composer.on(&ctrl_key(Key::Char('p')));
+    assert_eq!(draft(&composer), "", "ctrl+p no longer moves up");
+
+    composer.on(&key_with_modifiers(Key::Char('k'), KeyModifiers::ALT));
+    assert_eq!(draft(&composer), "earlier");
 }
 
 #[test]

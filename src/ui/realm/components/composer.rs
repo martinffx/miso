@@ -1,7 +1,7 @@
 use crate::command::registry::{SlashCommandId, commands};
 use crate::input_limits::{INPUT_LIMIT_ERROR, input_fits};
+use crate::keymap::{Action, Chord, EditCommand, Keymap, PickerKind as OpenerKind, Resolution};
 use crate::ui::realm::agents::agent_rows;
-use crate::keymap::{Action, Chord, Keymap, Resolution};
 use crate::ui::realm::components::picker::picker_key;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
@@ -20,7 +20,7 @@ use crate::ui::store::ui::{
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::sync::Arc;
-use tuirealm::command::{Cmd, CmdResult, Direction};
+use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::NoUserEvent;
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
@@ -32,7 +32,7 @@ use tuirealm::ratatui::text::{Line, Text};
 use tuirealm::ratatui::widgets::Paragraph;
 use tuirealm::state::State;
 
-/// A recall of Composer History: an Up or Down that would leave the draft.
+/// A recall of Composer History: a cursor Up or Down that would leave the draft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HistoryStep {
     Older,
@@ -227,17 +227,8 @@ impl Composer {
         }
     }
 
-    /// A Checklist key: Ctrl-T toggles it when there are todos. Returns whether the key was one.
-    fn checklist_key(&self, key: &KeyEvent) -> bool {
-        if !matches!(
-            key,
-            KeyEvent {
-                code: Key::Char('t' | 'T'),
-                modifiers: KeyModifiers::CONTROL,
-            }
-        ) {
-            return false;
-        }
+    /// Expands or collapses the Checklist, but only when there are todos.
+    fn toggle_checklist(&self) {
         if self
             .agent
             .borrow()
@@ -245,6 +236,52 @@ impl Composer {
             .unwrap_or(false)
         {
             self.ui.borrow_mut().dispatch(UiAction::ToggleChecklist);
+        }
+    }
+
+    /// Opens the Command Picker after typing its `/`, when the draft is empty or the cursor is
+    /// at its start. Returns whether it did; otherwise the key is typed.
+    fn open_commands(&mut self) -> bool {
+        if !(self.editor.text().is_empty() || self.editor.is_at_start()) {
+            return false;
+        }
+        // Keys queued behind the one that showed a prompt can still arrive here; the prompt
+        // owns the keys, so they open nothing.
+        if composer_free(self.agent.borrow().state()) {
+            let _ = self.editor.edit(&EditAction::Type('/'));
+            self.dispatch_edit();
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::OpenPicker(PickerRequest::Commands));
+        }
+        true
+    }
+
+    /// Opens the Help Menu on an empty draft. Returns whether it did; otherwise the key is typed.
+    fn open_help(&self) -> bool {
+        if !self.editor.text().is_empty() {
+            return false;
+        }
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::OpenPicker(PickerRequest::Help));
+        true
+    }
+
+    /// Opens the File Reference picker after typing its `@`, at a word start. Returns whether it
+    /// did; otherwise the key is typed.
+    fn open_files(&mut self) -> bool {
+        if !self.editor.is_at_word_start() {
+            return false;
+        }
+        let _ = self.editor.edit(&EditAction::Type('@'));
+        self.dispatch_edit();
+        // Keys queued behind the one that showed a prompt can still arrive here; the prompt
+        // owns the keys, so the `@` is text and opens nothing.
+        if composer_free(self.agent.borrow().state()) {
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::OpenPicker(PickerRequest::Files));
         }
         true
     }
@@ -290,26 +327,19 @@ impl Composer {
         }
     }
 
-    /// The history step for an Up or Down that would leave the draft.
+    /// The history step for a key that moves the cursor up or down off the draft's edge.
     fn history_step(&self, key: &KeyEvent) -> Option<HistoryStep> {
-        let bare_arrow = matches!(key.code, Key::Up | Key::Down) && key.modifiers.is_empty();
-        let ctrl_letter =
-            matches!(key.code, Key::Char(_)) && key.modifiers == KeyModifiers::CONTROL;
-        if !bare_arrow && !ctrl_letter {
-            return None;
-        }
-        match EditAction::resolve(&self.keymap(), key)? {
-            EditAction::Move(Direction::Up) => self
+        match self.resolve(key) {
+            Resolution::Bound(Action::Edit(EditCommand::CursorUp)) => self
                 .editor
                 .is_at_vertical_edge(-1)
                 .then_some(HistoryStep::Older),
-            EditAction::Move(Direction::Down) => {
-                self.editor
-                    .is_at_vertical_edge(1)
-                    .then_some(HistoryStep::Newer {
-                        views_agent: key.code == Key::Down && key.modifiers.is_empty(),
-                    })
-            }
+            Resolution::Bound(Action::Edit(EditCommand::CursorDown)) => self
+                .editor
+                .is_at_vertical_edge(1)
+                .then_some(HistoryStep::Newer {
+                    views_agent: key.code == Key::Down && key.modifiers.is_empty(),
+                }),
             _ => None,
         }
     }
@@ -354,24 +384,21 @@ impl Composer {
     /// typing, Backspace and a modified Enter (a newline) edit it; the keys the Picker takes go
     /// to it; every other key does nothing.
     fn file_picker_key(&mut self, key: &KeyEvent) {
-        if let Some(edit) = EditAction::resolve(&self.keymap(), key)
-            && !self.editor.admits(&edit)
-        {
-            return;
-        }
+        // Hard-coded so a rebound newline cannot take the key the Picker selects with.
         let is_modified_enter = matches!(key.code, Key::Enter)
             && key
                 .modifiers
                 .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
-        let edit = match key.code {
-            Key::Enter if is_modified_enter => EditAction::Newline,
-            _ => match EditAction::typed(key) {
+        let edit = if is_modified_enter {
+            EditAction::Newline
+        } else {
+            match EditAction::typed(key) {
                 Some(edit) => edit,
                 None => {
                     self.forward_picker_key(key);
                     return;
                 }
-            },
+            }
         };
         let result = self.editor.edit(&edit);
         self.edited(result);
@@ -533,9 +560,6 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         {
             return None;
         }
-        if self.checklist_key(key) {
-            return None;
-        }
         // Ctrl-O: Verbose Mode, whatever the draft or the todos.
         if matches!(
             key,
@@ -547,47 +571,18 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             self.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
             return None;
         }
-
-        if matches!(key.code, Key::Char('/'))
-            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-            && (self.editor.text().is_empty() || self.editor.is_at_start())
-        {
-            // Keys queued behind the one that showed a prompt can still arrive here; the prompt
-            // owns the keys, so they open nothing.
-            if composer_free(self.agent.borrow().state()) {
-                let _ = self.editor.edit(&EditAction::Type('/'));
-                self.dispatch_edit();
-                self.ui
-                    .borrow_mut()
-                    .dispatch(UiAction::OpenPicker(PickerRequest::Commands));
+        // An opener whose guard fails leaves the key to be typed, below.
+        match resolution {
+            Resolution::Bound(Action::OpenPicker(OpenerKind::Commands)) if self.open_commands() => {
+                return None;
             }
-            return None;
-        }
-
-        if matches!(key.code, Key::Char('?'))
-            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-            && self.editor.text().is_empty()
-        {
-            self.ui
-                .borrow_mut()
-                .dispatch(UiAction::OpenPicker(PickerRequest::Help));
-            return None;
-        }
-
-        if matches!(key.code, Key::Char('@'))
-            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-            && self.editor.is_at_word_start()
-        {
-            let _ = self.editor.edit(&EditAction::Type('@'));
-            self.dispatch_edit();
-            // Keys queued behind the one that showed a prompt can still arrive here; the prompt
-            // owns the keys, so the `@` is text and opens nothing.
-            if composer_free(self.agent.borrow().state()) {
-                self.ui
-                    .borrow_mut()
-                    .dispatch(UiAction::OpenPicker(PickerRequest::Files));
+            Resolution::Bound(Action::OpenPicker(OpenerKind::Help)) if self.open_help() => {
+                return None;
             }
-            return None;
+            Resolution::Bound(Action::OpenPicker(OpenerKind::Files)) if self.open_files() => {
+                return None;
+            }
+            _ => {}
         }
 
         if let Some(edit) = edit {
@@ -601,7 +596,9 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             Resolution::Bound(Action::Cancel) => self.interrupt(InterruptSource::CtrlC),
             Resolution::Bound(Action::CycleMode) => self.cycle_mode(),
             Resolution::Bound(Action::Command(id)) => self.run_command(id),
-            // The Checklist keys and the openers are T6b's; a sequence waits on T7.
+            Resolution::Bound(Action::ChecklistToggle) => self.toggle_checklist(),
+            // A key that was not an edit (see above) or an opener that typed instead; a
+            // sequence waits on T7.
             Resolution::Bound(_) | Resolution::Prefix | Resolution::Unbound => {}
         }
         None
