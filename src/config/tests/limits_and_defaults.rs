@@ -107,7 +107,31 @@ fn provider_profiles_resolve_expected_model_catalogs() {
     assert_eq!(openrouter[0].model(), "moonshotai/kimi-k3.1-pro");
     assert!(openrouter.contains(&"openrouter/moonshotai/kimi-k3".parse().unwrap()));
     assert!(openrouter.contains(&"openrouter/anthropic/claude-fable-5.2".parse().unwrap()));
+    let cloudflare = models_for_provider(CLOUDFLARE_PROVIDER);
+    assert_eq!(
+        cloudflare[0].to_string(),
+        "cloudflare/moonshotai/kimi-k3.1-pro"
+    );
+    assert!(cloudflare.contains(&"cloudflare/@cf/qwen/qwen3.8-27b".parse().unwrap()));
+    assert!(
+        cloudflare
+            .iter()
+            .all(|id| id.provider() == ProviderKind::Cloudflare)
+    );
     assert!(models_for_provider("unknown").is_empty());
+}
+
+#[test]
+fn cloudflare_model_ids_parse_with_the_model_as_typed() {
+    for (raw, model) in [
+        ("cloudflare/moonshotai/kimi-k3", "moonshotai/kimi-k3"),
+        ("cloudflare/@cf/qwen/qwen3.8-27b", "@cf/qwen/qwen3.8-27b"),
+    ] {
+        let id: ModelId = raw.parse().unwrap();
+        assert_eq!(id.provider(), ProviderKind::Cloudflare);
+        assert_eq!(id.model(), model);
+        assert_eq!(id.to_string(), raw);
+    }
 }
 
 fn parse_with_env_provider(

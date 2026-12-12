@@ -3,6 +3,8 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 
+mod cloudflare;
+
 fn secret(value: &str) -> SecretValue {
     SecretValue::from(value)
 }

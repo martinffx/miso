@@ -1,7 +1,9 @@
 pub mod openai_oauth;
 
+pub use crate::config::{
+    CLOUDFLARE_PROVIDER, OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER,
+};
 use crate::config::{LEGACY_OPENAI_PROVIDER, ProviderKind};
-pub use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
 use crate::fs_private::absolute;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
 const OPENROUTER_API_KEY_ENV: &str = "OPENROUTER_API_KEY";
+pub(crate) const CLOUDFLARE_API_TOKEN_ENV: &str = "CLOUDFLARE_API_TOKEN";
 
 #[derive(Clone)]
 pub struct SecretValue(SecretString);
@@ -331,6 +334,9 @@ pub enum ResolvedAuth {
     OpenRouterApiKey {
         key: SecretValue,
     },
+    CloudflareToken {
+        token: SecretValue,
+    },
     /// Claude Code holds its own login: Miso stores and checks nothing.
     ClaudeCode,
 }
@@ -550,6 +556,21 @@ where
                 )),
             }
         }
+        ProviderKind::Cloudflare => {
+            if let Some(token) = usable_secret(get_env(CLOUDFLARE_API_TOKEN_ENV)) {
+                return Ok(ResolvedAuth::CloudflareToken { token });
+            }
+
+            match store.get(CLOUDFLARE_PROVIDER) {
+                Some(AuthRecord::ApiKey { key }) => Ok(ResolvedAuth::CloudflareToken {
+                    token: key.clone(),
+                }),
+                _ => Err(AuthError::MissingCredentials(
+                    "Cloudflare credentials not found; run 'miso auth cloudflare' or set CLOUDFLARE_API_TOKEN"
+                        .to_string(),
+                )),
+            }
+        }
     }
 }
 
@@ -588,6 +609,7 @@ pub fn remove_auth_records<P: AsRef<Path>>(path: P, kind: ProviderKind) -> Resul
                 "Miso keeps no Claude login; run `claude auth logout`".to_string(),
             ));
         }
+        ProviderKind::Cloudflare => &[CLOUDFLARE_PROVIDER],
     };
     let mut store = load_auth_store(path)?;
     let mut removed = false;

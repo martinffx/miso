@@ -40,11 +40,13 @@ pub fn command_catalog(skills: &crate::skills::SkillCatalog) -> CommandCatalog {
 }
 
 /// The model as the picker catalog spells it: OpenAI entries carry their `openai/` prefix,
-/// OpenRouter and claude-agent entries are the model as typed.
+/// OpenRouter, Cloudflare and claude-agent entries are the model as typed.
 pub fn picker_model_name(model: &ModelId) -> String {
     match model.provider() {
         ProviderKind::OpenAi => model.to_string(),
-        ProviderKind::OpenRouter | ProviderKind::ClaudeAgent => model.model().to_string(),
+        ProviderKind::OpenRouter | ProviderKind::ClaudeAgent | ProviderKind::Cloudflare => {
+            model.model().to_string()
+        }
     }
 }
 
