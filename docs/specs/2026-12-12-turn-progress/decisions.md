@@ -17,3 +17,15 @@
 - **Answer:** `a_log_seeded_with_a_streaming_turn_holding_a_tool_checkpoint_reads_back` (`src/session_store/tests/legacy_records.rs:74`) compares the Session via `durable_value()` and the rest of the record with `==`.
 - **Why:** A Session Log holds no live state by design (design Data Model; `live.rs:1`), so a mid-turn tally cannot survive a read. `durable_value` is the existing helper for this comparison (`event.rs:471-476`). The assertion still checks every durable field.
 - **Source:** Loop batch 1
+
+## T1 review: what config words become Spinner Verbs
+
+- **Answer:** The config parse trims each word, drops blank ones and strips a trailing `…` or `...`, so the row never shows `……`. A list with no words left is `Off`. `Custom` holds a non-empty type, so `verb_for` cannot divide by zero.
+- **Why:** ADR-0003 (parse once into a type that holds only valid values); design US-4 (`[]` behaves as `false`; `…` is appended).
+- **Source:** Loop batch 1 review
+
+## T2 review: Snapshots carry any non-default tally
+
+- **Answer:** `live_changes` writes `LiveChange::TurnOutput` whenever the tally is not `Default`, not only when it has a turn.
+- **Why:** A `UsageRecorded` outside a started turn leaves `recorded > 0` with no turn id; carrying it keeps a Replica's `LiveState` equal to the Agent's (US-3).
+- **Source:** Loop batch 1 review

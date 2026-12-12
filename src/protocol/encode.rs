@@ -5,7 +5,7 @@
 use super::message::{ChildSnapshot, Snapshot, Update};
 use crate::agent::live_session::attach::SessionUpdate;
 use crate::agent::types::event::LiveDelta;
-use crate::agent::types::{LiveChange, LiveState, Session};
+use crate::agent::types::{LiveChange, LiveState, Session, TurnOutput};
 use crate::session_store::log::Seq;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -88,7 +88,7 @@ fn live_changes(live: &LiveState, root: bool) -> Vec<LiveChange> {
             failures: live.preparation_failures().into_iter().collect(),
         });
     }
-    if live.turn_output().turn_id().is_some() {
+    if *live.turn_output() != TurnOutput::default() {
         changes.push(LiveChange::TurnOutput(*live.turn_output()));
     }
     changes
@@ -203,5 +203,35 @@ mod tests {
                 .live
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_snapshot_carries_a_tally_that_has_no_turn() {
+        use crate::agent::types::event::SessionEvent;
+        use crate::agent::types::{CallCost, CallUsage, ContextFill};
+        use crate::provider::types::TokenCounts;
+        let usage = CallUsage {
+            tokens: TokenCounts {
+                output: 7,
+                ..Default::default()
+            },
+            cost: CallCost::Unknown,
+            context: ContextFill {
+                used: 1,
+                window: None,
+            },
+        };
+        let held = Session::default()
+            .update(&SessionEvent::UsageRecorded { usage })
+            .unwrap();
+        assert_eq!(held.live().turn_output().turn_id(), None);
+
+        let rebuilt = Snapshot::of(5, held.clone(), Vec::new())
+            .live
+            .iter()
+            .fold(Session::default(), |held, change| held.apply_live(change));
+
+        assert_ne!(*rebuilt.live().turn_output(), TurnOutput::default());
+        assert_eq!(rebuilt.live().turn_output(), held.live().turn_output());
     }
 }

@@ -454,6 +454,60 @@ fn a_streamed_delta_reaches_the_shown_session() {
 }
 
 #[test]
+fn a_client_folding_the_same_updates_keeps_the_agents_turn_output_tally() {
+    use crate::agent::types::event::SessionEvent;
+    use crate::agent::types::{CallCost, CallUsage, ContextFill};
+    use crate::provider::types::TokenCounts;
+    let (mut rig, mut agent) = (Rig::new(), Session::default());
+    let (turn_id, item_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let usage = SessionEvent::UsageRecorded {
+        usage: CallUsage {
+            tokens: TokenCounts {
+                output: 10,
+                ..Default::default()
+            },
+            cost: CallCost::Unknown,
+            context: ContextFill {
+                used: 1,
+                window: None,
+            },
+        },
+    };
+    let text = |text: &str| LiveDelta::TextChunk {
+        item_id,
+        text: text.into(),
+    };
+
+    for delta in [
+        LiveDelta::AssistantTurnStarted {
+            turn_id,
+            started_at: Utc::now(),
+        },
+        text("12345678"),
+    ] {
+        agent = agent.stream(&delta).unwrap();
+        rig.update(Update::Delta {
+            after_seq: 0,
+            delta,
+        });
+    }
+    agent = agent.update(&usage).unwrap();
+    rig.commit(vec![line(1, usage)]);
+    let delta = text("1234");
+    agent = agent.stream(&delta).unwrap();
+    rig.update(Update::Delta {
+        after_seq: 1,
+        delta,
+    });
+
+    assert_eq!(agent.live().turn_output().tokens_for(turn_id), Some(11));
+    assert_eq!(
+        rig.session().live().turn_output(),
+        agent.live().turn_output()
+    );
+}
+
+#[test]
 fn another_sessions_updates_are_not_the_roots() {
     let mut rig = Rig::new();
     let before = rig.session();

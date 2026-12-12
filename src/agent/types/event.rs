@@ -299,7 +299,7 @@ impl Session {
                         super::TurnStatus::Finalized | super::TurnStatus::Interrupted
                     )
                 {
-                    *next.live.turn_output_mut() = super::TurnOutput::default();
+                    next.live.clear_turn_output();
                 }
                 next
             }
@@ -313,7 +313,7 @@ impl Session {
             SessionEvent::UsageRecorded { usage } => {
                 let mut next = self.clone();
                 next.usage.record(*usage);
-                next.live.turn_output_mut().record(usage.tokens.output);
+                next.live.record_output(usage.tokens.output);
                 next
             }
             SessionEvent::UsageAbsorbed { usage } => {
@@ -352,13 +352,13 @@ impl Session {
                         items: imbl::Vector::new(),
                         status: super::AssistantTurnStatus::Streaming,
                     })));
-                *next.live.turn_output_mut() = super::TurnOutput::start(*turn_id);
+                next.live.start_turn_output(*turn_id);
             }
             LiveDelta::TextChunk { item_id, text } => {
                 if text.is_empty() {
                     return Ok(next);
                 }
-                next.live.turn_output_mut().stream(text.len());
+                next.live.stream_output(text.len());
                 let assistant = next
                     .streaming_assistant_turn_mut()
                     .ok_or(ApplyError::NoStreamingTurn)?;
@@ -391,7 +391,7 @@ impl Session {
                 text,
                 started_at,
             } => {
-                next.live.turn_output_mut().stream(text.len());
+                next.live.stream_output(text.len());
                 let assistant = next
                     .streaming_assistant_turn_mut()
                     .ok_or(ApplyError::NoStreamingTurn)?;
