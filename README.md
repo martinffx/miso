@@ -75,7 +75,8 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
 - [Shell permission rules](docs/usage.md#shell-permission-rules): approve once,
   allow patterns, never a sandbox
 - [Sessions](docs/usage.md#sessions), [checklist](docs/usage.md#checklist),
-  [questions](docs/usage.md#questions), [themes](docs/usage.md#themes)
+  [questions](docs/usage.md#questions), [themes](docs/usage.md#themes),
+  [spinner verbs](docs/usage.md#spinner-verbs)
 
 ## Development
 
