@@ -3,13 +3,12 @@ use crate::agent::types::CallSettings;
 use crate::auth::SecretValue;
 #[cfg(test)]
 use crate::prompt::SystemContext;
-use crate::provider::http_errors;
-use crate::provider::responses_client::{ResponsesBackendPolicy, ResponsesClient, SseDecoder};
+use crate::provider::responses_client::{ResponsesBackendPolicy, ResponsesClient};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{
     CallScope, DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
 };
-use futures::{Stream, StreamExt};
+use futures::Stream;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
 use reqwest_tracing::TracingMiddleware;
@@ -116,78 +115,9 @@ impl Provider for OpenRouterProvider {
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
-        let session_id = scope.session_id;
-        let client = self.client.clone();
-        let responses_client = self.responses_client.clone();
-        let request = responses_client.build_request(projection, settings);
-
-        let model = request.model.clone();
-        tracing::info!(
-            provider = "openrouter",
-            endpoint = "responses",
-            backend = responses_client.backend_label(),
-            model = %model,
-            "starting OpenRouter Responses request"
-        );
-
-        let response = match responses_client
-            .send_request(&client, session_id, &request)
+        self.responses_client
+            .stream(&self.client, scope.session_id, projection, settings)
             .await
-        {
-            Ok(response) => response,
-            Err(err) => {
-                return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]));
-            }
-        };
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let headers = response.headers().clone();
-            let body =
-                http_errors::read_error_body_capped(response, http_errors::MAX_ERROR_BODY_BYTES)
-                    .await;
-            return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
-                responses_client.non_success_error(status, &headers, &body),
-            )]));
-        }
-
-        Box::pin(async_stream::stream! {
-            let mut decoder = SseDecoder::default();
-            let mut bytes_stream = response.bytes_stream();
-
-            while let Some(chunk) = bytes_stream.next().await {
-                match chunk {
-                    Ok(chunk) => match responses_client.process_sse_messages(&mut decoder, &chunk) {
-                        Ok(events) => {
-                            for event in events {
-                                if matches!(event, ProviderEvent::Done { .. }) {
-                                    yield event;
-                                    return;
-                                }
-                                if matches!(event, ProviderEvent::Error(_)) {
-                                    yield event;
-                                    return;
-                                }
-                                yield event;
-                            }
-                        }
-                        Err(err) => {
-                            yield ProviderEvent::Error(err);
-                            return;
-                        }
-                    },
-                    Err(err) => {
-                        yield ProviderEvent::Error(ProviderError::Network {
-                            message: err.to_string(),
-                            retryable: false,
-                        });
-                        return;
-                    }
-                }
-            }
-
-            yield ProviderEvent::Error(responses_client.stream_end_error(&decoder));
-        })
     }
 
     async fn model_endpoint(&self, model: &str) -> ModelEndpoint {
@@ -208,7 +138,7 @@ mod tests {
     use super::*;
     use crate::agent::projection::{PromptProjection, PromptTurn};
     use crate::provider::responses_client;
-    use crate::provider::responses_client::ResponsesContentPart;
+    use crate::provider::responses_client::{ResponsesContentPart, SseDecoder};
     use crate::provider::types::StopReason;
 
     #[test]
