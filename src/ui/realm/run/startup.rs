@@ -19,6 +19,8 @@ pub struct StartupSelectionMetadata {
     pub load_warnings: Vec<LoadWarning>,
     /// What the Activity Row says for a working turn.
     pub spinner_verbs: crate::config::SpinnerVerbs,
+    /// The user's key bindings.
+    pub keymap: Arc<crate::keymap::Keymap>,
 }
 
 /// A prompt file or agent definition that was skipped at startup, and why.
@@ -67,6 +69,7 @@ impl Default for StartupSelectionMetadata {
             load_warnings: Vec::new(),
             // Only config defaults to verbs on, so a bare startup says `working...`.
             spinner_verbs: crate::config::SpinnerVerbs::Off,
+            keymap: Arc::new(crate::keymap::Keymap::default()),
         }
     }
 }

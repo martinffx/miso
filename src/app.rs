@@ -46,6 +46,7 @@ fn selection_metadata(
         permissions,
         load_warnings,
         spinner_verbs: config.spinner_verbs.clone(),
+        keymap: Arc::new(config.keymap.clone()),
     }
 }
 

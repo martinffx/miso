@@ -166,3 +166,23 @@ fn a_root_without_turns_is_not_resumable_on_exit() {
 
     assert_eq!(harness.model.resumable_session(), None);
 }
+
+#[test]
+fn startup_keymap_reaches_the_ui_store() {
+    let table: toml::Table = r#"leader = "ctrl+y""#.parse().unwrap();
+    let custom = Arc::new(crate::keymap::Keymap::parse(Some(&table)).unwrap());
+    let model = Runtime::<RealmTerminal>::new_test(RuntimeOpts {
+        clock: system_clock(),
+        selection_metadata: StartupSelectionMetadata {
+            keymap: custom.clone(),
+            ..StartupSelectionMetadata::default()
+        },
+        ..RuntimeOpts::test(crate::ui::theme::default_theme())
+    })
+    .unwrap();
+
+    assert_eq!(
+        model.ui.borrow().select(crate::ui::store::ui::keymap),
+        custom
+    );
+}
