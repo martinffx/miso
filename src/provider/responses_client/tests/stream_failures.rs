@@ -4,7 +4,7 @@ use super::*;
 fn non_success_error_includes_status_and_code() {
     let headers = HeaderMap::new();
     let err = non_success_error(
-        test_policy(),
+        &test_policy(),
         StatusCode::TOO_MANY_REQUESTS,
         &headers,
         r#"{"error":{"message":"rate limited","code":"too_many_requests"}}"#,
@@ -25,7 +25,7 @@ fn non_success_error_includes_status_and_code() {
 fn non_success_error_omits_plain_text_body_from_user_message() {
     let headers = HeaderMap::new();
     let err = non_success_error(
-        test_policy(),
+        &test_policy(),
         StatusCode::BAD_REQUEST,
         &headers,
         "plain upstream failure body",
@@ -47,7 +47,7 @@ fn same_chunk_delta_and_failed_event_preserves_partial_output() {
     let events = process_sse_messages(
         &mut decoder,
         b"data: {\"type\":\"response.content_part.delta\",\"delta\":{\"text\":\"hi\"}}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"denied\",\"code\":\"nope\"}}}\n\n",
-        test_policy(),
+        &test_policy(),
     )
     .unwrap();
 
@@ -70,7 +70,7 @@ fn same_chunk_delta_and_parse_error_preserves_partial_output() {
     let events = process_sse_messages(
         &mut decoder,
         b"data: {\"type\":\"response.content_part.delta\",\"delta\":{\"text\":\"hi\"}}\n\ndata: {not json}\n\n",
-        test_policy(),
+        &test_policy(),
     )
     .unwrap();
 
@@ -89,7 +89,7 @@ fn mixed_events_preserve_order_until_completion() {
     let events = process_sse_messages(
         &mut decoder,
         b"data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.reasoning.delta\",\"item_id\":\"rs_1\",\"delta\":\"raw reasoning\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"path\\\":\\\"\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}\n\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}}\n\ndata: {\"type\":\"response.completed\"}\n\n",
-        test_policy(),
+        &test_policy(),
     )
     .unwrap();
 
@@ -134,7 +134,7 @@ fn tool_events_before_failure_are_preserved() {
     let events = process_sse_messages(
         &mut decoder,
         b"data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"delta\":\"checking inputs\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"denied\"}}}\n\n",
-        test_policy(),
+        &test_policy(),
     )
     .unwrap();
 

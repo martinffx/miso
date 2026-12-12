@@ -9,7 +9,7 @@ fn test_policy() -> ResponsesBackendPolicy {
     ResponsesBackendPolicy {
         provider_label: "OpenAI",
         backend_label: "api",
-        responses_url: "https://api.openai.com/v1/responses",
+        responses_url: "https://api.openai.com/v1/responses".to_string(),
         normalize_model: |model| model.strip_prefix("openai/").unwrap_or(model).to_string(),
         default_instructions: || None,
         request_headers: |_session_id| Ok(HeaderMap::new()),

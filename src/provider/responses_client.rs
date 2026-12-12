@@ -42,11 +42,11 @@ pub(crate) use request::{
     ResponsesReasoningSummary,
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ResponsesBackendPolicy {
     pub provider_label: &'static str,
     pub backend_label: &'static str,
-    pub responses_url: &'static str,
+    pub responses_url: String,
     pub normalize_model: fn(&str) -> String,
     pub default_instructions: fn() -> Option<String>,
     pub request_headers: fn(Uuid) -> Result<HeaderMap, ProviderError>,
@@ -75,7 +75,7 @@ impl ResponsesClient {
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> ResponsesRequest {
-        build_request(projection, settings, self.policy)
+        build_request(projection, settings, &self.policy)
     }
 
     pub(crate) async fn send_request(
@@ -84,7 +84,7 @@ impl ResponsesClient {
         session_id: Uuid,
         request: &ResponsesRequest,
     ) -> Result<Response, ProviderError> {
-        request::send_request(client, self.policy, session_id, request).await
+        request::send_request(client, &self.policy, session_id, request).await
     }
 
     pub(crate) fn non_success_error(
@@ -93,11 +93,11 @@ impl ResponsesClient {
         headers: &HeaderMap,
         body: &str,
     ) -> ProviderError {
-        non_success_error(self.policy, status, headers, body)
+        non_success_error(&self.policy, status, headers, body)
     }
 
     pub(crate) fn stream_end_error(&self, decoder: &SseDecoder) -> ProviderError {
-        stream_end_error(self.policy, decoder)
+        stream_end_error(&self.policy, decoder)
     }
 
     pub(crate) fn process_sse_messages(
@@ -105,12 +105,12 @@ impl ResponsesClient {
         decoder: &mut SseDecoder,
         chunk: &[u8],
     ) -> Result<Vec<ProviderEvent>, ProviderError> {
-        process_sse_messages(decoder, chunk, self.policy)
+        process_sse_messages(decoder, chunk, &self.policy)
     }
 }
 
 #[cfg(test)]
-pub(super) fn assert_file_reference_serialization(policy: ResponsesBackendPolicy) {
+pub(super) fn assert_file_reference_serialization(policy: &ResponsesBackendPolicy) {
     use crate::agent::projection::prompt_turns_for_pending_call;
     use crate::agent::types::{
         Session, ToolItem, ToolItemOrigin, ToolItemStatus, UserMessage, apply_certain_decider,
@@ -178,8 +178,8 @@ pub(super) fn assert_file_reference_serialization(policy: ResponsesBackendPolicy
             SystemContext::from_prompt_body(""),
             prompt_turns_for_pending_call(&resumed),
         );
-        let request =
-            ResponsesClient::new(policy).build_request(&projection, &CallSettings::default());
+        let request = ResponsesClient::new(policy.clone())
+            .build_request(&projection, &CallSettings::default());
         assert_eq!(
             serde_json::to_value(request).unwrap()["input"],
             json!(expected),

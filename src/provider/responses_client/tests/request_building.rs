@@ -38,7 +38,7 @@ fn todo_runtime_context_is_last_authoritative_data_and_keeps_native_history() {
                 ..test_policy()
             },
         ] {
-            let request = build_request(&prompt, &CallSettings::default(), policy);
+            let request = build_request(&prompt, &CallSettings::default(), &policy);
             assert_eq!(request.input.len(), 4);
             assert!(
                 matches!(&request.input[0], ResponsesInputItem::Reasoning(item) if item.encrypted_content.as_deref() == Some("encrypted"))
@@ -80,7 +80,7 @@ fn shared_request_builder_maps_prompt_turns() {
         ],
     );
     let settings = CallSettings::with_model("openai/gpt-6.1-sol".parse().unwrap());
-    let request = build_request(&prompt, &settings, test_policy());
+    let request = build_request(&prompt, &settings, &test_policy());
 
     assert_eq!(request.input.len(), 3);
     assert_eq!(request.model, "gpt-6.1-sol");
@@ -128,7 +128,7 @@ fn shared_request_builder_serializes_native_tool_items_and_definitions() {
             ],
         ),
         &CallSettings::default(),
-        test_policy(),
+        &test_policy(),
     );
 
     let json = serde_json::to_value(request).unwrap();
@@ -152,7 +152,7 @@ fn shared_request_builder_limits_definitions_to_projection_tool_policy() {
                 .collect(),
         ),
         &CallSettings::default(),
-        test_policy(),
+        &test_policy(),
     );
 
     assert_eq!(
@@ -176,7 +176,7 @@ fn shared_request_builder_uses_the_shell_tool_contract() {
                 .collect(),
         ),
         &CallSettings::default(),
-        test_policy(),
+        &test_policy(),
     );
     let expected = crate::agent::shell::shell_tool_definition(
         &crate::project::ClientEnv::capture()
@@ -217,7 +217,7 @@ fn shared_request_builder_maps_reasoning_turns() {
             }],
         ),
         &CallSettings::default(),
-        test_policy(),
+        &test_policy(),
     );
 
     assert_eq!(
@@ -254,7 +254,7 @@ fn shared_request_builder_maps_native_function_call_turns() {
             ],
         ),
         &CallSettings::default(),
-        test_policy(),
+        &test_policy(),
     );
 
     let json = serde_json::to_value(&request).unwrap();
@@ -291,7 +291,7 @@ fn shared_request_builder_keeps_empty_reasoning_summary_field() {
             }],
         ),
         &CallSettings::default(),
-        test_policy(),
+        &test_policy(),
     );
 
     let json = serde_json::to_value(&request).unwrap();
@@ -308,7 +308,7 @@ fn shared_request_builder_includes_explicit_reasoning_effort() {
         model: "openai/o3-mini".parse().unwrap(),
         reasoning_effort: Some(Effort::High),
     };
-    let request = build_request(&projection("", Vec::new()), &settings, test_policy());
+    let request = build_request(&projection("", Vec::new()), &settings, &test_policy());
 
     assert_eq!(
         request.reasoning,
@@ -328,7 +328,7 @@ fn shared_request_builder_includes_reasoning_continuity_for_known_reasoning_mode
             model: "openai/gpt-5.5".parse().unwrap(),
             reasoning_effort: None,
         },
-        test_policy(),
+        &test_policy(),
     );
 
     assert_eq!(
@@ -349,7 +349,7 @@ fn shared_request_builder_treats_gpt_6_as_a_reasoning_model() {
             model: "openai/gpt-6.1-sol".parse().unwrap(),
             reasoning_effort: None,
         },
-        test_policy(),
+        &test_policy(),
     );
 
     assert_eq!(
@@ -370,7 +370,7 @@ fn shared_request_builder_does_not_auto_enable_reasoning_when_policy_disables_it
             model: "openai/orca-example".parse().unwrap(),
             reasoning_effort: None,
         },
-        ResponsesBackendPolicy {
+        &ResponsesBackendPolicy {
             auto_reasoning_continuity: false,
             ..test_policy()
         },
@@ -393,7 +393,7 @@ fn shared_request_builder_appends_system_context_after_default_instructions() {
     let request = build_request(
         &projection("mode instructions", Vec::new()),
         &CallSettings::default(),
-        policy,
+        &policy,
     );
 
     assert_eq!(
@@ -453,7 +453,7 @@ fn a_stopped_reply_is_not_sent() {
         build_request(
             &projection("mode", turns),
             &CallSettings::default(),
-            test_policy(),
+            &test_policy(),
         )
     };
 

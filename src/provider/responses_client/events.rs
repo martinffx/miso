@@ -508,7 +508,7 @@ fn extract_content_part_delta<'a>(delta: &'a Value, part: &'a Value) -> Option<&
 }
 
 pub(crate) fn stream_end_error(
-    policy: ResponsesBackendPolicy,
+    policy: &ResponsesBackendPolicy,
     decoder: &SseDecoder,
 ) -> ProviderError {
     if decoder.has_buffered_data() {
@@ -530,7 +530,7 @@ pub(crate) fn stream_end_error(
 pub(crate) fn process_sse_messages(
     decoder: &mut SseDecoder,
     chunk: &[u8],
-    policy: ResponsesBackendPolicy,
+    policy: &ResponsesBackendPolicy,
 ) -> Result<Vec<ProviderEvent>, ProviderError> {
     let mut events = Vec::new();
     for message in decoder.push(chunk)? {

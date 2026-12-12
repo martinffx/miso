@@ -162,7 +162,7 @@ impl OpenAiProvider {
     ) -> Result<Self, ProviderError> {
         let mut provider = Self::for_api_key(api_key)?;
         let mut policy = responses_policy(OpenAiBackend::PublicApi);
-        policy.responses_url = Box::leak(endpoint.into_boxed_str());
+        policy.responses_url = endpoint;
         provider.responses_client = ResponsesClient::new(policy);
         Ok(provider)
     }
@@ -398,7 +398,7 @@ fn responses_policy(backend: OpenAiBackend) -> ResponsesBackendPolicy {
         OpenAiBackend::PublicApi => ResponsesBackendPolicy {
             provider_label: "OpenAI",
             backend_label: backend.label(),
-            responses_url: OPENAI_API_RESPONSES_URL,
+            responses_url: OPENAI_API_RESPONSES_URL.to_string(),
             normalize_model,
             default_instructions: no_default_instructions,
             request_headers: public_api_request_headers,
@@ -408,7 +408,7 @@ fn responses_policy(backend: OpenAiBackend) -> ResponsesBackendPolicy {
         OpenAiBackend::ChatGptCodex => ResponsesBackendPolicy {
             provider_label: "OpenAI",
             backend_label: backend.label(),
-            responses_url: OPENAI_CODEX_RESPONSES_URL,
+            responses_url: OPENAI_CODEX_RESPONSES_URL.to_string(),
             normalize_model,
             default_instructions: codex_default_instructions,
             request_headers: codex_request_headers,
@@ -431,7 +431,7 @@ fn build_request(
                 .cloned()
                 .collect(),
         );
-    responses_client::build_request(&projection, settings, responses_policy(backend))
+    responses_client::build_request(&projection, settings, &responses_policy(backend))
 }
 
 #[cfg(test)]
@@ -451,7 +451,7 @@ fn build_request_with_system_context(
             .cloned()
             .collect(),
     );
-    responses_client::build_request(&projection, settings, responses_policy(backend))
+    responses_client::build_request(&projection, settings, &responses_policy(backend))
 }
 
 #[cfg(test)]
@@ -482,7 +482,7 @@ fn non_success_error_for_backend(
     headers: &HeaderMap,
     body: &str,
 ) -> ProviderError {
-    responses_client::non_success_error(responses_policy(backend), status, headers, body)
+    responses_client::non_success_error(&responses_policy(backend), status, headers, body)
 }
 
 #[cfg(test)]
@@ -496,7 +496,7 @@ async fn read_error_body_capped(response: Response, max_bytes: usize) -> String 
 
 #[cfg(test)]
 fn stream_end_error_for_backend(backend: OpenAiBackend, decoder: &SseDecoder) -> ProviderError {
-    responses_client::stream_end_error(responses_policy(backend), decoder)
+    responses_client::stream_end_error(&responses_policy(backend), decoder)
 }
 
 #[cfg(test)]
@@ -510,7 +510,7 @@ fn process_sse_messages_for_backend(
     decoder: &mut SseDecoder,
     chunk: &[u8],
 ) -> Result<Vec<ProviderEvent>, ProviderError> {
-    responses_client::process_sse_messages(decoder, chunk, responses_policy(backend))
+    responses_client::process_sse_messages(decoder, chunk, &responses_policy(backend))
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use std::io;
 #[test]
 fn file_reference_snapshots_serialize_through_both_openai_policies() {
     for backend in [OpenAiBackend::PublicApi, OpenAiBackend::ChatGptCodex] {
-        responses_client::assert_file_reference_serialization(responses_policy(backend));
+        responses_client::assert_file_reference_serialization(&responses_policy(backend));
     }
 }
 
@@ -164,7 +164,7 @@ async fn stale_unauthorized_streams_reuse_new_credentials_and_retry_only_once() 
         )
         .unwrap();
         let mut policy = responses_policy(OpenAiBackend::ChatGptCodex);
-        policy.responses_url = Box::leak(server.uri().into_boxed_str());
+        policy.responses_url = server.uri();
         provider.responses_client = ResponsesClient::new(policy);
         let OpenAiCredentials::OAuth(session) = &provider.credentials else {
             panic!("expected OAuth")

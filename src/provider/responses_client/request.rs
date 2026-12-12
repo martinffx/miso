@@ -120,7 +120,7 @@ pub(crate) enum ResponsesContentPart {
 pub(crate) fn build_request(
     projection: &PromptProjection,
     settings: &CallSettings,
-    policy: ResponsesBackendPolicy,
+    policy: &ResponsesBackendPolicy,
 ) -> ResponsesRequest {
     let mut input: Vec<_> = projection
         .turns()
@@ -264,7 +264,7 @@ fn prompt_turn_to_message(prompt_turn: &PromptTurn) -> Option<ResponsesInputItem
 
 pub(crate) async fn send_request(
     client: &ClientWithMiddleware,
-    policy: ResponsesBackendPolicy,
+    policy: &ResponsesBackendPolicy,
     session_id: Uuid,
     request: &ResponsesRequest,
 ) -> Result<Response, ProviderError> {
@@ -277,7 +277,7 @@ pub(crate) async fn send_request(
         );
     }
     let mut request_builder = client
-        .post(policy.responses_url)
+        .post(&policy.responses_url)
         .header(ACCEPT, "text/event-stream")
         .header(CONTENT_TYPE, "application/json")
         .json(request);
