@@ -4,6 +4,7 @@ use std::fmt;
 
 use super::Chord;
 use super::action::Action;
+use super::parse::parse_sequence;
 
 /// The most chords a sequence may hold: the leader and three more.
 pub const MAX_SEQUENCE_CHORDS: usize = 4;
@@ -69,8 +70,8 @@ impl fmt::Display for Entry {
 /// The leader and the bindings, in the order that decides hints and which-key.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Keymap {
-    leader: Option<Chord>,
-    bindings: Vec<(Sequence, Action)>,
+    pub(super) leader: Option<Chord>,
+    pub(super) bindings: Vec<(Sequence, Action)>,
 }
 
 impl Keymap {
@@ -176,29 +177,9 @@ pub(super) fn default_bindings(leader: Option<Chord>) -> Vec<(Sequence, Action)>
             action
                 .default_keys()
                 .iter()
-                .filter_map(move |keys| Some((parse_sequence(keys, leader)?, action)))
+                .filter_map(move |keys| Some((parse_sequence(keys, leader).ok()?, action)))
         })
         .collect()
-}
-
-/// A space-separated sequence in config spelling; `<leader>` stands for the leader chord and
-/// may prefix a chord (`<leader>h`). `None` when it is malformed, too long, or needs a leader
-/// that is absent.
-pub(super) fn parse_sequence(text: &str, leader: Option<Chord>) -> Option<Sequence> {
-    let mut chords = Vec::new();
-    for token in text.split_whitespace() {
-        let rest = match token.strip_prefix("<leader>") {
-            Some(rest) => {
-                chords.push(leader?);
-                rest
-            }
-            None => token,
-        };
-        if !rest.is_empty() {
-            chords.push(rest.parse().ok()?);
-        }
-    }
-    Sequence::new(chords)
 }
 
 #[cfg(test)]
