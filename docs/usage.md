@@ -190,7 +190,7 @@ reversible `unix-bytes:` hex values in approval text.
 ## Approval prompts
 
 When a tool call needs your approval, a panel replaces the Composer with one tab
-per waiting call. A Subagent Run's calls name the run that owns them. Each call
+per waiting call. A Subagent's calls name the Subagent that owns them. Each call
 offers numbered options: **1 Run once**, **2 Run and always allow** (only when Miso
 can offer a [rule](#shell-permission-rules) for the command) and **3 Deny**. Deny
 is always the last option, so it is option 2 when the call offers no rule. Each
@@ -217,7 +217,7 @@ Composer's own interrupt.
 | Left/Right, PageUp/PageDown | Previous/next tab |
 | Tab | Open or leave a note on the option |
 | Home/End, Ctrl-Up/Ctrl-Down | Scroll the text |
-| Esc | Leaves an open note first. Otherwise, on the root's approval, cancels the turn; on a Subagent Run's, denies its waiting calls (a repeat before they settle does nothing); on a question, dismisses it |
+| Esc | Leaves an open note first. Otherwise, on the root's approval, cancels the turn; on a Subagent's, denies its waiting calls (a repeat before they settle does nothing); on a question, dismisses it |
 | Ctrl+C | The same actions at once, even with a note open |
 
 A note on **Run once** or **Run and always allow** reaches the assistant as
@@ -226,25 +226,29 @@ text. Calls that a rule already allows are not shown.
 
 ## Watching children
 
-Running children appear above the Composer: a pulsing dot, the agent name, its
-assignment, and up to three recent lines. Blocks take at most half the space above
-the Composer. Open `/agents`, or press Down in an empty Composer, to choose one.
+Running children appear as one-line Agent Rows between the Status Bar and the
+Mode Line: a pulsing dot, the agent name, its assignment and its latest activity.
+Rows take at most a third of the height; the rest collapse into "+N more". Press
+Down in an empty Composer (with no history recalled) to view the first row, or
+open `/agents` to choose any child, including finished ones.
 
 | Keys | Action |
 | --- | --- |
-| Up/Down, Enter | Select, open its transcript |
-| Space | Show or hide the running child in the viewport |
-| Left/Right | Switch siblings |
-| Esc | Back to the root |
-| Ctrl+C (in a child view) | Stop that child |
+| Up/Down | Step between rows while viewing |
+| Up from the first row, Esc | Back to the root |
+| PageUp/PageDown, Home/End | Scroll the child's transcript |
+| Enter (in `/agents`) | View the selected child |
+| Ctrl+C (while viewing) | Stop that child |
 
-Child views have no Composer and do not change the active Session. Root output
-continues while you inspect and appears once on return. Approval requests name
-their owner and queue.
+While you view a child its transcript fills the screen above the Status Bar, the
+rows and the Mode Line. There is no Composer, and the active Session does not
+change. Root output continues while you view and appears once on return. Approval
+requests name their owner and queue.
 
-Finished children appear once as one header line with the outcome (green
-completed, red failed, muted canceled or interrupted). With Ctrl+O on, up to
-three result lines follow.
+A child that finishes while you are not viewing it leaves the rows. A child you
+are viewing keeps its row until you leave. Each finished child adds one line to
+the scrollback with its outcome (green completed, red failed, muted canceled or
+interrupted).
 
 ## Results and cancellation
 

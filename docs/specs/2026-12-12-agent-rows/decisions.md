@@ -24,3 +24,8 @@
 
 - **Answer:** T6 also updates `docs/usage.md`'s "Watching children" section (rows under the Status Bar, Down/Up/Esc, one-line outcome; no Space, Left/Right or three-line blocks).
 - **Why:** The batch reviewer found the section still describes Agent Blocks; plan.json T6 missed the file.
+
+## T6: ADRs 0009 and 0011 still say Subagent Run and Agent Blocks
+
+- **Answer:** Leave the ADRs unchanged; fix the vocabulary list in `.agent/skills/miso-development/references/agent.md` instead.
+- **Why:** ADRs record decisions as made; rewriting their terms would edit history. The skill reference is live guidance and must use current glossary terms.
