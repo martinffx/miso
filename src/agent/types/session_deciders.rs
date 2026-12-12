@@ -274,6 +274,26 @@ impl Session {
         })
     }
 
+    /// Sets auto-approval for this root Session, emitting nothing when already `enabled`. Refused
+    /// on a Delegated Session.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "wired by the auto-approval command task")
+    )]
+    pub(crate) fn set_auto_approval(&self, enabled: bool) -> Result<Decided<()>, ApplyError> {
+        let SessionKind::Root { auto_approval, .. } = &self.kind else {
+            return Err(ApplyError::NotRoot);
+        };
+        let events = if *auto_approval == enabled {
+            Vec::new()
+        } else {
+            vec![SessionEvent::SessionSet(SessionField::AutoApproval(
+                enabled,
+            ))]
+        };
+        Ok(Decided::new((), events))
+    }
+
     /// Drops the Pending Restorations of `turn_ids`.
     pub(crate) fn acknowledge_restorations(&self, turn_ids: &[TurnId]) -> Decided<()> {
         let events = if self
@@ -313,5 +333,83 @@ impl SessionDraft {
     /// Sets the reasoning effort, a runtime setting that is never logged.
     pub(crate) fn set_reasoning_effort(&mut self, effort: Option<Effort>) {
         self.settings_mut().reasoning_effort = effort;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::types::{
+        AssignmentProvenance, DelegatedAssignment, DelegationMetadata, apply_decider,
+    };
+
+    fn delegated_session(parent: &Session) -> Session {
+        Session::delegated(
+            CallSettings::default(),
+            DelegationMetadata::new(
+                parent.id(),
+                "spawn-1".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "Inspect".into(),
+                },
+                "Inspection".into(),
+            ),
+        )
+    }
+
+    #[test]
+    fn set_auto_approval_on_root_emits_event_and_skips_unchanged() {
+        let mut session = Session::with_settings(CallSettings::default());
+        assert!(!session.auto_approval());
+        assert!(session.set_auto_approval(false).unwrap().events.is_empty());
+
+        let enabled = session.set_auto_approval(true).unwrap();
+        assert_eq!(
+            enabled.events,
+            [SessionEvent::SessionSet(SessionField::AutoApproval(true))]
+        );
+        apply_decider(&mut session, |s| s.set_auto_approval(true)).unwrap();
+        assert!(session.auto_approval());
+        assert!(session.set_auto_approval(true).unwrap().events.is_empty());
+
+        let disabled = session.set_auto_approval(false).unwrap();
+        assert_eq!(
+            disabled.events,
+            [SessionEvent::SessionSet(SessionField::AutoApproval(false))]
+        );
+        apply_decider(&mut session, |s| s.set_auto_approval(false)).unwrap();
+        assert!(!session.auto_approval());
+    }
+
+    #[test]
+    fn set_auto_approval_on_delegated_is_refused_and_getter_is_false() {
+        let root = Session::default();
+        let child = delegated_session(&root);
+        assert!(!child.auto_approval());
+        assert!(matches!(
+            child.set_auto_approval(true),
+            Err(ApplyError::NotRoot)
+        ));
+        assert!(matches!(
+            child.set_auto_approval(false),
+            Err(ApplyError::NotRoot)
+        ));
+        assert!(matches!(
+            child.update(&SessionEvent::SessionSet(SessionField::AutoApproval(true))),
+            Err(ApplyError::NotRoot)
+        ));
+    }
+
+    #[test]
+    fn auto_approval_event_round_trips() {
+        for enabled in [false, true] {
+            let event = SessionEvent::SessionSet(SessionField::AutoApproval(enabled));
+            let json = serde_json::to_string(&event).unwrap();
+            let back: SessionEvent = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, event);
+        }
     }
 }
