@@ -52,7 +52,7 @@ fn opening_and_closing_the_inspector_keeps_the_agent_rows_projection() {
 }
 
 #[test]
-fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands() {
+fn agent_row_badges_and_completion_follow_events_without_runtime_commands() {
     use crate::agent::types::RunOutcome;
     use ratatui::style::{Color, Modifier};
     use tuirealm::event::Key;
@@ -140,15 +140,17 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
         1,
         "querying \"Reviewer\" must narrow the picker to exactly one row:\n{narrowed:?}"
     );
+    // Space is typed into the query like any character: there is no visibility toggle.
     send_focused_key(&mut model, Key::Char(' '));
-    let toggled = rendered_picker(&mut model);
+    let spaced = rendered_picker(&mut model);
     assert!(
-        toggled
-            .iter()
-            .any(|row| row.contains("Reviewer") && row.contains("hidden")),
-        "Space must toggle the selected Reviewer row to hidden:\n{toggled:?}"
+        spaced.iter().skip(1).any(|row| row.contains("Reviewer")),
+        "a trailing space still matches the Reviewer row:\n{spaced:?}"
     );
-    // The Agent Rows ignore the picker's visibility toggle.
+    assert!(
+        spaced.iter().all(|row| !row.contains("hidden")),
+        "{spaced:?}"
+    );
     assert_eq!(agent_viewport_lines(&mut model, 80, 10).len(), 1);
     send_focused_key(&mut model, Key::Enter);
     model.draw();
@@ -166,7 +168,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     );
     send_focused_key(&mut model, Key::Esc);
     assert!(rx.try_recv().is_err());
-    // Hidden children still produce durable compact results.
+    // A finished child still produces a durable compact result.
     apply_decider(&mut child, |s| {
         s.settle_delegation(RunOutcome::Completed {
             response: "Old line\nFirst finding\nSecond finding\nFinal finding".into(),
@@ -178,15 +180,6 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
     apply_certain_decider(&mut root, Session::accept_child_results);
     // Root attribution wins even before a terminal child snapshot arrives.
     model.publish(root.clone());
-    // Un-hide the child (through the same picker toggle used to hide it
-    // above) so the emptiness check below is provably about delivered
-    // attribution, not merely about the child still being hidden.
-    open_picker(&mut model, PickerKind::Agents);
-    for ch in "Reviewer".chars() {
-        send_focused_key(&mut model, Key::Char(ch));
-    }
-    send_focused_key(&mut model, Key::Char(' '));
-    model.close_picker();
     assert!(agent_viewport_lines(&mut model, 80, 10).is_empty());
     model.draw();
     assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
@@ -301,4 +294,48 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
             "history width {width}"
         );
     }
+}
+
+#[test]
+fn two_running_children_give_two_rows_below_the_status_bar_and_nothing_above_the_composer() {
+    let mut model = Runtime::new_test(RuntimeOpts::test(UiTheme::default()).with_terminal(
+        FakeTerminal {
+            width: 80,
+            screen_height: Some(24),
+            ..Default::default()
+        },
+    ))
+    .unwrap();
+    let root = Session::new();
+    model.publish(root.clone());
+    model.publish_child(viewport_child(&root, "Reviewer"));
+    model.publish_child(viewport_child(&root, "Planner"));
+    model.draw();
+
+    let metrics = model.layout_at(80, 24);
+    let areas = metrics.areas(ratatui::layout::Rect::new(
+        0,
+        0,
+        80,
+        metrics.viewport_height,
+    ));
+    let buffer = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+    let rows_of = |from: u16, to: u16| -> Vec<String> {
+        (from..to)
+            .map(|row| buffer_row_string(buffer, row))
+            .collect()
+    };
+
+    assert_eq!(areas.agents.height, 2);
+    assert_eq!(areas.agents.y, areas.status.bottom());
+    let below = rows_of(areas.agents.y, areas.agents.bottom());
+    assert!(below[0].contains("Reviewer"), "{below:?}");
+    assert!(below[1].contains("Planner"), "{below:?}");
+    let above = rows_of(0, areas.composer.y);
+    assert!(
+        above
+            .iter()
+            .all(|row| !row.contains("Reviewer") && !row.contains("Planner")),
+        "{above:?}"
+    );
 }

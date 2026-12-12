@@ -1,15 +1,13 @@
 //! What the UI draws about child (delegated) sessions, from the Stores: the `/agents` picker rows,
 //! the inspector's props and the inspector's own scroll.
 //!
-//! The children, their launch order and delivered results are the Agent Store's children slice;
-//! the hidden children and the inspected child are UI Store facts. This module holds the pure
-//! decisions over them: [`picker_items`], [`sibling`], [`toggle_hidden`] and [`inspector_props`].
+//! The children and their launch order are the Agent Store's children slice; the inspected child
+//! is a UI Store fact. This module holds the pure decisions over them: [`agent_rows`],
+//! [`picker_items`], [`sibling`] and [`inspector_props`].
 
 use super::slash::PickerItem;
 use crate::agent::types::SessionKind;
-use crate::ui::store::agent::{AgentState, AgentStore, ChildView, child, children_in_launch_order};
-use crate::ui::store::ui::{UiAction, UiState};
-use crate::ui::store::{Shared, UiStore};
+use crate::ui::store::agent::{AgentState, ChildView, child, children_in_launch_order};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::agent_header::{OutcomeKind, status};
 use crate::ui::views::{InspectorProps, Verbosity};
@@ -129,17 +127,6 @@ pub(crate) fn sibling(agent: &AgentState, from: Uuid, forward: bool) -> Option<U
     Some(ids[next])
 }
 
-/// Shows or hides child `id` in the Agent Rows; reports whether it did (and so whether the
-/// picker needs refreshing). A no-op for a child that is unknown or has settled: only a
-/// still-running agent can be hidden.
-pub(crate) fn toggle_hidden(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, id: Uuid) -> bool {
-    let running = child(agent.borrow().state(), id).is_some_and(|view| view.outcome().is_none());
-    if running {
-        ui.borrow_mut().dispatch(UiAction::ToggleChildHidden(id));
-    }
-    running
-}
-
 /// Props for the inspector view over the child `inspected`, or `None` if the inspector isn't
 /// open. `tick` is passed on only while the child is not settled, so idle ticks change nothing.
 pub(crate) fn inspector_props(
@@ -166,7 +153,7 @@ pub(crate) fn inspector_props(
 }
 
 /// Items for the `/agents` picker: one per child, in launch order.
-pub(crate) fn picker_items(agent: &AgentState, ui: &UiState) -> Vec<PickerItem> {
+pub(crate) fn picker_items(agent: &AgentState) -> Vec<PickerItem> {
     children_in_launch_order(agent)
         .into_iter()
         .filter_map(|view| {
@@ -174,14 +161,7 @@ pub(crate) fn picker_items(agent: &AgentState, ui: &UiState) -> Vec<PickerItem> 
                 return None;
             };
             let description = if view.outcome().is_none() {
-                format!(
-                    "running · {} · Space toggle · Enter inspect",
-                    if ui.hidden_children.contains(&view.session().id()) {
-                        "hidden"
-                    } else {
-                        "visible"
-                    }
-                )
+                "running · Enter inspect".to_string()
             } else {
                 format!("{} · Enter inspect", status(view.outcome()))
             };

@@ -144,14 +144,9 @@ fn theme_defaults_then_is_replaced() {
 }
 
 #[test]
-fn hiding_toggles_inspecting_replaces_and_a_new_session_forgets_both() {
+fn inspecting_replaces_and_a_new_session_forgets_it() {
     let mut store = UiStore::default();
     let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
-    store.dispatch(UiAction::ToggleChildHidden(first));
-    store.dispatch(UiAction::ToggleChildHidden(second));
-    store.dispatch(UiAction::ToggleChildHidden(first));
-    let hidden = store.select(hidden_children);
-    assert!(hidden.contains(&second) && !hidden.contains(&first));
 
     assert_eq!(store.select(inspected), None);
     store.dispatch(UiAction::Inspect(Some(first)));
@@ -159,7 +154,6 @@ fn hiding_toggles_inspecting_replaces_and_a_new_session_forgets_both() {
     assert_eq!(store.select(inspected), Some(second));
 
     store.dispatch(UiAction::ForgetChildren);
-    assert!(store.select(hidden_children).is_empty());
     assert_eq!(store.select(inspected), None);
 }
 

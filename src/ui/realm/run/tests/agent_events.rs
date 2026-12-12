@@ -103,7 +103,7 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     harness.key(Key::Down);
     let picker_frame = harness.frame();
     assert!(
-        picker_frame.contains("Inspect") && picker_frame.contains("Space toggle · Enter inspect"),
+        picker_frame.contains("Inspect") && picker_frame.contains("Enter inspect"),
         "Down must open the agent picker listing the child:\n{picker_frame}"
     );
     harness.key(Key::Enter);

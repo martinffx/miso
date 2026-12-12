@@ -9,3 +9,8 @@
 
 - **Answer:** Validate with `make lint` and `cargo test --locked` only; ignore plan.json T6's "with --features daemon".
 - **Why:** `Cargo.toml` has no `[features]`; the daemon build is now the only build.
+
+## T2: footer test compared the last two frame rows
+
+- **Answer:** `run/tests/footer_rows.rs` now compares the Status Bar and Mode Line text before and after a child-only publish (keeping the `footer_kept` pointer check) instead of the last two frame rows; `run/tests/agent_events.rs` expects the "Enter inspect" hint.
+- **Why:** With Agent Rows between the Status Bar and the Mode Line, the last two rows are an Agent Row and the Mode Line, and the row legitimately changes on a child publish. The hint test asserted the deleted Space toggle text.

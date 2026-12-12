@@ -1,8 +1,7 @@
 //! The Modal pickers: Help, Agents, Models, Modes, Themes and Providers. A Modal takes the keys
 //! from the derived Screen and hides the Composer, so it reads its own keys and never touches
 //! the draft. What a choice does it does itself, through the stores: the Agent Store sends
-//! `SetModel` and `SetMode`, the UI Store holds the theme, the hidden children and the inspected
-//! child.
+//! `SetModel` and `SetMode`, the UI Store holds the theme and the inspected child.
 //!
 //! `/provider` is a chain: choose a provider, then one of its models. Escape drops the whole
 //! chain.
@@ -11,7 +10,7 @@ use super::{Open, Picker, picker_key};
 use crate::agent::protocol::ProviderStatus;
 use crate::auth::CredentialStatus;
 use crate::config::{ModelId, ProviderKind};
-use crate::ui::realm::agents::{picker_items, toggle_hidden};
+use crate::ui::realm::agents::picker_items;
 use crate::ui::realm::components::text_editor::EditAction;
 use crate::ui::realm::slash::catalog::picker_model_name;
 use crate::ui::realm::slash::{
@@ -19,33 +18,20 @@ use crate::ui::realm::slash::{
 };
 use crate::ui::store::agent::{ChildrenSlice, children_slice, mode, model_name};
 use crate::ui::store::turn::{TurnSummary, write_turn};
-use crate::ui::store::ui::{ActiveTheme, PickerKind, UiAction, hidden_children, picker_providers};
+use crate::ui::store::ui::{ActiveTheme, PickerKind, UiAction, picker_providers};
 use std::sync::Arc;
 use tuirealm::event::KeyEvent;
-
-/// What the `/agents` rows are built from: the Agent Store's children slice, compared by
-/// pointer, and the UI Store's hidden set, compared by value.
-pub(super) struct AgentInputs {
-    children: Arc<ChildrenSlice>,
-    hidden: imbl::HashSet<uuid::Uuid>,
-}
-
-impl AgentInputs {
-    fn same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.children, &other.children) && self.hidden == other.hidden
-    }
-}
 
 /// The open Modal. At most one picker is open, and a Modal has no draft to put back.
 pub(super) enum Modal {
     /// Help, Models, Modes or Themes: a list to choose from.
     Catalog(PickerState),
-    /// The children, with the rows as last built and the inputs they were built from, so a
-    /// refresh rebuilds them only when the children or the hidden set moved.
+    /// The children, with the rows as last built and the children slice they were built from,
+    /// compared by pointer, so a refresh rebuilds them only when the children moved.
     Agents {
         state: PickerState,
         rows: Vec<PickerItem>,
-        inputs: AgentInputs,
+        children: Arc<ChildrenSlice>,
     },
     /// The first step of `/provider`: the providers to choose from.
     Providers {
@@ -99,7 +85,7 @@ impl Picker {
         let modal = match kind {
             PickerKind::Help => Modal::Catalog(PickerState::new(kind, Vec::new())),
             PickerKind::Agents => {
-                let inputs = self.agent_inputs();
+                let children = children_slice(self.agent.borrow().state());
                 let rows = self.agent_rows();
                 if rows.is_empty() {
                     return;
@@ -107,7 +93,7 @@ impl Picker {
                 Modal::Agents {
                     state: PickerState::new(kind, rows.clone()),
                     rows,
-                    inputs,
+                    children,
                 }
             }
             PickerKind::Models => {
@@ -159,8 +145,8 @@ impl Picker {
         }
     }
 
-    /// A character for the Modal: Help closes on `q` or `?` and has nothing to filter; the Agents
-    /// picker toggles the highlighted child on Space; the rest filter.
+    /// A character for the Modal: Help closes on `q` or `?` and has nothing to filter; the rest
+    /// filter, Space included.
     fn modal_append(&mut self, ch: char) {
         let Some(Open::Modal(modal)) = self.open.as_mut() else {
             return;
@@ -169,17 +155,6 @@ impl Picker {
             PickerKind::Help => {
                 if matches!(ch, 'q' | '?') {
                     self.close();
-                }
-            }
-            PickerKind::Agents if ch == ' ' => {
-                let child = modal
-                    .state()
-                    .selected_item()
-                    .and_then(|item| item.value.parse::<uuid::Uuid>().ok());
-                if let Some(child) = child
-                    && toggle_hidden(&self.agent, &self.ui, child)
-                {
-                    self.refresh_agents();
                 }
             }
             // The filter works at the input limit: the Composer no longer pre-filters it.
@@ -275,13 +250,13 @@ impl Picker {
         }
     }
 
-    /// Replaces the Agents rows when the children or the hidden set changed them.
+    /// Replaces the Agents rows when the children changed them.
     pub(super) fn refresh_agents(&mut self) {
         if !matches!(&self.open, Some(Open::Modal(Modal::Agents { .. }))) {
             return;
         }
-        let latest = self.agent_inputs();
-        if matches!(&self.open, Some(Open::Modal(Modal::Agents { inputs, .. })) if inputs.same(&latest))
+        let latest = children_slice(self.agent.borrow().state());
+        if matches!(&self.open, Some(Open::Modal(Modal::Agents { children, .. })) if Arc::ptr_eq(children, &latest))
         {
             return;
         }
@@ -289,10 +264,10 @@ impl Picker {
         if let Some(Open::Modal(Modal::Agents {
             state,
             rows,
-            inputs,
+            children,
         })) = self.open.as_mut()
         {
-            *inputs = latest;
+            *children = latest;
             if *rows != built {
                 state.replace_items(built.clone());
                 *rows = built;
@@ -300,19 +275,9 @@ impl Picker {
         }
     }
 
-    fn agent_inputs(&self) -> AgentInputs {
-        AgentInputs {
-            children: children_slice(self.agent.borrow().state()),
-            hidden: self.ui.borrow().select(hidden_children),
-        }
-    }
-
-    /// The `/agents` rows: the Agent Store's children shown with the UI Store's hidden set.
+    /// The `/agents` rows: the Agent Store's children.
     fn agent_rows(&self) -> Vec<PickerItem> {
-        let agent = self.agent.borrow();
-        self.ui
-            .borrow()
-            .select(|ui| picker_items(agent.state(), ui))
+        picker_items(self.agent.borrow().state())
     }
 
     /// The provider of the Session's model; the startup profile's before the first Session.
