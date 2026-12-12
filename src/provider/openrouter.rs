@@ -97,7 +97,7 @@ fn responses_policy() -> ResponsesBackendPolicy {
     ResponsesBackendPolicy {
         provider_label: "OpenRouter",
         backend_label: "openrouter",
-        responses_url: OPENROUTER_RESPONSES_URL,
+        responses_url: OPENROUTER_RESPONSES_URL.to_string(),
         normalize_model: passthrough_model,
         default_instructions: no_default_instructions,
         request_headers: no_request_headers,
@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn file_reference_snapshots_serialize_through_openrouter_policy() {
-        responses_client::assert_file_reference_serialization(responses_policy());
+        responses_client::assert_file_reference_serialization(&responses_policy());
     }
 
     fn input_message(

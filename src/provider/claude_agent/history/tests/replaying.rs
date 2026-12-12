@@ -134,7 +134,7 @@ async fn the_checklist_reads_as_it_does_for_the_other_providers() {
     let policy = ResponsesBackendPolicy {
         provider_label: "",
         backend_label: "",
-        responses_url: "",
+        responses_url: String::new(),
         normalize_model: str::to_owned,
         default_instructions: || None,
         request_headers: |_| Ok(Default::default()),
@@ -144,7 +144,7 @@ async fn the_checklist_reads_as_it_does_for_the_other_providers() {
     let request = build_request(
         chat.projection.as_ref().unwrap(),
         &CallSettings::default(),
-        policy,
+        &policy,
     );
     let request = serde_json::to_value(request).unwrap();
     let checklist = request["input"].as_array().unwrap().last().unwrap()["content"][0]["text"]

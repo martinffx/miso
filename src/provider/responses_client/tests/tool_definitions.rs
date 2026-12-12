@@ -10,7 +10,7 @@ fn request_advertises_runtime_definitions_from_projection() {
         scope: crate::tool::ToolScope::AllSessions,
     };
     let prompt = projection("", Vec::new()).with_tool_definitions(vec![definition.clone()]);
-    let request = build_request(&prompt, &CallSettings::default(), test_policy());
+    let request = build_request(&prompt, &CallSettings::default(), &test_policy());
     assert_eq!(request.tools.len(), 1);
     assert_eq!(request.tools[0].name, definition.name);
     assert_eq!(request.tools[0].parameters, definition.parameters);

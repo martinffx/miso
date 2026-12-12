@@ -30,7 +30,7 @@ async fn logged_at(level: Level) -> String {
         .await;
     let url: &'static str = Box::leak(format!("{}/v1/responses", server.uri()).into_boxed_str());
     let policy = ResponsesBackendPolicy {
-        responses_url: url,
+        responses_url: url.to_string(),
         request_headers: |_session_id| {
             let mut headers = HeaderMap::new();
             headers.insert(
@@ -49,7 +49,7 @@ async fn logged_at(level: Level) -> String {
             }],
         ),
         &CallSettings::default(),
-        policy,
+        &policy,
     );
     let logs = LogWriter(Arc::new(Mutex::new(Vec::new())));
     let writer = logs.clone();
@@ -66,7 +66,7 @@ async fn logged_at(level: Level) -> String {
     let _second_dispatcher = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
     let client = reqwest_middleware::ClientBuilder::new(reqwest::Client::new()).build();
-    send_request(&client, policy, Uuid::new_v4(), &request)
+    send_request(&client, &policy, Uuid::new_v4(), &request)
         .await
         .unwrap();
 

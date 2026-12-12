@@ -463,7 +463,7 @@ fn sse_events(data: &str) -> Vec<ProviderEvent> {
     process_sse_messages(
         &mut decoder,
         format!("data: {data}\n\n").as_bytes(),
-        test_policy(),
+        &test_policy(),
     )
     .unwrap()
 }

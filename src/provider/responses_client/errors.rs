@@ -21,7 +21,7 @@ const SAFE_RESPONSE_HEADERS: &[&str] = &[
 pub(crate) const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 pub(crate) fn non_success_error(
-    policy: ResponsesBackendPolicy,
+    policy: &ResponsesBackendPolicy,
     status: StatusCode,
     headers: &HeaderMap,
     body: &str,
