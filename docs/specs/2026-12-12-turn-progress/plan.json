@@ -1,0 +1,195 @@
+{
+  "feature": "turn-progress",
+  "spec": "docs/specs/2026-12-12-turn-progress/design.md",
+  "goal": "The Activity Row shows a per-turn Spinner Verb, elapsed time and the turn's output tokens: `⠋ Fermenting… (16s · ↓ 886 tokens)`.",
+  "preserved_behavior": [
+    "spinner_verbs = false shows `working...` (plus the new figures)",
+    "Activity Row visibility rules are unchanged",
+    "Status Bar usage segment is unchanged",
+    "Session Log format and MIN_SUPPORTED are unchanged",
+    "Configs without spinner_verbs load",
+    "Existing tests pass: UiState::default() and test RuntimeOpts use SpinnerVerbs::Off and a fixed wall clock"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Spinner Verbs config",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Parse spinner_verbs into SpinnerVerbs",
+          "depends_on": [],
+          "inputs": [
+            "design.md US-4 and Architecture > Spinner Verbs",
+            "Config parsing: RawConfig -> Config::try_from (src/config.rs:337-410)",
+            "Config load tests (src/config/tests/loading.rs)"
+          ],
+          "description": "Create SpinnerVerbs { Off, Default, Custom(Vec<String>) } with the 20 built-in words from design.md and verb_for(TurnId) -> Option<&str> picking first.as_u128() % len (None when Off). RawConfig gains an untagged bool-or-list spinner_verbs field (missing = true); Config::try_from maps true -> Default, false or [] -> Off, list -> Custom. Config::default() is Default. An invalid value fails loading with a message naming spinner_verbs. Words are stored without the ellipsis.",
+          "files": {
+            "reuse": ["src/config/tests/loading.rs"],
+            "create": ["src/config/spinner_verbs.rs"],
+            "modify": ["src/config.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {"name": "SpinnerVerbs", "requirement": "US-4: verb per turn, configurable or off", "consumers": ["activity_props selector (T4)"]}
+          ],
+          "grown_modules": [
+            {"module": "src/config.rs", "gains": "spinner_verbs field in RawConfig/Config (~6 lines)", "why_here": "Every miso.toml key is parsed here; the type itself lives in the new file"}
+          ],
+          "validation": {
+            "tests": [
+              "config load: true -> Default, false -> Off, [] -> Off, list -> Custom, missing -> Default",
+              "config load: a number fails with an error naming spinner_verbs",
+              "verb_for: same TurnId gives the same verb; result is in the list; Off gives None"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib config passes",
+              "config.rs stays under 1000 lines"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Turn Output and the Current Run",
+      "tasks": [
+        {
+          "id": "T2",
+          "name": "Turn Output tally folded on every Client and restored by Snapshots",
+          "depends_on": [],
+          "inputs": [
+            "design.md US-2, US-3 and Architecture > Turn Output",
+            "Session::stream (src/agent/types/event.rs:321) and Session::fold (:269, UsageRecorded at :300)",
+            "LiveState and its Same destructure (src/agent/types/live.rs:62-110), LiveChange and LiveState::apply (live.rs:14-58)",
+            "live_changes (src/protocol/encode.rs:74)",
+            "stream_or_log_reasoning (src/agent/agent_loop/assistant_turns.rs:46-62)"
+          ],
+          "description": "Add TurnOutput { turn_id: Option<TurnId>, recorded: u64, streamed_bytes: u64 } with start(turn_id), stream(bytes), record(output) and tokens_for(turn_id) -> Option<u64> = recorded + streamed_bytes.div_ceil(4) when the tally belongs to turn_id. Saturating arithmetic; derives Copy, Default, Eq, Serialize, Deserialize. Re-export from agent::types. LiveState gains turn_output with an accessor and an arm in the exhaustive Same destructure. Session::stream: AssistantTurnStarted -> start(turn_id); TextChunk and ReasoningChunk -> stream(text.len()). Session::fold: UsageRecorded -> record(tokens.output). Add LiveChange::TurnOutput(TurnOutput), applied by LiveState::apply; live_changes writes it when the tally has a turn. The Agent never emits it during a turn. Update the remote children match (src/ui/store/agent/remote/children.rs:57) if it must list variants. Add Turn Output to src/agent/CONTEXT.md.",
+          "files": {
+            "reuse": ["src/agent/types/event_tests.rs", "src/protocol/tests.rs"],
+            "create": [],
+            "modify": ["src/agent/types/usage.rs", "src/agent/types/live.rs", "src/agent/types/event.rs", "src/agent/types.rs", "src/protocol/encode.rs", "src/ui/store/agent/remote/children.rs", "src/agent/CONTEXT.md"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {"name": "TurnOutput", "requirement": "US-2 live estimate replaced by exact count; US-3 same on every Client", "consumers": ["activity_props selector (T4)", "live_changes Snapshot encoding"]},
+            {"name": "LiveChange::TurnOutput", "requirement": "US-3 count survives reattach", "consumers": ["Snapshot.live applied by Replicas on attach"]}
+          ],
+          "grown_modules": [
+            {"module": "src/agent/types/event.rs", "gains": "~5 fold lines", "why_here": "All Session folds live in stream/fold; folding elsewhere would desync Replicas"},
+            {"module": "src/agent/types/live.rs", "gains": "turn_output field, accessor, Same arm, LiveChange variant", "why_here": "LiveState owns live-only published state"},
+            {"module": "src/protocol/encode.rs", "gains": "one branch in live_changes", "why_here": "The Snapshot's live list is built only here"}
+          ],
+          "validation": {
+            "tests": [
+              "TurnOutput: stream accumulates; record adds exact and zeroes the estimate; start resets and tags; tokens_for other turn is None; saturation",
+              "event_tests: TextChunk and ReasoningChunk deltas add bytes; UsageRecorded replaces the estimate; AssistantTurnStarted resets and tags",
+              "event_tests: a reasoning change committed as ItemUpserted is not counted",
+              "event_tests: a Replica applying the same deltas and events has the same turn_output",
+              "protocol: a Snapshot built from a Session with a tally rebuilds it via Session::apply_live"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib agent::types and protocol pass",
+              "No new SessionEvent or LiveDelta; MIN_SUPPORTED unchanged",
+              "event.rs stays under 1000 lines"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Current Run in SessionTurn",
+          "depends_on": [],
+          "inputs": [
+            "design.md US-1, US-4 and Architecture > Current Run",
+            "SessionTurn::of and SessionTurnMemo (src/ui/store/turn.rs:250-301)",
+            "User turn marked Done at the first provider event (src/agent/agent_loop/provider_call.rs:550-570)",
+            "Steering inserts a Pending user turn after the streaming Assistant Turn (src/agent/types/event.rs:519-523)",
+            "Subagent wake starts an Assistant Turn with no new user turn (provider_call.rs:553-558)"
+          ],
+          "description": "SessionTurn gains current: Option<CurrentRun { first: TurnId, started_at: DateTime<Utc>, assistant: Option<TurnId> }>. The Current Run is the turns after the last Finalized or Interrupted Assistant Turn; first/started_at come from its first turn (user turn or a subagent-woken Assistant Turn); assistant is its open Assistant Turn. None when the run is empty. Computed in SessionTurn::of so SessionTurnMemo caches it per turns version; add the accessors the turn types need without exposing fields. Add Current Run to src/ui/CONTEXT.md.",
+          "files": {
+            "reuse": ["src/ui/store/turn.rs SessionTurnMemo"],
+            "create": [],
+            "modify": ["src/ui/store/turn.rs", "src/ui/CONTEXT.md"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {"name": "CurrentRun", "requirement": "US-1/US-2/US-4 need one anchor for elapsed, verb and token ownership that survives steering", "consumers": ["activity_props selector (T4): elapsed, verb, tokens_for"]}
+          ],
+          "grown_modules": [
+            {"module": "src/ui/store/turn.rs", "gains": "CurrentRun derivation in SessionTurn::of", "why_here": "It already owns what the Session says about the turn, scanned once per turns version (ADR-0013)"}
+          ],
+          "validation": {
+            "tests": [
+              "Pending or Submitting user turn after a finished run: first = that user turn, assistant None",
+              "Streaming after the user turn is Done: same first/started_at, assistant set",
+              "Steering mid-stream: first and started_at unchanged",
+              "Subagent wake with no new user turn: first = the Assistant Turn",
+              "Finished or interrupted run: current None",
+              "Empty Session: current None"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib ui::store::turn passes",
+              "No selector scans turns per frame"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "The row",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Working text in the Activity Row",
+          "depends_on": ["T1", "T2", "T3"],
+          "inputs": [
+            "design.md US-1..US-4 and Architecture > UI",
+            "Clock and system_clock (src/ui/realm/components/prompt.rs:21-26)",
+            "RuntimeOpts and build() (src/ui/realm/run/build.rs:44-95)",
+            "StartupSelectionMetadata (src/ui/realm/run/startup.rs:9) and selection_metadata (src/app.rs:25-47)",
+            "begin_frame Phase dispatch (src/ui/realm/run.rs:146)",
+            "UiState, UiAction::Phase (src/ui/store/ui.rs:73-120, :257)",
+            "activity_props (src/ui/realm/components/activity.rs:25), ActivityProps (src/ui/views/activity.rs), live_activity_status (src/ui/views/thinking_indicator.rs:18)",
+            "format_tokens (src/ui/views/footer.rs:100)",
+            "Existing working... assertions (e.g. src/ui/realm/run/tests/runtime_lifecycle.rs:82)"
+          ],
+          "description": "Add WallClock (Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>) next to Clock; RuntimeOpts.wall_clock, system by default and fixed in test opts. UiAction::Phase carries now; UiState gains now and spinner_verbs (Off by default) with reducer arms. StartupSelectionMetadata gains spinner_verbs, filled by selection_metadata from Config; build() dispatches it. activity_props (signature unchanged) builds Working { verb: Option<Arc<str>>, progress: Option<TurnProgress { elapsed_secs, output_tokens }> } from the Current Run, live().turn_output().tokens_for(assistant), UiState.now (elapsed clamped at 0) and spinner_verbs.verb_for(first). ActivityProps gains working: Option<Working>, set only while the spinner shows. live_activity_status(tick, working) renders `⠋ <Verb>… (16s · ↓ 886 tokens)` or `⠋ working... (16s)`; no parenthesis without a Current Run; token part omitted when None or 0; format_duration gives 16s / 1m 05s / 1h 02m. Document spinner_verbs in docs/usage.md (miso.toml section); add Spinner Verb and update the Activity Row entry in src/ui/CONTEXT.md.",
+          "files": {
+            "reuse": ["src/ui/views/footer.rs format_tokens", "src/ui/store/turn.rs SessionTurnMemo"],
+            "create": [],
+            "modify": ["src/ui/realm/components/prompt.rs", "src/ui/realm/run/build.rs", "src/ui/realm/run/startup.rs", "src/app.rs", "src/ui/realm/run.rs", "src/ui/store/ui.rs", "src/ui/realm/components/activity.rs", "src/ui/views/activity.rs", "src/ui/views/thinking_indicator.rs", "docs/usage.md", "src/ui/CONTEXT.md"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {"name": "WallClock", "requirement": "US-1 elapsed against wall-clock started_at, fakeable in tests", "consumers": ["begin_frame"]},
+            {"name": "Working / TurnProgress", "requirement": "US-1/US-2/US-4 row content, set only while the spinner shows", "consumers": ["ActivityProps::text"]}
+          ],
+          "grown_modules": [
+            {"module": "src/ui/store/ui.rs", "gains": "now and spinner_verbs state and reducer arms", "why_here": "The UI Store owns per-frame and startup UI state read by selectors called from activity, run and submit"},
+            {"module": "src/ui/realm/components/activity.rs", "gains": "Working selection", "why_here": "The row's selector; its callers in run.rs and submit.rs keep the same signature"},
+            {"module": "src/ui/views/activity.rs", "gains": "working props field", "why_here": "The row's typed props"}
+          ],
+          "validation": {
+            "tests": [
+              "ActivityProps table: verb on/off; no Current Run -> no parenthesis; elapsed only; tokens 0 omitted; tokens shown; 1m 05s and 1h 02m; hidden row has no working",
+              "format_duration: 0s, 16s, 65s, 3720s",
+              "UiStore reducer: Phase sets now",
+              "run test with fake wall clock and verbs on: drawn row reads `⠋ <verb>… (16s · ↓ N tokens)`",
+              "run test: submit after a finished turn with recorded tokens shows no token part",
+              "existing working... assertions pass unchanged"
+            ],
+            "acceptance": [
+              "make lint and make test pass",
+              "activity_props signature unchanged",
+              "No file over 1000 lines"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
