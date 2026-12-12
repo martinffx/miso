@@ -586,12 +586,28 @@ fn usable_secret(value: Option<String>) -> Option<SecretValue> {
 }
 
 pub fn store_openrouter_api_key<P: AsRef<Path>>(path: P, key: String) -> Result<(), AuthError> {
-    let path = path.as_ref();
-    let key = usable_secret(Some(key)).ok_or_else(|| {
-        AuthError::MissingCredentials("OpenRouter API key must not be empty".to_string())
-    })?;
+    store_api_key(
+        path.as_ref(),
+        OPENROUTER_PROVIDER,
+        "OpenRouter API key",
+        key,
+    )
+}
+
+pub fn store_cloudflare_api_token<P: AsRef<Path>>(path: P, token: String) -> Result<(), AuthError> {
+    store_api_key(
+        path.as_ref(),
+        CLOUDFLARE_PROVIDER,
+        "Cloudflare API token",
+        token,
+    )
+}
+
+fn store_api_key(path: &Path, provider: &str, what: &str, key: String) -> Result<(), AuthError> {
+    let key = usable_secret(Some(key))
+        .ok_or_else(|| AuthError::MissingCredentials(format!("{what} must not be empty")))?;
     let mut store = load_auth_store(path)?;
-    store.insert(OPENROUTER_PROVIDER, AuthRecord::ApiKey { key });
+    store.insert(provider, AuthRecord::ApiKey { key });
     store.write_to(path)
 }
 

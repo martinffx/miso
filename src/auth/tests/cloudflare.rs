@@ -70,3 +70,36 @@ fn logout_removes_the_cloudflare_record() {
             .is_none()
     );
 }
+
+#[test]
+fn storing_a_token_round_trips_into_resolution_with_a_private_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+
+    store_cloudflare_api_token(&path, "  cf-token  ".to_string()).unwrap();
+
+    let resolved = resolve(&load_auth_store(&path).unwrap(), None).unwrap();
+    assert_eq!(
+        resolved,
+        ResolvedAuth::CloudflareToken {
+            token: secret("cf-token")
+        }
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}
+
+#[test]
+fn storing_a_blank_token_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+
+    let err = store_cloudflare_api_token(&path, "   ".to_string()).unwrap_err();
+
+    assert_eq!(err.to_string(), "Cloudflare API token must not be empty");
+    assert!(!path.exists());
+}
