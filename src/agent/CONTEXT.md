@@ -9,8 +9,12 @@ A startup-loaded name, description, prompt, optional identity color, and setting
 _Avoid_: Session, live configuration.
 
 **Subagent**:
-A child Session launched by a Delegating Session to run one assignment, with inspectable history. It finishes with a Delegated Result, can be stopped, and cannot delegate. Recovery marks an unfinished one interrupted and never resumes it.
+A child Session launched by a Delegating Session to run one assignment, with inspectable history. It finishes with a Delegated Result, can be stopped, and cannot delegate.
 _Avoid_: Subagent Run, Parent Session, background shell task.
+
+**Delegated Result**:
+The outcome of a Subagent's assignment delivered to its Delegating Session: completed, failed, cancelled or interrupted, with any response text.
+_Avoid_: Child output, subagent reply.
 
 **Delegating Session**:
 The root Session that launched a Subagent. This relationship is distinct from compaction's Parent Session.

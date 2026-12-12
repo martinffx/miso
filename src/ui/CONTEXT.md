@@ -60,11 +60,11 @@ What the UI is showing and where keys go, derived from the Stores and never stor
 _Avoid_: Page, mode.
 
 **Viewed Agent**:
-The root or child whose Session Projection the UI currently displays. Highlighting an Agent Row, or choosing a child in `/agents`, views it without changing runtime ownership or execution. There is no Composer while viewing.
+The root or child whose Session Projection the UI currently displays. Highlighting an Agent Row, or choosing a child in `/agents`, views it without changing runtime ownership or execution.
 _Avoid_: Active Session, resumed child.
 
 **Agent Row**:
-One line under the Status Bar for a running Subagent, or for the Viewed Agent once it has finished: status dot, colored name badge, assignment and latest activity. A Subagent that finishes while not viewed leaves the rows; Native Scrollback gets one line with its outcome.
+One line under the Status Bar for a running Subagent, or for the Viewed Agent once it has finished: status dot, colored name badge, assignment and latest activity.
 _Avoid_: Agent Block, Foreground Agent, task list.
 
 **Agent Reference**:
@@ -239,7 +239,8 @@ _Avoid_: Persistent settings screen, Agent control.
 
 - Agent Rows sit under the Status Bar, one per running Subagent; rows that do not fit collapse into "+N more" and stay reachable. Identity colors remain consistent across rows, picker, Viewed Agent and scrollback.
 - Plain Down from an empty unlocked Composer enters the Agent Rows, and highlighting a row views that child. With the Composer empty, Up and Down move between rows, and Up from the first row or Esc returns to the root. Composer History is root-only. `/agents` reaches finished children. Ctrl-C targets the Viewed Agent.
-- There is no Composer while viewing a child; the inspector sits above the Status Bar, the Agent Rows and the Mode Line.
+- No Composer while viewing a child.
+- A Subagent that finishes while not viewed leaves the rows; Native Scrollback gets one line with its outcome.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
 - Prompts keep immutable Session ownership. A prompt replaces the Composer and has the keyboard while shown; the Composer keeps its draft and gets the keyboard back when the prompt goes. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. A key the prompt does not bind is dropped, never typed into the Composer.
 

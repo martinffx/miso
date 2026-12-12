@@ -70,7 +70,7 @@ Open `screens/Screens` (`components/screens.stories.tsx`) for full layouts, size
 - No text wrapping (rows clip) and no scrollback or commit.
 - Default theme only.
 - The ItemCard status badge is not mocked, so tool card `⏺` markers always use `item_card_prefix` (Rust colours them by badge tone).
-- Not mocked: Composer History, argument hint, `V` unfold of a clipped command, the note editor, arming a decision, `Reading files...`, Checklist, Agent Blocks, inspector, permissions panel, Composer Pickers and Question Prompt.
+- Not mocked: Composer History, argument hint, `V` unfold of a clipped command, the note editor, arming a decision, `Reading files...`, Checklist, Agent Rows, inspector, permissions panel, Composer Pickers and Question Prompt.
 - Tab, Shift+Tab, Home/End and Ctrl-Up/Down are inert, even though footers mention them.
 - The Composer clears its own draft on Enter (Rust's Model clears it after the submit is accepted). Root cannot see the draft, so Esc or Ctrl-C with a draft does not clear it: Ctrl-C arms the Exit Confirmation and a second Ctrl-C logs `quit`, and typing does not disarm it (Rust clears the draft and `ComposerChanged` disarms).
 - Detail lines (Timeout, Workspace Root, Shell) are omitted from the Permission Prompt.
