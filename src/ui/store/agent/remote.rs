@@ -18,7 +18,7 @@
 //!
 //! A child's Session feed arrives as updates for another Session id and folds into a copy of its
 //! own (`children.rs`), listed in the root copy's live state, so the
-//! children slice, the Agent Blocks and the inspector read it.
+//! children slice, the Agent Rows and the inspector read it.
 
 use super::{AgentState, AgentStore};
 use crate::agent::live_session::attach::SessionUpdate;

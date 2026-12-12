@@ -101,7 +101,7 @@ pub(super) fn measure(
     };
     let layout = layout::measure(inputs, |cap| {
         component_mut::<AgentRows>(app, Id::AgentRows)
-            .map_or(0, |rows| rows.budgeted_height(width, cap))
+            .map_or(0, |rows| rows.height_within(width, cap))
     });
     Measured {
         layout,
@@ -193,7 +193,7 @@ fn view_inspector<T: MisoTerminal>(
     let wanted = prompt_rows(app, prompt, width).unwrap_or(0);
     let footer = layout::inspector_footer(height, |cap| {
         component_mut::<AgentRows>(app, Id::AgentRows)
-            .map_or(0, |rows| rows.budgeted_height(width, cap))
+            .map_or(0, |rows| rows.height_within(width, cap))
     });
     terminal.draw_with_height(height, |frame| {
         let areas = layout::inspector_areas(frame.area(), footer, wanted);

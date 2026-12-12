@@ -133,7 +133,7 @@ pub(super) fn shows(body: &[String], text: &str) -> bool {
     body.iter().any(|row| row.contains(text))
 }
 
-/// The rows the agent blocks would draw in a `width` x `height` area.
+/// The rows the Agent Rows would draw in a `width` x `height` area.
 pub(super) fn agent_viewport_lines<T: MisoTerminal>(
     model: &mut Runtime<T>,
     width: u16,

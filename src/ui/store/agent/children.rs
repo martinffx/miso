@@ -95,9 +95,9 @@ impl Children {
         }
     }
 
-    /// Marks delivered each child the root's `DelegatedResult` turns name (possibly straight from
-    /// running, when the root's turn is seen before the child's settling version) and keeps the
-    /// child's outcome even if a later compaction removes the turn.
+    /// Records the delivered outcome of each child the root's `DelegatedResult` turns name
+    /// (possibly straight from running, when the root's turn is seen before the child's settling
+    /// version), keeping it even if a later compaction removes the turn.
     fn record_delivered_results(&mut self, root: &Session) {
         for turn in root.turns() {
             if let Turn::DelegatedResult(delegated) = &**turn {
@@ -112,7 +112,7 @@ impl Children {
                 }
                 // Copy-on-write only when something moved, so an unchanged pass keeps the `Arc`.
                 let data = Arc::make_mut(&mut self.data);
-                if outcome_moved && let Some(view) = data.views.get_mut(&id) {
+                if let Some(view) = data.views.get_mut(&id) {
                     view.delivered_outcome = Some(result.outcome.clone());
                 }
             }
