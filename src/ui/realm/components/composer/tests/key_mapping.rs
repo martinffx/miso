@@ -243,9 +243,17 @@ fn a_single_chord_command_the_agent_acts_on_is_sent() {
     assert_eq!(draft(&composer), "hi");
 }
 
-/// The default leader sequences wait for T7; their first key does nothing now.
+/// The chords the Composer is waiting on, as the UI Store holds them.
+fn pending_chords(composer: &Composer) -> Option<Vec<Chord>> {
+    composer
+        .ui
+        .borrow()
+        .select(pending)
+        .map(|pending| pending.chords().to_vec())
+}
+
 #[test]
-fn the_leader_alone_does_nothing() {
+fn the_leader_alone_waits_for_the_next_key() {
     let mut composer = Composer::detached();
     type_text(&mut composer, "hi");
 
@@ -253,6 +261,101 @@ fn the_leader_alone_does_nothing() {
 
     assert_eq!(draft(&composer), "hi");
     assert_eq!(composer.ui.borrow().select(picker_open), None);
+    assert_eq!(
+        pending_chords(&composer),
+        Some(vec!["ctrl+x".parse().unwrap()])
+    );
+}
+
+#[test]
+fn the_leader_then_m_opens_the_models_picker_and_leaves_the_draft_alone() {
+    let mut composer = Composer::detached();
+    type_text(&mut composer, "hi");
+
+    composer.on(&ctrl_key(Key::Char('x')));
+    assert_eq!(composer.on(&key(Key::Char('m'))), None);
+
+    assert_eq!(
+        composer.ui.borrow().select(picker_open),
+        Some(PickerKind::Models)
+    );
+    assert_eq!(draft(&composer), "hi");
+    assert_eq!(pending_chords(&composer), None);
+}
+
+#[test]
+fn a_three_deep_sequence_runs_on_its_last_key_and_types_nothing_before_it() {
+    let mut composer = Composer::detached();
+    rebind(&composer, &[("command.theme", "<leader>t y u")]);
+    type_text(&mut composer, "hi");
+
+    for event in [
+        ctrl_key(Key::Char('x')),
+        key(Key::Char('t')),
+        key(Key::Char('y')),
+    ] {
+        composer.on(&event);
+        assert_eq!(draft(&composer), "hi");
+        assert_eq!(composer.ui.borrow().select(picker_open), None);
+        assert!(pending_chords(&composer).is_some());
+    }
+
+    composer.on(&key(Key::Char('u')));
+
+    assert_eq!(
+        composer.ui.borrow().select(picker_open),
+        Some(PickerKind::Themes)
+    );
+    assert_eq!(draft(&composer), "hi");
+    assert_eq!(pending_chords(&composer), None);
+}
+
+#[test]
+fn esc_while_a_sequence_is_pending_cancels_it_without_interrupting() {
+    let (mut composer, mut rx) = sending_composer();
+    type_text(&mut composer, "hi");
+    composer.on(&ctrl_key(Key::Char('x')));
+
+    assert_eq!(composer.on(&key(Key::Esc)), None);
+
+    assert_eq!(pending_chords(&composer), None);
+    assert_eq!(draft(&composer), "hi");
+    assert!(rx.try_recv().is_err(), "nothing was sent");
+}
+
+#[test]
+fn an_unbound_key_while_a_sequence_is_pending_cancels_it_and_is_not_typed() {
+    let mut composer = Composer::detached();
+    type_text(&mut composer, "hi");
+    composer.on(&ctrl_key(Key::Char('x')));
+
+    composer.on(&key(Key::Char('z')));
+
+    assert_eq!(pending_chords(&composer), None);
+    assert_eq!(draft(&composer), "hi");
+    composer.on(&key(Key::Char('z')));
+    assert_eq!(draft(&composer), "hiz", "the next key types again");
+}
+
+#[test]
+fn a_paste_while_a_sequence_is_pending_cancels_it_and_inserts_the_text() {
+    let mut composer = Composer::detached();
+    type_text(&mut composer, "hi");
+    composer.on(&ctrl_key(Key::Char('x')));
+
+    composer.on(&Event::Paste("abc".into()));
+
+    assert_eq!(pending_chords(&composer), None);
+    assert_eq!(draft(&composer), "hiabc");
+}
+
+#[test]
+fn a_locked_composer_ignores_the_leader() {
+    let (mut composer, _rx, _fixture) = locked_after_sending(&[]);
+
+    composer.on(&ctrl_key(Key::Char('x')));
+
+    assert_eq!(pending_chords(&composer), None);
 }
 
 /// The key sent after `submitted` was accepted for sending, and what the Agent was asked.

@@ -10,7 +10,7 @@ use crate::agent::protocol::Action;
 use crate::ui::store::agent::is_awaiting;
 use crate::ui::store::composer::CursorPlacement;
 use crate::ui::store::ui::{
-    ActiveTheme, PickerKey, PickerRequest, UiAction, picker_keys, picker_open,
+    ActiveTheme, PickerKey, PickerRequest, UiAction, pending, picker_keys, picker_open,
 };
 
 /// The Composer's UI Store takes the keymap `[keybinds]` entries of action ID and keys describe.

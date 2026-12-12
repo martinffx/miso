@@ -16,7 +16,7 @@ use crate::ui::store::agent::{
 };
 use crate::ui::store::test_support::{LiveFixture, accepted, child_with_outcome};
 use crate::ui::store::turn::{TurnAction, TurnSummary};
-use crate::ui::store::ui::{PickerRequest, UiAction, config_open, picker_open, quit};
+use crate::ui::store::ui::{PickerRequest, UiAction, config_open, pending, picker_open, quit};
 
 pub(super) struct Rig {
     fixture: LiveFixture,
@@ -299,6 +299,19 @@ fn a_prompt_appearing_closes_the_picker_once() {
     rig.dispatch(UiAction::OpenPicker(PickerRequest::Themes));
     rig.publish(|session| apply_model(session, "openai/other".parse().unwrap()));
     assert!(rig.ui.borrow().select(picker_open).is_some());
+}
+
+#[test]
+fn a_prompt_appearing_clears_a_pending_key_sequence_and_an_unrelated_publish_does_not() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    rig.dispatch(UiAction::KeyPending("ctrl+x".parse().unwrap()));
+
+    rig.publish(|session| apply_model(session, "openai/other".parse().unwrap()));
+    assert!(rig.ui.borrow().select(pending).is_some());
+
+    rig.publish(asking);
+    assert_eq!(rig.ui.borrow().select(pending), None);
 }
 
 #[test]

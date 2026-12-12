@@ -194,3 +194,34 @@ fn keymap_is_the_default_until_one_is_dispatched() {
     assert_eq!(store.select(keymap), custom);
     assert_ne!(*store.select(keymap), crate::keymap::Keymap::default());
 }
+
+fn chord(text: &str) -> Chord {
+    text.parse().unwrap()
+}
+
+#[test]
+fn key_pending_appends_chords_and_clear_pending_forgets_them() {
+    let mut store = UiStore::default();
+    assert_eq!(store.select(pending), None);
+
+    store.dispatch(UiAction::KeyPending(chord("ctrl+x")));
+    store.dispatch(UiAction::Resized(10, 10));
+    assert_eq!(
+        store.select(pending).map(|p| p.chords().to_vec()),
+        Some(vec![chord("ctrl+x")])
+    );
+
+    store.dispatch(UiAction::KeyPending(chord("t")));
+    assert_eq!(
+        store.select(pending).map(|p| p.chords().to_vec()),
+        Some(vec![chord("ctrl+x"), chord("t")])
+    );
+
+    store.dispatch(UiAction::ClearPending);
+    assert_eq!(store.select(pending), None);
+    store.dispatch(UiAction::KeyPending(chord("a")));
+    assert_eq!(
+        store.select(pending).map(|p| p.chords().to_vec()),
+        Some(vec![chord("a")])
+    );
+}
