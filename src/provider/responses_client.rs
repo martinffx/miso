@@ -22,18 +22,19 @@ use reqwest::{Response, StatusCode};
 use reqwest_middleware::ClientWithMiddleware;
 use uuid::Uuid;
 
+pub(crate) use crate::provider::sse::SseDecoder;
 pub(crate) use errors::{
     MAX_ERROR_BODY_BYTES, non_success_error, read_error_body_capped, request_error,
 };
-pub(crate) use events::{SseDecoder, process_sse_messages, stream_end_error};
+pub(crate) use events::{process_sse_messages, stream_end_error};
 pub(crate) use request::{ResponsesRequest, build_request};
 
 // Reached only from `#[cfg(test)]` code (this module's tests and the
 // `openai`/`openrouter` test helpers).
 #[cfg(test)]
-pub(crate) use events::{
-    MAX_SSE_BUFFER_BYTES, SseMessage, parse_response_event, parse_sse_message,
-};
+pub(crate) use crate::provider::sse::{MAX_SSE_BUFFER_BYTES, SseMessage, parse_sse_message};
+#[cfg(test)]
+pub(crate) use events::parse_response_event;
 #[cfg(test)]
 pub(crate) use request::{
     ResponsesContentPart, ResponsesInputItem, ResponsesInputMessage, ResponsesReasoning,
