@@ -1,5 +1,6 @@
 pub mod chat_client;
 pub mod claude_agent;
+pub mod cloudflare;
 pub mod factory;
 pub mod http_errors;
 pub mod openai;

@@ -22,8 +22,6 @@ pub(crate) use events::ChatStreamDecoder;
 pub(crate) use request::build_request;
 
 /// One Backend's Chat Completions URL plus the labels used in logs and error text.
-// T9 constructs this from `CloudflareProvider`; until then only tests reach it.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub(crate) struct ChatClient {
     provider_label: &'static str,
@@ -31,7 +29,6 @@ pub(crate) struct ChatClient {
     url: String,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // T9, see above.
 impl ChatClient {
     pub(crate) fn new(
         provider_label: &'static str,
