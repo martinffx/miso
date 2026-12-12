@@ -20,6 +20,7 @@ use crate::ui::realm::components::question_prompt::QuestionPrompt;
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::components::todos::Checklist;
+use crate::ui::realm::components::which_key::WhichKey;
 use crate::ui::realm::components::{Composer, GlobalEvents};
 use crate::ui::realm::git_probe::ProbeSchedule;
 use crate::ui::realm::interrupt::Interrupter;
@@ -221,6 +222,11 @@ impl<T: MisoTerminal> Runtime<T> {
                 self.ui.clone(),
                 self.selection_metadata.current_model.clone(),
             )),
+            Vec::new(),
+        )?;
+        self.app.mount(
+            Id::WhichKey,
+            Box::new(WhichKey::new(self.ui.clone())),
             Vec::new(),
         )?;
         self.app.mount(

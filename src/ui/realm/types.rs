@@ -5,6 +5,7 @@ pub enum Id {
     Composer,
     Checklist,
     StatusBar,
+    WhichKey,
     ModeLine,
     ActivityRow,
     Stream,

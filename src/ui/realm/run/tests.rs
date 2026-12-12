@@ -66,6 +66,7 @@ mod todo_checklist;
 mod turn_progress;
 mod verbose_mode;
 mod view_render;
+mod which_key;
 
 // Shared test helpers
 mod fixtures;
