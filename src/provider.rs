@@ -1,3 +1,4 @@
+pub mod chat_client;
 pub mod claude_agent;
 pub mod factory;
 pub mod http_errors;
