@@ -1,0 +1,448 @@
+{
+  "feature": "keybindings",
+  "spec": "docs/specs/2026-12-12-keybindings/design.md",
+  "goal": "Make every Composer, editor and built-in command action rebindable through an opencode-style [keybinds] table with a leader key, sequences up to leader + 3 keys, and a which-key popup.",
+  "preserved_behavior": [
+    "With no [keybinds], every Composer, editor and note key does what it does today, except the recorded behaviour changes: plain-Down-only Agents shortcut dropped (any cursor-down binding opens Agents at the bottom edge of an empty draft); Ctrl+Alt+letter no longer triggers the Ctrl binding; Enter with two or more modifiers no longer inserts a newline; hint text uses config spelling (ctrl+c, ctrl+t, shift+tab)",
+    "Picker, prompt, inspector and permissions-panel keys are unchanged, including Esc and Ctrl-C inside prompts",
+    "Paste inserts text as today",
+    "A locked Composer runs only interrupt and cancel",
+    "The / ? @ picker guards (draft position) are unchanged",
+    "A miso.toml without [keybinds] loads as before, including with MISO_PROVIDER or MISO_MODEL set"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "The Keymap value",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Parse, normalise and display chords",
+          "depends_on": [],
+          "inputs": [
+            "design.md Architecture > src/keymap/ (chord.rs) and API Design > Syntax",
+            "Today's key matching: src/ui/realm/components/composer.rs key_to_action (44-65), src/ui/realm/components/text_editor.rs EditAction::from_key (55-100)",
+            "tuirealm::event::{Key, KeyEvent, KeyModifiers}"
+          ],
+          "description": "Create the leaf keymap module with a Chord type (key + modifiers). Parse the design's key grammar: (ctrl|alt|shift)+ modifiers; a-z, 0-9, single punctuation, comma, space, enter, esc, tab, backspace, delete, up, down, left, right, home, end, pageup, pagedown, f1-f12; shift+tab means BackTab; <leader> is a sequence token handled by the Keymap, not a Chord. Chord::from(&KeyEvent) normalises: drop Shift on chars and on BackTab; lowercase a char under Ctrl or Alt. Define the modifier fallback set used by resolve: Left, Right, Up, Down, Home, End, Delete, Tab, Esc fall back to the bare key's binding when the modified chord has none; Enter never falls back. Display renders config spelling (ctrl+x, shift+tab). The module must not import anything from crate::ui.",
+          "files": {
+            "reuse": [],
+            "create": ["src/keymap.rs", "src/keymap/chord.rs"],
+            "modify": ["src/lib.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Chord",
+              "requirement": "US-1/US-2: parse configured keys and match terminal key events against them",
+              "consumers": ["Keymap (T2a/T2b)", "Composer (T6a)", "TextEditor (T5)", "hints (T9)"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "parse: each key kind and modifier combination parses; shift+tab is BackTab",
+              "parse: malformed input (unknown key name, empty modifier, unknown modifier) is rejected",
+              "normalise: ? with and without Shift give the same Chord; ctrl+shift+b equals ctrl+b; ctrl+B equals ctrl+b; BackTab+Shift equals BackTab",
+              "fallback set: ctrl+left and shift+home map to their bare key; ctrl+enter does not",
+              "Display round-trips through parse for every key kind"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib keymap passes",
+              "src/keymap has no use of crate::ui"
+            ]
+          }
+        },
+        {
+          "id": "T2a",
+          "name": "Resolve chords and sequences to Actions over the default bindings",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md Architecture > action.rs, keymap.rs; API Design > Defaults table",
+            "src/command/registry.rs commands() and SlashCommandId"
+          ],
+          "description": "Define Action (Command(SlashCommandId) | Submit | Newline | Interrupt | Cancel | CycleMode | ChecklistToggle | ChecklistPage{down} | OpenPicker(Commands|Help|Files) | Edit(EditCommand)) and EditCommand (the keymap's own editing intents). One const table maps action ID, Action, description and default keys; command.<name> rows come from registry::commands() with descriptions from the registry. Keymap holds the leader and bindings (sequence -> Action) and derives Debug, Clone, PartialEq; Default is the default keymap from the design table. Queries: resolve(pending, chord) -> Bound(Action) | Prefix | Unbound, applying T1's modifier fallback; continuations(pending) -> (Chord, Entry) list, Entry is an action description or a group '+label' where label is the namespace shared by the action IDs under it, else '+N'; keys_for(Action) -> first binding for hints. Add Keymap, Action, Key Sequence and Leader to src/ui/CONTEXT.md (glossary only).",
+          "files": {
+            "reuse": ["src/command/registry.rs"],
+            "create": ["src/keymap/action.rs", "src/keymap/keymap.rs"],
+            "modify": ["src/keymap.rs", "src/ui/CONTEXT.md"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Action / EditCommand",
+              "requirement": "US-4/US-5: every bindable thing has an ID, description and default keys",
+              "consumers": ["Composer (T6a/T6b)", "TextEditor (T5)", "which-key (T8)", "hints (T9)"]
+            },
+            {
+              "name": "Keymap (resolve, continuations, keys_for)",
+              "requirement": "US-1/US-2/US-3/US-6: resolve keys and sequences, list next keys, name an action's key",
+              "consumers": ["Composer (T6a/T7)", "TextEditor (T5)", "WhichKey (T8)", "footer/checklist hints (T9)"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "resolve on defaults: enter -> Submit; esc -> Interrupt; ctrl+c -> Cancel; shift+tab -> CycleMode; ctrl+a -> Edit(line start); / -> OpenPicker(Commands)",
+              "resolve fallback: ctrl+left -> Edit(cursor left); ctrl+enter -> Newline (own binding), ctrl+shift+enter -> Unbound",
+              "resolve sequences: ctrl+x -> Prefix; ctrl+x then m -> Bound(Command(Model)); ctrl+x then z -> Unbound",
+              "continuations: default leader page lists 12 commands with registry descriptions; a nested group shows '+label'; mixed namespace group shows '+N'",
+              "keys_for: CycleMode -> shift+tab; Command(Help) -> ctrl+x h",
+              "every registry command has a command.<name> row"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib keymap passes",
+              "src/ui/CONTEXT.md defines Keymap, Action, Key Sequence, Leader without implementation detail"
+            ]
+          }
+        },
+        {
+          "id": "T2b",
+          "name": "Parse and validate the [keybinds] table",
+          "depends_on": ["T2a"],
+          "inputs": [
+            "design.md API Design > Syntax and error list",
+            "Plan deviations: editor.*, composer.interrupt and composer.cancel must be single chords; leader = \"none\" drops default <leader> bindings and rejects only user-written <leader>"
+          ],
+          "description": "Keymap::parse(Option<&toml::Table>) -> Result<Keymap, KeymapError>. Start from defaults; the 'leader' entry sets the leader; each other entry replaces that action's defaults entirely; values are strings, comma-separated alternatives, space-separated sequences, \"none\" or \"\" unbinds. Validate and name the entry in every error: unknown action ID; unknown or malformed key; sequence longer than leader + 3; one sequence bound to two actions; one sequence a prefix of another; editor.*, composer.interrupt or composer.cancel bound to anything but a single chord; <leader> in a user entry while leader is \"none\". With leader \"none\", default bindings that use <leader> are dropped. Non-string values are an error naming the entry.",
+          "files": {
+            "reuse": ["src/keymap/chord.rs", "src/keymap/action.rs"],
+            "create": [],
+            "modify": ["src/keymap/keymap.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "KeymapError",
+              "requirement": "US-1: invalid entries fail config load naming the entry",
+              "consumers": ["Config load (T3)"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "None table -> Keymap::default()",
+              "user entry replaces that action's defaults (old key Unbound, new key Bound)",
+              "\"none\" and \"\" unbind",
+              "custom leader moves every default <leader> binding",
+              "leader \"none\": defaults with <leader> dropped, no error; user entry with <leader> errors naming it",
+              "one error test per rule (unknown ID, bad key, too long, duplicate, prefix, multi-chord editor.*/interrupt/cancel, non-string), each message names the entry"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib keymap passes"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Load [keybinds] from miso.toml into Config",
+          "depends_on": ["T2b"],
+          "inputs": [
+            "src/config.rs load_from_env (~546-570), reject_removed_keys (747), parse_table (588-623, env path uses mem::take on the table), Config derives Debug/Clone/PartialEq with serde try_from RawConfig (335-376)",
+            "src/config/tests/loading.rs, src/config/tests/startup.rs (full Config struct literal)",
+            ".agent/skills/miso-development/references/session-store-and-config.md (new key needs default, validation, test, docs/usage.md line)"
+          ],
+          "description": "Add Config.keymap: Keymap. In load_from_env, read table.get(\"keybinds\") right after reject_removed_keys (before parse_table can take the table), parse it with Keymap::parse, map KeymapError to ConfigError::Validation, and set config.keymap after parse_table. RawConfig gets no field (serde ignores the key); TryFrom and Config::default set Keymap::default(). Keep config.rs growth to roughly 10 lines. Add a Keybindings section to docs/usage.md and README.md (syntax, leader, which-key, defaults table, error behaviour).",
+          "files": {
+            "reuse": ["src/keymap/keymap.rs"],
+            "create": [],
+            "modify": ["src/config.rs", "src/config/tests/loading.rs", "src/config/tests/startup.rs", "docs/usage.md", "README.md"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/config.rs",
+              "gains": "keymap field and one parse call mapping KeymapError to ConfigError::Validation",
+              "why_here": "config load is the parse boundary (ADR-0003); parsing itself lives in src/keymap to stay under the 1000-line limit (891 lines now)"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "no [keybinds] -> Config.keymap == Keymap::default()",
+              "valid [keybinds] -> keymap reflects the entry",
+              "bad entry -> ConfigError::Validation naming the entry",
+              "[keybinds] still applied when MISO_MODEL is set (env override path)"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib config passes",
+              "src/config.rs stays under 1000 lines (make lint)"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "The Composer goes through the Keymap",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Carry the Keymap into the UI Store",
+          "depends_on": ["T3"],
+          "inputs": [
+            "src/app.rs builds StartupSelectionMetadata from config (~25-48); src/ui/realm/run/startup.rs StartupSelectionMetadata and its Default (51)",
+            "src/ui/realm/run/build.rs dispatches UiAction::Theme at build (~95)",
+            "src/ui/store/ui.rs UiState, UiAction, reducer"
+          ],
+          "description": "Add StartupSelectionMetadata.keymap: Arc<Keymap> built from config.keymap in src/app.rs and defaulting to Keymap::default(). Add UiState.keymap: Arc<Keymap> with UiAction::Keymap and a selector; dispatch it once in Runtime::build next to UiAction::Theme. Fix other StartupSelectionMetadata literals (picker/tests/modal.rs, run/tests/runtime_lifecycle.rs) with the default.",
+          "files": {
+            "reuse": ["src/keymap/keymap.rs"],
+            "create": [],
+            "modify": ["src/app.rs", "src/ui/realm/run/startup.rs", "src/ui/realm/run/build.rs", "src/ui/store/ui.rs", "src/ui/realm/components/picker/tests/modal.rs", "src/ui/realm/run/tests/runtime_lifecycle.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/ui/store/ui.rs",
+              "gains": "keymap fact and its action",
+              "why_here": "the Composer, TextEditor builders, which-key and hint selectors all read it (ADR-0014: shared UI facts live in the UI Store)"
+            },
+            {
+              "module": "src/ui/realm/run/startup.rs",
+              "gains": "keymap field on StartupSelectionMetadata",
+              "why_here": "it already carries config-derived startup facts (theme, modes) into the Runtime"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "UI Store: dispatching UiAction::Keymap makes the selector return it",
+              "Runtime built with a custom keymap in StartupSelectionMetadata exposes it through the UI Store"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib ui::store and ui::realm::run pass"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Editor and note editing resolve through the Keymap",
+          "depends_on": ["T2a", "T4"],
+          "inputs": [
+            "src/ui/realm/components/text_editor.rs EditAction, from_key (55-88), typed (92-100), with_clock builder, on_key, admits",
+            "src/ui/realm/components/prompt.rs PromptPanel::new (169), edit_note (511-512), key handling before edit_note (524-596)",
+            "src/ui/realm/components/permission_prompt.rs, question_prompt.rs, config_prompt.rs (constructs PromptPanel), run/build.rs"
+          ],
+          "description": "Replace EditAction::from_key with From<EditCommand> for EditAction; keep typed(). TextEditor gains with_keymap(Arc<Keymap>) (default Keymap::default()) and resolves a single chord in on_key, applying Edit(_) and Newline actions, then typed(). PromptPanel gains the same builder and passes it to its editor; Runtime::build passes the UI Store keymap to the permission and question prompts; config_prompt keeps the default. Keys PromptPanel takes before edit_note (Tab, plain Enter, PageUp/PageDown, Esc, Ctrl-C) stay unrebindable in notes: document this in a code comment on edit_note. The Composer's callers of from_key are switched to the keymap in T6a; until then keep the Composer compiling by resolving through Keymap::default().",
+          "files": {
+            "reuse": ["src/keymap/keymap.rs", "src/keymap/action.rs"],
+            "create": [],
+            "modify": ["src/ui/realm/components/text_editor.rs", "src/ui/realm/components/prompt.rs", "src/ui/realm/components/permission_prompt.rs", "src/ui/realm/components/question_prompt.rs", "src/ui/realm/run/build.rs", "src/ui/realm/components/text_editor/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/components/prompt.rs",
+              "gains": "a with_keymap builder passed to its note editor",
+              "why_here": "PromptPanel owns the note TextEditor and has no store handle; a builder mirrors with_clock"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "TextEditor: a rebound edit (e.g. editor.line.start = ctrl+o) moves the cursor; the old ctrl+a no longer does",
+              "TextEditor: default keys still edit; shift+left and ctrl+left move one character (fallback)",
+              "prompt: a_three_line_note_takes_three_rows still passes (shift+enter newline in notes)",
+              "permission/question prompt: a rebound edit applies in the note"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib ui::realm::components passes",
+              "EditAction::from_key no longer exists"
+            ]
+          }
+        },
+        {
+          "id": "T6a",
+          "name": "Composer runs single-chord actions from the Keymap",
+          "depends_on": ["T4", "T5"],
+          "inputs": [
+            "src/ui/realm/components/composer.rs key_to_action/ComposerAction (37-65), locked branch (507-517), on() dispatch (553-620)",
+            "src/ui/realm/submit.rs send_submission; SubmissionSource::Picker leaves the draft alone",
+            "src/ui/realm/components/composer/tests/key_mapping.rs (asserts the private key_to_action)"
+          ],
+          "description": "Delete key_to_action and ComposerAction. The Composer reads the keymap from the UI Store and resolves resolve(&[], chord). Bound Submit, Interrupt, Cancel (InterruptSource::CtrlC), CycleMode, Newline and Edit run the existing methods; Command(id) runs send_submission(\"/<name>\", SubmissionSource::Picker); Unbound falls back to EditAction::typed. The locked branch resolves the same way and runs only Interrupt and Cancel, dropping everything else. Checklist, picker openers and history are migrated in T6b; keep their current code paths working in this task.",
+          "files": {
+            "reuse": ["src/ui/realm/submit.rs", "src/ui/realm/interrupt.rs", "src/keymap/keymap.rs"],
+            "create": [],
+            "modify": ["src/ui/realm/components/composer.rs", "src/ui/realm/components/composer/tests/key_mapping.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "key_mapping.rs rewritten as on()-level table tests over the default keymap asserting draft, store dispatches and submissions (no private function assertions)",
+              "rebound composer.submit / composer.newline / composer.cycle_mode work and the old key no longer does",
+              "shift+tab (BackTab with SHIFT) cycles the mode",
+              "single-chord command.model opens the Models picker with the draft untouched",
+              "locked Composer: esc and ctrl+c interrupt; other bound keys do nothing"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib ui::realm::components::composer passes",
+              "key_to_action and ComposerAction no longer exist"
+            ]
+          }
+        },
+        {
+          "id": "T6b",
+          "name": "Checklist, picker openers, history and the @ picker use Keymap actions",
+          "depends_on": ["T6a"],
+          "inputs": [
+            "src/ui/realm/components/composer.rs checklist_key (238-277), history_step (325-346), file_picker_key (387-409), / ? @ matches (563-603)",
+            "src/ui/realm/components/composer/tests/history_intents.rs (Ctrl+N no-Agents-shortcut case ~163)"
+          ],
+          "description": "Replace checklist_key's key match with ChecklistToggle and ChecklistPage actions (same store dispatches, toggle still only with todos). Replace the / ? @ key matches with OpenPicker actions keeping their guards (/ at start of draft, ? on empty draft, @ at word start); when a guard fails the key is typed. history_step uses Edit(cursor up/down) at the vertical edge; Agents opens on any cursor-down binding at the bottom edge of an empty draft with no newer history. In file_picker_key drop the redundant key_to_action limit check (TextEditor::admits covers it) and keep modified Enter hard-coded as newline so a rebound composer.newline cannot take the picker's Select.",
+          "files": {
+            "reuse": ["src/keymap/keymap.rs"],
+            "create": [],
+            "modify": ["src/ui/realm/components/composer.rs", "src/ui/realm/components/composer/tests/history_intents.rs", "src/ui/realm/components/composer/tests/key_mapping.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "history_intents: Ctrl+N at the bottom of an empty draft now opens Agents (flipped case); plain Down still does",
+              "rebound checklist.toggle toggles the Checklist; ctrl+t no longer does",
+              "picker.help rebound to a ctrl chord opens Help; / guard unchanged (typed mid-draft)",
+              "@ picker: shift+enter inserts a newline even with composer.newline rebound"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib ui::realm::components::composer passes",
+              "composer.rs is smaller than before P2"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Pending prefix and key sequences",
+          "depends_on": ["T6b"],
+          "inputs": [
+            "design.md Architecture > Composer resolve order",
+            "src/ui/realm/steps.rs shown_prompt (~253-267) and PromptMove.closes_picker (~78)",
+            "composer.rs paste handling (520-530)"
+          ],
+          "description": "Add UiState.pending: Option<Pending> with UiAction::KeyPending(Chord) and ClearPending and a selector. Composer order: pending + Esc -> ClearPending; Prefix -> KeyPending; Bound -> ClearPending then run; Unbound while pending -> ClearPending and swallow; otherwise typed. Paste clears pending, then inserts as today. A locked Composer never records a prefix. In steps::shown_prompt dispatch ClearPending next to close_picker when closes_picker is true; the Runtime is not touched.",
+          "files": {
+            "reuse": ["src/keymap/keymap.rs"],
+            "create": [],
+            "modify": ["src/ui/store/ui.rs", "src/ui/realm/components/composer.rs", "src/ui/realm/steps.rs", "src/ui/realm/steps/apply_tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Pending (UI Store pending prefix)",
+              "requirement": "US-2/US-3: sequences wait for the next key; which-key shows continuations",
+              "consumers": ["Composer (T7)", "WhichKey (T8)", "steps::shown_prompt (T7)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/ui/store/ui.rs",
+              "gains": "pending prefix fact and two actions",
+              "why_here": "the layout and which-key read it and a step clears it, so it cannot be Composer-local (ADR-0014)"
+            },
+            {
+              "module": "src/ui/realm/steps.rs",
+              "gains": "one ClearPending dispatch in the existing shown_prompt step",
+              "why_here": "that step already closes a picker when a prompt takes the keys"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Composer: ctrl+x then m opens the Models picker with the draft untouched",
+              "Composer: a configured 3-deep sequence (leader + 3) runs its action only on the last key",
+              "Composer: esc and an unbound key while pending cancel and are not typed",
+              "Composer: paste while pending clears it and inserts the text",
+              "Composer: locked Composer ignores the leader",
+              "steps Rig: a prompt arriving clears pending; an unrelated publish does not"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib ui passes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Which-key and hints",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Which-key popup in the Status Bar slot",
+          "depends_on": ["T7"],
+          "inputs": [
+            ".agent/skills/miso-development/references/ui-components.md (add a component checklist)",
+            "src/ui/realm/app.rs measure/view (status slot branch ~173-180), src/ui/realm/layout.rs footer_rows and PickerFooter, ActivityRow Measure pattern",
+            "src/ui/realm/types.rs Id, run/build.rs mounting"
+          ],
+          "description": "Create a WhichKey component that selects pending and keymap from the UI Store, renders Keymap::continuations as 'key  description' / 'key  +label' entries in columns capped at 10 rows, and implements Measure returning 0 rows when nothing is pending. Register Id::WhichKey and mount it. In app.rs give it its own branch: when its rows > 0 it is sized in the footer like a non-modal picker and drawn in the status slot instead of the Status Bar. Its draw writes nothing but its own state. Add Pending Prefix and Which-key to src/ui/CONTEXT.md.",
+          "files": {
+            "reuse": ["src/keymap/keymap.rs", "src/ui/realm/layout.rs"],
+            "create": ["src/ui/realm/components/which_key.rs"],
+            "modify": ["src/ui/realm/components.rs", "src/ui/realm/types.rs", "src/ui/realm/run/build.rs", "src/ui/realm/app.rs", "src/ui/CONTEXT.md"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "WhichKey component",
+              "requirement": "US-3: list next keys while a prefix is pending",
+              "consumers": ["App view (app.rs)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/app.rs",
+              "gains": "a which-key branch for the status slot",
+              "why_here": "the App view is the one place bands are measured and drawn"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "renders the default leader page (12 entries in columns) into a test buffer",
+              "renders a nested group as '+label'",
+              "draw twice gives the same buffer",
+              "Measure returns 0 rows with nothing pending",
+              "App/layout: the status slot is sized for which-key while pending and returns to the Status Bar after"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib ui passes",
+              "src/ui/CONTEXT.md defines Pending Prefix and Which-key"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Hints show the configured keys",
+          "depends_on": ["T4"],
+          "inputs": [
+            "src/ui/views/footer.rs exit hint (132) and ' (shift+tab to cycle)' (138); src/ui/views/checklist.rs ' · Ctrl+T' (119)",
+            "src/ui/realm/components/mode_line.rs and todos.rs selectors (views take props; views import nothing from realm)"
+          ],
+          "description": "The mode line and Checklist selectors read keys_for(Cancel), keys_for(CycleMode) and keys_for(ChecklistToggle) from the UI Store keymap and pass the rendered key in their props. footer.rs and checklist.rs render it in config spelling ('Press ctrl+c again to exit', '(shift+tab to cycle)', '· ctrl+t') and omit the hint when the action is unbound.",
+          "files": {
+            "reuse": ["src/keymap/keymap.rs"],
+            "create": [],
+            "modify": ["src/ui/views/footer.rs", "src/ui/views/checklist.rs", "src/ui/realm/components/mode_line.rs", "src/ui/realm/components/todos.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "existing hint assertions in footer.rs, mode_line.rs and checklist.rs updated to config spelling",
+              "rebound composer.cycle_mode shows the new key in the mode line",
+              "unbound checklist.toggle omits the Checklist hint; unbound composer.cancel omits the exit hint key"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib ui passes",
+              "make lint and make test pass at the end of P3"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
