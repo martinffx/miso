@@ -1,5 +1,6 @@
 pub mod claude_agent;
 pub mod factory;
+pub mod http_errors;
 pub mod openai;
 pub mod openrouter;
 pub mod responses_client;
