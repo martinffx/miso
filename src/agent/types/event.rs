@@ -86,6 +86,8 @@ pub(crate) enum SessionField {
     ShellRules(ShellRules),
     /// Root only.
     Model(Option<ModelId>),
+    /// Root only.
+    AutoApproval(bool),
     Restorations(imbl::Vector<RestoredUserTurn>),
     /// Delegated only, and forward-only.
     DelegationOutcome(RunOutcome),
@@ -151,7 +153,7 @@ pub enum ApplyError {
     NoStreamingTurn,
     #[error("the Created event does not match the Session it carries")]
     CreatedMismatch,
-    #[error("a delegated session has no shell rules or stored model")]
+    #[error("a delegated session has no shell rules, stored model, or auto-approval")]
     NotRoot,
     #[error(transparent)]
     Settle(#[from] SettleError),
@@ -608,6 +610,10 @@ impl Session {
             },
             SessionField::Model(stored) => match &mut next.kind {
                 SessionKind::Root { model, .. } => *model = stored.clone(),
+                SessionKind::Delegated(_) => return Err(ApplyError::NotRoot),
+            },
+            SessionField::AutoApproval(enabled) => match &mut next.kind {
+                SessionKind::Root { auto_approval, .. } => *auto_approval = *enabled,
                 SessionKind::Delegated(_) => return Err(ApplyError::NotRoot),
             },
             SessionField::DelegationOutcome(outcome) => {

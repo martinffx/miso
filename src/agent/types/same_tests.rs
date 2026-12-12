@@ -99,6 +99,10 @@ fn changing_any_single_field_makes_the_pair_not_same() {
             }),
         ),
         (
+            "kind.auto_approval",
+            Box::new(|s| apply_decider(s, |s| s.set_auto_approval(true)).unwrap()),
+        ),
+        (
             "todos",
             Box::new(|s| apply_decider(s, |s| s.replace_todos(vec![todo("a")])).unwrap()),
         ),
@@ -621,6 +625,25 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
             "add a rule already present",
             with_rule,
             Box::new(move |s| apply_decider(s, |s| s.add_shell_rules(&[rule])).unwrap()),
+        ),
+        (
+            "set auto_approval when already disabled",
+            root(),
+            Box::new(|s| apply_decider(s, |s| s.set_auto_approval(false)).unwrap()),
+        ),
+        (
+            "set auto_approval when already enabled",
+            {
+                let mut enabled = root();
+                apply_decider(&mut enabled, |s| s.set_auto_approval(true)).unwrap();
+                enabled
+            },
+            Box::new(|s| apply_decider(s, |s| s.set_auto_approval(true)).unwrap()),
+        ),
+        (
+            "set auto_approval on a delegated session",
+            child(&root()),
+            Box::new(|s| assert!(apply_decider(s, |s| s.set_auto_approval(true)).is_err())),
         ),
         (
             "set the same model",

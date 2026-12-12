@@ -245,6 +245,7 @@ impl Session {
         let kind = SessionKind::Root {
             shell: ShellRules::default(),
             model: Some(settings.model.clone()),
+            auto_approval: false,
         };
         Self {
             kind,
@@ -300,6 +301,14 @@ impl Session {
         match &self.kind {
             SessionKind::Root { shell, .. } => shell,
             SessionKind::Delegated(_) => &NONE,
+        }
+    }
+
+    /// Whether this root Session has auto-approval enabled. Always `false` for a Delegated Session.
+    pub fn auto_approval(&self) -> bool {
+        match &self.kind {
+            SessionKind::Root { auto_approval, .. } => *auto_approval,
+            SessionKind::Delegated(_) => false,
         }
     }
 

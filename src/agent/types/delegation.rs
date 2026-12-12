@@ -60,26 +60,33 @@ pub(crate) enum SessionKind {
             deserialize_with = "stored_model_or_none"
         )]
         model: Option<ModelId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto_approval: bool,
     },
     Delegated(Arc<DelegationMetadata>),
 }
 
-/// Roots are the same when their rules and stored Model ID are equal; a Delegated Session when it
-/// shares its metadata.
+/// Roots are the same when their rules, stored Model ID, and auto-approval are equal; a Delegated
+/// Session when it shares its metadata.
 impl Same for SessionKind {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (
-                SessionKind::Root { shell, model },
+                SessionKind::Root {
+                    shell,
+                    model,
+                    auto_approval,
+                },
                 SessionKind::Root {
                     shell: other_shell,
                     model: other_model,
+                    auto_approval: other_auto_approval,
                 },
             ) => {
                 // ShellRules has no pointer identity (it is a small imbl vector) and is bounded at
                 // MAX_SESSION_PERMISSION_RULES, so comparing by value is cheap enough. A Model ID
                 // is a provider and a short string.
-                shell == other_shell && model == other_model
+                shell == other_shell && model == other_model && auto_approval == other_auto_approval
             }
             (SessionKind::Delegated(metadata), SessionKind::Delegated(other_metadata)) => {
                 metadata.same(other_metadata)
@@ -104,11 +111,12 @@ where
 }
 
 impl SessionKind {
-    /// A root with no shell rules.
+    /// A root with no shell rules, no stored Model ID, and auto-approval off.
     pub(crate) fn root() -> Self {
         Self::Root {
             shell: ShellRules::default(),
             model: None,
+            auto_approval: false,
         }
     }
 }
@@ -331,5 +339,38 @@ impl Session {
             turn.as_delegated_result()
                 .is_some_and(|result| result.delivery_is(state))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_kind_auto_approval_serde_defaults_and_round_trips() {
+        let legacy: SessionKind =
+            serde_json::from_value(serde_json::json!({ "Root": {} })).unwrap();
+        assert_eq!(legacy, SessionKind::root());
+        assert_eq!(
+            serde_json::to_value(SessionKind::root()).unwrap(),
+            serde_json::json!({ "Root": {} })
+        );
+
+        let enabled = SessionKind::Root {
+            shell: ShellRules::default(),
+            model: None,
+            auto_approval: true,
+        };
+        let encoded = serde_json::to_value(&enabled).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::json!({ "Root": { "auto_approval": true } })
+        );
+        assert_eq!(
+            serde_json::from_value::<SessionKind>(encoded).unwrap(),
+            enabled
+        );
+        assert!(!SessionKind::root().same(&enabled));
+        assert!(enabled.same(&enabled.clone()));
     }
 }
