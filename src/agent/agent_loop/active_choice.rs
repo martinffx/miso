@@ -56,8 +56,8 @@ pub(crate) fn load_auth_store_or_default(auth_path: &std::path::Path) -> crate::
 }
 
 impl ProviderSwitch<Arc<ActiveProvider>> {
-    /// The production switch: providers and statuses both come from `providers`, which owns the
-    /// auth store path (`_auth_path` is kept for the caller's signature).
+    /// The production switch: providers and statuses both come from `providers`.
+    // auth_path is unused since statuses moved to ProviderPool; removal tracked separately.
     pub(crate) fn from_pool(providers: ProviderPool, _auth_path: PathBuf) -> Self {
         let statuses = providers.clone();
         Self::new(
