@@ -47,7 +47,7 @@ Enter runs it. Esc restores your draft.
 | `/theme` | Choose the theme for this run |
 | `/mode` | Choose the prompt Mode |
 | `/config` | Open the Config Prompt: view and save settings |
-| `/agents` | Inspect child agents |
+| `/agents` | View child agents |
 | `/permissions` | View and edit shell permission rules |
 
 Built-ins take no arguments (`/clear x` is an error and keeps your text). Unknown

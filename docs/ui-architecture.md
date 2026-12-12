@@ -72,7 +72,7 @@ Differences: no virtual DOM; no hook-order rules; no mount lifecycle (a componen
 
 ## 4. Rules and anti-patterns
 
-- **One owner per piece of UI state.** Anti-pattern: mirroring a Session slice into a Runtime field and also selecting it in the component. Example: the delivered-result fact is the Agent Store's children slice, which the blocks select instead of a copy.
+- **One owner per piece of UI state.** Anti-pattern: mirroring a Session slice into a Runtime field and also selecting it in the component. Example: the delivered-result fact is the Agent Store's children slice, which the Agent Rows select instead of a copy.
 - **A draw writes nothing but its own clamped state.** Anti-pattern: a draw that dispatches to a store or arms another component.
 - **Session-reacting work is a named step with a moved predicate.** Anti-pattern: an unguarded step that reruns every frame. A new step gets a predicate in `steps.rs` and a harness test.
 - **Reset keys compare with `PartialEq`, never `Same`.** The session id and the todo list reset scroll, selection or the dwell, so a false "changed" is visible.
