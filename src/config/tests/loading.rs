@@ -215,9 +215,27 @@ fn spinner_verbs_false_or_empty_list_is_off() {
 
 #[test]
 fn spinner_verbs_list_is_custom() {
+    let SpinnerVerbs::Custom(custom) =
+        spinner_verbs_of(r#"spinner_verbs = ["Cooking", "Hyperspacing"]"#)
+    else {
+        panic!("expected Custom");
+    };
+
+    assert_eq!(custom.words(), ["Cooking", "Hyperspacing"]);
+}
+
+#[test]
+fn spinner_verbs_blank_and_ellipsis_words_are_cleaned_at_load() {
+    let SpinnerVerbs::Custom(custom) =
+        spinner_verbs_of(r#"spinner_verbs = ["Cooking…", " ", "Noodling..."]"#)
+    else {
+        panic!("expected Custom");
+    };
+    assert_eq!(custom.words(), ["Cooking", "Noodling"]);
+
     assert_eq!(
-        spinner_verbs_of(r#"spinner_verbs = ["Cooking", "Hyperspacing"]"#),
-        SpinnerVerbs::Custom(vec!["Cooking".into(), "Hyperspacing".into()])
+        spinner_verbs_of(r#"spinner_verbs = ["", "  "]"#),
+        SpinnerVerbs::Off
     );
 }
 

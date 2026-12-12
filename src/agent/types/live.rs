@@ -1,7 +1,7 @@
 //! State that exists only while a Session is live. Never written to a Session Log.
 
 use crate::agent::protocol::{AgentError, PreparationFailure, SubmissionId};
-use crate::agent::types::{DelegationMetadata, ItemId, RunOutcome, Session, TurnOutput};
+use crate::agent::types::{DelegationMetadata, ItemId, RunOutcome, Session, TurnId, TurnOutput};
 use crate::config::ConfigState;
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
 use crate::tool::context::ToolProgress;
@@ -160,8 +160,20 @@ impl LiveState {
         &self.turn_output
     }
 
-    pub(crate) fn turn_output_mut(&mut self) -> &mut TurnOutput {
-        &mut self.turn_output
+    pub(crate) fn start_turn_output(&mut self, turn_id: TurnId) {
+        self.turn_output = TurnOutput::start(turn_id);
+    }
+
+    pub(crate) fn stream_output(&mut self, bytes: usize) {
+        self.turn_output.stream(bytes);
+    }
+
+    pub(crate) fn record_output(&mut self, output: u64) {
+        self.turn_output.record(output);
+    }
+
+    pub(crate) fn clear_turn_output(&mut self) {
+        self.turn_output = TurnOutput::default();
     }
 
     pub(crate) fn set_mode(&mut self, mode: &str) {
@@ -475,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn a_committed_reasoning_item_is_not_counted_and_a_replica_keeps_the_same_tally() {
+    fn a_committed_reasoning_item_is_not_counted_and_the_tally_folds_deterministically() {
         use crate::agent::types::event::SessionEvent;
         let turn_id = Uuid::new_v4();
         let session = Session::default().stream(&started(turn_id)).unwrap();
