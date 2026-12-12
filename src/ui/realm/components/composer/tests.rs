@@ -13,6 +13,19 @@ use crate::ui::store::ui::{
     ActiveTheme, PickerKey, PickerRequest, UiAction, picker_keys, picker_open,
 };
 
+/// The Composer's UI Store takes the keymap `[keybinds]` entries of action ID and keys describe.
+fn rebind(composer: &Composer, entries: &[(&str, &str)]) {
+    let table: toml::Table = entries
+        .iter()
+        .map(|(id, keys)| ((*id).to_owned(), toml::Value::String((*keys).to_owned())))
+        .collect();
+    let keymap = Keymap::parse(Some(&table)).unwrap_or_else(|e| panic!("{e}"));
+    composer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::Keymap(Arc::new(keymap)));
+}
+
 /// A Composer with a Modal picker open (the Picker has the keys), which it must leave alone.
 fn composer_beside_modal() -> Composer {
     let composer = Composer::detached();

@@ -1,18 +1,5 @@
 use super::*;
 
-/// The Composer's UI Store takes the keymap `[keybinds]` entries of action ID and keys describe.
-fn rebind(composer: &Composer, entries: &[(&str, &str)]) {
-    let table: toml::Table = entries
-        .iter()
-        .map(|(id, keys)| ((*id).to_owned(), toml::Value::String((*keys).to_owned())))
-        .collect();
-    let keymap = Keymap::parse(Some(&table)).unwrap_or_else(|e| panic!("{e}"));
-    composer
-        .ui
-        .borrow_mut()
-        .dispatch(UiAction::Keymap(Arc::new(keymap)));
-}
-
 fn type_text(composer: &mut Composer, text: &str) {
     for ch in text.chars() {
         composer.on(&key(Key::Char(ch)));
@@ -353,4 +340,99 @@ fn locked_composer_follows_a_rebound_interrupt_and_drops_other_bound_keys() {
         ))
     );
     assert_eq!(draft(&composer), "submitted");
+}
+
+/// A rooted Composer whose Session has todos, so the Checklist can be toggled.
+fn composer_with_todos() -> Composer {
+    use crate::agent::todo::{TodoItem, TodoStatus};
+    let (composer, _rx, mut fixture) = rooted_sending_composer();
+    let mut next = fixture.live.session().clone();
+    *next.todos_mut_for_test() = [TodoItem {
+        content: "task".into(),
+        status: TodoStatus::InProgress,
+    }]
+    .into_iter()
+    .collect();
+    fixture.replace(&next);
+    composer.agent.borrow_mut().drain_inbound();
+    composer.agent.borrow_mut().pin_root();
+    composer
+}
+
+fn checklist_expanded(composer: &Composer) -> bool {
+    composer
+        .ui
+        .borrow()
+        .select(crate::ui::store::ui::checklist_expanded)
+}
+
+#[test]
+fn a_rebound_checklist_toggle_expands_on_the_new_key_and_not_the_old() {
+    let mut composer = composer_with_todos();
+    rebind(&composer, &[("checklist.toggle", "ctrl+g")]);
+
+    composer.on(&ctrl_key(Key::Char('t')));
+    assert!(!checklist_expanded(&composer), "ctrl+t no longer toggles");
+
+    composer.on(&ctrl_key(Key::Char('g')));
+    assert!(checklist_expanded(&composer));
+}
+
+#[test]
+fn the_default_checklist_toggle_needs_todos() {
+    let mut composer = Composer::detached();
+
+    composer.on(&ctrl_key(Key::Char('t')));
+
+    assert!(!checklist_expanded(&composer));
+}
+
+#[test]
+fn a_rebound_help_opener_opens_help_on_an_empty_draft_only() {
+    let mut composer = Composer::detached();
+    rebind(&composer, &[("picker.help", "ctrl+h")]);
+
+    composer.on(&ctrl_key(Key::Char('h')));
+    assert_eq!(
+        composer.ui.borrow().select(picker_open),
+        Some(PickerKind::Help)
+    );
+
+    let mut composer = Composer::detached();
+    rebind(&composer, &[("picker.help", "ctrl+h")]);
+    type_text(&mut composer, "a");
+    composer.on(&ctrl_key(Key::Char('h')));
+    assert_eq!(composer.ui.borrow().select(picker_open), None);
+
+    composer.on(&key(Key::Char('?')));
+    assert_eq!(draft(&composer), "a?", "? is plain text once unbound");
+    assert_eq!(composer.ui.borrow().select(picker_open), None);
+}
+
+#[test]
+fn slash_in_the_middle_of_a_draft_is_typed_not_opened() {
+    let mut composer = Composer::detached();
+    type_text(&mut composer, "a/");
+
+    assert_eq!(draft(&composer), "a/");
+    assert_eq!(composer.ui.borrow().select(picker_open), None);
+}
+
+#[test]
+fn shift_enter_inserts_a_newline_in_the_file_picker_even_when_newline_is_rebound() {
+    let mut composer = Composer::detached();
+    rebind(&composer, &[("composer.newline", "ctrl+j")]);
+    composer.on(&key(Key::Char('@')));
+    assert_eq!(
+        composer.ui.borrow().select(picker_open),
+        Some(PickerKind::Files)
+    );
+
+    composer.on(&key_with_modifiers(Key::Enter, KeyModifiers::SHIFT));
+
+    assert_eq!(draft(&composer), "@\n");
+    assert_eq!(
+        composer.ui.borrow().select(picker_open),
+        Some(PickerKind::Files)
+    );
 }
