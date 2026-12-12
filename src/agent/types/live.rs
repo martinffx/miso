@@ -1,7 +1,7 @@
 //! State that exists only while a Session is live. Never written to a Session Log.
 
 use crate::agent::protocol::{AgentError, PreparationFailure, SubmissionId};
-use crate::agent::types::{DelegationMetadata, ItemId, RunOutcome, Session};
+use crate::agent::types::{DelegationMetadata, ItemId, RunOutcome, Session, TurnOutput};
 use crate::config::ConfigState;
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
 use crate::tool::context::ToolProgress;
@@ -25,6 +25,9 @@ pub(crate) enum LiveChange {
         submission_id: SubmissionId,
         failures: Vec<PreparationFailure>,
     },
+    /// The Turn Output tally, set whole. The Agent never emits it during a turn (every Replica
+    /// folds the tally itself); a Snapshot carries it so a late follower starts from the tally.
+    TurnOutput(TurnOutput),
     /// A child started: its own feed follows. Root only. A follower learns of the child from
     /// this; the Live Session lists it through the root's `children`, so applying it changes
     /// nothing.
@@ -51,6 +54,7 @@ impl LiveState {
                 submission_id,
                 failures,
             } => self.set_preparation_failures(*submission_id, failures.clone()),
+            LiveChange::TurnOutput(tally) => self.turn_output = *tally,
             // The child's own feed and the root's `children` carry these; see the variants.
             LiveChange::ChildStarted { .. } | LiveChange::ChildEnded { .. } => {}
         }
@@ -74,6 +78,8 @@ pub struct LiveState {
     /// The latest Session of each child, root only, in launch order (a map keyed by the random
     /// session id would sort them arbitrarily).
     children: imbl::Vector<(Uuid, Session)>,
+    /// The streaming turn's output tally, folded from deltas and usage events on every Replica.
+    turn_output: TurnOutput,
 }
 
 /// Live state is the same when every field is. The destructuring is exhaustive, so a new field
@@ -87,6 +93,7 @@ impl Same for LiveState {
             tool_progress,
             config,
             children,
+            turn_output,
         } = self;
         let LiveState {
             mode: other_mode,
@@ -95,6 +102,7 @@ impl Same for LiveState {
             tool_progress: other_tool_progress,
             config: other_config,
             children: other_children,
+            turn_output: other_turn_output,
         } = other;
         mode.same(other_mode)
             && error.same(other_error)
@@ -107,6 +115,7 @@ impl Same for LiveState {
             }
             && same_map(tool_progress, other_tool_progress)
             && config.same(other_config)
+            && turn_output == other_turn_output
             && same_vec_by(children, other_children, |(id, a), (other_id, b)| {
                 id == other_id && a.same(b)
             })
@@ -145,6 +154,14 @@ impl LiveState {
 
     pub fn children(&self) -> &imbl::Vector<(Uuid, Session)> {
         &self.children
+    }
+
+    pub fn turn_output(&self) -> &TurnOutput {
+        &self.turn_output
+    }
+
+    pub(crate) fn turn_output_mut(&mut self) -> &mut TurnOutput {
+        &mut self.turn_output
     }
 
     pub(crate) fn set_mode(&mut self, mode: &str) {
@@ -393,6 +410,126 @@ mod tests {
         assert!(draft.events().is_empty());
     }
 
+    fn started(turn_id: Uuid) -> crate::agent::types::event::LiveDelta {
+        crate::agent::types::event::LiveDelta::AssistantTurnStarted {
+            turn_id,
+            started_at: chrono::Utc::now(),
+        }
+    }
+
+    fn text(text: &str) -> crate::agent::types::event::LiveDelta {
+        crate::agent::types::event::LiveDelta::TextChunk {
+            item_id: Uuid::new_v4(),
+            text: text.into(),
+        }
+    }
+
+    fn reasoning(item_id: Uuid, text: &str) -> crate::agent::types::event::LiveDelta {
+        crate::agent::types::event::LiveDelta::ReasoningChunk {
+            item_id,
+            provider_id: None,
+            text: text.into(),
+            started_at: std::time::SystemTime::now(),
+        }
+    }
+
+    fn usage_of(output: u64) -> crate::agent::types::event::SessionEvent {
+        use crate::agent::types::{CallCost, CallUsage, ContextFill};
+        let tokens = crate::provider::types::TokenCounts {
+            output,
+            ..Default::default()
+        };
+        let context = ContextFill {
+            used: 1,
+            window: None,
+        };
+        crate::agent::types::event::SessionEvent::UsageRecorded {
+            usage: CallUsage {
+                tokens,
+                cost: CallCost::Unknown,
+                context,
+            },
+        }
+    }
+
+    #[test]
+    fn the_turn_output_tally_follows_streamed_text_usage_and_a_new_turn() {
+        let (turn_id, next) = (Uuid::new_v4(), Uuid::new_v4());
+        let tokens = |session: &Session, id| session.live().turn_output().tokens_for(id);
+        let session = Session::default().stream(&started(turn_id)).unwrap();
+        assert_eq!(tokens(&session, turn_id), Some(0));
+        let session = session.stream(&text("12345")).unwrap();
+        let session = session.stream(&reasoning(Uuid::new_v4(), "123")).unwrap();
+        assert_eq!(tokens(&session, turn_id), Some(2));
+
+        let session = session.update(&usage_of(10)).unwrap();
+        assert_eq!(tokens(&session, turn_id), Some(10));
+        let session = session.stream(&text("1234")).unwrap();
+        assert_eq!(tokens(&session, turn_id), Some(11));
+
+        let mut session = session;
+        apply_decider(&mut session, |s| s.finalize_assistant_turn()).unwrap();
+        let session = session.stream(&started(next)).unwrap();
+        assert_eq!(tokens(&session, next), Some(0));
+        assert_eq!(tokens(&session, turn_id), None);
+    }
+
+    #[test]
+    fn a_committed_reasoning_item_is_not_counted_and_a_replica_keeps_the_same_tally() {
+        use crate::agent::types::event::SessionEvent;
+        let turn_id = Uuid::new_v4();
+        let session = Session::default().stream(&started(turn_id)).unwrap();
+        let session = session
+            .stream(&reasoning(Uuid::new_v4(), "12345678"))
+            .unwrap();
+        let item = (*session.streaming_assistant_turn().unwrap().items[0]).clone();
+        let commit = SessionEvent::ItemUpserted {
+            turn_id,
+            after: None,
+            item: Box::new(item),
+        };
+
+        let after = session.update(&commit).unwrap();
+
+        assert_eq!(after.live().turn_output(), session.live().turn_output());
+        let fold = |held: Session| {
+            let held = held.stream(&started(turn_id)).unwrap();
+            let held = held.stream(&text("abcd")).unwrap();
+            held.update(&usage_of(3)).unwrap()
+        };
+        let (agent, replica) = (fold(Session::default()), fold(Session::default()));
+        assert_eq!(agent.live().turn_output(), replica.live().turn_output());
+        assert_eq!(agent.live().turn_output().tokens_for(turn_id), Some(3));
+    }
+
+    #[test]
+    fn the_tally_is_dropped_when_the_turn_ends_and_a_replay_agrees() {
+        use crate::agent::types::event::SessionDraft;
+        type End = fn(&mut SessionDraft);
+        let finalize: End = |d| d.apply_decider(|s| s.finalize_assistant_turn()).unwrap();
+        let interrupt: End = |d| {
+            d.apply_decider(|s| Ok::<_, ()>(s.interrupt_assistant_turn()))
+                .unwrap()
+        };
+
+        for end in [finalize, interrupt] {
+            let mut draft = SessionDraft::new(Session::default());
+            draft.stream(&started(Uuid::new_v4())).unwrap();
+            draft.stream(&text("12345678")).unwrap();
+            draft.apply([usage_of(5)]).unwrap();
+            end(&mut draft);
+            let (session, events, _) = draft.into_parts();
+
+            // A replay folds only the logged events, with no deltas.
+            let replay = events
+                .iter()
+                .fold(Session::default(), |held, event| held.fold(event).unwrap());
+
+            assert_eq!(*session.live().turn_output(), TurnOutput::default());
+            assert_eq!(replay.live(), session.live());
+        }
+    }
+
     #[test]
     fn serializing_a_session_never_writes_live_state() {
         let mut session = Session::default();
@@ -585,6 +722,17 @@ mod wire_tests {
                 outcome,
             });
         }
+    }
+
+    #[test]
+    fn a_turn_output_live_change_round_trips_and_sets_the_tally() {
+        let tally = TurnOutput::start(Uuid::new_v4());
+        assert_round_trips(LiveChange::TurnOutput(tally));
+
+        let session = Session::default().apply_live(&LiveChange::TurnOutput(tally));
+
+        assert_eq!(*session.live().turn_output(), tally);
+        assert!(!session.same(&Session::default()));
     }
 
     #[test]

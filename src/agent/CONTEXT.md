@@ -68,6 +68,10 @@ _Avoid_: Call stats, call metrics.
 A Session's running totals of Call Usage, including the usage of Subagent Runs it has received, and the Context Fill of its last call. A Subagent Run's usage counts toward its Delegating Session's totals.
 _Avoid_: Session cost, usage stats.
 
+**Turn Output**:
+One Assistant Turn's output tokens, exact for finished Provider Calls and estimated from streamed text for the one streaming.
+_Avoid_: Turn Usage (Usage means tokens plus cost).
+
 **Context Fill**:
 The last root Provider Call's prompt against the model's input limit, or its tokens against the context window when no input limit is known, as a percentage. A Subagent Run's calls never move it.
 _Avoid_: Context usage, context size.
@@ -218,7 +222,7 @@ A streaming change to a Live Session (an Assistant Turn started, response or rea
 _Avoid_: Session Event, Event.
 
 **Live Change**:
-A change to a Session's live state (mode, config, error, preparation failures, a child started or ended), emitted and applied like a Live Delta and never logged. A child's end is a Live Change of its parent, distinct from a feed closing.
+A change to a Session's live state (mode, config, error, preparation failures, Turn Output, a child started or ended), emitted and applied like a Live Delta and never logged. A child's end is a Live Change of its parent, distinct from a feed closing.
 _Avoid_: Session Event, Live Delta.
 
 **Feed**:

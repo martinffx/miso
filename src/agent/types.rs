@@ -53,7 +53,7 @@ pub(crate) use live::LiveChange;
 pub use live::LiveState;
 pub use settings::{CallSettings, Effort};
 pub use text::Text;
-pub use usage::{CallCost, CallUsage, ContextFill, SessionUsage};
+pub use usage::{CallCost, CallUsage, ContextFill, SessionUsage, TurnOutput};
 pub(crate) use user_turn::Accumulation;
 pub use user_turn::{
     RestoredUserTurn, SkillRequest, UserItem, UserMessage, UserTurn, UserTurnStatus,

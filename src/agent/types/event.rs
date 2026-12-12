@@ -289,7 +289,20 @@ impl Session {
                     ..(**session).clone()
                 }
             }
-            SessionEvent::TurnUpserted { turn, after } => self.with_turn_upserted(turn, *after)?,
+            SessionEvent::TurnUpserted { turn, after } => {
+                let mut next = self.with_turn_upserted(turn, *after)?;
+                // The tally is dropped when its turn ends, so a replay (which has no deltas)
+                // and the live Session agree.
+                if let super::TurnHeader::Assistant(header) = turn
+                    && matches!(
+                        header.status(),
+                        super::TurnStatus::Finalized | super::TurnStatus::Interrupted
+                    )
+                {
+                    *next.live.turn_output_mut() = super::TurnOutput::default();
+                }
+                next
+            }
             SessionEvent::ItemUpserted {
                 turn_id,
                 after,
@@ -300,6 +313,7 @@ impl Session {
             SessionEvent::UsageRecorded { usage } => {
                 let mut next = self.clone();
                 next.usage.record(*usage);
+                next.live.turn_output_mut().record(usage.tokens.output);
                 next
             }
             SessionEvent::UsageAbsorbed { usage } => {
@@ -338,11 +352,13 @@ impl Session {
                         items: imbl::Vector::new(),
                         status: super::AssistantTurnStatus::Streaming,
                     })));
+                *next.live.turn_output_mut() = super::TurnOutput::start(*turn_id);
             }
             LiveDelta::TextChunk { item_id, text } => {
                 if text.is_empty() {
                     return Ok(next);
                 }
+                next.live.turn_output_mut().stream(text.len());
                 let assistant = next
                     .streaming_assistant_turn_mut()
                     .ok_or(ApplyError::NoStreamingTurn)?;
@@ -375,6 +391,7 @@ impl Session {
                 text,
                 started_at,
             } => {
+                next.live.turn_output_mut().stream(text.len());
                 let assistant = next
                     .streaming_assistant_turn_mut()
                     .ok_or(ApplyError::NoStreamingTurn)?;

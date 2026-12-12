@@ -88,6 +88,9 @@ fn live_changes(live: &LiveState, root: bool) -> Vec<LiveChange> {
             failures: live.preparation_failures().into_iter().collect(),
         });
     }
+    if live.turn_output().turn_id().is_some() {
+        changes.push(LiveChange::TurnOutput(*live.turn_output()));
+    }
     changes
 }
 
@@ -170,5 +173,35 @@ mod tests {
 
         assert_eq!(snapshot.seq, 5);
         assert!(matches!(snapshot.live.as_slice(), [LiveChange::Mode(mode)] if mode == "plan"));
+    }
+
+    #[test]
+    fn a_snapshot_restores_the_turn_output_tally() {
+        let turn_id = Uuid::new_v4();
+        let streaming = Session::default()
+            .stream(&LiveDelta::AssistantTurnStarted {
+                turn_id,
+                started_at: Utc::now(),
+            })
+            .unwrap()
+            .stream(&LiveDelta::TextChunk {
+                item_id: Uuid::new_v4(),
+                text: "twelve bytes".into(),
+            })
+            .unwrap();
+
+        let snapshot = Snapshot::of(5, streaming.clone(), Vec::new());
+        let rebuilt = snapshot
+            .live
+            .iter()
+            .fold(Session::default(), |held, change| held.apply_live(change));
+
+        assert_eq!(rebuilt.live().turn_output().tokens_for(turn_id), Some(3));
+        assert_eq!(rebuilt.live().turn_output(), streaming.live().turn_output());
+        assert!(
+            Snapshot::of(5, Session::default(), Vec::new())
+                .live
+                .is_empty()
+        );
     }
 }
