@@ -16,11 +16,11 @@ fn the_git_probe_is_requested_once_when_work_ends_even_after_an_interrupt() {
     let (mut model, _rx) = sink_model();
     model.publish(streaming_root());
     ctrl_c(&mut model);
-    model.update_published(|session| {
-        session
-            .turns_mut_for_test()
-            .push(assistant_turn("partial", TurnStatus::Streaming))
-    });
+    // The cancelled turn keeps streaming until it settles.
+    replace_turns(
+        &mut model,
+        vec![assistant_turn("partial", TurnStatus::Streaming)],
+    );
     settle_cancelled_turn_then_finish(&mut model);
     answer_git(
         &mut model,

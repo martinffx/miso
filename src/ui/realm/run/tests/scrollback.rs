@@ -1,5 +1,4 @@
 use super::*;
-use crate::agent::types::{apply_response_text, apply_start_assistant_turn};
 
 #[test]
 fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {
@@ -11,11 +10,12 @@ fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {
     root.turns_mut_for_test()
         .push(assistant_turn("Root answer", TurnStatus::Finalized));
     let root_id = harness.root(root.clone());
+    let child_id = harness.child(root_id, viewport_child(&root, "Reviewer"));
     let inserted_before = inserted_text(&harness.model);
     let rendered_before = harness.model.ui.borrow().live_tail().rendered;
     let live_before = live_text(&mut harness.model);
 
-    harness.child(root_id, viewport_child(&root, "Reviewer"));
+    harness.model.child_says(child_id, "child output");
 
     assert_eq!(inserted_text(&harness.model), inserted_before);
     assert!(Arc::ptr_eq(
@@ -51,10 +51,7 @@ fn a_child_only_publish_does_not_re_plan_or_re_cut_the_root_stream_section() {
     let rendered = model.ui.borrow().live_tail().rendered;
     let tail = stream_tail(&mut model);
 
-    let mut updated = child;
-    apply_start_assistant_turn(&mut updated).unwrap();
-    apply_response_text(&mut updated, "distinctive marker text").unwrap();
-    model.publish_child(updated);
+    model.child_says(child.id(), "distinctive marker text");
     let after = frame_text(&mut model);
 
     assert!(after.contains("distinctive marker text"), "{after}");

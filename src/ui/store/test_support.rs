@@ -7,6 +7,7 @@ use crate::agent::types::{
 };
 use crate::agent::types::{UserMessage, apply_certain_decider, apply_decider};
 use crate::client::Inbound;
+use crate::identity::Same;
 use crate::protocol::{
     ChildSnapshot, ClientCall, OpenParams, OpenStart, ServerMessage, ServerResult, Snapshot, Update,
 };
@@ -101,10 +102,14 @@ impl LiveFixture {
         ActionReceiver::over(self.wire.clone())
     }
 
-    /// Plays the Agent: edits the Session and sends the Snapshot of the result.
+    /// Plays the Agent: edits the Session and sends the Snapshot of the result. An edit that
+    /// leaves the Session the same publishes nothing, as the Agent's no-ops do.
     pub fn edit<R>(&mut self, f: impl FnOnce(&mut Session) -> R) -> R {
+        let before = self.live.session().clone();
         let result = self.live.edit_for_test(f);
-        self.send_snapshot();
+        if !before.same(self.live.session()) {
+            self.send_snapshot();
+        }
         result
     }
 
@@ -181,6 +186,35 @@ impl LiveFixture {
             }));
     }
 
+    /// Plays the Agent: `delta` reaches the Client as one incremental streaming Update of the feed
+    /// of child `child`, which the root listed in its Snapshot; the other slices of the root keep
+    /// their identity.
+    pub fn child_stream(
+        &mut self,
+        child: uuid::Uuid,
+        delta: crate::agent::types::event::LiveDelta,
+    ) {
+        let updated = self
+            .live
+            .session()
+            .live()
+            .children()
+            .iter()
+            .find(|(id, _)| *id == child)
+            .map(|(_, listed)| listed.stream(&delta).expect("a delta the child takes"))
+            .expect("the root lists the child");
+        self.live
+            .edit_for_test(|root| root.live_mut().put_child(updated));
+        self.wire
+            .arrive(Inbound::Message(ServerMessage::SessionUpdate {
+                session_id: child,
+                update: Update::Delta {
+                    after_seq: 0,
+                    delta,
+                },
+            }));
+    }
+
     /// Plays the Agent seating the Client on a new root `session`, as `/clear` does: the live
     /// state starts afresh, and the connection opens again on `session`. A Client follows its
     /// root only; the reopen is how a fresh one reaches it without a request in flight. It takes the
@@ -193,9 +227,12 @@ impl LiveFixture {
         self.seq += 1;
         self.wire.reconnects_with(Ok(self.snapshot()));
         self.wire.arrive(Inbound::Disconnected(None));
+        self.queue_progress();
     }
 
-    /// The Session as a Snapshot: its live state as Live Changes and a snapshot per child listed.
+    /// The Session as a Snapshot, as a Client receives it: its live state as Live Changes and a
+    /// snapshot per child listed, sent as JSON so what the wire drops (the live state a Snapshot
+    /// does not carry, a child that is not delegated) never reaches the store.
     fn snapshot(&self) -> Snapshot {
         let session = self.live.session().clone();
         let children = session
@@ -204,7 +241,29 @@ impl LiveFixture {
             .iter()
             .map(|(id, child)| ChildSnapshot::of(*id, 0, child.clone(), child.live()))
             .collect();
-        Snapshot::of(self.seq, session, children)
+        let snapshot = Snapshot::of(self.seq, session, children);
+        serde_json::from_value(serde_json::to_value(&snapshot).unwrap()).unwrap()
+    }
+
+    /// Queues the tool progress the Daemon sends right after a Snapshot, which is the only way
+    /// it reaches a Client: the root's, then each listed child's.
+    fn queue_progress(&self) {
+        let session = self.live.session();
+        let root = (session.id(), crate::protocol::progress(session, self.seq));
+        let children = session
+            .live()
+            .children()
+            .iter()
+            .map(|(id, child)| (*id, crate::protocol::progress(child, 0)));
+        for (session_id, updates) in std::iter::once(root).chain(children) {
+            for update in updates {
+                self.wire
+                    .arrive(Inbound::Message(ServerMessage::SessionUpdate {
+                        session_id,
+                        update,
+                    }));
+            }
+        }
     }
 
     /// Queues the current Session to arrive at the store's next drain, as the answer to an attach.
@@ -215,6 +274,7 @@ impl LiveFixture {
             uuid::Uuid::new_v4(),
             ServerResult::Snapshot(Box::new(snapshot)),
         ));
+        self.queue_progress();
     }
 }
 
@@ -365,11 +425,18 @@ pub(crate) fn asking(questions: usize) -> (Session, Vec<uuid::Uuid>) {
 
 /// A delegated child of `root` running `definition`, waiting on one shell call's approval.
 pub(crate) fn waiting_child(root: &Session, definition: &str) -> Session {
+    approving_child(root, definition).0
+}
+
+/// A delegated child of `root` running `definition` with one shell call awaiting approval, and
+/// that call's id.
+pub(crate) fn approving_child(root: &Session, definition: &str) -> (Session, Vec<uuid::Uuid>) {
     let metadata = child_with_outcome(root, definition, None)
         .delegation()
         .expect("a delegated child")
         .clone();
-    Session::delegated_from(approving(1).0, metadata)
+    let (session, ids) = approving(1);
+    (Session::delegated_from(session, metadata), ids)
 }
 
 /// A Skill catalog discovered from `SKILL.md` packages written under `root`: each is `(name,

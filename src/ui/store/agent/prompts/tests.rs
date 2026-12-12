@@ -4,7 +4,9 @@ use crate::agent::protocol::Reply;
 use crate::agent::types::Session;
 use crate::agent::types::apply_decider;
 use crate::agent::types::event::Rejection;
-use crate::ui::store::test_support::{ActionReceiver, LiveFixture, approving, asking, disconnect};
+use crate::ui::store::test_support::{
+    ActionReceiver, LiveFixture, approving, approving_child, asking, disconnect,
+};
 use uuid::Uuid;
 
 /// The Agent answers the decision or reply sent for `tool_item_id` of `session_id` with
@@ -95,7 +97,7 @@ fn answer(session: &Session, id: ItemId, reply: QuestionReply) -> QuestionRespon
 #[test]
 fn the_head_is_the_session_that_waited_first_and_survives_a_republish() {
     let (mut store, _rx, mut fixture) = store();
-    let (child, child_ids) = approving(1);
+    let (child, child_ids) = approving_child(fixture.live.session(), "worker");
     assert!(publish(
         &mut fixture,
         &mut store,
@@ -203,9 +205,9 @@ fn decide_is_refused_for_a_closed_call_a_stranger_and_an_empty_queue() {
 #[test]
 fn decide_is_refused_for_a_call_of_a_session_that_is_not_the_head() {
     let (mut store, mut rx, mut fixture) = store();
-    let (child, child_ids) = approving(1);
     let (mut root, root_ids) = approving(1);
     root.set_id_for_test(fixture.live.session().id());
+    let (child, child_ids) = approving_child(&root, "worker");
     publish(&mut fixture, &mut store, &Session::default(), &[&child]);
     publish(&mut fixture, &mut store, &root, &[&child]);
 
@@ -400,7 +402,7 @@ fn declining_with_the_agent_gone_hides_every_waiting_session_until_a_new_session
     let (mut store, _rx, mut fixture) = store();
     let (mut root, ids) = asking(2);
     root.set_id_for_test(fixture.live.session().id());
-    let (child, _) = approving(1);
+    let (child, _) = approving_child(&root, "worker");
     publish(&mut fixture, &mut store, &root, &[&child]);
     disconnect(&fixture.wire, &mut store);
     store.cancel(None);
@@ -458,7 +460,7 @@ fn a_rejected_child_decision_reopens_the_childs_call() {
     let (mut store, mut rx, mut fixture) = store();
     let mut root = Session::default();
     root.set_id_for_test(fixture.live.session().id());
-    let (child, child_ids) = approving(1);
+    let (child, child_ids) = approving_child(&root, "worker");
     publish(&mut fixture, &mut store, &root, &[&child]);
     assert!(store.decide(child_ids[0], approve()));
     rx.try_recv().unwrap();
