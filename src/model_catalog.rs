@@ -85,6 +85,8 @@ impl Catalog {
             ProviderKind::OpenRouter => &self.openrouter,
             // A plan, not a per-token price, and Claude Code owns the window.
             ProviderKind::ClaudeAgent => return None,
+            // The catalog document has no Cloudflare section: no price or limits.
+            ProviderKind::Cloudflare => return None,
         };
         models.get(model.model()).copied()
     }

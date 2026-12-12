@@ -24,6 +24,7 @@ pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
 pub const OPENAI_API_KEY_PROVIDER: &str = "openai_api_key";
 pub const OPENROUTER_PROVIDER: &str = "openrouter";
 pub const CLAUDE_AGENT_PROVIDER: &str = "claude-agent";
+pub const CLOUDFLARE_PROVIDER: &str = "cloudflare";
 pub(crate) const LEGACY_OPENAI_PROVIDER: &str = "openai";
 const DEFAULT_MODEL: &str = "openrouter/deepseek/deepseek-v4.1-flash-1017";
 pub const DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS: u64 = 2_000;
@@ -39,6 +40,7 @@ pub enum ProviderKind {
     OpenAi,
     OpenRouter,
     ClaudeAgent,
+    Cloudflare,
 }
 
 impl ProviderKind {
@@ -46,6 +48,7 @@ impl ProviderKind {
         ProviderKind::OpenAi,
         ProviderKind::OpenRouter,
         ProviderKind::ClaudeAgent,
+        ProviderKind::Cloudflare,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -53,6 +56,7 @@ impl ProviderKind {
             ProviderKind::OpenAi => LEGACY_OPENAI_PROVIDER,
             ProviderKind::OpenRouter => OPENROUTER_PROVIDER,
             ProviderKind::ClaudeAgent => CLAUDE_AGENT_PROVIDER,
+            ProviderKind::Cloudflare => CLOUDFLARE_PROVIDER,
         }
     }
 
@@ -67,6 +71,7 @@ impl ProviderKind {
             }
             OPENROUTER_PROVIDER => Ok(ProviderKind::OpenRouter),
             CLAUDE_AGENT_PROVIDER => Ok(ProviderKind::ClaudeAgent),
+            CLOUDFLARE_PROVIDER => Ok(ProviderKind::Cloudflare),
             other => Err(UnsupportedProviderError(other.to_string())),
         }
     }
@@ -145,7 +150,7 @@ impl ModelId {
         let own_prefix = match provider {
             ProviderKind::OpenAi => "openai/",
             ProviderKind::ClaudeAgent => "claude-agent/",
-            ProviderKind::OpenRouter => "",
+            ProviderKind::OpenRouter | ProviderKind::Cloudflare => "",
         };
         let model = model
             .strip_prefix(own_prefix)
@@ -554,6 +559,7 @@ pub fn models_for_provider(provider: &str) -> Vec<ModelId> {
             "mistralai/codestral-2508",
         ],
         ProviderKind::ClaudeAgent => &["opus", "sonnet", "haiku", "fable"],
+        ProviderKind::Cloudflare => cloudflare::MODELS,
     };
     models
         .iter()

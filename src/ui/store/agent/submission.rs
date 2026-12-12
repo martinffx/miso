@@ -392,7 +392,9 @@ mod tests {
         let current = fixture.live.session().settings().model.provider();
         let other: ModelId = match current {
             ProviderKind::OpenAi => "openrouter/moonshotai/kimi-k3",
-            ProviderKind::OpenRouter | ProviderKind::ClaudeAgent => "openai/gpt-5.5",
+            ProviderKind::OpenRouter | ProviderKind::ClaudeAgent | ProviderKind::Cloudflare => {
+                "openai/gpt-5.5"
+            }
         }
         .parse()
         .unwrap();

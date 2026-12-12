@@ -243,8 +243,9 @@ fn unsupported_provider_values_return_startup_errors() {
     let err = toml::from_str::<Config>(r#"provider = "anthropic""#).unwrap_err();
 
     assert!(
-        err.to_string()
-            .contains("unsupported provider 'anthropic'; supported providers: openai, openrouter"),
+        err.to_string().contains(
+            "unsupported provider 'anthropic'; supported providers: openai, openrouter, claude-agent, cloudflare"
+        ),
         "{err}"
     );
 }

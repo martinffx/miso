@@ -61,10 +61,8 @@ fn saving_a_setting_keeps_the_cloudflare_table() {
 
 #[test]
 fn catalog_lists_the_seventeen_models_in_order() {
-    assert_eq!(super::super::cloudflare::MODELS.len(), 17);
-    assert_eq!(
-        super::super::cloudflare::MODELS[0],
-        "moonshotai/kimi-k3.1-pro"
-    );
-    assert_eq!(super::super::cloudflare::MODELS[16], "minimax/m3.1-flash");
+    let models = models_for_provider("cloudflare");
+    assert_eq!(models.len(), 17);
+    assert_eq!(models[0].model(), "moonshotai/kimi-k3.1-pro");
+    assert_eq!(models[16].model(), "minimax/m3.1-flash");
 }

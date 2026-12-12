@@ -380,6 +380,10 @@ fn startup_constructs_openai_oauth_with_resolved_auth_path() {
 }
 
 fn seeded_pool(auth_path: std::path::PathBuf) -> ProviderPool {
+    seeded_pool_with(auth_path, &Config::default())
+}
+
+fn seeded_pool_with(auth_path: std::path::PathBuf, config: &Config) -> ProviderPool {
     let root = Arc::new(ActiveProvider::OpenAi(
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
@@ -387,9 +391,18 @@ fn seeded_pool(auth_path: std::path::PathBuf) -> ProviderPool {
         crate::config::OPENAI_API_KEY_PROVIDER,
         root,
         auth_path,
-        &Config::default(),
+        config,
     )
 }
+
+fn cloudflare_config() -> Config {
+    toml::from_str("[cloudflare]\nurl = \"https://gateway.example.com/v1/acct/gw\"\n").unwrap()
+}
+
+const CLAUDE_HINT: &str = "`claude` not found on the Daemon's PATH; install Claude Code";
+const CF_TOKEN_HINT: &str =
+    "Cloudflare credentials not found; run 'miso auth cloudflare' or set CLOUDFLARE_API_TOKEN";
+const CF_URL_HINT: &str = "set [cloudflare] url in miso.toml, then /restart";
 
 #[test]
 fn statuses_report_available_when_a_credential_is_present() {
@@ -405,14 +418,22 @@ fn statuses_report_available_when_a_credential_is_present() {
     );
     store.write_to(&path).unwrap();
 
-    let statuses = seeded_pool(path)
-        .statuses_with(|name| (name == "OPENAI_API_KEY").then(|| "env-openai".to_string()));
+    let statuses = seeded_pool_with(path, &cloudflare_config()).statuses_with(|name| {
+        matches!(name, "OPENAI_API_KEY" | "CLOUDFLARE_API_TOKEN").then(|| "env-token".to_string())
+    });
 
     assert_eq!(
         statuses,
         vec![
             (ProviderKind::OpenAi, CredentialStatus::Available),
             (ProviderKind::OpenRouter, CredentialStatus::Available),
+            (
+                ProviderKind::ClaudeAgent,
+                CredentialStatus::Missing {
+                    hint: CLAUDE_HINT.to_string()
+                }
+            ),
+            (ProviderKind::Cloudflare, CredentialStatus::Available),
         ]
     );
 }
@@ -441,8 +462,136 @@ fn statuses_report_todays_hints_when_credentials_are_absent() {
                         .to_string()
                 }
             ),
+            (
+                ProviderKind::ClaudeAgent,
+                CredentialStatus::Missing {
+                    hint: CLAUDE_HINT.to_string()
+                }
+            ),
+            (
+                ProviderKind::Cloudflare,
+                CredentialStatus::Missing {
+                    hint: format!("{CF_TOKEN_HINT}; {CF_URL_HINT}")
+                }
+            ),
         ]
     );
+}
+
+#[test]
+fn cloudflare_status_reports_only_the_missing_token_when_the_url_is_configured() {
+    use crate::auth::CredentialStatus;
+    let dir = tempfile::tempdir().unwrap();
+
+    let statuses = seeded_pool_with(dir.path().join("missing.json"), &cloudflare_config())
+        .statuses_with(|_| None);
+
+    assert_eq!(
+        statuses.last().unwrap(),
+        &(
+            ProviderKind::Cloudflare,
+            CredentialStatus::Missing {
+                hint: CF_TOKEN_HINT.to_string()
+            }
+        )
+    );
+}
+
+#[test]
+fn cloudflare_status_reports_only_the_missing_url_when_the_token_is_present() {
+    use crate::auth::CredentialStatus;
+    let dir = tempfile::tempdir().unwrap();
+
+    let statuses = seeded_pool(dir.path().join("missing.json"))
+        .statuses_with(|name| (name == "CLOUDFLARE_API_TOKEN").then(|| "env-token".to_string()));
+
+    assert_eq!(
+        statuses.last().unwrap(),
+        &(
+            ProviderKind::Cloudflare,
+            CredentialStatus::Missing {
+                hint: CF_URL_HINT.to_string()
+            }
+        )
+    );
+}
+
+fn cloudflare_token() -> ResolvedAuth {
+    ResolvedAuth::CloudflareToken {
+        token: SecretValue::from("cf-token"),
+    }
+}
+
+fn cloudflare_model_config(config: Config) -> Config {
+    Config {
+        model: "cloudflare/moonshotai/kimi-k3".parse().unwrap(),
+        ..config
+    }
+}
+
+#[test]
+fn building_cloudflare_without_a_url_is_a_configuration_error() {
+    let err = build_provider(
+        &cloudflare_model_config(Config::default()),
+        &cloudflare_token(),
+        Path::new("unused"),
+    )
+    .unwrap_err();
+
+    assert!(matches!(&err, ProviderError::Configuration(_)), "{err:?}");
+    assert_eq!(err.to_string(), "set [cloudflare] url in miso.toml");
+}
+
+#[test]
+fn building_cloudflare_with_a_url_yields_the_cloudflare_provider() {
+    let provider = build_provider(
+        &cloudflare_model_config(cloudflare_config()),
+        &cloudflare_token(),
+        Path::new("unused"),
+    )
+    .unwrap();
+
+    assert!(matches!(provider, ActiveProvider::Cloudflare(_)));
+}
+
+fn cloudflare_token_store(path: &Path) {
+    use crate::auth::{AuthRecord, AuthStore};
+    let mut store = AuthStore::default();
+    store.insert(
+        crate::config::CLOUDFLARE_PROVIDER,
+        AuthRecord::ApiKey {
+            key: SecretValue::from("cf-token"),
+        },
+    );
+    store.write_to(path).unwrap();
+}
+
+#[tokio::test]
+async fn get_builds_cloudflare_from_the_captured_configs_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    cloudflare_token_store(&path);
+
+    let provider = seeded_pool_with(path, &cloudflare_config())
+        .get(crate::config::CLOUDFLARE_PROVIDER)
+        .await
+        .unwrap();
+
+    assert!(matches!(*provider, ActiveProvider::Cloudflare(_)));
+}
+
+#[tokio::test]
+async fn get_fails_with_a_configuration_error_when_the_captured_config_has_no_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    cloudflare_token_store(&path);
+
+    let err = seeded_pool(path)
+        .get(crate::config::CLOUDFLARE_PROVIDER)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(&err, ProviderError::Configuration(_)), "{err:?}");
 }
 
 #[test]

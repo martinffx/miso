@@ -35,9 +35,7 @@ fn scope() -> CallScope {
 }
 
 async fn collect(server: &MockServer, model: &str) -> Vec<ProviderEvent> {
-    // `ProviderKind` has no Cloudflare variant yet, so any known prefix carries the model name;
-    // routing reads only `model()`.
-    let id = format!("openrouter/{model}").parse().unwrap();
+    let id = format!("cloudflare/{model}").parse().unwrap();
     provider(server)
         .stream(&scope(), &projection(), &CallSettings::with_model(id))
         .await

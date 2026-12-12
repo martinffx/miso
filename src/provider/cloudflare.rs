@@ -40,8 +40,6 @@ fn endpoint_for(model: &str) -> Endpoint {
     }
 }
 
-// T11 builds this from the provider factory; until then only tests reach it.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug)]
 pub struct CloudflareProvider {
     client: ClientWithMiddleware,
@@ -49,7 +47,6 @@ pub struct CloudflareProvider {
     chat_client: ChatClient,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // T11, see above.
 impl CloudflareProvider {
     pub fn new(token: SecretValue, config: &CloudflareConfig) -> Result<Self, ProviderError> {
         Self::with_base_url(token, config.base_url())

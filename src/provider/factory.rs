@@ -2,6 +2,7 @@ use crate::agent::projection::PromptProjection;
 use crate::auth::{CredentialStatus, Readiness, ResolvedAuth, credential_status};
 use crate::config::{Config, ProviderKind};
 use crate::provider::claude_agent::ClaudeAgentProvider;
+use crate::provider::cloudflare::CloudflareProvider;
 use crate::provider::openai::OpenAiProvider;
 use crate::provider::openrouter::OpenRouterProvider;
 use crate::provider::trait_def::Provider;
@@ -21,6 +22,7 @@ pub enum ActiveProvider {
     OpenAi(OpenAiProvider),
     OpenRouter(OpenRouterProvider),
     ClaudeAgent(ClaudeAgentProvider),
+    Cloudflare(CloudflareProvider),
     /// Stands in for a provider whose credential is missing or unusable, so a Session on it can still open
     /// and switch away. Its one call fails with this reason, which names the fix. The pool never
     /// holds one, so a login made later is picked up.
@@ -31,6 +33,8 @@ pub enum ActiveProvider {
 /// (which carries its own shorter internal timeout); it exists only as an
 /// outer bound so one hung resolution can never wait forever.
 const PROVIDER_RESOLUTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+
+const MISSING_CLOUDFLARE_URL: &str = "set [cloudflare] url in miso.toml";
 
 type ProviderCell = Arc<OnceCell<Arc<ActiveProvider>>>;
 
@@ -158,8 +162,26 @@ impl ProviderPool {
         };
         ProviderKind::ALL
             .iter()
-            .map(|&kind| (kind, credential_status(kind, &store, &mut get_env)))
+            .map(|&kind| {
+                let status = credential_status(kind, &store, &mut get_env);
+                (kind, self.with_config_hint(kind, status))
+            })
             .collect()
+    }
+
+    /// Cloudflare is usable only with a `[cloudflare] url`; its missing-url hint follows the
+    /// token hint when both are missing.
+    fn with_config_hint(&self, kind: ProviderKind, status: CredentialStatus) -> CredentialStatus {
+        if kind != ProviderKind::Cloudflare || self.config.cloudflare.is_some() {
+            return status;
+        }
+        let url_hint = format!("{MISSING_CLOUDFLARE_URL}, then /restart");
+        CredentialStatus::Missing {
+            hint: match status {
+                CredentialStatus::Available => url_hint,
+                CredentialStatus::Missing { hint } => format!("{hint}; {url_hint}"),
+            },
+        }
     }
 
     async fn get_with<F, Fut>(
@@ -228,6 +250,20 @@ pub fn build_provider(
         (ProviderKind::ClaudeAgent, _) => Err(ProviderError::Configuration(
             "claude-agent takes no stored credential".to_string(),
         )),
+        (ProviderKind::Cloudflare, ResolvedAuth::CloudflareToken { token }) => {
+            match &config.cloudflare {
+                Some(cloudflare) => Ok(ActiveProvider::Cloudflare(CloudflareProvider::new(
+                    token.clone(),
+                    cloudflare,
+                )?)),
+                None => Err(ProviderError::Configuration(
+                    MISSING_CLOUDFLARE_URL.to_string(),
+                )),
+            }
+        }
+        (ProviderKind::Cloudflare, _) => Err(ProviderError::Configuration(
+            "Cloudflare credentials must be an API token".to_string(),
+        )),
     }
 }
 
@@ -244,6 +280,9 @@ impl Provider for ActiveProvider {
                 provider.stream(scope, projection, settings).await
             }
             ActiveProvider::ClaudeAgent(provider) => {
+                provider.stream(scope, projection, settings).await
+            }
+            ActiveProvider::Cloudflare(provider) => {
                 provider.stream(scope, projection, settings).await
             }
             ActiveProvider::Unavailable(reason) => {
@@ -266,6 +305,7 @@ impl Provider for ActiveProvider {
             ActiveProvider::OpenAi(provider) => provider.end_session(session_id),
             ActiveProvider::OpenRouter(provider) => provider.end_session(session_id),
             ActiveProvider::ClaudeAgent(provider) => provider.end_session(session_id),
+            ActiveProvider::Cloudflare(provider) => provider.end_session(session_id),
             ActiveProvider::Unavailable(_) => {}
         }
     }
@@ -275,6 +315,7 @@ impl Provider for ActiveProvider {
             ActiveProvider::OpenAi(provider) => provider.model_endpoint(model).await,
             ActiveProvider::OpenRouter(provider) => provider.model_endpoint(model).await,
             ActiveProvider::ClaudeAgent(provider) => provider.model_endpoint(model).await,
+            ActiveProvider::Cloudflare(provider) => provider.model_endpoint(model).await,
             ActiveProvider::Unavailable(_) => ModelEndpoint::Responses,
         }
     }
@@ -288,6 +329,7 @@ impl Provider for ActiveProvider {
             ActiveProvider::OpenAi(provider) => provider.decide(model, request).await,
             ActiveProvider::OpenRouter(provider) => provider.decide(model, request).await,
             ActiveProvider::ClaudeAgent(provider) => provider.decide(model, request).await,
+            ActiveProvider::Cloudflare(provider) => provider.decide(model, request).await,
             ActiveProvider::Unavailable(reason) => Err(ProviderError::Credential(reason.clone())),
         }
     }

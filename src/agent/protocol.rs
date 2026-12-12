@@ -515,6 +515,10 @@ mod wire_tests {
     #[test]
     fn provider_status_round_trips() {
         round_trip(status());
+        round_trip(ProviderStatus {
+            kind: ProviderKind::Cloudflare,
+            ..status()
+        });
     }
 
     #[test]
