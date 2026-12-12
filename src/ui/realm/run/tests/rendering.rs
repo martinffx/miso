@@ -139,8 +139,8 @@ pub(super) fn agent_viewport_lines<T: MisoTerminal>(
     width: u16,
     height: u16,
 ) -> Vec<ratatui::text::Line<'static>> {
-    observe_agent_blocks(model, width);
-    agent_blocks_view(model).lines(height)
+    observe_agent_rows(model, width);
+    agent_rows_view(model).lines(height)
 }
 
 /// Whether the frame shows the composer's cursor: the cell drawn with the accent, reversed.

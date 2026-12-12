@@ -102,6 +102,17 @@ impl InspectorState {
     }
 }
 
+/// The ids of the Agent Rows, in launch order: every child with no outcome yet, and the Viewed
+/// Agent whatever its state. A child that settled without being viewed has no row. The one list
+/// drawing and navigation agree on.
+pub(crate) fn agent_rows(agent: &AgentState, viewed: Option<Uuid>) -> Vec<Uuid> {
+    children_in_launch_order(agent)
+        .into_iter()
+        .filter(|view| view.outcome().is_none() || viewed == Some(view.session().id()))
+        .map(|view| view.session().id())
+        .collect()
+}
+
 /// The child after (`forward`) or before `from` in launch order, wrapping around; `None` if
 /// `from` is not a known child.
 pub(crate) fn sibling(agent: &AgentState, from: Uuid, forward: bool) -> Option<Uuid> {
@@ -118,7 +129,7 @@ pub(crate) fn sibling(agent: &AgentState, from: Uuid, forward: bool) -> Option<U
     Some(ids[next])
 }
 
-/// Shows or hides child `id` in the agent blocks; reports whether it did (and so whether the
+/// Shows or hides child `id` in the Agent Rows; reports whether it did (and so whether the
 /// picker needs refreshing). A no-op for a child that is unknown or has settled: only a
 /// still-running agent can be hidden.
 pub(crate) fn toggle_hidden(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, id: Uuid) -> bool {

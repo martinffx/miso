@@ -1,8 +1,8 @@
 //! App views: typed props over a slice of the Session, plus the UI state they depend on.
 
 mod activity;
-mod agent_blocks;
 pub(crate) mod agent_header;
+mod agent_rows;
 pub(crate) mod banner;
 mod checklist;
 pub(crate) mod footer;
@@ -17,7 +17,7 @@ pub(crate) mod thinking_indicator;
 mod tool_progress;
 
 pub(crate) use activity::{Activity, ActivityProps};
-pub(crate) use agent_blocks::{AgentBlocksProps, AgentBlocksView};
+pub(crate) use agent_rows::{AgentRow, AgentRowsProps, AgentRowsView};
 #[cfg(test)]
 pub(crate) use checklist::content_lines;
 pub(crate) use checklist::{ChecklistProps, ChecklistView, lines_over};

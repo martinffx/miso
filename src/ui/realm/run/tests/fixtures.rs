@@ -139,19 +139,19 @@ pub(super) fn rendered_todos(model: &mut Runtime<FakeTerminal>) -> Vec<String> {
 }
 
 /// Has the agent blocks select their props for a `width`-column terminal, as the layout does.
-pub(super) fn observe_agent_blocks<T: MisoTerminal>(model: &mut Runtime<T>, width: u16) {
+pub(super) fn observe_agent_rows<T: MisoTerminal>(model: &mut Runtime<T>, width: u16) {
     model
-        .component_mut::<AgentBlocks>(Id::AgentBlocks)
+        .component_mut::<AgentRows>(Id::AgentRows)
         .unwrap()
         .budgeted_height(width, 10);
 }
 
 /// The agent blocks' projection cache, as the last measure left it.
-pub(super) fn agent_blocks_view<T: MisoTerminal>(
+pub(super) fn agent_rows_view<T: MisoTerminal>(
     model: &mut Runtime<T>,
-) -> &crate::ui::views::AgentBlocksView {
+) -> &crate::ui::views::AgentRowsView {
     model
-        .component_mut::<AgentBlocks>(Id::AgentBlocks)
+        .component_mut::<AgentRows>(Id::AgentRows)
         .unwrap()
         .view_for_test()
 }

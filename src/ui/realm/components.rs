@@ -1,5 +1,5 @@
 pub mod activity;
-pub mod agent_blocks;
+pub mod agent_rows;
 pub mod composer;
 pub mod config_prompt;
 pub mod global_events;

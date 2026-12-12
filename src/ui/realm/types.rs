@@ -8,7 +8,7 @@ pub enum Id {
     ModeLine,
     ActivityRow,
     Stream,
-    AgentBlocks,
+    AgentRows,
     Picker,
     Approval,
     Question,

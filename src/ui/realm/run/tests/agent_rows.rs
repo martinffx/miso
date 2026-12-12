@@ -17,7 +17,7 @@ fn send_focused_key<T: MisoTerminal>(model: &mut Runtime<T>, code: tuirealm::eve
 }
 
 #[test]
-fn opening_and_closing_the_inspector_keeps_the_agent_blocks_projection() {
+fn opening_and_closing_the_inspector_keeps_the_agent_rows_projection() {
     let mut harness = UiHarness::new();
     let root = Session::default();
     harness.root(root.clone());
@@ -27,8 +27,8 @@ fn opening_and_closing_the_inspector_keeps_the_agent_blocks_projection() {
         .push(assistant_turn("first turn", TurnStatus::Finalized));
     harness.model.publish_child(child.clone());
     let model = &mut harness.model;
-    observe_agent_blocks(model, 80);
-    let before = agent_blocks_view(model)
+    observe_agent_rows(model, 80);
+    let before = agent_rows_view(model)
         .rendered_for_test(child.id())
         .unwrap();
 
@@ -40,8 +40,8 @@ fn opening_and_closing_the_inspector_keeps_the_agent_blocks_projection() {
     let model = &mut harness.model;
 
     model.child_says(child.id(), "second turn");
-    observe_agent_blocks(model, 80);
-    let after = agent_blocks_view(model)
+    observe_agent_rows(model, 80);
+    let after = agent_rows_view(model)
         .rendered_for_test(child.id())
         .unwrap();
     assert!(!Arc::ptr_eq(&before, &after));
@@ -148,7 +148,8 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
             .any(|row| row.contains("Reviewer") && row.contains("hidden")),
         "Space must toggle the selected Reviewer row to hidden:\n{toggled:?}"
     );
-    assert!(agent_viewport_lines(&mut model, 80, 10).is_empty());
+    // The Agent Rows ignore the picker's visibility toggle.
+    assert_eq!(agent_viewport_lines(&mut model, 80, 10).len(), 1);
     send_focused_key(&mut model, Key::Enter);
     model.draw();
     assert!(
@@ -255,24 +256,10 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
         })
         .unwrap();
         model.publish_child(child.clone());
-        let full_badge_background = agent_viewport_lines(&mut model, 120, 10)[0].spans[1]
-            .style
-            .bg
-            .unwrap();
-        model.draw();
-        let screen = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
         assert!(
-            (0..screen.area.height).any(|row| buffer_row_string(screen, row).contains("completed")),
-            "viewport width {width}"
+            agent_viewport_lines(&mut model, width, 10).is_empty(),
+            "a settled child that is not viewed has no row at width {width}"
         );
-        if width >= 17 {
-            assert!(
-                screen
-                    .content()
-                    .iter()
-                    .any(|cell| cell.bg == full_badge_background)
-            );
-        }
         open_picker(&mut model, PickerKind::Agents);
         send_focused_key(&mut model, Key::Enter);
         model.draw();
@@ -280,6 +267,17 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
             buffer_row_string(model.terminal.as_ref().unwrap().buffer.as_ref().unwrap(), 0)
                 .contains("completed"),
             "inspector width {width}"
+        );
+        // The Viewed Agent keeps one readable row, however narrow the terminal.
+        let rows = agent_viewport_lines(&mut model, width, 10);
+        assert_eq!(rows.len(), 1, "viewport width {width}");
+        assert!(
+            rows[0].to_string().contains("completed"),
+            "viewport width {width}"
+        );
+        assert!(
+            rows[0].width() <= usize::from(width),
+            "viewport width {width}"
         );
         send_focused_key(&mut model, Key::Esc);
         apply_certain_decider(&mut root, |s| s.import_child_result(&child));

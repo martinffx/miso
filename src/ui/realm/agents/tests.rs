@@ -2,12 +2,12 @@ use super::*;
 use crate::agent::protocol::AgentError;
 use crate::agent::types::{RunOutcome, Session};
 use crate::identity::Same;
-use crate::ui::realm::components::agent_blocks::agent_blocks_props;
+use crate::ui::realm::components::agent_rows::agent_rows_props;
 use crate::ui::store::test_support::{
     LiveFixture, child_with_outcome, deliver, publish_child, with_outcome,
 };
 use crate::ui::store::ui::{inspected, verbosity};
-use crate::ui::views::{AgentBlocksView, InspectorView};
+use crate::ui::views::{AgentRowsView, InspectorView};
 use ratatui::text::Line;
 use std::sync::Arc;
 
@@ -87,8 +87,8 @@ fn line_text(line: &Line<'_>) -> String {
 
 /// The rows the agent blocks draw for the children the root lists, within `height` rows.
 fn viewport_rows(world: &World, theme: &UiTheme, width: u16, height: u16) -> Vec<Line<'static>> {
-    let mut view = AgentBlocksView::default();
-    let props = agent_blocks_props(&world.agent, &world.ui, 0, width, theme);
+    let mut view = AgentRowsView::default();
+    let props = agent_rows_props(&world.agent, &world.ui, 0, width, theme);
     view.desired_height(&props, height);
     view.lines(height)
 }
@@ -123,7 +123,7 @@ fn a_session_without_delegation_leaves_the_viewport_empty_and_renderable() {
 }
 
 #[test]
-fn a_settling_snapshot_keeps_the_child_in_the_viewport_until_delivered() {
+fn a_settled_child_leaves_the_viewport_unless_it_is_viewed() {
     let mut world = World::new();
     let running = world.child("general");
     world.publish(running.clone());
@@ -132,9 +132,15 @@ fn a_settling_snapshot_keeps_the_child_in_the_viewport_until_delivered() {
     let settled = with_outcome(&running, completed());
     assert!(world.publish(settled.clone()));
     assert!(
-        viewport_text(&world).contains("general"),
-        "a settled-but-undelivered child must still show"
+        !viewport_text(&world).contains("general"),
+        "a settled child that is not viewed has no row"
     );
+    world.inspect(settled.id());
+    assert!(
+        viewport_text(&world).contains("general"),
+        "the Viewed Agent keeps its row after settling"
+    );
+    world.ui.borrow_mut().dispatch(UiAction::Inspect(None));
 
     world.deliver(&settled);
     assert!(
@@ -207,31 +213,79 @@ fn viewport_rows_is_empty_for_zero_width_or_height() {
 }
 
 #[test]
-fn viewport_rows_orders_running_children_by_launch_and_skips_hidden() {
+fn viewport_rows_orders_running_children_by_launch() {
     let mut world = World::new();
-    let (first, second, hidden) = (
-        world.child("first-agent"),
-        world.child("second-agent"),
-        world.child("hidden-agent"),
-    );
+    let (first, second) = (world.child("first-agent"), world.child("second-agent"));
     // `second` is listed first, so it launches first and must render first.
     world.publish(second);
     world.publish(first);
-    world.publish(hidden.clone());
-    assert!(world.toggle_hidden(hidden.id()));
 
     let text = viewport_text(&world);
 
-    assert!(
-        !text.contains("hidden-agent"),
-        "hidden child must not render:\n{text}"
-    );
     let second_pos = text.find("second-agent").expect("second agent present");
     let first_pos = text.find("first-agent").expect("first agent present");
     assert!(
         second_pos < first_pos,
         "children must render in launch order:\n{text}"
     );
+}
+
+// -- agent_rows ---------------------------------------------------------
+
+fn row_ids(world: &World) -> Vec<uuid::Uuid> {
+    let viewed = world.ui.borrow().select(inspected);
+    agent_rows(world.agent.borrow().state(), viewed)
+}
+
+#[test]
+fn agent_rows_lists_children_in_launch_order() {
+    let mut world = World::new();
+    let (first, second) = (world.child("first"), world.child("second"));
+    world.publish(second.clone());
+    world.publish(first.clone());
+
+    assert_eq!(row_ids(&world), vec![second.id(), first.id()]);
+}
+
+#[test]
+fn a_settled_child_that_is_not_viewed_has_no_row() {
+    let mut world = World::new();
+    let (running, done) = (world.child("running"), world.child("done"));
+    world.publish(done.clone());
+    world.publish(running.clone());
+    world.publish(with_outcome(&done, completed()));
+
+    assert_eq!(row_ids(&world), vec![running.id()]);
+}
+
+#[test]
+fn a_viewed_child_that_finishes_keeps_its_index() {
+    let mut world = World::new();
+    let (first, second, third) = (world.child("a"), world.child("b"), world.child("c"));
+    for child in [&first, &second, &third] {
+        world.publish(child.clone());
+    }
+    world.inspect(second.id());
+    assert_eq!(row_ids(&world), vec![first.id(), second.id(), third.id()]);
+
+    world.publish(with_outcome(&second, completed()));
+
+    assert_eq!(row_ids(&world), vec![first.id(), second.id(), third.id()]);
+}
+
+#[test]
+fn a_finished_child_opened_from_the_picker_sits_at_its_launch_position() {
+    let mut world = World::new();
+    let (first, second, third) = (world.child("a"), world.child("b"), world.child("c"));
+    for child in [&first, &second, &third] {
+        world.publish(child.clone());
+    }
+    world.publish(with_outcome(&second, completed()));
+    assert_eq!(row_ids(&world), vec![first.id(), third.id()]);
+
+    world.inspect(second.id());
+
+    assert_eq!(row_ids(&world), vec![first.id(), second.id(), third.id()]);
 }
 
 #[test]
@@ -244,9 +298,9 @@ fn render_cache_is_invalidated_by_a_new_session_version_and_by_tool_progress() {
         .push(crate::ui::store::test_support::running_tool_turn(item_id));
     let id = child.id();
     let theme = UiTheme::default();
-    let mut blocks = AgentBlocksView::default();
+    let mut blocks = AgentRowsView::default();
     let mut draw = |world: &World, tick: usize| {
-        let props = agent_blocks_props(&world.agent, &world.ui, tick, 80, &theme);
+        let props = agent_rows_props(&world.agent, &world.ui, tick, 80, &theme);
         blocks.desired_height(&props, 10);
         blocks.rendered_for_test(id).expect("child rendered")
     };
