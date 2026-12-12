@@ -1,0 +1,324 @@
+use crate::provider::chat_client::ChatStreamDecoder;
+use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
+use serde_json::{Value, json};
+
+fn sse(chunk: Value) -> String {
+    format!("data: {chunk}\n\n")
+}
+
+fn choice(delta: Value, finish: Value) -> Value {
+    json!({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+}
+
+fn delta(delta: Value) -> String {
+    sse(choice(delta, Value::Null))
+}
+
+fn finish(reason: &str) -> String {
+    sse(choice(json!({}), json!(reason)))
+}
+
+fn tool(index: u64, id: Option<&str>, name: Option<&str>, args: &str) -> Value {
+    let mut call = json!({"index": index, "function": {"arguments": args}});
+    if let Some(id) = id {
+        call["id"] = json!(id);
+        call["type"] = json!("function");
+    }
+    if let Some(name) = name {
+        call["function"]["name"] = json!(name);
+    }
+    call
+}
+
+/// Runs raw SSE bytes through a fresh decoder, then signals end of stream.
+fn decode_chunks(chunks: &[&[u8]]) -> Vec<ProviderEvent> {
+    let mut decoder = ChatStreamDecoder::default();
+    let mut events: Vec<_> = chunks
+        .iter()
+        .flat_map(|chunk| decoder.push_bytes(chunk))
+        .collect();
+    events.extend(decoder.finish());
+    events
+}
+
+fn decode(stream: &str) -> Vec<ProviderEvent> {
+    decode_chunks(&[stream.as_bytes()])
+}
+
+fn started(id: &str, name: &str) -> ProviderEvent {
+    ProviderEvent::ToolCallStarted {
+        item_id: id.into(),
+        call_id: id.into(),
+        name: name.into(),
+    }
+}
+
+fn args_delta(id: &str, delta: &str) -> ProviderEvent {
+    ProviderEvent::ToolCallArgumentsDelta {
+        item_id: id.into(),
+        delta: delta.into(),
+    }
+}
+
+fn args_done(id: &str, arguments: &str) -> ProviderEvent {
+    ProviderEvent::ToolCallArgumentsDone {
+        item_id: id.into(),
+        arguments: arguments.into(),
+    }
+}
+
+fn done(stop_reason: StopReason) -> ProviderEvent {
+    ProviderEvent::Done { stop_reason }
+}
+
+#[test]
+fn text_deltas_then_stop() {
+    let stream = [
+        delta(json!({"role": "assistant", "content": ""})),
+        delta(json!({"content": "Hel"})),
+        delta(json!({"content": "lo"})),
+        finish("stop"),
+        "data: [DONE]\n\n".to_string(),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            ProviderEvent::TextDelta("Hel".into()),
+            ProviderEvent::TextDelta("lo".into()),
+            done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[test]
+fn interleaved_tool_calls_use_call_id_as_item_id() {
+    let stream = [
+        delta(json!({"tool_calls": [tool(0, Some("call_a"), Some("read"), "")]})),
+        delta(json!({"tool_calls": [tool(1, Some("call_b"), Some("write"), "{\"x\"")]})),
+        delta(json!({"tool_calls": [tool(0, None, None, "{\"p\":1}")]})),
+        delta(json!({"tool_calls": [tool(1, None, None, ":2}")]})),
+        finish("tool_calls"),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            started("call_a", "read"),
+            started("call_b", "write"),
+            args_delta("call_b", "{\"x\""),
+            args_delta("call_a", "{\"p\":1}"),
+            args_delta("call_b", ":2}"),
+            args_done("call_a", "{\"p\":1}"),
+            args_done("call_b", "{\"x\":2}"),
+            done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[test]
+fn first_fragment_may_carry_arguments() {
+    let stream = [
+        delta(json!({"tool_calls": [tool(0, Some("call_a"), Some("read"), "{}")]})),
+        finish("stop"),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            started("call_a", "read"),
+            args_delta("call_a", "{}"),
+            args_done("call_a", "{}"),
+            done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[test]
+fn separate_streams_reusing_index_zero_get_distinct_item_ids() {
+    let one = [
+        delta(json!({"tool_calls": [tool(0, Some("call_1"), Some("read"), "{}")]})),
+        finish("tool_calls"),
+    ]
+    .concat();
+    let two = [
+        delta(json!({"tool_calls": [tool(0, Some("call_2"), Some("read"), "{}")]})),
+        finish("tool_calls"),
+    ]
+    .concat();
+
+    let item_ids: Vec<_> = [decode(&one), decode(&two)]
+        .concat()
+        .into_iter()
+        .filter_map(|event| match event {
+            ProviderEvent::ToolCallStarted { item_id, .. } => Some(item_id),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(item_ids, vec!["call_1", "call_2"]);
+}
+
+#[test]
+fn length_finish_is_done_length_without_closing_calls() {
+    let stream = [
+        delta(json!({"tool_calls": [tool(0, Some("call_a"), Some("read"), "{\"p")]})),
+        finish("length"),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            started("call_a", "read"),
+            args_delta("call_a", "{\"p"),
+            done(StopReason::Length),
+        ]
+    );
+}
+
+#[test]
+fn unknown_finish_reason_closes_calls_then_other() {
+    let stream = [
+        delta(json!({"tool_calls": [tool(0, Some("call_a"), Some("read"), "{}")]})),
+        finish("content_filter"),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            started("call_a", "read"),
+            args_delta("call_a", "{}"),
+            args_done("call_a", "{}"),
+            done(StopReason::Other),
+        ]
+    );
+}
+
+#[test]
+fn done_sentinel_without_finish_reason_is_end_turn() {
+    let stream = [delta(json!({"content": "hi"})), "data: [DONE]\n\n".into()].concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            ProviderEvent::TextDelta("hi".into()),
+            done(StopReason::EndTurn)
+        ]
+    );
+}
+
+#[test]
+fn nothing_follows_done() {
+    let stream = [
+        finish("stop"),
+        "data: [DONE]\n\n".to_string(),
+        delta(json!({"content": "late"})),
+    ]
+    .concat();
+
+    assert_eq!(decode(&stream), vec![done(StopReason::EndTurn)]);
+}
+
+#[test]
+fn eof_without_finish_reason_or_done_is_an_error() {
+    let events = decode(&delta(json!({"content": "hi"})));
+
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0], ProviderEvent::TextDelta("hi".into()));
+    assert!(matches!(
+        events[1],
+        ProviderEvent::Error(ProviderError::Network { .. })
+    ));
+}
+
+#[test]
+fn eof_inside_a_frame_is_a_parse_error() {
+    let events = decode("data: {\"choices\":");
+
+    assert!(matches!(
+        events.as_slice(),
+        [ProviderEvent::Error(ProviderError::Parse(_))]
+    ));
+}
+
+#[test]
+fn error_chunk_is_an_api_error() {
+    let stream = sse(json!({"error": {"message": "rate limited", "code": 429}}));
+
+    assert_eq!(
+        decode(&stream),
+        vec![ProviderEvent::Error(ProviderError::Api {
+            message: "rate limited".into(),
+            status_code: None,
+            error_code: Some("429".into()),
+        })]
+    );
+}
+
+#[test]
+fn first_fragment_without_id_or_name_is_a_parse_error() {
+    for call in [
+        tool(0, None, Some("read"), "{}"),
+        tool(0, Some("call_a"), None, "{}"),
+    ] {
+        let events = decode(&delta(json!({"tool_calls": [call]})));
+
+        assert!(
+            matches!(
+                events.as_slice(),
+                [ProviderEvent::Error(ProviderError::Parse(_))]
+            ),
+            "{events:?}"
+        );
+    }
+}
+
+#[test]
+fn invalid_json_is_a_parse_error() {
+    let events = decode("data: {not json}\n\n");
+
+    assert!(matches!(
+        events.as_slice(),
+        [ProviderEvent::Error(ProviderError::Parse(_))]
+    ));
+}
+
+#[test]
+fn reasoning_usage_and_empty_choices_are_ignored() {
+    let stream = [
+        delta(json!({"reasoning_content": "thinking"})),
+        sse(json!({"choices": [], "usage": {"prompt_tokens": 1}})),
+        delta(json!({"content": null})),
+        delta(json!({"content": "ok"})),
+        finish("stop"),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            ProviderEvent::TextDelta("ok".into()),
+            done(StopReason::EndTurn)
+        ]
+    );
+}
+
+#[test]
+fn chunks_split_across_byte_boundaries_still_decode() {
+    let stream = [
+        delta(json!({"content": "héllo"})),
+        delta(json!({"tool_calls": [tool(0, Some("call_a"), Some("read"), "{}")]})),
+        finish("stop"),
+    ]
+    .concat();
+    let whole = decode(&stream);
+    let pieces: Vec<&[u8]> = stream.as_bytes().chunks(3).collect();
+
+    assert_eq!(decode_chunks(&pieces), whole);
+    assert_eq!(whole.last(), Some(&done(StopReason::EndTurn)));
+}
