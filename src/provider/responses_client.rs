@@ -135,11 +135,10 @@ impl ResponsesClient {
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
-        let responses_client = self.clone();
-        let request = responses_client.build_request(projection, settings);
+        let request = self.build_request(projection, settings);
 
         tracing::info!(
-            provider = self.policy.backend_label,
+            provider = self.policy.provider_label.to_lowercase(),
             endpoint = "responses",
             backend = self.policy.backend_label,
             model = %request.model,
@@ -147,10 +146,7 @@ impl ResponsesClient {
             self.policy.provider_label
         );
 
-        let response = match responses_client
-            .send_request(client, session_id, &request)
-            .await
-        {
+        let response = match self.send_request(client, session_id, &request).await {
             Ok(response) => response,
             Err(err) => {
                 return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]));
@@ -164,10 +160,11 @@ impl ResponsesClient {
                 http_errors::read_error_body_capped(response, http_errors::MAX_ERROR_BODY_BYTES)
                     .await;
             return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
-                responses_client.non_success_error(status, &headers, &body),
+                self.non_success_error(status, &headers, &body),
             )]));
         }
 
+        let responses_client = self.clone();
         Box::pin(async_stream::stream! {
             let mut decoder = SseDecoder::default();
             let mut bytes_stream = response.bytes_stream();
