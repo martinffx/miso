@@ -192,3 +192,38 @@ fn load_from_missing_file_creates_default_config() {
     );
     assert_eq!(config.mode, "code");
 }
+
+fn spinner_verbs_of(toml_str: &str) -> SpinnerVerbs {
+    toml::from_str::<Config>(toml_str).unwrap().spinner_verbs
+}
+
+#[test]
+fn spinner_verbs_true_or_missing_is_default() {
+    assert_eq!(
+        spinner_verbs_of("spinner_verbs = true"),
+        SpinnerVerbs::Default
+    );
+    assert_eq!(spinner_verbs_of(""), SpinnerVerbs::Default);
+    assert_eq!(Config::default().spinner_verbs, SpinnerVerbs::Default);
+}
+
+#[test]
+fn spinner_verbs_false_or_empty_list_is_off() {
+    assert_eq!(spinner_verbs_of("spinner_verbs = false"), SpinnerVerbs::Off);
+    assert_eq!(spinner_verbs_of("spinner_verbs = []"), SpinnerVerbs::Off);
+}
+
+#[test]
+fn spinner_verbs_list_is_custom() {
+    assert_eq!(
+        spinner_verbs_of(r#"spinner_verbs = ["Cooking", "Hyperspacing"]"#),
+        SpinnerVerbs::Custom(vec!["Cooking".into(), "Hyperspacing".into()])
+    );
+}
+
+#[test]
+fn spinner_verbs_number_fails_naming_the_key() {
+    let err = toml::from_str::<Config>("spinner_verbs = 3").unwrap_err();
+
+    assert!(err.to_string().contains("spinner_verbs"), "{err}");
+}
