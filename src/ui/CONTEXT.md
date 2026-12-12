@@ -32,7 +32,7 @@ The Store of the draft the user is writing: its text and cursor, the hint for a 
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, whether Verbose Mode is on, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -60,21 +60,12 @@ What the UI is showing and where keys go, derived from the Stores and never stor
 _Avoid_: Page, mode.
 
 **Viewed Agent**:
-The root or child whose Session Projection the UI currently displays. Selecting a child opens an alternate-screen inspector without changing the active runtime Session, runtime ownership, or execution.
+The root or child whose Session Projection the UI currently displays. Highlighting an Agent Row, or choosing a child in `/agents`, views it without changing runtime ownership or execution; the Composer then sends to the Viewed Agent.
 _Avoid_: Active Session, resumed child.
 
-**Agent Block**:
-A compact projection of one Subagent Run: status dot, colored name badge,
-assignment, and up to three content lines. A running block is live viewport
-content; a Delegated Result can enter Native Scrollback once stable. A running block's
-content lines show the child's recent call headers whatever the mode: Verbose Mode does not
-affect Agent Blocks.
-_Avoid_: Full transcript, runtime owner.
-
-**Foreground Agent**:
-A Subagent Run whose live Agent Block is visible in the root Viewport. Hiding the
-block changes presentation only; all Subagent Runs execute asynchronously.
-_Avoid_: Blocking execution, Viewed Agent.
+**Agent Row**:
+One line under the Status Bar for a running Subagent, or for the Viewed Agent once it has finished: status dot, colored name badge, assignment and latest activity. A Subagent that finishes while not viewed leaves the rows; Native Scrollback gets one line with its outcome.
+_Avoid_: Agent Block, Foreground Agent, task list.
 
 **Agent Reference**:
 An exact known `@name` in user-authored text naming an Agent Definition. It does not request a file read or launch a child; `@./name` forces a colliding File Reference.
@@ -93,12 +84,8 @@ The full-width rendered session block used to present a User Turn inside the Str
 _Avoid_: Bubble when the terminal rendering is not box-shaped.
 
 **ItemCard**:
-The rendered session grouping for one durable assistant Item. It always shows its header line; its body shows only in Verbose Mode. In Quiet, a run of identical calls shows as one line with a count.
+The rendered session grouping for one durable assistant Item, shown as header plus optional indented body lines.
 _Avoid_: Event card, because Event refers to a live runtime signal.
-
-**Verbose Mode**:
-The run-wide UI state in which each ItemCard and Delegated Result shows its body under its header line. Quiet, the default, shows only the header line, and a run of identical calls shows as one line with a count. Ctrl+O toggles it for the rest of the run, and lines already in Native Scrollback keep the mode they were drawn in.
-_Avoid_: Debug mode, expanded mode (Expanded belongs to the Checklist).
 
 **ItemKind**:
 The UI-only visual classification used to style an ItemCard, such as thinking, shell, search, read, write, or edit.
@@ -123,11 +110,11 @@ The accepted or unsaved (`Failed`) Composer submissions of the current Miso run,
 _Avoid_: Session history, transcript, command log.
 
 **Waiting Session**:
-A Session, the root or a Subagent Run, whose Session shows something waiting on the user (see **Prompt** in the Agent glossary). The UI queues Waiting Sessions in the order each first had something waiting and prompts for the first. It stays first while any of its decisions or replies is on its way, so a later Session's prompt never appears under a keystroke meant for an earlier one.
+A Session, the root or a Subagent, whose Session shows something waiting on the user (see **Prompt** in the Agent glossary). The UI queues Waiting Sessions in the order each first had something waiting and prompts for the first. It stays first while any of its decisions or replies is on its way, so a later Session's prompt never appears under a keystroke meant for an earlier one.
 _Avoid_: Approval owner, prompt queue entry.
 
 **Permission Prompt**:
-The panel that replaces the Composer while it is shown and shows a Waiting Session's calls awaiting approval, one tab per call. Each tab offers numbered options: run once, run and always allow (only when the call offers rules), and deny, each with an optional note that opens under its option. Pressing an option's number chooses it at once; a choice takes effect on its own and is sent as one command. When a command contains a literal tab, the prompt notes that tabs are shown as spaces; a command over 12 lines is clipped until `V` unfolds it. It has the keyboard while shown and closes any open picker; the Composer keeps its draft and returns with it when the prompt goes. Esc or Ctrl-C cancels the turn (a Subagent Run's calls are denied instead).
+The panel that replaces the Composer while it is shown and shows a Waiting Session's calls awaiting approval, one tab per call. Each tab offers numbered options: run once, run and always allow (only when the call offers rules), and deny, each with an optional note that opens under its option. Pressing an option's number chooses it at once; a choice takes effect on its own and is sent as one command. When a command contains a literal tab, the prompt notes that tabs are shown as spaces; a command over 12 lines is clipped until `V` unfolds it. It has the keyboard while shown and closes any open picker; the Composer keeps its draft and returns with it when the prompt goes. Esc or Ctrl-C cancels the turn (a Subagent's calls are denied instead).
 _Avoid_: Approval surface, approval overlay, approval page.
 
 **Question Prompt**:
@@ -150,23 +137,16 @@ _Avoid_: Editor, task tracker.
 
 **Checklist Full View**:
 The read-only view showing all Todos in saved order with wrapped descriptions.
-Ctrl+T switches between Focus and Full Views while the Composer keeps focus.
+Ctrl+T switches between Focus and Full Views; Page Up/Page Down page through the
+Full View while the Composer keeps focus.
 _Avoid_: Checklist navigation focus.
 
 **Activity Row**:
-The viewport-only line above the Composer that shows in-flight assistant activity while the spinner shows. The spinner runs through the whole Current Run, including while tools run and the next call starts, and hides only while an Approval or Question waits on the user's answer (an answer once sent no longer waits). The row reads a Spinner Verb or `working...`, then, once the Current Run has begun, its elapsed time and Turn Output (for example `Fermenting… (16s · ↓ 886 tokens)`). It also shows the exceptional state of the last Turn: `interrupted` or `error: …`. It hides again after the next submission.
+The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`, and the exceptional state of the last Turn: `interrupted` or `error: …`. It hides again after the next submission.
 _Avoid_: Thought content, status metadata.
 
-**Current Run**:
-The turns since the user last submitted work, or since subagent results woke an idle Session; what the Activity Row calls "the turn". A finished or interrupted Assistant Turn ends it, unless a user turn queued before that turn ended follows (a steer the next Assistant Turn answers): that user turn joins the run. Its start is the first of those turns: the submitted user turn, or the Assistant Turn that subagent results started. Steering joins the run without moving its start.
-_Avoid_: Last user turn, request.
-
-**Spinner Verb**:
-The word the Activity Row shows for a working turn, from the built-in list or the user's `spinner_verbs`, chosen once per Current Run. Off, the row says `working...`.
-_Avoid_: Loading text, status word.
-
 **Status Bar**:
-The one-line footer under the Composer. The active Model ID, the Git branch and the diff stat sit on the left; the Context Fill and Session Usage (see the Agent glossary) sit against the right edge, for example `openai/gpt-5   ⎇ main  (+3,-1)      72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42`. Those read the Context Fill in tokens with its share of the model's limit (coloured green, yellow from 50% and red from 80%), input and output tokens, cached tokens, and the cost (`+` after it when some of it is unknown). It leaves out the usage when the Session has none, the cost when nothing is known, and the percentage when the model's limit is unknown. In a narrow terminal it drops the diff stat and cached tokens, then the Model ID's leading provider path one segment at a time (`openrouter/amazon/ergo-1.0`, `amazon/ergo-1.0`, `ergo-1.0`), then the cost, token totals and branch, and last cuts the model's name with `…`; the Context Fill stays. It carries no interruption or error state. A picker replaces it while open.
+The one-line footer under the Composer that shows the active Model ID, the Git branch and the diff stat, then the Session Usage and Context Fill (see the Agent glossary), for example `Model: openai/gpt-5   ⎇ main  (+3,-1)  ↑12.3k ↓4.1k ⟳8.0k $0.42 37%`. Those read input, output and cached tokens, the cost (`+` after it when some of it is unknown) and the Context Fill. It leaves out the usage when the Session has none, the cost when nothing is known, and the Context Fill when the model's limit is unknown. It carries no interruption or error state. A picker replaces it while open.
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:
@@ -257,8 +237,9 @@ _Avoid_: Persistent settings screen, Agent control.
 
 - Once the Agent has disconnected nothing can answer a submission, so `/quit` exits locally. While it is connected, `/quit` exits the UI as soon as the Agent acknowledges it; the parent process then shuts the Agent down.
 
-- Running Agent Blocks appear above the Composer by default. `/agents` Space toggles the selected running child's visibility. Identity colors remain consistent across blocks, picker, inspector, and scrollback.
-- Child inspection reuses transcript rendering without a Composer. `/agents` or plain Down from an empty unlocked Composer that is not browsing Composer History opens the picker (Ctrl+N never does); Left/Right changes siblings and Esc restores the root. Ctrl-C targets the viewed child.
+- Agent Rows sit under the Status Bar, one per running Subagent; rows that do not fit collapse into "+N more" and stay reachable. Identity colors remain consistent across rows, picker, Viewed Agent and scrollback.
+- Plain Down from an empty unlocked Composer enters the Agent Rows, and highlighting a row views that child. With the Composer empty, Up and Down move between rows, and Up from the first row or Esc returns to the root. Composer History is root-only. `/agents` reaches finished children. Ctrl-C targets the Viewed Agent.
+- While viewing a child the Composer stays and sends to it: Steering while it runs, a resume once it has finished.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
 - Prompts keep immutable Session ownership. A prompt replaces the Composer and has the keyboard while shown; the Composer keeps its draft and gets the keyboard back when the prompt goes. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. A key the prompt does not bind is dropped, never typed into the Composer.
 
@@ -267,8 +248,9 @@ _Avoid_: Persistent settings screen, Agent control.
 - Pending submission and File Reference preparation count as active work for Ctrl-C. Show `Reading files...` during materialization, including preparation continuing after a Provider error.
 - Only Done User Blocks may enter Native Scrollback. An unaccepted User Block closes the stable prefix, so later lines cannot commit ahead of it. User-owned read Tool Items remain hidden.
 - The Viewport grows to fit uncommitted Rendered Session Lines, reserving space for the Composer, Checklist, Activity Row, Status Bar, and Mode Line. At terminal height it follows the newest lines without committing the hidden lines. It shrinks as content commits or is removed, retaining a one-row minimum Stream Section.
-- Checklist view is local UI state. Resume, clearing, and approval
-  start the Focus View. Neither view edits Todos or changes Composer
+- Checklist view and paging are local UI state. Resume, clearing, and approval
+  start the Focus View. Replacements reset paging;
+  unrelated Session changes preserve it. Neither view edits Todos or changes Composer
   typing, paste, arrow-key, or Esc behavior.
 
 ## Diagram
