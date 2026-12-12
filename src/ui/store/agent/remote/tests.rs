@@ -176,6 +176,8 @@ fn saved(model: &str, effort: Option<Effort>) -> Arc<ConfigState> {
         tool_limits: ToolLimits::default(),
         shell_rules: Vec::new(),
         read_roots: Vec::new(),
+        decision_model: None,
+        auto_approval: false,
     };
     Arc::new(ConfigState::new(
         saved,

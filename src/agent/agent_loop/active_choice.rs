@@ -220,7 +220,9 @@ impl<P> ActiveChoice<P> {
             | Setting::GitTimeout(_)
             | Setting::ToolLimit(..)
             | Setting::ShellRules(_)
-            | Setting::ReadRoots(_) => Change::Applied,
+            | Setting::ReadRoots(_)
+            | Setting::DecisionModel(_)
+            | Setting::AutoApproval(_) => Change::Applied,
         }
     }
 

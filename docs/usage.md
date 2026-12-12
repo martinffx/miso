@@ -438,6 +438,8 @@ mode = "code"
 theme = "catppuccin"
 log_level = "info"
 file_reference_git_timeout_ms = 2000
+decision_model = "openai/gpt-6-luna" # optional Model ID for automated approval review
+auto_approval = false            # default for new sessions; requires decision_model
 spinner_verbs = ["Cooking", "Hyperspacing"]  # see below
 
 [permissions]
@@ -483,6 +485,12 @@ naming `spinner_verbs`. Only `miso.toml` sets it; `/config` does not.
 Environment variables override scalar settings: `MISO_PROVIDER`, `MISO_MODEL`,
 `MISO_THEME`, `MISO_LOG_LEVEL`, `MISO_REASONING_EFFORT`. `RUST_LOG` overrides
 `log_level`.
+
+`decision_model` sets an optional `<provider>/<model>` Model ID used for
+automated approval review. `auto_approval` (default `false`) enables automated
+approval review as the default for new sessions; if `auto_approval = true` is
+set without `decision_model`, Miso logs a warning and leaves `auto_approval`
+disabled.
 
 ### Warnings and logs
 
@@ -541,7 +549,7 @@ four tabs. Each tab is a form of `field: value` rows over `miso.toml`.
 | --- | --- |
 | General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms` |
 | Model | provider (with its credential status), `model`, `reasoning_effort`, `mode` |
-| Permissions | `[permissions]` `shell` rules and `read_roots`, each with `+ Add` and `Remove` |
+| Permissions | `[permissions]` `shell` rules and `read_roots` (each with `+ Add` and `Remove`), `auto_approval`, `decision_model` |
 | Tools | the 24 `[tools.limits]` values |
 
 | Keys | Action |

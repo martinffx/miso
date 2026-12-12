@@ -346,6 +346,8 @@ pub struct Config {
     pub tools: ToolsConfig,
     pub agents: AgentsConfig,
     pub permissions: PermissionsConfig,
+    pub decision_model: Option<ModelId>,
+    pub auto_approval: bool,
     pub spinner_verbs: SpinnerVerbs,
     /// From the `[keybinds]` table, which `RawConfig` ignores: see `load_with_state_from_env`.
     pub keymap: crate::keymap::Keymap,
@@ -376,6 +378,10 @@ struct RawConfig {
     #[serde(default)]
     permissions: PermissionsConfig,
     #[serde(default)]
+    decision_model: Option<String>,
+    #[serde(default)]
+    auto_approval: bool,
+    #[serde(default)]
     spinner_verbs: spinner_verbs::RawSpinnerVerbs,
 }
 
@@ -387,6 +393,20 @@ impl TryFrom<RawConfig> for Config {
             Some(model) => resolve_model(raw.provider, ProviderKind::default(), model)?,
             None => default_model_for(raw.provider),
         };
+        let decision_model = raw
+            .decision_model
+            .as_deref()
+            .map(str::parse::<ModelId>)
+            .transpose()
+            .map_err(|err| err.to_string())?;
+        let auto_approval = if raw.auto_approval && decision_model.is_none() {
+            tracing::warn!(
+                "auto_approval is enabled without decision_model; disabling auto_approval"
+            );
+            false
+        } else {
+            raw.auto_approval
+        };
         Ok(Self {
             theme: raw.theme,
             log_level: raw.log_level,
@@ -397,6 +417,8 @@ impl TryFrom<RawConfig> for Config {
             tools: raw.tools,
             agents: raw.agents,
             permissions: raw.permissions,
+            decision_model,
+            auto_approval,
             spinner_verbs: raw.spinner_verbs.into(),
             keymap: crate::keymap::Keymap::default(),
         })
@@ -415,6 +437,8 @@ impl Default for Config {
             tools: ToolsConfig::default(),
             agents: AgentsConfig::default(),
             permissions: PermissionsConfig::default(),
+            decision_model: None,
+            auto_approval: false,
             spinner_verbs: SpinnerVerbs::default(),
             keymap: crate::keymap::Keymap::default(),
         }

@@ -215,6 +215,9 @@ pub fn set(doc: &str, setting: &Setting) -> Result<String, ConfigError> {
         }
         Setting::ShellRules(rules) => assign_in(root, &["permissions"], "shell", array(rules))?,
         Setting::ReadRoots(roots) => assign_in(root, &["permissions"], "read_roots", array(roots))?,
+        Setting::DecisionModel(Some(id)) => assign(root, "decision_model", id.to_string()),
+        Setting::DecisionModel(None) => remove_keeping_comments(&mut parsed, "decision_model"),
+        Setting::AutoApproval(enabled) => assign(root, "auto_approval", *enabled),
     }
     Ok(parsed.to_string())
 }

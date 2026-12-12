@@ -12,6 +12,8 @@ fn env_values_override_file_values_for_supported_scalar_settings() {
         tools: ToolsConfig::default(),
         agents: AgentsConfig::default(),
         permissions: PermissionsConfig::default(),
+        decision_model: None,
+        auto_approval: false,
         spinner_verbs: SpinnerVerbs::default(),
         keymap: crate::keymap::Keymap::default(),
     };

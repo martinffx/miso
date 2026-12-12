@@ -26,6 +26,8 @@ pub enum SettingKey {
     ToolLimit(ToolLimit),
     ShellRules,
     ReadRoots,
+    DecisionModel,
+    AutoApproval,
 }
 
 /// One field of `ToolLimits`, in the order the Config Panel groups them.
@@ -100,6 +102,8 @@ impl std::fmt::Display for SettingKey {
             Self::ToolLimit(limit) => return write!(f, "tools.limits.{}", limit.as_str()),
             Self::ShellRules => "permissions.shell",
             Self::ReadRoots => "permissions.read_roots",
+            Self::DecisionModel => "decision_model",
+            Self::AutoApproval => "auto_approval",
         })
     }
 }
@@ -135,6 +139,8 @@ pub enum Setting {
     ShellRules(Vec<String>),
     /// `[permissions] read_roots`, saved whole.
     ReadRoots(Vec<String>),
+    DecisionModel(Option<ModelId>),
+    AutoApproval(bool),
 }
 
 impl Setting {
@@ -150,6 +156,8 @@ impl Setting {
             Self::ToolLimit(limit, _) => SettingKey::ToolLimit(*limit),
             Self::ShellRules(_) => SettingKey::ShellRules,
             Self::ReadRoots(_) => SettingKey::ReadRoots,
+            Self::DecisionModel(_) => SettingKey::DecisionModel,
+            Self::AutoApproval(_) => SettingKey::AutoApproval,
         }
     }
 }
@@ -167,6 +175,8 @@ pub struct SavedDefaults {
     pub tool_limits: ToolLimits,
     pub shell_rules: Vec<String>,
     pub read_roots: Vec<String>,
+    pub decision_model: Option<ModelId>,
+    pub auto_approval: bool,
 }
 
 impl SavedDefaults {
@@ -208,6 +218,11 @@ impl SavedDefaults {
             .and_then(|tools| tools.get("limits"))
             .and_then(|limits| limits.clone().try_into().ok())
             .unwrap_or_default();
+        let decision_model = text("decision_model").and_then(|raw| raw.parse::<ModelId>().ok());
+        let auto_approval = table
+            .get("auto_approval")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
         Self {
             theme: text("theme").unwrap_or_default().to_owned(),
             model,
@@ -221,6 +236,8 @@ impl SavedDefaults {
             tool_limits,
             shell_rules: strings("shell"),
             read_roots: strings("read_roots"),
+            decision_model,
+            auto_approval,
         }
     }
 }
@@ -316,6 +333,8 @@ impl ConfigState {
             tool_limits: ToolLimits::default(),
             shell_rules: Vec::new(),
             read_roots: Vec::new(),
+            decision_model: None,
+            auto_approval: false,
         };
         Self::new(saved, env_locks, path)
     }
@@ -448,6 +467,10 @@ mod wire_tests {
             Setting::ToolLimit(ToolLimit::ReadLines, nz),
             Setting::ShellRules(vec!["ls *".into()]),
             Setting::ReadRoots(vec!["/tmp".into()]),
+            Setting::DecisionModel(Some(super::super::default_model())),
+            Setting::DecisionModel(None),
+            Setting::AutoApproval(true),
+            Setting::AutoApproval(false),
         ] {
             round_trip(setting);
         }
