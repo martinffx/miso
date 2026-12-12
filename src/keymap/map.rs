@@ -192,10 +192,6 @@ mod tests {
         text.parse().unwrap_or_else(|e| panic!("{text}: {e}"))
     }
 
-    fn seq(text: &str) -> Sequence {
-        Sequence::new(text.split(' ').map(chord).collect()).expect("1..=4 chords")
-    }
-
     fn resolve(map: &Keymap, keys: &str) -> Resolution {
         let mut pending = Vec::new();
         let mut last = Resolution::Unbound;
@@ -206,11 +202,13 @@ mod tests {
         last
     }
 
-    fn keymap(bindings: &[(&str, Action)]) -> Keymap {
-        Keymap {
-            leader: Some(chord("ctrl+x")),
-            bindings: bindings.iter().map(|(s, a)| (seq(s), *a)).collect(),
-        }
+    /// The keymap `Keymap::parse` builds from `[keybinds]` entries of action ID and keys.
+    fn keymap(entries: &[(&str, &str)]) -> Keymap {
+        let table: toml::Table = entries
+            .iter()
+            .map(|(id, keys)| ((*id).to_owned(), toml::Value::String((*keys).to_owned())))
+            .collect();
+        Keymap::parse(Some(&table)).unwrap_or_else(|e| panic!("{e}"))
     }
 
     #[test]
@@ -265,8 +263,18 @@ mod tests {
     #[test]
     fn every_default_binding_is_built_and_every_command_is_bound() {
         let map = Keymap::default();
-        let expected: usize = Action::all().map(|a| a.default_keys().len()).sum();
-        assert_eq!(map.bindings.len(), expected);
+        let leader = "ctrl+x ";
+        for action in Action::all() {
+            assert!(
+                map.keys_for(action).is_some(),
+                "{} has no keys",
+                action.id()
+            );
+            for keys in action.default_keys() {
+                let keys = keys.replace("<leader>", leader);
+                assert_eq!(resolve(&map, &keys), Resolution::Bound(action), "{keys}");
+            }
+        }
         for command in commands() {
             assert!(map.keys_for(Action::Command(command.id)).is_some());
         }
@@ -288,7 +296,10 @@ mod tests {
             map.keys_for(Action::Newline).map(ToString::to_string),
             Some("shift+enter".into())
         );
-        assert_eq!(keymap(&[]).keys_for(Action::Submit), None);
+        assert_eq!(
+            keymap(&[("composer.submit", "none")]).keys_for(Action::Submit),
+            None
+        );
     }
 
     #[test]
@@ -321,26 +332,27 @@ mod tests {
     #[test]
     fn a_group_is_labelled_by_the_shared_namespace_or_its_size() {
         let map = keymap(&[
-            ("ctrl+x t a", Action::Edit(EditCommand::CursorLeft)),
-            ("ctrl+x t b", Action::Edit(EditCommand::CursorRight)),
-            ("ctrl+x u a", Action::Edit(EditCommand::WordBack)),
-            ("ctrl+x u b", Action::Submit),
-            ("ctrl+x u c", Action::Cancel),
-            ("ctrl+x v", Action::Newline),
+            ("leader", "none"),
+            ("picker.commands", "ctrl+x t a"),
+            ("picker.help", "ctrl+x t b"),
+            ("composer.cycle_mode", "ctrl+x u a"),
+            ("checklist.toggle", "ctrl+x u b"),
+            ("picker.files", "ctrl+x u c"),
+            ("composer.newline", "ctrl+x v"),
         ]);
         assert_eq!(
             map.continuations(&[chord("ctrl+x")]),
             vec![
-                (chord("t"), Entry::Group("+editor.cursor".into())),
-                (chord("u"), Entry::Group("+3".into())),
                 (chord("v"), Entry::Action("Insert a newline")),
+                (chord("u"), Entry::Group("+3".into())),
+                (chord("t"), Entry::Group("+picker".into())),
             ]
         );
         assert_eq!(
             map.continuations(&[chord("ctrl+x"), chord("t")]),
             vec![
-                (chord("a"), Entry::Action("Move the cursor left")),
-                (chord("b"), Entry::Action("Move the cursor right")),
+                (chord("a"), Entry::Action("Open the command picker")),
+                (chord("b"), Entry::Action("Open the help picker")),
             ]
         );
         assert_eq!(map.continuations(&[chord("z")]), vec![]);

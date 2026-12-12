@@ -447,6 +447,7 @@ mod tests {
 
     #[test]
     fn the_first_failing_entry_is_reported() {
+        // toml tables iterate in key (alphabetical) order, so the first failure is the alphabetically first.
         assert_eq!(
             error("\"command.nope\" = \"a\"\n\"command.model\" = \"ctl+m\""),
             r#"keybinds."command.model": unknown key "ctl+m""#
