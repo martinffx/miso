@@ -14,8 +14,9 @@ use super::assistant_deciders::header;
 use super::decider::Decided;
 use super::event::{SessionEvent, item_id};
 use super::{
-    Approver, AssistantTurn, AssistantTurnUpdateError, Item, ItemId, Session, ToolItem,
-    ToolItemOrigin, ToolItemStatus, ToolItemUpdateError, ToolKind, ToolLifecycle, UserMessage,
+    Approver, AssistantTurn, AssistantTurnUpdateError, Item, ItemId, ReviewReason, Session,
+    ToolItem, ToolItemOrigin, ToolItemStatus, ToolItemUpdateError, ToolKind, ToolLifecycle,
+    UserMessage,
 };
 
 /// The event that upserts `tool` where it stands in `turn` (its predecessor is `after`).
@@ -121,6 +122,27 @@ impl Session {
     ) -> Result<Decided<()>, ToolItemUpdateError> {
         self.change_provider_tool(id, |tool| {
             Ok(with_lifecycle(tool, tool.lifecycle.approved(by)?))
+        })
+    }
+
+    /// Moves a waiting provider tool call from `Manual` to `Reviewing`.
+    pub fn begin_review(&self, id: ItemId) -> Result<Decided<()>, ToolItemUpdateError> {
+        self.change_provider_tool(id, |tool| {
+            Ok(with_lifecycle(tool, tool.lifecycle.begin_review()?))
+        })
+    }
+
+    /// Escalates a `Reviewing` provider tool call to the user with `reason`.
+    pub fn escalate_review(
+        &self,
+        id: ItemId,
+        reason: ReviewReason,
+    ) -> Result<Decided<()>, ToolItemUpdateError> {
+        self.change_provider_tool(id, |tool| {
+            Ok(with_lifecycle(
+                tool,
+                tool.lifecycle.escalate_review(reason)?,
+            ))
         })
     }
 

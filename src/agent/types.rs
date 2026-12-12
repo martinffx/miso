@@ -68,7 +68,10 @@ pub use assistant_turn::{
 };
 
 pub(crate) use tool_item::ToolItemOrigin;
-pub use tool_item::{Approver, ToolItem, ToolItemStatus, ToolItemUpdateError, ToolKind};
+pub use tool_item::{
+    Approver, GateReview, ReviewReason, ReviewReasonError, ToolItem, ToolItemStatus,
+    ToolItemUpdateError, ToolKind,
+};
 pub(crate) use tool_lifecycle::ToolLifecycle;
 pub(crate) use turn_header::TurnHeader;
 
@@ -316,12 +319,22 @@ impl Session {
             .unwrap_or_default()
     }
 
-    /// The calls waiting on the user's approval, in call order. Empty until the response is
-    /// complete and every call in it has been prepared.
-    pub fn awaiting_approvals(&self) -> Vec<&ToolItem> {
+    /// All calls awaiting an approval decision (whether `Manual`, `Reviewing`, or `Escalated`), in
+    /// call order. Empty until the response is complete and every call in it has been prepared.
+    pub fn gated_calls(&self) -> Vec<&ToolItem> {
         self.answerable_tools()
             .into_iter()
             .filter(|tool| tool.status() == ToolItemStatus::AwaitingApproval)
+            .collect()
+    }
+
+    /// The calls waiting on the user's approval (the Prompt), in call order. Excludes calls
+    /// currently under automated Review (`GateReview::Reviewing`). Empty until the response is
+    /// complete and every call in it has been prepared.
+    pub fn awaiting_approvals(&self) -> Vec<&ToolItem> {
+        self.gated_calls()
+            .into_iter()
+            .filter(|tool| !tool.is_reviewing())
             .collect()
     }
 

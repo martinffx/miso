@@ -5,7 +5,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::ApprovalNote;
-use super::tool_item::{Approver, ToolItemLifecycle, ToolItemStatus, ToolItemUpdateError};
+use super::tool_item::{
+    Approver, GateReview, ReviewReason, ToolItemLifecycle, ToolItemStatus, ToolItemUpdateError,
+};
 
 /// The states of a question call. The request lives in the item's `input`, which the call
 /// already carries, so it is not stored twice. `Answered` and `Withdrawn` hold the result the
@@ -133,6 +135,13 @@ impl ToolLifecycle {
         }
     }
 
+    pub(super) fn review(&self) -> Option<&GateReview> {
+        match self {
+            Self::Exec(lifecycle) => lifecycle.review(),
+            Self::Question(_) => None,
+        }
+    }
+
     /// Whether the result agrees with the lifecycle that produced it.
     pub(super) fn result_agrees(&self) -> bool {
         match self {
@@ -172,6 +181,17 @@ impl ToolLifecycle {
 
     pub(super) fn approved(&self, by: Approver) -> Result<Self, ToolItemUpdateError> {
         self.exec()?.approved(by).map(Self::Exec)
+    }
+
+    pub(super) fn begin_review(&self) -> Result<Self, ToolItemUpdateError> {
+        self.exec()?.begin_review().map(Self::Exec)
+    }
+
+    pub(super) fn escalate_review(
+        &self,
+        reason: ReviewReason,
+    ) -> Result<Self, ToolItemUpdateError> {
+        self.exec()?.escalate_review(reason).map(Self::Exec)
     }
 
     pub(super) fn started(&self) -> Result<Self, ToolItemUpdateError> {
