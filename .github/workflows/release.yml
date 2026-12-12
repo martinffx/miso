@@ -77,7 +77,7 @@ jobs:
           tar -czf "$asset" -C "target/$TARGET/release" miso
           shasum -a 256 "$asset" > "$asset.sha256"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: miso-${{ matrix.target }}
           path: miso-${{ matrix.target }}.tar.gz*
@@ -93,7 +93,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
