@@ -18,6 +18,7 @@ use super::components::picker::Picker;
 use super::components::question_prompt::QuestionPrompt;
 use super::components::stream_section::Stream;
 use super::components::todos::Checklist;
+use super::components::which_key::WhichKey;
 use super::layout::{self, Layout, LayoutInputs, Measure, PickerFooter};
 use super::terminal::MisoTerminal;
 use super::types::{Id, RealmApp};
@@ -30,6 +31,8 @@ pub(super) struct Measured {
     pub prompt_wanted: Option<u16>,
     /// The open picker, which takes the Status Bar's place.
     pub picker: Option<PickerFooter>,
+    /// The Which-key popup takes the Status Bar's place, with no picker open.
+    pub which_key: bool,
 }
 
 /// Where each prompt is mounted.
@@ -90,12 +93,23 @@ pub(super) fn measure(
     let stream_lines = rows_of::<Stream>(app, Id::Stream, width);
     let prompt_wanted = prompt_rows(app, screen.prompt, width);
     let picker = picker_footer(app, width, screen.modal_picker);
+    // A picker and a Pending Prefix never meet; if they do, the picker wins.
+    let which_key_rows = if picker.is_some() {
+        0
+    } else {
+        rows_of::<WhichKey>(app, Id::WhichKey, width)
+    };
+    let which_key = which_key_rows > 0;
+    let footer = picker.or(which_key.then_some(PickerFooter {
+        modal: false,
+        body_rows: which_key_rows,
+    }));
     let inputs = LayoutInputs {
         terminal_height: height,
         composer_lines: rows_of::<Composer>(app, Id::Composer, width),
         stream_lines,
         activity_visible: rows_of::<ActivityRow>(app, Id::ActivityRow, width) > 0,
-        picker,
+        picker: footer,
         todo_rows: rows_of::<Checklist>(app, Id::Checklist, width),
         prompt_rows: prompt_wanted,
     };
@@ -107,6 +121,7 @@ pub(super) fn measure(
         layout,
         prompt_wanted,
         picker,
+        which_key,
     }
 }
 
@@ -124,7 +139,7 @@ pub(super) fn view<T: MisoTerminal>(
     }
     let (_, height) = size;
     let measured = measure(app, screen, size);
-    let (metrics, picker) = (measured.layout, measured.picker);
+    let (metrics, picker, which_key) = (measured.layout, measured.picker, measured.which_key);
     let prompt_wanted = measured.prompt_wanted.unwrap_or(0);
     let prompt_rows = prompt_wanted.min(layout::PROMPT_MAX_HEIGHT);
     let modal_shown = picker.is_some_and(|picker| picker.modal);
@@ -174,6 +189,8 @@ pub(super) fn view<T: MisoTerminal>(
         }
         if picker.is_some() {
             app.view(&Id::Picker, frame, areas.status);
+        } else if which_key {
+            app.view(&Id::WhichKey, frame, areas.status);
         } else {
             app.view(&Id::StatusBar, frame, areas.status);
         }

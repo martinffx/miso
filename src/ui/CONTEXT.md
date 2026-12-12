@@ -129,6 +129,14 @@ _Avoid_: Combo, shortcut.
 The key that begins grouped Key Sequences, `ctrl+x` by default. A binding written `<leader>` stands for it, and it can be turned off.
 _Avoid_: Prefix key, modifier key.
 
+**Pending Prefix**:
+The Chords of a Key Sequence pressed so far, while the UI waits for the next key.
+_Avoid_: Partial binding, leader state.
+
+**Which-key**:
+The popup that shows while a Pending Prefix waits, in the Status Bar's place: each key that can come next with what it does (`key  description`), or the label of a group of longer sequences (`key  +label`). It opens at once and has no timeout; it closes when the sequence completes or is cancelled.
+_Avoid_: Key hints, cheat sheet.
+
 **Waiting Session**:
 A Session, the root or a Subagent, whose Session shows something waiting on the user (see **Prompt** in the Agent glossary). The UI queues Waiting Sessions in the order each first had something waiting and prompts for the first. It stays first while any of its decisions or replies is on its way, so a later Session's prompt never appears under a keystroke meant for an earlier one.
 _Avoid_: Approval owner, prompt queue entry.
