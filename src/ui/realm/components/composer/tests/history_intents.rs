@@ -159,17 +159,58 @@ fn modified_arrows_do_not_recall_history() {
     }
 }
 
+/// A Composer over a root with two running children, `first` launched before `second`.
+fn composer_with_children() -> (
+    Composer,
+    [uuid::Uuid; 2],
+    crate::ui::store::test_support::LiveFixture,
+) {
+    use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
+    let mut fixture = LiveFixture::new();
+    let mut store = fixture.store();
+    let first = child_with_outcome(fixture.live.session(), "first-agent", None);
+    let second = child_with_outcome(fixture.live.session(), "second-agent", None);
+    publish_child(&mut fixture, &mut store, first.clone());
+    publish_child(&mut fixture, &mut store, second.clone());
+    let composer = Composer::over(store, ComposerStore::new(Arc::default()));
+    (composer, [first.id(), second.id()], fixture)
+}
+
+fn viewed(composer: &Composer) -> Option<uuid::Uuid> {
+    composer.ui.borrow().select(crate::ui::store::ui::inspected)
+}
+
 #[test]
-fn only_plain_down_on_an_empty_draft_opens_the_agents_picker() {
+fn only_plain_down_on_an_empty_draft_views_the_first_agent_row() {
+    let (mut composer, [first, _], _fixture) = composer_with_children();
+
+    assert_eq!(composer.on(&ctrl_key(Key::Char('n'))), None);
+    assert_eq!(viewed(&composer), None);
+    assert_eq!(composer.on(&key(Key::Down)), None);
+    assert_eq!(viewed(&composer), Some(first));
+    assert_eq!(composer.ui.borrow().select(picker_open), None);
+}
+
+#[test]
+fn down_with_a_recalled_entry_still_steps_history() {
+    let (mut composer, _, _fixture) = composer_with_children();
+    remember(&composer, "earlier");
+    composer.on(&key(Key::Up));
+    assert_eq!(draft(&composer), "earlier");
+
+    assert_eq!(composer.on(&key(Key::Down)), None);
+
+    assert_eq!(draft(&composer), "");
+    assert_eq!(viewed(&composer), None);
+}
+
+#[test]
+fn down_on_an_empty_draft_without_children_does_nothing_and_opens_no_picker() {
     let mut composer = Composer::detached();
 
     assert_eq!(composer.on(&key(Key::Down)), None);
-    assert_eq!(
-        composer.ui.borrow().select(picker_open),
-        Some(PickerKind::Agents)
-    );
-    composer.ui.borrow_mut().dispatch(UiAction::ClosePicker);
-    assert_eq!(composer.on(&ctrl_key(Key::Char('n'))), None);
+
+    assert_eq!(viewed(&composer), None);
     assert_eq!(composer.ui.borrow().select(picker_open), None);
 }
 

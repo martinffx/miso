@@ -399,20 +399,6 @@ fn inspector_props_ignore_the_tick_for_a_settled_child_and_keep_it_for_a_running
     assert!(!at_0.same(&at_2), "a running child's title pulses");
 }
 
-#[test]
-fn a_sibling_wraps_around_launch_order_in_both_directions() {
-    let mut world = World::new();
-    let (first, second) = (world.child("first-agent"), world.child("second-agent"));
-    world.publish(first.clone());
-    world.publish(second.clone());
-    let agent = world.agent.borrow();
-
-    assert_eq!(sibling(agent.state(), first.id(), true), Some(second.id()));
-    assert_eq!(sibling(agent.state(), second.id(), true), Some(first.id()));
-    assert_eq!(sibling(agent.state(), first.id(), false), Some(second.id()));
-    assert_eq!(sibling(agent.state(), uuid::Uuid::new_v4(), true), None);
-}
-
 // -- picker items ---------------------------------------------------------
 
 #[test]
