@@ -1,0 +1,310 @@
+{
+  "feature": "agent-rows",
+  "spec": "docs/specs/2026-12-12-agent-rows/design.md",
+  "goal": "Running Subagents show as one-line Agent Rows under the Status Bar; Down/Up into and between them views the highlighted child; a finished one leaves a one-line scrollback outcome.",
+  "preserved_behavior": [
+    "Composer History Up/Down is unchanged when an entry is recalled or the draft is not empty",
+    "Root output during inspection is held and committed once on return (src/ui/realm/terminal.rs:369)",
+    "Only Accepted Delegated Results join the stable prefix (src/ui/views/projection/commit.rs DelegatedResult arm)",
+    "/agents lists every child and Enter views it; Ctrl-C while viewing stops the child; Esc returns to the root",
+    "A prompt band keeps the keys over any base"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Agent Rows",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Reshape Agent Blocks into one-line Agent Rows",
+          "depends_on": [],
+          "inputs": [
+            "design.md Architecture and US-1, US-3",
+            "Current blocks view and its per-child projection cache: src/ui/views/agent_blocks.rs:100-219",
+            "header() one-line dot, pulse, badge, label, outcome: src/ui/views/agent_header.rs:119-216",
+            "Launch order: children_in_launch_order, src/ui/store/agent/children.rs:151"
+          ],
+          "description": "Add pure agent_rows(state, viewed) -> Vec<ChildId> in src/ui/realm/agents.rs: children in launch order filtered to those with no outcome or equal to viewed; it is the single source for drawing, Composer Down and inspector stepping. Rename the agent_blocks view and component to agent_rows (git mv). Each row is the existing header() plus the child's last activity line, truncated to width. Keep the per-child projection cache keyed on the child Session's sameness and width, with the tick in props only while the child runs (ADR-0013: no walks in selectors). Highlight the row equal to the UI Store's inspected; window the rows so the highlighted row is always shown, with '+N more' for the rest. The row count it is given comes from layout (T2); until then keep the current placement. Fix every reference to the old names so the build compiles.",
+          "files": {
+            "reuse": [
+              "src/ui/views/agent_header.rs",
+              "src/ui/store/agent/children.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/views/agent_blocks.rs -> src/ui/views/agent_rows.rs (git mv)",
+              "src/ui/realm/components/agent_blocks.rs -> src/ui/realm/components/agent_rows.rs (git mv)",
+              "src/ui/realm/agents.rs",
+              "src/ui/views.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/components.rs",
+              "src/ui/realm/run/build.rs",
+              "src/ui/views/tool_progress.rs",
+              "src/ui/realm/run/tests.rs",
+              "src/ui/realm/run/tests/fixtures.rs",
+              "src/ui/realm/run/tests/rendering.rs",
+              "src/ui/realm/run/tests/remote_transport.rs",
+              "src/ui/realm/run/tests/agent_blocks.rs -> src/ui/realm/run/tests/agent_rows.rs (git mv)",
+              "src/ui/realm/agents/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "agent_rows",
+              "requirement": "One ordered list of rows that drawing and Up/Down navigation agree on (US-1, US-2, US-3)",
+              "consumers": [
+                "AgentRows component",
+                "Composer recall (T4)",
+                "AgentInspector stepping (T4)"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/agents.rs",
+              "gains": "agent_rows",
+              "why_here": "It already holds the child selectors the picker and inspector use; three components read it, so it cannot be local to one"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "agent_rows: children in launch order",
+              "agent_rows: a settled-but-undelivered child that is not viewed has no row",
+              "agent_rows: a viewed child that finishes keeps its index",
+              "agent_rows: a finished child opened from /agents sits at its launch position",
+              "view: a row truncates to width and shows dot, badge, assignment, latest activity",
+              "view: the inspected child's row is highlighted",
+              "view: '+N more' windows the rows so the highlighted row is shown",
+              "view: an unchanged child is not reprojected"
+            ],
+            "acceptance": [
+              "Each running child draws as exactly one line",
+              "No reference to AgentBlocks remains",
+              "cargo test --locked --lib ui passes"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Place the rows band in the root layout and remove the visibility toggle",
+          "depends_on": ["T1"],
+          "inputs": [
+            "Current agents budget and two-pass layout: src/ui/realm/layout.rs:90-198",
+            "Picker takes the Status Bar slot: src/ui/realm/layout.rs:165-198, src/ui/realm/app.rs:173-180",
+            "Hidden children: src/ui/store/ui.rs:93,159,283-292,336; src/ui/realm/agents.rs:124,156; src/ui/realm/components/picker/modal.rs:22,174,306"
+          ],
+          "description": "Footer order: Composer, then Status Bar (or a picker in its slot), then Agent Rows, then Mode Line. Keep the two-pass order: the prompt gets its rows first; rows get min(terminal_height/3, available - prompt - MIN_STREAM_HEIGHT) and shrink into '+N more' before the Mode Line or Status Bar give way. Remove the half-screen agents budget. app.rs measures and draws AgentRows in its new area. Delete the visibility toggle: UiState.hidden_children, UiAction::ToggleChildHidden, its ForgetChildren reset, the hidden_children selector, toggle_hidden, the Agents Space arm, AgentInputs.hidden and agent_inputs(), the ui parameter of picker_items and the 'Space toggle' hint. Space in the Agents picker then filters the list like any character.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/layout.rs",
+              "src/ui/realm/layout/tests.rs",
+              "src/ui/realm/app.rs",
+              "src/ui/realm/components/agent_rows.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/store/ui/tests.rs",
+              "src/ui/realm/agents.rs",
+              "src/ui/realm/agents/tests.rs",
+              "src/ui/realm/components/picker/modal.rs",
+              "src/ui/realm/components/picker/tests/modal.rs",
+              "src/ui/realm/run/tests/agent_rows.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/layout.rs",
+              "gains": "the rows band and its cap",
+              "why_here": "Layout owns every band's placement and height; the half-screen agents budget it replaces lives here"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "layout: rows sit between Status Bar and Mode Line",
+              "layout: rows sit below a picker in the Status Bar slot",
+              "layout: rows are capped at a third of the height and give way before the Status Bar in a short terminal",
+              "layout: prompt_fills_frame still holds with rows present (rewrite layout/tests.rs:58,80)",
+              "picker: no Space hint; Space in the Agents picker filters the list",
+              "run: two running children give two rows below the Status Bar and nothing above the Composer"
+            ],
+            "acceptance": [
+              "No hidden_children or ToggleChildHidden remains",
+              "cargo test --locked --lib ui passes"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Keep the Status Bar and rows under the inspector",
+          "depends_on": ["T2"],
+          "inputs": [
+            "Inspector base drawing: src/ui/realm/app.rs:120-122,186-202",
+            "Screen derivation (no change needed): src/ui/store/screen.rs",
+            "Approval-while-inspecting test: src/ui/realm/run/tests/child_inspector.rs:106-125"
+          ],
+          "description": "Add pure inspector_areas(height, footer_rows, prompt_rows) in layout.rs: footer (Status Bar, rows, Mode Line) first, then a prompt band capped at half the remainder, and the transcript keeps at least one row. view_inspector uses it and draws the Status Bar and AgentRows; no Composer. The alternate screen and holding of root output are unchanged.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/terminal.rs",
+              "src/ui/store/screen.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/layout.rs",
+              "src/ui/realm/layout/tests.rs",
+              "src/ui/realm/app.rs",
+              "src/ui/realm/run/tests/child_inspector.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "inspector_areas",
+              "requirement": "Status Bar and rows pinned while viewing without starving the transcript (US-2)",
+              "consumers": ["app.rs view_inspector"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/app.rs",
+              "gains": "the footer under the inspector",
+              "why_here": "app.rs is the App view that draws each base"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "inspector_areas: footer first, prompt at most half the remainder, transcript at least one row",
+              "child_inspector: while viewing, the Status Bar and rows show and the Composer does not",
+              "child_inspector: a child approval on an 8-row screen shows above the footer"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib ui passes"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Navigate the rows from the Composer and the inspector",
+          "depends_on": ["T1", "T3"],
+          "inputs": [
+            "Composer recall and history step: src/ui/realm/components/composer.rs:73,295-350",
+            "Inspector keys, hint and scroll: src/ui/realm/components/inspector.rs:16,53-87,126-141",
+            "sibling and InspectorMsg Up/Down: src/ui/realm/agents.rs:46-62,107"
+          ],
+          "description": "Composer recall: Down with nothing recalled on an empty draft dispatches Inspect(Some(first agent_rows entry)) when there is one, else does nothing; it no longer opens the Agents picker. Rename HistoryStep::Newer's agents_shortcut and fix the recall doc comment. Inspector: Up/Down step through agent_rows; Up from the first row dispatches Inspect(None); Down on the last stays. Remove Left/Right, sibling, the scroll reset on Left/Right, InspectorMsg::Up and Down with their update arms and tests. PgUp/PgDn/Home/End still scroll. HINT reads '↑↓ agents · PgUp/PgDn scroll · Esc back'.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/agents.rs agent_rows"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/composer/tests/history_intents.rs",
+              "src/ui/realm/components/composer/tests/pickers.rs",
+              "src/ui/realm/components/inspector.rs",
+              "src/ui/realm/components/inspector/tests.rs",
+              "src/ui/realm/agents.rs",
+              "src/ui/realm/agents/tests.rs",
+              "src/ui/realm/run/tests/child_inspector.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/components/inspector.rs",
+              "gains": "row stepping (net shrink after removing siblings and arrow scroll)",
+              "why_here": "The inspector owns the keys while viewing"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "composer: Down on an empty draft with running children views the first row",
+              "composer: Down with a recalled entry still steps history",
+              "composer: Down with no children does nothing and opens no picker",
+              "inspector: Down/Up step rows; Up from the first row returns to the root",
+              "inspector: PgUp scrolls; Left/Right do nothing",
+              "child_inspector: rewrite the Left/Right case (:100-105) as Up/Down",
+              "run: a viewed child finishes and its row stays until leaving, then is gone",
+              "run: Esc restores the Composer with its draft"
+            ],
+            "acceptance": [
+              "No sibling or InspectorMsg::Up/Down remains",
+              "composer.rs does not grow",
+              "cargo test --locked --lib ui passes"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Render a Delegated Result as one scrollback line",
+          "depends_on": [],
+          "inputs": [
+            "final_lines: src/ui/views/agent_header.rs:222; only caller src/ui/views/projection/commit.rs:419",
+            "Tests pinning the old body: src/ui/realm/run/tests/scrollback_resize.rs:90-107,160,265; src/ui/views/projection/tests/skill_and_todo_receipts.rs:203-206"
+          ],
+          "description": "final_lines becomes a single header() line: dot coloured by outcome, badge, assignment, outcome label. Remove imports it no longer needs. The Accepted gate in commit.rs is unchanged.",
+          "files": {
+            "reuse": [
+              "src/ui/views/projection/commit.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/views/agent_header.rs",
+              "src/ui/realm/run/tests/scrollback_resize.rs",
+              "src/ui/views/projection/tests/skill_and_todo_receipts.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "scrollback_resize: search for header text instead of 'REVIEW', including the 16-column fallback",
+              "skill_and_todo_receipts: the result body no longer appears in the root",
+              "an accepted Delegated Result commits exactly one line"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib ui passes"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Bring docs in line with Agent Rows",
+          "depends_on": ["T1", "T2", "T3", "T4", "T5"],
+          "inputs": [
+            "Uncommitted glossary edits from the grill session (src/ui/CONTEXT.md, src/agent/CONTEXT.md, CONTEXT.md)",
+            "docs/ui-architecture.md:26,49",
+            ".agent/skills/miso-development/references/ui-components.md:17,24"
+          ],
+          "description": "Trim the spec-2 sentences out of this change: the Composer sending to the Viewed Agent, steering and resuming a Subagent (src/ui/CONTEXT.md Viewed Agent and the 'While viewing a child the Composer stays' rule; src/agent/CONTEXT.md Subagent steering/resume clauses and rules). Keep them for spec 2. Viewed Agent: highlighting an Agent Row views it; no Composer while viewing. Mode Line: the bottom row, below the Status Bar and any Agent Rows. Replace agent_blocks_props and 'hidden' references in the architecture guide and the ui-components reference.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/CONTEXT.md",
+              "src/agent/CONTEXT.md",
+              "docs/ui-architecture.md",
+              ".agent/skills/miso-development/references/ui-components.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "No glossary entry describes steering, resuming or a Composer while viewing a child",
+              "grep finds no agent_blocks, Agent Block, Foreground Agent or hidden-children references outside _Avoid_ lines",
+              "make lint and make test pass on the default build and with --features daemon"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

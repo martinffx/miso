@@ -8,12 +8,12 @@ This context defines the language for the Agent-owned session model: durable ses
 A startup-loaded name, description, prompt, optional identity color, and settings overrides used to launch a child. YAML frontmatter can supply the name; otherwise the filename supplies it. Built-in `general` inherits the delegating agent's settings.
 _Avoid_: Session, live configuration.
 
-**Subagent Run**:
-One child Session executing one assignment, with a durable outcome and inspectable history. It cannot delegate or resume execution after recovery.
-_Avoid_: Parent Session, background shell task.
+**Subagent**:
+A child Session launched by a Delegating Session, with inspectable history. It runs until a turn ends with no Steering pending, then finishes and delivers a Delegated Result. The user or the Delegating Session's model can steer it while it runs, resume it with a new prompt once it has finished, failed, been cancelled or been interrupted, and stop it. Each finish delivers its own Delegated Result. It cannot delegate.
+_Avoid_: Subagent Run, Parent Session, background shell task.
 
 **Delegating Session**:
-The root Session that launched a Subagent Run. This relationship is distinct from compaction's Parent Session.
+The root Session that launched a Subagent. This relationship is distinct from compaction's Parent Session.
 _Avoid_: Parent Session when referring to delegation ownership.
 
 **Todo**:
@@ -65,7 +65,7 @@ The tokens and cost of one Provider Call. Its cost is Billed (the Provider charg
 _Avoid_: Call stats, call metrics.
 
 **Session Usage**:
-A Session's running totals of Call Usage, including the usage of Subagent Runs it has received, and the Context Fill of its last call. A Subagent Run's usage counts toward its Delegating Session's totals.
+A Session's running totals of Call Usage, including the usage of Subagents it has received, and the Context Fill of its last call. A Subagent's usage counts toward its Delegating Session's totals.
 _Avoid_: Session cost, usage stats.
 
 **Turn Output**:
@@ -73,7 +73,7 @@ One Assistant Turn's output tokens, exact for finished Provider Calls and estima
 _Avoid_: Turn Usage (Usage means tokens plus cost).
 
 **Context Fill**:
-The last root Provider Call's prompt against the model's input limit, or its tokens against the context window when no input limit is known, as a percentage. A Subagent Run's calls never move it.
+The last root Provider Call's prompt against the model's input limit, or its tokens against the context window when no input limit is known, as a percentage. A Subagent's calls never move it.
 _Avoid_: Context usage, context size.
 
 **Model Catalog**:
@@ -182,7 +182,7 @@ The lexical check that a Shell Call naming a path outside the Workspace Root alw
 An extra directory from `[permissions] read_roots` in the config. The `read` tool may open files there, and a Shell Call may name paths there only when every segment is a file-reading Default Permission. Nothing there can be written or run without a prompt.
 
 **Session Rules**:
-The Permission Rules stored on the root Session and read live by every Subagent Run of that Delegating Session. They are added by explicit "don't ask again" choices or `/permissions`, and the user can remove them; Config and Default Permissions are read-only. Only the root loop writes them, through Deciders that refuse a Delegated Session.
+The Permission Rules stored on the root Session and read live by every Subagent of that Delegating Session. They are added by explicit "don't ask again" choices or `/permissions`, and the user can remove them; Config and Default Permissions are read-only. Only the root loop writes them, through Deciders that refuse a Delegated Session.
 _Avoid_: Remembered approvals, per-agent rules.
 
 **Tool Answer**:
@@ -278,11 +278,12 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 
 ## Operational Rules
 
-- Subagent Runs inherit a launch-time settings snapshot and constrained tools, with fresh context and a non-human assignment. They share tool admission with the root but cannot delegate or use the interactive `question` tool. The exception is shell Permission Rules: a Subagent Run reads its Delegating Session's Session Rules live, so a rule added or removed applies to its next Shell Call.
+- Subagents inherit a launch-time settings snapshot and constrained tools, with fresh context and an assignment from the Delegating Session. They share tool admission with the root but cannot delegate or use the interactive `question` tool. The exception is shell Permission Rules: a Subagent reads its Delegating Session's Session Rules live, so a rule added or removed applies to its next Shell Call.
 - A child's Session Log is written before the Delegating Session receives its receipt, so a root never holds a child id with no stored Session behind it. Child identity deduplicates delivery of a Delegated Result Turn into the Delegating Session; attribution remains distinct from human Steering and System Context.
 - Completion means normal execution termination, not assignment success. Failure, cancellation, and interruption retain incomplete response text when available.
-- Completed and failed runs wake an idle root or enter at its next safe call boundary. Cancellation suppresses automatic continuation, including queued results, until explicit user input. Pre-acceptance failures retain pending delivery without automatic retry loops.
-- Recovery reconciles child results, marks unfinished children interrupted, and never resumes their execution. `/clear` (New Session) and shutdown drain outgoing children; late outcomes retain their original Delegating Session.
+- Input to a running Subagent, from the user or the Delegating Session's model, is Steering; input to a finished one resumes it with a new turn in the same Session. Only running Subagents count toward the concurrent Subagent limit, so a resume past the limit is refused. A Delegated Result carries the user's messages to that Subagent since its last Delegated Result.
+- Completed and failed Subagents wake an idle root or enter at its next safe call boundary. Cancellation suppresses automatic continuation, including queued results, until explicit user input. Pre-acceptance failures retain pending delivery without automatic retry loops.
+- Recovery reconciles child results and marks unfinished children interrupted; it never continues them on its own, but a later prompt resumes them. `/clear` (New Session) and shutdown drain outgoing children; late outcomes retain their original Delegating Session.
 - A Session owns its current Checklist. The `todo` tool replaces the whole list;
   the Agent records the accepted replacement with the successful Tool result in
   one Session update. Failed, cancelled, and interrupted outcomes preserve the list.
