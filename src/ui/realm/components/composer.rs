@@ -13,11 +13,11 @@ use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::agent::{awaiting, composer_free, mode};
 use crate::ui::store::turn::SessionTurnMemo;
-use crate::ui::store::ui::PickerKind;
 use crate::ui::store::ui::{
-    ActiveTheme, PickerKey, PickerRequest, UiAction, keymap, modal_picker_open, picker_open,
-    picker_opens,
+    ActiveTheme, PickerKey, PickerRequest, UiAction, keymap, modal_picker_open, pending,
+    picker_open, picker_opens,
 };
+use crate::ui::store::ui::{Pending, PickerKind};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
@@ -153,9 +153,16 @@ impl Composer {
         self.ui.borrow().select(keymap)
     }
 
-    /// What `key` does on its own, as a single Chord.
-    fn resolve(&self, key: &KeyEvent) -> Resolution {
-        self.keymap().resolve(&[], Chord::from(key))
+    /// What `key` does after the `pending` chords.
+    fn resolve(&self, pending: &[Chord], key: &KeyEvent) -> Resolution {
+        self.keymap().resolve(pending, Chord::from(key))
+    }
+
+    /// Stops waiting for the rest of a Key Sequence, if it was.
+    fn clear_pending(&self) {
+        if self.ui.borrow().select(pending).is_some() {
+            self.ui.borrow_mut().dispatch(UiAction::ClearPending);
+        }
     }
 
     /// Runs the built-in command `id` as the Command Picker would: its pure-UI built-ins open
@@ -329,7 +336,7 @@ impl Composer {
 
     /// The history step for a key that moves the cursor up or down off the draft's edge.
     fn history_step(&self, key: &KeyEvent) -> Option<HistoryStep> {
-        match self.resolve(key) {
+        match self.resolve(&[], key) {
             Resolution::Bound(Action::Edit(EditCommand::CursorUp)) => self
                 .editor
                 .is_at_vertical_edge(-1)
@@ -502,7 +509,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         let modal = self.ui.borrow().select(modal_picker_open);
         if self.locked() {
             if let Some(key) = ev.as_keyboard() {
-                match self.resolve(key) {
+                match self.resolve(&[], key) {
                     Resolution::Bound(Action::Interrupt) => self.interrupt(InterruptSource::Esc),
                     Resolution::Bound(Action::Cancel) => self.interrupt(InterruptSource::CtrlC),
                     _ => {}
@@ -512,6 +519,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         }
 
         if let Event::Paste(text) = ev {
+            self.clear_pending();
             // The Command Picker reads its query from one typed token and a Modal hides the
             // Composer, so a paste there would be misread or land unseen. The File Reference
             // picker reads whatever was typed after its `@`, so a paste is its query.
@@ -540,16 +548,35 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             }
             _ => {}
         }
-        if let Some(step) = self.history_step(key) {
+        let pending = self.ui.borrow().select(pending);
+        // A key that continues a Key Sequence is neither history nor typing.
+        let continuing = pending.is_some();
+        let chords = pending.as_ref().map_or(&[][..], Pending::chords);
+        if continuing && key.code == Key::Esc && key.modifiers == KeyModifiers::NONE {
+            self.clear_pending();
+            return None;
+        }
+        if !continuing && let Some(step) = self.history_step(key) {
             self.recall(step);
             return None;
         }
-        let resolution = self.resolve(key);
+        let resolution = self.resolve(chords, key);
+        if resolution == Resolution::Prefix {
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::KeyPending(Chord::from(key)));
+            return None;
+        }
+        self.clear_pending();
+        if continuing && resolution == Resolution::Unbound {
+            return None;
+        }
         // What the key edits: a bound edit or newline, or typing. An opener key not taken below
-        // is typed too.
+        // is typed too, unless it ended a sequence: there its last key is not text.
         let edit = match resolution {
             Resolution::Bound(Action::Edit(command)) => Some(EditAction::from(command)),
             Resolution::Bound(Action::Newline) => Some(EditAction::Newline),
+            Resolution::Bound(Action::OpenPicker(_)) if continuing => None,
             Resolution::Unbound | Resolution::Bound(Action::OpenPicker(_)) => {
                 EditAction::typed(key)
             }
@@ -573,13 +600,26 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         }
         // An opener whose guard fails leaves the key to be typed, below.
         match resolution {
-            Resolution::Bound(Action::OpenPicker(OpenerKind::Commands)) if self.open_commands() => {
+            // The guards keep a typed `/`, `?` or `@` text; a sequence types none of them.
+            Resolution::Bound(Action::OpenPicker(OpenerKind::Help)) if continuing => {
+                self.ui
+                    .borrow_mut()
+                    .dispatch(UiAction::OpenPicker(PickerRequest::Help));
                 return None;
             }
-            Resolution::Bound(Action::OpenPicker(OpenerKind::Help)) if self.open_help() => {
+            Resolution::Bound(Action::OpenPicker(OpenerKind::Commands))
+                if !continuing && self.open_commands() =>
+            {
                 return None;
             }
-            Resolution::Bound(Action::OpenPicker(OpenerKind::Files)) if self.open_files() => {
+            Resolution::Bound(Action::OpenPicker(OpenerKind::Help))
+                if !continuing && self.open_help() =>
+            {
+                return None;
+            }
+            Resolution::Bound(Action::OpenPicker(OpenerKind::Files))
+                if !continuing && self.open_files() =>
+            {
                 return None;
             }
             _ => {}
@@ -597,8 +637,8 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             Resolution::Bound(Action::CycleMode) => self.cycle_mode(),
             Resolution::Bound(Action::Command(id)) => self.run_command(id),
             Resolution::Bound(Action::ChecklistToggle) => self.toggle_checklist(),
-            // A key that was not an edit (see above) or an opener that typed instead; a
-            // sequence waits on T7.
+            // A key that was not an edit (see above), an opener that typed instead, or a
+            // Prefix, which returned above.
             Resolution::Bound(_) | Resolution::Prefix | Resolution::Unbound => {}
         }
         None

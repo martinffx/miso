@@ -259,6 +259,8 @@ pub(super) fn shown_prompt(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) -> 
     dispatch_turn(ui, TurnAction::PromptShown(now));
     if moved.closes_picker {
         close_picker(ui);
+        // The prompt owns the keys, so a half-pressed sequence has nothing to finish.
+        ui.borrow_mut().dispatch(UiAction::ClearPending);
     }
     if moved.collapses_checklist {
         collapse_checklist(ui);

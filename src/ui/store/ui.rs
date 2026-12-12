@@ -5,7 +5,7 @@
 
 use crate::agent::protocol::ProviderStatus;
 use crate::config::SpinnerVerbs;
-use crate::keymap::Keymap;
+use crate::keymap::{Chord, Keymap};
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
 use crate::ui::views::agent_header::TickReprojectionMemo;
@@ -52,6 +52,17 @@ impl Default for ActiveTheme {
     }
 }
 
+/// The chords of a Key Sequence pressed so far, which the Composer is waiting to finish. Never
+/// empty: no chords pressed is no `Pending`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pending(Vec<Chord>);
+
+impl Pending {
+    pub(crate) fn chords(&self) -> &[Chord] {
+        &self.0
+    }
+}
+
 /// What the UI Store knows.
 #[derive(Debug, Clone)]
 pub(crate) struct UiState {
@@ -95,6 +106,8 @@ pub(crate) struct UiState {
     pub picker: PickerRequests,
     /// The user's key bindings, set once at startup.
     pub keymap: Arc<Keymap>,
+    /// The start of a Key Sequence the Composer is waiting to see finished.
+    pub pending: Option<Pending>,
 }
 
 impl Default for UiState {
@@ -119,6 +132,7 @@ impl Default for UiState {
             permissions_opens: 0,
             picker: PickerRequests::default(),
             keymap: Arc::new(Keymap::default()),
+            pending: None,
         }
     }
 }
@@ -152,6 +166,10 @@ pub(crate) enum UiAction {
     Theme(Box<ActiveTheme>),
     /// These are the user's key bindings.
     Keymap(Arc<Keymap>),
+    /// The key pressed continues the pending Key Sequence, or begins one.
+    KeyPending(Chord),
+    /// No Key Sequence is pending.
+    ClearPending,
     /// The inspector shows this child, or is closed.
     Inspect(Option<Uuid>),
     /// A new Session has no child to inspect.
@@ -278,6 +296,18 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             ..state
         },
         UiAction::Keymap(keymap) => UiState { keymap, ..state },
+        UiAction::KeyPending(chord) => {
+            let mut chords = state.pending.map(|pending| pending.0).unwrap_or_default();
+            chords.push(chord);
+            UiState {
+                pending: Some(Pending(chords)),
+                ..state
+            }
+        }
+        UiAction::ClearPending => UiState {
+            pending: None,
+            ..state
+        },
         UiAction::Inspect(inspected) => UiState { inspected, ..state },
         UiAction::ForgetChildren => UiState {
             inspected: None,
@@ -324,6 +354,11 @@ pub(crate) fn theme(state: &UiState) -> UiTheme {
 /// Selector: the user's key bindings.
 pub(crate) fn keymap(state: &UiState) -> Arc<Keymap> {
     state.keymap.clone()
+}
+
+/// Selector: the Key Sequence the Composer is waiting to see finished, if any.
+pub(crate) fn pending(state: &UiState) -> Option<Pending> {
+    state.pending.clone()
 }
 
 /// Selector: the Exit Confirmation is open at `now` and `draft` is the draft it was armed on, so
