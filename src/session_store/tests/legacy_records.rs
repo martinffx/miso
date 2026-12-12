@@ -71,7 +71,19 @@ fn a_log_seeded_with_a_streaming_turn_holding_a_tool_checkpoint_reads_back() {
     );
 
     seed_record(&store, &record);
-    assert_eq!(store.read(record.id()).unwrap(), record);
+    let read = store.read(record.id()).unwrap();
+    assert_eq!(
+        read.session.durable_value().unwrap(),
+        record.session.durable_value().unwrap()
+    );
+    // A log holds no live state, so the live half of the Session is the written one's.
+    assert_eq!(
+        StoredSession {
+            session: record.session.clone(),
+            ..read
+        },
+        record
+    );
 }
 
 #[test]

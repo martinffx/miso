@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::agent::types::TurnId;
 use crate::provider::types::{MicroUsd, TokenCounts};
 
 /// What one Provider Call cost, and how well that is known.
@@ -70,6 +71,50 @@ impl SessionUsage {
 
     fn add_cost(&mut self, cost: MicroUsd) {
         self.cost = MicroUsd(self.cost.0.saturating_add(cost.0));
+    }
+}
+
+/// One Assistant Turn's output tokens: exact for the Provider Calls that finished, estimated from
+/// the text streamed by the one still streaming (four bytes a token).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnOutput {
+    turn_id: Option<TurnId>,
+    recorded: u64,
+    streamed_bytes: u64,
+}
+
+impl TurnOutput {
+    /// A fresh tally for `turn_id`.
+    pub fn start(turn_id: TurnId) -> Self {
+        Self {
+            turn_id: Some(turn_id),
+            ..Self::default()
+        }
+    }
+
+    /// The turn this tally belongs to; `None` before any turn started.
+    pub fn turn_id(&self) -> Option<TurnId> {
+        self.turn_id
+    }
+
+    /// Adds streamed text of `bytes` bytes to the estimate.
+    pub fn stream(&mut self, bytes: usize) {
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        self.streamed_bytes = self.streamed_bytes.saturating_add(bytes);
+    }
+
+    /// Adds a finished call's exact `output` tokens and drops the estimate it replaces.
+    pub fn record(&mut self, output: u64) {
+        self.recorded = self.recorded.saturating_add(output);
+        self.streamed_bytes = 0;
+    }
+
+    /// The turn's output tokens when this tally is `turn_id`'s, else `None`.
+    pub fn tokens_for(&self, turn_id: TurnId) -> Option<u64> {
+        (self.turn_id == Some(turn_id)).then(|| {
+            self.recorded
+                .saturating_add(self.streamed_bytes.div_ceil(4))
+        })
     }
 }
 
@@ -198,5 +243,47 @@ mod tests {
 
         assert!(!recorded.is_empty());
         assert!(!absorbed.is_empty());
+    }
+
+    #[test]
+    fn turn_output_streams_records_and_resets() {
+        let turn = TurnId::new_v4();
+        let mut tally = TurnOutput::start(turn);
+        assert_eq!(tally.tokens_for(turn), Some(0));
+
+        tally.stream(10);
+        tally.stream(2);
+        assert_eq!(tally.tokens_for(turn), Some(3));
+
+        tally.record(7);
+        assert_eq!(tally.tokens_for(turn), Some(7));
+        tally.stream(5);
+        tally.record(1);
+        assert_eq!(tally.tokens_for(turn), Some(8));
+
+        let next = TurnId::new_v4();
+        tally = TurnOutput::start(next);
+        assert_eq!(tally.turn_id(), Some(next));
+        assert_eq!(tally.tokens_for(next), Some(0));
+    }
+
+    #[test]
+    fn turn_output_is_none_for_another_turn() {
+        let tally = TurnOutput::start(TurnId::new_v4());
+
+        assert_eq!(tally.tokens_for(TurnId::new_v4()), None);
+        assert_eq!(TurnOutput::default().tokens_for(TurnId::new_v4()), None);
+    }
+
+    #[test]
+    fn turn_output_saturates() {
+        let turn = TurnId::new_v4();
+        let mut tally = TurnOutput::start(turn);
+        tally.record(u64::MAX);
+        tally.record(1);
+        tally.stream(usize::MAX);
+        tally.stream(usize::MAX);
+
+        assert_eq!(tally.tokens_for(turn), Some(u64::MAX));
     }
 }
