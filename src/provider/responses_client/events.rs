@@ -1,5 +1,5 @@
 use super::ResponsesBackendPolicy;
-use super::errors::error_body_preview;
+use crate::provider::http_errors::error_body_preview;
 use crate::provider::sse::SseDecoder;
 use crate::provider::types::{
     MicroUsd, ProviderError, ProviderEvent, ProviderReasoningItem, ProviderUsage, StopReason,

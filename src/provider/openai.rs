@@ -7,6 +7,7 @@ use crate::auth::SecretValue;
 use crate::auth::openai_oauth;
 #[cfg(test)]
 use crate::prompt::SystemContext;
+use crate::provider::http_errors;
 use crate::provider::responses_client::{self, ResponsesBackendPolicy, ResponsesClient};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{CallScope, ProviderError, ProviderEvent};
@@ -34,7 +35,7 @@ const CHATGPT_MODEL_NOT_FOUND: &str =
 const CODEX_DEFAULT_INSTRUCTIONS: &str = "You are a helpful assistant.";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
-const MAX_ERROR_BODY_BYTES: usize = responses_client::MAX_ERROR_BODY_BYTES;
+const MAX_ERROR_BODY_BYTES: usize = http_errors::MAX_ERROR_BODY_BYTES;
 const SAFE_RESPONSE_HEADERS: &[&str] = &[
     "retry-after",
     "x-ratelimit-limit-requests",
@@ -491,7 +492,7 @@ fn non_success_error(status: StatusCode, headers: &HeaderMap, body: &str) -> Pro
 }
 
 async fn read_error_body_capped(response: Response, max_bytes: usize) -> String {
-    responses_client::read_error_body_capped(response, max_bytes).await
+    http_errors::read_error_body_capped(response, max_bytes).await
 }
 
 #[cfg(test)]

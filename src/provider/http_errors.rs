@@ -1,4 +1,5 @@
-use super::ResponsesBackendPolicy;
+//! HTTP error mapping shared by every provider endpoint client.
+
 use crate::provider::types::ProviderError;
 use reqwest::header::HeaderMap;
 use reqwest::{Response, StatusCode};
@@ -21,7 +22,10 @@ const SAFE_RESPONSE_HEADERS: &[&str] = &[
 pub(crate) const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 pub(crate) fn non_success_error(
-    policy: &ResponsesBackendPolicy,
+    provider_label: &str,
+    backend_label: &str,
+    endpoint_name: &str,
+    model_not_found: Option<&str>,
     status: StatusCode,
     headers: &HeaderMap,
     body: &str,
@@ -33,14 +37,15 @@ pub(crate) fn non_success_error(
         status = %status,
         safe_headers = ?collect_safe_headers(headers),
         body_preview = body_preview.as_deref().unwrap_or(""),
-        provider = policy.provider_label,
-        backend = policy.backend_label,
-        "Responses request failed"
+        provider = provider_label,
+        backend = backend_label,
+        endpoint = endpoint_name,
+        "provider request failed"
     );
 
-    let message = match (policy.model_not_found, error_code.as_deref()) {
+    let message = match (model_not_found, error_code.as_deref()) {
         (Some(message), Some("model_not_found")) => message.to_string(),
-        (_, code) => user_facing_error_message(policy.provider_label, status, code),
+        (_, code) => user_facing_error_message(provider_label, endpoint_name, status, code),
     };
 
     ProviderError::Api {
@@ -75,18 +80,19 @@ fn extract_error_message_and_code(body: &str) -> (Option<String>, Option<String>
 
 fn user_facing_error_message(
     provider_label: &str,
+    endpoint_name: &str,
     status: StatusCode,
     error_code: Option<&str>,
 ) -> String {
     match error_code {
-        Some(code) => format!("{provider_label} Responses request failed: {status} [{code}]"),
-        None => format!("{provider_label} Responses request failed: {status}"),
+        Some(code) => format!("{provider_label} {endpoint_name} request failed: {status} [{code}]"),
+        None => format!("{provider_label} {endpoint_name} request failed: {status}"),
     }
 }
 
-/// Visible to sibling modules (`events`) which log a preview of the raw SSE
+/// Visible to sibling modules (e.g. the SSE event parser) which log a preview of the raw SSE
 /// payload alongside parse errors/traces.
-pub(super) fn error_body_preview(body: &str) -> Option<String> {
+pub(crate) fn error_body_preview(body: &str) -> Option<String> {
     let compact = body.split_whitespace().collect::<Vec<_>>().join(" ");
     if compact.is_empty() {
         return None;
@@ -145,4 +151,31 @@ pub(crate) async fn read_error_body_capped(mut response: Response, max_bytes: us
     }
 
     String::from_utf8_lossy(&body).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_success_error_names_the_endpoint() {
+        let err = non_success_error(
+            "Cloudflare",
+            "Gateway",
+            "Chat Completions",
+            StatusCode::BAD_GATEWAY,
+            &HeaderMap::new(),
+            r#"{"error":{"code":"upstream"}}"#,
+        );
+
+        assert_eq!(
+            err,
+            ProviderError::Api {
+                message: "Cloudflare Chat Completions request failed: 502 Bad Gateway [upstream]"
+                    .to_string(),
+                status_code: Some(502),
+                error_code: Some("upstream".to_string()),
+            }
+        );
+    }
 }
