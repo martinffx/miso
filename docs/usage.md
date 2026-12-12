@@ -1,7 +1,7 @@
 # Miso usage
 
 Miso is alpha. Any `0.x` release may change configuration keys, keybindings, or
-the session format; see [CHANGELOG.md](../CHANGELOG.md).
+the session format; see the [release notes](https://github.com/martinffx/miso/releases).
 
 - [Using Miso](#using-miso)
   - [Keys and commands](#keys-and-commands)

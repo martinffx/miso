@@ -3,7 +3,7 @@
 A minimal, keyboard-first coding agent for the terminal.
 
 > **Alpha.** Miso is under active development. Any `0.x` release may break
-> configuration, saved sessions, or CLI flags. See [CHANGELOG.md](CHANGELOG.md).
+> configuration, saved sessions, or CLI flags. See the [release notes](https://github.com/martinffx/miso/releases).
 
 ## Principles
 
@@ -143,12 +143,12 @@ project's language: [root](CONTEXT.md), [agent](src/agent/CONTEXT.md),
 
 ## Releasing
 
-Commits follow [Conventional Commits](https://www.conventionalcommits.org). On every
-push to `main`, [release-plz](https://release-plz.dev) opens or updates a release PR
-that bumps the version and writes `CHANGELOG.md`. A breaking change (`feat!:`) bumps
-the minor version while Miso is `0.x`. Merging the PR tags `vX.Y.Z`, and
-[cargo-dist](https://opensource.axo.dev/cargo-dist/) builds the binaries and
-publishes the GitHub Release.
+Commits follow [Conventional Commits](https://www.conventionalcommits.org). Every
+push to `main` replaces the draft [GitHub Release](https://github.com/martinffx/miso/releases)
+with the next version, notes from the commit messages and the binaries attached
+(`scripts/release.sh`). A breaking change (`feat!:`) or `feat` bumps the minor
+version while Miso is `0.x`; anything else bumps the patch. Publishing the draft
+tags `vX.Y.Z`.
 
 ## License
 
