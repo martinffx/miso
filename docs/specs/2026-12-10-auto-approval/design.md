@@ -30,7 +30,7 @@
 - **US-1 (must)** As a user, I want a Shell Call that would prompt me to be judged by the Decision
   Model when Auto Approval is on, so I'm interrupted less.
   - Given Auto Approval is on, when a call would prompt, then no Permission Prompt shows while it
-    is Reviewing, its tool row shows "reviewing…", and the footer shows Auto Approval is on.
+    is Reviewing, its tool row shows "reviewing…", and the Mode Line shows Auto Approval is on.
   - Given a Reviewing call, when the Decision Model approves, then the call runs and renders like
     any approved call.
   - Given a Reviewing call, when the Decision Model denies, then the call settles Denied, the
@@ -47,10 +47,11 @@
     with a warning. Given a `decision_model` whose provider has no credentials, `/auto` is
     refused with that reason.
   - Given calls waiting on the user that were never reviewed, when Auto Approval turns on, then
-    each starts a review. Escalated calls stay with the user.
-  - Given Reviewing calls, when Auto Approval turns off, then their reviews stop and they escalate.
-  - Given a Subagent Run, when the root's toggle changes, then the child's next prompting call
-    follows the new value.
+    each (in the root and in Subagent Runs) starts a review. Escalated calls stay with the user.
+  - Given Reviewing calls, when Auto Approval turns off, then all reviews (in the root and in
+    Subagent Runs) stop and escalate.
+  - Given a Subagent Run, when the root's toggle changes, then the child stops any active review
+    immediately on turn-off and follows the new value on waiting and future prompting calls.
   - Given a resumed Session, then its toggle is what it was when saved.
 - **US-3 (must)** As a user, I want a call under review to behave like a call waiting on me for
   interrupts and recovery, so review never grants authority on its own.
@@ -115,7 +116,7 @@
 | One-shot model call | `Provider::stream`, `PromptProjection`, `CallSettings`, `ProviderPool` in the loop | reuse | judge a call (US-1) |
 | Config | `Config.model: ModelId`; `SettingKey` / `Setting` (`src/config/settings.rs`) | new: `decision_model`, `auto_approval` | unset model disables (US-2, US-4) |
 | Toggle across subagents | Session Rules on `SessionKind::Root`, read live through a watch (`rule_watch.rs`, `LoopRules`) | modify: root holds the toggle; children watch it | per-Session, subagents follow (US-2) |
-| Client surface | slash registry (`src/command/registry.rs`), footer (`footer.rs:84`), Permission Prompt | new: `Action::SetAutoApproval`, `/auto`, badge; modify prompt | toggle, visible escalation (US-1, US-2) |
+| Client surface | slash registry (`src/command/registry.rs`), Mode Line (`views/footer.rs:75-86`, `views/mode_line.rs`, `components/mode_line.rs`), Permission Prompt | new: `Action::SetAutoApproval`, `/auto`, badge; modify prompt | toggle, visible escalation (US-1, US-2) |
 | Recovery | recovery deciders never restore authority | reuse unchanged: waiting calls, Reviewing or not, end `Unanswered` | crash safety (US-3) |
 | Workspace Guard | `evaluate` returns `Prompt { offer: [] }` | reuse unchanged | guarded calls reviewed (US-1) |
 
@@ -146,18 +147,21 @@ These are recorded here; the owning `CONTEXT.md` files are updated during implem
 
 1. The scheduler emits `Prepared` for a gated call; `prepare_provider_tool` records it as
    `AwaitingApproval { gate, review: Manual }`, unchanged otherwise.
-2. Once the response is complete and the loop is Idle, the top of each loop iteration (guarded by
-   the Session `same` check) does, in order:
+2. Once the response is complete and the loop is Idle, `drive_loop` tracks `last_review_session`
+   (compared by `Same`) and, whenever `state.call.stage() == CallStage::Idle` and the Session
+   changed, runs:
    - `recheck` over `gated_calls()`, so a Permission Rule clears a call whatever its review state;
    - if Auto Approval is on, `begin_review` (Manual → Reviewing) for every remaining `Manual` call;
-   - `Reviews::sync`, which starts a review for each Reviewing call that has none and aborts
-     reviews whose call is no longer Reviewing.
+   - `Reviews::sync`, which runs after those transitions whenever the Session changed (including
+     when `gated_calls()` becomes empty after a user decision, rule clear, or interrupt) to start a
+     review for each Reviewing call that has none and abort reviews whose call is no longer
+     Reviewing, then updates `last_review_session`.
 3. The review task resolves the Decision Model's provider, then streams it once under a 30 s
    timeout and parses the reply into a `Ruling`; any error or the timeout is `Escalate`.
 4. Outcomes come back as `(ItemId, ticket, Ruling)` on one `select!` arm guarded by
    `stage == Idle`, so no decision is applied while a response streams. The arm calls
-   `agent_loop/review_outcomes.rs`, which drops the outcome unless its ticket is current and the
-   call is still Reviewing, then:
+   `agent_loop/review_outcomes.rs`, which drops the outcome unless Auto Approval is still on, its
+   ticket is current, and the call is still Reviewing, then:
    - `Approve` → `decide_with(Ruling::Approve(Approver::Model))`.
    - `Deny(reason)` → `decide_with(Ruling::Deny(Denial::Model(reason)))`.
    - `Escalate(reason)` → the `escalate_review` decider; the call joins the Prompt.
@@ -173,10 +177,13 @@ One job: turn a waiting call into a Ruling.
   (plus any queued steering, labelled as such) and the assistant text since it, each bounded.
   Tool outputs are never included. In a Subagent Run the latest User Turn is the model-written
   assignment, not the user's request; this gap is accepted and recorded in ADR-0016.
-- **`Ruling::parse(&str) -> Ruling`**, pure, at the untrusted seam. It accepts only the reply
-  contract in API Design; anything else is `Escalate("unreadable ruling")`. The reason is
-  trimmed and bounded to 500 characters, and an empty reason on Deny or Escalate is replaced by
-  `"no reason given"`.
+- **`Ruling::parse(&str) -> Ruling`**, pure, at the untrusted seam. It trims surrounding
+  whitespace and accepts only the strict JSON object in API Design (`#[serde(deny_unknown_fields)]`,
+  no markdown code fences or trailing text); anything else is `Escalate("unreadable ruling")`.
+  `reason` is optional on `approve` (ignored if present); on `deny` and `escalate`, a missing or
+  whitespace-only `reason` becomes `"no reason given"`, and reasons over 500 Unicode scalar values
+  (`chars`) are truncated to 500 chars via `ReviewReason::from_model_text`. `ReviewReason::parse` /
+  `TryFrom<String>` (used at serde/load) stays strict: trimmed, non-empty, `<= 500` chars.
 - **`Reviews`**, the IO edge. A `tokio::task::JoinSet` of review tasks, one per `ItemId`, each
   with a ticket. `sync(&Session)` starts and aborts as above; `next()` is a select arm that pends
   while empty. Each task builds the `PromptProjection` (fixed rubric and one user message, no
@@ -202,28 +209,51 @@ One job: turn a waiting call into a Ruling.
 ### Toggle
 
 - `SessionKind::Root` gains `auto_approval: bool`, folded from `SessionField::AutoApproval`
-  beside `Shell` and `Model`, and compared by `Same`. A new Session takes it from config, or
-  `false` when `decision_model` is unset.
+  beside `Shell` and `Model`, and compared by `Same`. `SavedDefaults` (`src/config/settings.rs`)
+  gains `decision_model: Option<ModelId>` and `auto_approval: bool`.
+- New root Sessions (`Host::start_root` in `src/daemon/host.rs`, when `StartupSession::New`) and
+  `/clear` (`begin_fresh_session` / `LiveSession::begin_new_session`) initialize
+  `SessionKind::Root.auto_approval` from live `SavedDefaults`: `true` iff `saved.auto_approval` is
+  true, `saved.decision_model` is `Some`, and that provider has local credentials. When
+  `saved.auto_approval` is `true` with a `decision_model` whose credentials are missing, the
+  Session starts with `auto_approval = false` and reports the reason once via `LiveChange::Error`.
+  Resumed Sessions keep their stored `auto_approval` value.
 - `Action::SetAutoApproval(bool)` on the root commits the field, then writes the toggle `watch`.
   Turning it on reviews `Manual` calls at the next iteration; turning it off escalates every
-  Reviewing call with "auto approval turned off" (the next `sync` aborts their reviews). `/clear`
+  Reviewing call with `"auto approval turned off"` (the next `sync` aborts their reviews). `/clear`
   and loop activation re-seed the watch.
-- A cloneable `AutoApproval` handle (the toggle watch, a provider resolver, and the
-  `decision_model` read from the live config) sits in `LoopWiring`. The root builds it from the
-  `ProviderPool`; `CoordinatorConfig` passes it to every child, next to `shell_rules`. Child loops
-  run the same sync, select arm and `review_outcomes` path for their own calls. `LoopRules` is
-  untouched. Only the root writes the toggle.
+- If `config_saves` publishes a `ConfigState` whose `decision_model` was cleared to `None` while the
+  root's `auto_approval` is `true`, the root turns `auto_approval` off, escalates every
+  `Reviewing` call with `"decision_model cleared"`, and updates the toggle watch.
+- A cloneable `AutoApproval` handle (the toggle `watch::Receiver<bool>`, a provider resolver built
+  from `ProviderPool`, and a `ConfigFollow` / `watch::Receiver<Arc<ConfigState>>` reading live
+  `saved.decision_model`, with a static fallback for bare test loops) sits in `LoopWiring`.
+  `CoordinatorConfig` passes it to every child, next to `shell_rules`.
+- A `ToggleWatch` (mirroring `RuleWatch` in `src/agent/agent_loop/rule_watch.rs`) watches the
+  toggle receiver in `drive_loop` (`select!` arm guarded by `stage == CallStage::Idle &&
+  toggle_watch.is_active()`). When a child loop sees the toggle turn off, it escalates every
+  `Reviewing` call with `"auto approval turned off"` and `Reviews::sync` aborts their tasks; when
+  it turns on, the loop-top pass begins reviews for any `Manual` calls. `LoopRules` is untouched.
+  Only the root writes the toggle.
 
 ### UI
 
 All of it reads the published Session.
 
-- `/auto` is a Client built-in that sends `SetAutoApproval(!current)` to the root and shows the
-  refusal reason.
-- The footer shows an `auto` badge while the root's Auto Approval is on.
-- A tool row whose review is `Reviewing` shows "reviewing…".
-- The Permission Prompt shows an `Escalated` reason above the command.
-- The Config Panel lists `decision_model` and `auto_approval`.
+- `/auto` is a Client built-in that sends `SetAutoApproval(!current)` to the root. On refusal,
+  `PendingReplies` (`src/ui/store/agent/replies.rs`) watches `SetAutoApproval` rejections and
+  `src/ui/realm/steps.rs` displays `AutoApprovalUnavailable`'s reason as a failure notice to the
+  Client that sent `/auto`.
+- The Mode Line (`views/mode_line.rs`, `views/footer.rs`, `components/mode_line.rs`) shows an
+  `auto` badge while the root's Auto Approval is on.
+- A tool row whose review is `Reviewing` shows "reviewing…" (`views/projection/block.rs`, `item.rs`).
+- The Permission Prompt (`prompt_queue.rs`, `permission_prompt.rs`) shows an `Escalated` reason
+  above the command.
+- The Config Panel (`config_prompt.rs`) lists `decision_model` and `auto_approval` on its
+  `Permissions` tab: `auto_approval` uses an `on` / `off` `Values` picker (does not require
+  restart), and `decision_model` uses an inline text editor pre-filled with the current `ModelId`
+  (blank clears it to `None`, valid `<provider>/<model>` saves `Some(id)`, invalid shows the parse
+  error inline).
 
 ### Where things live
 
@@ -243,24 +273,29 @@ All of it reads the published Session.
   serving both the main and Decision Model calls. Assert on the published Session and the
   Session Log for approve, deny, escalate, timeout, user-wins race, stale ticket, interrupt during
   review, a rule added during review, a ruling held until Idle, an unattended daemon root staying
-  open while reviewing, toggle on with waiting calls, toggle off with Reviewing calls, and a child
-  following the root's toggle.
-- UI: component tests for the badge, the reviewing row, and the escalation reason in the
-  Permission Prompt; Client test for `/auto` and its refusal.
+  session, and a child following the root's toggle (turning off mid-review stops and escalates the
+  child's Reviewing call; turning on starts a review for a child's waiting Manual call) and
+  clearing `decision_model` via `/config` turning Auto Approval off.
+- UI: component tests for the Mode Line badge, the reviewing row, and the escalation reason in the
+  Permission Prompt; Client tests (`submit.rs`, `replies.rs`, `steps.rs`) for `/auto` and its
+  refusal notice; Config Panel tests for `auto_approval` and `decision_model` editing/clearing.
 
 ### Modules grown
 
 | Module | Gains |
 |---|---|
-| `src/agent/agent_loop.rs` (983 lines) | the loop-top sync, one `select!` arm and the `SetAutoApproval` dispatch; room made first by moving the settle helpers into their own module |
-| `src/agent/agent_loop/review_outcomes.rs` (new) | applies outcomes and the toggle's on/off effects |
-| `src/agent/agent_loop/prompt_decisions.rs` | `Denial::{User, Model}`, an explicit who-decided match in place of `is_manual`, model denial text |
+| `src/agent/agent_loop.rs` (983 lines) | the loop-top sync, `review_outcomes` and `toggle_watch` `select!` arms, and the `SetAutoApproval` dispatch; room made first by moving the settle and rule-change helpers into their own modules |
+| `src/agent/agent_loop/review_outcomes.rs` (new) | applies outcomes, `config_saves` clearing, and the toggle's on/off effects |
+| `src/agent/agent_loop/prompt_decisions.rs` | `Denial::{User, Model}`, an explicit who-decided match in place of `is_manual`, model denial text, `recheck` over `gated_calls()` |
 | `src/agent/types/tool_item.rs` (941 lines) | the `review` on `AwaitingApproval` and `Approver::Model`; test fixtures move to a submodule first |
 | `src/agent/types/executing.rs` | Reviewing counts as executing |
 | `src/agent/types/delegation.rs`, `event.rs` | `auto_approval` field, fold and `Same` |
-| `src/agent/subagents.rs` | passes the `AutoApproval` handle to children |
-| `src/config.rs`, `src/config/settings.rs` | `decision_model`, `auto_approval` keys and settings |
-| `src/agent/protocol.rs`, `src/command/registry.rs`, footer, `permission_prompt.rs` | `SetAutoApproval`, `/auto`, badge, reason |
+| `src/agent/subagents.rs`, `child_run.rs` | passes the `AutoApproval` handle to children |
+| `src/daemon/host.rs`, `src/agent/live_session.rs` | initializes `auto_approval` on new root Sessions and `/clear` from live `SavedDefaults` |
+| `src/config.rs`, `src/config/settings.rs`, `edit.rs` | `decision_model`, `auto_approval` keys, `SavedDefaults`, settings and saving/clearing |
+| `src/agent/agent_loop/active_choice.rs` | handles new `Setting` variants in `apply_setting` |
+| `src/agent/protocol.rs`, `src/command/registry.rs`, `src/agent/command/submission.rs`, `src/ui/realm/submit.rs`, `src/ui/store/agent.rs`, `replies.rs`, `steps.rs` | `SetAutoApproval`, `/auto`, refusal notice |
+| `src/ui/views/mode_line.rs`, `footer.rs`, `src/ui/realm/components/mode_line.rs`, `permission_prompt.rs`, `config_prompt.rs`, `src/ui/store/agent/prompt_queue.rs`, `src/ui/views/projection/block.rs`, `item.rs` | Mode Line badge, reviewing badge, escalation reason, Config Panel fields |
 
 ### Decision records
 
@@ -277,10 +312,13 @@ decision_model = "openrouter/<vendor>/clef"   # any ModelId; unset = Auto Approv
 auto_approval = true                           # default for new Sessions
 ```
 
-- `decision_model` parses as `Option<ModelId>` with the same rules as `model`.
+- `decision_model` parses as `Option<ModelId>` with the same rules as `model` (arbitrary
+  `<provider>/<model>` accepted).
 - `auto_approval` parses as `bool`, default `false`. With no `decision_model` it is ignored with a
   warning.
-- Both are `SettingKey` / `Setting` variants so `/config` can save them.
+- Both are `SettingKey` / `Setting` variants (and fields on `SavedDefaults`) so `/config` can save
+  them (`applies_on_restart` is `false` for both). Saving `Setting::DecisionModel(None)` removes
+  `decision_model` from `miso.toml`.
 
 ### Decision Model call
 
@@ -290,11 +328,16 @@ auto_approval = true                           # default for new Sessions
 - One user message with labelled sections: `Command`, `Interpreter`, `Workspace Root`,
   `User request`, `Recent assistant text`.
 - No tools are offered.
-- Reply contract (anything else escalates):
+- Reply contract (strict JSON object, `#[serde(deny_unknown_fields)]`, no markdown code fences or
+  trailing text; anything else escalates as `"unreadable ruling"`):
 
   ```json
   {"ruling": "approve" | "deny" | "escalate", "reason": "<= 500 chars"}
   ```
+
+  `reason` is optional on `"approve"` (ignored if present); on `"deny"` and `"escalate"`, a missing
+  or whitespace-only `reason` becomes `"no reason given"`, and values over 500 `chars` are
+  truncated to 500 `chars`.
 
 - Timeout: 30 s from when the provider resolves, a constant.
 
@@ -302,7 +345,8 @@ auto_approval = true                           # default for new Sessions
 
 - New `Action::SetAutoApproval(bool)`. Accepted on a root Session; a Delegated Session refuses it.
 - New `Rejection::AutoApprovalUnavailable(reason)` when no `decision_model` is set or its
-  provider has no credentials.
+  provider has no credentials. Refusal records only the `Rejection` on the request reply (it does
+  not publish `LiveChange::Error`), leaving the Session unchanged and nothing published.
 - No action for rulings; they are internal to the Agent.
 - `ToolApproval` on a Reviewing call is accepted like any decision on a waiting call.
 
@@ -320,8 +364,15 @@ auto_approval = true                           # default for new Sessions
   parsed on load.
 - Review transitions reuse `ItemUpserted`.
 - `Approver::Model` is a new serde variant.
-- No format version bump. Old records load unchanged; an older build reading a record that holds
-  `Approver::Model` or the new field fails to load it, which is accepted pre-v1.
+- No Session Log format version bump. Old logs load unchanged (`#[serde(default)]`); an older build
+  reading a log that holds `Approver::Model` or the new field fails to load it, which is accepted
+  pre-v1.
+- Daemon Protocol (`src/protocol.rs`): per P5 decision T33, because this feature adds new
+  data-carrying variants inside Session and Protocol types (`Approver::Model`,
+  `SessionField::AutoApproval`, `GateReview`, `Action::SetAutoApproval`,
+  `Rejection::AutoApprovalUnavailable`, new `SettingKey`/`Setting` variants), the release that
+  ships it raises `MIN_SUPPORTED` (during pre-v1 `0.1.0` development, `/restart` picks up rebuilt
+  daemons).
 
 ## Trade-offs
 
@@ -353,6 +404,10 @@ auto_approval = true                           # default for new Sessions
 - The Decision Model never adds Session Rules.
 - The rubric, timeout and reasoning effort are fixed.
 - In a Subagent Run the Decision Model sees the assignment, not the user's original request.
+- In a single TUI, while a Permission Prompt is on screen, focus belongs to the prompt and the
+  Composer is hidden (`composer_free` is false), so turning Auto Approval on while `Manual` calls
+  are already waiting is reachable via another Client or protocol request, not from that TUI's
+  Composer.
 
 ## Open Questions
 
