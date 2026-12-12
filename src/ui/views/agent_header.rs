@@ -1,5 +1,5 @@
 //! Pure agent-header helpers the views and the projection share: the status badge and header
-//! line, the final lines of a delegated result, and the thinking-tick decision.
+//! line, the header line of a delegated result, and the thinking-tick decision.
 
 use std::sync::Arc;
 
@@ -7,9 +7,7 @@ use crate::agent::types::{AgentColor, Item, ReasoningItemStatus, RunOutcome, Ses
 use crate::ui::component::Memo;
 use crate::ui::store::turn::SessionTurns;
 use crate::ui::theme::UiTheme;
-use crate::ui::views::projection::{
-    RenderedSession, Verbosity, split_and_wrap_lines, truncate_to_display_width,
-};
+use crate::ui::views::projection::{RenderedSession, truncate_to_display_width};
 use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::{
     style::{Color, Modifier, Style},
@@ -219,13 +217,13 @@ pub(crate) fn header_for(
     ])
 }
 
+/// A Delegated Result in scrollback is its header line alone: outcome, never the response.
 pub(crate) fn final_lines(
     attribution: &crate::agent::types::ResultAttribution,
     theme: &UiTheme,
     width: u16,
-    verbosity: Verbosity,
 ) -> Vec<Line<'static>> {
-    let mut lines = vec![header(
+    vec![header(
         &attribution.definition,
         attribution.color,
         &attribution.label,
@@ -233,34 +231,7 @@ pub(crate) fn final_lines(
         theme,
         0,
         width,
-    )];
-    if verbosity == Verbosity::Quiet {
-        return lines;
-    }
-    let response = attribution.outcome.response();
-    let text = match &attribution.outcome {
-        RunOutcome::Failed { error, .. } => format!("Error: {error}\n{response}"),
-        _ => response.to_string(),
-    };
-    let body = split_and_wrap_lines(
-        &text,
-        if width == 0 {
-            usize::MAX
-        } else {
-            usize::from(width.saturating_sub(4).max(1))
-        },
-    );
-    lines.extend(
-        body.into_iter()
-            .filter(|line| !line.trim().is_empty())
-            .rev()
-            .take(3)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .map(|line| Line::from(Span::styled(format!("    {line}"), theme.answer_text))),
-    );
-    lines
+    )]
 }
 
 #[cfg(test)]

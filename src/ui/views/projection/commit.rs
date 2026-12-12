@@ -429,12 +429,8 @@ fn draft_turn(
             }
         }
         Turn::DelegatedResult(result) => {
-            let lines = crate::ui::views::agent_header::final_lines(
-                result.attribution(),
-                theme,
-                width,
-                verbosity,
-            );
+            let lines =
+                crate::ui::views::agent_header::final_lines(result.attribution(), theme, width);
             let lines =
                 prepend_blank_lines(lines, usize::from(!prior_empty), Style::default(), width);
             // Only an Accepted result is committed. Pending results are

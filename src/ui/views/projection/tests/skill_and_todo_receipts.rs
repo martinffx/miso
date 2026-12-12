@@ -202,6 +202,6 @@ fn delegated_assignment_and_imported_failure_show_their_origin() {
         .join("\n");
     assert!(root_text.contains("⏺  general "));
     assert!(root_text.contains("failed"));
-    assert!(root_text.contains("provider unavailable"));
-    assert!(root_text.contains("partial findings"));
+    assert!(!root_text.contains("provider unavailable"), "{root_text}");
+    assert!(!root_text.contains("partial findings"), "{root_text}");
 }
