@@ -119,7 +119,7 @@ pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Re
         config: &config,
         prompt_modes,
         // Nothing is resolved here: a Session whose provider has no credential still opens.
-        providers: ProviderPool::new(auth_path.clone()),
+        providers: ProviderPool::from_config(auth_path.clone(), &config),
         auth_path,
         config_state,
         models,

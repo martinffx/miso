@@ -71,6 +71,7 @@ impl CloudflareProvider {
                 default_instructions: no_default_instructions,
                 request_headers: no_request_headers,
                 auto_reasoning_continuity: false,
+                model_not_found: None,
             }),
             chat_client: ChatClient::new(
                 "Cloudflare",
