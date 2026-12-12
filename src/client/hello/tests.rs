@@ -15,12 +15,12 @@ struct Build {
 
 /// This build's own version, as another build of the same release would carry it.
 const THIS_RELEASE: Build = Build {
-    version: "0.1.0+other-commit",
+    version: concat!(env!("CARGO_PKG_VERSION"), "+other-commit"),
     min_supported: MIN_SUPPORTED,
 };
 /// A newer release this build still supports.
 const NEWER: Build = Build {
-    version: "0.2.0+newer",
+    version: "99.0.0+newer",
     min_supported: MIN_SUPPORTED,
 };
 /// A release older than this build's minimum.
@@ -30,8 +30,8 @@ const TOO_OLD: Build = Build {
 };
 /// A release whose minimum is above this build.
 const TOO_NEW: Build = Build {
-    version: "0.2.0+newer",
-    min_supported: "0.2.0",
+    version: "99.0.0+newer",
+    min_supported: "99.0.0",
 };
 
 /// Answers each connection's `hello` as a Daemon of `build` would.

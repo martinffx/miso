@@ -1,22 +1,24 @@
-# ADR-0006: Alpha Releases Ship As 0.x GitHub Releases
+# ADR-0006: Releases Ship As Semver GitHub Releases
 
 ## Status
 
-Accepted. Amended 2026-12: release-plz and cargo-dist, which never shipped a
-release, replaced by a draft release per push to `main`.
+Accepted. Amended 2026-12: versioning starts at 1.0.0 instead of 0.x alpha, and
+release-plz and cargo-dist, which never shipped a release, are replaced by a draft
+release per push to `main`.
 
 ## Context
 
-Miso is alpha and expects frequent breaking changes to configuration, the session
-format, and CLI flags. Users need prebuilt binaries, and the maintainer wants releases
-to need as little hand-written CI as possible. The crate name `miso` is already taken
+Miso still expects breaking changes to configuration, the session format, and CLI
+flags, and users need to see them coming from the version number. Users need
+prebuilt binaries, and the maintainer wants releasing to be one click with no
+tokens to rotate. The crate name `miso` is already taken
 on crates.io by an unrelated project.
 
 ## Decision
 
 - **Versioning.** Semver derived from Conventional Commits by `scripts/release.sh`.
-  A breaking change (`type!:` or a `BREAKING CHANGE:` footer) bumps the major, or the
-  minor while on `0.x`; `feat` bumps the minor; everything else bumps the patch.
+  The first release is 1.0.0. A breaking change (`type!:` or a `BREAKING CHANGE:`
+  footer) bumps the major; `feat` bumps the minor; everything else bumps the patch.
   Pre-release tags such as `-alpha.N` are not used, so `releases/latest` always
   resolves and the installer URL stays stable.
 - **Draft releases.** Every push to `main` replaces the one draft GitHub Release
@@ -24,7 +26,7 @@ on crates.io by an unrelated project.
   tag. Publishing the draft by hand creates the `vX.Y.Z` tag; nothing runs after it.
   There is no release PR and no `CHANGELOG.md`; the release notes are the changelog.
   The workflow stamps the version into `Cargo.toml` and `Cargo.lock` at build time,
-  so the committed version is not bumped.
+  so the committed version is not bumped per release.
 - **Binaries.** The same workflow builds every target with plain `cargo build`,
   attaches the tarballs, their SHA-256 checksums and `miso-installer.sh`
   (`scripts/install.sh`) to the draft. Targets: `aarch64`/`x86_64` macOS and
@@ -43,5 +45,5 @@ on crates.io by an unrelated project.
   accurate; a missed `!` ships a breaking change as a patch.
 - Every push to `main` builds all four targets, including two macOS runners.
 - Windows is unsupported until shell execution is.
-- Revisit when Miso leaves alpha: add signing, a Homebrew tap, and a stability
-  promise for the session format.
+- Major versions will climb quickly while config and the session format still move.
+- Still to do: code signing and a Homebrew tap.

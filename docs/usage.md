@@ -1,7 +1,7 @@
 # Miso usage
 
-Miso is alpha. Any `0.x` release may change configuration keys, keybindings, or
-the session format; see the [release notes](https://github.com/martinffx/miso/releases).
+A major release may change configuration keys, keybindings, or the session format;
+see the [release notes](https://github.com/martinffx/miso/releases).
 
 - [Using Miso](#using-miso)
   - [Keys and commands](#keys-and-commands)
@@ -214,7 +214,7 @@ your current config; a Session saved before this change has no Model ID and uses
 Child (subagent) Sessions are excluded from `--continue` and
 `--resume`.
 
-**Alpha warning.** The first time Miso opens a v4 or v5 `{session-id}.json` file it
+**Older session files.** The first time Miso opens a v4 or v5 `{session-id}.json` file it
 imports it into a `.jsonl` log and removes the old file, so older Miso builds can no
 longer open that Session. It does not migrate anything older than v4:
 `--continue` skips such files with a logged warning and resumes the newest readable one;

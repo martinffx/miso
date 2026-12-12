@@ -32,7 +32,7 @@ When the base moved (for example, an earlier PR on the branch merged), rebase on
 
 ## Release pipeline (ADR-0006)
 
-- Semver from commits (`scripts/release.sh`): breaking bumps the minor while on `0.x` (major after), `feat` the minor, anything else the patch. No pre-release tags.
+- Semver from commits (`scripts/release.sh`): breaking bumps the major, `feat` the minor, anything else the patch. No pre-release tags.
 - `.github/workflows/release.yml` runs on each push to `main`: it builds `aarch64`/`x86_64` macOS and Linux musl with the version stamped into `Cargo.toml`/`Cargo.lock`, then replaces the one draft GitHub Release with the binaries, checksums, `miso-installer.sh` (`scripts/install.sh`) and notes from the commit messages. Publishing the draft creates the `vX.Y.Z` tag. It needs only `GITHUB_TOKEN`.
 - Distribution is GitHub Releases and `cargo install --git`; there is no crates.io publish. Older session files are not migrated.
 - You do not hand-edit versions; get the commit type right and publish the draft.

@@ -21,7 +21,7 @@ Read the ADR itself before changing the area. One line each:
 | 0003-type-driven-simplification-and-file-size | Parse don't validate, impossible states, test at edges; file size is a signal. |
 | 0004-shell-permission-rules | Permission rules reduce prompts; not a security boundary. |
 | 0005-workspace-boundary-guard | Commands reaching outside the workspace always prompt. |
-| 0006-alpha-release-and-versioning | `0.x` semver; breaking change bumps minor. |
+| 0006-alpha-release-and-versioning | Semver from commits from 1.0.0; draft GitHub Release per push to `main`. |
 | 0007-minimal-terminal-only-scope | Terminal-only, keyboard-first, plugin-free. |
 | 0008-event-driven-layered-architecture | Layered UI / Agent / Provider; Agent actor owns Session. |
 | 0009-native-scrollback-inline-viewport | Inline Viewport plus Native Scrollback. |

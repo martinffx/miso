@@ -2,9 +2,6 @@
 
 A minimal, keyboard-first coding agent for the terminal.
 
-> **Alpha.** Miso is under active development. Any `0.x` release may break
-> configuration, saved sessions, or CLI flags. See the [release notes](https://github.com/martinffx/miso/releases).
-
 ## Principles
 
 - **Terminal only.** Miso is a TUI and will never ship a GUI. It is driven from
@@ -146,8 +143,8 @@ project's language: [root](CONTEXT.md), [agent](src/agent/CONTEXT.md),
 Commits follow [Conventional Commits](https://www.conventionalcommits.org). Every
 push to `main` replaces the draft [GitHub Release](https://github.com/martinffx/miso/releases)
 with the next version, notes from the commit messages and the binaries attached
-(`scripts/release.sh`). A breaking change (`feat!:`) or `feat` bumps the minor
-version while Miso is `0.x`; anything else bumps the patch. Publishing the draft
+(`scripts/release.sh`). A breaking change (`feat!:` or a `BREAKING CHANGE:`
+footer) bumps the major version, `feat` the minor, anything else the patch. Publishing the draft
 tags `vX.Y.Z`.
 
 ## License

@@ -5,8 +5,8 @@
 #   scripts/release.sh notes     prints Markdown release notes
 #
 # Semver: a breaking change (`type!:` or a `BREAKING CHANGE:` footer) bumps the
-# major, or the minor while on 0.x; `feat` bumps the minor; anything else the
-# patch. With no tag yet the first release is 0.1.0.
+# major; `feat` bumps the minor; anything else the patch. With no tag yet the
+# first release is 1.0.0.
 set -eu
 
 last_tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
@@ -36,7 +36,7 @@ classified() {
 
 next_version() {
 	if [ -z "$last_tag" ]; then
-		echo 0.1.0
+		echo 1.0.0
 		return
 	fi
 	kinds=$(classified | cut -d' ' -f1)
@@ -44,7 +44,7 @@ next_version() {
 ${last_tag#v}
 EOF
 	if printf '%s\n' "$kinds" | grep -qx breaking; then
-		if [ "$major" -eq 0 ]; then bump='minor'; else bump='major'; fi
+		bump='major'
 	elif printf '%s\n' "$kinds" | grep -qx feat; then
 		bump='minor'
 	else
