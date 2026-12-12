@@ -77,8 +77,8 @@ while viewing a child commits to Native Scrollback once, on return.
 - UI only: the hard UI / Agent / Provider split (ADR-0008); components select from
   the Agent Store and the UI Store in their draw, no stored derived state
   (ADR-0013, ADR-0014).
-- Files under 1000 lines, aim under 500 (ADR-0003). Every touched file stays under
-  500.
+- Files under 1000 lines, aim under 500 (ADR-0003). No touched file grows past 500;
+  `src/ui/realm/components/composer.rs` was already 625 and must not grow.
 - `make lint` and `make test` pass on both the default and `daemon` builds.
 
 ## Context
@@ -124,7 +124,8 @@ new state; a row's existence is derived from the Agent Store each frame.
 | `AgentInspector` | Up/Down step through `agent_rows`; Up from the first row dispatches `Inspect(None)`. Esc returns, Ctrl-C stops the child, PgUp/PgDn/Home/End scroll. | Inspector component tests |
 | `agent_header` outcome line | One line per Delegated Result: dot coloured by outcome, badge, assignment, outcome label. `commit.rs`'s `Accepted` gate is unchanged. | Projection and scrollback tests |
 
-Deleted: live Agent Blocks component and view and their layout budget,
+Deleted: live Agent Blocks component and view and their layout budget, the Agent
+Store's `delivered` set (rows filter on a child's outcome instead),
 `hidden_children`, `ToggleChildHidden`, `toggle_hidden`, `sibling`, the picker's
 Space arm and its "Space toggle" text. The alternate screen and the holding of
 root output during inspection are unchanged.
