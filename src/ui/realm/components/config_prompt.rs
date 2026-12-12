@@ -73,7 +73,10 @@ impl TabKey {
             | SettingKey::MaxConcurrentAgents
             | SettingKey::GitTimeout => Self::General,
             SettingKey::Model | SettingKey::Mode | SettingKey::ReasoningEffort => Self::Model,
-            SettingKey::ShellRules | SettingKey::ReadRoots => Self::Permissions,
+            SettingKey::ShellRules
+            | SettingKey::ReadRoots
+            | SettingKey::DecisionModel
+            | SettingKey::AutoApproval => Self::Permissions,
             SettingKey::ToolLimit(_) => Self::Tools,
         }
     }
@@ -150,6 +153,7 @@ struct Values {
 enum Edit {
     Number(SettingKey),
     Add(List),
+    DecisionModel,
 }
 
 /// What a tab shows.
@@ -399,6 +403,21 @@ impl ConfigPrompt {
                         },
                     ));
                 }
+                rows.push(setting(
+                    SettingKey::AutoApproval,
+                    "auto approval",
+                    auto_approval_name(saved.auto_approval).to_owned(),
+                    Some("Default for new sessions."),
+                ));
+                rows.push(setting(
+                    SettingKey::DecisionModel,
+                    "decision model",
+                    saved
+                        .decision_model
+                        .as_ref()
+                        .map_or_else(|| "unset".to_owned(), ToString::to_string),
+                    None,
+                ));
                 (
                     rows,
                     vec![BodyLine::muted(format!(
@@ -476,6 +495,20 @@ impl ConfigPrompt {
                     .map(|name| save((*name).into(), Setting::LogLevel((*name).into()), None))
                     .collect(),
                 saved.log_level.clone(),
+            ),
+            Field::Setting(SettingKey::AutoApproval) => (
+                "auto approval".into(),
+                [true, false]
+                    .into_iter()
+                    .map(|enabled| {
+                        save(
+                            auto_approval_name(enabled).to_owned(),
+                            Setting::AutoApproval(enabled),
+                            None,
+                        )
+                    })
+                    .collect(),
+                auto_approval_name(saved.auto_approval).to_owned(),
             ),
             Field::Setting(SettingKey::Model) => {
                 return Some(models_values(saved.model.provider(), &saved.model, back));
@@ -565,6 +598,7 @@ impl ConfigPrompt {
         match self.view_of(tab) {
             View::Editing(Edit::Number(key)) => Some(number_name(*key)),
             View::Editing(Edit::Add(list)) => Some(list.name().to_owned()),
+            View::Editing(Edit::DecisionModel) => Some("decision model".to_owned()),
             _ => None,
         }
     }
@@ -613,6 +647,15 @@ impl ConfigPrompt {
                 | SettingKey::GitTimeout
                 | SettingKey::ToolLimit(_)),
             ) => Some((Edit::Number(key), number_text(config, key))),
+            Field::Setting(SettingKey::DecisionModel) => Some((
+                Edit::DecisionModel,
+                config
+                    .saved
+                    .decision_model
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+            )),
             Field::Add(list) => Some((Edit::Add(list), String::new())),
             _ => None,
         };
@@ -672,6 +715,7 @@ impl ConfigPrompt {
                 items.push(item);
                 list.setting(items)
             }),
+            Edit::DecisionModel => parse_decision_model(text),
         };
         match parsed {
             Ok(setting) => {
@@ -777,6 +821,10 @@ fn effort_name(effort: Option<Effort>) -> &'static str {
     effort.map_or("default", Effort::as_str)
 }
 
+fn auto_approval_name(enabled: bool) -> &'static str {
+    if enabled { "on" } else { "off" }
+}
+
 fn number_name(key: SettingKey) -> String {
     match key {
         SettingKey::MaxConcurrentAgents => "max agents".to_owned(),
@@ -827,6 +875,17 @@ fn parse_item(list: List, text: &str) -> Result<String, String> {
         List::ReadRoots if text.is_empty() => Err("Enter a path.".to_owned()),
         List::ReadRoots => Ok(text.to_owned()),
     }
+}
+
+fn parse_decision_model(text: &str) -> Result<Setting, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(Setting::DecisionModel(None));
+    }
+    trimmed
+        .parse::<ModelId>()
+        .map(|id| Setting::DecisionModel(Some(id)))
+        .map_err(|err| err.to_string())
 }
 
 impl Measure for ConfigPrompt {

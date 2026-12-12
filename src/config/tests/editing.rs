@@ -37,6 +37,11 @@ fn all_settings() -> Vec<(Setting, &'static str)> {
             Setting::ReadRoots(vec!["~/code/other".into()]),
             "read_roots = [\"~/code/other\"]",
         ),
+        (
+            Setting::DecisionModel(Some(model("openai/gpt-6-luna"))),
+            "decision_model = \"openai/gpt-6-luna\"",
+        ),
+        (Setting::AutoApproval(true), "auto_approval = true"),
     ]
 }
 
@@ -140,6 +145,8 @@ fn config_file_save_round_trips_every_setting_through_load() {
             Setting::ToolLimit(limit, v) => assert_eq!(saved.tool_limits.get(limit), v),
             Setting::ShellRules(v) => assert_eq!(saved.shell_rules, v),
             Setting::ReadRoots(v) => assert_eq!(saved.read_roots, v),
+            Setting::DecisionModel(v) => assert_eq!(saved.decision_model, v),
+            Setting::AutoApproval(v) => assert_eq!(saved.auto_approval, v),
         }
     }
 }
@@ -391,4 +398,55 @@ fn edit_set_keeps_comments_around_new_keys() {
         out,
         "# top\nfile_reference_git_timeout_ms = 9 # git\n[tools.limits]\nread_lines = 6 # lines\n[permissions]\n# rules\nshell = [\"a\", \"b\"] # mine\n"
     );
+}
+
+#[test]
+fn edit_set_removes_decision_model_for_none_preserving_comments() {
+    let out = edit::set(
+        "mode = \"code\"\n# reviewer model\ndecision_model = \"openai/gpt-6-luna\"\nauto_approval = true\n",
+        &Setting::DecisionModel(None),
+    )
+    .unwrap();
+    assert!(
+        out.contains("# reviewer model\nauto_approval = true"),
+        "{out}"
+    );
+    assert!(!out.contains("decision_model"), "{out}");
+}
+
+#[test]
+fn config_file_save_decision_model_none_and_auto_approval_false_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(
+        &path,
+        "# keep\ndecision_model = \"openai/gpt-6-luna\"\nauto_approval = true\n",
+    )
+    .unwrap();
+
+    let saved = edit::save(&path, &Setting::DecisionModel(None)).unwrap();
+    assert_eq!(saved.decision_model, None);
+    assert!(saved.auto_approval);
+    let contents = std::fs::read_to_string(&path).unwrap();
+    assert!(contents.contains("# keep"), "{contents}");
+    assert!(!contents.contains("decision_model"), "{contents}");
+
+    let saved = edit::save(&path, &Setting::AutoApproval(false)).unwrap();
+    assert!(!saved.auto_approval);
+    let loaded = Config::load_with_state_from(&path).unwrap().saved;
+    assert_eq!(loaded.decision_model, None);
+    assert!(!loaded.auto_approval);
+}
+
+#[test]
+fn config_file_save_auto_approval_true_without_decision_model_round_trips_saved_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    let saved = edit::save(&path, &Setting::AutoApproval(true)).unwrap();
+    assert!(saved.auto_approval);
+    assert_eq!(saved.decision_model, None);
+
+    let loaded = Config::load_with_state_from(&path).unwrap();
+    assert!(loaded.saved.auto_approval);
+    assert!(!loaded.config.auto_approval);
 }

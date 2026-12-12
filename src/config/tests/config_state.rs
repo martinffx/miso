@@ -80,6 +80,8 @@ fn saved_defaults_ignore_env_overrides() {
             tool_limits: ToolLimits::default(),
             shell_rules: Vec::new(),
             read_roots: Vec::new(),
+            decision_model: None,
+            auto_approval: false,
         }
     );
 }
@@ -91,6 +93,8 @@ fn saved_defaults_without_a_file_value_are_the_defaults() {
     assert_eq!(saved.mode, CODE_MODE_ID);
     assert_eq!(saved.reasoning_effort, None);
     assert_eq!(saved.max_concurrent_agents.get(), 4);
+    assert_eq!(saved.decision_model, None);
+    assert!(!saved.auto_approval);
 }
 
 #[test]
@@ -121,7 +125,14 @@ fn env_provider_rescuing_an_unsupported_file_provider_still_loads() {
 #[test]
 fn only_log_level_and_max_concurrent_apply_on_restart() {
     use SettingKey::*;
-    for key in [Theme, Model, Mode, ReasoningEffort] {
+    for key in [
+        Theme,
+        Model,
+        Mode,
+        ReasoningEffort,
+        DecisionModel,
+        AutoApproval,
+    ] {
         assert!(!key.applies_on_restart(), "{key:?}");
     }
     for key in [

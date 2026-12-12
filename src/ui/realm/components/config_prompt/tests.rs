@@ -189,6 +189,9 @@ fn the_permissions_tab_lists_rules_roots_and_add_rows() {
         "+ Add a shell rule…",
         "read root: ~/code/shared",
         "+ Add a read root…",
+        "auto approval: off",
+        "Default for new sessions.",
+        "decision model: unset",
         "Session rules live in /permissions.",
     ] {
         assert!(shows(&screen, text), "{text}:\n{}", screen.join("\n"));
@@ -434,11 +437,99 @@ fn removing_a_shell_rule_saves_the_list_without_it() {
 fn a_blank_read_root_is_refused() {
     let mut rig = rig(Some(state(|_| {})));
     go_to(&mut rig, 2);
-    down(&mut rig, 2);
+    down(&mut rig, 1);
     rig.tap(Key::Enter);
     rig.tap(Key::Enter);
     assert!(shows(&rig.draw(), "Enter a path."));
     assert_eq!(rig.sent(), vec![]);
+}
+
+#[test]
+fn auto_approval_picker_toggles_between_on_and_off() {
+    {
+        let mut rig = rig(Some(state(|_| {})));
+        go_to(&mut rig, 2);
+        down(&mut rig, 2);
+        rig.tap(Key::Enter);
+        let screen = rig.draw();
+        assert!(shows(&screen, "auto approval"), "{}", screen.join("\n"));
+        assert!(shows(&screen, "on"));
+        assert!(shows(&screen, "off"));
+
+        rig.tap(Key::Up);
+        rig.tap(Key::Enter);
+        assert_eq!(rig.sent(), vec![Setting::AutoApproval(true)]);
+        assert!(shows(&rig.draw(), "+ Add a shell rule"));
+    }
+
+    // When currently on, "off" is one row down.
+    {
+        let mut rig = rig(Some(state(|state| {
+            saved(state, |saved| saved.auto_approval = true);
+        })));
+        go_to(&mut rig, 2);
+        assert!(shows(&rig.draw(), "auto approval: on"));
+        down(&mut rig, 2);
+        rig.tap(Key::Enter);
+        rig.tap(Key::Down);
+        rig.tap(Key::Enter);
+        assert_eq!(rig.sent(), vec![Setting::AutoApproval(false)]);
+    }
+}
+
+#[test]
+fn decision_model_editor_validates_saves_and_clears() {
+    let expected: ModelId = "openrouter/anthropic/claude-opus-5.5".parse().unwrap();
+    {
+        let mut rig = rig(Some(state(|_| {})));
+        go_to(&mut rig, 2);
+        down(&mut rig, 3);
+        rig.tap(Key::Enter);
+        assert!(shows(&rig.draw(), "decision model:"));
+
+        rig.type_text("not-a-model");
+        rig.tap(Key::Enter);
+        assert!(shows(&rig.draw(), "must be written as <provider>/<model>"));
+        assert_eq!(rig.sent(), vec![]);
+
+        // Typing clears the inline error.
+        rig.tap(Key::Backspace);
+        assert!(!shows(&rig.draw(), "must be written as"));
+
+        for _ in 0..10 {
+            rig.tap(Key::Backspace);
+        }
+        rig.type_text("openrouter/anthropic/claude-opus-5.5");
+        rig.tap(Key::Enter);
+        assert_eq!(
+            rig.sent(),
+            vec![Setting::DecisionModel(Some(expected.clone()))]
+        );
+    }
+
+    // Pre-filled with current value; blanking it saves None.
+    {
+        let mut rig = rig(Some(state(|state| {
+            saved(state, |saved| saved.decision_model = Some(expected.clone()));
+        })));
+        go_to(&mut rig, 2);
+        assert!(shows(
+            &rig.draw(),
+            "decision model: openrouter/anthropic/claude-opus-5.5"
+        ));
+        down(&mut rig, 3);
+        rig.tap(Key::Enter);
+        assert!(shows(
+            &rig.draw(),
+            "decision model: openrouter/anthropic/claude-opus-5.5"
+        ));
+        for _ in 0..expected.to_string().chars().count() {
+            rig.tap(Key::Backspace);
+        }
+        rig.type_text("   ");
+        rig.tap(Key::Enter);
+        assert_eq!(rig.sent(), vec![Setting::DecisionModel(None)]);
+    }
 }
 
 #[test]
