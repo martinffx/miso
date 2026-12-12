@@ -2,12 +2,13 @@ use super::*;
 use crate::agent::protocol::AgentError;
 use crate::agent::types::{RunOutcome, Session};
 use crate::identity::Same;
-use crate::ui::realm::components::agent_rows::agent_rows_props;
+use crate::ui::realm::components::agent_rows::build_rows;
 use crate::ui::store::test_support::{
     LiveFixture, child_with_outcome, deliver, publish_child, with_outcome,
 };
 use crate::ui::store::ui::{UiAction, inspected, verbosity};
 use crate::ui::store::{AgentStore, Shared, UiStore};
+use crate::ui::views::AgentRowsProps;
 use crate::ui::views::{AgentRowsView, InspectorView};
 use ratatui::text::Line;
 use std::sync::Arc;
@@ -77,6 +78,19 @@ fn line_text(line: &Line<'_>) -> String {
         .map(|span| span.content.as_ref())
         .collect::<Vec<_>>()
         .join("")
+}
+
+/// The rows' props as the Agent Rows component selects them, without its memo.
+fn agent_rows_props(
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    tick: usize,
+    width: u16,
+    theme: &UiTheme,
+) -> AgentRowsProps {
+    let viewed = ui.borrow().select(inspected);
+    let rows = build_rows(agent.borrow().state(), viewed);
+    AgentRowsProps::new(rows, viewed, tick, width, theme)
 }
 
 /// The rows the Agent Rows draw for the children the root lists, within `height` rows.

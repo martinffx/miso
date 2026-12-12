@@ -6,8 +6,6 @@ use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{AgentState, ChildrenSlice, child, children_slice};
 use crate::ui::store::ui::{inspected, phase, terminal_size, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-#[cfg(test)]
-use crate::ui::theme::UiTheme;
 use crate::ui::views::agent_header::OutcomeKind;
 use crate::ui::views::{AgentRow, AgentRowsProps, AgentRowsView};
 use std::sync::Arc;
@@ -22,7 +20,7 @@ use tuirealm::state::State;
 use uuid::Uuid;
 
 /// The rows `agent_rows` lists, with each child's Session and outcome.
-fn build_rows(state: &AgentState, viewed: Option<Uuid>) -> imbl::Vector<AgentRow> {
+pub(crate) fn build_rows(state: &AgentState, viewed: Option<Uuid>) -> imbl::Vector<AgentRow> {
     agent_rows(state, viewed)
         .into_iter()
         .filter_map(|id| {
@@ -36,22 +34,6 @@ fn build_rows(state: &AgentState, viewed: Option<Uuid>) -> imbl::Vector<AgentRow
         .collect()
 }
 
-/// Selector: the rows' props from the children [`agent_rows`] lists, the Viewed Agent, the
-/// animation `tick` and the terminal width. Walks the children; the component memoizes instead,
-/// so this is the unmemoized reference the tests read.
-#[cfg(test)]
-pub(crate) fn agent_rows_props(
-    agent: &Shared<AgentStore>,
-    ui: &Shared<UiStore>,
-    tick: usize,
-    width: u16,
-    theme: &UiTheme,
-) -> AgentRowsProps {
-    let viewed = ui.borrow().select(inspected);
-    let rows = build_rows(agent.borrow().state(), viewed);
-    AgentRowsProps::new(rows, viewed, tick, width, theme)
-}
-
 /// The Agent Rows: selects its props from the stores in its draw and when measured. The row list
 /// is a `Memo` keyed on the children slice and the Viewed Agent, so a frame walks no children
 /// until one moves. Each child's viewport cache lives in the view and is rebuilt only when the
@@ -61,8 +43,6 @@ pub(crate) struct AgentRows {
     ui: Shared<UiStore>,
     view: AgentRowsView,
     rows: Memo<(Arc<ChildrenSlice>, Option<Uuid>), imbl::Vector<AgentRow>>,
-    #[cfg(test)]
-    builds: usize,
 }
 
 impl AgentRows {
@@ -72,8 +52,6 @@ impl AgentRows {
             ui,
             view: AgentRowsView::default(),
             rows: Memo::new(),
-            #[cfg(test)]
-            builds: 0,
         }
     }
 
@@ -90,15 +68,9 @@ impl AgentRows {
         };
         let agent = self.agent.borrow();
         let state = agent.state();
-        #[cfg(test)]
-        let builds = &mut self.builds;
         let rows = self
             .rows
             .get((children_slice(state), viewed), |_| {
-                #[cfg(test)]
-                {
-                    *builds += 1;
-                }
                 build_rows(state, viewed)
             })
             .clone();
@@ -145,8 +117,10 @@ impl AppComponent<UiMsg, NoUserEvent> for AgentRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::types::{AssistantTurn, Item, ResponseItem, Turn, TurnStatus};
     use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
     use crate::ui::store::ui::UiAction;
+    use crate::ui::theme::UiTheme;
 
     #[test]
     fn with_no_children_it_wants_no_rows() {
@@ -158,24 +132,39 @@ mod tests {
     }
 
     #[test]
-    fn rows_are_rebuilt_only_when_the_children_or_the_viewed_agent_move() {
+    fn the_drawn_rows_follow_a_published_child_and_the_viewed_agent() {
         let mut fixture = LiveFixture::new();
         let _rx = fixture.receiver();
         let mut store = fixture.store();
         store.pin_root();
         let child = child_with_outcome(fixture.live.session(), "explorer", None);
         let id = child.id();
-        assert!(publish_child(&mut fixture, &mut store, child));
+        assert!(publish_child(&mut fixture, &mut store, child.clone()));
         let ui = Shared::<UiStore>::default();
         let mut rows = AgentRows::new(Shared::new(store), ui.clone());
+        let drawn = |rows: &mut AgentRows| {
+            assert_eq!(rows.height_within(80, 10), 1);
+            rows.view_for_test().lines(10).remove(0)
+        };
 
-        assert_eq!(rows.height_within(80, 10), 1);
-        rows.height_within(80, 10);
-        rows.height_within(100, 10);
-        assert_eq!(rows.builds, 1, "an unchanged slice reuses the rows");
+        let first = drawn(&mut rows);
+        assert!(!first.to_string().contains("latest words"));
+        assert_ne!(first.style, UiTheme::default().accent_reversed);
+
+        let mut saying = child;
+        saying
+            .turns_mut_for_test()
+            .push(Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::Streaming,
+                chrono::Utc::now(),
+                vec![Item::Response(ResponseItem::for_test("latest words"))],
+            )));
+        let mut store = rows.agent.borrow_mut();
+        assert!(publish_child(&mut fixture, &mut store, saying));
+        drop(store);
+        assert!(drawn(&mut rows).to_string().ends_with("latest words"));
 
         ui.borrow_mut().dispatch(UiAction::Inspect(Some(id)));
-        rows.height_within(80, 10);
-        assert_eq!(rows.builds, 2, "a new Viewed Agent rebuilds them");
+        assert_eq!(drawn(&mut rows).style, UiTheme::default().accent_reversed);
     }
 }
