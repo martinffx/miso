@@ -183,3 +183,14 @@ fn permissions_counts_an_opening_from_closed() {
     store.dispatch(UiAction::OpenPermissions);
     assert_eq!(store.select(permissions_opens), 2);
 }
+
+#[test]
+fn keymap_is_the_default_until_one_is_dispatched() {
+    let mut store = UiStore::default();
+    assert_eq!(*store.select(keymap), crate::keymap::Keymap::default());
+    let table: toml::Table = r#"leader = "ctrl+y""#.parse().unwrap();
+    let custom = Arc::new(crate::keymap::Keymap::parse(Some(&table)).unwrap());
+    store.dispatch(UiAction::Keymap(custom.clone()));
+    assert_eq!(store.select(keymap), custom);
+    assert_ne!(*store.select(keymap), crate::keymap::Keymap::default());
+}

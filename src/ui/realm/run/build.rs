@@ -102,6 +102,8 @@ impl<T: MisoTerminal> Runtime<T> {
         ui.borrow_mut().dispatch(UiAction::SpinnerVerbs(
             opts.selection_metadata.spinner_verbs.clone(),
         ));
+        ui.borrow_mut()
+            .dispatch(UiAction::Keymap(opts.selection_metadata.keymap.clone()));
         let agent = Shared::new(opts.agent);
         let composer_store =
             Shared::new(ComposerStore::new(opts.selection_metadata.skills.clone()));

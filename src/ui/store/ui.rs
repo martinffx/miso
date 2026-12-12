@@ -5,6 +5,7 @@
 
 use crate::agent::protocol::ProviderStatus;
 use crate::config::SpinnerVerbs;
+use crate::keymap::Keymap;
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
 use crate::ui::views::agent_header::TickReprojectionMemo;
@@ -92,6 +93,8 @@ pub(crate) struct UiState {
     pub permissions_opens: u64,
     /// What was asked of the pickers.
     pub picker: PickerRequests,
+    /// The user's key bindings, set once at startup.
+    pub keymap: Arc<Keymap>,
 }
 
 impl Default for UiState {
@@ -115,6 +118,7 @@ impl Default for UiState {
             permissions_open: false,
             permissions_opens: 0,
             picker: PickerRequests::default(),
+            keymap: Arc::new(Keymap::default()),
         }
     }
 }
@@ -146,6 +150,8 @@ pub(crate) enum UiAction {
     Turn(TurnAction),
     /// This theme is now active.
     Theme(Box<ActiveTheme>),
+    /// These are the user's key bindings.
+    Keymap(Arc<Keymap>),
     /// The inspector shows this child, or is closed.
     Inspect(Option<Uuid>),
     /// A new Session has no child to inspect.
@@ -271,6 +277,7 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             theme: *theme,
             ..state
         },
+        UiAction::Keymap(keymap) => UiState { keymap, ..state },
         UiAction::Inspect(inspected) => UiState { inspected, ..state },
         UiAction::ForgetChildren => UiState {
             inspected: None,
@@ -312,6 +319,13 @@ pub(crate) fn active_theme(state: &UiState) -> ActiveTheme {
 /// Selector: the resolved theme.
 pub(crate) fn theme(state: &UiState) -> UiTheme {
     state.theme.theme.clone()
+}
+
+/// Selector: the user's key bindings.
+// No component reads it until the Composer and the Modals resolve keys through it.
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) fn keymap(state: &UiState) -> Arc<Keymap> {
+    state.keymap.clone()
 }
 
 /// Selector: the Exit Confirmation is open at `now` and `draft` is the draft it was armed on, so
