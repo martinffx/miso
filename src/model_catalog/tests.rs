@@ -57,6 +57,12 @@ fn openrouter_vendor_model_ids_look_up_through_model_id() {
 }
 
 #[test]
+fn cloudflare_models_look_up_as_none_even_when_openrouter_has_the_same_name() {
+    assert!(lookup("openrouter/moonshotai/kimi-test").is_some());
+    assert!(lookup("cloudflare/moonshotai/kimi-test").is_none());
+}
+
+#[test]
 fn missing_or_negative_input_or_output_price_gives_no_price() {
     for model in [
         "openai/gpt-negative",
