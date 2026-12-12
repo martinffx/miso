@@ -36,7 +36,7 @@ All **must**.
 - Given 3,544 bytes of response and reasoning text streamed in this turn and no call finished, then the row reads `⠋ Fermenting… (16s · ↓ 886 tokens)`.
 - Given a call finishes with 1,200 exact output tokens, then on the next frame the count is 1,200 plus the estimate for text streamed since.
 - Given a new user turn is submitted after a finished turn, then the previous turn's count is never shown: no token part until the new Assistant Turn streams.
-- Given the count is 0, then the token part is omitted: `(16s)`.
+- Given the count is 0, then the token part is omitted: `(16s)`. Given neither a whole second nor a token yet, the parenthesis is omitted: `⠋ Fermenting…`.
 - Counts read `999`, `1.2k`, `3.4M`, the same as the Status Bar.
 
 **US-3: The same numbers on every Client**
@@ -48,7 +48,7 @@ All **must**.
 - Given the next Current Run, then the verb is picked again: it may differ.
 - Given `spinner_verbs = false`, then the row shows `working...` as today.
 - Given `spinner_verbs = ["Cooking", "Hyperspacing"]`, then the verb comes from that list only.
-- Given `spinner_verbs = []`, then it behaves as `false`.
+- Given `spinner_verbs = []`, then it behaves as `false`. Words are trimmed, blank ones dropped and a trailing `…` or `...` stripped; a list with no words left behaves as `false`.
 - Given an invalid value (e.g. a number), then config loading fails with a message naming `spinner_verbs`, as other invalid keys do.
 
 Built-in list: Razzmatazzing, Cooking, Noodling, Hyperspacing, Misoing, Fermenting, Simmering, Umami-ing, Bamboozling, Kerfuffling, Lollygagging, Discombobulating, Flibbertigibbeting, Shenaniganing, Hornswoggling, Gallivanting, Skedaddling, Whatchamacalliting, Wibbling, Zhuzhing.
@@ -98,9 +98,9 @@ Built-in list: Razzmatazzing, Cooking, Noodling, Hyperspacing, Misoing, Fermenti
   - `tokens_for(turn_id) -> Option<u64>`: `recorded + streamed_bytes.div_ceil(4)` when the tally belongs to `turn_id`, else `None`.
 - Folds (`event.rs`):
   - `Session::stream`: `AssistantTurnStarted` → `start(turn_id)`; `TextChunk`, `ReasoningChunk` → `stream(text.len())`.
-  - `Session::fold`: `UsageRecorded` → `record(usage.tokens.output)`.
+  - `Session::fold`: `UsageRecorded` → `record(usage.tokens.output)`; a `TurnUpserted` Assistant header that is Finalized or Interrupted → reset to default, so a live Session and its log replay agree.
 - `LiveState.turn_output: TurnOutput` with an accessor; it joins the exhaustive `Same` destructure.
-- `LiveChange::TurnOutput(TurnOutput)`: `LiveState::apply` sets it. `live_changes` (`protocol/encode.rs`) writes it when the tally has a turn, so a Snapshot restores it. The Agent never emits it during a turn; the folds above keep every Replica in step.
+- `LiveChange::TurnOutput(TurnOutput)`: `LiveState::apply` sets it. `live_changes` (`protocol/encode.rs`) writes it whenever the tally is not default, so a Snapshot restores it. The Agent never emits it during a turn; the folds above keep every Replica in step.
 
 **Current Run (UI store)**
 - The Current Run is the turns after the last Finalized or Interrupted Assistant Turn. `SessionTurn::of` derives `current: Option<CurrentRun>`, with `CurrentRun { first: TurnId, started_at: DateTime<Utc>, assistant: Option<TurnId> }`:
@@ -113,10 +113,10 @@ Built-in list: Razzmatazzing, Cooking, Noodling, Hyperspacing, Misoing, Fermenti
 - `SpinnerVerbs` reaches the UI Store through `StartupSelectionMetadata`; `build()` dispatches it. `UiState::default()` and the test `RuntimeOpts` use `SpinnerVerbs::Off` and a fixed wall clock, so existing `working...` assertions hold. Only config defaults to verbs on.
 - `activity_props` reads the Current Run, `live().turn_output().tokens_for(assistant)`, `UiState.now` and `SpinnerVerbs`, and builds `Working { verb: Option<Arc<str>>, progress: Option<TurnProgress> }`, with `TurnProgress { elapsed_secs: u64, output_tokens: u64 }`. Elapsed clamps at 0. Its signature does not change.
 - `ActivityProps` gains `working: Option<Working>`, set only while the spinner shows (as `phase` is), so a hidden row's props stay still.
-- `live_activity_status(tick, working)` formats `⠋ Fermenting… (16s · ↓ 886 tokens)`, using `format_tokens` and a new whole-seconds `format_duration` (`16s`, `1m 05s`, `1h 02m`).
+- `live_activity_status(tick, working)` draws the parenthesis only once there is a whole second or a token, and formats `⠋ Fermenting… (16s · ↓ 886 tokens)`, using `format_tokens` and a new whole-seconds `format_duration` (`16s`, `1m 05s`, `1h 02m`).
 
 **Spinner Verbs (config)**
-- `SpinnerVerbs` (new, `src/config/spinner_verbs.rs`): `Off | Default | Custom(Vec<String>)`. `RawConfig.spinner_verbs` deserializes untagged from a bool or a list of strings, and `Config::try_from` turns it into `SpinnerVerbs` once: `true`/missing → `Default`, `false`/`[]` → `Off`, a list → `Custom`.
+- `SpinnerVerbs` (new, `src/config/spinner_verbs.rs`): `Off | Default | Custom(CustomVerbs)`, where `CustomVerbs` is a non-empty word list only the config parse builds. `RawConfig.spinner_verbs` deserializes untagged from a bool or a list of strings, and `Config::try_from` turns it into `SpinnerVerbs` once: `true`/missing → `Default`, `false`/`[]`/all-blank → `Off`, a list → `Custom`.
 - `SpinnerVerbs::verb_for(first: TurnId) -> Option<&str>`: `None` when `Off`, otherwise the entry at `first.as_u128() % len`. Turn ids are random UUIDv4, so this is evenly spread, stable and the same on every Client, with no RNG or stored choice.
 
 **IO:** only the injected wall clock. **External seam:** `spinner_verbs` is parsed at config load; byte counts come from deltas the provider seam already parsed.
@@ -168,6 +168,8 @@ No saved-data changes. `TurnOutput` lives only in `LiveState` (`#[serde(skip)]`)
   3. Subagent output isn't counted.
   4. The verb comes from each Client's own config, so two Clients with different `spinner_verbs` show different words.
   5. Between submit and the Agent's answer there is no turn yet, so the row shows `working...` for a moment before the verb.
+
+Decisions taken during implementation are recorded in `decisions.md`.
 
 ## Open Questions
 None.
