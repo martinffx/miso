@@ -8,15 +8,16 @@ impl Session {
     /// state (the start latch, the queued commands). Counted:
     /// - a User Turn that is Pending, Materializing or Submitting;
     /// - a Streaming Assistant Turn, or one awaiting its tool responses with no open call, or an
-    ///   open call that is neither awaiting approval nor an asked question;
+    ///   open call that is neither parked awaiting manual/escalated approval nor an asked question
+    ///   (a call under automated `Reviewing` counts as executing);
     /// - a Delegated Result whose delivery is Submitting;
     /// - a listed child whose run is unsettled, unless it is parked (it has an open assistant
     ///   turn and nothing in it is executing).
     ///
     /// Not counted: a Pending Delegated Result, because a delivery that fails before acceptance
     /// keeps it Pending with nothing to retry it; a Summary; a Ready User Turn, for the same
-    /// reason; and a call parked on an approval or a question, since nothing proceeds until a
-    /// Client answers.
+    /// reason; and a call parked on a manual/escalated approval or a question, since nothing
+    /// proceeds until a Client answers.
     pub(crate) fn is_executing(&self) -> bool {
         let asked: std::collections::HashSet<ItemId> = self
             .asked_questions()
@@ -57,7 +58,7 @@ impl Session {
                 // No open call: every result is in and the continuation is next.
                 open.peek().is_none()
                     || open.any(|tool| {
-                        tool.status() != ToolItemStatus::AwaitingApproval
+                        (tool.status() != ToolItemStatus::AwaitingApproval || tool.is_reviewing())
                             && !asked.contains(&tool.id())
                     })
             }

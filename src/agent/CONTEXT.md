@@ -152,19 +152,27 @@ Optional text the user attaches to an approval decision: trimmed, non-empty and 
 _Avoid_: Comment, reason, feedback.
 
 **Approver**:
-Who approved a gated call: a Permission Rule (`Auto`, which cleared a call that was already waiting) or the user (`Manual`, with an optional Approval Note). It travels with the call from `Approved` through `Running` into its Clearance.
+Who approved a gated call: a Permission Rule (`Auto`, which cleared a call that was already waiting), the decision model (`Model`, with no note), or the user (`Manual`, with an optional Approval Note). It travels with the call from `Approved` through `Running` into its Clearance.
 _Avoid_: Decision maker, actor.
 
 **Clearance**:
-How a settled Tool Item related to approval: `Ungated` (it needed none, or was settled before it was prepared), `Approved`, `Denied` (the user refused it at its prompt) or `Unanswered` (it was cancelled or failed while it still waited). A `Denied` result needs a `Denied` clearance, and a call that never left its prompt can only be `Cancelled` or `Failed`.
+How a settled Tool Item related to approval: `Ungated` (it needed none, or was settled before it was prepared), `Approved`, `Denied` (refused at its gate, by the user at its Prompt or by the decision model) or `Unanswered` (cancelled or failed while still awaiting approval, whether `Manual`, `Reviewing`, or `Escalated`). A `Denied` result needs a `Denied` clearance, and a call that never left `AwaitingApproval` can only be `Cancelled` or `Failed`.
 _Avoid_: Approval status, gate result.
+
+**Review**:
+Automated judgment of a call awaiting approval, and the call's review state while awaiting approval: `Manual` (waiting on the user, never reviewed), `Reviewing` (under review, hidden from the Prompt and counted as executing), or `Escalated` (returned to the Prompt with a trimmed, bounded, non-empty reason). Approving or settling a waiting call drops its review state.
+_Avoid_: Permission Rule, Approval Note.
+
+**Ruling**:
+The decision model's answer for a waiting call under Review: approve, deny with a reason, or escalate to the user with a reason. A ruling applies only while the call is still awaiting approval (first decision wins).
+_Avoid_: Approval Note, Decider.
 
 **Shell Call**:
 One Provider-requested Shell Tool invocation, represented by a Tool Item and correlated by its Provider call identity. Its canonical command and resolved interpreter are fixed before approval.
 _Avoid_: Shell session, background job.
 
 **Prompt**:
-What is waiting on the user, read from the Session and nothing else: the Tool Items awaiting approval, or asked Questionnaires. A Session is prompted once its Assistant Turn is `AwaitingToolResponse` and every call in the response is prepared. What waits changes through Commands (`ToolApproval`, `QuestionResponse`), each taking effect on its own (approving a call starts it, denying settles it), through a Permission Rule that clears a waiting call, and through an interrupt that withdraws it. Tools supply canonical arguments and approval facts; Shell Calls include the command, timeout, Workspace Root, and resolved interpreter.
+What is waiting on the user, read from the Session and nothing else: the Tool Items awaiting approval that are not `Reviewing` (both `Manual` and `Escalated`), or asked Questionnaires. A Session is prompted once its Assistant Turn is `AwaitingToolResponse` and every call in the response is prepared. What waits changes through Commands (`ToolApproval`, `QuestionResponse`), each taking effect on its own (approving a call starts it, denying settles it), through a Permission Rule that clears a waiting call, through a Review that begins or escalates, and through an interrupt that withdraws it. Tools supply canonical arguments and approval facts; Shell Calls include the command, timeout, Workspace Root, and resolved interpreter.
 _Avoid_: Approval Batch, Provider stream, permission policy.
 
 **Prompt Timeout**:

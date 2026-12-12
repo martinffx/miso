@@ -35,7 +35,10 @@ impl ToolItemLifecycle {
         match (status, output) {
             (ToolItemStatus::Pending, None) => Self::pending(),
             (ToolItemStatus::Running, None) => Self::running_without_gate(),
-            (ToolItemStatus::AwaitingApproval, None) => Self::AwaitingApproval(gate()),
+            (ToolItemStatus::AwaitingApproval, None) => Self::AwaitingApproval {
+                gate: gate(),
+                review: GateReview::Manual,
+            },
             (ToolItemStatus::Approved, None) => {
                 Self::Approved(Approval::new(gate(), Approver::Auto))
             }
@@ -115,7 +118,10 @@ impl ToolItem {
         let mut item = Self::fixture(name, input, ToolItemStatus::Pending, None);
         let gate = ToolGate::new(arguments, approval);
         item.lifecycle = match status {
-            ToolItemStatus::AwaitingApproval => ToolItemLifecycle::AwaitingApproval(gate),
+            ToolItemStatus::AwaitingApproval => ToolItemLifecycle::AwaitingApproval {
+                gate,
+                review: GateReview::Manual,
+            },
             ToolItemStatus::Approved => {
                 ToolItemLifecycle::Approved(Approval::new(gate, Approver::Auto))
             }
@@ -161,9 +167,8 @@ impl ToolItem {
                 };
                 ToolItemLifecycle::Settled(Settlement::new(settlement.result, clearance).unwrap())
             }
-            gated @ (ToolItemLifecycle::AwaitingApproval(_) | ToolItemLifecycle::Approved(_)) => {
-                gated
-            }
+            gated @ (ToolItemLifecycle::AwaitingApproval { .. }
+            | ToolItemLifecycle::Approved(_)) => gated,
         }
         .into();
         self

@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 use super::tool_lifecycle::ToolLifecycle;
 use super::{ApprovalNote, ItemId};
 
+mod review;
+
+pub use review::{GateReview, ReviewReason, ReviewReasonError};
+
 /// A tool call's provider-assigned correlation id (`provider_item_id` on
 /// disk): the id the model provider assigns a function-call item, paired
 /// with its `call_id`. Never empty: an empty id is rejected at parse.
@@ -166,11 +170,12 @@ impl ToolPreparation {
     }
 }
 
-/// Who approved a gated call: a permission rule, or the user (with an optional note the model
-/// sees in the call's result).
+/// Who approved a gated call: a permission rule, the decision model, or the user (with an
+/// optional note the model sees in the call's result).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Approver {
     Auto,
+    Model,
     Manual { note: Option<ApprovalNote> },
 }
 
@@ -193,7 +198,7 @@ impl Approval {
     fn note(&self) -> Option<&ApprovalNote> {
         match &self.by {
             Approver::Manual { note } => note.as_ref(),
-            Approver::Auto => None,
+            Approver::Auto | Approver::Model => None,
         }
     }
 }
@@ -319,7 +324,12 @@ impl Settlement {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ToolItemLifecycle {
     Pending(ToolPreparation),
-    AwaitingApproval(ToolGate),
+    AwaitingApproval {
+        #[serde(flatten)]
+        gate: ToolGate,
+        #[serde(default, skip_serializing_if = "GateReview::is_manual")]
+        review: GateReview,
+    },
     Approved(Approval),
     Running(Admitted),
     Settled(Settlement),
@@ -357,7 +367,7 @@ impl ToolItemLifecycle {
     pub(super) fn status(&self) -> ToolItemStatus {
         match self {
             Self::Pending(_) => ToolItemStatus::Pending,
-            Self::AwaitingApproval(_) => ToolItemStatus::AwaitingApproval,
+            Self::AwaitingApproval { .. } => ToolItemStatus::AwaitingApproval,
             Self::Approved(_) => ToolItemStatus::Approved,
             Self::Running(_) => ToolItemStatus::Running,
             Self::Settled(settlement) => Self::settled_status(&settlement.result),
@@ -378,16 +388,17 @@ impl ToolItemLifecycle {
     pub(super) fn result(&self) -> Option<&crate::tool::ToolResult> {
         match self {
             Self::Settled(settlement) => Some(&settlement.result),
-            Self::Pending(_) | Self::AwaitingApproval(_) | Self::Approved(_) | Self::Running(_) => {
-                None
-            }
+            Self::Pending(_)
+            | Self::AwaitingApproval { .. }
+            | Self::Approved(_)
+            | Self::Running(_) => None,
         }
     }
 
     /// The canonical arguments the call was prepared with, if any.
     pub(super) fn canonical_arguments(&self) -> Option<&serde_json::Value> {
         match self {
-            Self::AwaitingApproval(gate) => Some(&gate.arguments),
+            Self::AwaitingApproval { gate, .. } => Some(&gate.arguments),
             Self::Approved(approval) => Some(&approval.gate.arguments),
             Self::Pending(preparation) => preparation.arguments(),
             Self::Running(admitted) => Some(admitted.arguments()),
@@ -398,7 +409,7 @@ impl ToolItemLifecycle {
     /// The approval prompt the call was gated on, if any.
     pub(super) fn approval(&self) -> Option<&crate::tool::ApprovalRequest> {
         match self {
-            Self::AwaitingApproval(gate) => Some(&gate.approval),
+            Self::AwaitingApproval { gate, .. } => Some(&gate.approval),
             Self::Approved(approval) => Some(&approval.gate.approval),
             Self::Pending(_) => None,
             Self::Running(admitted) => admitted.approval(),
@@ -437,7 +448,7 @@ impl ToolItemLifecycle {
     /// The clearance a call settles with from its current state, cloned.
     fn clearance(&self) -> Clearance {
         match self {
-            Self::AwaitingApproval(gate) => Clearance::Unanswered(gate.clone()),
+            Self::AwaitingApproval { gate, .. } => Clearance::Unanswered(gate.clone()),
             Self::Approved(approval) => Clearance::Approved(approval.clone()),
             Self::Pending(preparation) => Clearance::Ungated(preparation.clone()),
             Self::Running(admitted) => admitted.clone().into(),
@@ -449,7 +460,7 @@ impl ToolItemLifecycle {
     /// `AwaitingApproval`, where it keeps the gate; every other state refuses it.
     pub(crate) fn settled(&self, result: crate::tool::ToolResult) -> Result<Self, String> {
         let clearance = match (self, result.status()) {
-            (Self::AwaitingApproval(gate), crate::tool::ToolStatus::Denied) => {
+            (Self::AwaitingApproval { gate, .. }, crate::tool::ToolStatus::Denied) => {
                 Clearance::Denied(gate.clone())
             }
             _ => self.clearance(),
@@ -467,9 +478,10 @@ impl ToolItemLifecycle {
     ) -> Result<Self, ToolItemUpdateError> {
         match self {
             Self::Pending(ToolPreparation::Unprepared) => Ok(match request.approval {
-                Some(approval) => {
-                    Self::AwaitingApproval(ToolGate::new(request.arguments, approval))
-                }
+                Some(approval) => Self::AwaitingApproval {
+                    gate: ToolGate::new(request.arguments, approval),
+                    review: GateReview::Manual,
+                },
                 None => Self::Pending(ToolPreparation::Prepared(request.arguments)),
             }),
             _ => Err(ToolItemUpdateError::InvalidToolStatus),
@@ -480,7 +492,9 @@ impl ToolItemLifecycle {
     /// decision for any other call never reaches here.
     pub(super) fn approved(&self, by: Approver) -> Result<Self, ToolItemUpdateError> {
         match self {
-            Self::AwaitingApproval(gate) => Ok(Self::Approved(Approval::new(gate.clone(), by))),
+            Self::AwaitingApproval { gate, .. } => {
+                Ok(Self::Approved(Approval::new(gate.clone(), by)))
+            }
             _ => Err(ToolItemUpdateError::InvalidToolStatus),
         }
     }
@@ -494,7 +508,7 @@ impl ToolItemLifecycle {
                 Ok(Self::Running(Admitted::Ungated(arguments.clone())))
             }
             Self::Approved(approval) => Ok(Self::Running(Admitted::Approved(approval.clone()))),
-            Self::Pending(_) | Self::AwaitingApproval(_) => {
+            Self::Pending(_) | Self::AwaitingApproval { .. } => {
                 Err(ToolItemUpdateError::InvalidToolStatus)
             }
             Self::Running(_) => Err(ToolItemUpdateError::RunningToolItem),
@@ -650,6 +664,14 @@ impl ToolItem {
 
     pub fn approval(&self) -> Option<&crate::tool::ApprovalRequest> {
         self.lifecycle.approval()
+    }
+
+    pub fn review(&self) -> Option<&GateReview> {
+        self.lifecycle.review()
+    }
+
+    pub fn is_reviewing(&self) -> bool {
+        matches!(self.review(), Some(GateReview::Reviewing))
     }
 
     /// The canonical arguments the scheduler resolved for this call, once
