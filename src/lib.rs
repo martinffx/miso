@@ -16,6 +16,7 @@ pub(crate) mod git_snapshot;
 pub mod identity;
 pub(crate) mod input_limits;
 pub mod instructions;
+pub mod keymap;
 pub mod model_catalog;
 pub mod project;
 pub mod prompt;
