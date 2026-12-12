@@ -1,4 +1,5 @@
 pub mod agent_loop;
+pub(crate) mod auto_approval;
 pub mod command;
 pub(crate) mod config_owner;
 pub mod definitions;
