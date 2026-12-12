@@ -40,7 +40,7 @@ impl CloudflareConfig {
 /// The Cloudflare catalog, in picker order.
 // T11 wires this into `models_for_provider`.
 #[allow(dead_code)]
-pub(super) const MODELS: &[&str] = &[
+pub(crate) const MODELS: &[&str] = &[
     "moonshotai/kimi-k3.1-pro",
     "moonshotai/kimi-k3",
     "anthropic/claude-opus-5.5",
