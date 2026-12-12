@@ -82,6 +82,59 @@ appear in the picker; see [Skills](#skills).
 4. Otherwise Ctrl+C asks you to press it again within 1.5 seconds to exit. Esc
    does nothing.
 
+### Keybindings
+
+Every key above can be changed in the `[keybinds]` table of
+[`miso.toml`](#misotoml). Values are strings.
+
+```toml
+[keybinds]
+leader = "ctrl+x"
+"command.model" = "<leader>m,ctrl+o"   # comma: alternatives
+"command.theme" = "<leader>t y"        # space: a sequence, at most leader + 3 keys
+"composer.cycle_mode" = "none"         # "none" or "" unbinds
+```
+
+- A key is `(ctrl|alt|shift)+…key`, for example `ctrl+o` or `shift+enter`. Keys
+  are `a`-`z`, `0`-`9`, any single punctuation character, `comma`, `space`,
+  `enter`, `esc`, `tab`, `backspace`, `delete`, `up`, `down`, `left`, `right`,
+  `home`, `end`, `pageup`, `pagedown` and `f1`-`f12`.
+- An entry replaces that action's defaults entirely.
+- `<leader>` stands for the leader key (default `ctrl+x`). `leader = "none"`
+  turns the leader off, which drops the default leader bindings.
+- After a partial sequence, such as the leader, a which-key popup lists what can
+  come next. Sequences and the popup apply only in the Composer.
+- `composer.interrupt`, `composer.cancel` and every `editor.*` action take single
+  keys, not sequences.
+- Keys inside the file picker, command picker, prompts and the permissions
+  panel are fixed.
+- An invalid entry (an unknown action or key, a sequence that is too long, one
+  sequence bound to two actions or being the start of another) stops Miso at
+  startup with an error naming the entry.
+
+| Action | Default |
+| --- | --- |
+| `command.help`, `clear`, `quit`, `model`, `provider`, `theme` | `<leader>h`, `n`, `q`, `m`, `p`, `t` |
+| `command.mode`, `agents`, `permissions`, `config`, `restart`, `exit` | `<leader>o`, `a`, `s`, `c`, `r`, `x` |
+| `composer.submit` | `enter` |
+| `composer.newline` | `shift+enter,ctrl+enter,alt+enter` |
+| `composer.interrupt` | `esc` |
+| `composer.cancel` | `ctrl+c` |
+| `composer.cycle_mode` | `shift+tab` |
+| `checklist.toggle`, `checklist.page_up`, `checklist.page_down` | `ctrl+t`, `pageup`, `pagedown` |
+| `picker.commands`, `picker.help`, `picker.files` | `/`, `?`, `@` |
+| `editor.cursor.left`, `right`, `up`, `down` | `left,ctrl+b`, `right,ctrl+f`, `up,ctrl+p`, `down,ctrl+n` |
+| `editor.line.start`, `editor.line.end` | `home,ctrl+a`, `end,ctrl+e` |
+| `editor.word.back`, `editor.word.forward` | `alt+b`, `alt+f` |
+| `editor.delete.forward` | `delete,ctrl+d` |
+| `editor.delete.word_back`, `editor.delete.word_forward` | `ctrl+w,alt+backspace`, `alt+d` |
+| `editor.delete.to_end`, `editor.delete.to_start` | `ctrl+k`, `ctrl+u` |
+| `editor.tab` | `tab` |
+
+Terminals without the Kitty keyboard protocol cannot report `shift+enter` or
+`ctrl+enter`, so those bindings never fire there. A binding on a printable key
+wins over typing it.
+
 ## The Composer
 
 **Steering.** You can type while the assistant is busy. Your message is queued
@@ -376,6 +429,9 @@ spinner_verbs = ["Cooking", "Hyperspacing"]  # see below
 [permissions]
 shell = ["cargo test *", "npm run *"]
 read_roots = ["~/code/other-repo"]
+
+[keybinds]
+leader = "ctrl+x"               # see Keybindings
 
 [agents]
 max_concurrent = 4

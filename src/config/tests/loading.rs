@@ -245,3 +245,59 @@ fn spinner_verbs_number_fails_naming_the_key() {
 
     assert!(err.to_string().contains("spinner_verbs"), "{err}");
 }
+
+fn load_keybinds(toml: &str, env: &[(&str, &str)]) -> Result<Config, ConfigError> {
+    let tempdir = tempfile::tempdir().unwrap();
+    let path = tempdir.path().join("miso.toml");
+    std::fs::write(&path, toml).unwrap();
+    Config::load_from_env(&path, |key| {
+        env.iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| (*value).to_string())
+    })
+}
+
+#[test]
+fn no_keybinds_table_is_the_default_keymap() {
+    let config = load_keybinds("", &[]).unwrap();
+
+    assert_eq!(config.keymap, crate::keymap::Keymap::default());
+}
+
+#[test]
+fn keybinds_table_is_loaded_into_the_keymap() {
+    let config = load_keybinds("[keybinds]\nleader = \"ctrl+g\"\n", &[]).unwrap();
+
+    assert_eq!(config.keymap.leader(), "ctrl+g".parse().ok());
+}
+
+#[test]
+fn keybinds_survive_env_overrides() {
+    let config = load_keybinds(
+        "[keybinds]\nleader = \"ctrl+g\"\n",
+        &[("MISO_MODEL", "openrouter/auto")],
+    )
+    .unwrap();
+
+    assert_eq!(config.keymap.leader(), "ctrl+g".parse().ok());
+}
+
+#[test]
+fn an_invalid_keybind_names_the_entry() {
+    let err = load_keybinds("[keybinds]\n\"command.nope\" = \"ctrl+o\"\n", &[]).unwrap_err();
+
+    assert!(
+        matches!(&err, ConfigError::Validation(message) if message.contains("command.nope")),
+        "{err}"
+    );
+}
+
+#[test]
+fn keybinds_must_be_a_table() {
+    let err = load_keybinds("keybinds = \"ctrl+o\"\n", &[]).unwrap_err();
+
+    assert!(
+        matches!(&err, ConfigError::Validation(message) if message.contains("keybinds")),
+        "{err}"
+    );
+}

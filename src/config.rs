@@ -347,6 +347,8 @@ pub struct Config {
     pub agents: AgentsConfig,
     pub permissions: PermissionsConfig,
     pub spinner_verbs: SpinnerVerbs,
+    /// From the `[keybinds]` table, which `RawConfig` ignores: see `load_with_state_from_env`.
+    pub keymap: crate::keymap::Keymap,
 }
 
 /// The config file as written: the `provider` key is only meaningful next to a
@@ -396,6 +398,7 @@ impl TryFrom<RawConfig> for Config {
             agents: raw.agents,
             permissions: raw.permissions,
             spinner_verbs: raw.spinner_verbs.into(),
+            keymap: crate::keymap::Keymap::default(),
         })
     }
 }
@@ -413,6 +416,7 @@ impl Default for Config {
             agents: AgentsConfig::default(),
             permissions: PermissionsConfig::default(),
             spinner_verbs: SpinnerVerbs::default(),
+            keymap: crate::keymap::Keymap::default(),
         }
     }
 }
@@ -569,8 +573,11 @@ impl Config {
             .parse::<toml::Table>()
             .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e.into()))?;
         reject_removed_keys(&table)?;
+        // Read before `parse_table`, which takes the table apart when an env override is set.
+        let keymap = parse_keybinds(table.get("keybinds"))?;
         let saved = SavedDefaults::from_file(&table);
         let mut config = Self::parse_table(path, &contents, &mut table, &mut get_env)?;
+        config.keymap = keymap;
         config.apply_env_overrides_from(&mut get_env)?;
         config.validate()?;
         let env_locks = settings::env_locks(
@@ -764,6 +771,18 @@ fn reject_removed_keys(table: &toml::Table) -> Result<(), ConfigError> {
         ));
     }
     Ok(())
+}
+
+fn parse_keybinds(value: Option<&toml::Value>) -> Result<crate::keymap::Keymap, ConfigError> {
+    let table = match value {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_table()
+                .ok_or_else(|| ConfigError::Validation("keybinds must be a table".to_string()))?,
+        ),
+    };
+    crate::keymap::Keymap::parse(table).map_err(|err| ConfigError::Validation(err.to_string()))
 }
 
 fn parse_effort(value: &str) -> Result<Effort, ConfigError> {
