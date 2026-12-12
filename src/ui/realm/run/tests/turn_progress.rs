@@ -130,3 +130,10 @@ fn a_submission_after_a_finished_turn_shows_no_token_part() {
 
     assert_eq!(activity_text(&model), "⠋ working... (6s)");
 }
+
+#[test]
+fn a_wall_clock_behind_the_run_reads_no_progress() {
+    let model = model_streaming(-5, SpinnerVerbs::Off, 0);
+
+    assert_eq!(activity_text(&model), "⠋ working...");
+}
