@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::text_editor::TextEditor;
+use crate::keymap::Keymap;
 use crate::ui::store::ui::ActiveTheme;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
@@ -159,6 +160,8 @@ pub(crate) struct PromptPanel<K> {
     selected: Option<K>,
     drafts: HashMap<K, Draft>,
     editor: TextEditor,
+    /// The keys the note editor resolves through.
+    keymap: Arc<Keymap>,
     editing: bool,
     arming: Arming,
     /// The tab the last frame drew, so keys that arrive before a tab was ever drawn can be told
@@ -182,6 +185,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             body_list: ScrollList::default(),
             option_list: ScrollList::default(),
             editor: TextEditor::new(theme.theme.clone()),
+            keymap: Arc::default(),
             theme,
             chip: String::new(),
             tabs: Vec::new(),
@@ -200,6 +204,13 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     /// A commit keeps the selected tab instead of moving to the next open one.
     pub(crate) fn staying_on_commit(mut self) -> Self {
         self.stay_on_commit = true;
+        self
+    }
+
+    /// The note editor resolves its keys through `keymap`.
+    pub(crate) fn with_keymap(mut self, keymap: Arc<Keymap>) -> Self {
+        self.editor = self.editor.with_keymap(keymap.clone());
+        self.keymap = keymap;
         self
     }
 
@@ -261,7 +272,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
 
     /// Restyles the panel and its note editor. Drafts are kept.
     fn set_theme(&mut self, theme: ActiveTheme) {
-        self.editor = TextEditor::new(theme.theme.clone());
+        self.editor = TextEditor::new(theme.theme.clone()).with_keymap(self.keymap.clone());
         self.theme = theme;
         self.load_note();
         self.body_list.invalidate();
@@ -517,6 +528,8 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         })
     }
 
+    /// Edits the note by the keymap's editing keys. `on_key` takes Tab, plain Enter, PageUp,
+    /// PageDown, Esc and Ctrl-C before this, so a note cannot rebind them.
     fn edit_note(&mut self, key: &KeyEvent) {
         self.editor.on_key(key);
         let note = self.editor.text();
@@ -637,6 +650,16 @@ pub(crate) mod test_support {
 
     pub(crate) fn shows(screen: &[String], text: &str) -> bool {
         screen.iter().any(|row| row.contains(text))
+    }
+
+    /// The keymap `Keymap::parse` builds when `[keybinds]` binds action `id` to `keys`.
+    pub(crate) fn keymap_binding(id: &str, keys: &str) -> std::sync::Arc<crate::keymap::Keymap> {
+        let table: toml::Table = [(id.to_owned(), toml::Value::String(keys.to_owned()))]
+            .into_iter()
+            .collect();
+        std::sync::Arc::new(
+            crate::keymap::Keymap::parse(Some(&table)).unwrap_or_else(|e| panic!("{e}")),
+        )
     }
 }
 

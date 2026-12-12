@@ -6,9 +6,11 @@
 //! Question notes use it as it is.
 
 use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
+use crate::keymap::{Action, Chord, EditCommand, Keymap, Resolution};
 use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::text::sanitize_terminal_text;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tui_realm_textarea::{
     TEXTAREA_CMD_DEL_LINE_BY_END, TEXTAREA_CMD_DEL_LINE_BY_HEAD, TEXTAREA_CMD_DEL_NEXT_WORD,
@@ -50,39 +52,34 @@ pub(crate) enum EditAction {
     MoveWordForward,
 }
 
-impl EditAction {
-    /// The edit a key stands for; `None` for keys that are not editing (submit, interrupt, ...).
-    pub(crate) fn from_key(key: &KeyEvent) -> Option<Self> {
-        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let is_alt = key.modifiers.contains(KeyModifiers::ALT);
-        let is_modified_enter = key
-            .modifiers
-            .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
+impl From<EditCommand> for EditAction {
+    fn from(command: EditCommand) -> Self {
+        match command {
+            EditCommand::CursorLeft => Self::Move(Direction::Left),
+            EditCommand::CursorRight => Self::Move(Direction::Right),
+            EditCommand::CursorUp => Self::Move(Direction::Up),
+            EditCommand::CursorDown => Self::Move(Direction::Down),
+            EditCommand::WordBack => Self::MoveWordBack,
+            EditCommand::WordForward => Self::MoveWordForward,
+            EditCommand::LineStart => Self::GoTo(Position::Begin),
+            EditCommand::LineEnd => Self::GoTo(Position::End),
+            EditCommand::DeleteForward => Self::Cancel,
+            EditCommand::DeleteWordBack => Self::DelWord,
+            EditCommand::DeleteWordForward => Self::DelNextWord,
+            EditCommand::DeleteToEnd => Self::DelLineByEnd,
+            EditCommand::DeleteToStart => Self::DelLineByHead,
+            EditCommand::Tab => Self::Type('\t'),
+        }
+    }
+}
 
-        match key.code {
-            Key::Enter if is_modified_enter => Some(Self::Newline),
-            Key::Char('b' | 'B') if is_ctrl => Some(Self::Move(Direction::Left)),
-            Key::Char('f' | 'F') if is_ctrl => Some(Self::Move(Direction::Right)),
-            Key::Char('p' | 'P') if is_ctrl => Some(Self::Move(Direction::Up)),
-            Key::Char('n' | 'N') if is_ctrl => Some(Self::Move(Direction::Down)),
-            Key::Char('a' | 'A') if is_ctrl => Some(Self::GoTo(Position::Begin)),
-            Key::Char('e' | 'E') if is_ctrl => Some(Self::GoTo(Position::End)),
-            Key::Char('d' | 'D') if is_ctrl => Some(Self::Cancel),
-            Key::Char('k' | 'K') if is_ctrl => Some(Self::DelLineByEnd),
-            Key::Char('u' | 'U') if is_ctrl => Some(Self::DelLineByHead),
-            Key::Char('w' | 'W') if is_ctrl => Some(Self::DelWord),
-            Key::Backspace if is_alt => Some(Self::DelWord),
-            Key::Char('b' | 'B') if is_alt => Some(Self::MoveWordBack),
-            Key::Char('f' | 'F') if is_alt => Some(Self::MoveWordForward),
-            Key::Char('d' | 'D') if is_alt => Some(Self::DelNextWord),
-            Key::Delete => Some(Self::Cancel),
-            Key::Left => Some(Self::Move(Direction::Left)),
-            Key::Right => Some(Self::Move(Direction::Right)),
-            Key::Up => Some(Self::Move(Direction::Up)),
-            Key::Down => Some(Self::Move(Direction::Down)),
-            Key::Home => Some(Self::GoTo(Position::Begin)),
-            Key::End => Some(Self::GoTo(Position::End)),
-            Key::Tab => Some(Self::Type('\t')),
+impl EditAction {
+    /// The edit `key` stands for under `keymap`: a bound edit or newline, else typing. `None`
+    /// for keys that are not editing (submit, interrupt, ...).
+    pub(crate) fn resolve(keymap: &Keymap, key: &KeyEvent) -> Option<Self> {
+        match keymap.resolve(&[], Chord::from(key)) {
+            Resolution::Bound(Action::Edit(command)) => Some(command.into()),
+            Resolution::Bound(Action::Newline) => Some(Self::Newline),
             _ => Self::typed(key),
         }
     }
@@ -119,6 +116,7 @@ impl EditAction {
 
 pub(crate) struct TextEditor {
     clock: Clock,
+    keymap: Arc<Keymap>,
     /// When the cursor was last shown steady; it is shown for the first period and flips each one.
     blink_origin: Instant,
     cursor_visible: bool,
@@ -138,6 +136,7 @@ impl TextEditor {
         Self {
             blink_origin: clock(),
             clock,
+            keymap: Arc::default(),
             cursor_visible: true,
             limit_error: false,
             focused: false,
@@ -153,6 +152,12 @@ impl TextEditor {
     pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
         self.blink_origin = clock();
         self.clock = clock;
+        self
+    }
+
+    /// Resolves keys through `keymap` instead of the defaults.
+    pub(crate) fn with_keymap(mut self, keymap: Arc<Keymap>) -> Self {
+        self.keymap = keymap;
         self
     }
 
@@ -285,7 +290,7 @@ impl TextEditor {
 
     /// Applies the edit a key stands for; any other key changes nothing.
     pub(crate) fn on_key(&mut self, key: &KeyEvent) -> CmdResult {
-        match EditAction::from_key(key) {
+        match EditAction::resolve(&self.keymap, key) {
             Some(action) => self.edit(&action),
             None => CmdResult::NoChange,
         }

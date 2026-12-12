@@ -21,7 +21,7 @@ use crate::ui::store::agent::{
 };
 use crate::ui::store::agent::{ItemState, WaitingQuestion};
 use crate::ui::store::turn::{TurnSummary, write_turn};
-use crate::ui::store::ui::active_theme;
+use crate::ui::store::ui::{active_theme, keymap};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::{Frame, layout::Rect};
@@ -71,12 +71,15 @@ impl QuestionPrompt {
         clock: super::prompt::Clock,
         interrupter: Interrupter,
     ) -> Self {
-        let active = ui.borrow().select(active_theme);
+        let (active, keymap) = {
+            let ui = ui.borrow();
+            (ui.select(active_theme), ui.select(keymap))
+        };
         Self {
             agent,
             ui,
             interrupter,
-            panel: PromptPanel::new(active, clock),
+            panel: PromptPanel::new(active, clock).with_keymap(keymap),
             pushed: None,
             failure_seen: None,
             root: None,
