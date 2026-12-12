@@ -10,7 +10,7 @@ use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{Action, AgentError, Builtin, Command, Outcome, ProviderStatus};
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{CallSettings, LiveChange};
-use crate::auth::{CredentialStatus, credential_status};
+use crate::auth::CredentialStatus;
 use crate::config::{ConfigState, ModelId, ProviderKind, Setting};
 use crate::prompt::{PromptMode, PromptModeRegistry};
 use crate::provider::factory::{ActiveProvider, ProviderPool};
@@ -56,9 +56,10 @@ pub(crate) fn load_auth_store_or_default(auth_path: &std::path::Path) -> crate::
 }
 
 impl ProviderSwitch<Arc<ActiveProvider>> {
-    /// The production switch: providers come from `providers`, statuses from the auth store at
-    /// `auth_path` and the environment.
-    pub(crate) fn from_pool(providers: ProviderPool, auth_path: PathBuf) -> Self {
+    /// The production switch: providers and statuses both come from `providers`, which owns the
+    /// auth store path (`_auth_path` is kept for the caller's signature).
+    pub(crate) fn from_pool(providers: ProviderPool, _auth_path: PathBuf) -> Self {
+        let statuses = providers.clone();
         Self::new(
             move |kind| {
                 let providers = providers.clone();
@@ -66,18 +67,7 @@ impl ProviderSwitch<Arc<ActiveProvider>> {
                     async move { providers.get(kind.as_str()).await.map_err(AgentError::from) },
                 )
             },
-            move || {
-                let store = load_auth_store_or_default(&auth_path);
-                ProviderKind::ALL
-                    .iter()
-                    .map(|&kind| {
-                        (
-                            kind,
-                            credential_status(kind, &store, |name| std::env::var(name).ok()),
-                        )
-                    })
-                    .collect()
-            },
+            move || statuses.statuses(),
         )
     }
 }

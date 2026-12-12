@@ -88,7 +88,7 @@ pub(crate) struct Host {
 impl Host {
     pub(crate) fn new(inputs: HostInputs<'_>) -> Self {
         let HostInputs {
-            config,
+            config: _,
             prompt_modes,
             auth_path,
             config_state,
@@ -96,7 +96,7 @@ impl Host {
             models,
         } = inputs;
         Self {
-            providers: providers.with_claude_code_prompt(config.claude_code_prompt),
+            providers,
             prompt_modes: Arc::new(RwLock::new(prompt_modes)),
             auth_path,
             config_owner: ConfigOwner::new(config_state),

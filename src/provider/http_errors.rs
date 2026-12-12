@@ -163,6 +163,7 @@ mod tests {
             "Cloudflare",
             "Gateway",
             "Chat Completions",
+            None,
             StatusCode::BAD_GATEWAY,
             &HeaderMap::new(),
             r#"{"error":{"code":"upstream"}}"#,

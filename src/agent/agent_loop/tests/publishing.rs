@@ -39,10 +39,11 @@ async fn the_loop_start_publishes_the_initial_root_once_with_its_settings() {
         )
         .unwrap(),
     );
-    let providers = ProviderPool::seeded(
+    let providers = ProviderPool::new(
         crate::config::OPENAI_API_KEY_PROVIDER,
         root.clone(),
         std::path::PathBuf::from("unused"),
+        &crate::config::Config::default(),
     );
     let (shell_permissions, rule_writer) = ShellPermissions::new(
         ShellRules::default(),

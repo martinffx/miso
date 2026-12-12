@@ -3,7 +3,7 @@
 use super::*;
 use crate::agent::projection::PromptTurn;
 use crate::agent::types::Effort;
-use crate::config::ModelId;
+use crate::config::{Config, ModelId};
 use crate::project::ClientEnv;
 use crate::prompt::SystemContext;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
@@ -614,8 +614,11 @@ async fn two_processes_of_one_scripted_claude_never_play_the_same_reply() {
 /// The pool builds the provider as the Daemon does: seeded with another one, `claude-agent` on demand.
 async fn claude_from_a_pool(claude_code_prompt: bool) -> (ProviderPool, Arc<ActiveProvider>) {
     let seeded = ActiveProvider::OpenAi(OpenAiProvider::for_api_key("key".into()).unwrap());
-    let pool = ProviderPool::seeded("openai", Arc::new(seeded), "unused".into())
-        .with_claude_code_prompt(claude_code_prompt);
+    let config = Config {
+        claude_code_prompt,
+        ..Config::default()
+    };
+    let pool = ProviderPool::new("openai", Arc::new(seeded), "unused".into(), &config);
     let claude = pool.get("claude-agent").await.unwrap();
     (pool, claude)
 }

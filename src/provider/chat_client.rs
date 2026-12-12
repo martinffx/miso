@@ -92,6 +92,7 @@ impl ChatClient {
                     self.provider_label,
                     self.backend_label,
                     "Chat Completions",
+                    None,
                     status,
                     &headers,
                     &body,
