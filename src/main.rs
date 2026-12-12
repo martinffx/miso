@@ -65,6 +65,7 @@ fn command_defers_config_errors(command: &miso::cli::Command) -> bool {
         command,
         miso::cli::Command::AuthOpenAi
             | miso::cli::Command::AuthOpenRouter
+            | miso::cli::Command::AuthCloudflare
             | miso::cli::Command::AuthLogout(_)
     )
 }
@@ -253,6 +254,22 @@ fn run() -> std::io::Result<()> {
             )
             .map_err(|e| {
                 tracing::error!(error = %e, "openrouter auth command failed");
+                std::io::Error::other(e.to_string())
+            })?;
+            miso::cli::restart_daemon_for_new_credentials()?;
+            return Ok(());
+        }
+        miso::cli::Command::AuthCloudflare => {
+            let auth_path = miso::auth::auth_store_path().map_err(|e| {
+                tracing::error!(error = %e, "failed to resolve auth store path");
+                startup_error(std::io::ErrorKind::InvalidData, e)
+            })?;
+            miso::cli::run_cloudflare_auth_command(
+                auth_path,
+                miso::cli::prompt_for_cloudflare_api_token,
+            )
+            .map_err(|e| {
+                tracing::error!(error = %e, "cloudflare auth command failed");
                 std::io::Error::other(e.to_string())
             })?;
             miso::cli::restart_daemon_for_new_credentials()?;

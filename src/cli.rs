@@ -19,6 +19,7 @@ pub enum Command {
     },
     AuthOpenAi,
     AuthOpenRouter,
+    AuthCloudflare,
     AuthLogout(ProviderKind),
     /// Run the Agent daemon in the foreground.
     Daemon,
@@ -97,6 +98,7 @@ enum Commands {
 enum AuthCommands {
     Openai,
     Openrouter,
+    Cloudflare,
     /// Remove the saved credential for a provider.
     Logout {
         #[arg(value_parser = ProviderKind::parse)]
@@ -121,6 +123,9 @@ where
             command: AuthCommands::Openrouter,
         }) => Command::AuthOpenRouter,
         Some(Commands::Auth {
+            command: AuthCommands::Cloudflare,
+        }) => Command::AuthCloudflare,
+        Some(Commands::Auth {
             command: AuthCommands::Logout { provider },
         }) => Command::AuthLogout(provider),
         Some(Commands::Daemon) => Command::Daemon,
@@ -141,6 +146,19 @@ where
     Ok(())
 }
 
+pub fn run_cloudflare_auth_command<P, F>(
+    auth_path: P,
+    prompt_for_token: F,
+) -> Result<(), crate::auth::AuthError>
+where
+    P: AsRef<Path>,
+    F: FnOnce() -> Result<String, crate::auth::AuthError>,
+{
+    let token = prompt_for_token()?;
+    crate::auth::store_cloudflare_api_token(auth_path, token)?;
+    Ok(())
+}
+
 pub fn run_openai_auth_command<P, F>(
     auth_path: P,
     authorize: F,
@@ -156,6 +174,12 @@ where
 pub fn prompt_for_openrouter_api_key() -> Result<String, crate::auth::AuthError> {
     rpassword::prompt_password("OpenRouter API key: ")
         .map(|api_key| api_key.trim().to_string())
+        .map_err(|err| crate::auth::AuthError::Read("<stdin>".into(), err))
+}
+
+pub fn prompt_for_cloudflare_api_token() -> Result<String, crate::auth::AuthError> {
+    rpassword::prompt_password("Cloudflare API token: ")
+        .map(|token| token.trim().to_string())
         .map_err(|err| crate::auth::AuthError::Read("<stdin>".into(), err))
 }
 
@@ -203,6 +227,10 @@ mod tests {
         assert_eq!(
             parse_from(["miso", "auth", "logout", "openrouter"]).unwrap(),
             Command::AuthLogout(ProviderKind::OpenRouter)
+        );
+        assert_eq!(
+            parse_from(["miso", "auth", "logout", "cloudflare"]).unwrap(),
+            Command::AuthLogout(ProviderKind::Cloudflare)
         );
         assert_eq!(
             parse_from(["miso", "auth", "logout", "openai_oauth"]).unwrap(),
@@ -348,6 +376,38 @@ mod tests {
     fn openrouter_auth_subcommand_dispatches_to_api_key_flow() {
         let command = parse_from(["miso", "auth", "openrouter"]).unwrap();
         assert_eq!(command, Command::AuthOpenRouter);
+    }
+
+    #[test]
+    fn cloudflare_auth_subcommand_dispatches_to_token_flow() {
+        let command = parse_from(["miso", "auth", "cloudflare"]).unwrap();
+        assert_eq!(command, Command::AuthCloudflare);
+    }
+
+    #[test]
+    fn cloudflare_auth_command_prompts_and_stores_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+
+        run_cloudflare_auth_command(&path, || Ok("cf-123".to_string())).unwrap();
+
+        let store = crate::auth::AuthStore::load_from(&path).unwrap();
+        assert_eq!(
+            store.get(crate::auth::CLOUDFLARE_PROVIDER),
+            Some(&crate::auth::AuthRecord::ApiKey {
+                key: SecretValue::from("cf-123"),
+            })
+        );
+    }
+
+    #[test]
+    fn cloudflare_auth_command_rejects_blank_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+
+        let err = run_cloudflare_auth_command(&path, || Ok("  ".to_string())).unwrap_err();
+
+        assert_eq!(err.to_string(), "Cloudflare API token must not be empty");
     }
 
     #[test]
