@@ -241,7 +241,7 @@ pub enum Outcome {
     /// Ordinary input or a Skill request, enqueued as a User Turn.
     UserTurn,
     /// `/clear`: the Agent replaced the Session. The Daemon names the root it opened for the
-    /// caller in `session_id`; in-process the fresh Session arrives by publish and it is `None`.
+    /// caller in `session_id`; the loop records `None`.
     NewSession { session_id: Option<Uuid> },
     /// `/quit`: the UI exits.
     Exit,

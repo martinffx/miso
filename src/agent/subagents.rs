@@ -816,7 +816,7 @@ impl ChildFollower {
                 if !folded {
                     return None;
                 }
-                match self.updates.recv().now_or_never() {
+                match tokio::task::coop::unconstrained(self.updates.recv()).now_or_never() {
                     Some(next) => step = next,
                     None => break,
                 }

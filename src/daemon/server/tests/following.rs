@@ -498,3 +498,30 @@ async fn a_root_that_stops_while_followed_sends_closed() {
     client.leave().await;
     f.settle().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_set_on_an_empty_root_reaches_an_attached_client() {
+    let f = Fixture::new(instant("hi there")).await;
+    let (mut client, id) = f.open(OpenStart::New).await;
+    client.attach_snapshot(id).await;
+    let picked: crate::config::ModelId = "openai/gpt-picked".parse().unwrap();
+
+    let reply = client.request(id, Action::SetModel(picked.clone())).await;
+
+    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    // The root has no turns and no log, so no line is written: the Client is told to attach
+    // again, and the Snapshot it then gets holds the model.
+    loop {
+        let (_, update) = client.next_update().await;
+        if matches!(update, Update::Closed) {
+            break;
+        }
+    }
+    let session = client.attach_snapshot(id).await.session;
+    assert_eq!(
+        crate::agent::live_session::stored_model(&session),
+        Some(&picked)
+    );
+    client.hang_up().await;
+    f.settle().await;
+}

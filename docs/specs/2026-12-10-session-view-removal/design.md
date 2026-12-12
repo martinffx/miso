@@ -40,7 +40,7 @@
   - Given a running child, when it publishes, then the root's child copy is folded from the child's Feed.
   - Given a child whose request holds commits, when the root evaluates `RootClose`, then it does not close early. A test pins this.
 - **US-4 (must):** As a maintainer, I want one fold from Session Updates to a Session, so that the Client, the coordinator and the tests can't disagree.
-- **US-5 (must):** No behaviour change for Clients. The existing `daemon/server/tests.rs` and `tests/daemon.rs` stay green unchanged.
+- **US-5 (must):** No behaviour change for Clients. The existing `daemon/server/tests.rs` and `tests/daemon.rs` stay green unchanged. (Corrected 2026-12-12: they stay unedited; the SetModel regression test lives in `server/tests/following.rs`.)
 
 ## Constraints
 - **ADR-0003:**
@@ -81,7 +81,7 @@
   - `fold_lines` folds per line, then `validate_folded`.
   - `Delta` is applied via `stream`, and `Live` via `apply_live`.
   - A fold failure triggers attaching again.
-- **What the root reads from a child copy:** `delegation()`, `has_active_assistant_turn()` and `is_executing()` (`types/executing.rs:36-39`). All come from logged turns and Live Changes, which the Feed carries.
+- **What the root reads from a child copy:** `delegation()`, `has_active_assistant_turn()` and `is_executing()` (`types/executing.rs:36-39`). All come from logged turns and Live Changes, which the Feed carries. (Corrected 2026-12-12: after a child's log write fails, the root's copy of that child also diverges and can keep RootClose from closing; miso-qk46.8.28 is won't-do.)
 - **`daemon/server/tests.rs`** already runs a real `Server` over `tokio::io::duplex` with `daemon::test_support::{Fixture, Script, Gate}`.
 - **`ui/store/agent/remote/fake.rs`** `FakeConnection` (`arrive`/`sent`/`reconnects_with`/`stop`) already backs `remote/tests.rs` and `run/tests/remote_transport.rs`.
 
@@ -103,7 +103,7 @@
 | Loop test harness | `LoopHarness`, `tests/agent_loop/common` | modify (wait on a Replica); move tests in-crate | US-2 |
 
 ## Architecture
-- **Replica** (new module, `src/agent/replica.rs`; "Replica" is already the glossary term in `src/agent/CONTEXT.md`) (Corrected 2026-12-11: the cite pointed at the wrong file)
+- **Replica** (new module, `src/agent/replica.rs`; "Replica" is already the glossary term in `src/agent/CONTEXT.md`; Corrected 2026-12-12: T1 defines it there, it was not there before) (Corrected 2026-12-11: the cite pointed at the wrong file)
   - A pure value: a Session plus the last seq seen.
   - `new(seq, Session)` builds it from a Feed's Start (Corrected 2026-12-11: not `from_start`), and `apply(SessionUpdate) -> Result<(), NeedsAttach>` folds each update.
   - It owns the Committed/Delta/Live/Snapshot fold that `Remote` has today. It does no IO.
@@ -159,7 +159,7 @@ No changes. Session Log, Snapshot and wire formats are untouched.
 - **Considered: UI tests over a real in-process `Server`.**
   - Rejected for the UI layer: its dependency is the daemon connection, which is faked. The `Server`'s behaviour is pinned at its own layer.
 - **Known limitations:**
-  - (Corrected 2026-12-11: the coalescing is not kept.) Watch coalescing is lost for child copies, so every child update becomes one cheap `put_child`. Coalesce in `next_child_event` if profiling shows a need.
+  - (Corrected 2026-12-11: the coalescing is not kept.) Watch coalescing is lost for child copies, so every child update becomes one cheap `put_child`. Coalesce in `next_child_event` if profiling shows a need. (Corrected 2026-12-12: ChildFollower does coalesce per wake; the burst between two looks folds into one version.)
   - Child copies lag a request's held commits, as Clients do.
   - Migrating about 600 test sites will surface in-process assumptions; each is fixed to the real path.
 

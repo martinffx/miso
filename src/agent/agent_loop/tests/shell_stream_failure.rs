@@ -54,7 +54,7 @@ async fn accepted_stream_failure_preserves_next_turn_reads_for_submission() {
         read.release.notify_one();
 
         let ready = harness
-            // The turn may already be a provider attempt by the time the view is read.
+            // The turn may already be a provider attempt by the time the Replica is read.
             .session_until(|session| matches!(session.turns().back().map(|turn| &**turn), Some(Turn::User(user)) if matches!(user.status(), UserTurnStatus::Ready | UserTurnStatus::Submitting)))
             .await;
         let session = ready;

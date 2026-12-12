@@ -3,7 +3,7 @@
 ## Boundaries (ADR-0008)
 
 - UI sends the Agent `Command`s (`src/agent/protocol.rs`) and reads the Session through the Agent Store's `Remote`, which folds the Daemon's Feed (`src/ui/store/agent/remote.rs`). It never writes the Session.
-- The Agent reaches models only through `trait Provider` (`src/provider/trait_def.rs`) and the UI only through publishing.
+- The Agent reaches models only through `trait Provider` (`src/provider/trait_def.rs`) and the UI only through the Feed.
 - The UI never imports providers; nothing below the UI imports it. `Same` lives in `src/identity.rs` so Agent and UI share it without the Agent importing the UI.
 - `src/ui/component` imports only `crate::identity`.
 - Composition root is `src/app.rs`; wire new cross-layer pieces there.
