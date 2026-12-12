@@ -118,8 +118,8 @@ async fn fragmented_tool_call_is_executed_after_durable_lifecycle_checkpoints() 
     assert_eq!(tools[0].input(), r#"{"path":"src/lib.rs"}"#);
     assert_eq!(tools[0].status(), ToolItemStatus::Completed);
     assert!(tools[0].output().is_some());
-    // The settled call continues the turn at once, so the view may already show the
-    // continuation rather than the wait for the tool response.
+    // The settled call continues the turn at once, so the Replica may already show
+    // the continuation rather than the wait for the tool response.
     assert!(matches!(
         assistant_turn_status(&session.turns()[1]),
         Some(TurnStatus::AwaitingToolResponse | TurnStatus::Streaming | TurnStatus::Finalized)

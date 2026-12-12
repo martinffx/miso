@@ -308,7 +308,8 @@ pub enum Update {
         after_seq: Seq,
         change: LiveChange,
     },
-    /// The root's log was deleted or the root stopped: open or attach again.
+    /// The root's log was deleted or the root stopped, or a turnless root with no log took a change
+    /// no line carries (its followers are told to attach again): open or attach again.
     Closed,
     /// The Client fell behind: attach again for a snapshot.
     Lagged,

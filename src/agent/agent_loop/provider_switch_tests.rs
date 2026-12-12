@@ -209,7 +209,7 @@ pub(super) async fn snapshot_with_model(harness: &mut LoopHarness, wanted: &Mode
 }
 
 /// Switches the Model and waits for the loop's reply. A root with no turns stores no Model and
-/// writes no line, so its Feed does not carry the switch: the reply is what tells a Client.
+/// writes no line, so the change restarts the Feed: the next Snapshot holds the Model.
 pub(super) async fn switch_to(harness: &mut LoopHarness, wanted: ModelId) {
     let reply = reply_of(harness.request(Action::SetModel(wanted))).await;
     assert!(

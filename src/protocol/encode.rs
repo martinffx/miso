@@ -23,7 +23,8 @@ impl From<SessionUpdate> for Update {
 /// An `Update` that is not a Feed's: it says the Client cannot follow, not what changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unfollowable {
-    /// The root's log was deleted or the root stopped.
+    /// The root's log was deleted or the root stopped, or a turnless root with no log took a
+    /// change no line carries (its followers are told to attach again).
     Closed,
     /// The Client fell behind.
     Lagged,

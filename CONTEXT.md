@@ -73,7 +73,7 @@ The task that owns one Live Session: it receives Commands, drives Provider Calls
 _Avoid_: Loop task, run loop.
 
 **Live Session**:
-The single writable instance of a Session during a run, held by the Agent loop that owns it. Only one Miso process may hold a Session's Live Session; a second one that opens it fails, naming the Session. Its changes reach Clients through its Feed (an edit that is only live reaches a Client at its next attach), and every durable change is appended to its Session Log.
+The single writable instance of a Session during a run, held by the Agent loop that owns it. Only one Miso process may hold a Session's Live Session; a second one that opens it fails, naming the Session. Its changes reach Clients through its Feed, and every durable change is appended to its Session Log.
 _Avoid_: Session runtime, session service.
 
 **Client Environment**:

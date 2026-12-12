@@ -230,8 +230,11 @@ A Session as of its last written line, which a follower starts from before the F
 _Avoid_: dump, copy.
 
 **Replica**:
-A follower's copy of a Session, built from a Snapshot and folded from the Session Updates of its Feed. Its fold tracks the Session it follows, or it is told to attach again for a Snapshot. A follower may overlay state of its own on top of it (a Remote keeps stored settings, child copies and local errors).
+A follower's copy of a Session, built from a Snapshot and folded from the Session Updates of its Feed.
 _Avoid_: mirror, cache.
+
+**Follower**:
+Whatever attaches to a Feed and folds it into a Replica: a Client, or the root's copy of a child.
 
 **Config Owner**:
 The Host's single holder of the published config, replaced by a save from any root Session.
@@ -304,7 +307,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 - A Session is stored as its Session Log. Opening a `miso-session-v4` or `miso-session-v5` file imports it into a new Session Log and removes the file, so older Miso builds can no longer open it. Files older than v4 are never migrated, rewritten, or deleted (pre-v1, deliberate break, precedent dd88d8d). `--continue` skips root files with a missing/unsupported format (warning) and resumes the newest readable; if none, it reports N older-miso sessions unsupported. `--resume <id>` on one fails with a clear error. Child files with an unsupported format, and unreadable child Session Logs, are skipped with a warning; `--continue` also skips an unreadable root Session Log with a warning. Valid tool results remain usable without a registered implementation.
 - A Session's `kind` (Root | Delegated) is required, so a child Session cannot load as a root.
 - Every request gets one reply, even one that changes nothing: accepted, rejected, or failed when its Session Events could not be appended to the Session Log. A retry with a known Request Id gets the original reply and changes nothing (after a restart it gets the original seqs without the outcome); after a restart this holds only when the request's effect reached the Session Log (a request that wrote no line, or ended Failed, is answered only by the live process).
-- The UI sees only the latest published Session, so skipped versions lose nothing; a one-off outcome arrives once, as its request's Reply.
+- The UI sees only the Replica folded from the Feed, so a version it skips loses nothing; a one-off outcome arrives once, as its request's Reply.
 - Logging is best effort: the log writer never delays a provider or tool call, while `/clear`, a child's `Created` line and shutdown wait for it to sync. A root Session with no turns has no Session Log; an existing log is kept to hold Pending Restorations until the UI acknowledges them, then it is deleted. ADR-0011 records the limits.
 
 Skill body deduplication belongs to Prompt Projection: compare the latest successful

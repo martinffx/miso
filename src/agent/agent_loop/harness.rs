@@ -36,7 +36,8 @@ fn openai_config_state(
 }
 
 /// The Model a Client shows for `session`: the one the Session stored, else the config's. A
-/// runtime setting is not in the Feed, and a root with no turns has stored nothing.
+/// runtime setting is not in the Feed, and a root with no turns has stored nothing until its Feed
+/// restarts and the next Snapshot holds the Model.
 pub(super) fn shown_model(session: &Session) -> Option<crate::config::ModelId> {
     crate::agent::live_session::stored_model(session)
         .cloned()
@@ -645,7 +646,6 @@ impl LoopHarness {
 
     /// Sends `action` to the loop's own Session as a request with a fresh id and no reader for
     /// its reply.
-    /// The Session is the one the loop publishes now, which `/clear` replaces.
     pub(super) fn send(&self, action: Action) {
         drop(self.request(action));
     }

@@ -40,11 +40,11 @@ A function from the Stores' state to the value a Component needs; it caches any 
 _Avoid_: Getter, mapper.
 
 **Frame**:
-One pass of the UI: it reads the Agent's latest published Session, applies it through the Frame Steps, and draws the Viewport. A Frame is made on the 16 ms Tick, and Ticks that stack up behind a slow Frame are merged into it; a keypress or a publish shows up in the next one.
+One pass of the UI: it reads the Replica, applies it through the Frame Steps, and draws the Viewport. A Frame is made on the 16 ms Tick, and Ticks that stack up behind a slow Frame are merged into it; a keypress or a publish shows up in the next one.
 _Avoid_: Redraw, wake.
 
 **Frame Step**:
-One named part of a Frame that applies one slice of the published Session, or of the replies that settled, to the UI, such as the checklist, the prompt queue or the settling of a submission. A Step runs only when its slice moved. A submission settles when its reply arrives, and a refused Cancel reply releases the interrupt hold.
+One named part of a Frame that applies one slice of the Replica, or of the replies that settled, to the UI, such as the checklist, the prompt queue or the settling of a submission. A Step runs only when its slice moved. A submission settles when its reply arrives, and a refused Cancel reply releases the interrupt hold.
 _Avoid_: Effect, reconcile, sync.
 
 **Runtime**:

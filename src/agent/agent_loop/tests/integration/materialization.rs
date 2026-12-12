@@ -298,7 +298,7 @@ async fn streaming_enqueue_reopens_only_the_open_ready_accumulation_turn() {
         submission_id: Uuid::new_v4(),
         text: "add @context.txt".into(),
     });
-    // Materializing is short-lived and a watch keeps only the latest Session, so wait for the
+    // Materializing is short-lived and a Client may skip it, so wait for the
     // settled Ready turn that carries the second steering text.
     let ready = wait_for_snapshot(500, |session| {
         session.turns().get(2).is_some_and(|turn| {

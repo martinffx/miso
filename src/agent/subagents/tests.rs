@@ -578,8 +578,8 @@ async fn rapid_child_deltas_reach_the_root_as_fewer_versions_but_deliver_the_fin
         snapshot_count > 0,
         "the root must see the child's Session while the child is still working"
     );
-    // The view keeps only the latest version, so a burst of deltas reaches the root as fewer
-    // versions than deltas.
+    // ChildFollower folds the updates queued since its last look into one version, so a burst of
+    // deltas reaches the root as fewer versions than deltas.
     assert!(
         snapshot_count < DELTAS,
         "expected {DELTAS} deltas to reach the root as fewer versions, got {snapshot_count}"

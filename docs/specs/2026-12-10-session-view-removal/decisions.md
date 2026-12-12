@@ -29,6 +29,8 @@ contradiction, the answer adopted, and why it stays inside the approved design a
   mirrors `Remote::with_stored_settings`; model switches on a turnless root await the
   request's `Reply::Accepted`. The gap where SetModel on a turnless root never reaches
   Clients is filed as miso-qk46.8.25 (human chose "file it, verify later").
+  Corrected 2026-12-12: miso-qk46.8.25 was fixed in eacdb9f0. A durable change on a turnless
+  root with no log restarts its followers, and the re-attach Snapshot carries the model.
 - **Why in bounds:** no production change; assertions move to the edge the design names.
 
 ## D4 — T5b: assertions on state the Feed does not carry; the /new re-attach race
@@ -41,6 +43,8 @@ contradiction, the answer adopted, and why it stays inside the approved design a
   (`agent_task` returns it); the accumulation-turn reads take a fresh Snapshot attach
   (`attached_now`). The test Follower re-attaches briefly while waiting (`look_again`) and the
   production race is filed as bug miso-qk46.8.26, not fixed here.
+  Corrected 2026-12-12: miso-qk46.8.26 was fixed in eacdb9f0. `look_again` was removed;
+  `attached_now` is kept.
 - **Why in bounds:** no production change; every assert keeps its meaning at an edge a Client
   or the loop's owner sees. Fixing the race changes Feed behaviour outside this plan.
 
@@ -54,6 +58,9 @@ contradiction, the answer adopted, and why it stays inside the approved design a
   writer and pins on a Follower only what the Feed carries (the error, once). The divergence is
   filed as bug miso-qk46.8.28. The obvious fix (close followers on a failed append) is unsafe —
   for a child a closed Feed means the child ended — so it needs its own design.
+  Corrected 2026-12-12: miso-qk46.8.28 is won't-do. After a child's log write fails, the root's
+  copy of that child (now folded from the child's Feed) also diverges and can keep RootClose
+  from closing.
 - **Why in bounds:** P2 is test-only; the bug is pre-existing on main, reachable only after a
   disk write failure, and the human asked to take the recommended option for blockers.
 

@@ -145,8 +145,8 @@ async fn set_model_updates_session_settings_model() {
         runtime,
     ));
 
-    // A turnless root's model never reaches a Client (miso-qk46.8.25): await the acceptance and
-    // read the Session the loop ends with.
+    // A turnless root writes no line, so its Feed restarts and the next Snapshot holds the model:
+    // await the acceptance and read the Session the loop ends with.
     wait_for_submission_accepted(
         cmd_tx.request(Action::SetModel("openai/gpt-after".parse().unwrap())),
     )

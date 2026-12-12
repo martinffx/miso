@@ -6,7 +6,8 @@
 //! updates fold into the copy: a Snapshot replaces it, committed lines fold one by one and are
 //! validated once per batch, a Live Delta streams, a Live Change applies to the live state. A
 //! copy that cannot follow (`Lagged`, a line that does not fold) attaches again for a Snapshot,
-//! and a root that stopped (`Closed`) is opened and attached again. When the connection drops the
+//! and a root that stopped, or a turnless root with no log that took a change no line carries
+//! (`Closed`), is opened and attached again. When the connection drops the
 //! store connects again once and takes the Snapshot it answers; the requests that were waiting
 //! are failed, not sent again, and when it cannot connect the store is lost.
 //!

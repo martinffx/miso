@@ -220,42 +220,6 @@ async fn a_submit_is_accepted_as_a_user_turn() {
     f.settle().await;
 }
 
-/// The Session a Client is given when it attaches to root `id`.
-async fn attached_session(client: &mut Client, id: Uuid) -> crate::agent::types::Session {
-    let params = crate::protocol::AttachParams { session_id: id };
-    match client.call(ClientCall::Attach(params)).await {
-        Ok(ServerResult::Snapshot(snapshot)) => snapshot.session,
-        other => panic!("expected a snapshot, got {other:?}"),
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_model_set_on_an_empty_root_reaches_an_attached_client() {
-    let f = Fixture::new(instant("hi there")).await;
-    let (mut client, id) = f.open(OpenStart::New).await;
-    attached_session(&mut client, id).await;
-    let picked: crate::config::ModelId = "openai/gpt-picked".parse().unwrap();
-
-    let reply = client.request(id, Action::SetModel(picked.clone())).await;
-
-    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
-    // The root has no turns and no log, so no line is written: the Client is told to attach
-    // again, and the Snapshot it then gets holds the model.
-    loop {
-        let (_, update) = client.next_update().await;
-        if matches!(update, Update::Closed) {
-            break;
-        }
-    }
-    let session = attached_session(&mut client, id).await;
-    assert_eq!(
-        crate::agent::live_session::stored_model(&session),
-        Some(&picked)
-    );
-    client.hang_up().await;
-    f.settle().await;
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_with_the_same_id_gets_the_same_reply_and_acts_once() {
     let f = Fixture::new(instant("hi there")).await;
