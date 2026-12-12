@@ -414,3 +414,66 @@ fn rows_never_exceed_the_terminal_with_a_picker_open() {
         }
     }
 }
+
+fn footer(status: u16, agents: u16, mode_line: u16) -> InspectorFooter {
+    InspectorFooter {
+        status,
+        agents,
+        mode_line,
+    }
+}
+
+#[test]
+fn the_inspector_footer_sits_below_the_prompt_and_the_transcript() {
+    let areas = inspector_areas(Rect::new(0, 0, 40, 30), footer(1, 3, 1), 4);
+
+    assert_eq!(areas.transcript, Rect::new(0, 0, 40, 21));
+    assert_eq!(areas.prompt, Rect::new(0, 21, 40, 4));
+    assert_eq!(areas.status, Rect::new(0, 25, 40, 1));
+    assert_eq!(areas.agents, Rect::new(0, 26, 40, 3));
+    assert_eq!(areas.mode_line, Rect::new(0, 29, 40, 1));
+}
+
+#[test]
+fn the_inspector_prompt_takes_at_most_half_of_what_the_footer_leaves() {
+    // 8 rows less a 5-row footer leaves 3: the prompt gets 1 and the transcript 2.
+    let areas = inspector_areas(Rect::new(0, 0, 40, 8), footer(1, 3, 1), 20);
+
+    assert_eq!(areas.prompt.height, 1);
+    assert_eq!(areas.transcript.height, 2);
+    assert_eq!(areas.status.y, 3);
+}
+
+#[test]
+fn the_inspector_transcript_keeps_a_row_with_the_tightest_footer() {
+    for height in 3..=12 {
+        let footer = inspector_footer(height, |cap| cap);
+        let areas = inspector_areas(Rect::new(0, 0, 40, height), footer, 40);
+
+        assert!(areas.transcript.height >= MIN_STREAM_HEIGHT, "{height}");
+        assert_eq!(
+            areas.transcript.height
+                + areas.prompt.height
+                + footer.status
+                + footer.agents
+                + footer.mode_line,
+            height
+        );
+    }
+}
+
+#[test]
+fn the_inspector_footer_gives_way_in_a_short_terminal_and_caps_the_rows() {
+    // The rows are offered a third of the terminal, here 4.
+    let mut offered = None;
+    let tall = inspector_footer(12, |cap| {
+        offered = Some(cap);
+        cap
+    });
+    assert_eq!(offered, Some(4));
+    assert_eq!(tall, footer(1, 4, 1));
+
+    // Two rows keep the stream's row and the Status Bar; the Mode Line gives way first.
+    assert_eq!(inspector_footer(2, |cap| cap), footer(1, 0, 0));
+    assert_eq!(inspector_footer(1, |cap| cap), footer(0, 0, 0));
+}

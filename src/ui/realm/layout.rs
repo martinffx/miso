@@ -157,6 +157,77 @@ impl Layout {
     }
 }
 
+/// The footer under the Agent Inspector: heights of the Status Bar, the Agent Rows and the Mode
+/// Line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct InspectorFooter {
+    pub status: u16,
+    pub agents: u16,
+    pub mode_line: u16,
+}
+
+/// Where each band sits under the Agent Inspector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct InspectorAreas {
+    pub transcript: Rect,
+    pub prompt: Rect,
+    pub status: Rect,
+    pub agents: Rect,
+    pub mode_line: Rect,
+}
+
+/// Sizes the footer under the inspector with the root's rules: the Status Bar and Mode Line give
+/// way in a short terminal, and the Agent Rows get `rows_for` a third of the terminal at most,
+/// never the transcript's minimum row. There is no Composer to keep a row for.
+pub(super) fn inspector_footer(
+    terminal_height: u16,
+    rows_for: impl FnOnce(u16) -> u16,
+) -> InspectorFooter {
+    let (status, mode_line) = footer_rows_in(terminal_height, MIN_STREAM_HEIGHT, None);
+    let agents = rows_for(
+        (terminal_height / 3).min(
+            terminal_height
+                .saturating_sub(status + mode_line)
+                .saturating_sub(MIN_STREAM_HEIGHT),
+        ),
+    );
+    InspectorFooter {
+        status,
+        agents,
+        mode_line,
+    }
+}
+
+/// Splits `area` for the inspector: the footer first, then a prompt band of at most half of what
+/// remains, so the transcript keeps the rest and at least one row.
+pub(super) fn inspector_areas(
+    area: Rect,
+    footer: InspectorFooter,
+    prompt_rows: u16,
+) -> InspectorAreas {
+    let remainder = area
+        .height
+        .saturating_sub(footer.status + footer.agents + footer.mode_line);
+    let prompt = prompt_rows.min(remainder / 2);
+    let chunks = ratatui::layout::Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(remainder - prompt),
+            Constraint::Length(prompt),
+            Constraint::Length(footer.status),
+            Constraint::Length(footer.agents),
+            Constraint::Length(footer.mode_line),
+        ])
+        .split(area);
+    InspectorAreas {
+        transcript: chunks[0],
+        prompt: chunks[1],
+        status: chunks[2],
+        agents: chunks[3],
+        mode_line: chunks[4],
+    }
+}
+
 /// Rows that must stay free for the stream, its gap and the Activity Row; the Composer's own
 /// minimum is reserved on top unless the Composer is hidden.
 fn rows_above_composer(activity_visible: bool) -> u16 {
@@ -180,7 +251,15 @@ fn footer_rows(
     } else {
         MIN_COMPOSER_HEIGHT
     };
-    let fixed = rows_above_composer(activity_visible) + composer_reserve;
+    footer_rows_in(
+        terminal_height,
+        rows_above_composer(activity_visible) + composer_reserve,
+        picker,
+    )
+}
+
+/// [`footer_rows`] when `fixed` rows above the footer must stay free.
+fn footer_rows_in(terminal_height: u16, fixed: u16, picker: Option<PickerFooter>) -> (u16, u16) {
     let mode_line = if terminal_height >= fixed + STATUS_HEIGHT + MODE_LINE_HEIGHT {
         MODE_LINE_HEIGHT
     } else {

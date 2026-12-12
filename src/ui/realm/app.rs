@@ -182,21 +182,27 @@ pub(super) fn view<T: MisoTerminal>(
     })
 }
 
-/// The Agent Inspector over the whole frame, with the prompt that is shown in its bottom band.
+/// The Agent Inspector over the frame, with the prompt that is shown in a band under it and the
+/// Status Bar, the Agent Rows and the Mode Line pinned below. There is no Composer.
 fn view_inspector<T: MisoTerminal>(
     app: &mut RealmApp,
     terminal: &mut T,
     prompt: Option<PromptKind>,
     (width, height): (u16, u16),
 ) -> io::Result<()> {
-    let wanted = prompt_rows(app, prompt, width);
+    let wanted = prompt_rows(app, prompt, width).unwrap_or(0);
+    let footer = layout::inspector_footer(height, |cap| {
+        component_mut::<AgentRows>(app, Id::AgentRows)
+            .map_or(0, |rows| rows.budgeted_height(width, cap))
+    });
     terminal.draw_with_height(height, |frame| {
-        let area = frame.area();
-        app.view(&Id::AgentInspector, frame, area);
+        let areas = layout::inspector_areas(frame.area(), footer, wanted);
+        app.view(&Id::AgentInspector, frame, areas.transcript);
         if let Some(kind) = prompt {
-            let rows = wanted.unwrap_or(0).min(area.height / 2);
-            let at = Rect::new(area.x, area.bottom().saturating_sub(rows), area.width, rows);
-            app.view(&prompt_id(kind), frame, at);
+            app.view(&prompt_id(kind), frame, areas.prompt);
         }
+        app.view(&Id::StatusBar, frame, areas.status);
+        app.view(&Id::AgentRows, frame, areas.agents);
+        app.view(&Id::ModeLine, frame, areas.mode_line);
     })
 }

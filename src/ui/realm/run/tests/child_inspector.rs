@@ -1,5 +1,14 @@
 use super::*;
 
+/// The frame down to the inspector's hint row: its transcript, without the footer below.
+fn above_footer(frame: &str) -> String {
+    let hint = frame
+        .lines()
+        .position(|row| row.starts_with("↑↓ scroll"))
+        .map_or(frame.lines().count(), |at| at + 1);
+    frame.lines().take(hint).collect::<Vec<_>>().join("\n")
+}
+
 #[test]
 fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
     use crate::agent::types::{
@@ -80,7 +89,23 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
     assert!(inspecting_second.contains("Ctrl-C stop viewed agent"));
     assert!(!inspecting_second.contains("draft stays"));
     assert!(inspecting_second.contains("transcript line 1"));
-    assert!(!inspecting_second.contains("transcript line 30"));
+    assert!(
+        !above_footer(&inspecting_second).contains("transcript line 30"),
+        "{inspecting_second}"
+    );
+    // The Status Bar, the viewed child's Agent Row and the Mode Line stay under the inspector;
+    // the Composer (and its draft, checked above) does not.
+    let rows: Vec<_> = inspecting_second.lines().collect();
+    let status = rows.iter().position(|row| row.contains("Model:"));
+    let agent_row = rows
+        .iter()
+        .rposition(|row| row.contains("Recovered child · "));
+    let mode_line = rows.iter().position(|row| row.contains("code mode"));
+    assert!(
+        status.is_some() && status < agent_row && agent_row < mode_line,
+        "Status Bar, Agent Row, Mode Line in order:\n{inspecting_second}"
+    );
+    assert_eq!(rows.iter().filter(|row| row.contains("Model:")).count(), 1);
 
     harness.key(Key::PageDown);
     let scrolled = harness.frame();
@@ -114,9 +139,16 @@ fn child_inspector_terminal_siblings_scroll_and_approval_restore_view() {
     assert_eq!(harness.focus(), Some(Id::Approval));
     harness.model.terminal.as_mut().unwrap().width = 40;
     harness.model.terminal.as_mut().unwrap().screen_height = Some(8);
-    // The prompt covers the foot of the inspector at the smaller size; render it once to
-    // prove that doesn't panic.
-    harness.frame();
+    // At the smaller size the prompt takes a band above the footer, not the footer itself.
+    let prompting = harness.frame();
+    let rows: Vec<_> = prompting.lines().collect();
+    let status = rows.iter().position(|row| row.contains("Model:"));
+    let prompt = rows.iter().position(|row| row.contains("Approve"));
+    assert!(
+        prompt.is_some() && prompt < status,
+        "the approval shows above the Status Bar:\n{prompting}"
+    );
+    assert!(rows.last().unwrap().contains("code mode"), "{prompting}");
 
     harness.clear_waiting(root_id);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
