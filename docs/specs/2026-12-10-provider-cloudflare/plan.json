@@ -450,11 +450,11 @@
           ],
           "inputs": [
             "src/provider/factory.rs:34-84",
-            "src/daemon/host.rs:59",
+            "src/daemon/host.rs:63",
             "src/agent/agent_loop/active_choice.rs:49-75",
             "design_amendments[3]"
           ],
-          "description": "Pure refactor: ProviderPool::new takes the startup Config; get builds providers from it with the model swapped to the requested kind (replacing Config::default()). Add ProviderPool::statuses() running credential_status over ProviderKind::ALL; ProviderSwitch::from_pool delegates to it with an unchanged signature, so agent_loop.rs is untouched. Update callers: daemon/host.rs:59 (covers both builds) and tests (factory.rs, agent_loop/tests/publishing.rs:40).",
+          "description": "Pure refactor: ProviderPool::new takes the startup Config; get builds providers from it with the model swapped to the requested kind (replacing Config::default()). Add ProviderPool::statuses() running credential_status over ProviderKind::ALL; ProviderSwitch::from_pool delegates to it with an unchanged signature, so agent_loop.rs is untouched. Update callers: daemon/host.rs:63 and tests (factory.rs, agent_loop/tests/publishing.rs:42).",
           "files": {
             "reuse": [
               "src/auth.rs credential_status"
@@ -549,7 +549,7 @@
               "daemon wire_tests round-trip a cloudflare ProviderStatus"
             ],
             "acceptance": [
-              "make lint and make test pass (both feature builds)",
+              "make lint and make test pass",
               "no unreachable or todo arms",
               "MIN_SUPPORTED equals the release package version"
             ]

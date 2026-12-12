@@ -112,7 +112,7 @@ Miso today:
 - `ProviderKind` (`config.rs:29-51`), catalog `models_for_provider` (`config.rs:430`).
 - `ActiveProvider`, `build_provider`, `ProviderPool` (`src/provider/factory.rs`). `ProviderPool::get`
   builds from `Config::default()` (`factory.rs:60`), so any per-provider config is lost on a lazy
-  switch or subagent launch. The daemon seeds one pool (`src/daemon/host.rs:59`); Session config is
+  switch or subagent launch. The daemon seeds one pool (`src/daemon/host.rs:63`); Session config is
   read live via `ConfigFollow` (`src/agent/config_owner.rs`).
 - Credentials: `ResolvedAuth`, `resolve_credentials_for_kind` (env first, then store,
   `auth.rs:461`), `credential_status` (pure, per `ProviderKind`, `auth.rs:395`) used by the picker
