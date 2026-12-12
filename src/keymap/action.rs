@@ -2,6 +2,9 @@
 
 use crate::command::registry::{SlashCommandId, commands};
 
+use Action::{ChecklistPage, Edit, OpenPicker};
+use EditCommand as E;
+
 /// A text-editing intent. The keymap's own enum, so it needs nothing from the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EditCommand {
@@ -69,9 +72,6 @@ const fn row(
         keys,
     }
 }
-
-use Action::{ChecklistPage, Edit, OpenPicker};
-use EditCommand as E;
 
 const ROWS: &[Row] = &[
     row(

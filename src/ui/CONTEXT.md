@@ -109,6 +109,26 @@ _Avoid_: Prompt box, editor.
 The accepted or unsaved (`Failed`) Composer submissions of the current Miso run, oldest to newest, which Up and Down recall into the Composer. It survives `/clear` and is lost on exit. It is UI input, not a Session Turn or Session Log content, and it holds the text the Agent accepted or left unsaved (`Failed`) and the pure-UI built-ins typed into the Composer, which the Client resolves itself: not refused (`Rejected`) submissions or built-ins run from the Command Picker. Recalling replaces the draft; the draft is kept aside only while browsing and is dropped once the recalled entry is edited.
 _Avoid_: Session history, transcript, command log.
 
+**Chord**:
+One key pressed with its modifiers, such as `ctrl+o` or `shift+enter`. A Key Sequence is made of Chords.
+_Avoid_: Keystroke, shortcut.
+
+**Keymap**:
+The user's key bindings: the Leader and the Key Sequences that each run one Action. It starts from Miso's defaults and is changed only by the `[keybinds]` table in `miso.toml`.
+_Avoid_: Shortcuts, hotkeys.
+
+**Action**:
+A named thing a Key Sequence can run, such as a built-in slash command, submitting the draft, interrupting or moving the cursor. Each Action has an ID that config names, a description and default keys.
+_Avoid_: Command (a Command is what the UI sends the Agent), handler.
+
+**Key Sequence**:
+One to four Chords, in order, bound to an Action. While only the start of one has been pressed, the UI waits for the next key.
+_Avoid_: Combo, shortcut.
+
+**Leader**:
+The key that begins grouped Key Sequences, `ctrl+x` by default. A binding written `<leader>` stands for it, and it can be turned off.
+_Avoid_: Prefix key, modifier key.
+
 **Waiting Session**:
 A Session, the root or a Subagent, whose Session shows something waiting on the user (see **Prompt** in the Agent glossary). The UI queues Waiting Sessions in the order each first had something waiting and prompts for the first. It stays first while any of its decisions or replies is on its way, so a later Session's prompt never appears under a keystroke meant for an earlier one.
 _Avoid_: Approval owner, prompt queue entry.
@@ -291,19 +311,3 @@ Domain expert: "The committed portion in `Native Scrollback`, not the live `View
 Developer: "What is the stream showing?"
 
 Domain expert: "The `Stream Section` shows the visible tail of the `Rendered Session Lines`."
-
-**Keymap**:
-The user's key bindings: the Leader and the Key Sequences that each run one Action. It starts from Miso's defaults and is changed only by the `[keybinds]` table in `miso.toml`.
-_Avoid_: Shortcuts, hotkeys.
-
-**Action**:
-A named thing a Key Sequence can run, such as a built-in slash command, submitting the draft, interrupting or moving the cursor. Each Action has an ID that config names, a description and default keys.
-_Avoid_: Command (a Command is what the UI sends the Agent), handler.
-
-**Key Sequence**:
-One to four key presses, in order, bound to an Action. While only the start of one has been pressed, the UI waits for the next key.
-_Avoid_: Chord sequence, combo, shortcut.
-
-**Leader**:
-The key that begins grouped Key Sequences, `ctrl+x` by default. A binding written `<leader>` stands for it, and it can be turned off.
-_Avoid_: Prefix key, modifier key.
