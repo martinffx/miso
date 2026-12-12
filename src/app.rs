@@ -45,6 +45,7 @@ fn selection_metadata(
         current_mode: config.mode.clone(),
         permissions,
         load_warnings,
+        spinner_verbs: config.spinner_verbs.clone(),
     }
 }
 

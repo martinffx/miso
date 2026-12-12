@@ -6,7 +6,7 @@
 use crate::identity::same_by_eq;
 use crate::ui::store::turn::TurnSummary;
 use crate::ui::views::text::SafeText;
-use crate::ui::views::thinking_indicator::live_activity_status;
+use crate::ui::views::thinking_indicator::{Working, live_activity_status};
 
 /// What the UI is busy with, derived from the turn and any pending submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,8 @@ pub(crate) struct ActivityProps {
     /// The animation phase while a spinner shows, otherwise 0, so phase changes do not change the props
     /// of a row that does not animate.
     pub phase: usize,
+    /// What the working row says beyond the spinner; set only while the spinner shows, like `phase`.
+    pub working: Option<Working>,
 }
 
 impl ActivityProps {
@@ -52,11 +54,20 @@ impl ActivityProps {
             materializing,
             awaiting,
             phase: 0,
+            working: None,
         };
         if props.spinner_shows() {
             props.phase = phase;
         }
         props
+    }
+
+    /// These props with the working row's figures, which a row that shows no spinner does not keep.
+    pub(crate) fn with_working(mut self, working: Working) -> Self {
+        if self.spinner_shows() {
+            self.working = Some(working);
+        }
+        self
     }
 
     /// A pending submission counts as busy until the Agent answers, but an interruption or error
@@ -93,7 +104,9 @@ impl ActivityProps {
         }
         match self.activity() {
             _ if self.disconnected => self.exception_text(),
-            Activity::Awaiting | Activity::Streaming => live_activity_status(self.phase),
+            Activity::Awaiting | Activity::Streaming => {
+                live_activity_status(self.phase, self.working.as_ref())
+            }
             Activity::AwaitingToolResponse => "awaiting tool response".to_string(),
             Activity::Interrupted | Activity::Error | Activity::Idle => self.exception_text(),
         }
@@ -116,6 +129,7 @@ same_by_eq!(ActivityProps);
 mod tests {
     use super::*;
     use crate::identity::Same;
+    use crate::ui::views::thinking_indicator::TurnProgress;
 
     fn props(turn: TurnSummary) -> ActivityProps {
         ActivityProps::new(turn, false, false, false, false, 0)
@@ -210,6 +224,60 @@ mod tests {
         let reading =
             |tick| ActivityProps::new(TurnSummary::Streaming, false, false, true, false, tick);
         assert!(reading(0).same(&reading(7)));
+    }
+
+    fn working(verb: Option<&str>, progress: Option<(u64, u64)>) -> Working {
+        Working {
+            verb: verb.map(Into::into),
+            progress: progress.map(|(elapsed_secs, output_tokens)| TurnProgress {
+                elapsed_secs,
+                output_tokens,
+            }),
+        }
+    }
+
+    #[test]
+    fn the_working_row_says_the_verb_the_elapsed_time_and_the_tokens() {
+        let cases = [
+            (working(Some("Fermenting"), None), "⠋ Fermenting…"),
+            (working(None, None), "⠋ working..."),
+            (working(None, Some((0, 0))), "⠋ working..."),
+            (working(Some("Fermenting"), Some((0, 0))), "⠋ Fermenting…"),
+            (
+                working(None, Some((0, 5))),
+                "⠋ working... (0s · ↓ 5 tokens)",
+            ),
+            (
+                working(Some("Fermenting"), Some((16, 0))),
+                "⠋ Fermenting… (16s)",
+            ),
+            (working(None, Some((16, 0))), "⠋ working... (16s)"),
+            (
+                working(Some("Fermenting"), Some((16, 886))),
+                "⠋ Fermenting… (16s · ↓ 886 tokens)",
+            ),
+            (
+                working(None, Some((65, 12))),
+                "⠋ working... (1m 05s · ↓ 12 tokens)",
+            ),
+            (working(None, Some((3_720, 0))), "⠋ working... (1h 02m)"),
+        ];
+        for (working, text) in cases {
+            let props = streaming(0).with_working(working);
+            assert_eq!(row(props.clone()), text, "{props:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_that_shows_no_spinner_keeps_no_working() {
+        let figures = working(Some("Fermenting"), Some((16, 886)));
+        let idle = props(TurnSummary::Idle).with_working(figures.clone());
+        assert_eq!(idle.working, None);
+        let reading = ActivityProps::new(TurnSummary::Streaming, false, false, true, false, 0)
+            .with_working(figures.clone());
+        assert_eq!(reading.working, None);
+        assert!(idle.same(&props(TurnSummary::Idle)));
+        assert!(!streaming(0).with_working(figures).same(&streaming(0)));
     }
 
     #[test]

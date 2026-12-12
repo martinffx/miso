@@ -15,7 +15,7 @@ use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::permissions::PermissionsPanel;
 use crate::ui::realm::components::picker::Picker;
-use crate::ui::realm::components::prompt::{Clock, system_clock};
+use crate::ui::realm::components::prompt::{Clock, WallClock, system_clock, system_wall_clock};
 use crate::ui::realm::components::question_prompt::QuestionPrompt;
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
@@ -48,6 +48,8 @@ pub(super) struct RuntimeOpts<T = RealmTerminal> {
     pub(super) selection_metadata: StartupSelectionMetadata,
     /// The time source of the Runtime and its prompts; tests move it by hand.
     pub(super) clock: Clock,
+    /// The wall clock the Activity Row measures elapsed time on; tests fix it.
+    pub(super) wall_clock: WallClock,
 }
 
 impl RuntimeOpts<RealmTerminal> {
@@ -62,6 +64,7 @@ impl RuntimeOpts<RealmTerminal> {
             theme,
             selection_metadata,
             clock: system_clock(),
+            wall_clock: system_wall_clock(),
         })
     }
 }
@@ -96,6 +99,9 @@ impl<T: MisoTerminal> Runtime<T> {
                 name: theme_name,
                 theme: opts.theme.clone(),
             })));
+        ui.borrow_mut().dispatch(UiAction::SpinnerVerbs(
+            opts.selection_metadata.spinner_verbs.clone(),
+        ));
         let agent = Shared::new(opts.agent);
         let composer_store =
             Shared::new(ComposerStore::new(opts.selection_metadata.skills.clone()));
@@ -152,6 +158,7 @@ impl<T: MisoTerminal> Runtime<T> {
             animation_start: (opts.clock)(),
             git_schedule: ProbeSchedule::Idle,
             clock: opts.clock.clone(),
+            wall_clock: opts.wall_clock.clone(),
             last_tick_frame: None,
             external_quit: None,
             selection_metadata: opts.selection_metadata,

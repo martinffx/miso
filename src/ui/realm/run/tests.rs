@@ -10,7 +10,7 @@ use crate::ui::realm::components::Composer;
 use crate::ui::realm::components::activity::ActivityRow;
 use crate::ui::realm::components::agent_blocks::AgentBlocks;
 use crate::ui::realm::components::mode_line::ModeLine;
-use crate::ui::realm::components::prompt::system_clock;
+use crate::ui::realm::components::prompt::{WallClock, system_clock};
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::layout::Layout;
@@ -63,6 +63,7 @@ mod status_bar;
 mod stream_projection;
 mod stream_replanning;
 mod todo_checklist;
+mod turn_progress;
 mod view_render;
 
 // Shared test helpers

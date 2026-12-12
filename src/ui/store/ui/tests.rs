@@ -35,13 +35,39 @@ fn the_checklist_toggles_and_collapses() {
 fn phase_and_git_replace_what_was_there() {
     let mut store = UiStore::default();
     assert_eq!(store.select(phase), 0);
-    store.dispatch(UiAction::Phase(3));
+    store.dispatch(UiAction::Phase {
+        phase: 3,
+        now: chrono::DateTime::UNIX_EPOCH,
+    });
     store.dispatch(UiAction::Resized(10, 10));
     assert_eq!(store.select(phase), 3);
     store.dispatch(UiAction::Git(GitSnapshot::NoBranch));
     assert_eq!(
         store.select(|ui| ui.git.clone()),
         Some(GitSnapshot::NoBranch)
+    );
+}
+
+#[test]
+fn phase_sets_the_frames_wall_clock_time() {
+    let mut store = UiStore::default();
+    assert_eq!(store.select(|ui| ui.now), chrono::DateTime::UNIX_EPOCH);
+    let at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+    store.dispatch(UiAction::Phase { phase: 1, now: at });
+    assert_eq!(store.select(|ui| ui.now), at);
+}
+
+#[test]
+fn spinner_verbs_are_off_until_the_startup_config_says_otherwise() {
+    let mut store = UiStore::default();
+    assert_eq!(
+        store.select(|ui| ui.spinner_verbs.clone()),
+        SpinnerVerbs::Off
+    );
+    store.dispatch(UiAction::SpinnerVerbs(SpinnerVerbs::Default));
+    assert_eq!(
+        store.select(|ui| ui.spinner_verbs.clone()),
+        SpinnerVerbs::Default
     );
 }
 
@@ -85,7 +111,10 @@ fn quit_is_off_until_asked_then_stays_on_until_withdrawn() {
     store.dispatch(UiAction::Resized(10, 10));
     assert!(!store.select(quit));
     store.dispatch(UiAction::Quit(true));
-    store.dispatch(UiAction::Phase(1));
+    store.dispatch(UiAction::Phase {
+        phase: 1,
+        now: chrono::DateTime::UNIX_EPOCH,
+    });
     assert!(store.select(quit));
     store.dispatch(UiAction::Quit(false));
     assert!(!store.select(quit));

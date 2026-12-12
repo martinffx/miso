@@ -312,3 +312,8 @@ pub(super) fn frozen_clock() -> Clock {
     let now = Instant::now();
     Arc::new(move || now)
 }
+
+/// A wall clock stopped at `session_fixtures::timestamp`, so a turn that began then is no time old.
+pub(super) fn fixed_wall_clock() -> WallClock {
+    Arc::new(timestamp)
+}

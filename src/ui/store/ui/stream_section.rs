@@ -174,14 +174,20 @@ mod tests {
         let idle = user_session("hello");
         commit(&mut store, &idle);
         let before = store.live_tail().rendered;
-        store.dispatch(UiAction::Phase(1));
+        store.dispatch(UiAction::Phase {
+            phase: 1,
+            now: chrono::DateTime::UNIX_EPOCH,
+        });
         commit(&mut store, &idle);
         assert!(Arc::ptr_eq(&before, &store.live_tail().rendered));
 
         let thinking = thinking_session();
         commit(&mut store, &thinking);
         let before = store.live_tail().rendered;
-        store.dispatch(UiAction::Phase(2));
+        store.dispatch(UiAction::Phase {
+            phase: 2,
+            now: chrono::DateTime::UNIX_EPOCH,
+        });
         commit(&mut store, &thinking);
         assert!(!Arc::ptr_eq(&before, &store.live_tail().rendered));
     }
