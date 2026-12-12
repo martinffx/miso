@@ -9,7 +9,7 @@ A startup-loaded name, description, prompt, optional identity color, and setting
 _Avoid_: Session, live configuration.
 
 **Subagent**:
-A child Session launched by a Delegating Session, with inspectable history. It runs until a turn ends with no Steering pending, then finishes and delivers a Delegated Result. The user or the Delegating Session's model can steer it while it runs, resume it with a new prompt once it has finished, failed, been cancelled or been interrupted, and stop it. Each finish delivers its own Delegated Result. It cannot delegate.
+A child Session launched by a Delegating Session to run one assignment, with inspectable history. It finishes with a Delegated Result, can be stopped, and cannot delegate. Recovery marks an unfinished one interrupted and never resumes it.
 _Avoid_: Subagent Run, Parent Session, background shell task.
 
 **Delegating Session**:
@@ -281,9 +281,8 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 - Subagents inherit a launch-time settings snapshot and constrained tools, with fresh context and an assignment from the Delegating Session. They share tool admission with the root but cannot delegate or use the interactive `question` tool. The exception is shell Permission Rules: a Subagent reads its Delegating Session's Session Rules live, so a rule added or removed applies to its next Shell Call.
 - A child's Session Log is written before the Delegating Session receives its receipt, so a root never holds a child id with no stored Session behind it. Child identity deduplicates delivery of a Delegated Result Turn into the Delegating Session; attribution remains distinct from human Steering and System Context.
 - Completion means normal execution termination, not assignment success. Failure, cancellation, and interruption retain incomplete response text when available.
-- Input to a running Subagent, from the user or the Delegating Session's model, is Steering; input to a finished one resumes it with a new turn in the same Session. Only running Subagents count toward the concurrent Subagent limit, so a resume past the limit is refused. A Delegated Result carries the user's messages to that Subagent since its last Delegated Result.
 - Completed and failed Subagents wake an idle root or enter at its next safe call boundary. Cancellation suppresses automatic continuation, including queued results, until explicit user input. Pre-acceptance failures retain pending delivery without automatic retry loops.
-- Recovery reconciles child results and marks unfinished children interrupted; it never continues them on its own, but a later prompt resumes them. `/clear` (New Session) and shutdown drain outgoing children; late outcomes retain their original Delegating Session.
+- Recovery reconciles child results and marks unfinished children interrupted, and never resumes their execution. `/clear` (New Session) and shutdown drain outgoing children; late outcomes retain their original Delegating Session.
 - A Session owns its current Checklist. The `todo` tool replaces the whole list;
   the Agent records the accepted replacement with the successful Tool result in
   one Session update. Failed, cancelled, and interrupted outcomes preserve the list.

@@ -32,7 +32,7 @@ The Store of the draft the user is writing: its text and cursor, the hint for a 
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -60,7 +60,7 @@ What the UI is showing and where keys go, derived from the Stores and never stor
 _Avoid_: Page, mode.
 
 **Viewed Agent**:
-The root or child whose Session Projection the UI currently displays. Highlighting an Agent Row, or choosing a child in `/agents`, views it without changing runtime ownership or execution; the Composer then sends to the Viewed Agent.
+The root or child whose Session Projection the UI currently displays. Highlighting an Agent Row, or choosing a child in `/agents`, views it without changing runtime ownership or execution. There is no Composer while viewing.
 _Avoid_: Active Session, resumed child.
 
 **Agent Row**:
@@ -150,7 +150,7 @@ The one-line footer under the Composer that shows the active Model ID, the Git b
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:
-The bottom row of the Viewport, directly below the Status Bar. It shows the active Mode by id with the Shift+Tab hint, for example `⏵⏵ plan mode (shift+tab to cycle)`, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
+The bottom row of the Viewport, below the Status Bar and any Agent Rows. It shows the active Mode by id with the Shift+Tab hint, for example `⏵⏵ plan mode (shift+tab to cycle)`, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
 _Avoid_: Status Bar, mode label.
 
 **Git Snapshot**:
@@ -239,7 +239,7 @@ _Avoid_: Persistent settings screen, Agent control.
 
 - Agent Rows sit under the Status Bar, one per running Subagent; rows that do not fit collapse into "+N more" and stay reachable. Identity colors remain consistent across rows, picker, Viewed Agent and scrollback.
 - Plain Down from an empty unlocked Composer enters the Agent Rows, and highlighting a row views that child. With the Composer empty, Up and Down move between rows, and Up from the first row or Esc returns to the root. Composer History is root-only. `/agents` reaches finished children. Ctrl-C targets the Viewed Agent.
-- While viewing a child the Composer stays and sends to it: Steering while it runs, a resume once it has finished.
+- There is no Composer while viewing a child; the inspector sits above the Status Bar, the Agent Rows and the Mode Line.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
 - Prompts keep immutable Session ownership. A prompt replaces the Composer and has the keyboard while shown; the Composer keeps its draft and gets the keyboard back when the prompt goes. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. A key the prompt does not bind is dropped, never typed into the Composer.
 
