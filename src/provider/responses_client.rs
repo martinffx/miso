@@ -15,9 +15,11 @@ use crate::agent::projection::PromptProjection;
 use crate::agent::types::CallSettings;
 use crate::provider::http_errors;
 use crate::provider::types::{ProviderError, ProviderEvent};
+use futures::{Stream, StreamExt};
 use reqwest::header::HeaderMap;
 use reqwest::{Response, StatusCode};
 use reqwest_middleware::ClientWithMiddleware;
+use std::pin::Pin;
 use uuid::Uuid;
 
 pub(crate) use crate::provider::sse::SseDecoder;
@@ -119,6 +121,89 @@ impl ResponsesClient {
         chunk: &[u8],
     ) -> Result<Vec<ProviderEvent>, ProviderError> {
         process_sse_messages(decoder, chunk, &self.policy)
+    }
+
+    /// Sends `projection` to the backend and returns its normalized stream.
+    ///
+    /// Send failures and non-2xx replies become a one-event stream of
+    /// `ProviderEvent::Error`; a successful reply is decoded until `Done` or
+    /// `Error`, and a body that ends first yields the stream-end error.
+    pub(crate) async fn stream(
+        &self,
+        client: &ClientWithMiddleware,
+        session_id: Uuid,
+        projection: &PromptProjection,
+        settings: &CallSettings,
+    ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
+        let responses_client = self.clone();
+        let request = responses_client.build_request(projection, settings);
+
+        tracing::info!(
+            provider = self.policy.backend_label,
+            endpoint = "responses",
+            backend = self.policy.backend_label,
+            model = %request.model,
+            "starting {} Responses request",
+            self.policy.provider_label
+        );
+
+        let response = match responses_client
+            .send_request(client, session_id, &request)
+            .await
+        {
+            Ok(response) => response,
+            Err(err) => {
+                return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(err)]));
+            }
+        };
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let headers = response.headers().clone();
+            let body =
+                http_errors::read_error_body_capped(response, http_errors::MAX_ERROR_BODY_BYTES)
+                    .await;
+            return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
+                responses_client.non_success_error(status, &headers, &body),
+            )]));
+        }
+
+        Box::pin(async_stream::stream! {
+            let mut decoder = SseDecoder::default();
+            let mut bytes_stream = response.bytes_stream();
+
+            while let Some(chunk) = bytes_stream.next().await {
+                match chunk {
+                    Ok(chunk) => match responses_client.process_sse_messages(&mut decoder, &chunk) {
+                        Ok(events) => {
+                            for event in events {
+                                let last = matches!(
+                                    event,
+                                    ProviderEvent::Done { .. } | ProviderEvent::Error(_)
+                                );
+                                yield event;
+                                if last {
+                                    return;
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            yield ProviderEvent::Error(err);
+                            return;
+                        }
+                    },
+                    Err(err) => {
+                        yield ProviderEvent::Error(ProviderError::Network {
+                            message: err.to_string(),
+                            retryable: false,
+                        });
+                        return;
+                    }
+                }
+            }
+
+            yield ProviderEvent::Error(responses_client.stream_end_error(&decoder));
+        })
     }
 }
 
