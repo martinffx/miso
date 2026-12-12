@@ -74,7 +74,7 @@ impl AssistantTurn {
         matches!(self.status, AssistantTurnStatus::Interrupted { .. })
     }
 
-    pub(super) fn started_at(&self) -> DateTime<Utc> {
+    pub fn started_at(&self) -> DateTime<Utc> {
         self.started_at
     }
 
