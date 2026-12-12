@@ -99,9 +99,9 @@ pub(super) fn measure(
         todo_rows: rows_of::<Checklist>(app, Id::Checklist, width),
         prompt_rows: prompt_wanted,
     };
-    let layout = layout::measure(inputs, |budget| {
+    let layout = layout::measure(inputs, |cap| {
         component_mut::<AgentRows>(app, Id::AgentRows)
-            .map_or(0, |rows| rows.budgeted_height(width, budget))
+            .map_or(0, |rows| rows.budgeted_height(width, cap))
     });
     Measured {
         layout,
@@ -166,7 +166,6 @@ pub(super) fn view<T: MisoTerminal>(
         app.view(&Id::Stream, frame, areas.stream);
         app.view(&Id::ActivityRow, frame, areas.activity);
         app.view(&Id::Checklist, frame, areas.todos);
-        app.view(&Id::AgentRows, frame, areas.agents);
         if let Some(id) = &prompt {
             app.view(id, frame, areas.prompt);
         }
@@ -178,6 +177,7 @@ pub(super) fn view<T: MisoTerminal>(
         } else {
             app.view(&Id::StatusBar, frame, areas.status);
         }
+        app.view(&Id::AgentRows, frame, areas.agents);
         app.view(&Id::ModeLine, frame, areas.mode_line);
     })
 }

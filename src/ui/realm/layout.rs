@@ -10,7 +10,7 @@ use ratatui::layout::{Constraint, Direction, Rect};
 /// component draws; a draw writes nothing but its own clamp.
 pub(super) trait Measure {
     /// Rows wanted at `width`, 0 when there is nothing to show. The Composer answers in lines of
-    /// text, without its border. The agent blocks fill what the layout can spare, so they take a
+    /// text, without its border. The Agent Rows fill what the layout can spare, so they take a
     /// budget through their own method instead.
     fn desired_height(&mut self, width: u16) -> u16;
 }
@@ -62,10 +62,10 @@ pub(super) struct Layout {
     pub stream_composer_gap_height: u16,
     pub activity_height: u16,
     pub todo_height: u16,
-    pub agents_height: u16,
     pub prompt_height: u16,
     pub composer_height: u16,
     pub status_height: u16,
+    pub agents_height: u16,
     pub mode_line_height: u16,
 }
 
@@ -75,20 +75,20 @@ pub(super) struct Areas {
     pub stream: Rect,
     pub activity: Rect,
     pub todos: Rect,
-    pub agents: Rect,
     pub prompt: Rect,
     pub composer: Rect,
     pub status: Rect,
+    pub agents: Rect,
     pub mode_line: Rect,
 }
 
-/// Measures the frame in two passes. The first sizes everything but the prompt and the subagent
-/// blocks; the prompt then takes what it needs above the composer, up to a cap, and always
-/// leaves the stream its minimum. `agents_for` is given the rows the subagent blocks may take
-/// (half of what the prompt leaves) and returns the rows they want: they share what is left, a
-/// prompt squeezed to a few rows being unable to show the call it asks about. The second pass
-/// sizes the rest in what remains.
-pub(super) fn measure(inputs: LayoutInputs, agents_for: impl FnOnce(u16) -> u16) -> Layout {
+/// Measures the frame in two passes. The first sizes everything but the prompt and the Agent
+/// Rows; the prompt then takes what it needs above the composer, up to a cap, and always leaves
+/// the stream its minimum. `rows_for` is given the rows the Agent Rows may take (a third of the
+/// terminal at most, and never the stream's minimum row) and returns the rows they want. Rows
+/// come last, so they shrink to nothing before the Status Bar or the Mode Line, which the first
+/// pass has already kept. The second pass sizes the rest in what remains.
+pub(super) fn measure(inputs: LayoutInputs, rows_for: impl FnOnce(u16) -> u16) -> Layout {
     let base = pass(&inputs, inputs.terminal_height);
     let available = inputs.terminal_height.saturating_sub(
         base.composer_height
@@ -103,7 +103,13 @@ pub(super) fn measure(inputs: LayoutInputs, agents_for: impl FnOnce(u16) -> u16)
         .unwrap_or(0)
         .min(PROMPT_MAX_HEIGHT)
         .min(available.saturating_sub(MIN_STREAM_HEIGHT));
-    let agents_height = agents_for(available.saturating_sub(prompt_height) / 2);
+    let agents_height = rows_for(
+        (inputs.terminal_height / 3).min(
+            available
+                .saturating_sub(prompt_height)
+                .saturating_sub(MIN_STREAM_HEIGHT),
+        ),
+    );
     let mut layout = pass(
         &inputs,
         inputs
@@ -130,10 +136,10 @@ impl Layout {
                 Constraint::Length(self.stream_composer_gap_height),
                 Constraint::Length(self.todo_height),
                 Constraint::Length(self.activity_height),
-                Constraint::Length(self.agents_height),
                 Constraint::Length(self.prompt_height),
                 Constraint::Length(self.composer_height),
                 Constraint::Length(self.status_height),
+                Constraint::Length(self.agents_height),
                 Constraint::Length(self.mode_line_height),
             ])
             .split(area);
@@ -142,10 +148,10 @@ impl Layout {
             stream: chunks[0],
             todos: chunks[2],
             activity: chunks[3],
-            agents: chunks[4],
-            prompt: chunks[5],
-            composer: chunks[6],
-            status: chunks[7],
+            prompt: chunks[4],
+            composer: chunks[5],
+            status: chunks[6],
+            agents: chunks[7],
             mode_line: chunks[8],
         }
     }
@@ -216,7 +222,7 @@ fn composer_height(
     preferred_height.min(max_height)
 }
 
-/// One pass: every band but the prompt and the subagent blocks, in `terminal_height` rows.
+/// One pass: every band but the prompt and the Agent Rows, in `terminal_height` rows.
 fn pass(inputs: &LayoutInputs, terminal_height: u16) -> Layout {
     let composer_hidden =
         inputs.prompt_rows.is_some() || inputs.picker.is_some_and(|picker| picker.modal);

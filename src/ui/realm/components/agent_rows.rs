@@ -1,4 +1,4 @@
-//! The Agent Rows Component: one line per running child, and the Viewed Agent, under the stream.
+//! The Agent Rows Component: one line per running child, and the Viewed Agent, under the Status Bar.
 
 use crate::ui::realm::agents::agent_rows;
 use crate::ui::realm::types::UiMsg;
@@ -67,7 +67,7 @@ impl AgentRows {
 }
 
 impl AgentRows {
-    /// Rows taken at `width` within `budget`, the rows the layout can spare, 0 when
+    /// Rows taken at `width` within `budget`, the cap the layout allows, 0 when
     /// there is nothing to show. The one component that fills what it is given, so it is not
     /// [`Measure`](crate::ui::realm::layout::Measure).
     pub(crate) fn budgeted_height(&mut self, width: u16, budget: u16) -> u16 {

@@ -79,8 +79,6 @@ pub(crate) struct UiState {
     pub turn: TurnState,
     /// The active theme, written by `/theme`, the Themes picker and `/config`.
     pub theme: ActiveTheme,
-    /// Running children the user hid from the agent blocks.
-    pub hidden_children: imbl::HashSet<Uuid>,
     /// The child the inspector is showing, if it is open.
     pub inspected: Option<Uuid>,
     /// The Config Prompt is open and lists these providers.
@@ -111,7 +109,6 @@ impl Default for UiState {
             quit: false,
             turn: TurnState::default(),
             theme: ActiveTheme::default(),
-            hidden_children: imbl::HashSet::new(),
             inspected: None,
             config: None,
             config_opens: 0,
@@ -149,11 +146,9 @@ pub(crate) enum UiAction {
     Turn(TurnAction),
     /// This theme is now active.
     Theme(Box<ActiveTheme>),
-    /// Child `id` is hidden from the agent blocks if it was shown, shown if it was hidden.
-    ToggleChildHidden(Uuid),
     /// The inspector shows this child, or is closed.
     Inspect(Option<Uuid>),
-    /// A new Session has no children to hide and none to inspect.
+    /// A new Session has no child to inspect.
     ForgetChildren,
     /// `/config`: the Config Prompt opens listing these providers, or refreshes them if open.
     OpenConfig(Vec<ProviderStatus>),
@@ -276,16 +271,8 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             theme: *theme,
             ..state
         },
-        UiAction::ToggleChildHidden(id) => {
-            let mut state = state;
-            if state.hidden_children.remove(&id).is_none() {
-                state.hidden_children.insert(id);
-            }
-            state
-        }
         UiAction::Inspect(inspected) => UiState { inspected, ..state },
         UiAction::ForgetChildren => UiState {
-            hidden_children: imbl::HashSet::new(),
             inspected: None,
             ..state
         },
@@ -331,11 +318,6 @@ pub(crate) fn theme(state: &UiState) -> UiTheme {
 /// any edit of the draft cancels it.
 pub(crate) fn exit_armed(state: &UiState, now: Instant, draft: &Arc<str>) -> bool {
     state.exit.is_armed_on(now, draft)
-}
-
-/// Selector: the running children the user hid.
-pub(crate) fn hidden_children(state: &UiState) -> imbl::HashSet<Uuid> {
-    state.hidden_children.clone()
 }
 
 /// Selector: the child the inspector is showing, if it is open.

@@ -55,42 +55,101 @@ fn a_prompt_is_capped_at_its_maximum() {
 }
 
 #[test]
-fn the_subagent_blocks_are_offered_half_of_what_the_prompt_leaves() {
+fn the_agent_rows_are_offered_what_the_prompt_leaves_up_to_a_third_of_the_height() {
     let mut offered = None;
     let layout = measure(
         LayoutInputs {
             prompt_rows: Some(10),
             ..inputs(30)
         },
-        |budget| {
-            offered = Some(budget);
-            budget
+        |cap| {
+            offered = Some(cap);
+            cap
         },
     );
 
-    // 30 less gap, Status Bar and Mode Line is 27; the prompt takes 10; half of 17.
+    // 30 less gap, Status Bar and Mode Line is 27; the prompt takes 10, which leaves 17 less the
+    // stream's row, so a third of the terminal is the cap.
     assert_eq!(layout.prompt_height, 10);
-    assert_eq!(offered, Some(8));
-    assert_eq!(layout.agents_height, 8);
-    assert_eq!(layout.viewport_height, layout.stream_height + 3 + 18);
+    assert_eq!(offered, Some(10));
+    assert_eq!(layout.agents_height, 10);
+    assert_eq!(layout.viewport_height, layout.stream_height + 3 + 20);
     assert_eq!(total(&layout), layout.viewport_height);
 }
 
 #[test]
-fn the_prompt_is_placed_before_the_subagent_blocks_in_a_short_terminal() {
+fn the_prompt_is_placed_before_the_agent_rows_in_a_short_terminal() {
     let layout = measure(
         LayoutInputs {
             prompt_rows: Some(30),
             ..inputs(12)
         },
-        |budget| budget,
+        |cap| cap,
     );
 
-    // The prompt takes all but the stream's row, so the blocks get nothing.
+    // The prompt takes all but the stream's row, so the rows get nothing.
     assert_eq!(layout.agents_height, 0);
     assert!(layout.prompt_height > 0);
     assert!(layout.stream_height >= MIN_STREAM_HEIGHT);
     assert!(total(&layout) <= 12);
+}
+
+#[test]
+fn the_agent_rows_sit_between_the_status_bar_and_the_mode_line() {
+    let layout = measure(inputs(24), |cap| cap.min(3));
+    let areas = layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
+
+    assert_eq!(areas.agents.height, 3);
+    assert_eq!(areas.agents.y, areas.status.bottom());
+    assert_eq!(areas.mode_line.y, areas.agents.bottom());
+    assert_eq!(areas.mode_line.bottom(), layout.viewport_height);
+    assert_eq!(total(&layout), layout.viewport_height);
+}
+
+#[test]
+fn the_agent_rows_sit_below_a_picker_in_the_status_bar_slot() {
+    let layout = measure(
+        LayoutInputs {
+            picker: Some(picker_of(3)),
+            ..inputs(24)
+        },
+        |cap| cap.min(2),
+    );
+    let areas = layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
+
+    assert_eq!(areas.status.height, 3);
+    assert_eq!(areas.agents.height, 2);
+    assert_eq!(areas.agents.y, areas.status.bottom());
+    assert_eq!(areas.mode_line.y, areas.agents.bottom());
+}
+
+#[test]
+fn the_agent_rows_are_capped_at_a_third_of_the_height() {
+    let layout = measure(inputs(30), |cap| cap.min(20));
+
+    assert_eq!(layout.agents_height, 10);
+    assert_eq!(total(&layout), layout.viewport_height);
+}
+
+#[test]
+fn the_agent_rows_give_way_before_the_status_bar_and_the_mode_line() {
+    let rows = |height| {
+        let layout = measure(inputs(height), |cap| cap.min(5));
+        assert_eq!(total(&layout), layout.viewport_height);
+        (
+            layout.agents_height,
+            layout.status_height,
+            layout.mode_line_height,
+        )
+    };
+
+    // Stream 1 + gap 1 + Composer 3 + Status Bar 1 + Mode Line 1 fill 7 rows; the rows take
+    // only what is left above the stream's minimum.
+    assert_eq!(rows(7), (0, 1, 1));
+    assert_eq!(rows(8), (1, 1, 1));
+    assert_eq!(rows(9), (2, 1, 1));
+    assert_eq!(rows(12), (4, 1, 1));
+    assert_eq!(rows(14), (4, 1, 1));
 }
 
 #[test]

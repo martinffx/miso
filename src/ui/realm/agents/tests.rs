@@ -6,7 +6,8 @@ use crate::ui::realm::components::agent_rows::agent_rows_props;
 use crate::ui::store::test_support::{
     LiveFixture, child_with_outcome, deliver, publish_child, with_outcome,
 };
-use crate::ui::store::ui::{inspected, verbosity};
+use crate::ui::store::ui::{UiAction, inspected, verbosity};
+use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::{AgentRowsView, InspectorView};
 use ratatui::text::Line;
 use std::sync::Arc;
@@ -49,15 +50,8 @@ impl World {
         deliver(&mut self.fixture, &mut self.agent.borrow_mut(), settled);
     }
 
-    fn toggle_hidden(&self, id: uuid::Uuid) -> bool {
-        toggle_hidden(&self.agent, &self.ui, id)
-    }
-
     fn picker_items(&self) -> Vec<PickerItem> {
-        let agent = self.agent.borrow();
-        self.ui
-            .borrow()
-            .select(|ui| picker_items(agent.state(), ui))
+        picker_items(self.agent.borrow().state())
     }
 
     fn inspect(&self, id: uuid::Uuid) {
@@ -427,7 +421,7 @@ fn picker_items_is_empty_without_children() {
 }
 
 #[test]
-fn picker_items_orders_by_launch_and_reports_hidden_visible_status() {
+fn picker_items_orders_by_launch_and_say_how_to_inspect() {
     let mut world = World::new();
     let (first, second) = (world.child("first-agent"), world.child("second-agent"));
     // Listed out of id order to prove the rows follow launch order.
@@ -440,10 +434,7 @@ fn picker_items_orders_by_launch_and_reports_hidden_visible_status() {
         values(&items),
         vec![second.id().to_string(), first.id().to_string()]
     );
-    assert!(items[0].description.contains("visible"));
-
-    assert!(world.toggle_hidden(second.id()));
-    assert!(world.picker_items()[0].description.contains("hidden"));
+    assert_eq!(items[0].description, "running · Enter inspect");
 }
 
 #[test]
@@ -463,18 +454,5 @@ fn picker_items_report_outcome_status_once_settled() {
 
     assert_eq!(items.len(), 1);
     assert!(items[0].description.contains("failed"));
-    assert!(!items[0].description.contains("Space toggle"));
-}
-
-#[test]
-fn toggle_hidden_only_affects_a_still_running_child() {
-    let mut world = World::new();
-    let running = world.child("general");
-    let settled = child_with_outcome(&world.root(), "done", completed());
-    world.publish(running.clone());
-    world.publish(settled.clone());
-
-    assert!(world.toggle_hidden(running.id()));
-    assert!(!world.toggle_hidden(settled.id()));
-    assert!(!world.toggle_hidden(uuid::Uuid::new_v4()));
+    assert_eq!(items[0].description, "failed · incomplete · Enter inspect");
 }

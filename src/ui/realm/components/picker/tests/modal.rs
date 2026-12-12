@@ -11,7 +11,7 @@ use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
 use crate::ui::store::turn::{SessionTurnMemo, TurnSummary, shown_turn};
 use crate::ui::store::ui::ActiveTheme;
-use crate::ui::store::ui::{hidden_children, inspected, modal_picker_open};
+use crate::ui::store::ui::{inspected, modal_picker_open};
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
 impl Fixture {
@@ -382,20 +382,25 @@ fn enter_in_the_agents_picker_inspects_the_child_and_closes() {
 }
 
 #[test]
-fn space_in_the_agents_picker_hides_and_shows_the_running_child() {
-    let (mut fixture, _live, child) = with_a_running_child();
+fn the_agents_picker_has_no_space_hint_and_space_filters_like_any_character() {
+    let (mut fixture, _live, _child) = with_a_running_child();
     fixture.asks_for(PickerKind::Agents);
-    assert!(fixture.drawn().contains("visible"), "{}", fixture.drawn());
+    let drawn = fixture.drawn();
+    assert!(drawn.contains("Enter inspect"), "{drawn}");
+    assert!(!drawn.contains("Space"), "{drawn}");
 
-    fixture.presses(Key::Char(' '));
-    assert!(fixture.ui.borrow().select(hidden_children).contains(&child));
-    assert!(fixture.drawn().contains("hidden"), "{}", fixture.drawn());
+    fixture.types("Rev");
     assert_eq!(fixture.picker.desired_height(80), 1);
-    assert!(fixture.drawn().contains("Reviewer"), "{}", fixture.drawn());
-
     fixture.presses(Key::Char(' '));
-    assert!(fixture.ui.borrow().select(hidden_children).is_empty());
-    assert!(fixture.drawn().contains("visible"), "{}", fixture.drawn());
+    assert!(
+        fixture.drawn().contains("Reviewer"),
+        "a trailing space still matches:\n{}",
+        fixture.drawn()
+    );
+    fixture.types("iewer");
+
+    // The query is "Rev iewer": the Space was typed into it, so nothing matches.
+    assert!(!fixture.drawn().contains("Reviewer"), "{}", fixture.drawn());
     assert_eq!(
         fixture.ui.borrow().select(picker_open),
         Some(PickerKind::Agents),

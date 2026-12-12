@@ -85,28 +85,26 @@ fn a_child_only_publish_does_not_rebuild_the_footer_rows() {
     model.publish(root.clone());
     let child = viewport_child(&root, "general");
     model.publish_child(child.clone());
-    let before = frame_text(&mut model);
+    frame_text(&mut model);
     let content = footer_content(&mut model);
+    let (status, mode_line) = (status_text(&model), mode_line_text(&model));
 
     let mut updated = child;
     apply_start_assistant_turn(&mut updated).unwrap();
     apply_response_text(&mut updated, "distinctive marker text").unwrap();
     model.publish_child(updated);
-    frame_text(&mut model);
+    let after = frame_text(&mut model);
 
+    // The Agent Row between them shows the child's latest activity; they do not change.
+    assert!(after.contains("distinctive marker text"), "{after}");
     assert_eq!(
         footer_kept(&content, &footer_content(&mut model)),
         (true, true, true)
     );
-    let last_rows = |frame: &str| {
-        frame
-            .lines()
-            .rev()
-            .take(2)
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(last_rows(&before), last_rows(&frame_text(&mut model)));
+    assert_eq!(
+        (status_text(&model), mode_line_text(&model)),
+        (status, mode_line)
+    );
 }
 
 #[test]
