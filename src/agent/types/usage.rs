@@ -92,11 +92,6 @@ impl TurnOutput {
         }
     }
 
-    /// The turn this tally belongs to; `None` before any turn started.
-    pub fn turn_id(&self) -> Option<TurnId> {
-        self.turn_id
-    }
-
     /// Adds streamed text of `bytes` bytes to the estimate.
     pub fn stream(&mut self, bytes: usize) {
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
@@ -263,7 +258,6 @@ mod tests {
 
         let next = TurnId::new_v4();
         tally = TurnOutput::start(next);
-        assert_eq!(tally.turn_id(), Some(next));
         assert_eq!(tally.tokens_for(next), Some(0));
     }
 

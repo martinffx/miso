@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::agent::types::event::{LiveDelta, SessionEvent};
+use crate::agent::types::{AssistantTurn, TurnId, TurnStatus, apply_decider};
 use crate::agent::types::{CallCost, CallUsage, ContextFill};
-use crate::agent::types::{TurnId, apply_decider};
 use crate::config::SpinnerVerbs;
 use crate::provider::types::TokenCounts;
 use chrono::Duration as ChronoDuration;
@@ -117,14 +117,21 @@ fn a_submission_after_a_finished_turn_shows_no_token_part() {
             })
             .unwrap();
         apply_decider(session, |s| s.finalize_assistant_turn()).unwrap();
-        session
-            .turns_mut_for_test()
-            .push(Turn::User(UserTurn::for_test(
-                uuid::Uuid::new_v4(),
-                timestamp() + ChronoDuration::seconds(10),
-                &["again"],
-                UserTurnStatus::Pending,
-            )));
+        // The finish uses the real clock; date it inside the test's fixed time, before the
+        // submission.
+        let mut turns = session.turns_mut_for_test();
+        turns.pop();
+        turns.push(Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::Finalized,
+            timestamp() + ChronoDuration::seconds(5),
+            vec![],
+        )));
+        turns.push(Turn::User(UserTurn::for_test(
+            uuid::Uuid::new_v4(),
+            timestamp() + ChronoDuration::seconds(10),
+            &["again"],
+            UserTurnStatus::Pending,
+        )));
     });
     model.begin_frame();
 

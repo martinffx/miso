@@ -35,3 +35,9 @@
 - **Answer:** `live_activity_status` draws the parenthesis only when elapsed is at least 1 s or the count is above 0, so the first second reads `⠋ Fermenting…`. `activity_props` still builds progress whenever a Current Run exists.
 - **Why:** No acceptance criterion requires `(0s)`. Design Architecture > UI says the fixed test wall clock keeps existing `working...` assertions passing, and plan T4 requires them unchanged; `(0s)` breaks two of them (`interrupt_hold.rs:104`, `stream_replanning.rs:43`).
 - **Source:** Loop batch 2
+
+## Review round 1: steering answered after the Assistant Turn ends kept restarting the Current Run
+
+- **Answer:** A Finalized or Interrupted Assistant Turn ends the Current Run only when no User Turn that started before that turn ended follows it. A steering turn queued while the Assistant Turn was open joins the run, so `first` and `started_at` (elapsed and verb) stay. A User Turn submitted after the turn ended starts a new run. The Turn Output still belongs to one Assistant Turn, so the count restarts when the steer's Assistant Turn starts.
+- **Why:** The loop always ends the open Assistant Turn before it answers a steer (`settle_turn` interrupts it at a tool boundary; a text-only response is Finalized first), so the old rule reset elapsed and the verb on every answered steer, which breaks US-1 ("elapsed keeps counting from the Current Run's start") and US-4 ("steering included"). Both timestamps come from the Agent's clock. The turns cannot separate a cancel with a queued turn from a steer; both go straight on to answer the queued turn, so keeping the run fits. Recording the interrupt's cause would add state.
+- **Source:** spec-finish review round 1 (F1)

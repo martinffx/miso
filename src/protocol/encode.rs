@@ -224,7 +224,10 @@ mod tests {
         let held = Session::default()
             .update(&SessionEvent::UsageRecorded { usage })
             .unwrap();
-        assert_eq!(held.live().turn_output().turn_id(), None);
+        assert_eq!(
+            held.live().turn_output().tokens_for(uuid::Uuid::new_v4()),
+            None
+        );
 
         let rebuilt = Snapshot::of(5, held.clone(), Vec::new())
             .live

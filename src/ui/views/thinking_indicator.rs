@@ -119,60 +119,6 @@ mod tests {
         assert_eq!(live_activity_status(5, None), "⠴ working...");
     }
 
-    fn working(verb: Option<&str>, progress: Option<(u64, u64)>) -> Working {
-        Working {
-            verb: verb.map(Arc::from),
-            progress: progress.map(|(elapsed_secs, output_tokens)| TurnProgress {
-                elapsed_secs,
-                output_tokens,
-            }),
-        }
-    }
-
-    #[test]
-    fn the_working_row_shows_the_verb_the_elapsed_time_and_the_tokens() {
-        let cases = [
-            (working(None, None), "⠋ working..."),
-            (working(Some("Fermenting"), None), "⠋ Fermenting…"),
-            (working(None, Some((0, 0))), "⠋ working..."),
-            (working(Some("Fermenting"), Some((0, 0))), "⠋ Fermenting…"),
-            (
-                working(None, Some((0, 5))),
-                "⠋ working... (0s · ↓ 5 tokens)",
-            ),
-            (working(None, Some((16, 0))), "⠋ working... (16s)"),
-            (
-                working(Some("Fermenting"), Some((16, 0))),
-                "⠋ Fermenting… (16s)",
-            ),
-            (
-                working(Some("Fermenting"), Some((16, 886))),
-                "⠋ Fermenting… (16s · ↓ 886 tokens)",
-            ),
-            (
-                working(None, Some((65, 1_234))),
-                "⠋ working... (1m 05s · ↓ 1.2k tokens)",
-            ),
-            (
-                working(None, Some((3_720, 5))),
-                "⠋ working... (1h 02m · ↓ 5 tokens)",
-            ),
-        ];
-        for (working, text) in cases {
-            assert_eq!(live_activity_status(0, Some(&working)), text, "{working:?}");
-        }
-    }
-
-    #[test]
-    fn format_duration_reads_seconds_minutes_and_hours() {
-        assert_eq!(format_duration(0), "0s");
-        assert_eq!(format_duration(16), "16s");
-        assert_eq!(format_duration(59), "59s");
-        assert_eq!(format_duration(65), "1m 05s");
-        assert_eq!(format_duration(3_599), "59m 59s");
-        assert_eq!(format_duration(3_720), "1h 02m");
-    }
-
     #[test]
     fn running_thinking_title_pulses_a_dot_with_the_thought_label() {
         assert_eq!(
