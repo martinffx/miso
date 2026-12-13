@@ -5,7 +5,7 @@
 
 use crate::identity::same_by_eq;
 use crate::ui::theme::UiTheme;
-use crate::ui::views::footer::mode_line_armed;
+use crate::ui::views::footer::{ModeLineKeys, mode_line_armed};
 use ratatui::text::Line;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -13,6 +13,8 @@ pub(crate) struct ModeLineProps {
     pub mode: String,
     /// The Exit Confirmation window is open at the time of the frame.
     pub exit_armed: bool,
+    /// The keys the line names.
+    pub keys: ModeLineKeys,
     pub theme: UiTheme,
 }
 
@@ -20,7 +22,7 @@ same_by_eq!(ModeLineProps);
 
 impl ModeLineProps {
     pub(crate) fn line(&self) -> Line<'static> {
-        mode_line_armed(&self.mode, self.exit_armed, &self.theme)
+        mode_line_armed(&self.mode, self.exit_armed, &self.keys, &self.theme)
     }
 }
 
@@ -33,6 +35,7 @@ mod tests {
         ModeLineProps {
             mode: mode.into(),
             exit_armed,
+            keys: ModeLineKeys::default(),
             theme: UiTheme::default(),
         }
     }
@@ -43,6 +46,9 @@ mod tests {
         assert!(base.same(&props("code", false)));
         assert!(!base.same(&props("plan", false)));
         assert!(!base.same(&props("code", true)));
+        let mut rebound = base.clone();
+        rebound.keys.cycle = Some("ctrl+y".into());
+        assert!(!base.same(&rebound));
         let mut themed = base.clone();
         themed.theme = crate::ui::theme::resolve("dracula");
         assert!(!base.same(&themed));

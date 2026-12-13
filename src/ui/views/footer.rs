@@ -274,18 +274,40 @@ fn safe(text: &str) -> String {
     SafeText::from_raw(text).into_string()
 }
 
-/// The Mode Line when the caller already knows whether the exit window is open.
-pub fn mode_line_armed(mode_id: &str, armed: bool, theme: &UiTheme) -> Line<'static> {
-    if armed {
+/// The keys the Mode Line names, as the Keymap spells them; `None` is an unbound action.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModeLineKeys {
+    /// The key that cancels, which also confirms the exit.
+    pub exit: Option<String>,
+    /// The key that cycles the mode.
+    pub cycle: Option<String>,
+}
+
+/// The Mode Line when the caller already knows whether the exit window is open. Without an exit
+/// key nothing can have armed the window, so the mode shows; without a cycle key the hint goes.
+pub fn mode_line_armed(
+    mode_id: &str,
+    armed: bool,
+    keys: &ModeLineKeys,
+    theme: &UiTheme,
+) -> Line<'static> {
+    if let (true, Some(exit)) = (armed, &keys.exit) {
         return Line::from(Span::styled(
-            "  Press Ctrl-C again to exit",
+            format!("  Press {exit} again to exit"),
             theme.error_accent,
         ));
     }
-    Line::from(vec![
-        Span::styled(format!("  ⏵⏵ {} mode", safe(mode_id)), theme.accent_bold),
-        Span::styled(" (shift+tab to cycle)", theme.secondary),
-    ])
+    let mut spans = vec![Span::styled(
+        format!("  ⏵⏵ {} mode", safe(mode_id)),
+        theme.accent_bold,
+    )];
+    if let Some(cycle) = &keys.cycle {
+        spans.push(Span::styled(
+            format!(" ({cycle} to cycle)"),
+            theme.secondary,
+        ));
+    }
+    Line::from(spans)
 }
 
 #[cfg(test)]
@@ -300,7 +322,15 @@ mod tests {
         draft: &Arc<str>,
         theme: &UiTheme,
     ) -> Line<'static> {
-        mode_line_armed(mode_id, exit.is_armed_on(now, draft), theme)
+        mode_line_armed(mode_id, exit.is_armed_on(now, draft), &keys(), theme)
+    }
+
+    /// The default keys.
+    fn keys() -> ModeLineKeys {
+        ModeLineKeys {
+            exit: Some("ctrl+c".into()),
+            cycle: Some("shift+tab".into()),
+        }
     }
 
     fn text(line: &Line<'_>) -> String {
@@ -641,8 +671,46 @@ mod tests {
         exit.arm(now, draft.clone());
         let theme = UiTheme::default();
         let line = mode_line("code", &exit, now, &draft, &theme);
-        assert_eq!(text(&line), "  Press Ctrl-C again to exit");
+        assert_eq!(text(&line), "  Press ctrl+c again to exit");
         assert!(line.spans.iter().all(|s| s.style == theme.error_accent));
+    }
+
+    #[test]
+    fn mode_line_names_the_configured_keys() {
+        let keys = ModeLineKeys {
+            exit: Some("ctrl+q".into()),
+            cycle: Some("ctrl+y".into()),
+        };
+        let theme = UiTheme::default();
+        assert_eq!(
+            text(&mode_line_armed("code", false, &keys, &theme)),
+            "  ⏵⏵ code mode (ctrl+y to cycle)"
+        );
+        assert_eq!(
+            text(&mode_line_armed("code", true, &keys, &theme)),
+            "  Press ctrl+q again to exit"
+        );
+    }
+
+    #[test]
+    fn mode_line_omits_the_hints_of_unbound_actions() {
+        let theme = UiTheme::default();
+        let no_cycle = ModeLineKeys {
+            cycle: None,
+            ..keys()
+        };
+        assert_eq!(
+            text(&mode_line_armed("code", false, &no_cycle, &theme)),
+            "  ⏵⏵ code mode"
+        );
+        let no_exit = ModeLineKeys {
+            exit: None,
+            ..keys()
+        };
+        assert_eq!(
+            text(&mode_line_armed("code", true, &no_exit, &theme)),
+            "  ⏵⏵ code mode (shift+tab to cycle)"
+        );
     }
 
     #[test]

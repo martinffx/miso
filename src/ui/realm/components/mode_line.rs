@@ -1,13 +1,15 @@
 //! The Mode Line Component: the active mode, or the Exit Confirmation prompt while it is armed.
 
+use crate::keymap::Action;
 use crate::ui::component::Memo;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::mode;
-use crate::ui::store::ui::{exit_armed, theme};
+use crate::ui::store::ui::{exit_armed, keymap, theme};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::ModeLineProps;
+use crate::ui::views::footer::ModeLineKeys;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
@@ -37,6 +39,14 @@ pub(crate) fn mode_line_props(
         exit_armed: {
             let draft = composer.borrow().draft().clone();
             ui.borrow().select(|ui| exit_armed(ui, now, &draft))
+        },
+        keys: {
+            let keymap = ui.borrow().select(keymap);
+            let key = |action| keymap.keys_for(action).map(ToString::to_string);
+            ModeLineKeys {
+                exit: key(Action::Cancel),
+                cycle: key(Action::CycleMode),
+            }
         },
         theme: theme.clone(),
     }
@@ -183,7 +193,7 @@ mod tests {
         );
 
         arm_exit(&ui, &composer);
-        assert_eq!(drawn(&mut line), "  Press Ctrl-C again to exit");
+        assert_eq!(drawn(&mut line), "  Press ctrl+c again to exit");
         let armed = line.current_line();
         assert!(
             !Arc::ptr_eq(&armed, &first),
@@ -192,7 +202,7 @@ mod tests {
 
         ui.borrow_mut()
             .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("dracula"))));
-        assert_eq!(drawn(&mut line), "  Press Ctrl-C again to exit");
+        assert_eq!(drawn(&mut line), "  Press ctrl+c again to exit");
         assert!(
             !Arc::ptr_eq(&line.current_line(), &armed),
             "a new theme rebuilds the line"
@@ -211,11 +221,61 @@ mod tests {
             system_clock(),
         );
         arm_exit(&ui, &composer);
-        assert_eq!(drawn(&mut line), "  Press Ctrl-C again to exit");
+        assert_eq!(drawn(&mut line), "  Press ctrl+c again to exit");
 
         composer.borrow_mut().edit("x", 1);
 
         assert_eq!(drawn(&mut line), "  ⏵⏵ code mode (shift+tab to cycle)");
+    }
+
+    fn rebound(entries: &[(&str, &str)]) -> Shared<UiStore> {
+        let table: toml::Table = entries
+            .iter()
+            .map(|(id, keys)| ((*id).to_owned(), toml::Value::String((*keys).to_owned())))
+            .collect();
+        let keymap = crate::keymap::Keymap::parse(Some(&table)).unwrap();
+        let ui = Shared::new(UiStore::default());
+        ui.borrow_mut().dispatch(UiAction::Keymap(Arc::new(keymap)));
+        ui
+    }
+
+    fn row_with(ui: Shared<UiStore>, armed: bool) -> String {
+        let composer = composer();
+        if armed {
+            arm_exit(&ui, &composer);
+        }
+        let mut line = ModeLine::new(
+            Shared::new(crate::ui::store::test_support::detached()),
+            ui,
+            composer,
+            "code".into(),
+            system_clock(),
+        );
+        drawn(&mut line)
+    }
+
+    #[test]
+    fn a_rebound_cycle_mode_shows_its_key() {
+        let ui = rebound(&[("composer.cycle_mode", "ctrl+y")]);
+        assert_eq!(row_with(ui, false), "  ⏵⏵ code mode (ctrl+y to cycle)");
+    }
+
+    #[test]
+    fn a_rebound_cancel_shows_its_key_in_the_exit_prompt() {
+        let ui = rebound(&[("composer.cancel", "ctrl+q")]);
+        assert_eq!(row_with(ui, true), "  Press ctrl+q again to exit");
+    }
+
+    #[test]
+    fn an_unbound_cycle_mode_drops_the_hint() {
+        let ui = rebound(&[("composer.cycle_mode", "none")]);
+        assert_eq!(row_with(ui, false), "  ⏵⏵ code mode");
+    }
+
+    #[test]
+    fn an_unbound_cancel_omits_the_exit_prompt_key() {
+        let ui = rebound(&[("composer.cancel", "none")]);
+        assert_eq!(row_with(ui, true), "  ⏵⏵ code mode (shift+tab to cycle)");
     }
 
     #[test]
@@ -223,7 +283,7 @@ mod tests {
         let cases = [
             (row("code", false), "  ⏵⏵ code mode (shift+tab to cycle)"),
             (row("plan", false), "  ⏵⏵ plan mode (shift+tab to cycle)"),
-            (row("code", true), "  Press Ctrl-C again to exit"),
+            (row("code", true), "  Press ctrl+c again to exit"),
             (
                 row("bad\u{1b}[31mmode", false),
                 "  ⏵⏵ badmode mode (shift+tab to cycle)",

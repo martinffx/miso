@@ -18,6 +18,8 @@ use unicode_width::UnicodeWidthStr;
 pub(crate) struct ChecklistProps {
     pub todos: imbl::Vector<TodoItem>,
     pub expanded: bool,
+    /// The key that toggles the view, as the Keymap spells it; `None` when unbound.
+    pub toggle_key: Option<String>,
     pub theme: UiTheme,
 }
 
@@ -25,6 +27,7 @@ impl Same for ChecklistProps {
     fn same(&self, other: &Self) -> bool {
         same_vec(&self.todos, &other.todos)
             && self.expanded == other.expanded
+            && self.toggle_key == other.toggle_key
             && self.theme == other.theme
     }
 }
@@ -88,13 +91,13 @@ pub(crate) fn content_lines(
 }
 
 /// The header and the visible slice of already wrapped `content`, for `(done, total)` todos.
+/// The header names `toggle_key` unless it is unbound.
 pub(crate) fn lines_over(
     expanded: bool,
     (done, total): (usize, usize),
     content: &[Line<'static>],
-    width: u16,
-    height: u16,
-    theme: &UiTheme,
+    (width, height): (u16, u16),
+    (toggle_key, theme): (Option<&str>, &UiTheme),
 ) -> Vec<Line<'static>> {
     if total == 0 || width == 0 || height == 0 {
         return Vec::new();
@@ -109,7 +112,9 @@ pub(crate) fn lines_over(
     } else if total > visible {
         header.push_str(&format!(" · {} hidden", total - visible));
     }
-    header.push_str(" · ctrl+t");
+    if let Some(key) = toggle_key {
+        header.push_str(&format!(" · {key}"));
+    }
     let mut lines = vec![Line::styled(
         ellipsize(&header, width.into()),
         theme.accent_bold,
@@ -139,9 +144,8 @@ fn header_and_rows(
         expanded,
         (done, todos.len()),
         &content,
-        width,
-        height,
-        theme,
+        (width, height),
+        (Some("ctrl+t"), theme),
     )
 }
 
@@ -214,6 +218,7 @@ mod tests {
         ChecklistProps {
             todos: todos.into_iter().collect(),
             expanded,
+            toggle_key: Some("ctrl+t".into()),
             theme: UiTheme::default(),
         }
     }
@@ -270,6 +275,9 @@ mod tests {
         other.expanded = true;
         assert!(!base.same(&other));
         let mut other = base.clone();
+        other.toggle_key = None;
+        assert!(!base.same(&other));
+        let mut other = base.clone();
         other.theme = crate::ui::theme::resolve("dracula");
         assert!(!base.same(&other));
     }
@@ -323,6 +331,28 @@ mod tests {
         let small = header_and_rows(&todos, false, 80, 3, &UiTheme::default());
         assert_eq!(small.len(), 3);
         assert!(small[0].to_string().contains("5 hidden"));
+    }
+
+    #[test]
+    fn the_header_names_the_toggle_key_unless_it_is_unbound() {
+        let content = content_lines(
+            &[todo("a", TodoStatus::Todo)],
+            false,
+            40,
+            &UiTheme::default(),
+        );
+        let header = |key| {
+            lines_over(
+                false,
+                (0, 1),
+                &content,
+                (40, 5),
+                (key, &UiTheme::default()),
+            )[0]
+            .to_string()
+        };
+        assert_eq!(header(Some("ctrl+y")), "Todos 0/1 · ctrl+y");
+        assert_eq!(header(None), "Todos 0/1");
     }
 
     #[test]
