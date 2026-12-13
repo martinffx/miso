@@ -181,12 +181,13 @@ impl StreamSection {
             width: inputs.width,
             verbosity: inputs.verbosity,
         };
-        let Some(committed) = &self.committed_boundary else {
+        let Some(committed) = &mut self.committed_boundary else {
             return;
         };
         if committed.measure == measure {
             return;
         }
+        committed.measure = measure;
         self.committed_line_cursor = committed_prefix_line_count(
             inputs.session,
             committed.boundary.as_ref(),

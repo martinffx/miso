@@ -189,8 +189,8 @@ impl TurnDraft {
 /// The turns of earlier renders, so a turn whose `Arc` is unchanged is not projected again.
 ///
 /// A turn's lines depend only on the turn itself, its index, whether lines precede it, whether
-/// the stable prefix is still open, the width, the theme, the verbosity, and (for a Running reasoning item) the
-/// thinking tick. All of those are part of the key.
+/// the stable prefix is still open, the width, the theme, the verbosity, and (for a Running
+/// reasoning item) the thinking tick. All of those are part of the key.
 #[derive(Default)]
 pub(crate) struct TurnRenderCache {
     width: u16,
@@ -262,7 +262,6 @@ fn turn_reads_shell_output(
 fn render_session_until(
     session: &Session,
     ctx: RenderContext<'_>,
-
     live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
     assignment_banner: bool,
     stop: Option<&CommitBoundary>,

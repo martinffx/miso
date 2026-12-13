@@ -66,7 +66,9 @@ _Avoid_: Active Session, resumed child.
 **Agent Block**:
 A compact projection of one Subagent Run: status dot, colored name badge,
 assignment, and up to three content lines. A running block is live viewport
-content; a Delegated Result can enter Native Scrollback once stable.
+content; a Delegated Result can enter Native Scrollback once stable. A running block's
+content lines show the child's recent call headers whatever the mode: Verbose Mode does not
+affect Agent Blocks.
 _Avoid_: Full transcript, runtime owner.
 
 **Foreground Agent**:

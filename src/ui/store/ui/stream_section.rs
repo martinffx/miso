@@ -303,17 +303,40 @@ mod tests {
 
     #[test]
     fn a_resize_right_before_the_final_flush_is_measured_first() {
+        let long_answer = "ANSWER-A one two three four five six seven eight nine ten eleven twelve";
         let mut store = UiStore::default();
         store.dispatch(UiAction::Resized(80, 24));
-        let first = with_read_and_answer(user_session("hello"), "BODY-A", "ANSWER-A");
+        let first = with_read_and_answer(user_session("hello"), "BODY-A", long_answer);
         commit(&mut store, &first);
 
+        // The answer wraps at 20 columns but not at 80, so the physical line counts differ.
         store.dispatch(UiAction::Resized(20, 24));
         let second = with_read_and_answer(first, "BODY-B", "ANSWER-B");
         let flushed = flush(&mut store, &second);
 
         assert_eq!(count(&flushed, "ANSWER-B"), 1, "{flushed:?}");
         assert_eq!(count(&flushed, "ANSWER-A"), 0, "{flushed:?}");
+        assert_eq!(count(&flushed, "eleven"), 0, "{flushed:?}");
         assert!(commit(&mut store, &second).is_empty(), "nothing left");
+    }
+
+    #[test]
+    fn toggling_back_after_a_failed_insert_does_not_skip_new_lines() {
+        let mut store = UiStore::default();
+        store.dispatch(UiAction::Resized(60, 24));
+        let first = with_read_and_answer(user_session("hello"), "BODY-A", "ANSWER-A");
+        commit(&mut store, &first);
+
+        // Verbose re-measures the cursor, then the insert of the new turn fails.
+        store.dispatch(UiAction::ToggleVerbosity);
+        let second = with_read_and_answer(first, "BODY-B", "ANSWER-B");
+        store.commit(&second, |_| Err(io::Error::other("closed")));
+        store.dispatch(UiAction::ToggleVerbosity);
+
+        let inserted = commit(&mut store, &second);
+        assert_eq!(count(&inserted, "ANSWER-B"), 1, "{inserted:?}");
+        assert_eq!(count(&inserted, "ANSWER-A"), 0, "{inserted:?}");
+        assert_eq!(count(&inserted, "read(a.rs)"), 1, "{inserted:?}");
+        assert_eq!(count(&inserted, "BODY-B"), 0, "Quiet again: {inserted:?}");
     }
 }
