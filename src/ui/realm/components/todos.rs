@@ -1,7 +1,8 @@
 use crate::agent::todo::TodoStatus;
+use crate::keymap::Action;
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{checklist_expanded, theme};
+use crate::ui::store::ui::{checklist_expanded, keymap, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{ChecklistProps, ChecklistView, lines_over};
@@ -27,6 +28,11 @@ pub(crate) fn checklist_props(
             .select(|session| session.todos().clone())
             .unwrap_or_default(),
         expanded: ui.borrow().select(checklist_expanded),
+        toggle_key: ui
+            .borrow()
+            .select(keymap)
+            .keys_for(Action::ChecklistToggle)
+            .map(ToString::to_string),
         theme: theme.clone(),
     }
 }
@@ -73,9 +79,8 @@ impl Component for Checklist {
             props.expanded,
             (done, props.todos.len()),
             content,
-            area.width,
-            area.height,
-            &props.theme,
+            (area.width, area.height),
+            (props.toggle_key.as_deref(), &props.theme),
         );
         frame.render_widget(Paragraph::new(lines), area);
     }
@@ -119,6 +124,7 @@ mod tests {
     use crate::ui::store::test_support::LiveFixture;
     use crate::ui::store::ui::UiAction;
     use ratatui::{Terminal, backend::TestBackend};
+    use std::sync::Arc;
 
     /// A Checklist over real stores: todos published through a Live Session, expansion in the UI Store.
     struct Fixture {
@@ -205,7 +211,13 @@ mod tests {
     fn full_view_wraps_saved_order() {
         let todos = wrapped_todos();
         let content = content_lines(&todos, true, 6, &UiTheme::default());
-        let all = lines_over(true, (1, 2), &content, 6, 20, &UiTheme::default());
+        let all = lines_over(
+            true,
+            (1, 2),
+            &content,
+            (6, 20),
+            (None, &UiTheme::default()),
+        );
         assert!(all[1].to_string().contains("abcd"));
         assert!(all[4].to_string().contains("klmn"));
         assert_eq!(all.len(), 6);
@@ -215,6 +227,29 @@ mod tests {
         let rows = fixture.rows(6, 6);
         assert_eq!(rows[1], "✓ abcd");
         assert_eq!(rows[4], "› klmn");
+    }
+
+    fn rebind(fixture: &Fixture, keys: &str) {
+        let table: toml::Table = [(
+            "checklist.toggle".to_owned(),
+            toml::Value::String(keys.to_owned()),
+        )]
+        .into_iter()
+        .collect();
+        let keymap = crate::keymap::Keymap::parse(Some(&table)).unwrap();
+        fixture
+            .ui
+            .borrow_mut()
+            .dispatch(UiAction::Keymap(Arc::new(keymap)));
+    }
+
+    #[test]
+    fn a_rebound_toggle_shows_its_key_and_an_unbound_one_omits_the_hint() {
+        let mut fixture = Fixture::new(vec![item("write", TodoStatus::Todo)]);
+        rebind(&fixture, "ctrl+y");
+        assert_eq!(fixture.rows(30, 2)[0], "Todos 0/1 · ctrl+y");
+        rebind(&fixture, "none");
+        assert_eq!(fixture.rows(30, 2)[0], "Todos 0/1");
     }
 
     #[test]

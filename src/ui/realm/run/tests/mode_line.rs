@@ -17,7 +17,7 @@ fn ticks_inside_the_window_keep_the_exit_prompt() {
     clock.advance(Duration::from_millis(1499));
     model.handle_event(vec![(UiMsg::Tick)]);
 
-    assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
+    assert_eq!(mode_line_text(&model), "  Press ctrl+c again to exit");
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn a_press_after_the_window_arms_again_instead_of_quitting() {
     ctrl_c(&mut model);
 
     assert!(!model.quit());
-    assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
+    assert_eq!(mode_line_text(&model), "  Press ctrl+c again to exit");
 }
 
 #[test]
@@ -63,7 +63,7 @@ fn running_a_built_in_from_the_command_picker_disarms_the_exit_prompt() {
         Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
             .unwrap();
     ctrl_c(&mut model);
-    assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
+    assert_eq!(mode_line_text(&model), "  Press ctrl+c again to exit");
 
     send_key(&mut model, tuirealm::event::Key::Char('/'));
     send_key(&mut model, tuirealm::event::Key::Enter);
@@ -93,7 +93,7 @@ fn a_mode_change_while_armed_shows_once_the_window_ends() {
     ctrl_c(&mut model);
 
     model.update_published(|session| session.live_mut().set_mode("plan"));
-    assert_eq!(mode_line_text(&model), "  Press Ctrl-C again to exit");
+    assert_eq!(mode_line_text(&model), "  Press ctrl+c again to exit");
 
     clock.advance(Duration::from_millis(1500));
     model.handle_event(vec![(UiMsg::Tick)]);
