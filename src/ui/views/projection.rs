@@ -2,6 +2,7 @@ mod block;
 mod commit;
 mod item;
 mod render;
+mod tool_input;
 
 pub(crate) use block::{CommitBoundary, RenderedSession};
 pub(crate) use commit::{
