@@ -133,7 +133,7 @@ mod tests {
         rendered_text(section.rendered())
     }
 
-    fn block_text(child: &Session) -> Vec<String> {
+    fn row_text(child: &Session) -> Vec<String> {
         let theme = UiTheme::default();
         let mut view = AgentRowsView::default();
         let props = AgentRowsProps::new(
@@ -184,8 +184,8 @@ mod tests {
             Some(chunked("progress text")),
         );
 
-        // A running child's block tail is Quiet: it shows the call's header, not its progress.
-        assert!(!contains(&block_text(&child), "progress text"));
+        // A running child's row is Quiet: it shows the call's header, not its progress.
+        assert!(!contains(&row_text(&child), "progress text"));
         for rows in [root_text(&root), inspector_text(&child)] {
             assert!(contains(&rows, "progress text"), "{rows:?}");
             assert!(!contains(&rows, "out line"), "{rows:?}");
@@ -209,8 +209,8 @@ mod tests {
             Some(chunked("ignored")),
         );
 
-        // A running child's block tail is Quiet: it shows the call's header, not its output.
-        assert!(!contains(&block_text(&child), "out line"));
+        // A running child's row is Quiet: it shows the call's header, not its output.
+        assert!(!contains(&row_text(&child), "out line"));
         for rows in [root_text(&root), inspector_text(&child)] {
             assert!(contains(&rows, "stdout: out line"), "{rows:?}");
             assert!(contains(&rows, "stderr: err line"), "{rows:?}");
