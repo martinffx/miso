@@ -1,6 +1,6 @@
 use crate::command::registry::{SlashCommandId, commands};
 use crate::input_limits::{INPUT_LIMIT_ERROR, input_fits};
-use crate::keymap::{Action, Chord, EditCommand, Keymap, PickerKind as OpenerKind, Resolution};
+use crate::keymap::{Chord, EditCommand, KeyAction, Keymap, PickerKind as OpenerKind, Resolution};
 use crate::ui::realm::agents::agent_rows;
 use crate::ui::realm::components::picker::picker_key;
 use crate::ui::realm::components::prompt::Clock;
@@ -345,11 +345,11 @@ impl Composer {
         // Only a chord bound directly recalls history; a modified arrow that falls back moves
         // the cursor but does not.
         match self.keymap().resolve_exact(&[], Chord::from(key)) {
-            Resolution::Bound(Action::Edit(EditCommand::CursorUp)) => self
+            Resolution::Bound(KeyAction::Edit(EditCommand::CursorUp)) => self
                 .editor
                 .is_at_vertical_edge(-1)
                 .then_some(HistoryStep::Older),
-            Resolution::Bound(Action::Edit(EditCommand::CursorDown)) => self
+            Resolution::Bound(KeyAction::Edit(EditCommand::CursorDown)) => self
                 .editor
                 .is_at_vertical_edge(1)
                 .then_some(HistoryStep::Newer {
@@ -518,8 +518,8 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         if self.locked() {
             if let Some(key) = ev.as_keyboard() {
                 match self.resolve(&[], key) {
-                    Resolution::Bound(Action::Interrupt) => self.interrupt(InterruptSource::Esc),
-                    Resolution::Bound(Action::Cancel) => self.interrupt(InterruptSource::CtrlC),
+                    Resolution::Bound(KeyAction::Interrupt) => self.interrupt(InterruptSource::Esc),
+                    Resolution::Bound(KeyAction::Cancel) => self.interrupt(InterruptSource::CtrlC),
                     _ => {}
                 }
             }
@@ -585,10 +585,10 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         // What the key edits: a bound edit or newline, or typing. An opener key not taken below
         // is typed too, unless it ended a sequence: there its last key is not text.
         let edit = match resolution {
-            Resolution::Bound(Action::Edit(command)) => Some(EditAction::from(command)),
-            Resolution::Bound(Action::Newline) => Some(EditAction::Newline),
-            Resolution::Bound(Action::OpenPicker(_)) if continuing => None,
-            Resolution::Unbound | Resolution::Bound(Action::OpenPicker(_)) => {
+            Resolution::Bound(KeyAction::Edit(command)) => Some(EditAction::from(command)),
+            Resolution::Bound(KeyAction::Newline) => Some(EditAction::Newline),
+            Resolution::Bound(KeyAction::OpenPicker(_)) if continuing => None,
+            Resolution::Unbound | Resolution::Bound(KeyAction::OpenPicker(_)) => {
                 EditAction::typed(key)
             }
             _ => None,
@@ -612,13 +612,15 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         // The guards keep a typed `/`, `?` or `@` text. An opener whose guard fails leaves a
         // single key to be typed, below; a sequence's last key is never typed.
         match resolution {
-            Resolution::Bound(Action::OpenPicker(OpenerKind::Commands)) if self.open_commands() => {
+            Resolution::Bound(KeyAction::OpenPicker(OpenerKind::Commands))
+                if self.open_commands() =>
+            {
                 return None;
             }
-            Resolution::Bound(Action::OpenPicker(OpenerKind::Help)) if self.open_help() => {
+            Resolution::Bound(KeyAction::OpenPicker(OpenerKind::Help)) if self.open_help() => {
                 return None;
             }
-            Resolution::Bound(Action::OpenPicker(OpenerKind::Files)) if self.open_files() => {
+            Resolution::Bound(KeyAction::OpenPicker(OpenerKind::Files)) if self.open_files() => {
                 return None;
             }
             _ => {}
@@ -630,12 +632,12 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             return None;
         }
         match resolution {
-            Resolution::Bound(Action::Submit) => return self.submit(),
-            Resolution::Bound(Action::Interrupt) => self.interrupt(InterruptSource::Esc),
-            Resolution::Bound(Action::Cancel) => self.interrupt(InterruptSource::CtrlC),
-            Resolution::Bound(Action::CycleMode) => self.cycle_mode(),
-            Resolution::Bound(Action::Command(id)) => self.run_command(id),
-            Resolution::Bound(Action::ChecklistToggle) => self.toggle_checklist(),
+            Resolution::Bound(KeyAction::Submit) => return self.submit(),
+            Resolution::Bound(KeyAction::Interrupt) => self.interrupt(InterruptSource::Esc),
+            Resolution::Bound(KeyAction::Cancel) => self.interrupt(InterruptSource::CtrlC),
+            Resolution::Bound(KeyAction::CycleMode) => self.cycle_mode(),
+            Resolution::Bound(KeyAction::Command(id)) => self.run_command(id),
+            Resolution::Bound(KeyAction::ChecklistToggle) => self.toggle_checklist(),
             // A key that was not an edit (see above), an opener that typed instead, or a
             // Prefix, which returned above.
             Resolution::Bound(_) | Resolution::Prefix | Resolution::Unbound => {}

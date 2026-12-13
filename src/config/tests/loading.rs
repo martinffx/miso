@@ -268,7 +268,10 @@ fn no_keybinds_table_is_the_default_keymap() {
 fn keybinds_table_is_loaded_into_the_keymap() {
     let config = load_keybinds("[keybinds]\nleader = \"ctrl+g\"\n", &[]).unwrap();
 
-    assert_eq!(config.keymap.leader(), "ctrl+g".parse().ok());
+    assert_eq!(
+        config.keymap.resolve(&[], "ctrl+g".parse().unwrap()),
+        crate::keymap::Resolution::Prefix
+    );
 }
 
 #[test]
@@ -279,7 +282,10 @@ fn keybinds_survive_env_overrides() {
     )
     .unwrap();
 
-    assert_eq!(config.keymap.leader(), "ctrl+g".parse().ok());
+    assert_eq!(
+        config.keymap.resolve(&[], "ctrl+g".parse().unwrap()),
+        crate::keymap::Resolution::Prefix
+    );
 }
 
 #[test]

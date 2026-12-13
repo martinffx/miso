@@ -8,7 +8,7 @@ mod chord;
 mod map;
 mod parse;
 
-pub use action::{Action, EditCommand, PickerKind};
+pub use action::{EditCommand, KeyAction, PickerKind};
 pub use chord::{Chord, ParseChordError};
 pub use map::{Entry, Keymap, Resolution, Sequence};
 pub use parse::KeymapError;

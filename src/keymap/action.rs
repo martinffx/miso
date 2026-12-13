@@ -1,9 +1,9 @@
-//! `Action`: everything a key can be bound to, with its config ID, description and default keys.
+//! `KeyAction`: everything a key can be bound to, with its config ID, description and default keys.
 
 use crate::command::registry::{SlashCommandId, commands};
 
-use Action::{ChecklistPage, Edit, OpenPicker};
 use EditCommand as E;
+use KeyAction::{ChecklistPage, Edit, OpenPicker};
 
 /// A text-editing intent. The keymap's own enum, so it needs nothing from the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,7 +34,7 @@ pub enum PickerKind {
 
 /// Something a key sequence runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Action {
+pub enum KeyAction {
     /// A built-in slash command, run as the Command Picker would run it.
     Command(SlashCommandId),
     Submit,
@@ -54,14 +54,14 @@ pub enum Action {
 /// `<leader>` stands for the leader chord.
 struct Row {
     id: &'static str,
-    action: Action,
+    action: KeyAction,
     description: &'static str,
     keys: &'static [&'static str],
 }
 
 const fn row(
     id: &'static str,
-    action: Action,
+    action: KeyAction,
     description: &'static str,
     keys: &'static [&'static str],
 ) -> Row {
@@ -76,32 +76,32 @@ const fn row(
 const ROWS: &[Row] = &[
     row(
         "composer.submit",
-        Action::Submit,
+        KeyAction::Submit,
         "Send the draft",
         &["enter"],
     ),
     row(
         "composer.newline",
-        Action::Newline,
+        KeyAction::Newline,
         "Insert a newline",
         &["shift+enter", "ctrl+enter", "alt+enter"],
     ),
     row(
         "composer.interrupt",
-        Action::Interrupt,
+        KeyAction::Interrupt,
         "Interrupt the running turn",
         &["esc"],
     ),
-    row("composer.cancel", Action::Cancel, "Cancel", &["ctrl+c"]),
+    row("composer.cancel", KeyAction::Cancel, "Cancel", &["ctrl+c"]),
     row(
         "composer.cycle_mode",
-        Action::CycleMode,
+        KeyAction::CycleMode,
         "Cycle the prompt mode",
         &["shift+tab"],
     ),
     row(
         "checklist.toggle",
-        Action::ChecklistToggle,
+        KeyAction::ChecklistToggle,
         "Expand or collapse the checklist",
         &["ctrl+t"],
     ),
@@ -232,22 +232,22 @@ const COMMAND_KEYS: &[(SlashCommandId, &[&str])] = &[
     (SlashCommandId::Exit, &["<leader>x"]),
 ];
 
-impl Action {
+impl KeyAction {
     /// Every action: the built-in commands in registry order, then the rest in table order.
-    pub fn all() -> impl Iterator<Item = Action> {
+    pub fn all() -> impl Iterator<Item = KeyAction> {
         commands()
             .iter()
-            .map(|command| Action::Command(command.id))
+            .map(|command| KeyAction::Command(command.id))
             .chain(ROWS.iter().map(|row| row.action))
     }
 
     /// The action named by a config ID such as `command.model` or `composer.submit`.
-    pub fn from_id(id: &str) -> Option<Action> {
+    pub fn from_id(id: &str) -> Option<KeyAction> {
         if let Some(name) = id.strip_prefix("command.") {
             return commands()
                 .iter()
                 .find(|command| command.name == name)
-                .map(|command| Action::Command(command.id));
+                .map(|command| KeyAction::Command(command.id));
         }
         ROWS.iter().find(|row| row.id == id).map(|row| row.action)
     }
@@ -255,7 +255,7 @@ impl Action {
     /// The config ID, such as `command.model`.
     pub fn id(self) -> String {
         match self {
-            Action::Command(id) => format!("command.{}", command_name(id)),
+            KeyAction::Command(id) => format!("command.{}", command_name(id)),
             _ => self.row().map_or_else(String::new, |row| row.id.to_owned()),
         }
     }
@@ -263,7 +263,7 @@ impl Action {
     /// A short description for which-key.
     pub fn description(self) -> &'static str {
         match self {
-            Action::Command(id) => commands()
+            KeyAction::Command(id) => commands()
                 .iter()
                 .find(|command| command.id == id)
                 .map_or("", |command| command.description),
@@ -274,7 +274,7 @@ impl Action {
     /// The default key sequences as written in config (`<leader>` for the leader chord).
     pub fn default_keys(self) -> &'static [&'static str] {
         match self {
-            Action::Command(id) => COMMAND_KEYS
+            KeyAction::Command(id) => COMMAND_KEYS
                 .iter()
                 .find(|(command, _)| *command == id)
                 .map_or(&[], |(_, keys)| keys),
@@ -301,9 +301,9 @@ mod tests {
     #[test]
     fn every_registry_command_has_a_command_action_with_its_description() {
         for command in commands() {
-            let action = Action::Command(command.id);
+            let action = KeyAction::Command(command.id);
             assert_eq!(action.id(), format!("command.{}", command.name));
-            assert_eq!(Action::from_id(&action.id()), Some(action));
+            assert_eq!(KeyAction::from_id(&action.id()), Some(action));
             assert_eq!(action.description(), command.description);
             assert_eq!(action.default_keys().len(), 1, "{}", command.name);
         }
@@ -311,9 +311,9 @@ mod tests {
 
     #[test]
     fn ids_round_trip_and_are_unique() {
-        let ids: Vec<String> = Action::all().map(Action::id).collect();
-        for action in Action::all() {
-            assert_eq!(Action::from_id(&action.id()), Some(action));
+        let ids: Vec<String> = KeyAction::all().map(KeyAction::id).collect();
+        for action in KeyAction::all() {
+            assert_eq!(KeyAction::from_id(&action.id()), Some(action));
             assert!(!action.description().is_empty(), "{}", action.id());
             assert!(!action.default_keys().is_empty(), "{}", action.id());
         }
@@ -321,7 +321,7 @@ mod tests {
         sorted.sort();
         sorted.dedup();
         assert_eq!(sorted.len(), ids.len());
-        assert_eq!(Action::from_id("command.nope"), None);
-        assert_eq!(Action::from_id("composer.nope"), None);
+        assert_eq!(KeyAction::from_id("command.nope"), None);
+        assert_eq!(KeyAction::from_id("composer.nope"), None);
     }
 }

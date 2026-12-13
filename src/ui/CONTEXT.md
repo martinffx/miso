@@ -114,15 +114,15 @@ One key pressed with its modifiers, such as `ctrl+o` or `shift+enter`. A Key Seq
 _Avoid_: Keystroke, shortcut.
 
 **Keymap**:
-The user's key bindings: the Leader and the Key Sequences that each run one Action. It starts from Miso's defaults and is changed only by the `[keybinds]` table in `miso.toml`.
+The user's key bindings: the Leader and the Key Sequences that each run one Key Action. It starts from Miso's defaults and is changed only by the `[keybinds]` table in `miso.toml`.
 _Avoid_: Shortcuts, hotkeys.
 
-**Action**:
-A named thing a Key Sequence can run, such as a built-in slash command, submitting the draft, interrupting or moving the cursor. Each Action has an ID that config names, a description and default keys.
-_Avoid_: Command (a Command is what the UI sends the Agent), handler.
+**Key Action**:
+A named thing a Key Sequence can run, such as a built-in slash command, submitting the draft, interrupting or moving the cursor. Each Key Action has an ID that config names, a description and default keys.
+_Avoid_: Action (what a request asks of its Session, see the Agent glossary), Command (what the UI sends the Agent), handler.
 
 **Key Sequence**:
-One to four Chords, in order, bound to an Action. While only the start of one has been pressed, the UI waits for the next key.
+One to four Chords, in order, bound to a Key Action. While only the start of one has been pressed, the UI waits for the next key.
 _Avoid_: Combo, shortcut.
 
 **Leader**:

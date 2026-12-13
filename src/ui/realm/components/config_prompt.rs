@@ -22,9 +22,10 @@ use crate::auth::CredentialStatus;
 use crate::config::{
     ConfigState, ModelId, ProviderKind, Setting, SettingKey, ToolLimit, models_for_provider,
 };
+use crate::keymap::Keymap;
 use crate::ui::realm::slash::{ModeCatalogEntry, theme_catalog};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{ActiveTheme, UiAction, active_theme, config_opening};
+use crate::ui::store::ui::{ActiveTheme, UiAction, active_theme, config_opening, keymap};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
@@ -183,9 +184,12 @@ impl ConfigPrompt {
         modes: Vec<ModeCatalogEntry>,
         clock: Clock,
     ) -> Self {
-        let theme = ui.borrow().select(active_theme);
+        let (theme, keymap) = {
+            let ui = ui.borrow();
+            (ui.select(active_theme), ui.select(keymap))
+        };
         let mut prompt = Self {
-            panel: Self::fresh_panel(theme, clock),
+            panel: Self::fresh_panel(theme, clock, keymap),
             agent,
             ui,
             opens_seen: 0,
@@ -200,8 +204,9 @@ impl ConfigPrompt {
         prompt
     }
 
-    fn fresh_panel(theme: ActiveTheme, clock: Clock) -> PromptPanel<TabKey> {
+    fn fresh_panel(theme: ActiveTheme, clock: Clock, keymap: Arc<Keymap>) -> PromptPanel<TabKey> {
         let mut panel = PromptPanel::new(theme, clock)
+            .with_keymap(keymap)
             .without_dwell()
             .staying_on_commit();
         panel.set_footer(FOOTER);

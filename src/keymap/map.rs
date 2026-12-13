@@ -1,9 +1,9 @@
-//! `Keymap`: the leader and every key sequence bound to an `Action`.
+//! `Keymap`: the leader and every key sequence bound to an `KeyAction`.
 
 use std::fmt;
 
 use super::Chord;
-use super::action::Action;
+use super::action::KeyAction;
 use super::parse::parse_sequence;
 
 /// The most chords a sequence may hold: the leader and three more.
@@ -42,7 +42,7 @@ impl fmt::Display for Sequence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolution {
     /// The sequence is complete: run the action.
-    Bound(Action),
+    Bound(KeyAction),
     /// The keys so far begin a longer sequence: wait for the next key.
     Prefix,
     /// No sequence starts with these keys.
@@ -53,7 +53,7 @@ pub enum Resolution {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
     /// The key completes a sequence; carries the action's description.
-    Action(&'static str),
+    KeyAction(&'static str),
     /// The key begins longer sequences; carries the label with its leading `+`.
     Group(String),
 }
@@ -61,7 +61,7 @@ pub enum Entry {
 impl fmt::Display for Entry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Entry::Action(description) => f.write_str(description),
+            Entry::KeyAction(description) => f.write_str(description),
             Entry::Group(label) => f.write_str(label),
         }
     }
@@ -71,15 +71,10 @@ impl fmt::Display for Entry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Keymap {
     pub(super) leader: Option<Chord>,
-    pub(super) bindings: Vec<(Sequence, Action)>,
+    pub(super) bindings: Vec<(Sequence, KeyAction)>,
 }
 
 impl Keymap {
-    /// The leader chord, if there is one.
-    pub fn leader(&self) -> Option<Chord> {
-        self.leader
-    }
-
     /// What `chord` does after the `pending` chords. A modified navigation key with no binding
     /// of its own resolves as its bare key.
     pub fn resolve(&self, pending: &[Chord], chord: Chord) -> Resolution {
@@ -114,7 +109,7 @@ impl Keymap {
 
     /// The next keys after `pending`, each with what it leads to, in binding order.
     pub fn continuations(&self, pending: &[Chord]) -> Vec<(Chord, Entry)> {
-        let mut next: Vec<(Chord, Vec<(bool, Action)>)> = Vec::new();
+        let mut next: Vec<(Chord, Vec<(bool, KeyAction)>)> = Vec::new();
         for (sequence, action) in &self.bindings {
             let chords = sequence.chords();
             if chords.len() <= pending.len() || chords[..pending.len()] != *pending {
@@ -133,7 +128,7 @@ impl Keymap {
     }
 
     /// The first key sequence bound to `action`, for hints.
-    pub fn keys_for(&self, action: Action) -> Option<&Sequence> {
+    pub fn keys_for(&self, action: KeyAction) -> Option<&Sequence> {
         self.bindings
             .iter()
             .find(|(_, bound)| *bound == action)
@@ -143,9 +138,9 @@ impl Keymap {
 
 /// A key that completes a sequence shows the action; otherwise it is a group, named by the
 /// namespace its action IDs share, else by how many bindings it holds.
-fn entry(under: &[(bool, Action)]) -> Entry {
+fn entry(under: &[(bool, KeyAction)]) -> Entry {
     if let Some((_, action)) = under.iter().find(|(leaf, _)| *leaf) {
-        return Entry::Action(action.description());
+        return Entry::KeyAction(action.description());
     }
     let ids: Vec<String> = under.iter().map(|(_, action)| action.id()).collect();
     let namespace = |id: &str| {
@@ -172,8 +167,8 @@ impl Default for Keymap {
 
 /// Every action's default sequences in table order, with `<leader>` expanded. Sequences that
 /// need a leader are dropped when there is none.
-pub(super) fn default_bindings(leader: Option<Chord>) -> Vec<(Sequence, Action)> {
-    Action::all()
+pub(super) fn default_bindings(leader: Option<Chord>) -> Vec<(Sequence, KeyAction)> {
+    KeyAction::all()
         .flat_map(|action| {
             action
                 .default_keys()
@@ -223,13 +218,13 @@ mod tests {
     fn defaults_resolve_single_chords() {
         let map = Keymap::default();
         let cases = [
-            ("enter", Action::Submit),
-            ("esc", Action::Interrupt),
-            ("ctrl+c", Action::Cancel),
-            ("shift+tab", Action::CycleMode),
-            ("ctrl+a", Action::Edit(EditCommand::LineStart)),
-            ("/", Action::OpenPicker(PickerKind::Commands)),
-            ("pagedown", Action::ChecklistPage { down: true }),
+            ("enter", KeyAction::Submit),
+            ("esc", KeyAction::Interrupt),
+            ("ctrl+c", KeyAction::Cancel),
+            ("shift+tab", KeyAction::CycleMode),
+            ("ctrl+a", KeyAction::Edit(EditCommand::LineStart)),
+            ("/", KeyAction::OpenPicker(PickerKind::Commands)),
+            ("pagedown", KeyAction::ChecklistPage { down: true }),
         ];
         for (keys, action) in cases {
             assert_eq!(resolve(&map, keys), Resolution::Bound(action), "{keys}");
@@ -241,11 +236,11 @@ mod tests {
         let map = Keymap::default();
         assert_eq!(
             resolve(&map, "ctrl+left"),
-            Resolution::Bound(Action::Edit(EditCommand::CursorLeft))
+            Resolution::Bound(KeyAction::Edit(EditCommand::CursorLeft))
         );
         assert_eq!(
             resolve(&map, "ctrl+enter"),
-            Resolution::Bound(Action::Newline)
+            Resolution::Bound(KeyAction::Newline)
         );
         assert_eq!(resolve(&map, "ctrl+shift+enter"), Resolution::Unbound);
     }
@@ -259,7 +254,7 @@ mod tests {
         );
         assert_eq!(
             map.resolve(&[], chord("ctrl+up")),
-            Resolution::Bound(Action::Edit(EditCommand::CursorUp))
+            Resolution::Bound(KeyAction::Edit(EditCommand::CursorUp))
         );
     }
 
@@ -269,7 +264,7 @@ mod tests {
         assert_eq!(resolve(&map, "ctrl+x"), Resolution::Prefix);
         assert_eq!(
             resolve(&map, "ctrl+x m"),
-            Resolution::Bound(Action::Command(SlashCommandId::Model))
+            Resolution::Bound(KeyAction::Command(SlashCommandId::Model))
         );
         assert_eq!(resolve(&map, "ctrl+x z"), Resolution::Unbound);
     }
@@ -278,7 +273,7 @@ mod tests {
     fn every_default_binding_is_built_and_every_command_is_bound() {
         let map = Keymap::default();
         let leader = "ctrl+x ";
-        for action in Action::all() {
+        for action in KeyAction::all() {
             assert!(
                 map.keys_for(action).is_some(),
                 "{} has no keys",
@@ -290,7 +285,7 @@ mod tests {
             }
         }
         for command in commands() {
-            assert!(map.keys_for(Action::Command(command.id)).is_some());
+            assert!(map.keys_for(KeyAction::Command(command.id)).is_some());
         }
     }
 
@@ -298,20 +293,20 @@ mod tests {
     fn keys_for_names_the_first_binding() {
         let map = Keymap::default();
         assert_eq!(
-            map.keys_for(Action::CycleMode).map(ToString::to_string),
+            map.keys_for(KeyAction::CycleMode).map(ToString::to_string),
             Some("shift+tab".into())
         );
         assert_eq!(
-            map.keys_for(Action::Command(SlashCommandId::Help))
+            map.keys_for(KeyAction::Command(SlashCommandId::Help))
                 .map(ToString::to_string),
             Some("ctrl+x h".into())
         );
         assert_eq!(
-            map.keys_for(Action::Newline).map(ToString::to_string),
+            map.keys_for(KeyAction::Newline).map(ToString::to_string),
             Some("shift+enter".into())
         );
         assert_eq!(
-            keymap(&[("composer.submit", "none")]).keys_for(Action::Submit),
+            keymap(&[("composer.submit", "none")]).keys_for(KeyAction::Submit),
             None
         );
     }
@@ -327,7 +322,7 @@ mod tests {
         assert_eq!(*key, chord("m"));
         assert_eq!(
             *entry,
-            Entry::Action(Action::Command(SlashCommandId::Model).description())
+            Entry::KeyAction(KeyAction::Command(SlashCommandId::Model).description())
         );
         assert_eq!(entry.to_string(), "Choose the active model");
     }
@@ -338,9 +333,10 @@ mod tests {
         assert!(page.iter().any(
             |(key, entry)| *key == chord("ctrl+x") && *entry == Entry::Group("+command".into())
         ));
-        assert!(page.iter().any(
-            |(key, entry)| *key == chord("enter") && *entry == Entry::Action("Send the draft")
-        ));
+        assert!(
+            page.iter().any(|(key, entry)| *key == chord("enter")
+                && *entry == Entry::KeyAction("Send the draft"))
+        );
     }
 
     #[test]
@@ -357,7 +353,7 @@ mod tests {
         assert_eq!(
             map.continuations(&[chord("ctrl+x")]),
             vec![
-                (chord("v"), Entry::Action("Insert a newline")),
+                (chord("v"), Entry::KeyAction("Insert a newline")),
                 (chord("u"), Entry::Group("+3".into())),
                 (chord("t"), Entry::Group("+picker".into())),
             ]
@@ -365,8 +361,8 @@ mod tests {
         assert_eq!(
             map.continuations(&[chord("ctrl+x"), chord("t")]),
             vec![
-                (chord("a"), Entry::Action("Open the command picker")),
-                (chord("b"), Entry::Action("Open the help picker")),
+                (chord("a"), Entry::KeyAction("Open the command picker")),
+                (chord("b"), Entry::KeyAction("Open the help picker")),
             ]
         );
         assert_eq!(map.continuations(&[chord("z")]), vec![]);

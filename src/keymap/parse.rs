@@ -6,7 +6,7 @@ use std::fmt;
 use toml::{Table, Value};
 
 use super::Chord;
-use super::action::Action;
+use super::action::KeyAction;
 use super::map::{Keymap, MAX_SEQUENCE_CHORDS, Sequence};
 
 /// An invalid `[keybinds]` entry. Names the entry and says what is wrong with it.
@@ -22,11 +22,6 @@ impl KeymapError {
             entry: entry.to_owned(),
             message: message.into(),
         }
-    }
-
-    /// The `[keybinds]` key at fault, such as `command.model` or `leader`.
-    pub fn entry(&self) -> &str {
-        &self.entry
     }
 }
 
@@ -97,7 +92,7 @@ pub(super) fn parse_sequence(text: &str, leader: Option<Chord>) -> Result<Sequen
 struct Candidate {
     text: String,
     sequence: Sequence,
-    action: Action,
+    action: KeyAction,
     entry: Option<String>,
 }
 
@@ -112,15 +107,15 @@ impl Keymap {
             Some(value) => parse_leader(value)?,
             None => Keymap::default().leader,
         };
-        let mut replaced: HashMap<Action, Vec<Candidate>> = HashMap::new();
+        let mut replaced: HashMap<KeyAction, Vec<Candidate>> = HashMap::new();
         for (entry, value) in table.iter().filter(|(entry, _)| *entry != "leader") {
-            let action =
-                Action::from_id(entry).ok_or_else(|| KeymapError::new(entry, "unknown action"))?;
+            let action = KeyAction::from_id(entry)
+                .ok_or_else(|| KeymapError::new(entry, "unknown action"))?;
             replaced.insert(action, parse_entry(entry, action, value, leader)?);
         }
 
         let mut candidates: Vec<Candidate> = Vec::new();
-        for action in Action::all() {
+        for action in KeyAction::all() {
             match replaced.remove(&action) {
                 Some(user) => candidates.extend(user),
                 None => candidates.extend(action.default_keys().iter().filter_map(|keys| {
@@ -177,7 +172,7 @@ fn parse_leader(value: &Value) -> Result<Option<Chord>, KeymapError> {
 /// The comma-separated alternatives of one entry.
 fn parse_entry(
     entry: &str,
-    action: Action,
+    action: KeyAction,
     value: &Value,
     leader: Option<Chord>,
 ) -> Result<Vec<Candidate>, KeymapError> {
@@ -185,7 +180,10 @@ fn parse_entry(
     if is_unbound(text) {
         return Ok(Vec::new());
     }
-    let single_keys = matches!(action, Action::Edit(_) | Action::Interrupt | Action::Cancel);
+    let single_keys = matches!(
+        action,
+        KeyAction::Edit(_) | KeyAction::Interrupt | KeyAction::Cancel
+    );
     text.split(',')
         .map(str::trim)
         .map(|alternative| {
@@ -271,8 +269,8 @@ mod tests {
         last
     }
 
-    fn model() -> Action {
-        Action::Command(SlashCommandId::Model)
+    fn model() -> KeyAction {
+        KeyAction::Command(SlashCommandId::Model)
     }
 
     #[test]
@@ -299,7 +297,7 @@ mod tests {
         assert_eq!(resolve(&map, "ctrl+x t"), Resolution::Prefix);
         assert_eq!(
             resolve(&map, "ctrl+x t y"),
-            Resolution::Bound(Action::Command(SlashCommandId::Theme))
+            Resolution::Bound(KeyAction::Command(SlashCommandId::Theme))
         );
     }
 
@@ -308,14 +306,14 @@ mod tests {
         for value in ["none", ""] {
             let map = keymap(&format!(r#""composer.cycle_mode" = "{value}""#));
             assert_eq!(resolve(&map, "shift+tab"), Resolution::Unbound, "{value:?}");
-            assert_eq!(map.keys_for(Action::CycleMode), None);
+            assert_eq!(map.keys_for(KeyAction::CycleMode), None);
         }
     }
 
     #[test]
     fn a_custom_leader_moves_every_default_leader_binding() {
         let map = keymap(r#"leader = "ctrl+g""#);
-        assert_eq!(map.leader(), Some(chord("ctrl+g")));
+        assert_eq!(resolve(&map, "ctrl+g"), Resolution::Prefix);
         assert_eq!(resolve(&map, "ctrl+x m"), Resolution::Unbound);
         assert_eq!(resolve(&map, "ctrl+g m"), Resolution::Bound(model()));
     }
@@ -324,11 +322,11 @@ mod tests {
     fn leader_none_drops_leader_defaults_without_error() {
         for value in ["none", ""] {
             let map = keymap(&format!(r#"leader = "{value}""#));
-            assert_eq!(map.leader(), None);
+            assert_eq!(resolve(&map, "ctrl+x"), Resolution::Unbound);
             assert_eq!(map.keys_for(model()), None);
             assert_eq!(
                 resolve(&map, "enter"),
-                Resolution::Bound(Action::Submit),
+                Resolution::Bound(KeyAction::Submit),
                 "{value:?}"
             );
         }
@@ -425,7 +423,7 @@ mod tests {
         let map = keymap(r#""editor.cursor.left" = "ctrl+h,alt+h""#);
         assert_eq!(
             resolve(&map, "ctrl+h"),
-            Resolution::Bound(Action::Edit(EditCommand::CursorLeft))
+            Resolution::Bound(KeyAction::Edit(EditCommand::CursorLeft))
         );
     }
 
@@ -453,6 +451,6 @@ mod tests {
             r#"keybinds."command.model": unknown key "ctl+m""#
         );
         let err = parse("leader = \"ctl\"\n\"command.nope\" = \"a\"").unwrap_err();
-        assert_eq!(err.entry(), "leader");
+        assert_eq!(err.to_string(), r#"keybinds.leader: unknown key "ctl""#);
     }
 }

@@ -29,3 +29,25 @@
 - **Answer:** accepted. Ctrl+Shift+T toggles the Checklist and Ctrl+Shift+N/P reach history recall, because a Chord ignores Shift on characters.
 - **Why:** T1's agreed normalisation (`ctrl+shift+b` equals `ctrl+b`, design.md Architecture > chord.rs); main required exactly CONTROL for these keys. Harmless and consistent across every binding.
 - **Source:** Loop batch 2
+
+## Final review round 1
+
+## src/ui/CONTEXT.md:127: **Action** is defined twice (keymap here, Agent request at src/agent/CONTEXT.md:251)
+
+- **Answer:** the keymap term is **Key Action** and the type `crate::keymap::KeyAction` (with `Entry::KeyAction`); design.md's `Action` (Architecture, Terminology) means `KeyAction`. Config IDs, error text, user docs and `PickerKind` are unchanged.
+- **Why:** CLAUDE.md defines each term once in its owning CONTEXT.md, and the Agent glossary owns **Action** (`crate::agent::protocol::Action`, also imported by UI code); the type is internal, not part of the `[keybinds]` contract.
+
+## src/config.rs:570: design.md:149 asks for `RawConfig.keybinds`, but a RawConfig field makes keybind errors ParseError where design.md:150 and :246 require Validation
+
+- **Answer:** won't fix: `[keybinds]` stays parsed in `load_with_state_from_env` before `parse_table`, mapping KeymapError to ConfigError::Validation; a `review-decision:` comment above the `parse_keybinds` call records why.
+- **Why:** serde `try_from` turns any TryFrom error into a toml error that `parse_table` maps to ConfigError::ParseError, so the field and the API Design's Validation contract cannot both hold; plan T3 chose no field.
+
+## src/keymap/map.rs:79: public items only tests use (`Keymap::leader`, `KeymapError::entry`, `ParseChordError::text`, `ModeLineKeys: Default`)
+
+- **Answer:** deleted; tests assert through `resolve`, `Display` and an explicit `ModeLineKeys { exit: None, cycle: None }`.
+- **Why:** no production caller; design.md's Keymap interface is parse/resolve/continuations/keys_for/Default; each fact stays tested through behaviour.
+
+## src/ui/realm/components/config_prompt.rs:204: the /config inline editor ignores `[keybinds]` editor.* bindings
+
+- **Answer:** ConfigPrompt selects `keymap` from the UI Store and passes it to its panel through `PromptPanel::with_keymap`; `PromptPanel::new` keeps its T5 shape; one ConfigPrompt test proves a rebound edit applies.
+- **Why:** design.md US-5 makes every text edit rebindable and the config editor shares the PromptPanel TextEditor with the notes; plan T5's "config_prompt keeps the default" left it the only prompt editor ignoring user bindings.
