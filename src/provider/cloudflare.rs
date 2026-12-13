@@ -6,7 +6,7 @@
 use crate::agent::projection::PromptProjection;
 use crate::agent::types::CallSettings;
 use crate::auth::SecretValue;
-use crate::config::cloudflare::CloudflareConfig;
+use crate::config::CloudflareConfig;
 use crate::provider::chat_client::ChatClient;
 use crate::provider::responses_client::{ResponsesBackendPolicy, ResponsesClient};
 use crate::provider::trait_def::Provider;

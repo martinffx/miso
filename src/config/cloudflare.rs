@@ -38,7 +38,7 @@ impl CloudflareConfig {
 }
 
 /// The Cloudflare catalog, in picker order.
-pub(crate) const MODELS: &[&str] = &[
+pub(super) const MODELS: &[&str] = &[
     "moonshotai/kimi-k3.1-pro",
     "moonshotai/kimi-k3",
     "anthropic/claude-opus-5.5",

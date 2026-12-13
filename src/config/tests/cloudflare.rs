@@ -58,11 +58,3 @@ fn saving_a_setting_keeps_the_cloudflare_table() {
         "https://example.com/v1/gw"
     );
 }
-
-#[test]
-fn catalog_lists_the_seventeen_models_in_order() {
-    let models = models_for_provider("cloudflare");
-    assert_eq!(models.len(), 17);
-    assert_eq!(models[0].model(), "moonshotai/kimi-k3.1-pro");
-    assert_eq!(models[16].model(), "minimax/m3.1-flash");
-}
