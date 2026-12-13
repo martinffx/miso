@@ -164,8 +164,10 @@ fn areas_stack_the_bands_in_order() {
     );
     let areas = layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
 
-    assert_eq!(areas.activity.y, areas.stream.bottom() + 1);
-    assert_eq!(areas.composer.y, areas.activity.bottom());
+    assert_eq!(areas.todos.y, areas.stream.bottom() + 1);
+    assert_eq!(areas.activity.y, areas.todos.bottom());
+    assert_eq!(areas.agents.y, areas.activity.bottom());
+    assert_eq!(areas.composer.y, areas.agents.bottom());
     assert_eq!(areas.status.y, areas.composer.bottom());
     assert_eq!(areas.mode_line.bottom(), layout.viewport_height);
 }
@@ -239,7 +241,7 @@ fn the_activity_row_sits_between_the_stream_and_the_composer() {
     let areas = metrics.areas(Rect::new(0, 0, 80, metrics.viewport_height));
 
     assert_eq!(areas.stream.y, 0);
-    assert_eq!(areas.activity.height, 1);
+    assert_eq!(areas.activity.height, 2);
     assert_eq!(areas.activity.y, areas.stream.bottom() + 1);
     assert_eq!(areas.composer.y, areas.activity.bottom());
     assert_eq!(areas.status.y, areas.composer.bottom());
@@ -273,19 +275,20 @@ fn footer_heights(height: u16, activity: bool) -> (u16, u16) {
 
 #[test]
 fn short_terminals_give_up_the_mode_line_then_the_status_bar() {
-    // Fixed rows: stream 1 + gap 1 + Composer 3 = 5 (+1 with the Activity Row).
+    // Fixed rows: stream 1 + gap 1 + Composer 3 = 5 (+2 with the Activity Row).
+    let activity_rows = ACTIVITY_HEIGHT;
     assert_eq!(footer_heights(5, false), (0, 0));
     assert_eq!(footer_heights(6, false), (1, 0));
     assert_eq!(footer_heights(7, false), (1, 1));
-    assert_eq!(footer_heights(6, true), (0, 0));
-    assert_eq!(footer_heights(7, true), (1, 0));
-    assert_eq!(footer_heights(8, true), (1, 1));
+    assert_eq!(footer_heights(5 + activity_rows, true), (0, 0));
+    assert_eq!(footer_heights(6 + activity_rows, true), (1, 0));
+    assert_eq!(footer_heights(7 + activity_rows, true), (1, 1));
 }
 
 #[test]
 fn short_terminals_keep_a_composer_text_row() {
     for activity in [false, true] {
-        let fixed = 5 + u16::from(activity);
+        let fixed = 5 + if activity { ACTIVITY_HEIGHT } else { 0 };
         for height in fixed..=10 {
             let metrics = measured(height, 30, activity, None);
             let areas = metrics.areas(Rect::new(0, 0, 80, metrics.viewport_height));
@@ -311,13 +314,13 @@ fn an_open_picker_keeps_its_row_in_a_short_terminal() {
 
 #[test]
 fn an_open_picker_keeps_a_composer_text_row_while_streaming() {
-    // 7 rows: stream 1 + gap 1 + Activity 1 + Composer 3 leave one row for the picker.
-    let metrics = measured(7, 1, true, Some(picker_of(3)));
+    // 8 rows: stream 1 + gap 1 + Activity 2 + Composer 3 leave one row for the picker.
+    let metrics = measured(8, 1, true, Some(picker_of(3)));
 
     assert_eq!(metrics.status_height, 1);
     assert_eq!(metrics.mode_line_height, 0);
     assert!(metrics.composer_height >= MIN_COMPOSER_HEIGHT);
-    assert_eq!(total(&metrics), 7);
+    assert_eq!(total(&metrics), 8);
 }
 
 #[test]

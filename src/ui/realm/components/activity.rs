@@ -129,10 +129,20 @@ impl Measure for ActivityRow {
     }
 }
 
+fn bottom_row(area: Rect) -> Rect {
+    Rect::new(
+        area.x,
+        area.bottom().saturating_sub(1),
+        area.width,
+        u16::from(area.height > 0),
+    )
+}
+
 impl Component for ActivityRow {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
         let text = self.current_text();
-        frame.render_widget(Paragraph::new(&*text), area);
+        // The top row stays blank so the text stands off the Checklist.
+        frame.render_widget(Paragraph::new(&*text), bottom_row(area));
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
@@ -248,5 +258,16 @@ mod tests {
             "work shows before the Agent publishes the decision"
         );
         assert_eq!(row.desired_height(40), ACTIVITY_HEIGHT);
+
+        // The text sits on the bottom row, below a blank one.
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 2)).unwrap();
+        terminal
+            .draw(|frame| row.view(frame, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let line = |y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+        assert_eq!(line(0).trim(), "");
+        assert!(line(1).starts_with("⠋ working..."));
     }
 }

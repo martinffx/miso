@@ -23,7 +23,8 @@ pub(super) const PROMPT_MAX_HEIGHT: u16 = 28;
 /// few options and a few rows of the call. Below this it takes the whole frame.
 pub(super) const PROMPT_MIN_ROWS: u16 = 12;
 pub(super) const STREAM_COMPOSER_GAP_HEIGHT: u16 = 1;
-pub(super) const ACTIVITY_HEIGHT: u16 = 1;
+/// A blank row, then the text.
+pub(super) const ACTIVITY_HEIGHT: u16 = 2;
 pub(super) const STATUS_HEIGHT: u16 = 1;
 const MODE_LINE_HEIGHT: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;
@@ -127,8 +128,8 @@ impl Layout {
             .constraints([
                 Constraint::Length(self.stream_height),
                 Constraint::Length(self.stream_composer_gap_height),
-                Constraint::Length(self.activity_height),
                 Constraint::Length(self.todo_height),
+                Constraint::Length(self.activity_height),
                 Constraint::Length(self.agents_height),
                 Constraint::Length(self.prompt_height),
                 Constraint::Length(self.composer_height),
@@ -139,8 +140,8 @@ impl Layout {
 
         Areas {
             stream: chunks[0],
-            activity: chunks[2],
-            todos: chunks[3],
+            todos: chunks[2],
+            activity: chunks[3],
             agents: chunks[4],
             prompt: chunks[5],
             composer: chunks[6],
