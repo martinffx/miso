@@ -1,0 +1,311 @@
+use crate::agent::types::{Turn, TurnId, TurnStatus};
+use chrono::{DateTime, Utc};
+use std::sync::Arc;
+
+/// The turns since the run began: the Current Run. A Finalized or Interrupted Assistant Turn ends
+/// it unless a User Turn that started before that turn ended follows (a steer the turn answers
+/// next); a later User Turn, an open Assistant Turn (a subagent wake) or nothing at all after it
+/// ends it. `first` and `started_at` are the run's first User or Assistant Turn (an Assistant Turn
+/// when subagent results woke an idle Session), so steering, which appends to the run, moves
+/// neither. A Delegated Result or Summary Turn neither starts, ends nor joins a run. `assistant` is
+/// the run's open Assistant Turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CurrentRun {
+    pub first: TurnId,
+    pub started_at: DateTime<Utc>,
+    pub assistant: Option<TurnId>,
+}
+
+impl CurrentRun {
+    pub(super) fn of(turns: &imbl::Vector<Arc<Turn>>) -> Option<Self> {
+        let mut run: Option<Self> = None;
+        // When the run's latest Assistant Turn ended, until a turn joins or ends the run.
+        let mut ended: Option<DateTime<Utc>> = None;
+        for turn in turns {
+            let (started_at, open) = match &**turn {
+                Turn::Assistant(assistant) => match assistant.status() {
+                    TurnStatus::Finalized | TurnStatus::Interrupted => {
+                        ended = assistant.ended_at().or(Some(assistant.started_at()));
+                        continue;
+                    }
+                    TurnStatus::Streaming | TurnStatus::AwaitingToolResponse => {
+                        (assistant.started_at(), true)
+                    }
+                },
+                Turn::User(user) => (user.started_at(), false),
+                Turn::DelegatedResult(_) | Turn::Summary(_) => continue,
+            };
+            if let Some(end) = ended.take()
+                && (open || started_at >= end)
+            {
+                run = None;
+            }
+            let run = run.get_or_insert(Self {
+                first: turn.id(),
+                started_at,
+                assistant: None,
+            });
+            if open {
+                run.assistant = Some(turn.id());
+            }
+        }
+        if ended.is_some() { None } else { run }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::types::{Session, UserTurnStatus};
+    use crate::ui::store::turn::SessionTurn;
+    use uuid::Uuid;
+
+    /// A Session whose turns are `turns`, oldest first.
+    fn session_of(turns: Vec<Turn>) -> Session {
+        let mut session = Session::default();
+        for turn in turns {
+            session.turns_mut_for_test().push(turn);
+        }
+        session
+    }
+
+    fn at(secs: i64) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::from_timestamp(1_700_000_000 + secs, 0).unwrap()
+    }
+
+    fn user(at: chrono::DateTime<chrono::Utc>, status: UserTurnStatus) -> (Turn, uuid::Uuid) {
+        let id = Uuid::new_v4();
+        let turn = crate::agent::types::UserTurn::for_test(id, at, &["hi"], status);
+        (Turn::User(turn), id)
+    }
+
+    fn assistant(status: TurnStatus, at: chrono::DateTime<chrono::Utc>) -> (Turn, uuid::Uuid) {
+        let turn = crate::agent::types::AssistantTurn::for_test(status, at, vec![]);
+        let id = Turn::Assistant(turn.clone()).id();
+        (Turn::Assistant(turn), id)
+    }
+
+    #[test]
+    fn no_turns_and_a_finished_or_interrupted_run_have_no_current_run() {
+        assert_eq!(SessionTurn::of(&Session::default()).current, None);
+        for status in [TurnStatus::Finalized, TurnStatus::Interrupted] {
+            let session = session_of(vec![
+                user(at(0), UserTurnStatus::Done).0,
+                assistant(status, at(1)).0,
+            ]);
+            assert_eq!(SessionTurn::of(&session).current, None, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn a_submission_after_a_finished_run_starts_the_current_run() {
+        for status in [UserTurnStatus::Pending, UserTurnStatus::Submitting] {
+            let (new_user, id) = user(at(10), status);
+            let session = session_of(vec![
+                user(at(0), UserTurnStatus::Done).0,
+                assistant(TurnStatus::Finalized, at(1)).0,
+                new_user,
+            ]);
+            assert_eq!(
+                SessionTurn::of(&session).current,
+                Some(CurrentRun {
+                    first: id,
+                    started_at: at(10),
+                    assistant: None
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn streaming_after_the_user_turn_is_done_keeps_the_run_start() {
+        let (first, first_id) = user(at(10), UserTurnStatus::Done);
+        let (streaming, streaming_id) = assistant(TurnStatus::Streaming, at(11));
+        let session = session_of(vec![
+            user(at(0), UserTurnStatus::Done).0,
+            assistant(TurnStatus::Finalized, at(1)).0,
+            first,
+            streaming,
+        ]);
+        assert_eq!(
+            SessionTurn::of(&session).current,
+            Some(CurrentRun {
+                first: first_id,
+                started_at: at(10),
+                assistant: Some(streaming_id)
+            })
+        );
+    }
+
+    #[test]
+    fn steering_mid_stream_does_not_move_the_run_start() {
+        let (first, first_id) = user(at(10), UserTurnStatus::Done);
+        let (awaiting, awaiting_id) = assistant(TurnStatus::AwaitingToolResponse, at(11));
+        let session = session_of(vec![
+            first,
+            awaiting,
+            user(at(20), UserTurnStatus::Pending).0,
+        ]);
+        assert_eq!(
+            SessionTurn::of(&session).current,
+            Some(CurrentRun {
+                first: first_id,
+                started_at: at(10),
+                assistant: Some(awaiting_id)
+            })
+        );
+    }
+
+    #[test]
+    fn a_subagent_wake_starts_the_run_at_its_assistant_turn() {
+        let (wake, wake_id) = assistant(TurnStatus::Streaming, at(30));
+        let session = session_of(vec![
+            user(at(0), UserTurnStatus::Done).0,
+            assistant(TurnStatus::Finalized, at(1)).0,
+            wake,
+        ]);
+        assert_eq!(
+            SessionTurn::of(&session).current,
+            Some(CurrentRun {
+                first: wake_id,
+                started_at: at(30),
+                assistant: Some(wake_id)
+            })
+        );
+    }
+
+    fn delegated_result(at: chrono::DateTime<chrono::Utc>) -> Turn {
+        use crate::agent::types::{
+            DelegatedResultTurn, ResultAttribution, ResultDeliveryState, RunOutcome,
+        };
+        Turn::DelegatedResult(DelegatedResultTurn::for_test(
+            Uuid::new_v4(),
+            at,
+            ResultAttribution {
+                child_session_id: Uuid::new_v4(),
+                definition: "general".into(),
+                color: None,
+                label: "Inspector".into(),
+                outcome: RunOutcome::Completed {
+                    response: "done".into(),
+                },
+                delivery: ResultDeliveryState::Pending,
+            },
+        ))
+    }
+
+    fn summary(at: chrono::DateTime<chrono::Utc>) -> Turn {
+        Turn::Summary(crate::agent::types::SummaryTurn::for_test(at, "earlier"))
+    }
+
+    #[test]
+    fn a_pending_delegated_result_after_a_finished_turn_is_not_a_run() {
+        let session = session_of(vec![
+            user(at(0), UserTurnStatus::Done).0,
+            assistant(TurnStatus::Finalized, at(1)).0,
+            delegated_result(at(2)),
+        ]);
+        assert_eq!(SessionTurn::of(&session).current, None);
+    }
+
+    #[test]
+    fn a_delegated_result_before_the_waking_assistant_turn_does_not_start_the_run() {
+        let (wake, wake_id) = assistant(TurnStatus::Streaming, at(30));
+        let session = session_of(vec![
+            user(at(0), UserTurnStatus::Done).0,
+            assistant(TurnStatus::Finalized, at(1)).0,
+            delegated_result(at(2)),
+            wake,
+        ]);
+        assert_eq!(
+            SessionTurn::of(&session).current,
+            Some(CurrentRun {
+                first: wake_id,
+                started_at: at(30),
+                assistant: Some(wake_id)
+            })
+        );
+    }
+
+    #[test]
+    fn a_summary_turn_mid_run_changes_nothing() {
+        let (first, first_id) = user(at(10), UserTurnStatus::Done);
+        let (streaming, streaming_id) = assistant(TurnStatus::Streaming, at(11));
+        let session = session_of(vec![first, summary(at(5)), streaming, summary(at(12))]);
+        assert_eq!(
+            SessionTurn::of(&session).current,
+            Some(CurrentRun {
+                first: first_id,
+                started_at: at(10),
+                assistant: Some(streaming_id)
+            })
+        );
+        let finished = session_of(vec![
+            user(at(0), UserTurnStatus::Done).0,
+            assistant(TurnStatus::Finalized, at(1)).0,
+            summary(at(2)),
+        ]);
+        assert_eq!(SessionTurn::of(&finished).current, None);
+    }
+
+    #[test]
+    fn steering_a_streaming_assistant_turn_does_not_move_the_run_start() {
+        let (first, first_id) = user(at(10), UserTurnStatus::Done);
+        let (streaming, streaming_id) = assistant(TurnStatus::Streaming, at(11));
+        let session = session_of(vec![
+            first,
+            streaming,
+            user(at(20), UserTurnStatus::Pending).0,
+        ]);
+        assert_eq!(
+            SessionTurn::of(&session).current,
+            Some(CurrentRun {
+                first: first_id,
+                started_at: at(10),
+                assistant: Some(streaming_id)
+            })
+        );
+    }
+    #[test]
+    fn an_answered_steer_keeps_the_run_whichever_way_the_turn_ended() {
+        for status in [TurnStatus::Interrupted, TurnStatus::Finalized] {
+            let (first, first_id) = user(at(0), UserTurnStatus::Done);
+            let (answering, answering_id) = assistant(TurnStatus::Streaming, at(3));
+            let session = session_of(vec![
+                first,
+                assistant(status, at(2)).0,
+                user(at(1), UserTurnStatus::Done).0,
+                answering,
+            ]);
+            assert_eq!(
+                SessionTurn::of(&session).current,
+                Some(CurrentRun {
+                    first: first_id,
+                    started_at: at(0),
+                    assistant: Some(answering_id)
+                }),
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_submission_after_a_finished_turn_starts_a_new_run_at_that_turn() {
+        let (later, later_id) = user(at(5), UserTurnStatus::Done);
+        let (answering, answering_id) = assistant(TurnStatus::Streaming, at(6));
+        let session = session_of(vec![
+            user(at(0), UserTurnStatus::Done).0,
+            assistant(TurnStatus::Finalized, at(2)).0,
+            later,
+            answering,
+        ]);
+        assert_eq!(
+            SessionTurn::of(&session).current,
+            Some(CurrentRun {
+                first: later_id,
+                started_at: at(5),
+                assistant: Some(answering_id)
+            })
+        );
+    }
+}

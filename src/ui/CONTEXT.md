@@ -153,7 +153,7 @@ The viewport-only line above the Composer that shows in-flight assistant activit
 _Avoid_: Thought content, status metadata.
 
 **Current Run**:
-The turns after the last finished or interrupted Assistant Turn; what the Activity Row calls "the turn". Its start is the first of those turns: the submitted user turn, or the Assistant Turn that subagent results started on an idle Session. Steering joins the run without moving its start.
+The turns since the user last submitted work, or since subagent results woke an idle Session; what the Activity Row calls "the turn". A finished or interrupted Assistant Turn ends it, unless a user turn queued before that turn ended follows (a steer the next Assistant Turn answers): that user turn joins the run. Its start is the first of those turns: the submitted user turn, or the Assistant Turn that subagent results started. Steering joins the run without moving its start.
 _Avoid_: Last user turn, request.
 
 **Spinner Verb**:

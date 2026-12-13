@@ -260,7 +260,19 @@ mod tests {
                 working(None, Some((65, 12))),
                 "⠋ working... (1m 05s · ↓ 12 tokens)",
             ),
+            (
+                working(None, Some((65, 1_234))),
+                "⠋ working... (1m 05s · ↓ 1.2k tokens)",
+            ),
             (working(None, Some((3_720, 0))), "⠋ working... (1h 02m)"),
+            (
+                working(None, Some((3_720, 5))),
+                "⠋ working... (1h 02m · ↓ 5 tokens)",
+            ),
+            (working(None, Some((59, 0))), "⠋ working... (59s)"),
+            (working(None, Some((60, 0))), "⠋ working... (1m 00s)"),
+            (working(None, Some((3_599, 0))), "⠋ working... (59m 59s)"),
+            (working(None, Some((3_600, 0))), "⠋ working... (1h 00m)"),
         ];
         for (working, text) in cases {
             let props = streaming(0).with_working(working);

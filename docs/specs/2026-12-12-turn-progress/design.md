@@ -103,7 +103,7 @@ Built-in list: Razzmatazzing, Cooking, Noodling, Hyperspacing, Misoing, Fermenti
 - `LiveChange::TurnOutput(TurnOutput)`: `LiveState::apply` sets it. `live_changes` (`protocol/encode.rs`) writes it whenever the tally is not default, so a Snapshot restores it. The Agent never emits it during a turn; the folds above keep every Replica in step.
 
 **Current Run (UI store)**
-- The Current Run is the turns after the last Finalized or Interrupted Assistant Turn. `SessionTurn::of` derives `current: Option<CurrentRun>`, with `CurrentRun { first: TurnId, started_at: DateTime<Utc>, assistant: Option<TurnId> }`:
+- The Current Run is the turns since the last run ended. A Finalized or Interrupted Assistant Turn ends it only when no User Turn that started before that turn ended follows it (the loop ends the open Assistant Turn before it answers a steer, so that User Turn joins the run). A later User Turn, or an open Assistant Turn right after a finished one (a subagent wake), starts a new run. `SessionTurn::of` derives `current: Option<CurrentRun>`, with `CurrentRun { first: TurnId, started_at: DateTime<Utc>, assistant: Option<TurnId> }`:
   - `first` / `started_at`: the run's first turn (the submitted user turn, or the Assistant Turn a subagent wake started). Steering appends to the run, so neither moves.
   - `assistant`: the run's open Assistant Turn, if any.
 - It is computed once per turns version in `SessionTurnMemo`, so selectors read it in O(1).
@@ -136,7 +136,7 @@ Built-in list: Razzmatazzing, Cooking, Noodling, Hyperspacing, Misoing, Fermenti
 | `src/agent/types/live.rs` | field, accessor, `Same` arm, `LiveChange::TurnOutput` |
 | `src/agent/types/event.rs` | ~5 fold lines |
 | `src/protocol/encode.rs` | tally in `live_changes` |
-| `src/ui/store/turn.rs` | `CurrentRun` in `SessionTurn` |
+| `src/ui/store/turn.rs`, `src/ui/store/turn/current_run.rs` | `SessionTurn`; `CurrentRun` and its scan (`current_run.rs`) |
 | `src/ui/store/ui.rs` | `now`, `SpinnerVerbs` and their actions |
 | `src/ui/realm/run.rs`, `run/build.rs`, `run/startup.rs`, `app.rs` | wall clock and `SpinnerVerbs` wiring |
 | `src/ui/realm/components/activity.rs` | `Working` selection |
