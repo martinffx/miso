@@ -59,7 +59,7 @@ fn legacy_question_history_keeps_text_above_new_limits() {
     input["questions"][0]["question"] =
         serde_json::json!(format!("{} legacy tail", "x".repeat(2_001)));
     tool.input = input.to_string();
-    let body = question_body(tool).unwrap();
+    let body = question_body(tool, &QuestionPayload::from_tool(tool).unwrap()).unwrap();
     let RenderedContentBlock::Paragraph(block) = &body[0] else {
         panic!()
     };

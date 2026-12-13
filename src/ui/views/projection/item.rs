@@ -6,6 +6,7 @@ use super::block::{
     RenderedPreLineKind, UserBlock,
 };
 use super::render::summarize_tool_input;
+use super::tool_input::{QuestionPayload, SkillFields, ToolHeader};
 use crate::agent::shell::{ShellOutputChunk, ShellResult, parse_shell_input};
 use crate::agent::types::{Item, ReasoningItemStatus, ToolItemStatus, ToolKind, UserTurn};
 #[cfg(test)]
@@ -54,39 +55,6 @@ pub(super) fn project_user_blocks(user: &UserTurn) -> Vec<RenderBlock> {
             .map(|tool| RenderBlock::ItemCard(skill_receipt(tool))),
     );
     blocks
-}
-
-/// A skill call's identifying fields, read preferentially from its output
-/// payload (present once the load completes) and falling back to its input
-/// arguments (present from the moment the call is made). Parsed once here
-/// instead of probing `tool.input`/the output `Value` ad hoc at each field
-/// lookup.
-struct SkillFields {
-    base_directory: String,
-    name: String,
-    arguments: String,
-}
-
-impl SkillFields {
-    fn from_tool(tool: &crate::agent::types::ToolItem) -> Self {
-        let input: serde_json::Value = serde_json::from_str(&tool.input).unwrap_or_default();
-        let data = tool
-            .result()
-            .and_then(|r| r.output())
-            .and_then(|o| o.data.as_deref());
-        let field = |key| {
-            data.and_then(|v| v.get(key))
-                .or_else(|| input.get(key))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string()
-        };
-        Self {
-            base_directory: field("base_directory"),
-            name: field("name"),
-            arguments: field("arguments"),
-        }
-    }
 }
 
 fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
@@ -241,9 +209,12 @@ fn project_assistant_item_block(
             }
             let mut kind = ItemKind::from_tool_name(&tool.name);
             let classify_diff_lines = kind == ItemKind::Edit;
-            let question = (tool_kind == ToolKind::Question)
-                .then(|| question_body(tool))
+            let payload = (tool_kind == ToolKind::Question)
+                .then(|| QuestionPayload::from_tool(tool))
                 .flatten();
+            let question = payload
+                .as_ref()
+                .and_then(|payload| question_body(tool, payload));
             // An unanswered question is on screen in the prompt panel; its card waits for the
             // answer.
             if question.as_ref().is_some_and(Vec::is_empty) {
@@ -253,6 +224,10 @@ fn project_assistant_item_block(
             if specialized_question {
                 kind = ItemKind::Question;
             }
+            let header = match payload.as_ref().filter(|_| specialized_question) {
+                Some(payload) => Some(ToolHeader::question(payload)),
+                None => ToolHeader::from_tool(tool),
+            };
             let mut body = Vec::new();
             if let Some(question) = question {
                 body = question;
@@ -295,9 +270,11 @@ fn project_assistant_item_block(
             Some(ProjectedAssistantBlock {
                 block: RenderBlock::ItemCard(ItemCard {
                     kind,
-                    title: tool_title(&tool.name, kind),
-                    summary: if specialized_question {
-                        None
+                    title: header
+                        .as_ref()
+                        .map_or_else(|| tool_title(&tool.name, kind), |h| h.title.clone()),
+                    summary: if let Some(header) = header {
+                        header.summary
                     } else {
                         match tool_kind {
                             ToolKind::Todo => tool.result().map(|result| match result {
@@ -334,35 +311,12 @@ fn project_assistant_item_block(
     }
 }
 
-/// A question tool call's request and (once answered) result, parsed once
-/// from `tool.input`/the output payload instead of at each field the
-/// renderer needs.
-struct QuestionPayload {
-    request: crate::agent::question::QuestionRequest,
-    batch: Option<crate::agent::question::QuestionResult>,
-}
-
-impl QuestionPayload {
-    fn from_tool(tool: &crate::agent::types::ToolItem) -> Option<Self> {
-        use crate::agent::question::{QuestionRequest, QuestionResult};
-        let request: QuestionRequest = serde_json::from_str(&tool.input).ok()?;
-        request.validate_structure().ok()?;
-        let result = tool.result();
-        let batch = if tool.status() == ToolItemStatus::Completed {
-            let data = result?.output()?.data.as_deref()?;
-            Some(serde_json::from_value::<QuestionResult>(data.clone()).ok()?)
-        } else {
-            None
-        };
-        Some(Self { request, batch })
-    }
-}
-
 pub(super) fn question_body(
     tool: &crate::agent::types::ToolItem,
+    payload: &QuestionPayload,
 ) -> Option<Vec<RenderedContentBlock>> {
     use crate::agent::question::{QuestionAnswer, QuestionResult};
-    let QuestionPayload { request, batch } = QuestionPayload::from_tool(tool)?;
+    let QuestionPayload { request, batch } = payload;
     let result = tool.result();
     // While the prompt panel asks the questions there is no card to fill.
     if batch.is_none() && result.is_none() {
@@ -371,7 +325,7 @@ pub(super) fn question_body(
     let mut lines = Vec::new();
     for question in &request.questions {
         lines.push(question.question.clone());
-        if let Some(QuestionResult::Answered { answers }) = &batch {
+        if let Some(QuestionResult::Answered { answers }) = batch {
             let (answer, note) = match answers.get(&question.id)? {
                 QuestionAnswer::Option { label, note, .. } => (label.as_str(), note.as_deref()),
                 QuestionAnswer::None { note } => ("None of the above", note.as_deref()),

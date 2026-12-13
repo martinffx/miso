@@ -2,6 +2,7 @@ use super::block::*;
 use super::commit::*;
 use super::item::*;
 use super::render::*;
+use super::tool_input::*;
 use crate::agent::shell::{ShellOutputChunk, ShellResult};
 use crate::agent::types::{
     AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, ResponseItem, Session, SummaryTurn,
@@ -69,6 +70,7 @@ fn line_background(line: &Line<'static>) -> Option<ratatui::style::Color> {
     line.style.bg
 }
 
+mod header_key_arguments;
 mod item_cards_and_blocks;
 mod projection_cache;
 mod question_card_wrapping;
