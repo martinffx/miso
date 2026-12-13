@@ -32,7 +32,7 @@ The Store of the draft the user is writing: its text and cursor, the hint for a 
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, whether Verbose Mode is on, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, whether Verbose Mode is on, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -150,8 +150,7 @@ _Avoid_: Editor, task tracker.
 
 **Checklist Full View**:
 The read-only view showing all Todos in saved order with wrapped descriptions.
-Ctrl+T switches between Focus and Full Views; Page Up/Page Down page through the
-Full View while the Composer keeps focus.
+Ctrl+T switches between Focus and Full Views while the Composer keeps focus.
 _Avoid_: Checklist navigation focus.
 
 **Activity Row**:
@@ -268,9 +267,8 @@ _Avoid_: Persistent settings screen, Agent control.
 - Pending submission and File Reference preparation count as active work for Ctrl-C. Show `Reading files...` during materialization, including preparation continuing after a Provider error.
 - Only Done User Blocks may enter Native Scrollback. An unaccepted User Block closes the stable prefix, so later lines cannot commit ahead of it. User-owned read Tool Items remain hidden.
 - The Viewport grows to fit uncommitted Rendered Session Lines, reserving space for the Composer, Checklist, Activity Row, Status Bar, and Mode Line. At terminal height it follows the newest lines without committing the hidden lines. It shrinks as content commits or is removed, retaining a one-row minimum Stream Section.
-- Checklist view and paging are local UI state. Resume, clearing, and approval
-  start the Focus View. Replacements reset paging;
-  unrelated Session changes preserve it. Neither view edits Todos or changes Composer
+- Checklist view is local UI state. Resume, clearing, and approval
+  start the Focus View. Neither view edits Todos or changes Composer
   typing, paste, arrow-key, or Esc behavior.
 
 ## Diagram

@@ -233,45 +233,24 @@ impl Composer {
         }
     }
 
-    /// A Checklist key: Ctrl-T toggles it, but only when there are todos; a page is the UI
-    /// Store's to ignore while the Checklist is compact. Returns whether the key was one.
+    /// A Checklist key: Ctrl-T toggles it when there are todos. Returns whether the key was one.
     fn checklist_key(&self, key: &KeyEvent) -> bool {
-        /// What a Checklist key asks for.
-        enum ChecklistKey {
-            Toggle,
-            Page { down: bool },
-        }
-        let action = match key {
+        if !matches!(
+            key,
             KeyEvent {
                 code: Key::Char('t' | 'T'),
                 modifiers: KeyModifiers::CONTROL,
-            } => ChecklistKey::Toggle,
-            KeyEvent {
-                code: Key::PageUp,
-                modifiers,
-            } if modifiers.is_empty() => ChecklistKey::Page { down: false },
-            KeyEvent {
-                code: Key::PageDown,
-                modifiers,
-            } if modifiers.is_empty() => ChecklistKey::Page { down: true },
-            _ => return false,
-        };
-        match action {
-            ChecklistKey::Page { down } => {
-                self.ui
-                    .borrow_mut()
-                    .dispatch(UiAction::PageChecklist { down });
             }
-            ChecklistKey::Toggle => {
-                if self
-                    .agent
-                    .borrow()
-                    .select(|session| !session.todos().is_empty())
-                    .unwrap_or(false)
-                {
-                    self.ui.borrow_mut().dispatch(UiAction::ToggleChecklist);
-                }
-            }
+        ) {
+            return false;
+        }
+        if self
+            .agent
+            .borrow()
+            .select(|session| !session.todos().is_empty())
+            .unwrap_or(false)
+        {
+            self.ui.borrow_mut().dispatch(UiAction::ToggleChecklist);
         }
         true
     }

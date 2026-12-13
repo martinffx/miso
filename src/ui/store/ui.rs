@@ -51,32 +51,13 @@ impl Default for ActiveTheme {
     }
 }
 
-/// What was asked of the Checklist's scroll, as counts the Checklist compares with the ones it
-/// last applied.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ChecklistScroll {
-    /// How many times it was sent back to the top (toggled or collapsed).
-    pub tops: u64,
-    /// Pages down less pages up since the last top.
-    pub pages: i64,
-}
-
-impl ChecklistScroll {
-    fn to_top(self) -> Self {
-        Self {
-            tops: self.tops + 1,
-            pages: 0,
-        }
-    }
-}
-
 /// What the UI Store knows.
 #[derive(Debug, Clone)]
 pub(crate) struct UiState {
     /// The terminal's `(width, height)` as of the latest `Resized`.
     pub size: (u16, u16),
-    /// The Checklist shows every todo, scrolled, instead of the compact few. The root layout
-    /// needs it to size the Checklist, so it lives here; the scroll is the Checklist's own.
+    /// The Checklist shows every todo instead of the compact few. The root layout needs it to
+    /// size the Checklist, so it lives here.
     pub checklist_expanded: bool,
     /// Whether ItemCards and Delegated Results show their bodies; Quiet until toggled.
     pub verbosity: Verbosity,
@@ -102,9 +83,6 @@ pub(crate) struct UiState {
     pub hidden_children: imbl::HashSet<Uuid>,
     /// The child the inspector is showing, if it is open.
     pub inspected: Option<Uuid>,
-    /// What was asked of the Checklist's scroll; the Checklist answers the difference from what it
-    /// last applied.
-    pub checklist_scroll: ChecklistScroll,
     /// The Config Prompt is open and lists these providers.
     pub config: Option<Vec<ProviderStatus>>,
     /// How many times the Config Prompt was opened from closed: the prompt resets its drafts
@@ -135,7 +113,6 @@ impl Default for UiState {
             theme: ActiveTheme::default(),
             hidden_children: imbl::HashSet::new(),
             inspected: None,
-            checklist_scroll: ChecklistScroll::default(),
             config: None,
             config_opens: 0,
             permissions_open: false,
@@ -178,8 +155,6 @@ pub(crate) enum UiAction {
     Inspect(Option<Uuid>),
     /// A new Session has no children to hide and none to inspect.
     ForgetChildren,
-    /// PgUp or PgDn: the Checklist moves a page. Ignored unless it is expanded.
-    PageChecklist { down: bool },
     /// `/config`: the Config Prompt opens listing these providers, or refreshes them if open.
     OpenConfig(Vec<ProviderStatus>),
     /// The Config Prompt closed.
@@ -205,12 +180,10 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             size: (width, height),
             ..state
         },
-        UiAction::ToggleChecklist => {
-            let mut state = state;
-            state.checklist_expanded = !state.checklist_expanded;
-            state.checklist_scroll = state.checklist_scroll.to_top();
-            state
-        }
+        UiAction::ToggleChecklist => UiState {
+            checklist_expanded: !state.checklist_expanded,
+            ..state
+        },
         UiAction::ToggleVerbosity => UiState {
             verbosity: match state.verbosity {
                 Verbosity::Quiet => Verbosity::Verbose,
@@ -218,19 +191,10 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             },
             ..state
         },
-        UiAction::CollapseChecklist => {
-            let mut state = state;
-            state.checklist_expanded = false;
-            state.checklist_scroll = state.checklist_scroll.to_top();
-            state
-        }
-        UiAction::PageChecklist { down } => {
-            let mut state = state;
-            if state.checklist_expanded {
-                state.checklist_scroll.pages += if down { 1 } else { -1 };
-            }
-            state
-        }
+        UiAction::CollapseChecklist => UiState {
+            checklist_expanded: false,
+            ..state
+        },
         UiAction::OpenConfig(providers) => UiState {
             config_opens: state.config_opens + u64::from(state.config.is_none()),
             config: Some(providers),
@@ -377,11 +341,6 @@ pub(crate) fn hidden_children(state: &UiState) -> imbl::HashSet<Uuid> {
 /// Selector: the child the inspector is showing, if it is open.
 pub(crate) fn inspected(state: &UiState) -> Option<Uuid> {
     state.inspected
-}
-
-/// Selector: what was asked of the Checklist's scroll.
-pub(crate) fn checklist_scroll(state: &UiState) -> ChecklistScroll {
-    state.checklist_scroll
 }
 
 /// Selector: how many times the Config Prompt was opened, and the providers it lists while open.

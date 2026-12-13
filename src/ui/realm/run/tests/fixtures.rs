@@ -28,18 +28,6 @@ pub(super) fn toggle_todos<T: MisoTerminal>(model: &mut Runtime<T>) {
     );
 }
 
-/// PgDn (`down`) or PgUp through the Composer: pages the Checklist.
-pub(super) fn page_todos<T: MisoTerminal>(model: &mut Runtime<T>, down: bool) {
-    send_key(
-        model,
-        if down {
-            tuirealm::event::Key::PageDown
-        } else {
-            tuirealm::event::Key::PageUp
-        },
-    );
-}
-
 /// Ctrl-T to whichever component has the keyboard, as the input listener routes it.
 pub(super) fn toggle_todos_to_focus<T: MisoTerminal>(model: &mut Runtime<T>) {
     let id = *model.app.focus().unwrap();
