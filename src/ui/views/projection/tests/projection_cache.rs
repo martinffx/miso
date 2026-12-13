@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::types::{apply_decider, apply_response_text, apply_start_assistant_turn};
+use crate::ui::theme::UiTheme;
 
 fn long_session_with_streaming_tail() -> Session {
     let mut session = Session::default();
@@ -20,6 +21,15 @@ fn long_session_with_streaming_tail() -> Session {
     session
 }
 
+fn verbose_ctx(theme: &UiTheme, width: u16) -> RenderContext<'_> {
+    RenderContext {
+        theme,
+        width,
+        thinking_tick: 0,
+        verbosity: Verbosity::Verbose,
+    }
+}
+
 #[test]
 fn a_finished_turn_is_not_reprojected_when_only_the_in_flight_turn_changes() {
     let theme = default_theme();
@@ -29,12 +39,7 @@ fn a_finished_turn_is_not_reprojected_when_only_the_in_flight_turn_changes() {
 
     render_session_cached(
         &session,
-        RenderContext {
-            theme: &theme,
-            width: 40,
-            thinking_tick: 0,
-            verbosity: Verbosity::Verbose,
-        },
+        verbose_ctx(&theme, 40),
         &HashMap::new(),
         true,
         &mut cache,
@@ -45,12 +50,7 @@ fn a_finished_turn_is_not_reprojected_when_only_the_in_flight_turn_changes() {
     cache.projected = 0;
     render_session_cached(
         &session,
-        RenderContext {
-            theme: &theme,
-            width: 40,
-            thinking_tick: 0,
-            verbosity: Verbosity::Verbose,
-        },
+        verbose_ctx(&theme, 40),
         &HashMap::new(),
         true,
         &mut cache,
@@ -61,12 +61,7 @@ fn a_finished_turn_is_not_reprojected_when_only_the_in_flight_turn_changes() {
     cache.projected = 0;
     render_session_cached(
         &session,
-        RenderContext {
-            theme: &theme,
-            width: 40,
-            thinking_tick: 0,
-            verbosity: Verbosity::Verbose,
-        },
+        verbose_ctx(&theme, 40),
         &HashMap::new(),
         true,
         &mut cache,
@@ -76,12 +71,7 @@ fn a_finished_turn_is_not_reprojected_when_only_the_in_flight_turn_changes() {
     // A new width invalidates every turn.
     render_session_cached(
         &session,
-        RenderContext {
-            theme: &theme,
-            width: 30,
-            thinking_tick: 0,
-            verbosity: Verbosity::Verbose,
-        },
+        verbose_ctx(&theme, 30),
         &HashMap::new(),
         true,
         &mut cache,
@@ -97,12 +87,7 @@ fn an_unchanged_turn_shares_its_segment_across_renders() {
 
     let first = render_session_cached(
         &session,
-        RenderContext {
-            theme: &theme,
-            width: 40,
-            thinking_tick: 0,
-            verbosity: Verbosity::Verbose,
-        },
+        verbose_ctx(&theme, 40),
         &HashMap::new(),
         true,
         &mut cache,
@@ -110,12 +95,7 @@ fn an_unchanged_turn_shares_its_segment_across_renders() {
     apply_response_text(&mut session, " line grows").unwrap();
     let second = render_session_cached(
         &session,
-        RenderContext {
-            theme: &theme,
-            width: 40,
-            thinking_tick: 0,
-            verbosity: Verbosity::Verbose,
-        },
+        verbose_ctx(&theme, 40),
         &HashMap::new(),
         true,
         &mut cache,
@@ -144,12 +124,7 @@ fn cached_output_is_identical_to_uncached_output() {
         for width in [40, 25, 40] {
             let cached = render_session_cached(
                 &session,
-                RenderContext {
-                    theme: &theme,
-                    width,
-                    thinking_tick: 0,
-                    verbosity: Verbosity::Verbose,
-                },
+                verbose_ctx(&theme, width),
                 &HashMap::new(),
                 true,
                 &mut cache,
@@ -169,12 +144,7 @@ fn cached_output_is_identical_to_uncached_output() {
     apply_decider(&mut session, |s| s.finalize_assistant_turn()).unwrap();
     let cached = render_session_cached(
         &session,
-        RenderContext {
-            theme: &theme,
-            width: 40,
-            thinking_tick: 0,
-            verbosity: Verbosity::Verbose,
-        },
+        verbose_ctx(&theme, 40),
         &HashMap::new(),
         true,
         &mut cache,
