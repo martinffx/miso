@@ -4,6 +4,9 @@
 
 Accepted. Partly superseded by [ADR-0005](0005-workspace-boundary-guard.md): the first
 rejection below (argument-path checks) was reversed; the other rejections stand.
+Amended by [ADR-0016](0016-auto-approval-by-a-decision-model.md): when Auto Approval is
+enabled, a Decision Model may rule on waiting calls and its rulings are recorded on the
+Tool Item and shown to the user or assistant.
 
 ## Context
 

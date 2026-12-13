@@ -116,6 +116,14 @@ _Avoid_: Preparation method, execution slot while waiting for approval.
 The model-facing tool that requests a one-shot Shell Call from the Workspace Root using the canonical command and resolved interpreter shown to the user. A call needs user approval unless every segment of its command matches a Permission Rule.
 _Avoid_: Bash mode, interactive shell.
 
+**Auto Approval**:
+The per-root-Session toggle that sends calls awaiting approval to the Decision Model for Review instead of presenting them at the Prompt from the start; every Subagent Run of that Delegating Session follows the toggle live. It is not a security boundary.
+_Avoid_: Auto mode, Mode, permission policy, sandbox.
+
+**Decision Model**:
+The configured Model selected to issue a Ruling (approve, deny, or escalate to the user) on a call awaiting approval while Auto Approval is on.
+_Avoid_: Decider (a side-effect-free Session function), reviewer agent.
+
 **Turn**:
 The canonical ordered unit inside a Session.
 _Avoid_: Entry, message when referring to the product-level session model.

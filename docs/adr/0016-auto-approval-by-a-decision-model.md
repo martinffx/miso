@@ -1,0 +1,43 @@
+# ADR-0016: Auto Approval by a Decision Model
+
+## Status
+
+Accepted. Amends [ADR-0004](0004-shell-permission-rules.md) (a Decision Model ruling is recorded on the Tool Item and shown to the user or assistant, and the Decision Model may approve or deny gated calls) and [ADR-0005](0005-workspace-boundary-guard.md) (calls flagged by the Workspace Guard may be approved by the Decision Model rather than always reaching the user). Builds on [ADR-0001](0001-approved-unsandboxed-shell-execution.md), [ADR-0003](0003-type-driven-simplification-and-file-size.md), [ADR-0008](0008-event-driven-layered-architecture.md), [ADR-0011](0011-session-as-persistent-shared-state.md), [ADR-0012](0012-change-detection-by-structural-sharing.md), and [ADR-0015](0015-agent-daemon-and-client-protocol.md).
+
+## Context
+
+Permission Rules (ADR-0004) eliminate prompts only for command patterns known in advance. Any Shell Call with an unmatched segment, an unparseable command, or a path caught by the Workspace Guard (ADR-0005) stops on a Permission Prompt until the user intervenes. In long or unattended work, the user becomes the bottleneck.
+
+Users want an opt-in way to hand off routine judgment of waiting calls without abandoning Permission Rules or weakening explicit user control when they want to intervene or keep prompts manual.
+
+## Decision
+
+- **Permission Rules and the Workspace Guard still decide what gates.** Auto Approval never alters `ShellPermissions::evaluate`. Calls permitted by a Permission Rule still run `Ungated` without review, and tools that do not gate today (`read`, `write`, `edit`, `skill`, `todo`, `question`, `spawn_agent`, `stop_agent`) remain unaffected.
+- **Opt-in toggle and explicit model configuration.** `decision_model` (`Option<ModelId>`) and `auto_approval` (`bool`, default `false`) are top-level keys in `miso.toml` and settings in `/config`. Without a `decision_model`, `auto_approval = true` is ignored with a warning and `/auto` is refused (`Rejection::AutoApprovalUnavailable`); missing credentials for the configured provider behave the same way. `SessionKind::Root` holds the per-Session toggle, toggled via `/auto` (`Action::SetAutoApproval`), and Subagent Runs follow the root's toggle live through a watch channel.
+- **Three rulings: approve, deny, or escalate.** Once the Provider stream is idle (response complete), the Agent loop moves waiting `Manual` calls to `GateReview::Reviewing` when Auto Approval is on and runs one concurrent review task per call through `trait Provider` under a 30-second timeout (measured after provider resolution). The Decision Model receives no tools, a fixed rubric, and a bounded `ReviewRequest` (canonical command, resolved interpreter, Workspace Root, latest user request plus queued steering, and recent assistant response text — never tool outputs). Its reply is parsed strictly at the untrusted boundary (`Ruling::parse` with `#[serde(deny_unknown_fields)]`):
+  - `Ruling::Approve` settles the call as `Approved` with `Approver::Model` (no note) and releases it to run. The Decision Model can never add Session Rules (`Decision::Remember` / "Run and always allow" remains strictly user-only).
+  - `Ruling::Deny(ReviewReason)` settles the call as `Denied` (`Clearance::Denied`), feeds `denied by decision model: <reason>` back to the main model, and renders the denial in the transcript.
+  - `Ruling::Escalate(ReviewReason)` — as well as any provider resolution failure, stream error, 30-second timeout, or unreadable reply (`"unreadable ruling"`) — moves the call to `GateReview::Escalated(ReviewReason)` so it enters `Session::awaiting_approvals` and displays the Permission Prompt with the reason above the command.
+- **Amends ADR-0004 (recording and surfacing rulings).** ADR-0004 left no record of why a call skipped approval. Under this ADR:
+  - `ToolItemLifecycle::AwaitingApproval` carries `GateReview` (`Manual | Reviewing | Escalated(ReviewReason)`). While `Reviewing`, the Permission Prompt stays hidden, the tool row renders a `reviewing…` badge, and `assistant_executing` treats the call as executing so a detached daemon root stays open until the ruling arrives (whereas `Manual` and `Escalated` calls do not count as executing and allow a detached root to close).
+  - `Approver::Model` records Decision Model approvals distinctly from `Approver::Auto` (Permission Rule) and `Approver::Manual { note }` (user).
+  - Model denials and escalations retain a bounded `ReviewReason` (trimmed, non-empty, up to 500 Unicode scalar values) shown to the main model on denial and to the user above the command on escalation.
+- **Amends ADR-0005 (Workspace Guard calls may be model-approved).** Calls flagged by the Workspace Guard still gate with no offered rule and, while Auto Approval is on, go to the Decision Model like any other waiting call. The Decision Model may approve a guarded call once (`Approver::Model`) without adding a persistent Permission Rule or modifying `read_roots`. When Auto Approval is off, ADR-0005's unconditional user prompt stands unchanged.
+- **First decision wins, idle-only rulings, and crash safety.** Review tasks carry monotonic tickets. A user `ToolApproval` decision on a `Reviewing` call succeeds immediately and the later model ruling is dropped silently; a Permission Rule added during review clears the call as `Approver::Auto`; turning Auto Approval off (or clearing `decision_model` via `/config`) escalates active `Reviewing` calls and aborts their tasks; rulings are applied only when the response stream is idle; and an interrupt or crash recovery cancels every waiting call (`Manual`, `Reviewing`, or `Escalated`) as `Unanswered`, never `Approved`.
+- **Not a security boundary.** Auto Approval reduces manual confirmation friction when enabled; it is not sandboxing and provides no kernel or OS isolation. Any approved command still runs unsandboxed with Miso's full process authority and inherited environment (ADR-0001). Excluding tool outputs narrows prompt injection from file contents and command output, but prompt injection via the user's request or assistant response text — as well as Decision Model misjudgment — remains possible.
+- **Subagent context gap.** In a Subagent Run, `ReviewRequest::from_session` reads the child Session only: the "User request" field holds the model-authored delegation assignment (plus the child's assistant response text), not the full root conversation or original user prompt. The Decision Model therefore judges child calls against the delegated task rather than root history.
+
+## Considered Options
+
+- **Review inside `ShellTool`:** rejected. The tool has no access to user intent or `Provider`, and a denial inside the tool has no `ToolGate` to settle against.
+- **Headless Protocol Client:** rejected. A separate client would work only on the daemon build (not `--no-default-features`), would still need Session state to suppress prompts until escalation, and adds another process to supervise. Running reviews in the Agent loop reuses `decide_with`, first-decision-wins semantics, and recovery in both builds.
+- **Escalation-only Decision Model (no model `Deny`):** rejected. Allowing the model to deny clearly destructive or off-task commands with a reason lets the main model adapt or ask the user without stalling unattended work on a prompt.
+- **Including tool outputs in `ReviewRequest`:** rejected. Passing arbitrary file contents or command output to the Decision Model increases prompt-injection risk; keeping only the command, interpreter, Workspace Root, user/steering text, and assistant response text trades off some context for a smaller injection surface.
+- **Forwarding root conversation history into child reviews:** rejected for bounded context and simplicity; accepted as a known limitation of Subagent Runs.
+
+## Consequences
+
+- When Auto Approval is on, routine and workspace-guarded Shell Calls can complete without interrupting the user, at the cost of one extra provider call (up to 30 seconds of latency) per call not already matched by a Permission Rule.
+- Because the Permission Prompt stays hidden while `Reviewing`, an ambiguous call waits up to 30 seconds before reaching the user as `Escalated` (toggling `/auto` off escalates in-flight reviews immediately).
+- False denials cost an assistant turn; the main model reads `denied by decision model: <reason>` and can adjust or ask the user.
+- `SessionKind::Root` gains `auto_approval`, `AwaitingApproval` gains `review: GateReview`, and `Approver` gains `Model`. Existing Session Logs remain readable (`#[serde(default)]`), while older builds cannot read logs containing the new variants (accepted pre-v1), and the daemon Protocol bumps `MIN_SUPPORTED` on release.
