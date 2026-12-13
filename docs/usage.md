@@ -290,8 +290,8 @@ start empty.
 
 In any Mode, the assistant can ask several single-choice questions in one turn.
 They appear in the same panel as [approvals](#approval-prompts), one tab per
-question, with the same keys and the same rule about the keyboard: with a draft in
-the Composer or a picker open the panel waits for Ctrl+O. A session's approvals come before its
+question, with the same keys and the same rule about the keyboard: the panel has it
+while shown, and your draft comes back when it goes. A session's approvals come before its
 questions. Each question offers its options plus **None of the above**. Tab attaches
 a note (including an alternative answer) to an option. Notes are plain text:
 `/commands` and `@path` are not interpreted.
