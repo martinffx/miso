@@ -51,3 +51,31 @@
 
 - **Answer:** ConfigPrompt selects `keymap` from the UI Store and passes it to its panel through `PromptPanel::with_keymap`; `PromptPanel::new` keeps its T5 shape; one ConfigPrompt test proves a rebound edit applies.
 - **Why:** design.md US-5 makes every text edit rebindable and the config editor shares the PromptPanel TextEditor with the notes; plan T5's "config_prompt keeps the default" left it the only prompt editor ignoring user bindings.
+
+## Grill (human, 2026-12-13)
+
+Supersedes the config half of "T6b: Ctrl+Shift+letter now acts like Ctrl+letter" (a key event with Ctrl+Shift+letter still equals `ctrl+letter`; config no longer spells it) and "T7: Esc as a continuation of a Key Sequence" (config no longer accepts it).
+
+### User entries win over default keys
+
+- **Answer:** a default whose sequence equals, is a prefix of, or extends any user sequence is dropped silently; the action keeps its other defaults. Clashes between two user entries stay errors; default-versus-default clashes (only via the leader) stay errors named after `leader`.
+- **Why:** a user rebinding a key should not have to unbind every default that happens to share it.
+- **Source:** Human grill
+
+### The leader chord alone cannot be bound
+
+- **Answer:** a user alternative that is exactly the leader chord (`"ctrl+x"`, `"<leader>"`) is an error: `"ctrl+x" is the leader`. Only while a leader is set.
+- **Why:** the leader is the prefix of every leader sequence, so binding it alone could never complete or would shadow them all.
+- **Source:** Human grill
+
+### Shift on a character is rejected in config
+
+- **Answer:** `shift+m`, `ctrl+shift+b`, `alt+shift+x` fail to parse with `shift cannot modify a character; use the character`. `shift+tab`, `shift+enter`, `shift+home` still parse. Key-event normalisation is unchanged.
+- **Why:** terminals do not report Shift on characters reliably, so such a binding either never fires or silently equals the plain key.
+- **Source:** Human grill
+
+### Esc after the first key of a sequence is an error
+
+- **Answer:** `esc cancels a sequence`: any `esc` (with any modifiers) after the first chord is a config error. A single-chord `esc` binding stays valid.
+- **Why:** Esc cancels a pending sequence, so such a sequence could never complete.
+- **Source:** Human grill

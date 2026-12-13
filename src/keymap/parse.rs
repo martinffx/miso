@@ -48,6 +48,7 @@ pub(super) enum SequenceError {
     NoLeader,
     Empty,
     TooLong(usize),
+    EscInSequence,
 }
 
 impl fmt::Display for SequenceError {
@@ -55,6 +56,7 @@ impl fmt::Display for SequenceError {
         match self {
             SequenceError::Key(error) => error.fmt(f),
             SequenceError::NoLeader => f.write_str(r#"<leader> is used but leader is "none""#),
+            SequenceError::EscInSequence => f.write_str("esc cancels a sequence"),
             SequenceError::Empty => f.write_str("empty key sequence"),
             SequenceError::TooLong(count) => write!(
                 f,
@@ -80,6 +82,9 @@ pub(super) fn parse_sequence(text: &str, leader: Option<Chord>) -> Result<Sequen
             chords.push(rest.parse().map_err(SequenceError::Key)?);
         }
     }
+    if chords.iter().skip(1).any(|chord| chord.is_esc()) {
+        return Err(SequenceError::EscInSequence);
+    }
     let count = chords.len();
     Sequence::new(chords).ok_or(if count == 0 {
         SequenceError::Empty
@@ -98,7 +103,8 @@ struct Candidate {
 
 impl Keymap {
     /// The keymap the `[keybinds]` table describes, or the defaults when there is none. An entry
-    /// replaces its action's defaults entirely; the first invalid entry is the error.
+    /// replaces its action's defaults entirely, and a default that equals, begins or extends a
+    /// user sequence is dropped; the first invalid entry is the error.
     pub fn parse(table: Option<&Table>) -> Result<Keymap, KeymapError> {
         let Some(table) = table else {
             return Ok(Keymap::default());
@@ -128,6 +134,18 @@ impl Keymap {
                 })),
             }
         }
+        let user: Vec<Vec<Chord>> = candidates
+            .iter()
+            .filter(|c| c.entry.is_some())
+            .map(|c| c.sequence.chords().to_vec())
+            .collect();
+        candidates.retain(|c| {
+            c.entry.is_some()
+                || !user.iter().any(|u| {
+                    let d = c.sequence.chords();
+                    u.starts_with(d) || d.starts_with(u)
+                })
+        });
         let mut kept: Vec<Candidate> = Vec::with_capacity(candidates.len());
         for candidate in candidates {
             if !kept
@@ -189,6 +207,12 @@ fn parse_entry(
         .map(|alternative| {
             let sequence = parse_sequence(alternative, leader)
                 .map_err(|e| KeymapError::new(entry, e.to_string()))?;
+            if leader.is_some_and(|l| sequence.chords() == [l]) {
+                return Err(KeymapError::new(
+                    entry,
+                    format!("{alternative:?} is the leader"),
+                ));
+            }
             if single_keys && sequence.chords().len() != 1 {
                 return Err(KeymapError::new(
                     entry,
@@ -381,8 +405,8 @@ mod tests {
     #[test]
     fn one_sequence_cannot_run_two_actions() {
         assert_eq!(
-            error(r#""command.mode" = "<leader>m""#),
-            r#"keybinds."command.mode": "<leader>m" bound to both command.model and command.mode"#
+            error("\"command.mode\" = \"ctrl+o\"\n\"command.model\" = \"ctrl+o\""),
+            r#"keybinds."command.model": "ctrl+o" bound to both command.model and command.mode"#
         );
     }
 
@@ -398,10 +422,84 @@ mod tests {
             error("\"command.theme\" = \"<leader>t y\"\n\"command.model\" = \"<leader>t\""),
             r#"keybinds."command.model": "<leader>t" is a prefix of "<leader>t y""#
         );
+    }
+
+    #[test]
+    fn a_user_entry_wins_over_clashing_defaults() {
+        let map = keymap(r#""command.model" = "ctrl+t""#);
+        assert_eq!(resolve(&map, "ctrl+t"), Resolution::Bound(model()));
+        assert_eq!(map.keys_for(KeyAction::ChecklistToggle), None);
+        // Equal, prefix of, and extension of a default all drop it.
+        let map = keymap(r#""command.theme" = "<leader>m y""#);
+        assert_eq!(resolve(&map, "ctrl+x m"), Resolution::Prefix);
+        assert_eq!(map.keys_for(model()), None);
+        let map = keymap(r#""command.theme" = "<leader>m""#);
         assert_eq!(
-            error(r#""command.theme" = "<leader>m y""#),
-            r#"keybinds."command.theme": "<leader>m" is a prefix of "<leader>m y""#
+            resolve(&map, "ctrl+x m"),
+            Resolution::Bound(KeyAction::Command(SlashCommandId::Theme))
         );
+        assert_eq!(map.keys_for(model()), None);
+    }
+
+    #[test]
+    fn a_dropped_default_keeps_the_actions_other_defaults() {
+        let map = keymap(r#""command.theme" = "alt+n""#);
+        assert_eq!(resolve(&map, "enter"), Resolution::Bound(KeyAction::Submit));
+        let map = keymap(r#""composer.newline" = "alt+enter""#);
+        assert_eq!(
+            resolve(&map, "alt+enter"),
+            Resolution::Bound(KeyAction::Newline)
+        );
+        // `composer.interrupt` is `esc`; a user `esc` entry drops nothing else.
+        let map = keymap(r#""composer.cancel" = "esc""#);
+        assert_eq!(resolve(&map, "esc"), Resolution::Bound(KeyAction::Cancel));
+        assert_eq!(map.keys_for(KeyAction::Interrupt), None);
+        assert_eq!(
+            resolve(&map, "ctrl+x h"),
+            resolve(&Keymap::default(), "ctrl+x h")
+        );
+    }
+
+    #[test]
+    fn a_user_prefix_of_another_user_entry_is_an_error() {
+        assert_eq!(
+            error("\"command.theme\" = \"alt+n y\"\n\"command.model\" = \"alt+n\""),
+            r#"keybinds."command.model": "alt+n" is a prefix of "alt+n y""#
+        );
+    }
+
+    #[test]
+    fn the_leader_chord_alone_cannot_be_bound() {
+        assert_eq!(
+            error(r#""command.model" = "ctrl+x""#),
+            r#"keybinds."command.model": "ctrl+x" is the leader"#
+        );
+        assert_eq!(
+            error(r#""command.model" = "ctrl+o,<leader>""#),
+            r#"keybinds."command.model": "<leader>" is the leader"#
+        );
+        assert!(parse("leader = \"none\"\n\"command.model\" = \"ctrl+x\"").is_ok());
+    }
+
+    #[test]
+    fn shift_on_a_character_is_a_config_error() {
+        assert_eq!(
+            error(r#""command.model" = "shift+m""#),
+            r#"keybinds."command.model": "shift+m": shift cannot modify a character; use the character"#
+        );
+    }
+
+    #[test]
+    fn esc_cancels_a_sequence_so_it_cannot_follow_a_key() {
+        for value in ["<leader>esc", "a esc", "a ctrl+esc"] {
+            assert_eq!(
+                error(&format!(r#""command.model" = "{value}""#)),
+                r#"keybinds."command.model": esc cancels a sequence"#,
+                "{value}"
+            );
+        }
+        let map = keymap(r#""command.model" = "esc""#);
+        assert_eq!(resolve(&map, "esc"), Resolution::Bound(model()));
     }
 
     #[test]
