@@ -42,7 +42,7 @@ pub(crate) use child_run::child_task_with_handoff;
 use config_saves::SaveQueue;
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
-pub(crate) use review_outcomes::AutoApproval;
+pub(crate) use review_outcomes::{AutoApproval, provider_credential_status};
 pub(crate) use root_close::RootClose;
 #[cfg(test)]
 use root_subagents::forward_child_event;
@@ -891,6 +891,14 @@ async fn dispatch_command<P>(
                 Change::Unchanged => {}
                 Change::Shutdown => return Ok(Next::Shutdown),
             }
+        }
+        Action::SetAutoApproval(enabled) => {
+            review_outcomes::set_auto_approval(
+                live,
+                auto_approval.as_ref(),
+                auto_approval_toggle.as_ref(),
+                enabled,
+            );
         }
     }
     Ok(Next::Continue)

@@ -177,6 +177,8 @@ pub enum Action {
     RemoveSessionShellRule(crate::agent::shell_permissions::PermissionRule),
     /// Save one setting to `miso.toml`. The Agent refuses a setting an environment variable locks.
     SetSetting(crate::config::Setting),
+    /// Turn automated review of waiting approvals on or off for this root Session.
+    SetAutoApproval(bool),
     // Approve(ApprovalId, Decision) is stubbed for v2
 }
 
@@ -330,6 +332,8 @@ mod tests {
         ));
         let _ = Action::SetMode("plan".to_string());
         let _ = Action::SetSetting(crate::config::Setting::Theme("dracula".to_string()));
+        let _ = Action::SetAutoApproval(true);
+        let _ = Action::SetAutoApproval(false);
         let rule =
             crate::agent::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();
         let _ = Action::AddSessionShellRules(vec![rule.clone()]);
@@ -525,6 +529,8 @@ mod wire_tests {
             Action::AddSessionShellRules(vec![rule.clone()]),
             Action::RemoveSessionShellRule(rule),
             Action::SetSetting(Setting::Theme("dracula".into())),
+            Action::SetAutoApproval(true),
+            Action::SetAutoApproval(false),
         ] {
             round_trip(action);
         }

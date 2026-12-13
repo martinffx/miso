@@ -27,7 +27,10 @@ mod message;
 pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BUILD_COMMIT"));
 
 /// The oldest package version this build still talks to, as `hello` carries it. A release that
-/// removes something a supported peer still needs raises it to its own version (US-4a).
+/// removes something a supported peer still needs raises it to its own version (US-4a), as does a
+/// release shipping new data-carrying protocol variants (`Action::SetAutoApproval(bool)`,
+/// `Rejection::AutoApprovalUnavailable(String)` — kept at `"0.1.0"` while `CARGO_PKG_VERSION` is
+/// `"0.1.0"` in dev builds).
 pub const MIN_SUPPORTED: &str = "0.1.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, Writer};

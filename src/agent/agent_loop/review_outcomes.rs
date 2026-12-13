@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use tokio::sync::watch;
 
-use super::active_choice::provider_has_credentials;
+use super::active_choice::load_auth_store_or_default;
 use super::prompt_decisions::{self, Applied, Denial};
 use super::provider_call::{CallStage, ProviderCall};
 use super::work::Work;
@@ -19,20 +19,36 @@ use crate::agent::config_owner::ConfigOwner;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::AgentError;
 use crate::agent::shell_permissions::LoopRules;
+use crate::agent::types::event::Rejection;
 use crate::agent::types::{
     Approver, GateReview, ItemId, ReviewReason, Session, ToolItem, ToolItemStatus,
 };
+use crate::auth::{CredentialStatus, credential_status};
 use crate::config::{ConfigState, ModelId, ProviderKind, SavedDefaults};
 use crate::identity::Same;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
+
+/// Checks current local or environment credential status for `kind`.
+pub(crate) fn provider_credential_status(
+    auth_path: &std::path::Path,
+    kind: ProviderKind,
+) -> CredentialStatus {
+    let store = load_auth_store_or_default(auth_path);
+    credential_status(kind, &store, |name| std::env::var(name).ok())
+}
+
+#[cfg(test)]
+fn missing_credential_status(kind: ProviderKind) -> CredentialStatus {
+    credential_status(kind, &Default::default(), |_| None)
+}
 
 /// Cloneable handle providing live toggle state, `decision_model` resolution, credential checks,
 /// and provider building for automated call reviews.
 pub(crate) struct AutoApproval<P> {
     enabled: watch::Receiver<bool>,
     resolve: Arc<dyn Fn(ProviderKind) -> ResolveProviderFuture<P> + Send + Sync>,
-    has_credentials: Arc<dyn Fn(ProviderKind) -> bool + Send + Sync>,
+    credential_status: Arc<dyn Fn(ProviderKind) -> CredentialStatus + Send + Sync>,
     config: Option<ConfigOwner>,
     fallback_decision_model: Option<ModelId>,
 }
@@ -42,7 +58,7 @@ impl<P> Clone for AutoApproval<P> {
         Self {
             enabled: self.enabled.clone(),
             resolve: Arc::clone(&self.resolve),
-            has_credentials: Arc::clone(&self.has_credentials),
+            credential_status: Arc::clone(&self.credential_status),
             config: self.config.clone(),
             fallback_decision_model: self.fallback_decision_model.clone(),
         }
@@ -57,10 +73,10 @@ impl AutoApproval<Arc<ActiveProvider>> {
         config: Option<ConfigOwner>,
     ) -> (Self, watch::Sender<bool>) {
         let cred_auth_path = auth_path;
-        Self::new(
-            None,
-            config,
-            move |kind| {
+        let (toggle_tx, toggle_rx) = watch::channel(false);
+        let handle = Self {
+            enabled: toggle_rx,
+            resolve: Arc::new(move |kind| {
                 let providers = providers.clone();
                 Box::pin(async move {
                     providers
@@ -69,15 +85,21 @@ impl AutoApproval<Arc<ActiveProvider>> {
                         .map(Arc::new)
                         .map_err(AgentError::from)
                 })
-            },
-            move |kind| provider_has_credentials(&cred_auth_path, kind),
-        )
+            }),
+            credential_status: Arc::new(move |kind| {
+                provider_credential_status(&cred_auth_path, kind)
+            }),
+            config,
+            fallback_decision_model: None,
+        };
+        (handle, toggle_tx)
     }
 }
 
 impl<P> AutoApproval<P> {
     /// Constructs a handle with custom provider-resolution and credential-check closures, falling
     /// back to `decision_model` when no `ConfigOwner` is attached.
+    #[cfg(test)]
     pub(crate) fn new(
         decision_model: Option<ModelId>,
         config: Option<ConfigOwner>,
@@ -88,7 +110,13 @@ impl<P> AutoApproval<P> {
         let handle = Self {
             enabled: toggle_rx,
             resolve: Arc::new(resolve),
-            has_credentials: Arc::new(has_credentials),
+            credential_status: Arc::new(move |kind| {
+                if has_credentials(kind) {
+                    CredentialStatus::Available
+                } else {
+                    missing_credential_status(kind)
+                }
+            }),
             config,
             fallback_decision_model: decision_model,
         };
@@ -99,8 +127,12 @@ impl<P> AutoApproval<P> {
         *self.enabled.borrow()
     }
 
+    pub(crate) fn credential_status(&self, kind: ProviderKind) -> CredentialStatus {
+        (self.credential_status)(kind)
+    }
+
     pub(crate) fn has_credentials(&self, kind: ProviderKind) -> bool {
-        (self.has_credentials)(kind)
+        matches!(self.credential_status(kind), CredentialStatus::Available)
     }
 
     /// Computes whether a fresh Session should start with auto-approval enabled given `saved`.
@@ -254,6 +286,31 @@ pub(super) fn apply<P>(
     }
 }
 
+/// Turns Auto Approval on or off for a root Session. Turning on requires a configured
+/// `decision_model` with local credentials; turning off escalates any `Reviewing` calls.
+pub(super) fn set_auto_approval<P>(
+    live: &mut LiveSession,
+    auto_approval: Option<&AutoApproval<P>>,
+    toggle: Option<&watch::Sender<bool>>,
+    enabled: bool,
+) {
+    if enabled {
+        let Some((auto, model)) =
+            auto_approval.and_then(|auto| auto.current_decision_model().map(|model| (auto, model)))
+        else {
+            live.record_rejection(Rejection::AutoApprovalUnavailable(
+                "set decision_model to use auto approval".into(),
+            ));
+            return;
+        };
+        if let CredentialStatus::Missing { hint } = auto.credential_status(model.provider()) {
+            live.record_rejection(Rejection::AutoApprovalUnavailable(hint));
+            return;
+        }
+    }
+    apply_auto_approval_change(live, toggle, enabled, "auto approval turned off");
+}
+
 /// When a published config clears `decision_model` while Auto Approval is enabled on a root
 /// Session, turns Auto Approval off, escalates any `Reviewing` calls, and updates the toggle.
 pub(super) fn on_config_saved(
@@ -264,27 +321,41 @@ pub(super) fn on_config_saved(
     if config.saved.decision_model.is_some() || !live.session().auto_approval() {
         return;
     }
-    let reviewing: Vec<ItemId> = live
-        .session()
-        .gated_calls()
-        .into_iter()
-        .filter(|tool| tool.is_reviewing())
-        .map(ToolItem::id)
-        .collect();
-    let reason = ReviewReason::from_model_text("decision_model cleared");
+    apply_auto_approval_change(live, toggle, false, "decision_model cleared");
+}
+
+fn apply_auto_approval_change(
+    live: &mut LiveSession,
+    toggle: Option<&watch::Sender<bool>>,
+    enabled: bool,
+    escalate_reason: &str,
+) {
+    let reviewing: Vec<ItemId> = if enabled {
+        Vec::new()
+    } else {
+        live.session()
+            .gated_calls()
+            .into_iter()
+            .filter(|tool| tool.is_reviewing())
+            .map(ToolItem::id)
+            .collect()
+    };
     let mut draft = live.draft();
-    if let Err(err) = draft.apply_decider(|s| s.set_auto_approval(false)) {
+    if let Err(err) = draft.apply_decider(|s| s.set_auto_approval(enabled)) {
         send_error(live, AgentError::Other(err.to_string()));
         return;
     }
-    for id in reviewing {
-        if let Err(err) = draft.apply_decider(|s| s.escalate_review(id, reason.clone())) {
-            send_error(live, AgentError::from(err));
-            return;
+    if !reviewing.is_empty() {
+        let reason = ReviewReason::from_model_text(escalate_reason);
+        for id in reviewing {
+            if let Err(err) = draft.apply_decider(|s| s.escalate_review(id, reason.clone())) {
+                send_error(live, AgentError::from(err));
+                return;
+            }
         }
     }
     live.commit_or_report(draft);
     if let Some(toggle) = toggle {
-        toggle.send_replace(false);
+        toggle.send_replace(enabled);
     }
 }

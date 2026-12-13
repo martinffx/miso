@@ -589,3 +589,32 @@ fn this_build_is_at_or_above_its_own_minimum_supported() {
         std::cmp::Ordering::Greater
     );
 }
+
+#[test]
+fn auto_approval_action_and_rejection_round_trip() {
+    let id = Uuid::new_v4();
+    let session_id = Uuid::new_v4();
+    for enabled in [true, false] {
+        let call = ClientCall::Request(RequestParams {
+            session_id,
+            action: Action::SetAutoApproval(enabled),
+        });
+        let line = serde_json::to_string(&ClientMessage {
+            id,
+            call: call.clone(),
+        })
+        .unwrap();
+        assert_eq!(ClientMessage::parse(&line).unwrap().call, call, "{line}");
+    }
+
+    let rejected = ServerMessage::ok(
+        id,
+        ServerResult::Reply(Reply::Rejected {
+            reason: crate::agent::protocol::Rejection::AutoApprovalUnavailable(
+                "set decision_model to use auto approval".into(),
+            ),
+        }),
+    );
+    let line = serde_json::to_string(&rejected).unwrap();
+    assert_eq!(wire(&ServerMessage::parse(&line).unwrap()), wire(&rejected));
+}

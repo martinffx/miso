@@ -77,6 +77,7 @@ fn outcome_bearing(action: &Action) -> bool {
         Action::SetMode(_)
         | Action::SetModel(_)
         | Action::SetSetting(_)
+        | Action::SetAutoApproval(_)
         | Action::AddSessionShellRules(_)
         | Action::RemoveSessionShellRule(_)
         | Action::AcknowledgeRestoration { .. } => false,
