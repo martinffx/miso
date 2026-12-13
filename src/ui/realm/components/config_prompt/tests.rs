@@ -50,6 +50,11 @@ fn providers() -> Vec<ProviderStatus> {
 }
 
 fn rig(config: Option<ConfigState>) -> Rig {
+    rig_with(config, None)
+}
+
+/// As `rig`, with `keymap` in the UI Store before the prompt is built.
+fn rig_with(config: Option<ConfigState>, keymap: Option<Arc<crate::keymap::Keymap>>) -> Rig {
     let mut fixture = LiveFixture::new();
     if let Some(config) = config {
         fixture
@@ -60,6 +65,9 @@ fn rig(config: Option<ConfigState>) -> Rig {
     let mut store = fixture.store();
     store.pin_root();
     let ui = Shared::<UiStore>::default();
+    if let Some(keymap) = keymap {
+        ui.borrow_mut().dispatch(UiAction::Keymap(keymap));
+    }
     ui.borrow_mut().dispatch(UiAction::OpenConfig(providers()));
     let mut rig = Rig {
         prompt: ConfigPrompt::new(
@@ -248,6 +256,26 @@ fn max_agents_opens_an_editor_that_rejects_zero_then_saves() {
         vec![Setting::MaxConcurrentAgents(NonZeroUsize::new(8).unwrap())]
     );
     assert!(shows(&rig.draw(), "max agents: 4"));
+}
+
+#[test]
+fn a_number_field_applies_an_edit_rebound_in_the_keymap() {
+    let keymap = test_support::keymap_binding("editor.line.start", "ctrl+o");
+    let mut rig = rig_with(Some(state(|_| {})), Some(keymap));
+    down(&mut rig, 1);
+    rig.tap(Key::Enter);
+    rig.tap(Key::Backspace);
+    rig.type_text("2");
+    rig.prompt.on_key(&KeyEvent {
+        code: Key::Char('o'),
+        modifiers: KeyModifiers::CONTROL,
+    });
+    rig.type_text("1");
+    rig.tap(Key::Enter);
+    assert_eq!(
+        rig.sent(),
+        vec![Setting::MaxConcurrentAgents(NonZeroUsize::new(12).unwrap())]
+    );
 }
 
 #[test]

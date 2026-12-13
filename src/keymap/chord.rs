@@ -24,13 +24,6 @@ pub struct ParseChordError {
     text: String,
 }
 
-impl ParseChordError {
-    /// The text that is not a chord.
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-}
-
 impl fmt::Display for ParseChordError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "unknown key {:?}", self.text)
@@ -280,7 +273,7 @@ mod tests {
             "insert",
         ] {
             let err = text.parse::<Chord>().unwrap_err();
-            assert_eq!(err.text(), text, "{text:?}");
+            assert_eq!(err.to_string(), format!("unknown key {text:?}"));
         }
         assert_eq!(
             "ctl+m".parse::<Chord>().unwrap_err().to_string(),

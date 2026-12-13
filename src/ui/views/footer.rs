@@ -275,7 +275,7 @@ fn safe(text: &str) -> String {
 }
 
 /// The keys the Mode Line names, as the Keymap spells them; `None` is an unbound action.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeLineKeys {
     /// The key that cancels, which also confirms the exit.
     pub exit: Option<Arc<str>>,

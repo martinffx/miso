@@ -573,7 +573,12 @@ impl Config {
             .parse::<toml::Table>()
             .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e.into()))?;
         reject_removed_keys(&table)?;
-        // Read before `parse_table`, which takes the table apart when an env override is set.
+        // review-decision: `[keybinds]` has no RawConfig field and is parsed here, before
+        // `parse_table` takes the table apart for an env override — serde turns a TryFrom error
+        // into ConfigError::ParseError, but design.md (Config, API Design) makes a bad entry
+        // ConfigError::Validation naming it, and plan T3 chose this. Reconsider if keybind errors
+        // may be ParseError: then parse a `keybinds: Option<toml::Table>` RawConfig field in
+        // TryFrom and delete parse_keybinds.
         let keymap = parse_keybinds(table.get("keybinds"))?;
         let saved = SavedDefaults::from_file(&table);
         let mut config = Self::parse_table(path, &contents, &mut table, &mut get_env)?;

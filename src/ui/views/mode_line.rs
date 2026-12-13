@@ -35,7 +35,10 @@ mod tests {
         ModeLineProps {
             mode: mode.into(),
             exit_armed,
-            keys: ModeLineKeys::default(),
+            keys: ModeLineKeys {
+                exit: None,
+                cycle: None,
+            },
             theme: UiTheme::default(),
         }
     }

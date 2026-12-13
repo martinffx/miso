@@ -6,7 +6,7 @@
 //! Question notes use it as it is.
 
 use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
-use crate::keymap::{Action, Chord, EditCommand, Keymap, Resolution};
+use crate::keymap::{Chord, EditCommand, KeyAction, Keymap, Resolution};
 use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::text::sanitize_terminal_text;
@@ -78,8 +78,8 @@ impl EditAction {
     /// for keys that are not editing (submit, interrupt, ...).
     pub(crate) fn resolve(keymap: &Keymap, key: &KeyEvent) -> Option<Self> {
         match keymap.resolve(&[], Chord::from(key)) {
-            Resolution::Bound(Action::Edit(command)) => Some(command.into()),
-            Resolution::Bound(Action::Newline) => Some(Self::Newline),
+            Resolution::Bound(KeyAction::Edit(command)) => Some(command.into()),
+            Resolution::Bound(KeyAction::Newline) => Some(Self::Newline),
             _ => Self::typed(key),
         }
     }

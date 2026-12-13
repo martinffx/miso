@@ -5,7 +5,7 @@
 
 use crate::agent::protocol::ProviderStatus;
 use crate::config::SpinnerVerbs;
-use crate::keymap::{Action, Chord, Keymap};
+use crate::keymap::{Chord, KeyAction, Keymap};
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
 use crate::ui::views::agent_header::TickReprojectionMemo;
@@ -83,9 +83,9 @@ impl KeyHints {
                 .map(|keys| Arc::from(keys.to_string()))
         };
         Self {
-            exit: key(Action::Cancel),
-            cycle: key(Action::CycleMode),
-            checklist_toggle: key(Action::ChecklistToggle),
+            exit: key(KeyAction::Cancel),
+            cycle: key(KeyAction::CycleMode),
+            checklist_toggle: key(KeyAction::ChecklistToggle),
         }
     }
 }
