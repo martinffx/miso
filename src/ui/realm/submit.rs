@@ -105,7 +105,8 @@ pub(crate) fn send_submission(
     true
 }
 
-/// Opens what `local` names. Only `/restart` and `/exit` touch the Agent Store.
+/// Applies what `local` names. `/auto` (`set_auto_approval`), `/restart`, and `/exit` call the
+/// Agent Store; the others only update UI state.
 fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuiltin) {
     match local {
         LocalBuiltin::Restart => agent.borrow_mut().restart(),

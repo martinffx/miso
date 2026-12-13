@@ -217,8 +217,9 @@ pub enum Builtin {
     OpenConfig,
     NewSession,
     Exit,
-    /// A built-in that only opens Client UI (`/help`, `/model`, `/theme`, `/mode`, `/agents`,
-    /// `/permissions`, a bare `/`). A Client resolves it itself; one sent here changes nothing.
+    /// A built-in resolved in the Client (`/help`, `/model`, `/theme`, `/mode`, `/agents`,
+    /// `/permissions`, `/auto`, a bare `/`). A Client resolves it itself; one sent here
+    /// changes nothing.
     ClientOnly,
 }
 
