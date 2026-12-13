@@ -13,7 +13,8 @@ use crate::ui::views::agent_header::{
     header, last_non_blank_lines, session_needs_tick_reprojection,
 };
 use crate::ui::views::projection::{
-    RenderedSession, TurnRenderCache, render_session_cached, split_and_wrap_lines,
+    RenderContext, RenderedSession, TurnRenderCache, Verbosity, render_session_cached,
+    split_and_wrap_lines,
 };
 use ratatui::{
     Frame,
@@ -158,9 +159,13 @@ impl AgentBlocksView {
         {
             let rendered = render_session_cached(
                 session,
-                &self.theme,
-                width,
-                tick,
+                RenderContext {
+                    theme: &self.theme,
+                    width,
+                    thinking_tick: tick,
+                    // A running child's tail shows its recent call headers, not their bodies.
+                    verbosity: Verbosity::Quiet,
+                },
                 &tool_progress_output(session),
                 false,
                 &mut cache.turns,
@@ -465,6 +470,40 @@ mod tests {
         assert_eq!(tiny.len(), 2);
         assert_eq!(tiny[0], full[0]);
         assert_eq!(tiny[1].to_string(), "+2 more agents");
+    }
+
+    #[test]
+    fn a_running_childs_tail_shows_its_recent_call_headers_not_their_output() {
+        use crate::agent::types::{
+            AssistantTurn, Item, ToolItem, ToolItemStatus, Turn, TurnStatus, fixture_tool_result,
+        };
+        let mut session = child("worker", None);
+        session
+            .turns_mut_for_test()
+            .push(Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::Streaming,
+                chrono::Utc::now(),
+                ["one", "two"]
+                    .iter()
+                    .map(|path| {
+                        Item::Tool(ToolItem::fixture(
+                            "read",
+                            format!(r#"{{"path":"{path}.rs"}}"#),
+                            ToolItemStatus::Completed,
+                            Some(fixture_tool_result(
+                                ToolItemStatus::Completed,
+                                "body one\nbody two".into(),
+                            )),
+                        ))
+                    })
+                    .collect(),
+            )));
+        let mut component = AgentBlocksView::default();
+        component.sync(&props(&[session]));
+        let rows = text(component.lines(10));
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert!(rows[1].contains("read(one.rs)"), "{rows:?}");
+        assert!(rows[2].contains("read(two.rs)"), "{rows:?}");
     }
 
     #[test]

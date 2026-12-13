@@ -1,6 +1,6 @@
 use super::block::{
     AssistantBlockStreaming, CommitBoundary, LineCommitPlan, ProjectedAssistantBlock, RenderBlock,
-    RenderedBlocks, RenderedLine, RenderedSession, UserBlock,
+    RenderedBlocks, RenderedLine, RenderedSession, UserBlock, Verbosity,
 };
 use super::item::{project_assistant_blocks_with_live_shell_output, project_user_blocks};
 use super::render::{content_width, display_width, prepend_blank_lines, render_blocks_to_lines};
@@ -12,6 +12,16 @@ use ratatui::style::Style;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// What a render of the session depends on besides the session itself.
+#[derive(Clone, Copy)]
+pub(crate) struct RenderContext<'a> {
+    pub(crate) theme: &'a UiTheme,
+    pub(crate) width: u16,
+    pub(crate) thinking_tick: usize,
+    pub(crate) verbosity: Verbosity,
+}
+
+/// Renders in Verbose Mode, so the tests that read card bodies see them.
 #[cfg(test)]
 pub(crate) fn render_session_lines(session: &Session) -> RenderedSession {
     render_session_lines_with_style(session, &crate::ui::theme::default_theme(), 0)
@@ -23,7 +33,17 @@ pub(crate) fn render_session_lines_with_style(
     theme: &UiTheme,
     width: u16,
 ) -> RenderedSession {
-    render_session_lines_with_style_and_tick(session, theme, width, 0)
+    render_session_lines_with_style_and_tick(session, theme, width, 0, Verbosity::Verbose)
+}
+
+#[cfg(test)]
+pub(crate) fn render_session_lines_with_verbosity(
+    session: &Session,
+    theme: &UiTheme,
+    width: u16,
+    verbosity: Verbosity,
+) -> RenderedSession {
+    render_session_lines_with_style_and_tick(session, theme, width, 0, verbosity)
 }
 
 pub(crate) fn render_session_lines_with_style_and_tick(
@@ -31,46 +51,37 @@ pub(crate) fn render_session_lines_with_style_and_tick(
     theme: &UiTheme,
     width: u16,
     thinking_tick: usize,
+    verbosity: Verbosity,
 ) -> RenderedSession {
     render_session_lines_with_live_shell_output(
         session,
-        theme,
-        width,
-        thinking_tick,
+        RenderContext {
+            theme,
+            width,
+            thinking_tick,
+            verbosity,
+        },
         &HashMap::new(),
     )
 }
 
 pub(crate) fn render_session_lines_with_live_shell_output(
     session: &Session,
-    theme: &UiTheme,
-    width: u16,
-    thinking_tick: usize,
+    ctx: RenderContext<'_>,
     live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
 ) -> RenderedSession {
-    render_session_content(
-        session,
-        theme,
-        width,
-        thinking_tick,
-        live_shell_output,
-        true,
-    )
+    render_session_content(session, ctx, live_shell_output, true)
 }
 
 pub(crate) fn render_session_content(
     session: &Session,
-    theme: &UiTheme,
-    width: u16,
-    thinking_tick: usize,
+    ctx: RenderContext<'_>,
     live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
     assignment_banner: bool,
 ) -> RenderedSession {
     render_session_until(
         session,
-        theme,
-        width,
-        thinking_tick,
+        ctx,
         live_shell_output,
         assignment_banner,
         None,
@@ -82,18 +93,14 @@ pub(crate) fn render_session_content(
 /// unchanged since the last render of `cache`.
 pub(crate) fn render_session_cached(
     session: &Session,
-    theme: &UiTheme,
-    width: u16,
-    thinking_tick: usize,
+    ctx: RenderContext<'_>,
     live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
     assignment_banner: bool,
     cache: &mut TurnRenderCache,
 ) -> RenderedSession {
     render_session_until(
         session,
-        theme,
-        width,
-        thinking_tick,
+        ctx,
         live_shell_output,
         assignment_banner,
         None,
@@ -114,15 +121,19 @@ pub(crate) fn committed_prefix_line_count(
     theme: &UiTheme,
     width: u16,
     thinking_tick: usize,
+    verbosity: Verbosity,
 ) -> Option<usize> {
     let Some(boundary) = boundary else {
         return Some(0);
     };
     let rendered = render_session_until(
         session,
-        theme,
-        width,
-        thinking_tick,
+        RenderContext {
+            theme,
+            width,
+            thinking_tick,
+            verbosity,
+        },
         &HashMap::new(),
         true,
         Some(boundary),
@@ -178,12 +189,13 @@ impl TurnDraft {
 /// The turns of earlier renders, so a turn whose `Arc` is unchanged is not projected again.
 ///
 /// A turn's lines depend only on the turn itself, its index, whether lines precede it, whether
-/// the stable prefix is still open, the width, the theme, and (for a Running reasoning item) the
+/// the stable prefix is still open, the width, the theme, the verbosity, and (for a Running reasoning item) the
 /// thinking tick. All of those are part of the key.
 #[derive(Default)]
 pub(crate) struct TurnRenderCache {
     width: u16,
     theme: Option<UiTheme>,
+    verbosity: Verbosity,
     entries: Vec<TurnCacheEntry>,
     /// Turns projected (not replayed) so far.
     #[cfg(test)]
@@ -208,11 +220,15 @@ impl std::fmt::Debug for TurnRenderCache {
 }
 
 impl TurnRenderCache {
-    fn reset_for(&mut self, width: u16, theme: &UiTheme) {
-        if self.width != width || self.theme.as_ref() != Some(theme) {
+    fn reset_for(&mut self, ctx: &RenderContext<'_>) {
+        if self.width != ctx.width
+            || self.theme.as_ref() != Some(ctx.theme)
+            || self.verbosity != ctx.verbosity
+        {
             self.entries.clear();
-            self.width = width;
-            self.theme = Some(theme.clone());
+            self.width = ctx.width;
+            self.theme = Some(ctx.theme.clone());
+            self.verbosity = ctx.verbosity;
         }
     }
 }
@@ -243,12 +259,10 @@ fn turn_reads_shell_output(
 }
 
 /// Renders the session, stopping as soon as the stable prefix reaches `stop`.
-#[allow(clippy::too_many_arguments)]
 fn render_session_until(
     session: &Session,
-    theme: &UiTheme,
-    width: u16,
-    thinking_tick: usize,
+    ctx: RenderContext<'_>,
+
     live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
     assignment_banner: bool,
     stop: Option<&CommitBoundary>,
@@ -268,8 +282,9 @@ fn render_session_until(
             &RenderedBlocks {
                 blocks: vec![RenderBlock::UserBlock(UserBlock { text })],
             },
-            theme,
-            width,
+            ctx.theme,
+            ctx.width,
+            ctx.verbosity,
         );
         let stable_until = Some(lines.len());
         push_rendered_lines(&mut rendered, lines, stable_until, CommitBoundary::Banner);
@@ -279,13 +294,13 @@ fn render_session_until(
     }
 
     if let Some(cache) = cache.as_deref_mut() {
-        cache.reset_for(width, theme);
+        cache.reset_for(&ctx);
         cache.entries.truncate(session.turns().len());
     }
 
     for (turn_index, turn) in session.turns().iter().enumerate() {
         let prior_empty = rendered.len() == 0;
-        let tick = turn_tick(turn, thinking_tick);
+        let tick = turn_tick(turn, ctx.thinking_tick);
         let cacheable = stop.is_none() && !turn_reads_shell_output(turn, live_shell_output);
         let replay = cache
             .as_deref()
@@ -306,9 +321,10 @@ fn render_session_until(
                     turn_index,
                     prior_empty,
                     stable_prefix_open,
-                    theme,
-                    width,
-                    tick,
+                    RenderContext {
+                        thinking_tick: tick,
+                        ..ctx
+                    },
                     live_shell_output,
                     stop,
                 );
@@ -350,15 +366,12 @@ fn render_session_until(
 
 /// Projects and wraps one turn. `prior_empty` and `stable_open` are the state the preceding
 /// turns left behind.
-#[allow(clippy::too_many_arguments)]
 fn render_turn(
     turn: &Turn,
     turn_index: usize,
     prior_empty: bool,
     stable_prefix_open: bool,
-    theme: &UiTheme,
-    width: u16,
-    thinking_tick: usize,
+    ctx: RenderContext<'_>,
     live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
     stop: Option<&CommitBoundary>,
 ) -> TurnRender {
@@ -367,27 +380,28 @@ fn render_turn(
         turn_index,
         prior_empty,
         stable_prefix_open,
-        theme,
-        width,
-        thinking_tick,
+        ctx,
         live_shell_output,
         stop,
     )
     .freeze()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draft_turn(
     turn: &Turn,
     turn_index: usize,
     prior_empty: bool,
     mut stable_prefix_open: bool,
-    theme: &UiTheme,
-    width: u16,
-    thinking_tick: usize,
+    ctx: RenderContext<'_>,
     live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
     stop: Option<&CommitBoundary>,
 ) -> TurnDraft {
+    let RenderContext {
+        theme,
+        width,
+        thinking_tick,
+        verbosity,
+    } = ctx;
     let mut out = TurnDraft {
         lines: Vec::new(),
         stable: None,
@@ -406,7 +420,8 @@ fn draft_turn(
             }
             let blocks = project_user_blocks(user);
             if !blocks.is_empty() {
-                let lines = render_blocks_to_lines(&RenderedBlocks { blocks }, theme, width);
+                let lines =
+                    render_blocks_to_lines(&RenderedBlocks { blocks }, theme, width, verbosity);
                 let separator_count = usize::from(!prior_empty);
                 let lines = prepend_blank_lines(lines, separator_count, Style::default(), width);
                 let stable_until = stable_prefix_open.then_some(lines.len());
@@ -415,8 +430,12 @@ fn draft_turn(
             }
         }
         Turn::DelegatedResult(result) => {
-            let lines =
-                crate::ui::views::agent_header::final_lines(result.attribution(), theme, width);
+            let lines = crate::ui::views::agent_header::final_lines(
+                result.attribution(),
+                theme,
+                width,
+                verbosity,
+            );
             let lines =
                 prepend_blank_lines(lines, usize::from(!prior_empty), Style::default(), width);
             // Only an Accepted result is committed. Pending results are
@@ -455,6 +474,7 @@ fn draft_turn(
                     },
                     theme,
                     width,
+                    verbosity,
                 );
                 if lines.is_empty() {
                     continue;

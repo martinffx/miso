@@ -164,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn a_non_shell_tool_shows_its_progress_text_in_the_root_a_child_block_and_the_inspector() {
+    fn a_non_shell_tool_shows_its_progress_text_in_the_root_and_the_inspector() {
         let root = with_tool(
             Session::new(),
             "grep",
@@ -178,7 +178,9 @@ mod tests {
             Some(chunked("progress text")),
         );
 
-        for rows in [root_text(&root), block_text(&child), inspector_text(&child)] {
+        // A running child's block tail is Quiet: it shows the call's header, not its progress.
+        assert!(!contains(&block_text(&child), "progress text"));
+        for rows in [root_text(&root), inspector_text(&child)] {
             assert!(contains(&rows, "progress text"), "{rows:?}");
             assert!(!contains(&rows, "out line"), "{rows:?}");
             assert!(!contains(&rows, "stdout:"), "{rows:?}");
@@ -187,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_tool_shows_stdout_and_stderr_in_the_root_a_child_block_and_the_inspector() {
+    fn a_shell_tool_shows_stdout_and_stderr_in_the_root_and_the_inspector() {
         let root = with_tool(
             Session::new(),
             "shell",
@@ -201,7 +203,9 @@ mod tests {
             Some(chunked("ignored")),
         );
 
-        for rows in [root_text(&root), block_text(&child), inspector_text(&child)] {
+        // A running child's block tail is Quiet: it shows the call's header, not its output.
+        assert!(!contains(&block_text(&child), "out line"));
+        for rows in [root_text(&root), inspector_text(&child)] {
             assert!(contains(&rows, "stdout: out line"), "{rows:?}");
             assert!(contains(&rows, "stderr: err line"), "{rows:?}");
             assert!(!contains(&rows, "ignored"), "{rows:?}");

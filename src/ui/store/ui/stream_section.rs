@@ -4,7 +4,7 @@
 use super::UiStore;
 use crate::agent::types::Session;
 use crate::ui::store::turn::SessionTurns;
-use crate::ui::views::projection::render_session_lines_with_style_and_tick;
+use crate::ui::views::projection::{Verbosity, render_session_lines_with_style_and_tick};
 use crate::ui::views::{StreamProps, SyncInputs};
 use ratatui::text::Line;
 use std::io;
@@ -49,6 +49,8 @@ impl UiStore {
             &self.state.theme.theme,
             self.state.size.0,
             self.state.phase,
+            // T3 wires the real Verbosity.
+            Verbosity::Verbose,
         );
         self.stream_section
             .flush_stable(session.id(), &rendered, insert);

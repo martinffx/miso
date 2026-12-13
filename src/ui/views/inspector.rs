@@ -8,7 +8,9 @@ use crate::agent::types::Session;
 use crate::identity::Same;
 use crate::ui::theme::UiTheme;
 use crate::ui::views::agent_header::{OutcomeKind, header_for, session_needs_tick_reprojection};
-use crate::ui::views::projection::{RenderedSession, TurnRenderCache, render_session_cached};
+use crate::ui::views::projection::{
+    RenderContext, RenderedSession, TurnRenderCache, Verbosity, render_session_cached,
+};
 use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
 use std::sync::Arc;
@@ -134,9 +136,13 @@ impl InspectorView {
         if !unchanged {
             self.rendered = Some(Arc::new(render_session_cached(
                 child,
-                &props.theme,
-                props.width,
-                tick,
+                RenderContext {
+                    theme: &props.theme,
+                    width: props.width,
+                    thinking_tick: tick,
+                    // T3 wires the real Verbosity.
+                    verbosity: Verbosity::Verbose,
+                },
                 &tool_progress_output(child),
                 true,
                 &mut self.turns,

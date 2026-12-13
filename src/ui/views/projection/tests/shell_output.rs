@@ -19,9 +19,12 @@ fn live_shell_output_is_rendered_without_persisting_streams() {
 
     let rendered = render_session_lines_with_live_shell_output(
         &session,
-        &default_theme(),
-        80,
-        0,
+        RenderContext {
+            theme: &default_theme(),
+            width: 80,
+            thinking_tick: 0,
+            verbosity: Verbosity::Verbose,
+        },
         &HashMap::from([(
             tool_id,
             vec![
@@ -62,9 +65,12 @@ fn runtime_tool_progress_uses_generic_fallback() {
 
     let rendered = render_session_lines_with_live_shell_output(
         &session,
-        &default_theme(),
-        80,
-        0,
+        RenderContext {
+            theme: &default_theme(),
+            width: 80,
+            thinking_tick: 0,
+            verbosity: Verbosity::Verbose,
+        },
         &HashMap::from([(
             tool_id,
             vec![

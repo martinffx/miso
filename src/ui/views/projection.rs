@@ -4,10 +4,10 @@ mod item;
 mod render;
 mod tool_input;
 
-pub(crate) use block::{CommitBoundary, RenderedSession};
+pub(crate) use block::{CommitBoundary, RenderedSession, Verbosity};
 pub(crate) use commit::{
-    TurnRenderCache, committed_prefix_line_count, plan_line_commit, render_session_cached,
-    render_session_lines_with_style_and_tick, visible_tail,
+    RenderContext, TurnRenderCache, committed_prefix_line_count, plan_line_commit,
+    render_session_cached, render_session_lines_with_style_and_tick, visible_tail,
 };
 pub(crate) use render::{split_and_wrap_lines, truncate_to_display_width};
 

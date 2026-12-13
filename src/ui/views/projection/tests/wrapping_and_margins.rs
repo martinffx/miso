@@ -9,7 +9,7 @@ fn user_block_lines_are_padded_and_styled_to_stream_width() {
     };
     let theme = default_theme();
 
-    let lines = render_blocks_to_lines(&blocks, &theme, 10);
+    let lines = render_blocks_to_lines(&blocks, &theme, 10, Verbosity::Verbose);
 
     assert_eq!(line_texts(&lines), ["> ship    "]);
     assert_eq!(lines[0].to_string().chars().count(), 10);
@@ -26,7 +26,7 @@ fn multi_line_user_turns_retain_consistent_indentation() {
         })],
     };
 
-    let lines = render_blocks_to_lines(&blocks, &default_theme(), 12);
+    let lines = render_blocks_to_lines(&blocks, &default_theme(), 12, Verbosity::Verbose);
 
     assert_eq!(line_texts(&lines), ["> first     ", "> second    "]);
 }
@@ -43,6 +43,7 @@ fn wrapped_session_text_reserves_a_right_margin_before_wrapping() {
         },
         &theme,
         10,
+        Verbosity::Verbose,
     );
     assert_eq!(line_texts(&user_lines), ["> 1234567 ", "> 89      "]);
 
@@ -56,6 +57,7 @@ fn wrapped_session_text_reserves_a_right_margin_before_wrapping() {
         },
         &theme,
         10,
+        Verbosity::Verbose,
     );
     assert_eq!(line_texts(&answer_lines), ["⏺ 1234567 ", "  89      "]);
 }
@@ -70,6 +72,7 @@ fn wrapped_session_text_uses_terminal_display_width() {
         },
         &default_theme(),
         8,
+        Verbosity::Verbose,
     );
 
     assert_eq!(line_texts(&lines), ["> ab界c ", "> d     "]);

@@ -1,6 +1,6 @@
 use super::block::{
     AnswerBlock, BadgeTone, ItemCard, ItemKind, PreBlock, RenderBlock, RenderedBlocks,
-    RenderedContentBlock, RenderedLine, RenderedPreLineKind, UserBlock,
+    RenderedContentBlock, RenderedLine, RenderedPreLineKind, UserBlock, Verbosity,
 };
 use crate::ui::theme::UiTheme;
 use crate::ui::views::text::{sanitize_terminal_text, wrap_words};
@@ -42,13 +42,16 @@ pub(crate) fn render_blocks_to_lines(
     blocks: &RenderedBlocks,
     theme: &UiTheme,
     width: u16,
+    verbosity: Verbosity,
 ) -> Vec<RenderedLine> {
     let mut lines = Vec::new();
 
     for block in &blocks.blocks {
         match block {
             RenderBlock::UserBlock(user) => lines.extend(render_user_block(user, theme, width)),
-            RenderBlock::ItemCard(card) => lines.extend(render_item_card(card, theme, width)),
+            RenderBlock::ItemCard(card) => {
+                lines.extend(render_item_card(card, theme, width, verbosity))
+            }
             RenderBlock::AnswerBlock(answer) => {
                 lines.extend(render_answer_block(answer, theme, width))
             }
@@ -84,7 +87,12 @@ fn render_user_block(user: &UserBlock, theme: &UiTheme, width: u16) -> Vec<Rende
     lines
 }
 
-fn render_item_card(card: &ItemCard, theme: &UiTheme, width: u16) -> Vec<RenderedLine> {
+fn render_item_card(
+    card: &ItemCard,
+    theme: &UiTheme,
+    width: u16,
+    verbosity: Verbosity,
+) -> Vec<RenderedLine> {
     if card.kind == ItemKind::Thinking {
         return render_thinking_card(card, theme, width);
     }
@@ -114,6 +122,10 @@ fn render_item_card(card: &ItemCard, theme: &UiTheme, width: u16) -> Vec<Rendere
     let mut header_line = Line::from(header);
     pad_line_to_width(&mut header_line, width, Style::default());
     lines.push(header_line);
+
+    if verbosity == Verbosity::Quiet {
+        return lines;
+    }
 
     let (mut body_lines, hidden_line_count) = render_item_card_body(card, theme, width);
 

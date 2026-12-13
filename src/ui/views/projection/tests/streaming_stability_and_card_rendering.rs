@@ -69,7 +69,7 @@ fn item_card_headers_contain_kind_summary_and_badge_text() {
     };
     let theme = default_theme();
 
-    let lines = render_blocks_to_lines(&blocks, &theme, 40);
+    let lines = render_blocks_to_lines(&blocks, &theme, 40, Verbosity::Verbose);
 
     assert_eq!(trimmed_line_texts(&lines), ["⏺ shell(cargo test)"]);
     assert_eq!(lines[0].to_string().chars().count(), 40);
@@ -92,7 +92,7 @@ fn item_card_bodies_are_indented() {
     };
 
     let theme = default_theme();
-    let lines = render_blocks_to_lines(&blocks, &theme, 40);
+    let lines = render_blocks_to_lines(&blocks, &theme, 40, Verbosity::Verbose);
 
     assert_eq!(
         trimmed_line_texts(&lines),
@@ -120,7 +120,7 @@ fn multiline_tool_input_uses_first_line_header_preview() {
         })],
     };
 
-    let lines = render_blocks_to_lines(&blocks, &default_theme(), 40);
+    let lines = render_blocks_to_lines(&blocks, &default_theme(), 40, Verbosity::Verbose);
 
     assert_eq!(trimmed_line_texts(&lines)[0], "⏺ shell(cargo test)");
     assert!(!line_texts(&lines)[0].contains('\n'));
@@ -137,7 +137,7 @@ fn answer_blocks_render_as_plain_prose() {
     };
     let theme = default_theme();
 
-    let lines = render_blocks_to_lines(&blocks, &theme, 20);
+    let lines = render_blocks_to_lines(&blocks, &theme, 20, Verbosity::Verbose);
 
     assert_eq!(trimmed_line_texts(&lines), ["⏺ done", "  next"]);
     assert_eq!(lines[0].to_string().chars().count(), 20);
@@ -167,7 +167,7 @@ fn pre_blocks_preserve_line_order() {
         })],
     };
 
-    let lines = render_blocks_to_lines(&blocks, &default_theme(), 20);
+    let lines = render_blocks_to_lines(&blocks, &default_theme(), 20, Verbosity::Verbose);
 
     assert_eq!(
         trimmed_line_texts(&lines),
@@ -203,7 +203,7 @@ fn diff_add_and_delete_lines_receive_expected_styles() {
         })],
     };
 
-    let lines = render_blocks_to_lines(&blocks, &theme, 20);
+    let lines = render_blocks_to_lines(&blocks, &theme, 20, Verbosity::Verbose);
 
     assert_eq!(first_span_style(&lines[1]), theme.diff_add);
     assert_eq!(first_span_style(&lines[2]), theme.diff_delete);
@@ -219,7 +219,7 @@ fn rendered_output_strips_or_neutralizes_terminal_control_characters() {
         })],
     };
 
-    let lines = render_blocks_to_lines(&blocks, &default_theme(), 20);
+    let lines = render_blocks_to_lines(&blocks, &default_theme(), 20, Verbosity::Verbose);
 
     assert_eq!(trimmed_line_texts(&lines), ["⏺ safeunsafe"]);
 }
@@ -236,7 +236,7 @@ fn thinking_history_renders_plus_marker_and_title() {
         })],
     };
 
-    let lines = render_blocks_to_lines(&blocks, &default_theme(), 40);
+    let lines = render_blocks_to_lines(&blocks, &default_theme(), 40, Verbosity::Verbose);
 
     assert_eq!(
         trimmed_line_texts(&lines),
@@ -283,7 +283,7 @@ fn tool_bodies_longer_than_five_lines_render_hidden_line_marker() {
         })],
     };
 
-    let lines = render_blocks_to_lines(&blocks, &default_theme(), 40);
+    let lines = render_blocks_to_lines(&blocks, &default_theme(), 40, Verbosity::Verbose);
 
     assert_eq!(
         trimmed_line_texts(&lines),
@@ -311,7 +311,7 @@ fn thinking_history_wraps_long_title() {
         })],
     };
 
-    let lines = render_blocks_to_lines(&blocks, &default_theme(), 40);
+    let lines = render_blocks_to_lines(&blocks, &default_theme(), 40, Verbosity::Verbose);
 
     assert_eq!(
         trimmed_line_texts(&lines),
@@ -337,7 +337,7 @@ fn user_blocks_and_answer_blocks_do_not_truncate() {
         ],
     };
 
-    let lines = render_blocks_to_lines(&blocks, &default_theme(), 20);
+    let lines = render_blocks_to_lines(&blocks, &default_theme(), 20, Verbosity::Verbose);
     let texts = trimmed_line_texts(&lines);
 
     assert!(texts.iter().any(|line| line.starts_with("> six")));
