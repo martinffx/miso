@@ -19,3 +19,15 @@ Decisions adopted by the Resolver during `/spec-loop` execution. Review each in 
 - **Answer:** Add `src/agent/auto_approval.rs`, `src/agent/auto_approval/reviews.rs`, and `src/agent/types/session_deciders.rs` to T6's owned files and remove all 20 temporary `#[cfg_attr(not(test), expect(dead_code, ...))]` / `#[expect(unused_imports, ...)]` attributes that T6's wiring into `agent_loop` and `review_outcomes` now satisfies (`auto_approval.rs`: 10 attributes; `auto_approval/reviews.rs`: 9 attributes; `session_deciders.rs`: 1 attribute on `Session::set_auto_approval`).
 - **Why:** Wiring `Reviews`, `ReviewResolver`, `Ruling`, and `Session::set_auto_approval` into non-test builds triggers `unfulfilled_lint_expectations` under `make lint` (`clippy -D warnings`) on both default and `--no-default-features` builds.
 - **Source:** Loop batch 2
+
+## T7: Exhaustive `Action` match in `src/ui/store/agent/replies.rs`
+
+- **Answer:** Add `src/ui/store/agent/replies.rs` to T7's owned files with only the minimal compile fix in `outcome_bearing` (`replies.rs:70-84`): add `| Action::SetAutoApproval(_)` to the `=> false` arm (lines 77–82). Keep UI refusal watching and notice display (`Watched`, `Settled`, `steps.rs`) in T9.
+- **Why:** `outcome_bearing` (`src/ui/store/agent/replies.rs:70-84`) matches `Action` exhaustively without a wildcard, so adding `Action::SetAutoApproval(bool)` fails to compile without updating it; `send_request` (`replies.rs:161-167`) already falls back via `_ => Watched::Nothing`.
+- **Source:** Loop batch 2
+
+## T7 (part 2): Split T7 loop tests into `tests/auto_approval_actions.rs`
+
+- **Answer:** Add `src/agent/agent_loop/tests.rs` (modify: declare `mod auto_approval_actions;`) and `src/agent/agent_loop/tests/auto_approval_actions.rs` (create) to T7's owned files. Keep `AutoFixture` and shared helpers in `src/agent/agent_loop/tests/auto_approval.rs` (976 lines, staying <= 1000) with `pub(super)` visibility (including all `FixtureOptions` fields) and put the 4 `SetAutoApproval` loop tests in `src/agent/agent_loop/tests/auto_approval_actions.rs`.
+- **Why:** `src/agent/agent_loop/tests/auto_approval.rs` is 976 lines (`scripts/check-file-size.sh` hard limit 1000), so adding 4 loop tests directly would break `make lint`. Sibling flat modules under `src/agent/agent_loop/tests/` sharing `pub(super)` helpers match `tests/request_replies.rs` / `tests/refusals.rs`.
+- **Source:** Loop batch 2

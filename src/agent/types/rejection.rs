@@ -47,6 +47,8 @@ pub enum Rejection {
     QuestionFailed(String),
     #[error("no Session with that id is owned here")]
     UnknownSession,
+    #[error("{0}")]
+    AutoApprovalUnavailable(String),
 }
 
 impl From<crate::agent::protocol::SubmissionError> for Rejection {

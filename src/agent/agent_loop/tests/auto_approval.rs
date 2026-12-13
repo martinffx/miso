@@ -30,17 +30,17 @@ use uuid::Uuid;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(3);
 
-async fn within<F: std::future::Future>(label: &str, fut: F) -> F::Output {
+pub(super) async fn within<F: std::future::Future>(label: &str, fut: F) -> F::Output {
     tokio::time::timeout(TEST_TIMEOUT, fut)
         .await
         .unwrap_or_else(|_| panic!("timed out waiting for {label}"))
 }
 
-fn model_id(raw: &str) -> ModelId {
+pub(super) fn model_id(raw: &str) -> ModelId {
     raw.parse().expect("valid test model id")
 }
 
-fn gated_shell_request(command: &str) -> ApprovalRequest {
+pub(super) fn gated_shell_request(command: &str) -> ApprovalRequest {
     ApprovalRequest {
         title: "Run shell command".into(),
         details: json!({
@@ -56,14 +56,14 @@ fn gated_shell_request(command: &str) -> ApprovalRequest {
     }
 }
 
-fn ruling_action(json: &str) -> DecisionAction {
+pub(super) fn ruling_action(json: &str) -> DecisionAction {
     DecisionAction::Events(vec![
         ProviderEvent::TextDelta(json.to_owned()),
         done_event(),
     ])
 }
 
-fn channel_decision() -> (
+pub(super) fn channel_decision() -> (
     Arc<ScriptedCallProvider>,
     mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>,
 ) {
@@ -76,7 +76,7 @@ fn channel_decision() -> (
     )
 }
 
-fn stall_decision() -> (
+pub(super) fn stall_decision() -> (
     Arc<ScriptedCallProvider>,
     oneshot::Receiver<()>,
     oneshot::Receiver<()>,
@@ -93,17 +93,17 @@ fn stall_decision() -> (
 }
 
 #[inline]
-fn done_event() -> ProviderEvent {
+pub(super) fn done_event() -> ProviderEvent {
     ProviderEvent::Done {
         stop_reason: StopReason::EndTurn,
     }
 }
 
-fn send_done(call: &mpsc::UnboundedSender<ProviderEvent>) {
+pub(super) fn send_done(call: &mpsc::UnboundedSender<ProviderEvent>) {
     call.send(done_event()).unwrap();
 }
 
-enum DecisionAction {
+pub(super) enum DecisionAction {
     Events(Vec<ProviderEvent>),
     StallUntilDrop {
         entered: oneshot::Sender<()>,
@@ -124,14 +124,14 @@ impl Drop for DropSignal {
 /// Test provider usable as both the main provider and scripted decision-model provider, recording
 /// every `PromptProjection` it receives.
 #[derive(Clone)]
-struct ScriptedCallProvider {
+pub(super) struct ScriptedCallProvider {
     actions: Arc<Mutex<VecDeque<DecisionAction>>>,
     projections: Arc<Mutex<Vec<crate::agent::projection::PromptProjection>>>,
     main_calls: Option<mpsc::UnboundedSender<mpsc::UnboundedSender<ProviderEvent>>>,
 }
 
 impl ScriptedCallProvider {
-    fn channel(tx: mpsc::UnboundedSender<mpsc::UnboundedSender<ProviderEvent>>) -> Self {
+    pub(super) fn channel(tx: mpsc::UnboundedSender<mpsc::UnboundedSender<ProviderEvent>>) -> Self {
         Self {
             actions: Arc::default(),
             projections: Arc::default(),
@@ -139,7 +139,7 @@ impl ScriptedCallProvider {
         }
     }
 
-    fn scripted(actions: Vec<DecisionAction>) -> Self {
+    pub(super) fn scripted(actions: Vec<DecisionAction>) -> Self {
         Self {
             actions: Arc::new(Mutex::new(actions.into())),
             projections: Arc::default(),
@@ -147,7 +147,7 @@ impl ScriptedCallProvider {
         }
     }
 
-    fn projections(&self) -> Vec<crate::agent::projection::PromptProjection> {
+    pub(super) fn projections(&self) -> Vec<crate::agent::projection::PromptProjection> {
         self.projections.lock().unwrap().clone()
     }
 }
@@ -195,29 +195,29 @@ impl Provider for ScriptedCallProvider {
     }
 }
 
-struct AutoFixture {
+pub(super) struct AutoFixture {
     _dir: tempfile::TempDir,
     store: SessionStore,
-    view: SessionView,
+    pub(super) view: SessionView,
     flush: FlushHandle,
-    commands: mpsc::UnboundedSender<Command>,
+    pub(super) commands: mpsc::UnboundedSender<Command>,
     run: JoinHandle<Result<Session, AgentError>>,
-    config_owner: ConfigOwner,
-    auto_handle: AutoApproval<ScriptedCallProvider>,
-    main_provider: ScriptedCallProvider,
-    main_calls: mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>,
+    pub(super) config_owner: ConfigOwner,
+    pub(super) auto_handle: AutoApproval<ScriptedCallProvider>,
+    pub(super) main_provider: ScriptedCallProvider,
+    pub(super) main_calls: mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>,
     #[cfg(feature = "daemon")]
     seats_tx: Option<watch::Sender<usize>>,
 }
 
-struct FixtureOptions {
-    initial_auto: bool,
-    saved_auto: bool,
-    decision_model: Option<ModelId>,
-    has_credentials: bool,
-    with_rules: bool,
+pub(super) struct FixtureOptions {
+    pub(super) initial_auto: bool,
+    pub(super) saved_auto: bool,
+    pub(super) decision_model: Option<ModelId>,
+    pub(super) has_credentials: bool,
+    pub(super) with_rules: bool,
     #[cfg(feature = "daemon")]
-    initial_seats: Option<usize>,
+    pub(super) initial_seats: Option<usize>,
 }
 
 impl Default for FixtureOptions {
@@ -235,7 +235,7 @@ impl Default for FixtureOptions {
 }
 
 impl AutoFixture {
-    fn start(
+    pub(super) fn start(
         opts: FixtureOptions,
         decision_provider: Arc<ScriptedCallProvider>,
         tools: Vec<Arc<dyn Tool>>,
@@ -328,7 +328,7 @@ impl AutoFixture {
         }
     }
 
-    fn request(&self, action: Action) -> oneshot::Receiver<Reply> {
+    pub(super) fn request(&self, action: Action) -> oneshot::Receiver<Reply> {
         let session_id = self.view.observe().id();
         let (reply, rx) = crate::agent::protocol::ReplySender::channel();
         self.commands
@@ -342,23 +342,23 @@ impl AutoFixture {
         rx
     }
 
-    fn send(&self, action: Action) {
+    pub(super) fn send(&self, action: Action) {
         drop(self.request(action));
     }
 
-    async fn session_until(&mut self, pred: impl FnMut(&Session) -> bool) -> Session {
+    pub(super) async fn session_until(&mut self, pred: impl FnMut(&Session) -> bool) -> Session {
         let held = within("published Session", self.view.wait_for(pred)).await;
         assert!(held, "view closed before expected state");
         self.view.observe()
     }
 
-    async fn next_main_call(&mut self) -> mpsc::UnboundedSender<ProviderEvent> {
+    pub(super) async fn next_main_call(&mut self) -> mpsc::UnboundedSender<ProviderEvent> {
         within("main provider call", self.main_calls.recv())
             .await
             .expect("main provider channel open")
     }
 
-    async fn submit_shell(
+    pub(super) async fn submit_shell(
         &mut self,
         prompt: &str,
         item_id: &str,
@@ -387,12 +387,12 @@ impl AutoFixture {
         call
     }
 
-    async fn record(&self, id: Uuid) -> Session {
+    pub(super) async fn record(&self, id: Uuid) -> Session {
         within("flush", self.flush.flush()).await.unwrap();
         self.store.read(id).expect("stored session").session
     }
 
-    async fn assert_logged_contains(&self, id: Uuid, fragment: &str) -> Session {
+    pub(super) async fn assert_logged_contains(&self, id: Uuid, fragment: &str) -> Session {
         let recorded = self.record(id).await;
         let serialized = serde_json::to_string(provider_tool(&recorded, "shell").unwrap()).unwrap();
         assert!(
@@ -402,7 +402,7 @@ impl AutoFixture {
         recorded
     }
 
-    async fn finish_and_assert_log(&mut self, fragment: &str) -> Session {
+    pub(super) async fn finish_and_assert_log(&mut self, fragment: &str) -> Session {
         let cont = self.next_main_call().await;
         send_done(&cont);
         let done = self
@@ -413,7 +413,7 @@ impl AutoFixture {
         self.assert_logged_contains(done.id(), fragment).await
     }
 
-    async fn clear_and_wait(&mut self) -> Session {
+    pub(super) async fn clear_and_wait(&mut self) -> Session {
         let old_id = self.view.observe().id();
         self.send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
@@ -422,7 +422,7 @@ impl AutoFixture {
         self.session_until(|s| s.id() != old_id).await
     }
 
-    async fn shutdown(self) -> Session {
+    pub(super) async fn shutdown(self) -> Session {
         let _ = self.commands.send(Command::Shutdown);
         within("loop shutdown", self.run)
             .await
@@ -965,5 +965,12 @@ fn host_start_root_initializes_auto_approval_and_writes_no_log_for_empty_session
     if std::env::var("OPENROUTER_API_KEY").is_err() {
         let root_missing_creds = start_with(tmp.path().join("empty_auth.json"), or_model);
         assert!(!root_missing_creds.live_session.session().auto_approval());
+        let err = root_missing_creds
+            .live_session
+            .session()
+            .live()
+            .error()
+            .expect("missing decision_model credentials should emit LiveChange::Error");
+        assert!(matches!(&**err, AgentError::Config(msg) if msg.contains("OPENROUTER_API_KEY")));
     }
 }
