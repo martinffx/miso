@@ -33,7 +33,6 @@ use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
 use crate::tool::{Scheduler, ToolRegistry};
-pub(crate) use active_choice::provider_has_credentials;
 use active_choice::{ActiveChoice, Change, ProviderSwitch, SwitchWait};
 use child_run::ChildRun;
 #[cfg(test)]
@@ -42,7 +41,7 @@ pub(crate) use child_run::child_task_with_handoff;
 use config_saves::SaveQueue;
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
-pub(crate) use review_outcomes::{AutoApproval, ChildAutoApproval, provider_credential_status};
+pub(crate) use review_outcomes::{AutoApproval, ChildAutoApproval, initial_auto_approval};
 pub(crate) use root_close::RootClose;
 #[cfg(test)]
 use root_subagents::forward_child_event;
@@ -708,8 +707,12 @@ async fn begin_fresh_session<P>(
     live.resume_request(suspended);
     // Beginning the new Session settles the request, so its outcome is recorded first.
     live.record_outcome(Outcome::NewSession { session_id: None });
-    let initial_auto = auto_approval.is_some_and(|auto| auto.initial_for_live(live));
+    let (initial_auto, auto_error) =
+        auto_approval.map_or((false, None), |auto| auto.initial_for_live(live));
     live.begin_new(settings.clone(), initial_auto).await;
+    if let Some(error) = auto_error {
+        send_error(live, error);
+    }
     if let Some(toggle) = auto_approval_toggle {
         toggle.send_replace(live.session().auto_approval());
     }

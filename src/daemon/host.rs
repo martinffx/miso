@@ -14,8 +14,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent::agent_loop::RootClose;
 use crate::agent::agent_loop::{
-    LoopConfig, LoopWiring, agent_task_with_subagents, provider_credential_status,
-    provider_has_credentials,
+    LoopConfig, LoopWiring, agent_task_with_subagents, initial_auto_approval,
 };
 use crate::agent::config_owner::{ConfigFollow, ConfigOwner};
 use crate::agent::live_session::{LiveSession, StartupSession};
@@ -23,7 +22,6 @@ use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
-use crate::auth::CredentialStatus;
 use crate::config::{Config, ConfigState, ToolLimits};
 use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;
@@ -133,29 +131,11 @@ impl Host {
         initial.replace_settings(settings.clone());
         let config_state = config.current();
         if target.session == StartupSession::New {
-            let auto_approval = match (
-                config_state.saved.auto_approval,
-                config_state.saved.decision_model.as_ref(),
-            ) {
-                (true, Some(model)) => {
-                    if provider_has_credentials(&self.auth_path, model.provider()) {
-                        true
-                    } else {
-                        let reason =
-                            match provider_credential_status(&self.auth_path, model.provider()) {
-                                CredentialStatus::Missing { hint } => hint,
-                                CredentialStatus::Available => {
-                                    "decision_model provider credentials are unavailable".to_owned()
-                                }
-                            };
-                        initial.emit(LiveChange::Error(Some(AgentError::Config(format!(
-                            "auto_approval disabled: {reason}"
-                        )))));
-                        false
-                    }
-                }
-                _ => false,
-            };
+            let (auto_approval, error) =
+                initial_auto_approval(&config_state.saved, &self.auth_path);
+            if let Some(error) = error {
+                initial.emit(LiveChange::Error(Some(error)));
+            }
             let _ = initial.apply_decider(|s| s.set_auto_approval(auto_approval));
         }
         initial.emit(LiveChange::Config(config_state.clone()));
