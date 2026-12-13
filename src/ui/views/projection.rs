@@ -12,7 +12,7 @@ pub(crate) use commit::{
 pub(crate) use render::{split_and_wrap_lines, truncate_to_display_width};
 
 #[cfg(test)]
-pub(crate) use commit::render_session_lines_with_style;
+pub(crate) use commit::render_session_lines_with_verbosity;
 
 #[cfg(test)]
 mod tests;

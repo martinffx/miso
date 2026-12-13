@@ -7,9 +7,9 @@ use crate::agent::protocol::ProviderStatus;
 use crate::config::SpinnerVerbs;
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
-use crate::ui::views::StreamSection;
 use crate::ui::views::agent_header::TickReprojectionMemo;
 use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
+use crate::ui::views::{StreamSection, Verbosity};
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use std::time::Instant;
@@ -78,6 +78,8 @@ pub(crate) struct UiState {
     /// The Checklist shows every todo, scrolled, instead of the compact few. The root layout
     /// needs it to size the Checklist, so it lives here; the scroll is the Checklist's own.
     pub checklist_expanded: bool,
+    /// Whether ItemCards and Delegated Results show their bodies; Quiet until toggled.
+    pub verbosity: Verbosity,
     /// The animation phase of the current frame, written once at the start of each frame; 0
     /// before the first.
     pub phase: usize,
@@ -121,6 +123,7 @@ impl Default for UiState {
         Self {
             size: FALLBACK_TERMINAL_SIZE,
             checklist_expanded: false,
+            verbosity: Verbosity::default(),
             phase: 0,
             now: DateTime::UNIX_EPOCH,
             // Only config defaults to verbs on, so a UI that was told nothing says `working...`.
@@ -149,6 +152,8 @@ pub(crate) enum UiAction {
     Resized(u16, u16),
     /// Ctrl-T: expand a compact Checklist or collapse an expanded one.
     ToggleChecklist,
+    /// Ctrl-O: Verbose Mode on if it was off, off if it was on.
+    ToggleVerbosity,
     /// The Checklist goes back to compact (a new Session, no todos, or a permission prompt).
     CollapseChecklist,
     /// A frame began in this animation phase, at this wall-clock time.
@@ -206,6 +211,13 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             state.checklist_scroll = state.checklist_scroll.to_top();
             state
         }
+        UiAction::ToggleVerbosity => UiState {
+            verbosity: match state.verbosity {
+                Verbosity::Quiet => Verbosity::Verbose,
+                Verbosity::Verbose => Verbosity::Quiet,
+            },
+            ..state
+        },
         UiAction::CollapseChecklist => {
             let mut state = state;
             state.checklist_expanded = false;
@@ -334,6 +346,11 @@ pub(crate) fn quit(state: &UiState) -> bool {
 /// Selector: whether the Checklist is expanded.
 pub(crate) fn checklist_expanded(state: &UiState) -> bool {
     state.checklist_expanded
+}
+
+/// Selector: whether ItemCards and Delegated Results show their bodies.
+pub(crate) fn verbosity(state: &UiState) -> Verbosity {
+    state.verbosity
 }
 
 /// Selector: the active theme, name and colours.

@@ -1,6 +1,6 @@
 use crate::ui::realm::agents::{InspectorMsg, InspectorState, inspector_props, sibling};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{UiAction, inspected, phase, terminal_size, theme};
+use crate::ui::store::ui::{UiAction, inspected, phase, terminal_size, theme, verbosity};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::InspectorView;
 use tuirealm::command::{Cmd, CmdResult};
@@ -87,12 +87,24 @@ fn scroll_msg(key: Key) -> Option<InspectorMsg> {
 impl Component for AgentInspector {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
         self.follow_viewed();
-        let (tick, (width, _), theme) = {
+        let (tick, (width, _), theme, verbosity) = {
             let ui = self.ui.borrow();
-            (ui.select(phase), ui.select(terminal_size), ui.select(theme))
+            (
+                ui.select(phase),
+                ui.select(terminal_size),
+                ui.select(theme),
+                ui.select(verbosity),
+            )
         };
         let viewed = self.ui.borrow().select(inspected);
-        let props = inspector_props(self.agent.borrow().state(), viewed, width, tick, &theme);
+        let props = inspector_props(
+            self.agent.borrow().state(),
+            viewed,
+            width,
+            tick,
+            &theme,
+            verbosity,
+        );
         let view = &mut self.view;
         if let Some(props) = props {
             view.apply_props(props);

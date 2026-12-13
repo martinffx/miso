@@ -26,6 +26,7 @@ pub(crate) struct InspectorProps {
     /// tick only when it has a running reasoning item.
     pub tick: usize,
     pub theme: UiTheme,
+    pub verbosity: Verbosity,
 }
 
 impl Same for InspectorProps {
@@ -40,6 +41,7 @@ impl Same for InspectorProps {
             && self.width == other.width
             && self.tick == other.tick
             && self.theme == other.theme
+            && self.verbosity == other.verbosity
     }
 }
 
@@ -49,7 +51,7 @@ pub(crate) struct InspectorView {
     error: Option<Line<'static>>,
     rendered: Option<Arc<RenderedSession>>,
     /// What `rendered` was projected from.
-    projected: Option<(Session, u16, usize)>,
+    projected: Option<(Session, u16, usize, Verbosity)>,
     turns: TurnRenderCache,
     theme: UiTheme,
     /// The props `update` last absorbed, so equal props skip it.
@@ -127,12 +129,13 @@ impl InspectorView {
         } else {
             0
         };
-        let unchanged = self
-            .projected
-            .as_ref()
-            .is_some_and(|(session, width, last_tick)| {
-                session.same(child) && (*width, *last_tick) == (props.width, tick)
-            });
+        let unchanged =
+            self.projected
+                .as_ref()
+                .is_some_and(|(session, width, last_tick, verbosity)| {
+                    session.same(child)
+                        && (*width, *last_tick, *verbosity) == (props.width, tick, props.verbosity)
+                });
         if !unchanged {
             self.rendered = Some(Arc::new(render_session_cached(
                 child,
@@ -140,14 +143,13 @@ impl InspectorView {
                     theme: &props.theme,
                     width: props.width,
                     thinking_tick: tick,
-                    // T3 wires the real Verbosity.
-                    verbosity: Verbosity::Verbose,
+                    verbosity: props.verbosity,
                 },
                 &tool_progress_output(child),
                 true,
                 &mut self.turns,
             )));
-            self.projected = Some((child.clone(), props.width, tick));
+            self.projected = Some((child.clone(), props.width, tick, props.verbosity));
         }
     }
 
@@ -220,6 +222,7 @@ mod tests {
             width: 40,
             tick: 0,
             theme: UiTheme::default(),
+            verbosity: Verbosity::Verbose,
         }
     }
 

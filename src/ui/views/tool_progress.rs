@@ -49,7 +49,7 @@ mod tests {
     };
     use crate::tool::context::ToolProgress;
     use crate::ui::theme::UiTheme;
-    use crate::ui::views::projection::RenderedSession;
+    use crate::ui::views::projection::{RenderedSession, Verbosity};
     use crate::ui::views::{
         AgentBlocksProps, AgentBlocksView, InspectorProps, InspectorView, StreamSection,
         stream_section::SyncInputs,
@@ -126,6 +126,7 @@ mod tests {
                 theme: &theme,
                 width: 60,
                 thinking_tick: 0,
+                verbosity: Verbosity::Verbose,
             },
             |_| Ok(()),
         );
@@ -155,6 +156,7 @@ mod tests {
             width: 60,
             tick: 0,
             theme: UiTheme::default(),
+            verbosity: Verbosity::Verbose,
         });
         rendered_text(&view.rendered_for_test().unwrap())
     }

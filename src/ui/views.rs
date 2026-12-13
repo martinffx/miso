@@ -28,6 +28,7 @@ pub(crate) use permissions::lines as permissions_lines;
 pub(crate) use permissions::{
     PermissionsData, PermissionsProps, PermissionsSources, PermissionsView,
 };
+pub(crate) use projection::Verbosity;
 pub(crate) use status_bar::StatusBarProps;
 pub(crate) use stream_section::{StreamProps, StreamSection, SyncInputs};
 #[cfg(test)]

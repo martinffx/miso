@@ -87,6 +87,14 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
     assert_eq!(history.matches("brand new").count(), 1, "{history}");
 }
 
+/// This file characterises scrollback with the longest output, so its models run in Verbose
+/// Mode; `verbose_mode.rs` covers Quiet and a toggle in the middle of a run.
+fn scrollback_model(width: u16) -> Runtime<FakeTerminal> {
+    let mut model = super::fixtures::scrollback_model(width);
+    show_verbose(&mut model);
+    model
+}
+
 fn completed_child_of(root: &Session, response: &str) -> Session {
     // A one-character name and label: the result header truncates its label to
     // the width, and scrollback comparisons across widths must not see that.
@@ -115,6 +123,7 @@ fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_or
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
+    show_verbose(&mut model);
     let mut root = Session::new();
     root.turns_mut_for_test().push(user_turn("first question"));
     root.turns_mut_for_test()
@@ -168,6 +177,7 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
         RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
+    show_verbose(&mut model);
     let mut root = Session::new();
     root.turns_mut_for_test().push(user_turn("ask q1"));
     root.turns_mut_for_test()

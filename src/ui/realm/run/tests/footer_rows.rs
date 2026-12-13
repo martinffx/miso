@@ -36,6 +36,7 @@ fn footer_kept(before: &FooterContent, now: &FooterContent) -> (bool, bool, bool
 fn a_tool_progress_publish_leaves_the_status_and_mode_rows_unchanged() {
     let tool_id = uuid::Uuid::new_v4();
     let mut model = test_model();
+    show_verbose(&mut model);
     let mut session = Session::default();
     crate::agent::types::apply_model(&mut session, "openai/gpt-6.1-sol".parse().unwrap());
     model.publish(session_with_tool(&session, "shell", tool_id, true));

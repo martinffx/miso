@@ -15,6 +15,7 @@ fn live_shell_output_renders_while_the_tool_is_running_and_disappears_when_it_se
     let tool_id = uuid::Uuid::new_v4();
     let base = Session::default();
     let mut model = test_model();
+    show_verbose(&mut model);
     model.publish(session_with_tool(&base, "shell", tool_id, true));
 
     model.update_published(|session| {

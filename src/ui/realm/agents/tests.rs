@@ -6,7 +6,7 @@ use crate::ui::realm::components::agent_blocks::agent_blocks_props;
 use crate::ui::store::test_support::{
     LiveFixture, child_with_outcome, deliver, publish_child, with_outcome,
 };
-use crate::ui::store::ui::inspected;
+use crate::ui::store::ui::{inspected, verbosity};
 use crate::ui::views::{AgentBlocksView, InspectorView};
 use ratatui::text::Line;
 use std::sync::Arc;
@@ -72,6 +72,7 @@ impl World {
             80,
             tick,
             &UiTheme::default(),
+            self.ui.borrow().select(verbosity),
         )
     }
 }
