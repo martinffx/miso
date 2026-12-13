@@ -10,8 +10,8 @@ use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 /// compare equal when they mean the same press.
 ///
 /// Shift is dropped on characters and on BackTab, and a character under Ctrl or Alt is
-/// lowercased: `ctrl+B`, `ctrl+shift+b` and `ctrl+b` are one chord, and `?` is the same with or
-/// without Shift.
+/// lowercased: a `ctrl+shift+b` key event and `ctrl+b` are one chord, and `?` is the same with
+/// or without Shift. Config may not spell Shift on a character (`shift+m` is an error).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Chord {
     key: Key,
@@ -22,11 +22,25 @@ pub struct Chord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseChordError {
     text: String,
+    reason: Reason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reason {
+    UnknownKey,
+    ShiftOnChar,
 }
 
 impl fmt::Display for ParseChordError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "unknown key {:?}", self.text)
+        match self.reason {
+            Reason::UnknownKey => write!(f, "unknown key {:?}", self.text),
+            Reason::ShiftOnChar => write!(
+                f,
+                "{:?}: shift cannot modify a character; use the character",
+                self.text
+            ),
+        }
     }
 }
 
@@ -76,6 +90,10 @@ impl Chord {
         Self { key, modifiers }
     }
 
+    pub(super) fn is_esc(self) -> bool {
+        self.key == Key::Esc
+    }
+
     /// The chord a modified press falls back to when it has no binding of its own: the bare
     /// key. `None` for a bare key, and for keys that never fall back (Enter, characters, ...).
     pub fn fallback(self) -> Option<Chord> {
@@ -105,8 +123,9 @@ impl FromStr for Chord {
     type Err = ParseChordError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let err = || ParseChordError {
+        let err = |reason| ParseChordError {
             text: text.to_owned(),
+            reason,
         };
         let mut rest = text;
         let mut modifiers = KeyModifiers::NONE;
@@ -120,7 +139,10 @@ impl FromStr for Chord {
             }
             break;
         }
-        let key = parse_key(rest).ok_or_else(err)?;
+        let key = parse_key(rest).ok_or_else(|| err(Reason::UnknownKey))?;
+        if matches!(key, Key::Char(_)) && modifiers.contains(KeyModifiers::SHIFT) {
+            return Err(err(Reason::ShiftOnChar));
+        }
         Ok(Self::new(key, modifiers))
     }
 }
@@ -279,6 +301,19 @@ mod tests {
             "ctl+m".parse::<Chord>().unwrap_err().to_string(),
             r#"unknown key "ctl+m""#
         );
+    }
+
+    #[test]
+    fn shift_on_a_character_is_rejected_in_config() {
+        for text in ["shift+m", "ctrl+shift+b", "alt+shift+x", "shift+?"] {
+            assert_eq!(
+                text.parse::<Chord>().unwrap_err().to_string(),
+                format!("{text:?}: shift cannot modify a character; use the character")
+            );
+        }
+        for text in ["shift+tab", "shift+enter", "shift+home", "ctrl+shift+left"] {
+            assert!(text.parse::<Chord>().is_ok(), "{text}");
+        }
     }
 
     #[test]

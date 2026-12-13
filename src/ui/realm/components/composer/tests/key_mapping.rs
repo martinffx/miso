@@ -543,7 +543,7 @@ fn shift_enter_inserts_a_newline_in_the_file_picker_even_when_newline_is_rebound
 #[test]
 fn esc_with_modifiers_cancels_a_pending_sequence_too() {
     let (mut composer, mut rx) = sending_composer();
-    rebind(&composer, &[("command.model", "<leader> esc")]);
+    rebind(&composer, &[("command.model", "<leader> m")]);
     type_text(&mut composer, "hi");
     composer.on(&ctrl_key(Key::Char('x')));
     assert!(pending_chords(&composer).is_some());

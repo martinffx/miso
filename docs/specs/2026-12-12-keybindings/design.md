@@ -36,9 +36,12 @@
   - Given a valid binding, when I press it in the Composer, then its action runs, and the
     action's default keys no longer trigger it.
   - Given `"none"` (or `""`), then the action has no key.
-  - Given an unknown action ID, a malformed key, a sequence longer than leader + 3, two actions
-    on one sequence, or one sequence that is a prefix of another, then config load fails with an
-    error naming the entry.
+  - Given a user entry whose sequence equals, begins or extends a default's, then the default is
+    dropped silently and the entry wins; the action keeps its other defaults.
+  - Given an unknown action ID, a malformed key, `shift+` on a character, `esc` after the first
+    key of a sequence, a sequence that is only the leader, a sequence longer than leader + 3, two
+    user entries on one sequence, or one user sequence that is a prefix of another, then config
+    load fails with an error naming the entry.
 - **US-2** (must): As a user, I want a leader key and nested sequences, so that I can group
   bindings.
   - Given a bound prefix, when I press it, then nothing runs and Miso waits for the next key with
@@ -121,8 +124,10 @@ No dependency on `src/ui`. It uses `tuirealm::event` key types only as plain dat
 - **`chord.rs`**: `Chord` (key + modifiers).
   - Parses `ctrl+x`, `alt+backspace`, `shift+enter`, `esc`, `?`, `comma`, and `<leader>` (inside
     a sequence).
-  - Normalises the way matching does today: a char under Ctrl/Alt matches case-insensitively,
-    and Shift is ignored on chars (so `?` matches with or without Shift). `shift+tab` is BackTab.
+  - Normalises key events the way matching does today: a char under Ctrl/Alt matches
+    case-insensitively, and Shift is ignored on chars (so `?` matches with or without Shift).
+    `shift+tab` is BackTab. Config is stricter: `shift+` on a character (`shift+m`,
+    `ctrl+shift+b`) does not parse; write the character.
   - `Display` renders hints (`Ctrl-X`, `Shift+Tab`).
 - **`action.rs`**: the `Action` enum and one const table of `id ↔ Action ↔ description ↔ default
   keys`.
@@ -242,11 +247,16 @@ leader = "ctrl+x"
 - chord = `(ctrl|alt|shift)+…key`. The keys are `a`–`z`, `0`–`9`, any single punctuation char,
   `comma`, `space`, `enter`, `esc`, `tab`, `backspace`, `delete`, `up`, `down`, `left`, `right`,
   `home`, `end`, `pageup`, `pagedown` and `f1`–`f12`.
-- Values are strings. A user entry replaces that action's defaults entirely.
+- Values are strings. A user entry replaces that action's defaults entirely. A default whose
+  sequence equals, is a prefix of, or extends a user sequence is dropped silently (the user wins);
+  the action keeps its other defaults. `esc` may only be a single-key binding: it cannot follow
+  another key in a sequence (Esc cancels a sequence). The leader chord alone cannot be bound
+  while a leader is set.
 - Errors are `ConfigError::Validation`, one per first failing entry. They cover: unknown action
-  ID; unknown key (`keybinds."command.model": unknown key "ctl+m"`); sequence too long;
-  `"<leader>m" bound to both command.model and command.mode`; `"<leader>t" is a prefix of
-  "<leader>t y"`; `<leader>` used while leader is "none"; `editor.* takes single keys`.
+  ID; unknown key (`keybinds."command.model": unknown key "ctl+m"`); `shift+` on a character
+  (`"shift+m": shift cannot modify a character; use the character`); `esc cancels a sequence`;
+  `"ctrl+x" is the leader`; sequence too long; between two user entries only, `"ctrl+o" bound
+  to both command.model and command.mode` and `"alt+n" is a prefix of "alt+n y"`; `<leader>` used while leader is "none"; `editor.* takes single keys`.
 
 ### Defaults
 

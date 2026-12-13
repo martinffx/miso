@@ -84,7 +84,8 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
 
 Rebind keys in the `[keybinds]` table of `miso.toml`. Commas separate
 alternatives, spaces make a sequence, `"none"` or `""` unbinds, and an entry
-replaces that action's defaults.
+replaces that action's defaults, and wins over any default key it clashes with.
+Shift cannot modify a character (write `ctrl+b`, not `ctrl+shift+b`).
 
 ```toml
 [keybinds]
