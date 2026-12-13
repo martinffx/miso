@@ -1,5 +1,9 @@
 //! Pure automated-review core: request extraction, ruling parsing, and rubric projection.
 
+mod reviews;
+#[expect(unused_imports, reason = "wired into the agent loop in T6")]
+pub(crate) use reviews::*;
+
 use serde::Deserialize;
 use serde_json::Value;
 
