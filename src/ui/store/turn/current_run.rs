@@ -85,6 +85,18 @@ mod tests {
         (Turn::Assistant(turn), id)
     }
 
+    /// A finished Assistant Turn that started at `started` and ended at `ended`, as the loop
+    /// dates one.
+    fn finished(
+        status: TurnStatus,
+        started: chrono::DateTime<chrono::Utc>,
+        ended: chrono::DateTime<chrono::Utc>,
+    ) -> Turn {
+        let mut turn = crate::agent::types::AssistantTurn::for_test(status, ended, vec![]);
+        turn.set_started_at_for_test(started);
+        Turn::Assistant(turn)
+    }
+
     #[test]
     fn no_turns_and_a_finished_or_interrupted_run_have_no_current_run() {
         assert_eq!(SessionTurn::of(&Session::default()).current, None);
@@ -266,15 +278,17 @@ mod tests {
             })
         );
     }
+
     #[test]
     fn an_answered_steer_keeps_the_run_whichever_way_the_turn_ended() {
         for status in [TurnStatus::Interrupted, TurnStatus::Finalized] {
             let (first, first_id) = user(at(0), UserTurnStatus::Done);
-            let (answering, answering_id) = assistant(TurnStatus::Streaming, at(3));
+            // The steer starts after the finished turn started and before it ended.
+            let (answering, answering_id) = assistant(TurnStatus::Streaming, at(4));
             let session = session_of(vec![
                 first,
-                assistant(status, at(2)).0,
-                user(at(1), UserTurnStatus::Done).0,
+                finished(status, at(1), at(3)),
+                user(at(2), UserTurnStatus::Done).0,
                 answering,
             ]);
             assert_eq!(
@@ -291,11 +305,12 @@ mod tests {
 
     #[test]
     fn a_submission_after_a_finished_turn_starts_a_new_run_at_that_turn() {
-        let (later, later_id) = user(at(5), UserTurnStatus::Done);
-        let (answering, answering_id) = assistant(TurnStatus::Streaming, at(6));
+        // Submitted the instant the turn ended: not queued during it.
+        let (later, later_id) = user(at(3), UserTurnStatus::Done);
+        let (answering, answering_id) = assistant(TurnStatus::Streaming, at(4));
         let session = session_of(vec![
             user(at(0), UserTurnStatus::Done).0,
-            assistant(TurnStatus::Finalized, at(2)).0,
+            finished(TurnStatus::Finalized, at(1), at(3)),
             later,
             answering,
         ]);
@@ -303,7 +318,7 @@ mod tests {
             SessionTurn::of(&session).current,
             Some(CurrentRun {
                 first: later_id,
-                started_at: at(5),
+                started_at: at(3),
                 assistant: Some(answering_id)
             })
         );
