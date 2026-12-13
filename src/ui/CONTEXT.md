@@ -93,11 +93,11 @@ The full-width rendered session block used to present a User Turn inside the Str
 _Avoid_: Bubble when the terminal rendering is not box-shaped.
 
 **ItemCard**:
-The rendered session grouping for one durable assistant Item. It always shows its header line; its body shows only in Verbose Mode.
+The rendered session grouping for one durable assistant Item. It always shows its header line; its body shows only in Verbose Mode. In Quiet, a run of identical calls shows as one line with a count.
 _Avoid_: Event card, because Event refers to a live runtime signal.
 
 **Verbose Mode**:
-The run-wide UI state in which each ItemCard and Delegated Result shows its body under its header line. Quiet, the default, shows only the header line. Ctrl+O toggles it for the rest of the run, and lines already in Native Scrollback keep the mode they were drawn in.
+The run-wide UI state in which each ItemCard and Delegated Result shows its body under its header line. Quiet, the default, shows only the header line, and a run of identical calls shows as one line with a count. Ctrl+O toggles it for the rest of the run, and lines already in Native Scrollback keep the mode they were drawn in.
 _Avoid_: Debug mode, expanded mode (Expanded belongs to the Checklist).
 
 **ItemKind**:

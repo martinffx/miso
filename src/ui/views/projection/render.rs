@@ -1,6 +1,6 @@
 use super::block::{
     AnswerBlock, BadgeTone, ItemCard, ItemKind, PreBlock, RenderBlock, RenderedBlocks,
-    RenderedContentBlock, RenderedLine, RenderedPreLineKind, UserBlock, Verbosity,
+    RenderedContentBlock, RenderedLine, RenderedPreLineKind, Repeat, UserBlock, Verbosity,
 };
 use crate::ui::theme::UiTheme;
 use crate::ui::views::text::{sanitize_terminal_text, wrap_words};
@@ -97,16 +97,20 @@ fn render_item_card(
         return render_thinking_card(card, theme, width);
     }
 
+    // Quiet Mode draws a run of identical calls as its last card alone.
+    let (tone, run_count) = match (&card.repeat, verbosity) {
+        (Repeat::Folded, Verbosity::Quiet) => return Vec::new(),
+        (Repeat::Last { count, tone }, Verbosity::Quiet) => (Some(*tone), Some(*count)),
+        _ => (card.badge.as_ref().map(|badge| badge.tone), None),
+    };
     let mut lines = Vec::new();
     let summary = card
         .summary
         .as_deref()
         .and_then(summarize_tool_input)
         .unwrap_or_default();
-    let marker_style = card
-        .badge
-        .as_ref()
-        .map(|badge| badge_style(badge.tone, theme))
+    let marker_style = tone
+        .map(|tone| badge_style(tone, theme))
         .unwrap_or(theme.item_card_prefix);
     let mut header = vec![Span::styled("⏺", marker_style), Span::raw(" ")];
     header.push(Span::styled(
@@ -117,6 +121,9 @@ fn render_item_card(
         header.push(Span::styled("(", theme.item_card_body));
         header.push(Span::styled(summary, theme.item_card_body));
         header.push(Span::styled(")", theme.item_card_body));
+    }
+    if let Some(count) = run_count {
+        header.push(Span::styled(format!(" ×{count}"), theme.item_card_body));
     }
 
     let mut header_line = Line::from(header);

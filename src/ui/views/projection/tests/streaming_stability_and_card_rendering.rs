@@ -65,6 +65,7 @@ fn item_card_headers_contain_kind_summary_and_badge_text() {
             summary: Some("cargo test".to_string()),
             badge: Some(BadgeRender::new("completed", BadgeTone::Ok)),
             body: Vec::new(),
+            repeat: Repeat::Single,
         })],
     };
     let theme = default_theme();
@@ -88,6 +89,7 @@ fn item_card_bodies_are_indented() {
             body: vec![RenderedContentBlock::Paragraph(ParagraphBlock {
                 text: "line one\nline two".to_string(),
             })],
+            repeat: Repeat::Single,
         })],
     };
 
@@ -117,6 +119,7 @@ fn multiline_tool_input_uses_first_line_header_preview() {
                     kind: RenderedPreLineKind::Context,
                 }],
             })],
+            repeat: Repeat::Single,
         })],
     };
 
@@ -164,6 +167,7 @@ fn pre_blocks_preserve_line_order() {
                     },
                 ],
             })],
+            repeat: Repeat::Single,
         })],
     };
 
@@ -200,6 +204,7 @@ fn diff_add_and_delete_lines_receive_expected_styles() {
                     },
                 ],
             })],
+            repeat: Repeat::Single,
         })],
     };
 
@@ -233,6 +238,7 @@ fn thinking_history_renders_plus_marker_and_title() {
             summary: None,
             badge: None,
             body: Vec::new(),
+            repeat: Repeat::Single,
         })],
     };
 
@@ -280,6 +286,7 @@ fn tool_bodies_longer_than_five_lines_render_hidden_line_marker() {
                     },
                 ],
             })],
+            repeat: Repeat::Single,
         })],
     };
 
@@ -308,6 +315,7 @@ fn thinking_history_wraps_long_title() {
             summary: None,
             badge: None,
             body: Vec::new(),
+            repeat: Repeat::Single,
         })],
     };
 

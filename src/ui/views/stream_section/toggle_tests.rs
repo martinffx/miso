@@ -4,8 +4,9 @@
 use super::*;
 use crate::agent::types::{
     AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, Item,
-    ResponseItem, RunOutcome, ToolItem, ToolItemOrigin, ToolItemStatus, TurnStatus, UserTurn,
-    UserTurnStatus, apply_certain_decider, fixture_tool_result,
+    ReasoningItem, ReasoningItemStatus, ResponseItem, RunOutcome, ToolItem, ToolItemOrigin,
+    ToolItemStatus, TurnStatus, UserTurn, UserTurnStatus, apply_certain_decider,
+    fixture_tool_result,
 };
 use uuid::Uuid;
 
@@ -247,4 +248,128 @@ fn a_toggle_alone_replans_even_when_the_session_and_width_did_not_change() {
     assert!(Arc::ptr_eq(&quiet, section.rendered()), "same inputs");
     frame(&mut section, &session, Verbosity::Verbose);
     assert!(!Arc::ptr_eq(&quiet, section.rendered()));
+}
+
+fn edit_call(path: &str) -> Item {
+    Item::Tool(ToolItem::fixture(
+        "edit",
+        format!(r#"{{"path": "{path}"}}"#),
+        ToolItemStatus::Completed,
+        Some(fixture_tool_result(
+            ToolItemStatus::Completed,
+            "EDIT-BODY".to_string(),
+        )),
+    ))
+}
+
+#[test]
+fn a_run_committed_as_one_quiet_line_is_never_inserted_again_across_toggles() {
+    let mut root = Session::new();
+    root.turns_mut_for_test().push(assistant(
+        TurnStatus::Finalized,
+        vec![
+            edit_call("one.rs"),
+            edit_call("one.rs"),
+            edit_call("one.rs"),
+            Item::Response(ResponseItem::for_test("ANSWER-ONE")),
+        ],
+    ));
+    let mut section = StreamSection::default();
+
+    let (batch, _) = frame(&mut section, &with_live_read(&root), Verbosity::Quiet);
+    assert_eq!(count(&batch, "edit(one.rs) ×3"), 1, "{batch:?}");
+    assert_eq!(count(&batch, "edit(one.rs)"), 1, "{batch:?}");
+    assert_eq!(count(&batch, "EDIT-BODY"), 0, "{batch:?}");
+
+    let (batch, live) = frame(&mut section, &with_live_read(&root), Verbosity::Verbose);
+    assert!(batch.is_empty(), "inserted again: {batch:?}");
+    assert_eq!(count(&live, "edit(one.rs)"), 0, "{live:?}");
+
+    let (batch, _) = frame(&mut section, &with_live_read(&root), Verbosity::Quiet);
+    assert!(batch.is_empty(), "inserted again: {batch:?}");
+
+    // The next turn commits once, in Verbose, with nothing earlier repeated.
+    root.turns_mut_for_test().push(assistant(
+        TurnStatus::Finalized,
+        vec![
+            edit_call("two.rs"),
+            edit_call("two.rs"),
+            Item::Response(ResponseItem::for_test("ANSWER-TWO")),
+        ],
+    ));
+    let (batch, _) = frame(&mut section, &with_live_read(&root), Verbosity::Verbose);
+    assert_eq!(count(&batch, "edit(two.rs)"), 2, "{batch:?}");
+    assert_eq!(count(&batch, "ANSWER-TWO"), 1, "{batch:?}");
+    for earlier in ["ANSWER-ONE", "one.rs"] {
+        assert_eq!(count(&batch, earlier), 0, "{earlier} repeated: {batch:?}");
+    }
+    let (batch, _) = frame(&mut section, &with_live_read(&root), Verbosity::Quiet);
+    assert!(batch.is_empty(), "inserted again: {batch:?}");
+}
+
+fn running_edit(path: &str) -> Item {
+    Item::Tool(ToolItem::fixture(
+        "edit",
+        format!(r#"{{"path": "{path}"}}"#),
+        ToolItemStatus::Running,
+        None,
+    ))
+}
+
+/// A run still growing at the live end is not committed in either mode, so a toggle while it
+/// streams neither drops nor repeats its first call.
+fn toggle_mid_run(modes: [Verbosity; 3], leading: Vec<Item>) {
+    let mut section = StreamSection::default();
+    let mut inserted: Vec<String> = Vec::new();
+    let mut items = leading.clone();
+    items.extend([edit_call("mid.rs"), running_edit("mid.rs")]);
+    let streaming = assistant(TurnStatus::Streaming, items);
+    let mut session = Session::new();
+    session.turns_mut_for_test().push(streaming.clone());
+    for verbosity in [modes[0], modes[1], modes[0]] {
+        let (batch, _) = frame(&mut section, &session, verbosity);
+        assert_eq!(
+            count(&batch, "mid.rs"),
+            0,
+            "run committed early at {verbosity:?} of {modes:?}, lead {}: {batch:?}",
+            leading.len()
+        );
+        inserted.extend(batch);
+    }
+    let mut items = leading;
+    items.extend([edit_call("mid.rs"), edit_call("mid.rs")]);
+    let mut session = Session::new();
+    session
+        .turns_mut_for_test()
+        .push(assistant(TurnStatus::Finalized, items));
+    let (batch, _) = frame(&mut section, &session, modes[2]);
+    inserted.extend(batch);
+    if modes[2] == Verbosity::Quiet {
+        assert_eq!(count(&inserted, "edit(mid.rs) ×2"), 1, "{inserted:?}");
+        assert_eq!(count(&inserted, "edit(mid.rs)"), 1, "{inserted:?}");
+        assert_eq!(count(&inserted, "EDIT-BODY"), 0, "{inserted:?}");
+    } else {
+        assert_eq!(count(&inserted, "edit(mid.rs)"), 2, "{inserted:?}");
+        assert_eq!(count(&inserted, "EDIT-BODY"), 2, "{inserted:?}");
+        assert_eq!(count(&inserted, "×"), 0, "{inserted:?}");
+    }
+}
+
+#[test]
+fn toggling_mid_run_neither_drops_nor_repeats_the_first_call() {
+    let thinking = || {
+        vec![Item::Reasoning(ReasoningItem::new(
+            "plan",
+            ReasoningItemStatus::Completed,
+        ))]
+    };
+    for modes in [
+        [Verbosity::Quiet, Verbosity::Verbose, Verbosity::Quiet],
+        [Verbosity::Quiet, Verbosity::Verbose, Verbosity::Verbose],
+        [Verbosity::Verbose, Verbosity::Quiet, Verbosity::Quiet],
+        [Verbosity::Verbose, Verbosity::Quiet, Verbosity::Verbose],
+    ] {
+        toggle_mid_run(modes, thinking());
+        toggle_mid_run(modes, Vec::new());
+    }
 }

@@ -3,9 +3,10 @@ use super::block::RenderedBlocks;
 use super::block::{
     AnswerBlock, AssistantBlockStreaming, BadgeRender, ItemCard, ItemKind, ParagraphBlock,
     PreBlock, ProjectedAssistantBlock, RenderBlock, RenderedContentBlock, RenderedPreLine,
-    RenderedPreLineKind, UserBlock,
+    RenderedPreLineKind, Repeat, UserBlock,
 };
 use super::render::summarize_tool_input;
+use super::runs::{SKILL_TITLE_PREFIX, mark_runs};
 use super::tool_input::{QuestionPayload, SkillFields, ToolHeader};
 use crate::agent::shell::{ShellOutputChunk, ShellResult, parse_shell_input};
 use crate::agent::types::{Item, ReasoningItemStatus, ToolItemStatus, ToolKind, UserTurn};
@@ -74,7 +75,7 @@ fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
     }
     ItemCard {
         kind: ItemKind::Docs,
-        title: format!("Skill {}", fields.name),
+        title: format!("{SKILL_TITLE_PREFIX}{}", fields.name),
         summary: Some(fields.arguments),
         badge: Some(BadgeRender::from_status(tool.status())),
         body: if lines.is_empty() {
@@ -85,6 +86,7 @@ fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
                 false,
             ))]
         },
+        repeat: Repeat::Single,
     }
 }
 
@@ -127,6 +129,7 @@ pub(super) fn project_assistant_blocks_with_live_shell_output(
     }
 
     flush_response_buffer(&mut blocks, &mut response_buffer);
+    mark_runs(&mut blocks);
     blocks
 }
 
@@ -186,6 +189,7 @@ fn project_assistant_item_block(
                     summary: None,
                     badge: None,
                     body: Vec::new(),
+                    repeat: Repeat::Single,
                 }),
                 streaming: AssistantBlockStreaming::ItemCard {
                     stable_while_streaming: !state.empty_response_before
@@ -298,6 +302,7 @@ fn project_assistant_item_block(
                     },
                     badge: Some(BadgeRender::from_status(tool.status())),
                     body,
+                    repeat: Repeat::Single,
                 }),
                 streaming: AssistantBlockStreaming::ItemCard {
                     stable_while_streaming: !state.empty_response_before

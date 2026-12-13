@@ -136,6 +136,19 @@ pub(crate) struct ItemCard {
     pub(crate) summary: Option<String>,
     pub(crate) badge: Option<BadgeRender>,
     pub(crate) body: Vec<RenderedContentBlock>,
+    pub(crate) repeat: Repeat,
+}
+
+/// Where a card sits in a run of identical consecutive calls. Quiet Mode draws the run as one
+/// line; Verbose Mode ignores it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum Repeat {
+    #[default]
+    Single,
+    /// An identical call follows, so the run's last card draws for it.
+    Folded,
+    /// Ends a run of `count` (at least 2) calls; `tone` is the worst status among them.
+    Last { count: usize, tone: BadgeTone },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

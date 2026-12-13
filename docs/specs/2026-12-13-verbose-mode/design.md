@@ -14,7 +14,7 @@
 
 ## Scope
 - **In scope:** by default each tool call is one header line that names its key argument, and the card has no body. A Delegated Result is one header line. Ctrl+O toggles Verbose Mode for the rest of the run, which shows today's bodies.
-- **Out of scope:** grouping consecutive calls, a per-card expand, a persisted config setting or CLI flag, and spacing between cards. Lines already in Native Scrollback are never redrawn.
+- **Out of scope:** a per-card expand, a persisted config setting or CLI flag, and spacing between cards. Lines already in Native Scrollback are never redrawn.
 
 ## User Stories
 - US-1 (must): As a user, I want each tool call on one line, so that I can follow the Agent without reading its tool output.
@@ -75,6 +75,7 @@
 
   - **Body**: empty in Quiet for every tool, skill and question card. Verbose builds today's body unchanged. Thinking cards are already one line and don't change.
   - `agent_header::final_lines` takes Verbosity: in Quiet it returns only the header.
+- **Repeated calls:** in Quiet, a run of identical calls is one line, `⏺ edit(src/ui/store/ui.rs) ×4`. A run is consecutive tool cards of one Assistant Turn with the same title and summary; Thinking, Answer, question and skill blocks break it. The projection stays Verbosity-free: `ItemCard.repeat` is `Single`, `Folded` (an identical card follows) or `Last { count, tone }`, computed in `projection/runs.rs`, and the tone is the worst status in the run. `render_item_card` draws a Folded card as nothing and a Last card as its header with the count; Verbose ignores `repeat`. A Folded card still records its `CommitBoundary` (zero lines), so both modes name the same blocks. While a turn streams, a trailing tool card is never stable, in either mode, because an identical call can still extend its run. A Folded card is stable only when its run's last card is, so a run still growing is wholly live in both modes and a toggle mid-run neither drops nor repeats its first call.
 - **Stream Section (stateful, owns scrollback):** `SyncInputs` and `Memo` carry Verbosity. `CommittedBoundary` records the width **and** Verbosity it was measured at, and a change in either re-measures the committed cursor through `committed_prefix_line_count`. `TurnRenderCache::reset_for` resets when Verbosity changes.
 - **Other render callers:** `UiStore::commit`/`flush_stable` and the inspector pass the UI Store's Verbosity. Agent Blocks always use Quiet, so a running child's tail shows its recent call headers.
 - **Test surfaces:** the projection (Session in, rendered lines out), `StreamSection::sync` (Session and inputs in, inserted lines out), the UI Store reducer, and the Composer's key handling.
