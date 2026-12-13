@@ -8,7 +8,7 @@ use crate::ui::component::Memo;
 use crate::ui::store::turn::SessionTurns;
 use crate::ui::theme::UiTheme;
 use crate::ui::views::projection::{
-    RenderedSession, split_and_wrap_lines, truncate_to_display_width,
+    RenderedSession, Verbosity, split_and_wrap_lines, truncate_to_display_width,
 };
 use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::{
@@ -223,6 +223,7 @@ pub(crate) fn final_lines(
     attribution: &crate::agent::types::ResultAttribution,
     theme: &UiTheme,
     width: u16,
+    verbosity: Verbosity,
 ) -> Vec<Line<'static>> {
     let mut lines = vec![header(
         &attribution.definition,
@@ -233,6 +234,9 @@ pub(crate) fn final_lines(
         0,
         width,
     )];
+    if verbosity == Verbosity::Quiet {
+        return lines;
+    }
     let response = attribution.outcome.response();
     let text = match &attribution.outcome {
         RunOutcome::Failed { error, .. } => format!("Error: {error}\n{response}"),

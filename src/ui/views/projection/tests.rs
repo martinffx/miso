@@ -79,4 +79,5 @@ mod shell_output;
 mod skill_and_todo_receipts;
 mod stable_prefix_and_commit_plan;
 mod streaming_stability_and_card_rendering;
+mod verbosity;
 mod wrapping_and_margins;

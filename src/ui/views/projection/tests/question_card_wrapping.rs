@@ -64,9 +64,12 @@ fn pre_blocks_still_wrap_per_character() {
     ));
     let rendered = render_session_lines_with_live_shell_output(
         &session,
-        &default_theme(),
-        20,
-        0,
+        RenderContext {
+            theme: &default_theme(),
+            width: 20,
+            thinking_tick: 0,
+            verbosity: Verbosity::Verbose,
+        },
         &HashMap::from([(
             tool_id,
             vec![ShellOutputChunk::Stdout(

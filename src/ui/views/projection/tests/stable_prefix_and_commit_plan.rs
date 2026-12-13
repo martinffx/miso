@@ -26,6 +26,7 @@ fn unaccepted_user_turn_blocks_stable_prefix_until_done() {
             &crate::ui::theme::default_theme(),
             80,
             0,
+            Verbosity::Verbose,
         );
         assert_eq!(rendered.stable_line_count, 0);
         assert!(rendered.len() > 0);
@@ -35,6 +36,7 @@ fn unaccepted_user_turn_blocks_stable_prefix_until_done() {
             &crate::ui::theme::default_theme(),
             80,
             0,
+            Verbosity::Verbose,
         );
         assert!(after.stable_line_count > 0);
     }

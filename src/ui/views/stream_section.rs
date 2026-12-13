@@ -9,8 +9,8 @@ use crate::agent::types::{DelegationMetadata, ItemId, Session, Turn};
 use crate::identity::{Same, same_map, same_vec_by};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::projection::{
-    CommitBoundary, RenderedSession, TurnRenderCache, committed_prefix_line_count,
-    plan_line_commit, render_session_cached,
+    CommitBoundary, RenderContext, RenderedSession, TurnRenderCache, Verbosity,
+    committed_prefix_line_count, plan_line_commit, render_session_cached,
 };
 use ratatui::text::Line;
 use std::io;
@@ -122,9 +122,13 @@ impl StreamSection {
         } = *inputs;
         let rendered = Arc::new(render_session_cached(
             session,
-            theme,
-            width,
-            thinking_tick,
+            RenderContext {
+                theme,
+                width,
+                thinking_tick,
+                // T3 wires the real Verbosity.
+                verbosity: Verbosity::Verbose,
+            },
             &tool_progress_output(session),
             true,
             &mut self.cache,
@@ -140,6 +144,7 @@ impl StreamSection {
                 theme,
                 width,
                 thinking_tick,
+                Verbosity::Verbose,
             )
             .unwrap_or_else(|| {
                 tracing::warn!("committed boundary missing from the live session");
