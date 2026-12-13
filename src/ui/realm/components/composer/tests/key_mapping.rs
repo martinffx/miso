@@ -539,3 +539,113 @@ fn shift_enter_inserts_a_newline_in_the_file_picker_even_when_newline_is_rebound
         Some(PickerKind::Files)
     );
 }
+
+#[test]
+fn esc_with_modifiers_cancels_a_pending_sequence_too() {
+    let (mut composer, mut rx) = sending_composer();
+    rebind(&composer, &[("command.model", "<leader> esc")]);
+    type_text(&mut composer, "hi");
+    composer.on(&ctrl_key(Key::Char('x')));
+    assert!(pending_chords(&composer).is_some());
+
+    assert_eq!(composer.on(&ctrl_key(Key::Esc)), None);
+
+    assert_eq!(pending_chords(&composer), None);
+    assert_eq!(composer.ui.borrow().select(picker_open), None);
+    assert_eq!(draft(&composer), "hi");
+    assert!(rx.try_recv().is_err(), "nothing was sent");
+}
+
+#[test]
+fn a_leader_that_arrives_while_a_prompt_waits_records_no_pending() {
+    let (mut composer, _rx, mut fixture) = rooted_sending_composer();
+    fixture.seat_on(&crate::ui::store::test_support::asking(1).0);
+    {
+        let mut agent = composer.agent.borrow_mut();
+        agent.drain_inbound();
+        agent.pin_root();
+        agent.observe_prompts();
+    }
+    assert!(!composer_free(composer.agent.borrow().state()));
+
+    composer.on(&ctrl_key(Key::Char('x')));
+
+    assert_eq!(pending_chords(&composer), None);
+}
+
+#[test]
+fn a_sequence_bound_commands_opener_types_its_slash_only_at_the_draft_start() {
+    let mut composer = Composer::detached();
+    rebind(&composer, &[("picker.commands", "<leader>/")]);
+
+    composer.on(&ctrl_key(Key::Char('x')));
+    composer.on(&key(Key::Char('/')));
+
+    assert_eq!(draft(&composer), "/");
+    assert_eq!(
+        composer.ui.borrow().select(picker_open),
+        Some(PickerKind::Commands)
+    );
+
+    let mut composer = Composer::detached();
+    rebind(&composer, &[("picker.commands", "<leader>/")]);
+    type_text(&mut composer, "a");
+    composer.on(&ctrl_key(Key::Char('x')));
+    composer.on(&key(Key::Char('/')));
+
+    assert_eq!(
+        draft(&composer),
+        "a",
+        "the last key of a sequence is not text"
+    );
+    assert_eq!(composer.ui.borrow().select(picker_open), None);
+    assert_eq!(pending_chords(&composer), None);
+}
+
+#[test]
+fn a_sequence_bound_files_opener_types_its_at_only_at_a_word_start() {
+    let mut composer = Composer::detached();
+    rebind(&composer, &[("picker.files", "<leader>f")]);
+    type_text(&mut composer, "see ");
+
+    composer.on(&ctrl_key(Key::Char('x')));
+    composer.on(&key(Key::Char('f')));
+
+    assert_eq!(draft(&composer), "see @");
+    assert_eq!(
+        composer.ui.borrow().select(picker_open),
+        Some(PickerKind::Files)
+    );
+
+    let mut composer = Composer::detached();
+    rebind(&composer, &[("picker.files", "<leader>f")]);
+    type_text(&mut composer, "see");
+    composer.on(&ctrl_key(Key::Char('x')));
+    composer.on(&key(Key::Char('f')));
+
+    assert_eq!(draft(&composer), "see");
+    assert_eq!(composer.ui.borrow().select(picker_open), None);
+    assert_eq!(pending_chords(&composer), None);
+}
+
+#[test]
+fn a_sequence_bound_help_opener_opens_help_on_an_empty_draft_only() {
+    let mut composer = Composer::detached();
+    rebind(&composer, &[("picker.help", "<leader>k")]);
+    composer.on(&ctrl_key(Key::Char('x')));
+    composer.on(&key(Key::Char('k')));
+    assert_eq!(
+        composer.ui.borrow().select(picker_open),
+        Some(PickerKind::Help)
+    );
+
+    let mut composer = Composer::detached();
+    rebind(&composer, &[("picker.help", "<leader>k")]);
+    type_text(&mut composer, "a");
+    composer.on(&ctrl_key(Key::Char('x')));
+    composer.on(&key(Key::Char('k')));
+
+    assert_eq!(draft(&composer), "a");
+    assert_eq!(composer.ui.borrow().select(picker_open), None);
+    assert_eq!(pending_chords(&composer), None);
+}

@@ -83,14 +83,15 @@ impl Keymap {
     /// What `chord` does after the `pending` chords. A modified navigation key with no binding
     /// of its own resolves as its bare key.
     pub fn resolve(&self, pending: &[Chord], chord: Chord) -> Resolution {
-        let exact = self.lookup(pending, chord);
+        let exact = self.resolve_exact(pending, chord);
         match (exact, chord.fallback()) {
-            (Resolution::Unbound, Some(bare)) => self.lookup(pending, bare),
+            (Resolution::Unbound, Some(bare)) => self.resolve_exact(pending, bare),
             _ => exact,
         }
     }
 
-    fn lookup(&self, pending: &[Chord], chord: Chord) -> Resolution {
+    /// What `chord` does after `pending`, with no modifier fallback.
+    pub fn resolve_exact(&self, pending: &[Chord], chord: Chord) -> Resolution {
         let mut prefix = false;
         for (sequence, action) in &self.bindings {
             let chords = sequence.chords();
@@ -247,6 +248,19 @@ mod tests {
             Resolution::Bound(Action::Newline)
         );
         assert_eq!(resolve(&map, "ctrl+shift+enter"), Resolution::Unbound);
+    }
+
+    #[test]
+    fn resolve_exact_has_no_modifier_fallback() {
+        let map = Keymap::default();
+        assert_eq!(
+            map.resolve_exact(&[], chord("ctrl+up")),
+            Resolution::Unbound
+        );
+        assert_eq!(
+            map.resolve(&[], chord("ctrl+up")),
+            Resolution::Bound(Action::Edit(EditCommand::CursorUp))
+        );
     }
 
     #[test]

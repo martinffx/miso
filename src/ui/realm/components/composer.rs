@@ -252,6 +252,9 @@ impl Composer {
         if !(self.editor.text().is_empty() || self.editor.is_at_start()) {
             return false;
         }
+        if !self.editor.admits(&EditAction::Type('/')) {
+            return true;
+        }
         // Keys queued behind the one that showed a prompt can still arrive here; the prompt
         // owns the keys, so they open nothing.
         if composer_free(self.agent.borrow().state()) {
@@ -280,6 +283,9 @@ impl Composer {
     fn open_files(&mut self) -> bool {
         if !self.editor.is_at_word_start() {
             return false;
+        }
+        if !self.editor.admits(&EditAction::Type('@')) {
+            return true;
         }
         let _ = self.editor.edit(&EditAction::Type('@'));
         self.dispatch_edit();
@@ -336,7 +342,9 @@ impl Composer {
 
     /// The history step for a key that moves the cursor up or down off the draft's edge.
     fn history_step(&self, key: &KeyEvent) -> Option<HistoryStep> {
-        match self.resolve(&[], key) {
+        // Only a chord bound directly recalls history; a modified arrow that falls back moves
+        // the cursor but does not.
+        match self.keymap().resolve_exact(&[], Chord::from(key)) {
             Resolution::Bound(Action::Edit(EditCommand::CursorUp)) => self
                 .editor
                 .is_at_vertical_edge(-1)
@@ -548,11 +556,11 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             }
             _ => {}
         }
-        let pending = self.ui.borrow().select(pending);
+        let waiting = self.ui.borrow().select(pending);
         // A key that continues a Key Sequence is neither history nor typing.
-        let continuing = pending.is_some();
-        let chords = pending.as_ref().map_or(&[][..], Pending::chords);
-        if continuing && key.code == Key::Esc && key.modifiers == KeyModifiers::NONE {
+        let continuing = waiting.is_some();
+        let chords = waiting.as_ref().map_or(&[][..], Pending::chords);
+        if continuing && key.code == Key::Esc {
             self.clear_pending();
             return None;
         }
@@ -562,9 +570,12 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         }
         let resolution = self.resolve(chords, key);
         if resolution == Resolution::Prefix {
-            self.ui
-                .borrow_mut()
-                .dispatch(UiAction::KeyPending(Chord::from(key)));
+            // Keys queued behind the one that showed a prompt are the prompt's, not a sequence's.
+            if composer_free(self.agent.borrow().state()) {
+                self.ui
+                    .borrow_mut()
+                    .dispatch(UiAction::KeyPending(Chord::from(key)));
+            }
             return None;
         }
         self.clear_pending();
@@ -598,28 +609,16 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             self.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
             return None;
         }
-        // An opener whose guard fails leaves the key to be typed, below.
+        // The guards keep a typed `/`, `?` or `@` text. An opener whose guard fails leaves a
+        // single key to be typed, below; a sequence's last key is never typed.
         match resolution {
-            // The guards keep a typed `/`, `?` or `@` text; a sequence types none of them.
-            Resolution::Bound(Action::OpenPicker(OpenerKind::Help)) if continuing => {
-                self.ui
-                    .borrow_mut()
-                    .dispatch(UiAction::OpenPicker(PickerRequest::Help));
+            Resolution::Bound(Action::OpenPicker(OpenerKind::Commands)) if self.open_commands() => {
                 return None;
             }
-            Resolution::Bound(Action::OpenPicker(OpenerKind::Commands))
-                if !continuing && self.open_commands() =>
-            {
+            Resolution::Bound(Action::OpenPicker(OpenerKind::Help)) if self.open_help() => {
                 return None;
             }
-            Resolution::Bound(Action::OpenPicker(OpenerKind::Help))
-                if !continuing && self.open_help() =>
-            {
-                return None;
-            }
-            Resolution::Bound(Action::OpenPicker(OpenerKind::Files))
-                if !continuing && self.open_files() =>
-            {
+            Resolution::Bound(Action::OpenPicker(OpenerKind::Files)) if self.open_files() => {
                 return None;
             }
             _ => {}

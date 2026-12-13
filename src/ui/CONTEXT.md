@@ -134,7 +134,7 @@ The Chords of a Key Sequence pressed so far, while the UI waits for the next key
 _Avoid_: Partial binding, leader state.
 
 **Which-key**:
-The popup that shows while a Pending Prefix waits, in the Status Bar's place: each key that can come next with what it does (`key  description`), or the label of a group of longer sequences (`key  +label`). It opens at once and has no timeout; it closes when the sequence completes or is cancelled.
+The popup that lists the keys that can come next while a Pending Prefix waits.
 _Avoid_: Key hints, cheat sheet.
 
 **Waiting Session**:

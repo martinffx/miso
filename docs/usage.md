@@ -100,11 +100,12 @@ leader = "ctrl+x"
   `enter`, `esc`, `tab`, `backspace`, `delete`, `up`, `down`, `left`, `right`,
   `home`, `end`, `pageup`, `pagedown` and `f1`-`f12`.
 - An entry replaces that action's defaults entirely.
-- A modified arrow, `home`, `end`, `delete`, `tab` or `esc` with no binding of its own acts as the bare key (`ctrl+left` moves left unless `ctrl+left` is bound). `enter` never falls back.
+- A modified arrow, `home`, `end`, `delete`, `tab` or `esc` with no binding of its own acts as the bare key (`ctrl+left` moves left unless `ctrl+left` is bound). `enter` never falls back. A modified arrow that falls back moves the cursor but does not recall history; only a key bound to `editor.cursor.up` or `editor.cursor.down` itself does.
 - `<leader>` stands for the leader key (default `ctrl+x`). `leader = "none"`
   turns the leader off, which drops the default leader bindings.
 - After a partial sequence, such as the leader, a which-key popup lists what can
-  come next. Sequences and the popup apply only in the Composer.
+  come next. Sequences and the popup apply only in the Composer. Esc cancels a
+  partial sequence, so a sequence with `esc` after its first key never completes.
 - `composer.interrupt`, `composer.cancel` and every `editor.*` action take single
   keys, not sequences.
 - Keys inside the file picker, command picker, prompts and the permissions

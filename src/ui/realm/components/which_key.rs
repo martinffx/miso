@@ -8,7 +8,6 @@ use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::{keymap, pending, theme};
 use crate::ui::store::{Shared, UiStore};
-use crate::ui::theme::UiTheme;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
@@ -28,19 +27,16 @@ const MAX_ROWS: u16 = 10;
 const KEY_GAP: usize = 2;
 const COLUMN_GAP: usize = 3;
 
-/// What the popup shows: the pending chords, the keymap they are looked up in and the theme.
+/// What the popup shows: the pending chords and the keymap they are looked up in.
 #[derive(Debug, Clone)]
 pub(crate) struct WhichKeyProps {
     pending: Vec<Chord>,
     keymap: Arc<Keymap>,
-    theme: UiTheme,
 }
 
 impl Same for WhichKeyProps {
     fn same(&self, other: &Self) -> bool {
-        self.pending == other.pending
-            && Arc::ptr_eq(&self.keymap, &other.keymap)
-            && self.theme == other.theme
+        self.pending == other.pending && Arc::ptr_eq(&self.keymap, &other.keymap)
     }
 }
 
@@ -53,7 +49,6 @@ pub(crate) fn which_key_props(ui: &Shared<UiStore>) -> WhichKeyProps {
             .map(|pending| pending.chords().to_vec())
             .unwrap_or_default(),
         keymap: ui.select(keymap),
-        theme: ui.select(theme),
     }
 }
 
@@ -127,7 +122,7 @@ fn rows(key: &RowsKey) -> Vec<Line<'static>> {
 }
 
 /// The Which-key popup: selects its props from the UI Store and keeps its rows in a `Memo`, so
-/// they are rebuilt only when the pending chords, the keymap, the theme or the width change.
+/// they are rebuilt only when the pending chords, the keymap or the width change.
 pub(crate) struct WhichKey {
     ui: Shared<UiStore>,
     rows: Memo<RowsKey, Arc<Vec<Line<'static>>>>,
