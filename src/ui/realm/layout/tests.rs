@@ -69,9 +69,9 @@ fn the_agent_rows_are_offered_what_the_prompt_leaves_up_to_a_third_of_the_height
     );
 
     // 30 less gap, Status Bar and Mode Line is 27; the prompt takes 10, which leaves 17 less the
-    // stream's row, so a third of the terminal is the cap.
+    // stream's row, so a third of the terminal caps the band, and its blank row leaves 9 rows.
     assert_eq!(layout.prompt_height, 10);
-    assert_eq!(offered, Some(10));
+    assert_eq!(offered, Some(9));
     assert_eq!(layout.agents_height, 10);
     assert_eq!(layout.viewport_height, layout.stream_height + 3 + 20);
     assert_eq!(total(&layout), layout.viewport_height);
@@ -95,19 +95,20 @@ fn the_prompt_is_placed_before_the_agent_rows_in_a_short_terminal() {
 }
 
 #[test]
-fn the_agent_rows_sit_between_the_status_bar_and_the_mode_line() {
+fn the_agent_rows_sit_below_the_mode_line() {
     let layout = measure(inputs(24), |cap| cap.min(3));
     let areas = layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
 
     assert_eq!(areas.agents.height, 3);
-    assert_eq!(areas.agents.y, areas.status.bottom());
-    assert_eq!(areas.mode_line.y, areas.agents.bottom());
-    assert_eq!(areas.mode_line.bottom(), layout.viewport_height);
+    assert_eq!(areas.mode_line.y, areas.status.bottom());
+    // One blank row separates the Mode Line from the rows.
+    assert_eq!(areas.agents.y, areas.mode_line.bottom() + 1);
+    assert_eq!(areas.agents.bottom(), layout.viewport_height);
     assert_eq!(total(&layout), layout.viewport_height);
 }
 
 #[test]
-fn the_agent_rows_sit_below_a_picker_in_the_status_bar_slot() {
+fn the_agent_rows_sit_below_the_mode_line_under_a_picker() {
     let layout = measure(
         LayoutInputs {
             picker: Some(picker_of(3)),
@@ -119,8 +120,8 @@ fn the_agent_rows_sit_below_a_picker_in_the_status_bar_slot() {
 
     assert_eq!(areas.status.height, 3);
     assert_eq!(areas.agents.height, 2);
-    assert_eq!(areas.agents.y, areas.status.bottom());
-    assert_eq!(areas.mode_line.y, areas.agents.bottom());
+    assert_eq!(areas.mode_line.y, areas.status.bottom());
+    assert_eq!(areas.agents.y, areas.mode_line.bottom() + 1);
 }
 
 #[test]
@@ -144,9 +145,9 @@ fn the_agent_rows_give_way_before_the_status_bar_and_the_mode_line() {
     };
 
     // Stream 1 + gap 1 + Composer 3 + Status Bar 1 + Mode Line 1 fill 7 rows; the rows take
-    // only what is left above the stream's minimum.
+    // only what is left above the stream's minimum, and need a row more for their blank row.
     assert_eq!(rows(7), (0, 1, 1));
-    assert_eq!(rows(8), (1, 1, 1));
+    assert_eq!(rows(8), (0, 1, 1));
     assert_eq!(rows(9), (2, 1, 1));
     assert_eq!(rows(12), (4, 1, 1));
     assert_eq!(rows(14), (4, 1, 1));
@@ -430,8 +431,9 @@ fn the_inspector_footer_sits_below_the_prompt_and_the_transcript() {
     assert_eq!(areas.transcript, Rect::new(0, 0, 40, 21));
     assert_eq!(areas.prompt, Rect::new(0, 21, 40, 4));
     assert_eq!(areas.status, Rect::new(0, 25, 40, 1));
-    assert_eq!(areas.agents, Rect::new(0, 26, 40, 3));
-    assert_eq!(areas.mode_line, Rect::new(0, 29, 40, 1));
+    assert_eq!(areas.mode_line, Rect::new(0, 26, 40, 1));
+    // The rows sit under the band's blank row.
+    assert_eq!(areas.agents, Rect::new(0, 28, 40, 2));
 }
 
 #[test]
@@ -464,13 +466,13 @@ fn the_inspector_transcript_keeps_a_row_with_the_tightest_footer() {
 
 #[test]
 fn the_inspector_footer_gives_way_in_a_short_terminal_and_caps_the_rows() {
-    // The rows are offered a third of the terminal, here 4.
+    // The band gets a third of the terminal, here 4: a blank row and 3 rows.
     let mut offered = None;
     let tall = inspector_footer(12, |cap| {
         offered = Some(cap);
         cap
     });
-    assert_eq!(offered, Some(4));
+    assert_eq!(offered, Some(3));
     assert_eq!(tall, footer(1, 4, 1));
 
     // Two rows keep the stream's row and the Status Bar; the Mode Line gives way first.

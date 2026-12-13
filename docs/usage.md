@@ -226,8 +226,8 @@ text. Calls that a rule already allows are not shown.
 
 ## Watching children
 
-Running children appear as one-line Agent Rows between the Status Bar and the
-Mode Line: a pulsing dot, the agent name, its assignment and its latest activity.
+Running children appear as one-line Agent Rows under the Mode Line, after a
+blank row: a pulsing dot, the agent name, its assignment and its latest activity.
 Rows take at most a third of the height; the rest collapse into "+N more". Press
 Down in an empty Composer (with no history recalled) to view the first row, or
 open `/agents` to choose any child, including finished ones.

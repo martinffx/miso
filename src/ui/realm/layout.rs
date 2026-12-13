@@ -103,12 +103,13 @@ pub(super) fn measure(inputs: LayoutInputs, rows_for: impl FnOnce(u16) -> u16) -
         .unwrap_or(0)
         .min(PROMPT_MAX_HEIGHT)
         .min(available.saturating_sub(MIN_STREAM_HEIGHT));
-    let agents_height = rows_for(
+    let agents_height = agents_band(
         (inputs.terminal_height / 3).min(
             available
                 .saturating_sub(prompt_height)
                 .saturating_sub(MIN_STREAM_HEIGHT),
         ),
+        rows_for,
     );
     let mut layout = pass(
         &inputs,
@@ -139,8 +140,8 @@ impl Layout {
                 Constraint::Length(self.prompt_height),
                 Constraint::Length(self.composer_height),
                 Constraint::Length(self.status_height),
-                Constraint::Length(self.agents_height),
                 Constraint::Length(self.mode_line_height),
+                Constraint::Length(self.agents_height),
             ])
             .split(area);
 
@@ -151,14 +152,14 @@ impl Layout {
             prompt: chunks[4],
             composer: chunks[5],
             status: chunks[6],
-            agents: chunks[7],
-            mode_line: chunks[8],
+            mode_line: chunks[7],
+            agents: below_gap(chunks[8]),
         }
     }
 }
 
-/// The footer under the Agent Inspector: heights of the Status Bar, the Agent Rows and the Mode
-/// Line.
+/// The footer under the Agent Inspector: heights of the Status Bar, the Mode Line and the Agent
+/// Rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct InspectorFooter {
     pub status: u16,
@@ -184,12 +185,13 @@ pub(super) fn inspector_footer(
     rows_for: impl FnOnce(u16) -> u16,
 ) -> InspectorFooter {
     let (status, mode_line) = footer_rows_in(terminal_height, MIN_STREAM_HEIGHT, None);
-    let agents = rows_for(
+    let agents = agents_band(
         (terminal_height / 3).min(
             terminal_height
                 .saturating_sub(status + mode_line)
                 .saturating_sub(MIN_STREAM_HEIGHT),
         ),
+        rows_for,
     );
     InspectorFooter {
         status,
@@ -215,16 +217,34 @@ pub(super) fn inspector_areas(
             Constraint::Length(remainder - prompt),
             Constraint::Length(prompt),
             Constraint::Length(footer.status),
-            Constraint::Length(footer.agents),
             Constraint::Length(footer.mode_line),
+            Constraint::Length(footer.agents),
         ])
         .split(area);
     InspectorAreas {
         transcript: chunks[0],
         prompt: chunks[1],
         status: chunks[2],
-        agents: chunks[3],
-        mode_line: chunks[4],
+        mode_line: chunks[3],
+        agents: below_gap(chunks[4]),
+    }
+}
+
+/// The Agent Rows band within `cap`: a blank row above the rows, or nothing when there are none.
+fn agents_band(cap: u16, rows_for: impl FnOnce(u16) -> u16) -> u16 {
+    match rows_for(cap.saturating_sub(1)) {
+        0 => 0,
+        rows => rows + 1,
+    }
+}
+
+/// The Agent Rows inside their band, under its blank row.
+fn below_gap(band: Rect) -> Rect {
+    let gap = band.height.min(1);
+    Rect {
+        y: band.y + gap,
+        height: band.height - gap,
+        ..band
     }
 }
 

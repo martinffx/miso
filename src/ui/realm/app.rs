@@ -183,7 +183,7 @@ pub(super) fn view<T: MisoTerminal>(
 }
 
 /// The Agent Inspector over the frame, with the prompt that is shown in a band under it and the
-/// Status Bar, the Agent Rows and the Mode Line pinned below. There is no Composer.
+/// Status Bar, the Mode Line and the Agent Rows pinned below. There is no Composer.
 fn view_inspector<T: MisoTerminal>(
     app: &mut RealmApp,
     terminal: &mut T,

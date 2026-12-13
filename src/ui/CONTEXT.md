@@ -64,7 +64,7 @@ The root or child whose Session Projection the UI currently displays. Highlighti
 _Avoid_: Active Session, resumed child.
 
 **Agent Row**:
-One line under the Status Bar for a running Subagent, or for the Viewed Agent once it has finished: status dot, colored name badge, assignment and latest activity.
+One line under the Mode Line for a running Subagent, or for the Viewed Agent once it has finished: status dot, colored name badge, assignment and latest activity.
 _Avoid_: Agent Block, Foreground Agent, task list.
 
 **Agent Reference**:
@@ -150,7 +150,7 @@ The one-line footer under the Composer that shows the active Model ID, the Git b
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:
-The bottom row of the Viewport, below the Status Bar and any Agent Rows. It shows the active Mode by id with the Shift+Tab hint, for example `⏵⏵ plan mode (shift+tab to cycle)`, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
+The row below the Status Bar, above any Agent Rows. It shows the active Mode by id with the Shift+Tab hint, for example `⏵⏵ plan mode (shift+tab to cycle)`, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
 _Avoid_: Status Bar, mode label.
 
 **Git Snapshot**:
@@ -237,7 +237,7 @@ _Avoid_: Persistent settings screen, Agent control.
 
 - Once the Agent has disconnected nothing can answer a submission, so `/quit` exits locally. While it is connected, `/quit` exits the UI as soon as the Agent acknowledges it; the parent process then shuts the Agent down.
 
-- Agent Rows sit under the Status Bar, one per running Subagent; rows that do not fit collapse into "+N more" and stay reachable. Identity colors remain consistent across rows, picker, Viewed Agent and scrollback.
+- Agent Rows sit under the Mode Line, after a blank row, one per running Subagent; rows that do not fit collapse into "+N more" and stay reachable. Identity colors remain consistent across rows, picker, Viewed Agent and scrollback.
 - Plain Down from an empty unlocked Composer enters the Agent Rows, and highlighting a row views that child. With the Composer empty, Up and Down move between rows, and Up from the first row or Esc returns to the root. Composer History is root-only. `/agents` reaches finished children. Ctrl-C targets the Viewed Agent.
 - No Composer while viewing a child.
 - A Subagent that finishes while not viewed leaves the rows; Native Scrollback gets one line with its outcome.
