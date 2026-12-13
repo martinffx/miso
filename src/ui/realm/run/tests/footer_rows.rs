@@ -11,7 +11,7 @@ fn footer_content(model: &mut Runtime<FakeTerminal>) -> FooterContent {
         model
             .component_mut::<StatusBar>(Id::StatusBar)
             .unwrap()
-            .current_line(),
+            .current_line(80),
         model
             .component_mut::<ModeLine>(Id::ModeLine)
             .unwrap()

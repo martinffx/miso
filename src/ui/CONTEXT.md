@@ -161,7 +161,7 @@ The word the Activity Row shows for a working turn, from the built-in list or th
 _Avoid_: Loading text, status word.
 
 **Status Bar**:
-The one-line footer under the Composer that shows the active Model ID, the Git branch and the diff stat, then the Session Usage and Context Fill (see the Agent glossary), for example `Model: openai/gpt-5   ⎇ main  (+3,-1)  ↑12.3k ↓4.1k ⟳8.0k $0.42 37%`. Those read input, output and cached tokens, the cost (`+` after it when some of it is unknown) and the Context Fill. It leaves out the usage when the Session has none, the cost when nothing is known, and the Context Fill when the model's limit is unknown. It carries no interruption or error state. A picker replaces it while open.
+The one-line footer under the Composer. The active Model ID, the Git branch and the diff stat sit on the left; the Context Fill and Session Usage (see the Agent glossary) sit against the right edge, for example `Model: openai/gpt-5   ⎇ main  (+3,-1)      72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42`. Those read the Context Fill in tokens with its share of the model's limit (coloured green, yellow from 50% and red from 80%), input and output tokens, cached tokens, and the cost (`+` after it when some of it is unknown). It leaves out the usage when the Session has none, the cost when nothing is known, and the percentage when the model's limit is unknown. In a narrow terminal it drops the diff stat, cached tokens, cost, token totals and branch in that order, then shortens the Model ID; the Context Fill stays. It carries no interruption or error state. A picker replaces it while open.
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:

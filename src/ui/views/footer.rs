@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::agent::types::SessionUsage;
@@ -41,59 +42,197 @@ impl ExitConfirmation {
     }
 }
 
+/// The Status Bar for a row `width` cells wide: the model and git on the left, the usage
+/// right-aligned. When both don't fit, the least useful parts go first (diff stat, cached
+/// tokens, cost, totals, branch), then the model is shortened with `…`; the Context Fill stays.
 pub fn status_bar_line(
     model: &str,
     git: Option<&GitSnapshot>,
     usage: &SessionUsage,
     theme: &UiTheme,
+    width: u16,
 ) -> Line<'static> {
-    let mut spans = vec![
-        Span::styled("  Model: ", theme.secondary),
-        Span::styled(safe(model), theme.accent_bold),
-    ];
-    if let Some(GitSnapshot::Branch { name, diff }) = git {
-        spans.push(Span::styled(
-            format!("   ⎇ {}", safe(name)),
-            theme.git_accent,
-        ));
-        if let Some(diff) = diff {
-            spans.push(Span::styled("  (", theme.secondary));
-            spans.push(Span::styled(
-                format!("+{}", diff.insertions),
-                theme.diff_add,
-            ));
-            spans.push(Span::styled(",", theme.secondary));
-            spans.push(Span::styled(
-                format!("-{}", diff.deletions),
-                theme.diff_delete,
-            ));
-            spans.push(Span::styled(")", theme.secondary));
-        }
-    }
-    if !usage.is_empty() {
-        spans.push(Span::styled(usage_segment(usage), theme.secondary));
-    }
-    Line::from(spans)
+    let mut parts = StatusParts::new(model, git, usage, theme);
+    parts.fit(usize::from(width));
+    parts.into_line(usize::from(width), theme)
 }
 
-/// `↑<input> ↓<output> ⟳<cached> $<cost>[+] <NN>%`: the cost is left out when nothing is known
-/// and the percentage when the model's limit is unknown.
-fn usage_segment(usage: &SessionUsage) -> String {
-    let tokens = usage.tokens;
-    let mut segment = format!(
-        "  ↑{} ↓{} ⟳{}",
-        format_tokens(tokens.input),
-        format_tokens(tokens.output),
-        format_tokens(tokens.cached)
-    );
-    if let Some(cost) = format_cost(usage) {
-        segment.push(' ');
-        segment.push_str(&cost);
+/// Spaces kept between the left and right sides, and after the right side.
+const GAP: usize = 2;
+const MARGIN: usize = 1;
+const SEPARATOR: &str = " · ";
+
+/// The Status Bar's parts; each optional one can be dropped to fit a narrow row.
+struct StatusParts {
+    model: String,
+    branch: Option<Span<'static>>,
+    diff: Option<Vec<Span<'static>>>,
+    context: Option<Span<'static>>,
+    totals: Option<Span<'static>>,
+    cached: Option<Span<'static>>,
+    cost: Option<Span<'static>>,
+}
+
+impl StatusParts {
+    fn new(model: &str, git: Option<&GitSnapshot>, usage: &SessionUsage, theme: &UiTheme) -> Self {
+        let (branch, diff) = match git {
+            Some(GitSnapshot::Branch { name, diff }) => (
+                Some(Span::styled(
+                    format!("   ⎇ {}", safe(name)),
+                    theme.git_accent,
+                )),
+                diff.map(|diff| {
+                    vec![
+                        Span::styled("  (", theme.secondary),
+                        Span::styled(format!("+{}", diff.insertions), theme.diff_add),
+                        Span::styled(",", theme.secondary),
+                        Span::styled(format!("-{}", diff.deletions), theme.diff_delete),
+                        Span::styled(")", theme.secondary),
+                    ]
+                }),
+            ),
+            _ => (None, None),
+        };
+        let has_usage = !usage.is_empty();
+        let tokens = usage.tokens;
+        Self {
+            model: safe(model),
+            branch,
+            diff,
+            context: has_usage.then(|| context_span(usage, theme)).flatten(),
+            totals: has_usage.then(|| {
+                Span::styled(
+                    format!(
+                        "↑{} ↓{}",
+                        format_tokens(tokens.input),
+                        format_tokens(tokens.output)
+                    ),
+                    theme.primary,
+                )
+            }),
+            cached: has_usage.then(|| {
+                Span::styled(
+                    format!("⟳{}", format_tokens(tokens.cached)),
+                    theme.secondary,
+                )
+            }),
+            cost: has_usage
+                .then(|| format_cost(usage))
+                .flatten()
+                .map(|cost| Span::styled(cost, Style::from(theme.accent))),
+        }
     }
-    if let Some(percent) = usage.context_percent() {
-        segment.push_str(&format!(" {percent}%"));
+
+    fn right(&self) -> impl Iterator<Item = &Span<'static>> {
+        [&self.context, &self.totals, &self.cached, &self.cost]
+            .into_iter()
+            .flatten()
     }
-    segment
+
+    fn left_width(&self) -> usize {
+        MODEL_LABEL.len()
+            + Span::raw(self.model.as_str()).width()
+            + self.branch.as_ref().map_or(0, Span::width)
+            + self.diff.iter().flatten().map(Span::width).sum::<usize>()
+    }
+
+    fn right_width(&self) -> usize {
+        let parts: Vec<_> = self.right().collect();
+        if parts.is_empty() {
+            return 0;
+        }
+        GAP + parts.iter().map(|span| span.width()).sum::<usize>()
+            + SEPARATOR.chars().count() * (parts.len() - 1)
+            + MARGIN
+    }
+
+    fn fits(&self, width: usize) -> bool {
+        self.left_width() + self.right_width() <= width
+    }
+
+    /// Drops parts in order until the row fits, then shortens the model.
+    fn fit(&mut self, width: usize) {
+        if self.fits(width) {
+            return;
+        }
+        self.diff = None;
+        let droppable: [fn(&mut Self); 4] = [
+            |parts| parts.cached = None,
+            |parts| parts.cost = None,
+            |parts| parts.totals = None,
+            |parts| parts.branch = None,
+        ];
+        for drop in droppable {
+            if self.fits(width) {
+                return;
+            }
+            drop(self);
+        }
+        let room = width.saturating_sub(MODEL_LABEL.len() + self.right_width());
+        self.model = shorten(&self.model, room);
+    }
+
+    fn into_line(self, width: usize, theme: &UiTheme) -> Line<'static> {
+        let pad = width.saturating_sub(self.left_width() + self.right_width());
+        let mut spans = vec![
+            Span::styled(MODEL_LABEL, theme.secondary),
+            Span::styled(self.model.clone(), theme.accent_bold),
+        ];
+        spans.extend(self.branch.clone());
+        spans.extend(self.diff.clone().into_iter().flatten());
+        let right: Vec<_> = self.right().cloned().collect();
+        if !right.is_empty() {
+            spans.push(Span::raw(" ".repeat(GAP + pad)));
+            for (index, span) in right.into_iter().enumerate() {
+                if index > 0 {
+                    spans.push(Span::styled(SEPARATOR, theme.muted));
+                }
+                spans.push(span);
+            }
+            spans.push(Span::raw(" ".repeat(MARGIN)));
+        }
+        Line::from(spans)
+    }
+}
+
+const MODEL_LABEL: &str = "  Model: ";
+
+/// The Context Fill as `72.4k (18%)`, coloured by how full the window is, or `72k` in the
+/// secondary style when the model's limit is unknown. `None` before any call.
+fn context_span(usage: &SessionUsage, theme: &UiTheme) -> Option<Span<'static>> {
+    let used = format_tokens(usage.last_call?.used);
+    Some(match usage.context_percent() {
+        Some(percent) => {
+            let style = match percent {
+                0..50 => theme.badge_ok,
+                50..80 => theme.badge_warn,
+                _ => theme.badge_bad,
+            };
+            Span::styled(format!("{used} ({percent}%)"), style)
+        }
+        None => Span::styled(used, theme.secondary),
+    })
+}
+
+/// `text` cut to `room` cells, ending in `…` when cut; empty when there is no room.
+fn shorten(text: &str, room: usize) -> String {
+    if Span::raw(text).width() <= room {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w + 1 > room {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    if room > 0 {
+        out.push('…');
+    }
+    out
 }
 
 /// A token count as `999`, `1.2k` or `3.4M`, truncated to one decimal.
@@ -187,7 +326,13 @@ mod tests {
 
     #[test]
     fn status_bar_shows_model_only_without_a_snapshot() {
-        let line = status_bar_line("gpt-5", None, &SessionUsage::default(), &UiTheme::default());
+        let line = status_bar_line(
+            "gpt-5",
+            None,
+            &SessionUsage::default(),
+            &UiTheme::default(),
+            80,
+        );
         assert_eq!(text(&line), "  Model: gpt-5");
     }
 
@@ -199,6 +344,7 @@ mod tests {
             Some(&git),
             &SessionUsage::default(),
             &UiTheme::default(),
+            80,
         );
         assert_eq!(text(&line), "  Model: gpt-5   ⎇ main  (+3,-1)");
     }
@@ -211,6 +357,7 @@ mod tests {
             Some(&git),
             &SessionUsage::default(),
             &UiTheme::default(),
+            80,
         );
         assert_eq!(text(&line), "  Model: gpt-5   ⎇ main  (+0,-0)");
     }
@@ -223,6 +370,7 @@ mod tests {
             Some(&git),
             &SessionUsage::default(),
             &UiTheme::default(),
+            80,
         );
         assert_eq!(text(&line), "  Model: gpt-5");
     }
@@ -235,6 +383,7 @@ mod tests {
             Some(&git),
             &SessionUsage::default(),
             &UiTheme::default(),
+            80,
         );
         assert_eq!(text(&line), "  Model: gpt-5   ⎇ main");
     }
@@ -247,6 +396,7 @@ mod tests {
             Some(&git),
             &SessionUsage::default(),
             &UiTheme::default(),
+            80,
         );
         assert_eq!(text(&line), "  Model: gpt   ⎇ main");
     }
@@ -255,7 +405,7 @@ mod tests {
     fn status_bar_styles_land_on_the_expected_spans() {
         let theme = UiTheme::default();
         let git = GitSnapshot::branch("main", Some((3, 1)));
-        let line = status_bar_line("gpt-5", Some(&git), &SessionUsage::default(), &theme);
+        let line = status_bar_line("gpt-5", Some(&git), &SessionUsage::default(), &theme, 80);
         let style_of = |needle: &str| {
             line.spans
                 .iter()
@@ -285,50 +435,121 @@ mod tests {
         usage
     }
 
-    fn bar(usage: &SessionUsage) -> String {
+    /// The Status Bar on `main` with a diff, `width` cells wide.
+    fn bar(usage: &SessionUsage, width: u16) -> String {
         let git = GitSnapshot::branch("main", Some((3, 1)));
         text(&status_bar_line(
             "gpt-5",
             Some(&git),
             usage,
             &UiTheme::default(),
+            width,
         ))
+    }
+
+    /// Usage worth 12.3k in, 4.1k out, 8.0k cached, $0.42, 72.4k of a 400k window.
+    fn full() -> SessionUsage {
+        with_window(usage(12_300, 8_000, 4_100, 420_000), 72_400, Some(400_000))
     }
 
     #[test]
     fn status_bar_is_unchanged_for_empty_usage() {
         assert_eq!(
-            bar(&SessionUsage::default()),
+            bar(&SessionUsage::default(), 80),
             "  Model: gpt-5   ⎇ main  (+3,-1)"
         );
     }
 
     #[test]
-    fn status_bar_appends_totals_cost_and_context_fill_after_the_diff_stat() {
-        let usage = with_window(usage(12_300, 8_000, 4_100, 420_000), 148_000, Some(400_000));
+    fn status_bar_right_aligns_context_totals_cached_and_cost() {
+        let row = bar(&full(), 80);
         assert_eq!(
-            bar(&usage),
-            "  Model: gpt-5   ⎇ main  (+3,-1)  ↑12.3k ↓4.1k ⟳8.0k $0.42 37%"
+            row,
+            format!(
+                "  Model: gpt-5   ⎇ main  (+3,-1){}72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42 ",
+                " ".repeat(5)
+            )
+        );
+        assert_eq!(
+            row.chars().count(),
+            80,
+            "the usage ends one cell from the edge"
         );
     }
 
     #[test]
-    fn status_bar_omits_the_percentage_without_a_window() {
-        let usage = with_window(usage(12_300, 8_000, 4_100, 420_000), 148_000, None);
-        assert_eq!(
-            bar(&usage),
-            "  Model: gpt-5   ⎇ main  (+3,-1)  ↑12.3k ↓4.1k ⟳8.0k $0.42"
-        );
+    fn status_bar_shows_used_tokens_without_a_window() {
+        let usage = with_window(usage(12_300, 8_000, 4_100, 420_000), 72_400, None);
+        assert!(bar(&usage, 80).ends_with("  72.4k · ↑12.3k ↓4.1k · ⟳8.0k · $0.42 "));
     }
 
     #[test]
-    fn status_bar_omits_the_cost_when_nothing_is_known() {
+    fn status_bar_omits_the_context_before_a_call_and_the_cost_when_nothing_is_known() {
         let mut usage = usage(100, 0, 20, 0);
         usage.cost_incomplete = true;
-        assert_eq!(
-            text(&status_bar_line("gpt-5", None, &usage, &UiTheme::default())),
-            "  Model: gpt-5  ↑100 ↓20 ⟳0"
-        );
+        let row = text(&status_bar_line(
+            "gpt-5",
+            None,
+            &usage,
+            &UiTheme::default(),
+            30,
+        ));
+        assert_eq!(row, "  Model: gpt-5  ↑100 ↓20 · ⟳0 ");
+    }
+
+    #[test]
+    fn a_narrow_row_drops_parts_in_order_and_keeps_the_context() {
+        let cases = [
+            (
+                72,
+                "  Model: gpt-5   ⎇ main      72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42 ",
+            ),
+            (
+                60,
+                "  Model: gpt-5   ⎇ main  72.4k (18%) · ↑12.3k ↓4.1k · $0.42 ",
+            ),
+            (50, "  Model: gpt-5   ⎇ main               72.4k (18%) "),
+            (25, "  Model: g…  72.4k (18%) "),
+            (5, "  Model:   72.4k (18%) "),
+        ];
+        for (width, expected) in cases {
+            assert_eq!(bar(&full(), width), expected, "at {width} cells");
+        }
+    }
+
+    #[test]
+    fn the_context_is_coloured_by_how_full_the_window_is() {
+        let theme = UiTheme::default();
+        let style_at = |used| {
+            let usage = with_window(usage(1, 0, 1, 0), used, Some(100));
+            let line = status_bar_line("gpt-5", None, &usage, &theme, 80);
+            line.spans
+                .iter()
+                .find(|s| s.content.contains('%'))
+                .unwrap()
+                .style
+        };
+        assert_eq!(style_at(49), theme.badge_ok);
+        assert_eq!(style_at(50), theme.badge_warn);
+        assert_eq!(style_at(79), theme.badge_warn);
+        assert_eq!(style_at(80), theme.badge_bad);
+    }
+
+    #[test]
+    fn usage_styles_land_on_the_expected_spans() {
+        let theme = UiTheme::default();
+        let line = status_bar_line("gpt-5", None, &full(), &theme, 80);
+        let style_of = |needle: &str| {
+            line.spans
+                .iter()
+                .find(|s| s.content.contains(needle))
+                .unwrap_or_else(|| panic!("no span containing {needle}"))
+                .style
+        };
+        assert_eq!(style_of("↑"), theme.primary);
+        assert_eq!(style_of("⟳"), theme.secondary);
+        assert_eq!(style_of("$"), ratatui::style::Style::from(theme.accent));
+        assert_eq!(style_of("·"), theme.muted);
     }
 
     #[test]
