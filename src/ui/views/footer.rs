@@ -278,9 +278,9 @@ fn safe(text: &str) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModeLineKeys {
     /// The key that cancels, which also confirms the exit.
-    pub exit: Option<String>,
+    pub exit: Option<Arc<str>>,
     /// The key that cycles the mode.
-    pub cycle: Option<String>,
+    pub cycle: Option<Arc<str>>,
 }
 
 /// The Mode Line when the caller already knows whether the exit window is open. Without an exit

@@ -165,7 +165,7 @@ _Avoid_: Editor, task tracker.
 
 **Checklist Full View**:
 The read-only view showing all Todos in saved order with wrapped descriptions.
-Ctrl+T switches between Focus and Full Views; Page Up/Page Down page through the
+The key bound to the Checklist toggle (Ctrl+T by default) switches between Focus and Full Views; Page Up/Page Down page through the
 Full View while the Composer keeps focus.
 _Avoid_: Checklist navigation focus.
 
@@ -178,7 +178,7 @@ The one-line footer under the Composer that shows the active Model ID, the Git b
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:
-The row below the Status Bar, above any Agent Rows. It shows the active Mode by id with the Shift+Tab hint, for example `⏵⏵ plan mode (shift+tab to cycle)`, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
+The row below the Status Bar, above any Agent Rows. It shows the active Mode by id with the hint naming the key bound to cycling the Mode (Shift+Tab by default), for example `⏵⏵ plan mode (shift+tab to cycle)`, the hint being omitted when that action is unbound, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
 _Avoid_: Status Bar, mode label.
 
 **Git Snapshot**:
@@ -186,7 +186,7 @@ The branch and diff stat read by one background probe, refreshed at startup and 
 _Avoid_: Git status, live git state.
 
 **Exit Confirmation**:
-The 1.5 second window after a first Ctrl-C on an idle turn with an empty Composer, during which the Mode Line reads `Press Ctrl-C again to exit` and a second Ctrl-C quits. Only Ctrl-C opens or confirms it, never Esc, and it does not open while a prompt is on screen. Editing the Composer or submitting closes it; Shift+Tab does not.
+The 1.5 second window after a first press of the cancel key on an idle turn with an empty Composer, during which the Mode Line reads `Press ctrl+c again to exit`, naming the key bound to cancel (Ctrl-C by default; with it unbound the window shows no prompt), and a second press of that key quits. Only the cancel key opens or confirms it, never Esc, and it does not open while a prompt is on screen. Editing the Composer or submitting closes it; the key bound to cycling the Mode does not.
 _Avoid_: Double-press timer.
 
 **Stream Section**:

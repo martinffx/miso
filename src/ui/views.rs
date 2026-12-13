@@ -21,6 +21,7 @@ pub(crate) use agent_rows::{AgentRow, AgentRowsProps, AgentRowsView};
 #[cfg(test)]
 pub(crate) use checklist::content_lines;
 pub(crate) use checklist::{ChecklistProps, ChecklistView, lines_over};
+pub(crate) use footer::ModeLineKeys;
 pub(crate) use inspector::{InspectorProps, InspectorView};
 pub(crate) use mode_line::ModeLineProps;
 #[cfg(test)]

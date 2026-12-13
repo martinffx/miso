@@ -1,15 +1,13 @@
 //! The Mode Line Component: the active mode, or the Exit Confirmation prompt while it is armed.
 
-use crate::keymap::Action;
 use crate::ui::component::Memo;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::mode;
-use crate::ui::store::ui::{exit_armed, keymap, theme};
+use crate::ui::store::ui::{exit_armed, key_hints, theme};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
-use crate::ui::views::ModeLineProps;
-use crate::ui::views::footer::ModeLineKeys;
+use crate::ui::views::{ModeLineKeys, ModeLineProps};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
@@ -41,11 +39,10 @@ pub(crate) fn mode_line_props(
             ui.borrow().select(|ui| exit_armed(ui, now, &draft))
         },
         keys: {
-            let keymap = ui.borrow().select(keymap);
-            let key = |action| keymap.keys_for(action).map(ToString::to_string);
+            let hints = ui.borrow().select(key_hints);
             ModeLineKeys {
-                exit: key(Action::Cancel),
-                cycle: key(Action::CycleMode),
+                exit: hints.exit,
+                cycle: hints.cycle,
             }
         },
         theme: theme.clone(),
