@@ -297,7 +297,7 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
 }
 
 #[test]
-fn two_running_children_give_two_rows_below_the_status_bar_and_nothing_above_the_composer() {
+fn two_running_children_give_two_rows_below_the_mode_line_and_nothing_above_the_composer() {
     let mut model = Runtime::new_test(RuntimeOpts::test(UiTheme::default()).with_terminal(
         FakeTerminal {
             width: 80,
@@ -327,7 +327,7 @@ fn two_running_children_give_two_rows_below_the_status_bar_and_nothing_above_the
     };
 
     assert_eq!(areas.agents.height, 2);
-    assert_eq!(areas.agents.y, areas.status.bottom());
+    assert_eq!(areas.agents.y, areas.mode_line.bottom() + 1);
     let below = rows_of(areas.agents.y, areas.agents.bottom());
     assert!(below[0].contains("Reviewer"), "{below:?}");
     assert!(below[1].contains("Planner"), "{below:?}");

@@ -90,7 +90,7 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
         !above_footer(&inspecting_second).contains("transcript line 30"),
         "{inspecting_second}"
     );
-    // The Status Bar, the viewed child's Agent Row and the Mode Line stay under the inspector;
+    // The Status Bar, the Mode Line and the viewed child's Agent Row stay under the inspector;
     // the Composer (and its draft, checked above) does not.
     let rows: Vec<_> = inspecting_second.lines().collect();
     let status = rows.iter().position(|row| row.contains("Model:"));
@@ -99,8 +99,8 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
         .rposition(|row| row.contains("Recovered child · "));
     let mode_line = rows.iter().position(|row| row.contains("code mode"));
     assert!(
-        status.is_some() && status < agent_row && agent_row < mode_line,
-        "Status Bar, Agent Row, Mode Line in order:\n{inspecting_second}"
+        status.is_some() && status < mode_line && mode_line < agent_row,
+        "Status Bar, Mode Line, Agent Row in order:\n{inspecting_second}"
     );
     assert_eq!(rows.iter().filter(|row| row.contains("Model:")).count(), 1);
 
@@ -153,7 +153,10 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
         prompt.is_some() && prompt < status,
         "the approval shows above the Status Bar:\n{prompting}"
     );
-    assert!(rows.last().unwrap().contains("code mode"), "{prompting}");
+    assert!(
+        rows.last().unwrap().contains("Completed child"),
+        "{prompting}"
+    );
 
     harness.clear_waiting(root_id);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));

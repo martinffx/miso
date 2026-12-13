@@ -1,4 +1,4 @@
-//! The Agent Rows Component: one line per running child, and the Viewed Agent, under the Status Bar.
+//! The Agent Rows Component: one line per running child, and the Viewed Agent, under the Mode Line.
 
 use crate::ui::component::Memo;
 use crate::ui::realm::agents::agent_rows;
