@@ -292,33 +292,6 @@ fn after_a_clear_the_new_sessions_streamed_lines_reach_scrollback_and_the_old_on
     );
 }
 
-#[test]
-fn todos_rebuilt_with_the_same_content_keep_the_checklist_scroll_and_replaced_ones_reset_it_once() {
-    let mut model = todo_model();
-    model.publish(todo_session(20));
-    toggle_todos(&mut model);
-    let top = rendered_todos(&mut model);
-    page_todos(&mut model, true);
-    let scrolled = rendered_todos(&mut model);
-    assert_ne!(scrolled, top);
-
-    // The same todos in a new allocation: equal by value, so the scroll stays.
-    model.update_published(|session| {
-        let items: Vec<_> = session.todos().iter().cloned().collect();
-        *session.todos_mut_for_test() = items.into_iter().collect();
-    });
-    assert_eq!(rendered_todos(&mut model), scrolled);
-
-    // A replaced list resets the scroll once; later unrelated publishes leave it.
-    model.update_published(|session| session.todos_mut_for_test()[1].content = "changed".into());
-    assert_eq!(rendered_todos(&mut model), top);
-    page_todos(&mut model, true);
-    let paged = rendered_todos(&mut model);
-    assert_ne!(paged, top);
-    model.update_published(|session| session.live_mut().set_mode("plan"));
-    assert_eq!(rendered_todos(&mut model), paged);
-}
-
 /// The rows the prompt shows in `frame`: from its heading to the separator above the Composer.
 fn prompt_rows_shown(frame: &str) -> usize {
     let rows: Vec<&str> = frame.lines().collect();

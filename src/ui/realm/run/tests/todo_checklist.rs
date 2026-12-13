@@ -45,68 +45,6 @@ fn a_publish_is_applied_by_the_frame_that_draws_so_layout_and_rows_show_the_new_
     assert!(after.iter().any(|row| row.contains("Unapplied")));
 }
 
-/// A model with an expanded checklist paged to the end, then a terminal grown tall enough to
-/// show every todo, not yet drawn. Returns the model, the rows at the top and the rows paged
-/// to the end.
-fn model_with_a_paged_checklist_in_a_taller_terminal()
--> (Runtime<FakeTerminal>, Vec<String>, Vec<String>) {
-    let mut model = todo_model();
-    model.publish(todo_session(6));
-    toggle_todos(&mut model);
-    let top = rendered_todos(&mut model);
-    for _ in 0..20 {
-        page_todos(&mut model, true);
-        model.draw();
-    }
-    let bottom = rendered_todos(&mut model);
-    assert_ne!(bottom, top);
-    model.terminal.as_mut().unwrap().screen_height = Some(100);
-    (model, top, bottom)
-}
-
-fn row_strings_of_todos(model: &mut Runtime<FakeTerminal>) -> Vec<String> {
-    let (width, height) = model.terminal.as_ref().unwrap().size().unwrap();
-    let metrics = model.layout_at(width, height);
-    let areas = metrics.areas(ratatui::layout::Rect::new(
-        0,
-        0,
-        width,
-        metrics.viewport_height,
-    ));
-    let buffer = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
-    (areas.todos.y..areas.todos.y + areas.todos.height)
-        .take(2)
-        .map(|row| buffer_row_string(buffer, row))
-        .collect()
-}
-
-#[test]
-fn one_draw_shows_a_resized_checklist_clamped_and_the_next_draw_changes_nothing() {
-    let (mut model, top, _) = model_with_a_paged_checklist_in_a_taller_terminal();
-
-    let before = model.terminal.as_ref().unwrap().draws;
-    model.draw();
-    assert_eq!(
-        model.terminal.as_ref().unwrap().draws - before,
-        1,
-        "the draw clamps the scroll itself, so it needs no second draw"
-    );
-    assert_eq!(row_strings_of_todos(&mut model), top);
-
-    let settled = model.terminal.as_ref().unwrap().draws;
-    model.draw();
-    assert_eq!(model.terminal.as_ref().unwrap().draws - settled, 1);
-    model.view().unwrap();
-    let drawn = row_strings_of_todos(&mut model);
-    model.view().unwrap();
-    assert_eq!(row_strings_of_todos(&mut model), drawn);
-
-    // Shrinking back after the grow does not drift to the old scroll: PgUp stays at the top.
-    model.terminal.as_mut().unwrap().screen_height = Some(16);
-    page_todos(&mut model, false);
-    assert_eq!(rendered_todos(&mut model), top);
-}
-
 #[test]
 fn todo_keys_keep_composer_focus_draft_and_cursor() {
     use tuirealm::event::{Key, KeyModifiers};
@@ -115,25 +53,13 @@ fn todo_keys_keep_composer_focus_draft_and_cursor() {
     type_text(&mut model, "abc");
     send_key(&mut model, Key::Left);
     send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
-    let top_of_full_view = frame_text(&mut model);
+    let full_view = frame_text(&mut model);
     assert!(
-        !top_of_full_view.contains("hidden"),
-        "Ctrl-T must expand the todo view past its compact \"N hidden\" summary:\n{top_of_full_view}"
-    );
-    send_key(&mut model, Key::PageDown);
-    let scrolled = frame_text(&mut model);
-    assert_ne!(
-        scrolled, top_of_full_view,
-        "PageDown must scroll the todo view"
+        !full_view.contains("hidden"),
+        "Ctrl-T must expand the todo view past its compact \"N hidden\" summary:\n{full_view}"
     );
     assert_eq!(model.composer_text(), "abc");
     assert_eq!(model.app.focus(), Some(&Id::Composer));
-    send_key(&mut model, Key::PageUp);
-    assert_eq!(
-        frame_text(&mut model),
-        top_of_full_view,
-        "PageUp must return to the top of the todo view"
-    );
     type_text(&mut model, "X");
     paste_text(&mut model, "Y");
     assert_eq!(model.composer_text(), "abXYc");
@@ -153,29 +79,23 @@ fn todo_view_resets_only_for_session_clear_approval_or_replacement() {
     let mut session = todo_session(20);
     model.publish(session.clone());
     toggle_todos(&mut model);
-    let top_of_full = rendered_todos(&mut model);
-    page_todos(&mut model, true);
-    let scrolled = rendered_todos(&mut model);
-    assert_ne!(
-        scrolled, top_of_full,
-        "PageDown must move away from the top"
-    );
+    let full = rendered_todos(&mut model);
+    assert!(full[0].contains("Full"), "{full:?}");
 
     apply_start_assistant_turn(&mut session).unwrap();
     apply_response_text(&mut session, "streaming").unwrap();
     model.publish(session.clone());
     assert_eq!(
         rendered_todos(&mut model),
-        scrolled,
-        "a streaming update with unchanged todos must not reset scroll"
+        full,
+        "a streaming update with unchanged todos must keep Full View"
     );
 
     session.todos_mut_for_test()[1].content = "replacement".into();
     model.publish(session.clone());
-    assert_eq!(
-        rendered_todos(&mut model),
-        top_of_full,
-        "a todos replacement must reset scroll while staying expanded"
+    assert!(
+        rendered_todos(&mut model)[0].contains("Full"),
+        "a todos replacement must stay expanded"
     );
 
     // An incoming approval interrupts and force-collapses the todo view. It
@@ -259,31 +179,13 @@ fn todo_picker_precedence_and_resize_preserve_usable_layout() {
 
     send_key(&mut model, Key::Esc);
     send_key_with_modifiers(&mut model, Key::Char('t'), KeyModifiers::CONTROL);
-    let top_of_full = rendered_todos(&mut model);
-    assert!(top_of_full[0].contains("Full"), "{top_of_full:?}");
-    for _ in 0..100 {
-        send_key(&mut model, Key::PageDown);
-    }
-    assert_ne!(
-        rendered_todos(&mut model),
-        top_of_full,
-        "100 PageDowns must scroll away from the top"
-    );
+    let full = rendered_todos(&mut model);
+    assert!(full[0].contains("Full"), "{full:?}");
 
     model.terminal.as_mut().unwrap().width = 120;
     model.terminal.as_mut().unwrap().screen_height = Some(100);
     let after_resize = rendered_todos(&mut model);
-    // A deterministic "scroll 0, full" baseline at the *current* (post-resize)
-    // width: comparing directly against `top_of_full` (rendered at the old,
-    // narrower width) would fail on wrapping differences alone, regardless of
-    // whether resize actually clamped scroll back to the top.
-    toggle_todos(&mut model);
-    toggle_todos(&mut model);
-    assert_eq!(
-        after_resize,
-        rendered_todos(&mut model),
-        "a much taller viewport must clamp scroll back to the top on its own"
-    );
+    assert!(after_resize[0].contains("Full"), "{after_resize:?}");
     paste_text(&mut model, "first\nsecond\nthird");
     for height in 1..18 {
         model.terminal.as_mut().unwrap().screen_height = Some(height);

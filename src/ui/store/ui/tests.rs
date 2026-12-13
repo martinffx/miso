@@ -164,28 +164,6 @@ fn hiding_toggles_inspecting_replaces_and_a_new_session_forgets_both() {
 }
 
 #[test]
-fn a_top_zeroes_the_pages_before_it_and_a_page_needs_an_expanded_checklist() {
-    let mut store = UiStore::default();
-    store.dispatch(UiAction::PageChecklist { down: true });
-    assert_eq!(store.select(checklist_scroll), ChecklistScroll::default());
-    store.dispatch(UiAction::ToggleChecklist);
-    store.dispatch(UiAction::PageChecklist { down: true });
-    store.dispatch(UiAction::PageChecklist { down: true });
-    store.dispatch(UiAction::PageChecklist { down: false });
-    assert_eq!(
-        store.select(checklist_scroll),
-        ChecklistScroll { tops: 1, pages: 1 }
-    );
-    store.dispatch(UiAction::CollapseChecklist);
-    store.dispatch(UiAction::ToggleChecklist);
-    store.dispatch(UiAction::PageChecklist { down: true });
-    assert_eq!(
-        store.select(checklist_scroll),
-        ChecklistScroll { tops: 3, pages: 1 }
-    );
-}
-
-#[test]
 fn config_counts_an_opening_from_closed_and_a_reopen_while_open_only_refreshes() {
     let mut store = UiStore::default();
     assert_eq!(store.select(config_opening), (0, None));

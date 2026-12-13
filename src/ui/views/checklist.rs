@@ -88,10 +88,8 @@ pub(crate) fn content_lines(
 }
 
 /// The header and the visible slice of already wrapped `content`, for `(done, total)` todos.
-/// `scroll` applies only when `expanded` and is clamped to the content.
 pub(crate) fn lines_over(
     expanded: bool,
-    scroll: usize,
     (done, total): (usize, usize),
     content: &[Line<'static>],
     width: u16,
@@ -102,26 +100,21 @@ pub(crate) fn lines_over(
         return Vec::new();
     }
     let visible = usize::from(height.saturating_sub(1)).min(content.len());
-    let scroll = if expanded {
-        scroll.min(content.len().saturating_sub(visible))
-    } else {
-        0
-    };
     let mut header = format!("Todos {done}/{total}");
     if done == total {
         header.push_str(" · Done");
     }
     if expanded {
-        header.push_str(" · Full · PgUp/PgDn");
+        header.push_str(" · Full");
     } else if total > visible {
         header.push_str(&format!(" · {} hidden", total - visible));
     }
-    header.push_str(" · Ctrl+T");
+    header.push_str(" · ctrl+t");
     let mut lines = vec![Line::styled(
         ellipsize(&header, width.into()),
         theme.accent_bold,
     )];
-    lines.extend(content.iter().skip(scroll).take(visible).cloned());
+    lines.extend(content.iter().take(visible).cloned());
     lines
 }
 
@@ -130,7 +123,6 @@ pub(crate) fn lines_over(
 fn header_and_rows(
     todos: &[TodoItem],
     expanded: bool,
-    scroll: usize,
     width: u16,
     height: u16,
     theme: &UiTheme,
@@ -145,7 +137,6 @@ fn header_and_rows(
         .count();
     lines_over(
         expanded,
-        scroll,
         (done, todos.len()),
         &content,
         width,
@@ -318,7 +309,7 @@ mod tests {
             todo("done3", Done),
         ];
         let before = todos.clone();
-        let lines = header_and_rows(&todos, false, 0, 80, 20, &UiTheme::default());
+        let lines = header_and_rows(&todos, false, 80, 20, &UiTheme::default());
         assert_eq!(lines.len(), 6);
         assert!(lines[0].to_string().contains("Todos 3/7"));
         assert!(lines[0].to_string().contains("2 hidden"));
@@ -329,16 +320,16 @@ mod tests {
             assert!(line.to_string().ends_with(expected));
         }
         assert_eq!(todos, before);
-        let small = header_and_rows(&todos, false, 0, 80, 3, &UiTheme::default());
+        let small = header_and_rows(&todos, false, 80, 3, &UiTheme::default());
         assert_eq!(small.len(), 3);
         assert!(small[0].to_string().contains("5 hidden"));
     }
 
     #[test]
     fn empty_checklists_take_no_space_and_all_done_remains_visible() {
-        assert!(header_and_rows(&[], false, 0, 80, 10, &UiTheme::default()).is_empty());
+        assert!(header_and_rows(&[], false, 80, 10, &UiTheme::default()).is_empty());
         let todos = vec![todo("finished", TodoStatus::Done)];
-        let lines = header_and_rows(&todos, false, 0, 80, 10, &UiTheme::default());
+        let lines = header_and_rows(&todos, false, 80, 10, &UiTheme::default());
         assert!(lines[0].to_string().contains("Todos 1/1"));
         assert!(lines[0].to_string().contains("Done"));
         assert!(lines[1].to_string().contains("finished"));
@@ -348,13 +339,13 @@ mod tests {
     fn focus_sanitizes_flattens_and_ellipsizes_by_terminal_width() {
         let todos = vec![todo("\x1b[31m界界\nmore\x1b[0m", TodoStatus::Todo)];
         for width in 0..16 {
-            let lines = header_and_rows(&todos, false, 0, width, 6, &UiTheme::default());
+            let lines = header_and_rows(&todos, false, width, 6, &UiTheme::default());
             for line in &lines {
                 assert!(line.width() <= usize::from(width));
                 assert!(!line.to_string().contains(['\x1b', '\n']));
             }
         }
-        let lines = header_and_rows(&todos, false, 0, 8, 6, &UiTheme::default());
+        let lines = header_and_rows(&todos, false, 8, 6, &UiTheme::default());
         assert!(lines[1].to_string().ends_with('…'));
         assert_eq!(todos[0].content, "\x1b[31m界界\nmore\x1b[0m");
     }
