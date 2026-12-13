@@ -20,7 +20,7 @@ use tuirealm::state::State;
 use uuid::Uuid;
 
 /// The rows `agent_rows` lists, with each child's Session and outcome.
-pub(crate) fn build_rows(state: &AgentState, viewed: Option<Uuid>) -> imbl::Vector<AgentRow> {
+fn build_rows(state: &AgentState, viewed: Option<Uuid>) -> imbl::Vector<AgentRow> {
     agent_rows(state, viewed)
         .into_iter()
         .filter_map(|id| {

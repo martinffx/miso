@@ -29,3 +29,8 @@
 
 - **Answer:** Leave the ADRs unchanged; fix the vocabulary list in `.agent/skills/miso-development/references/agent.md` instead.
 - **Why:** ADRs record decisions as made; rewriting their terms would edit history. The skill reference is live guidance and must use current glossary terms.
+
+## Final review round 1: build_rows widened for tests (blocking), and two Avoid-word names
+
+- **Answer:** `build_rows` is private again; the agents viewport and render-cache tests drive the AgentRows component (`height_within` then `view_for_test`). In the same files, the test local `blocks` and helper `block_text` were renamed `rows` and `row_text`.
+- **Why:** Conventions rule on test-only production code (visibility widened only for tests) held in verification. The two renames are non-blocking but sat in the files being fixed; the other non-blocking findings are filed as follow-ups.

@@ -2,14 +2,13 @@ use super::*;
 use crate::agent::protocol::AgentError;
 use crate::agent::types::{RunOutcome, Session};
 use crate::identity::Same;
-use crate::ui::realm::components::agent_rows::build_rows;
+use crate::ui::realm::components::agent_rows::AgentRows;
 use crate::ui::store::test_support::{
     LiveFixture, child_with_outcome, deliver, publish_child, with_outcome,
 };
 use crate::ui::store::ui::{UiAction, inspected, verbosity};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::AgentRowsProps;
-use crate::ui::views::{AgentRowsView, InspectorView};
+use crate::ui::views::InspectorView;
 use ratatui::text::Line;
 use std::sync::Arc;
 
@@ -80,29 +79,15 @@ fn line_text(line: &Line<'_>) -> String {
         .join("")
 }
 
-/// The rows' props as the Agent Rows component selects them, without its memo.
-fn agent_rows_props(
-    agent: &Shared<AgentStore>,
-    ui: &Shared<UiStore>,
-    tick: usize,
-    width: u16,
-    theme: &UiTheme,
-) -> AgentRowsProps {
-    let viewed = ui.borrow().select(inspected);
-    let rows = build_rows(agent.borrow().state(), viewed);
-    AgentRowsProps::new(rows, viewed, tick, width, theme)
-}
-
 /// The rows the Agent Rows draw for the children the root lists, within `height` rows.
-fn viewport_rows(world: &World, theme: &UiTheme, width: u16, height: u16) -> Vec<Line<'static>> {
-    let mut view = AgentRowsView::default();
-    let props = agent_rows_props(&world.agent, &world.ui, 0, width, theme);
-    view.desired_height(&props, height);
-    view.lines(height)
+fn viewport_rows(world: &World, width: u16, height: u16) -> Vec<Line<'static>> {
+    let mut rows = AgentRows::new(world.agent.clone(), world.ui.clone());
+    rows.height_within(width, height);
+    rows.view_for_test().lines(height)
 }
 
 fn viewport_text(world: &World) -> String {
-    viewport_rows(world, &UiTheme::default(), 80, 10)
+    viewport_rows(world, 80, 10)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>()
@@ -127,7 +112,7 @@ fn a_session_without_delegation_leaves_the_viewport_empty_and_renderable() {
 
     assert!(!world.publish(Session::new()));
 
-    assert!(viewport_rows(&world, &UiTheme::default(), 80, 10).is_empty());
+    assert!(viewport_rows(&world, 80, 10).is_empty());
 }
 
 #[test]
@@ -214,10 +199,9 @@ fn a_child_first_seen_already_settled_is_never_shown_as_undelivered() {
 #[test]
 fn viewport_rows_is_empty_for_zero_width_or_height() {
     let world = World::new();
-    let theme = UiTheme::default();
 
-    assert!(viewport_rows(&world, &theme, 0, 10).is_empty());
-    assert!(viewport_rows(&world, &theme, 80, 0).is_empty());
+    assert!(viewport_rows(&world, 0, 10).is_empty());
+    assert!(viewport_rows(&world, 80, 0).is_empty());
 }
 
 #[test]
@@ -305,12 +289,16 @@ fn render_cache_is_invalidated_by_a_new_session_version_and_by_tool_progress() {
         .turns_mut_for_test()
         .push(crate::ui::store::test_support::running_tool_turn(item_id));
     let id = child.id();
-    let theme = UiTheme::default();
-    let mut blocks = AgentRowsView::default();
+    let mut rows = AgentRows::new(world.agent.clone(), world.ui.clone());
     let mut draw = |world: &World, tick: usize| {
-        let props = agent_rows_props(&world.agent, &world.ui, tick, 80, &theme);
-        blocks.desired_height(&props, 10);
-        blocks.rendered_for_test(id).expect("child rendered")
+        world.ui.borrow_mut().dispatch(UiAction::Phase {
+            phase: tick,
+            now: chrono::DateTime::UNIX_EPOCH,
+        });
+        rows.height_within(80, 10);
+        rows.view_for_test()
+            .rendered_for_test(id)
+            .expect("child rendered")
     };
     world.publish(child.clone());
     let first = draw(&world, 0);
