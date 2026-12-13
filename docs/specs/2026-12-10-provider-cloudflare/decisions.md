@@ -13,3 +13,8 @@ Decisions taken during the unattended spec-loop run, for review in the PR.
 - **Answer:** `MIN_SUPPORTED` stays `"0.1.0"` (`src/protocol.rs:31`). No release has shipped (no tags; `CHANGELOG.md` only `[Unreleased]`), so `"0.1.0"` already equals the package version and no older peer exists to lock out. A guessed future version would make every build refuse its own daemon (`src/client/hello.rs:62-68`; `this_build_is_at_or_above_its_own_minimum_supported` would fail). Before merge, re-check `git ls-remote --tags origin`: if a `vX.Y.Z` tag exists, this decision no longer holds and goes back to the human. A mechanism for raising `MIN_SUPPORTED` when a commit cannot know the next version is filed as a follow-up.
 - **Why:** Versions are bumped only by release-plz (ADR-0006); `ProviderKind::Cloudflare` does reach the TUI (`ProviderStatus`, Session `ModelId`), so the agent-daemon T33 rule applies once releases exist.
 - **Source:** Loop batch 3
+
+## Review round 1: T9 visibility widening reverted
+
+- **Answer:** The `pub(crate) mod cloudflare` / `pub(crate) const MODELS` widening from T9 is reverted (`mod cloudflare`, `pub(super) const MODELS`). The provider test `every_responses_model_is_in_the_catalog` now reads the catalog through `config::models_for_provider(CLOUDFLARE_PROVIDER)`. The `with_base_url` part of T9 stays as is.
+- **Source:** Review round 1

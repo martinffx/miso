@@ -7,7 +7,7 @@ use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-pub(crate) mod cloudflare;
+mod cloudflare;
 mod edit;
 mod sandbox;
 mod settings;

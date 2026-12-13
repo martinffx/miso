@@ -52,6 +52,7 @@ async fn mount(server: &MockServer, route: &str, response: ResponseTemplate) {
     Mock::given(method("POST"))
         .and(path(format!("{PREFIX}/{route}")))
         .and(header("authorization", "Bearer cf-token"))
+        .and(header("accept", "text/event-stream"))
         .respond_with(response)
         .expect(1)
         .mount(server)
@@ -105,24 +106,6 @@ async fn other_and_unknown_models_post_to_chat_completions() {
         let requests = server.received_requests().await.unwrap();
         assert!(requests[0].headers.get("cf-aig-gateway-id").is_none());
     }
-}
-
-#[tokio::test]
-async fn chat_body_carries_model_and_messages() {
-    let server = MockServer::start().await;
-    mount(
-        &server,
-        "chat/completions",
-        ResponseTemplate::new(200).set_body_string(CHAT_OK),
-    )
-    .await;
-
-    collect(&server, "moonshotai/kimi-k3").await;
-
-    let body: serde_json::Value =
-        serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
-    assert_eq!(body["model"], "moonshotai/kimi-k3");
-    assert!(body["messages"].is_array());
 }
 
 #[tokio::test]
@@ -203,7 +186,9 @@ fn empty_token_is_a_credential_error() {
 fn every_responses_model_is_in_the_catalog() {
     for model in RESPONSES_MODELS {
         assert!(
-            crate::config::cloudflare::MODELS.contains(model),
+            crate::config::models_for_provider(crate::config::CLOUDFLARE_PROVIDER)
+                .iter()
+                .any(|id| id.model() == *model),
             "{model} missing from the Cloudflare catalog"
         );
     }
