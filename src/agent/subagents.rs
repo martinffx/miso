@@ -1,3 +1,4 @@
+use crate::agent::agent_loop::ChildAutoApproval;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::attach::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
 use crate::agent::live_session::{LiveSession, SharedReplies};
@@ -197,6 +198,8 @@ pub(crate) struct CoordinatorConfig {
     pub shell_rules: ShellPermissions,
     /// The Model Catalog every child loop prices its usage with.
     pub models: crate::model_catalog::ModelCatalog,
+    /// Read-only Auto Approval handle handed to every child loop.
+    pub auto_approval: Option<ChildAutoApproval>,
 }
 
 type Reply<T> = oneshot::Sender<Result<T, AgentError>>;
@@ -555,6 +558,7 @@ async fn coordinate<P, F, Fut>(
                     let admission = config.admission.clone();
                     let shell_rules = config.shell_rules.clone();
                     let models = config.models.clone();
+                    let child_auto_approval = config.auto_approval.clone();
                     let events = events.clone();
                     let feeds = feeds.clone();
                     #[cfg(test)]
@@ -563,7 +567,7 @@ async fn coordinate<P, F, Fut>(
                         use futures::FutureExt;
                         let result = std::panic::AssertUnwindSafe(launch(
                             session, receipt, parent, settings, store, resolve, command_rx, reply,
-                            events, limits, admission, shell_rules, models, handoff,
+                            events, limits, admission, shell_rules, models, child_auto_approval, handoff,
                             feeds,
                             #[cfg(test)] flushers,
                         )).catch_unwind().await;
@@ -633,6 +637,7 @@ async fn launch<P, F, Fut>(
     admission: SharedAdmission,
     shell_rules: ShellPermissions,
     models: crate::model_catalog::ModelCatalog,
+    child_auto_approval: Option<ChildAutoApproval>,
     handoff: ChildHandoff,
     feeds: ChildFeeds,
     #[cfg(test)] flushers: ChildFlushers,
@@ -697,6 +702,13 @@ where
     // The child writes each settled reply into the index its coordinator already holds, so a
     // retry through the root is answered for the child's whole life.
     live.share_replies(handoff.replies.clone());
+    let auto_approval = child_auto_approval.map(|child| {
+        let resolve = Arc::clone(&resolve);
+        child.into_auto_approval(move |kind| {
+            let resolve = Arc::clone(&resolve);
+            Box::pin(async move { resolve(kind.as_str().to_owned()).await.map(Arc::new) })
+        })
+    });
     let task = crate::agent::agent_loop::child_task_with_handoff(
         commands,
         provider,
@@ -708,6 +720,7 @@ where
         models,
         Some(remember_tx),
         Some(handoff),
+        auto_approval,
     );
     // The root's copy of the child is folded from the child's Feed, as a Client's is. Following
     // starts before the task is first polled, so the copy begins at the child's first Session.
