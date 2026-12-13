@@ -406,3 +406,51 @@ fn multiple_assistant_items_retain_original_order() {
         ]
     ));
 }
+
+#[test]
+fn reviewing_shell_call_renders_reviewing_badge_and_manual_keeps_awaiting_approval() {
+    use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
+
+    let mut session = Session::default();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc", "call", "shell", r#"{"command":"pwd"}"#)
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.prepare_provider_tool(
+            id,
+            crate::tool::GateRequest {
+                arguments: serde_json::json!({"command": "pwd"}),
+                approval: Some(crate::tool::ApprovalRequest {
+                    shell: None,
+                    title: "Run shell command".into(),
+                    details: serde_json::json!({"command": "pwd"}),
+                }),
+                exclusive_resource: None,
+            },
+        )
+    })
+    .unwrap();
+    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
+
+    let manual_blocks = project_session_blocks(&session);
+    let [RenderBlock::ItemCard(manual_card)] = manual_blocks.blocks.as_slice() else {
+        panic!("expected one shell card");
+    };
+    assert_eq!(
+        manual_card.badge,
+        Some(BadgeRender::new("awaiting approval", BadgeTone::Warn))
+    );
+
+    apply_decider(&mut session, |s| s.begin_review(id)).unwrap();
+
+    let reviewing_blocks = project_session_blocks(&session);
+    let [RenderBlock::ItemCard(reviewing_card)] = reviewing_blocks.blocks.as_slice() else {
+        panic!("expected one shell card");
+    };
+    assert_eq!(
+        reviewing_card.badge,
+        Some(BadgeRender::new("reviewing…", BadgeTone::Info))
+    );
+}

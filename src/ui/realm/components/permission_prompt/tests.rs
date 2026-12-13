@@ -32,6 +32,7 @@ fn shell_call(command: &str, offer: &[&str]) -> ApprovalCall {
                 offer: offer.iter().map(|text| rule(text)).collect(),
             }),
         },
+        escalation_reason: None,
     }
 }
 
@@ -95,6 +96,10 @@ fn waiting_with(calls: &[ApprovalCall], keymap: std::sync::Arc<crate::keymap::Ke
                 )
             })
             .unwrap();
+            if let Some(reason) = &call.escalation_reason {
+                apply_decider(&mut session, |s| s.begin_review(id)).unwrap();
+                apply_decider(&mut session, |s| s.escalate_review(id, reason.clone())).unwrap();
+            }
             id
         })
         .collect();
@@ -203,6 +208,33 @@ fn the_tab_is_labelled_by_the_command_cut_to_24_cells() {
     assert!(!shows(&screen, "Shell command"), "{screen:#?}");
     assert!(shows(&screen, "abcdefghijklmnopqrstuvw…"), "{screen:#?}");
     assert!(!shows(&screen, "abcdefghijklmnopqrstuvwx…"), "{screen:#?}");
+}
+
+#[test]
+fn escalated_call_renders_sanitized_reason_above_the_command() {
+    let mut escalated = shell_call("rm -rf build", &[]);
+    escalated.escalation_reason =
+        Some(crate::agent::types::ReviewReason::parse("destructive\u{1b}[31m command").unwrap());
+    let screen = draw(&mut waiting(&[escalated]).prompt, 80, 30);
+    let reason_row = screen
+        .iter()
+        .position(|row| row.contains("Escalated: destructive command"))
+        .unwrap_or_else(|| panic!("missing escalation reason in {screen:#?}"));
+    let command_row = screen
+        .iter()
+        .position(|row| row.contains("$ rm -rf build"))
+        .unwrap_or_else(|| panic!("missing command in {screen:#?}"));
+    assert!(
+        reason_row < command_row,
+        "reason row ({reason_row}) must precede command row ({command_row}): {screen:#?}"
+    );
+
+    let manual = shell_call("pwd", &[]);
+    let manual_screen = draw(&mut waiting(&[manual]).prompt, 80, 30);
+    assert!(
+        !shows(&manual_screen, "Escalated:"),
+        "manual call must stay unchanged: {manual_screen:#?}"
+    );
 }
 
 #[test]

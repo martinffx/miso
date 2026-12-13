@@ -3,8 +3,7 @@
 
 use crate::command::registry::{RecognizedSlash, SlashCommandId, recognize};
 use crate::ui::realm::components::activity::activity_props;
-use crate::ui::store::agent::SubmissionSource;
-use crate::ui::store::agent::{agent_gone, composer_free};
+use crate::ui::store::agent::{SubmissionSource, agent_gone, auto_approval, composer_free};
 use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnSummary, write_turn};
 use crate::ui::store::ui::{PickerRequest, UiAction, permissions_open};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
@@ -14,6 +13,7 @@ use crate::ui::views::Activity;
 enum LocalBuiltin {
     Picker(PickerRequest),
     Permissions,
+    Auto,
     /// Stops the Daemon, so the Client starts one from its own binary.
     Restart,
     /// Stops the Daemon and quits.
@@ -34,6 +34,7 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
                 SlashCommandId::Mode => Some(Picker(PickerRequest::Modes)),
                 SlashCommandId::Agents => Some(Picker(PickerRequest::Agents)),
                 SlashCommandId::Permissions => Some(Permissions),
+                SlashCommandId::Auto => Some(LocalBuiltin::Auto),
                 SlashCommandId::Restart => Some(LocalBuiltin::Restart),
                 SlashCommandId::Exit => Some(LocalBuiltin::Exit),
                 SlashCommandId::Provider
@@ -118,6 +119,10 @@ fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuil
                 ui.borrow_mut().dispatch(UiAction::ClosePicker);
                 ui.borrow_mut().dispatch(UiAction::OpenPermissions);
             }
+        }
+        LocalBuiltin::Auto => {
+            let next = !auto_approval(&agent.borrow());
+            agent.borrow_mut().set_auto_approval(next);
         }
     }
 }
@@ -355,5 +360,47 @@ mod tests {
         );
         assert!(stores.ui.borrow().select(quit));
         assert_eq!(stores.composer.borrow().draft().to_string(), "");
+    }
+
+    #[test]
+    fn auto_sends_negated_set_auto_approval_and_settles_the_draft() {
+        let mut fixture = crate::ui::store::test_support::LiveFixture::new();
+        let (tx, mut rx) = crate::ui::store::test_support::command_channel();
+        let stores = Stores {
+            agent: Shared::new(AgentStore::new(fixture.view.clone(), tx)),
+            ui: Shared::default(),
+            turn: Shared::default(),
+            composer: Shared::new(ComposerStore::new(std::sync::Arc::default())),
+        };
+        stores.composer.borrow_mut().edit("/auto", 5);
+
+        assert!(send(&stores, "/auto"));
+        assert_eq!(rx.try_recv().unwrap(), Action::SetAutoApproval(true));
+        assert!(awaiting(stores.agent.borrow().state()).is_none());
+        assert_eq!(stores.composer.borrow().draft().to_string(), "");
+
+        fixture.live.edit_for_test(|session| {
+            crate::agent::types::apply_decider(session, |s| s.set_auto_approval(true)).unwrap();
+        });
+        stores.agent.borrow_mut().pin_root();
+        stores.composer.borrow_mut().edit("/auto", 5);
+
+        assert!(send(&stores, "/auto"));
+        assert_eq!(rx.try_recv().unwrap(), Action::SetAutoApproval(false));
+        assert_eq!(stores.composer.borrow().draft().to_string(), "");
+    }
+
+    #[test]
+    fn auto_with_arguments_is_submitted_to_the_agent() {
+        let (stores, mut rx) = stores();
+        stores.composer.borrow_mut().edit("/auto on", 8);
+
+        assert!(send(&stores, "/auto on"));
+
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Action::SubmitComposer { text, .. } if text == "/auto on"
+        ));
+        assert!(awaiting(stores.agent.borrow().state()).is_some());
     }
 }

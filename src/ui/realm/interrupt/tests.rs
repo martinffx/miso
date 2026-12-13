@@ -423,6 +423,7 @@ fn call(id: ItemId) -> ApprovalCall {
             title: "Run shell command".into(),
             details: serde_json::json!({"command": "pwd"}),
         },
+        escalation_reason: None,
     }
 }
 

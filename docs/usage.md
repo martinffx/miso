@@ -49,6 +49,7 @@ Enter runs it. Esc restores your draft.
 | `/config` | Open the Config Prompt: view and save settings |
 | `/agents` | View child agents |
 | `/permissions` | View and edit shell permission rules |
+| `/auto` | Toggle automated approval review for this Session |
 
 Built-ins take no arguments (`/clear x` is an error and keeps your text). Unknown
 `/something` text is sent to the assistant as an ordinary message. Skills also
@@ -184,7 +185,8 @@ estimated from [models.dev](https://models.dev) prices, which Miso caches at
 refreshes at startup when the cache is more than a day old. A `+` after the cost
 means some calls could not be priced. The segment is hidden until the first call reports usage.
 
-The bottom row shows the active Mode (`code mode (shift+tab to cycle)`).
+The bottom row shows the active Mode (`code mode (shift+tab to cycle)`), with
+an `auto` badge while Auto Approval is on.
 
 ## Sessions
 
@@ -290,6 +292,12 @@ Composer's own interrupt.
 A note on **Run once** or **Run and always allow** reaches the assistant as
 `User note: …` after the output; on **Deny** it is the reason. Notes are plain
 text. Calls that a rule already allows are not shown.
+
+When Auto Approval is turned on (with `/auto` or `auto_approval = true` and a
+configured `decision_model`), a call that would prompt is reviewed by the
+Decision Model instead: its tool row shows `reviewing…` and the prompt stays
+hidden unless the Decision Model escalates, times out, or fails, in which case
+the prompt appears with the reason above the command.
 
 ## Watching children
 

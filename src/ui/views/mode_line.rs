@@ -15,6 +15,7 @@ pub(crate) struct ModeLineProps {
     pub exit_armed: bool,
     /// The keys the line names.
     pub keys: ModeLineKeys,
+    pub auto_approval: bool,
     pub theme: UiTheme,
 }
 
@@ -22,7 +23,13 @@ same_by_eq!(ModeLineProps);
 
 impl ModeLineProps {
     pub(crate) fn line(&self) -> Line<'static> {
-        mode_line_armed(&self.mode, self.exit_armed, &self.keys, &self.theme)
+        mode_line_armed(
+            &self.mode,
+            self.exit_armed,
+            &self.keys,
+            self.auto_approval,
+            &self.theme,
+        )
     }
 }
 
@@ -31,7 +38,7 @@ mod tests {
     use super::*;
     use crate::identity::Same;
 
-    fn props(mode: &str, exit_armed: bool) -> ModeLineProps {
+    fn props(mode: &str, exit_armed: bool, auto_approval: bool) -> ModeLineProps {
         ModeLineProps {
             mode: mode.into(),
             exit_armed,
@@ -39,16 +46,18 @@ mod tests {
                 exit: None,
                 cycle: None,
             },
+            auto_approval,
             theme: UiTheme::default(),
         }
     }
 
     #[test]
     fn any_prop_change_is_a_change() {
-        let base = props("code", false);
-        assert!(base.same(&props("code", false)));
-        assert!(!base.same(&props("plan", false)));
-        assert!(!base.same(&props("code", true)));
+        let base = props("code", false, false);
+        assert!(base.same(&props("code", false, false)));
+        assert!(!base.same(&props("plan", false, false)));
+        assert!(!base.same(&props("code", true, false)));
+        assert!(!base.same(&props("code", false, true)));
         let mut rebound = base.clone();
         rebound.keys.cycle = Some("ctrl+y".into());
         assert!(!base.same(&rebound));
