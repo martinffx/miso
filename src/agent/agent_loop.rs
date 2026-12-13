@@ -7,6 +7,7 @@ mod child_run;
 mod config_saves;
 mod prompt_decisions;
 mod provider_call;
+mod review_outcomes;
 mod root_close;
 mod root_subagents;
 mod rule_changes;
@@ -15,6 +16,7 @@ mod submission;
 mod tool_call_assembly;
 mod turn_settle;
 mod work;
+use crate::agent::auto_approval::Reviews;
 use crate::agent::config_owner::ConfigFollow;
 use crate::agent::live_session::LiveSession;
 use crate::agent::shell_permissions::{LoopRules, SessionRuleWriter, ShellPermissions};
@@ -31,6 +33,7 @@ use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
 use crate::tool::{Scheduler, ToolRegistry};
+pub(crate) use active_choice::provider_has_credentials;
 use active_choice::{ActiveChoice, Change, ProviderSwitch, SwitchWait};
 use child_run::ChildRun;
 #[cfg(test)]
@@ -39,6 +42,7 @@ pub(crate) use child_run::child_task_with_handoff;
 use config_saves::SaveQueue;
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
+pub(crate) use review_outcomes::AutoApproval;
 pub(crate) use root_close::RootClose;
 #[cfg(test)]
 use root_subagents::forward_child_event;
@@ -51,7 +55,7 @@ use rule_watch::RuleWatch;
 use std::path::PathBuf;
 use std::sync::Arc;
 use submission::{SubmissionStep, handle_submission, prepare_activated_session};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use turn_settle::{fresh_child_assignment, revert_submitting_user_turns, settle_turn};
 use work::{StopPoint, TurnActivity, Work};
 
@@ -89,6 +93,11 @@ pub struct LoopWiring<P> {
     pub(crate) models: ModelCatalog,
     /// The config owner a root saves through and follows. None for a child or a bare loop.
     pub(crate) config: Option<ConfigFollow>,
+    /// Automated approval handle (toggle, live decision model, provider resolver). None disables
+    /// automated reviews.
+    pub(crate) auto_approval: Option<AutoApproval<P>>,
+    /// Root's writer for the live auto-approval toggle.
+    pub(crate) auto_approval_toggle: Option<watch::Sender<bool>>,
     /// How a daemon root closes itself. None for every other loop.
     pub(crate) close: Option<RootClose>,
 }
@@ -104,6 +113,8 @@ impl<P> Default for LoopWiring<P> {
             handoff: None,
             models: ModelCatalog::empty(),
             config: None,
+            auto_approval: None,
+            auto_approval_toggle: None,
             close: None,
         }
     }
@@ -169,6 +180,11 @@ pub(crate) async fn agent_task_with_subagents(
             child_feeds.clone(),
         )
     });
+    let (auto_approval, auto_approval_toggle) = AutoApproval::from_pool(
+        providers.clone(),
+        auth_path.clone(),
+        config.wiring.config.as_ref().map(ConfigFollow::owner),
+    );
     let switch = ProviderSwitch::from_pool(providers, auth_path);
     let subagents = RootSubagents::new(config.live.session().id(), factory);
     let mut registry = (*config.registry).clone();
@@ -187,6 +203,8 @@ pub(crate) async fn agent_task_with_subagents(
             },
             provider_switch: Some(switch),
             handoff: None,
+            auto_approval: Some(auto_approval),
+            auto_approval_toggle: Some(auto_approval_toggle),
             ..config.wiring
         },
         // The root builds its own wiring above, keeping the caller's config and close.
@@ -261,6 +279,9 @@ struct LoopState<P> {
     saves: SaveQueue,
     call: ProviderCall,
     choice: ActiveChoice<P>,
+    auto_approval: Option<AutoApproval<P>>,
+    auto_approval_toggle: Option<watch::Sender<bool>>,
+    reviews: Reviews,
     close: Option<RootClose>,
 }
 
@@ -293,6 +314,8 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
                 handoff,
                 models,
                 config: config_follow,
+                auto_approval,
+                auto_approval_toggle,
                 close,
             },
     } = config;
@@ -325,11 +348,17 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         draft.emit(LiveChange::Mode(choice.mode().id().to_string()));
     });
     activate_session_rules(&rules, live.session());
+    if let Some(toggle) = &auto_approval_toggle {
+        toggle.send_replace(live.session().auto_approval());
+    }
     let mut state = LoopState {
         work: Work::new(scheduler, live.session()),
         saves: SaveQueue::new(config_follow),
         call: ProviderCall::new(models),
         choice,
+        auto_approval,
+        auto_approval_toggle,
+        reviews: Reviews::new(),
         close,
     };
     let env = LoopEnv {
@@ -400,7 +429,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
 ) -> Result<(), AgentError> {
     prepare_activated_session(env, live, &mut state.work).await?;
 
-    let mut had_awaiting = false;
+    let mut last_review_session: Option<Session> = None;
     let mut rule_watch = RuleWatch::new(env.rules.reader());
     // The writer's background failure, once. A batch is acknowledged on enqueue, so a failure
     // after that has no commit to observe it: the watcher wakes the loop to report it.
@@ -435,15 +464,15 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             {
                 break;
             }
-            let awaiting = !live.session().awaiting_approvals().is_empty();
-            if awaiting && !had_awaiting {
-                // Approvals cannot be decided while the response streams, so a rule added meanwhile
-                // has not reached these calls yet. Apply the current rules as the calls first appear.
-                if let Some(applied) = recheck(live, env.rules) {
-                    applied.settle(live, &mut state.work, &mut state.call);
-                }
-            }
-            had_awaiting = awaiting;
+            review_outcomes::sync_top(
+                live,
+                env,
+                &mut state.work,
+                &mut state.call,
+                state.auto_approval.as_ref(),
+                &mut state.reviews,
+                &mut last_review_session,
+            );
             if state.call.stage() == CallStage::Idle
                 && state.work.may_start(live.session())
                 && !live.session().is_in_flight()
@@ -523,9 +552,29 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 state.work.after_scheduler_event(live, &mut state.call);
                 Next::Continue
             }
+            (item_id, ticket, ruling) = state.reviews.next(),
+                if stage == CallStage::Idle && !state.reviews.is_empty() => {
+                if let Some(applied) = review_outcomes::apply(
+                    live,
+                    env.rules,
+                    state.auto_approval.as_ref(),
+                    &state.reviews,
+                    item_id,
+                    ticket,
+                    ruling,
+                ) {
+                    applied.settle(live, &mut state.work, &mut state.call);
+                }
+                Next::Continue
+            }
             saved = state.saves.next(), if state.saves.listening() => {
                 if let Some(config) = saved {
-                    config_saves::publish(live, config);
+                    config_saves::publish(live, config.clone());
+                    review_outcomes::on_config_saved(
+                        live,
+                        &config,
+                        state.auto_approval_toggle.as_ref(),
+                    );
                 }
                 Next::Continue
             }
@@ -622,14 +671,16 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
 /// Replaces the Session for `/clear` arriving in `stage`: cancels and drains work, recovers the
 /// old Session (its final state is saved as the switch happens), then starts the new one and
 /// replies to `requester` once the new Session is published.
-async fn begin_fresh_session(
+async fn begin_fresh_session<P>(
     role: &mut LoopRole,
     live: &mut LiveSession,
     work: &mut Work,
     settings: &CallSettings,
     rules: &LoopRules,
+    auto: (Option<&AutoApproval<P>>, Option<&watch::Sender<bool>>),
     stage: CallStage,
 ) -> Result<(), AgentError> {
+    let (auto_approval, auto_approval_toggle) = auto;
     // The /clear request is put aside so the Interrupted turn and the children's writes reach
     // the log now, not when the request settles.
     let suspended = live.suspend_request();
@@ -639,7 +690,11 @@ async fn begin_fresh_session(
     live.resume_request(suspended);
     // Beginning the new Session settles the request, so its outcome is recorded first.
     live.record_outcome(Outcome::NewSession { session_id: None });
-    live.begin_new_session(settings.clone()).await;
+    let initial_auto = auto_approval.is_some_and(|auto| auto.initial_for_live(live));
+    live.begin_new(settings.clone(), initial_auto).await;
+    if let Some(toggle) = auto_approval_toggle {
+        toggle.send_replace(live.session().auto_approval());
+    }
     activate_session_rules(rules, live.session());
     Ok(())
 }
@@ -699,6 +754,8 @@ async fn dispatch_command<P>(
         call,
         choice,
         saves,
+        auto_approval,
+        auto_approval_toggle,
         ..
     } = state;
     let cmd = match cmd {
@@ -762,8 +819,16 @@ async fn dispatch_command<P>(
                 SubmissionStep::Handled => {}
                 SubmissionStep::NewSession => {
                     call.drop_startup();
-                    begin_fresh_session(role, live, work, choice.settings(), env.rules, stage)
-                        .await?;
+                    begin_fresh_session(
+                        role,
+                        live,
+                        work,
+                        choice.settings(),
+                        env.rules,
+                        (auto_approval.as_ref(), auto_approval_toggle.as_ref()),
+                        stage,
+                    )
+                    .await?;
                     if !idle {
                         return Ok(Next::Abandon);
                     }

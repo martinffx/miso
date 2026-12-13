@@ -43,6 +43,26 @@ impl<P> ProviderSwitch<P> {
     }
 }
 
+/// Loads the auth store at `auth_path`, falling back to an empty store on read/parse failure.
+pub(crate) fn load_auth_store_or_default(auth_path: &std::path::Path) -> crate::auth::AuthStore {
+    match crate::auth::load_auth_store(auth_path) {
+        Ok(store) => store,
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to load auth store for provider statuses");
+            Default::default()
+        }
+    }
+}
+
+/// Whether `kind` currently has usable local or env credentials.
+pub(crate) fn provider_has_credentials(auth_path: &std::path::Path, kind: ProviderKind) -> bool {
+    let store = load_auth_store_or_default(auth_path);
+    matches!(
+        credential_status(kind, &store, |name| std::env::var(name).ok()),
+        CredentialStatus::Available
+    )
+}
+
 impl ProviderSwitch<Arc<ActiveProvider>> {
     /// The production switch: providers come from `providers`, statuses from the auth store at
     /// `auth_path` and the environment.
@@ -55,13 +75,7 @@ impl ProviderSwitch<Arc<ActiveProvider>> {
                 )
             },
             move || {
-                let store = match crate::auth::load_auth_store(&auth_path) {
-                    Ok(store) => store,
-                    Err(err) => {
-                        tracing::warn!(error = %err, "failed to load auth store for provider statuses");
-                        Default::default()
-                    }
-                };
+                let store = load_auth_store_or_default(&auth_path);
                 ProviderKind::ALL
                     .iter()
                     .map(|&kind| {

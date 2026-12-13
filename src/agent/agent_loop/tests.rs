@@ -82,6 +82,7 @@ pub(super) async fn rejection_of(
 }
 
 mod approval_decisions;
+mod auto_approval;
 mod child_requests;
 mod integration;
 mod publishing;
