@@ -54,7 +54,7 @@
 | Re-plan on input change | `Memo`, `TurnRenderCache::reset_for` | modify | Re-plan on toggle (US-3) |
 | Scrollback consistency on a re-measure | `CommittedBoundary` + `committed_prefix_line_count` (width) | modify | No duplicated or dropped lines on toggle (US-3) |
 | Child inspector render | `inspector.rs` → `render_session_cached` | modify | Same Verbosity in the inspector |
-| Running Agent Block tail | `agent_blocks.rs` (`TAIL_ROWS`) | reuse | Live progress, not transcript; unchanged |
+| Running Agent Block tail | `agent_blocks.rs` (`TAIL_ROWS`) | modify | Always rendered Quiet: shows the child's recent call headers (user decision) |
 
 ## Architecture
 - **Verbosity** (`Quiet | Verbose`, default `Quiet`) is a value in the UI Store. It is read by a selector and changed only by `UiAction::ToggleVerbosity`. An enum rather than a `bool`, because it is threaded through many render signatures where a bare `bool` would be unreadable.
@@ -71,12 +71,12 @@
     | skill | unchanged (`Skill name(args)`) | |
     | todo | unchanged (result summary) | |
     | question | `question` | first question text |
-    | other | tool name | first string value of the input, else today's first line |
+    | other | tool name | today's first line of the input (serde_json keys are unordered, and the only Other tools have their own rows) |
 
   - **Body**: empty in Quiet for every tool, skill and question card. Verbose builds today's body unchanged. Thinking cards are already one line and don't change.
   - `agent_header::final_lines` takes Verbosity: in Quiet it returns only the header.
 - **Stream Section (stateful, owns scrollback):** `SyncInputs` and `Memo` carry Verbosity. `CommittedBoundary` records the width **and** Verbosity it was measured at, and a change in either re-measures the committed cursor through `committed_prefix_line_count`. `TurnRenderCache::reset_for` resets when Verbosity changes.
-- **Other render callers:** `UiStore::commit`/`flush_stable` and the inspector pass the UI Store's Verbosity. Agent Blocks always use Quiet.
+- **Other render callers:** `UiStore::commit`/`flush_stable` and the inspector pass the UI Store's Verbosity. Agent Blocks always use Quiet, so a running child's tail shows its recent call headers.
 - **Test surfaces:** the projection (Session in, rendered lines out), `StreamSection::sync` (Session and inputs in, inserted lines out), the UI Store reducer, and the Composer's key handling.
 
 | Existing module | What it gains |
@@ -99,7 +99,7 @@ No Session, Session Log or config changes. Verbosity lives in memory for the run
 - **Header-only Quiet vs. keeping errors or diffs:** the user chose strictly one line. A failed call shows only through its badge colour; Ctrl+O reveals the detail.
 - **Toggle applies forward only:** committed scrollback can't be redrawn, so lines committed before a toggle keep the mode they were drawn in. This is the same limitation as a resize.
 - **Session-only, not config:** a keybinding is enough for the first version. A persisted default can follow if it's asked for.
-- **Agent Blocks always Quiet:** their running tail is live progress, not transcript, and already compact.
+- **Agent Blocks always Quiet:** their running tail shows the child's recent call headers rather than output lines; Ctrl+O does not affect them.
 
 ## Open Questions
 None.
