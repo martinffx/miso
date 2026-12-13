@@ -24,7 +24,7 @@ pub(crate) use prompt_queue::{
     ApprovalCall, ItemState, Owner, PromptHead, WaitingKind, WaitingQuestion,
 };
 pub(crate) use prompts::{
-    ReplyOutcome, prompt_head, question_failure, sessions_waiting, waiting_kind,
+    ReplyOutcome, prompt_head, question_failure, sessions_waiting, waiting_kind, waits_on_user,
 };
 pub(crate) use replies::{PromptFailure, Settled, replies_settled};
 pub(crate) use submission::{AwaitingSubmission, SubmissionSource};

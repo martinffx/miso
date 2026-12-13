@@ -41,3 +41,9 @@
 - **Answer:** A Finalized or Interrupted Assistant Turn ends the Current Run only when no User Turn that started before that turn ended follows it. A steering turn queued while the Assistant Turn was open joins the run, so `first` and `started_at` (elapsed and verb) stay. A User Turn submitted after the turn ended starts a new run. The Turn Output still belongs to one Assistant Turn, so the count restarts when the steer's Assistant Turn starts.
 - **Why:** The loop always ends the open Assistant Turn before it answers a steer (`settle_turn` interrupts it at a tool boundary; a text-only response is Finalized first), so the old rule reset elapsed and the verb on every answered steer, which breaks US-1 ("elapsed keeps counting from the Current Run's start") and US-4 ("steering included"). Both timestamps come from the Agent's clock. The turns cannot separate a cancel with a queued turn from a steer; both go straight on to answer the queued turn, so keeping the run fits. Recording the interrupt's cause would add state.
 - **Source:** spec-finish review round 1 (F1)
+
+## After review: the row hid between a tool call and the next call's first event
+
+- **Answer:** An Assistant Turn awaiting its tool response counts as working, so the spinner, verb, elapsed time and tokens stay up while tools run and the next call starts. It hides only while an Approval or Question waits on the user; an answer counts as given as soon as it is sent. `Activity::AwaitingToolResponse` and its `awaiting tool response` text are deleted. A Ready User Turn is still not work: one kept after a provider error must not block the exit.
+- **Why:** The turn turns Streaming again only when the next call's startup resolves (`CallEvent::Started`), which can take seconds, so after answering a prompt the UI looked idle. Martin chose the whole-run spinner, the optimistic answer and one row text in a grilling session.
+- **Source:** Martin, after review
