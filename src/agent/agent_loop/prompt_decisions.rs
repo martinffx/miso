@@ -10,7 +10,9 @@ use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{Action, AgentError, Decision, QuestionResponse};
 use crate::agent::shell_permissions::{LoopRules, Verdict};
 use crate::agent::types::event::Rejection;
-use crate::agent::types::{ApprovalNote, Approver, ItemId, SessionKind, ToolItemStatus};
+use crate::agent::types::{
+    ApprovalNote, Approver, ItemId, ReviewReason, SessionKind, ToolItemStatus,
+};
 
 /// A decision or an answer that was committed to the Session. The loop settles it into the
 /// scheduler and the turn with `settle`.
@@ -31,26 +33,39 @@ impl Applied {
     }
 }
 
+/// Who denied a waiting tool call.
+pub(super) enum Denial {
+    User(Option<ApprovalNote>),
+    Model(ReviewReason),
+}
+
 /// How `decide` settles the calls it is given.
-enum Ruling {
+pub(super) enum Ruling {
     Approve(Approver),
-    Deny(Option<ApprovalNote>),
+    Deny(Denial),
     /// Approve manually and add the call's own offered rules.
     Remember(Option<ApprovalNote>),
 }
 
 impl Ruling {
-    /// What the model reads when a call is denied, with the user's note if they gave one.
-    fn denial_message(note: Option<&ApprovalNote>) -> String {
-        match note {
-            Some(note) => format!("denied by user: {}", note.as_str()),
-            None => "denied by user".to_owned(),
+    /// What the model reads when a call is denied.
+    fn denial_message(denial: &Denial) -> String {
+        match denial {
+            Denial::User(Some(note)) => format!("denied by user: {}", note.as_str()),
+            Denial::User(None) => "denied by user".to_owned(),
+            Denial::Model(reason) => format!("denied by decision model: {}", reason.as_str()),
         }
     }
 
-    /// A user's decision, as opposed to a permission rule's: only these can be rejected.
-    fn is_manual(&self) -> bool {
-        !matches!(self, Self::Approve(Approver::Auto))
+    /// Only user decisions record rejections when a call is no longer waiting; automated rulings
+    /// (Permission Rules and the decision model) skip silently.
+    fn is_user_decision(&self) -> bool {
+        match self {
+            Self::Approve(Approver::Manual { .. })
+            | Self::Remember(_)
+            | Self::Deny(Denial::User(_)) => true,
+            Self::Approve(Approver::Auto | Approver::Model) | Self::Deny(Denial::Model(_)) => false,
+        }
     }
 }
 
@@ -58,7 +73,7 @@ impl From<Decision> for Ruling {
     fn from(decision: Decision) -> Self {
         match decision {
             Decision::Approve { note } => Self::Approve(Approver::Manual { note }),
-            Decision::Deny { note } => Self::Deny(note),
+            Decision::Deny { note } => Self::Deny(Denial::User(note)),
             Decision::Remember { note } => Self::Remember(note),
         }
     }
@@ -110,7 +125,7 @@ pub(super) fn recheck(live: &mut LiveSession, rules: &LoopRules) -> Option<Appli
     let reader = rules.reader()?;
     let now_permitted: Vec<ItemId> = live
         .session()
-        .awaiting_approvals()
+        .gated_calls()
         .into_iter()
         .filter(|tool| {
             tool.approval()
@@ -130,10 +145,11 @@ pub(super) fn recheck(live: &mut LiveSession, rules: &LoopRules) -> Option<Appli
     )
 }
 
-/// Approves or denies waiting tool calls in one prepared draft and commits it. A manual
-/// decision for a call that is not waiting is rejected on its request and leaves the
-/// Session untouched and nothing released; a permission rule's decision is silently skipped.
-fn decide_with(
+/// Approves or denies waiting tool calls in one prepared draft and commits it. A user decision
+/// for a call that is not waiting is rejected on its request and leaves the Session untouched and
+/// nothing released; an automated decision (permission rule or decision model) is silently
+/// skipped.
+pub(super) fn decide_with(
     live: &mut LiveSession,
     ids: &[ItemId],
     ruling: &Ruling,
@@ -143,7 +159,7 @@ fn decide_with(
     for &id in ids {
         match live.session().tool_item_status(id) {
             Some(ToolItemStatus::AwaitingApproval) => waiting.push(id),
-            _ if !ruling.is_manual() => {}
+            _ if !ruling.is_user_decision() => {}
             None => live.record_rejection(Rejection::NotWaiting),
             Some(_) => live.record_rejection(Rejection::AlreadyDecided),
         }
@@ -158,12 +174,12 @@ fn decide_with(
             Ruling::Approve(by) => {
                 draft.apply_decider(|s| s.approve_provider_tool(tool_item_id, by.clone()))
             }
-            Ruling::Deny(note) => draft.apply_decider(|s| {
+            Ruling::Deny(denial) => draft.apply_decider(|s| {
                 s.settle_provider_tool(
                     tool_item_id,
                     crate::tool::ToolResult::from_execution(
                         Err(crate::tool::ToolError::denied(Ruling::denial_message(
-                            note.as_ref(),
+                            denial,
                         ))),
                         false,
                     ),
@@ -198,7 +214,7 @@ fn decide_with(
             }
         };
         if let Err(err) = result {
-            if ruling.is_manual() {
+            if ruling.is_user_decision() {
                 live.record_rejection(Rejection::NotWaiting);
             } else {
                 send_error(live, AgentError::from(err));
@@ -218,9 +234,13 @@ fn decide_with(
         // The coordinator is gone only when this child is being torn down.
         let _ = sink.send(remembered);
     }
+    let approved = match ruling {
+        Ruling::Approve(_) | Ruling::Remember(_) => true,
+        Ruling::Deny(_) => false,
+    };
     Some(Applied {
         released: waiting,
-        approved: !matches!(ruling, Ruling::Deny(_)),
+        approved,
     })
 }
 
@@ -267,9 +287,17 @@ mod tests {
     fn a_denial_tells_the_model_the_users_note_when_there_is_one() {
         let note = ApprovalNote::parse("too risky").unwrap();
         assert_eq!(
-            Ruling::denial_message(Some(&note)),
+            Ruling::denial_message(&Denial::User(Some(note))),
             "denied by user: too risky"
         );
-        assert_eq!(Ruling::denial_message(None), "denied by user");
+        assert_eq!(
+            Ruling::denial_message(&Denial::User(None)),
+            "denied by user"
+        );
+        let reason = ReviewReason::parse("deletes user files").unwrap();
+        assert_eq!(
+            Ruling::denial_message(&Denial::Model(reason)),
+            "denied by decision model: deletes user files"
+        );
     }
 }

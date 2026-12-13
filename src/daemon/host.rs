@@ -13,9 +13,11 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 use crate::agent::agent_loop::RootClose;
-use crate::agent::agent_loop::{LoopConfig, LoopWiring, agent_task_with_subagents};
+use crate::agent::agent_loop::{
+    LoopConfig, LoopWiring, agent_task_with_subagents, provider_has_credentials,
+};
 use crate::agent::config_owner::{ConfigFollow, ConfigOwner};
-use crate::agent::live_session::LiveSession;
+use crate::agent::live_session::{LiveSession, StartupSession};
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::types::{CallSettings, LiveChange};
@@ -128,6 +130,17 @@ impl Host {
         let mut initial = live_session.draft();
         initial.replace_settings(settings.clone());
         let config_state = config.current();
+        if target.session == StartupSession::New {
+            let auto_approval = config_state.saved.auto_approval
+                && config_state
+                    .saved
+                    .decision_model
+                    .as_ref()
+                    .is_some_and(|model| {
+                        provider_has_credentials(&self.auth_path, model.provider())
+                    });
+            let _ = initial.apply_decider(|s| s.set_auto_approval(auto_approval));
+        }
         initial.emit(LiveChange::Config(config_state.clone()));
         live_session
             .commit(initial)

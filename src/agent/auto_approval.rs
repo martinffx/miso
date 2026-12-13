@@ -1,7 +1,6 @@
 //! Pure automated-review core: request extraction, ruling parsing, and rubric projection.
 
 mod reviews;
-#[expect(unused_imports, reason = "wired into the agent loop in T6")]
 pub(crate) use reviews::*;
 
 use serde::Deserialize;
@@ -12,22 +11,10 @@ use crate::agent::types::{ItemId, ReviewReason, Session, Turn, UserTurnStatus};
 use crate::instructions::InstructionSet;
 use crate::prompt::SystemContext;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T5/T6")
-)]
 pub(crate) const MAX_COMMAND_CHARS: usize = 4_000;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T5/T6")
-)]
 pub(crate) const MAX_TEXT_CHARS: usize = 4_000;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T5/T6")
-)]
 pub(crate) const REVIEW_RUBRIC: &str = "\
 You are a security and task-alignment reviewer deciding whether a waiting shell command should run automatically.
 
@@ -42,10 +29,6 @@ Reply with a single JSON object only (no markdown code fences, no surrounding pr
 Include a concise \"reason\" whenever you \"deny\" or \"escalate\".";
 
 /// Bounded context extracted from a `Session` for one waiting tool call under automated review.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T5/T6")
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReviewRequest {
     pub(crate) command: String,
@@ -57,10 +40,6 @@ pub(crate) struct ReviewRequest {
 
 impl ReviewRequest {
     /// Extracts a review request for an open `AwaitingApproval` call in `session`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired into the agent loop in T5/T6")
-    )]
     pub(crate) fn from_session(session: &Session, item_id: ItemId) -> Option<Self> {
         let tool = session
             .gated_calls()
@@ -157,10 +136,6 @@ fn bound_chars(text: &str, max_chars: usize) -> String {
 }
 
 /// The decision model's ruling for a waiting call under automated review.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T5/T6")
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ruling {
     Approve,
@@ -171,10 +146,6 @@ pub(crate) enum Ruling {
 impl Ruling {
     /// Parses strict JSON from the decision model, falling back to `Escalate("unreadable ruling")`
     /// on any unreadable, malformed, or out-of-schema response.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired into the agent loop in T5/T6")
-    )]
     pub(crate) fn parse(raw: &str) -> Self {
         let Ok(parsed) = serde_json::from_str::<RawRuling>(raw.trim()) else {
             return Self::Escalate(unreadable_ruling_reason());
@@ -212,19 +183,11 @@ fn unreadable_ruling_reason() -> ReviewReason {
 }
 
 /// Returns the fixed `SystemContext` rubric used for automated review calls.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T5/T6")
-)]
 pub(crate) fn review_system_context() -> SystemContext {
     SystemContext::from_prompt_body_and_instructions(REVIEW_RUBRIC, &InstructionSet::default())
 }
 
 /// Projects `request` into a tool-free, single-turn `PromptProjection` for the decision model.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T5/T6")
-)]
 pub(crate) fn review_projection(request: &ReviewRequest) -> PromptProjection {
     PromptProjection::new(
         review_system_context(),

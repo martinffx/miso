@@ -19,40 +19,20 @@ use crate::provider::types::ProviderEvent;
 use uuid::Uuid;
 
 /// Maximum time allowed for a single decision-model stream after provider resolution.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T6")
-)]
 pub(crate) const REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Monotonically increasing identifier assigned to one spawned automated-review task.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T6")
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ReviewTicket(u64);
 
 /// Result yielded by a completed automated-review task.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T6")
-)]
 pub(crate) type ReviewOutcome = (ItemId, ReviewTicket, Ruling);
 
 /// Future returned when resolving a `ProviderKind` for automated review.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T6")
-)]
 pub(crate) type ResolveProviderFuture<P> =
     Pin<Box<dyn Future<Output = Result<Arc<P>, AgentError>> + Send>>;
 
 /// Dependency boundary supplying the configured decision model and provider resolution.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T6")
-)]
 pub(crate) trait ReviewResolver {
     type Provider: Provider + Send + Sync + 'static;
 
@@ -67,10 +47,6 @@ struct ActiveReview {
 }
 
 /// Manages concurrent automated-review tasks keyed by waiting tool `ItemId`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T6")
-)]
 pub(crate) struct Reviews {
     tasks: JoinSet<ReviewOutcome>,
     active: HashMap<ItemId, ActiveReview>,
@@ -84,10 +60,6 @@ impl Default for Reviews {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T6")
-)]
 impl Reviews {
     pub(crate) fn new() -> Self {
         Self::with_timeout(REVIEW_TIMEOUT)
@@ -208,10 +180,6 @@ impl Reviews {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T6")
-)]
 async fn evaluate_review<P: Provider + Send + Sync + 'static>(
     session_id: Uuid,
     projection: PromptProjection,
@@ -241,10 +209,6 @@ async fn evaluate_review<P: Provider + Send + Sync + 'static>(
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into the agent loop in T6")
-)]
 async fn collect_ruling<P: Provider + Send + Sync>(
     provider: &P,
     session_id: Uuid,

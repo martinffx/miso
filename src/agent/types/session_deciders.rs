@@ -276,10 +276,6 @@ impl Session {
 
     /// Sets auto-approval for this root Session, emitting nothing when already `enabled`. Refused
     /// on a Delegated Session.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired by the auto-approval command task")
-    )]
     pub(crate) fn set_auto_approval(&self, enabled: bool) -> Result<Decided<()>, ApplyError> {
         let SessionKind::Root { auto_approval, .. } = &self.kind else {
             return Err(ApplyError::NotRoot);
