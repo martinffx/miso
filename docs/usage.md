@@ -242,8 +242,9 @@ Child views have no Composer and do not change the active Session. Root output
 continues while you inspect and appears once on return. Approval requests name
 their owner and queue.
 
-Finished children appear once as a compact block with the outcome and up to three
-result lines (green completed, red failed, muted canceled or interrupted).
+Finished children appear once as one header line with the outcome (green
+completed, red failed, muted canceled or interrupted). With Ctrl+O on, up to
+three result lines follow.
 
 ## Results and cancellation
 
