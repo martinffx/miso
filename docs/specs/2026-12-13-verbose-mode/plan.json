@@ -1,0 +1,195 @@
+{
+  "feature": "verbose-mode",
+  "spec": "docs/specs/2026-12-13-verbose-mode/design.md",
+  "goal": "Tool cards and Delegated Results render as one header line by default (Quiet); Ctrl+O toggles Verbose Mode showing today's bodies.",
+  "preserved_behavior": [
+    "Verbose renders exactly today's card bodies and Delegated Result tails",
+    "Both modes project the same blocks in the same order; no scrollback line is duplicated or dropped on resize, toggle or exit",
+    "Thinking cards, User Blocks and AnswerBlocks are unchanged; an unanswered question still shows no card",
+    "Ctrl+T, PageUp and PageDown are unchanged",
+    "No Session, protocol or config change"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Quiet transcript",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Headers name the key argument (both modes)",
+          "depends_on": [],
+          "inputs": [
+            "design.md Architecture: header table",
+            "src/ui/views/projection/item.rs SkillFields, QuestionPayload, tool_title, summary match",
+            "src/ui/views/projection/render.rs summarize_tool_input (80-col truncation), sanitize_terminal_text keeps newlines",
+            "src/agent/tools/subagent.rs spawn_agent {agent, description, prompt}, stop_agent {agent_id}; src/tool/{read,write,edit}.rs take path"
+          ],
+          "description": "Create projection/tool_input.rs and move SkillFields and QuestionPayload there from item.rs. Add a parsed tool input that yields each card's title and key argument: read/write/edit -> path; spawn_agent -> title from `agent` (fall back to `spawn_agent` when blank), summary = description; stop_agent -> agent_id; question -> first question text; shell, skill, todo unchanged; any other tool keeps today's summarize_tool_input (deliberate departure from design.md: serde_json has no preserve_order and the only Other tools are spawn_agent/stop_agent). Every key argument and title is reduced to one sanitized line truncated to 80 columns so model text cannot break line counting. Parse once per card.",
+          "files": {
+            "reuse": ["src/ui/views/projection/render.rs", "src/ui/views/text.rs"],
+            "create": ["src/ui/views/projection/tool_input.rs"],
+            "modify": [
+              "src/ui/views/projection/item.rs",
+              "src/ui/views/projection.rs",
+              "src/ui/views/projection/tests/item_cards_and_blocks.rs",
+              "src/ui/views/projection/tests/skill_and_todo_receipts.rs",
+              "src/ui/views/projection/tests/streaming_stability_and_card_rendering.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "parsed tool input (tool_input.rs)",
+              "requirement": "US-1: header names the key argument",
+              "consumers": ["projection/item.rs"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "read/write/edit header is `title(path)`",
+              "spawn_agent header is `agent(description)`; blank agent falls back to `spawn_agent`",
+              "stop_agent header shows agent_id; question header shows first question",
+              "newline inside description renders a single header line",
+              "existing header assertions updated to the new form"
+            ],
+            "acceptance": [
+              "item.rs shrinks; tool_input.rs under 500 lines",
+              "cargo test --locked --lib ui:: passes; make lint passes"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Verbosity gate at draw time, behaviour unchanged in production",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md Architecture: Body, Stream Section",
+            "Challenge finding: gating in item.rs shifts block indices and corrupts CommitBoundary; gate in render instead",
+            "src/ui/views/projection/render.rs render_item_card/render_item_card_body/render_blocks_to_lines",
+            "src/ui/views/agent_header.rs final_lines; src/ui/views/agent_blocks.rs running_tail",
+            "src/ui/views/projection/commit.rs render_session_cached, render_session_until, render_turn, draft_turn, committed_prefix_line_count, render_session_content, TurnRenderCache::reset_for"
+          ],
+          "description": "Add enum Verbosity { Quiet, Verbose } (Default Quiet) in projection/block.rs, re-exported from projection.rs. Gate at draw time only: render_item_card skips render_item_card_body in Quiet (covers skill receipts in User turns); agent_header::final_lines returns only the header in Quiet. item.rs stays Verbosity-free so blocks and CommitBoundary are identical in both modes. Bundle theme, width, tick and Verbosity into one private render context threaded through commit.rs's render functions instead of adding a tenth argument; TurnRenderCache resets when Verbosity changes. Callers: stream_section, inspector and UiStore::flush_stable pass Verbose (no behaviour change yet); agent_blocks passes Quiet so a running child's tail shows its recent call headers (user decision). cfg(test) render_session_lines* helpers default to Verbose.",
+          "files": {
+            "reuse": ["src/ui/views/agent_header.rs header_for"],
+            "create": [],
+            "modify": [
+              "src/ui/views/projection/block.rs",
+              "src/ui/views/projection.rs",
+              "src/ui/views/projection/render.rs",
+              "src/ui/views/projection/commit.rs",
+              "src/ui/views/agent_header.rs",
+              "src/ui/views/agent_blocks.rs",
+              "src/ui/views/stream_section.rs",
+              "src/ui/views/inspector.rs",
+              "src/ui/store/ui/stream_section.rs",
+              "src/ui/views/projection/tests/item_cards_and_blocks.rs",
+              "src/ui/views/projection/tests/question_history.rs",
+              "src/ui/views/projection/tests/projection_cache.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Verbosity",
+              "requirement": "US-1/US-2 quiet rendering, US-3 toggle",
+              "consumers": ["projection/render.rs", "agent_header.rs", "projection/commit.rs"]
+            },
+            {
+              "name": "render context (private to commit.rs)",
+              "requirement": "Thread Verbosity without a tenth argument on functions already at clippy's too_many_arguments",
+              "consumers": ["render_session_until", "render_turn", "draft_turn", "committed_prefix_line_count"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/ui/views/projection/commit.rs",
+              "gains": "Verbosity in the cache key and render context",
+              "why_here": "It owns the render cache and committed-prefix measurement; the render context offsets the growth"
+            },
+            {
+              "module": "src/ui/views/projection/render.rs",
+              "gains": "The Quiet body gate",
+              "why_here": "Body drawing lives here; gating at draw keeps projection identical across modes"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Quiet: each tool card renders exactly one line",
+              "Quiet: answered question renders one header; unanswered question renders no card in either mode",
+              "Quiet: Delegated Result renders header only; Verbose adds the response tail",
+              "Quiet: Agent Block running tail shows recent headers",
+              "Quiet and Verbose project identical block lists (same CommitBoundary)",
+              "existing body tests pass unchanged through Verbose helpers"
+            ],
+            "acceptance": [
+              "Running the app shows no visible change except Agent Block tails",
+              "commit.rs under 700 lines and no new too_many_arguments allow",
+              "make lint && make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Ctrl+O toggles Verbosity, default Quiet, without scrollback damage",
+          "depends_on": ["T2"],
+          "inputs": [
+            "design.md Architecture: State and flow, Scrollback",
+            "src/ui/store/ui.rs checklist_expanded/ToggleChecklist as the toggle model",
+            "src/ui/realm/components/composer.rs `if self.checklist_key(key)` call site; Ctrl+O unused in text_editor EditAction",
+            "src/ui/views/stream_section.rs sync: CommittedBoundary width re-measure and the no-move branch",
+            "src/ui/views/inspector.rs InspectorProps/Same/projected key; src/ui/realm/agents.rs inspector_props",
+            "src/ui/realm/run/tests/todo_checklist.rs as the run-test model"
+          ],
+          "description": "Add UiState.verbosity (default Quiet), UiAction::ToggleVerbosity and a verbosity selector. Composer gets its own Ctrl+O branch beside the checklist_key call (not inside it); Ctrl+O acts only while the Composer has the keys. StreamSection: SyncInputs and Memo carry Verbosity; CommittedBoundary stores one (width, Verbosity) value compared and assigned together, including the no-move branch, and a change re-measures via committed_prefix_line_count. UiStore::commit passes state.verbosity; UiStore::flush_stable calls commit first so a toggle (or resize) just before quit is re-measured before the final flush. Inspector: verbosity in InspectorProps, its Same, inspector_props and the projected key in InspectorView::update. Docs: src/ui/CONTEXT.md adds Verbose Mode and ItemCard body only in Verbose Mode; docs/usage.md lists Ctrl+O beside Ctrl+T.",
+          "files": {
+            "reuse": ["src/ui/views/projection/commit.rs committed_prefix_line_count"],
+            "create": ["src/ui/realm/run/tests/verbose_mode.rs"],
+            "modify": [
+              "src/ui/store/ui.rs",
+              "src/ui/store/ui/stream_section.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/views/stream_section.rs",
+              "src/ui/views/inspector.rs",
+              "src/ui/realm/agents.rs",
+              "src/ui/realm/run/tests.rs",
+              "src/ui/realm/run/tests/stream_replanning.rs",
+              "src/ui/CONTEXT.md",
+              "docs/usage.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/ui/store/ui.rs",
+              "gains": "verbosity field, action and selector",
+              "why_here": "UI Store owns shared session-only UI facts read by several Components (stream, inspector)"
+            },
+            {
+              "module": "src/ui/realm/components/composer.rs",
+              "gains": "Ctrl+O key branch",
+              "why_here": "The Composer holds the keys when the root layout is shown, as for Ctrl+T"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "StreamSection: commit an answered question, skill receipt, Delegated Result and tool card in Quiet; toggle; sync; no line inserted twice; live tail shows bodies; toggle back with the same check",
+              "StreamSection: toggle then flush_stable with no frame between; no duplicate or missing lines",
+              "Inspector: open child, close, Ctrl+O, reopen shows the new mode",
+              "UI Store reducer: ToggleVerbosity flips Quiet <-> Verbose; default is Quiet",
+              "Run test: pressing Ctrl+O in the Composer toggles the rendered stream",
+              "stream_replanning tests compare against Verbose helpers explicitly"
+            ],
+            "acceptance": [
+              "Default run shows one line per tool call and per Delegated Result",
+              "Ctrl+O shows today's bodies for the live tail and later commits",
+              "make lint && make test pass"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
