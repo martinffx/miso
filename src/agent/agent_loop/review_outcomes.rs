@@ -30,12 +30,41 @@ use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
 
 /// Checks current local or environment credential status for `kind`.
-pub(crate) fn provider_credential_status(
-    auth_path: &std::path::Path,
-    kind: ProviderKind,
-) -> CredentialStatus {
+fn provider_credential_status(auth_path: &std::path::Path, kind: ProviderKind) -> CredentialStatus {
     let store = load_auth_store_or_default(auth_path);
     credential_status(kind, &store, |name| std::env::var(name).ok())
+}
+
+/// Resolves initial `(auto_approval, error)` for a fresh root Session from `saved` and a
+/// credential-status lookup for the configured `decision_model` provider.
+fn resolve_initial_auto_approval(
+    saved: &SavedDefaults,
+    credential_status: impl FnOnce(ProviderKind) -> CredentialStatus,
+) -> (bool, Option<AgentError>) {
+    let Some(model) = saved
+        .decision_model
+        .as_ref()
+        .filter(|_| saved.auto_approval)
+    else {
+        return (false, None);
+    };
+    match credential_status(model.provider()) {
+        CredentialStatus::Available => (true, None),
+        CredentialStatus::Missing { hint } => (
+            false,
+            Some(AgentError::Config(format!(
+                "auto_approval disabled: {hint}"
+            ))),
+        ),
+    }
+}
+
+/// Resolves initial `(auto_approval, error)` for a fresh root Session against `auth_path`.
+pub(crate) fn initial_auto_approval(
+    saved: &SavedDefaults,
+    auth_path: &std::path::Path,
+) -> (bool, Option<AgentError>) {
+    resolve_initial_auto_approval(saved, |kind| provider_credential_status(auth_path, kind))
 }
 
 #[cfg(test)]
@@ -166,28 +195,17 @@ impl<P> AutoApproval<P> {
         (self.credential_status)(kind)
     }
 
-    pub(crate) fn has_credentials(&self, kind: ProviderKind) -> bool {
-        matches!(self.credential_status(kind), CredentialStatus::Available)
-    }
-
-    /// Computes whether a fresh Session should start with auto-approval enabled given `saved`.
-    pub(crate) fn initial_for_saved(&self, saved: &SavedDefaults) -> bool {
-        saved.auto_approval
-            && saved
-                .decision_model
-                .as_ref()
-                .is_some_and(|model| self.has_credentials(model.provider()))
-    }
-
-    /// Computes initial auto-approval for `/clear` from live `ConfigOwner` or the Session's
-    /// published config.
-    pub(super) fn initial_for_live(&self, live: &LiveSession) -> bool {
+    /// Computes initial `(auto_approval, error)` for `/clear` from live `ConfigOwner` or the
+    /// Session's published config.
+    pub(super) fn initial_for_live(&self, live: &LiveSession) -> (bool, Option<AgentError>) {
         let config = self
             .config
             .as_ref()
             .map(|owner| owner.follow().current())
             .or_else(|| live.session().live().config().cloned());
-        config.is_some_and(|state| self.initial_for_saved(&state.saved))
+        config.map_or((false, None), |state| {
+            resolve_initial_auto_approval(&state.saved, |kind| self.credential_status(kind))
+        })
     }
 
     fn current_decision_model(&self) -> Option<ModelId> {

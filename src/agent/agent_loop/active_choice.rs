@@ -54,15 +54,6 @@ pub(crate) fn load_auth_store_or_default(auth_path: &std::path::Path) -> crate::
     }
 }
 
-/// Whether `kind` currently has usable local or env credentials.
-pub(crate) fn provider_has_credentials(auth_path: &std::path::Path, kind: ProviderKind) -> bool {
-    let store = load_auth_store_or_default(auth_path);
-    matches!(
-        credential_status(kind, &store, |name| std::env::var(name).ok()),
-        CredentialStatus::Available
-    )
-}
-
 impl ProviderSwitch<Arc<ActiveProvider>> {
     /// The production switch: providers come from `providers`, statuses from the auth store at
     /// `auth_path` and the environment.
