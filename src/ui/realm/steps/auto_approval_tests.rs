@@ -1,0 +1,114 @@
+use super::*;
+use crate::agent::protocol::Reply;
+use crate::agent::types::event::Rejection;
+use crate::ui::store::test_support::{ActionReceiver, LiveFixture};
+use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnSummary, shown_turn};
+
+struct AutoRig {
+    fixture: LiveFixture,
+    agent: Shared<AgentStore>,
+    ui: Shared<UiStore>,
+    composer: Shared<ComposerStore>,
+    observed: Option<Session>,
+    sent: ActionReceiver,
+}
+
+impl AutoRig {
+    fn new() -> Self {
+        let fixture = LiveFixture::new();
+        let (tx, sent) = crate::ui::store::test_support::command_channel();
+        let agent = Shared::new(AgentStore::new(fixture.view.clone(), tx));
+        Self {
+            fixture,
+            agent,
+            ui: Shared::default(),
+            composer: Shared::new(ComposerStore::new(Arc::default())),
+            observed: None,
+            sent,
+        }
+    }
+
+    fn observe(&mut self) -> bool {
+        let refocus = observe(&mut self.observed, &self.agent, &self.ui, &self.composer);
+        shown_prompt(&self.agent, &self.ui);
+        refocus
+    }
+
+    fn publish(&mut self, change: impl FnOnce(&mut Session)) -> bool {
+        self.fixture.live.edit_for_test(change);
+        self.observe()
+    }
+
+    fn notice(&self) -> Option<String> {
+        self.ui.borrow().select(|state| state.turn.notice.clone())
+    }
+
+    fn shown_summary(&self) -> TurnSummary {
+        let state = self.ui.borrow().select(|state| state.turn.clone());
+        shown_turn(
+            &self.agent.borrow(),
+            &state,
+            &mut SessionTurnMemo::default(),
+        )
+        .summary
+    }
+}
+
+#[test]
+fn auto_approval_unavailable_rejection_surfaces_failure_notice_without_publish() {
+    let mut rig = AutoRig::new();
+    rig.observe();
+
+    assert!(rig.agent.borrow_mut().set_auto_approval(true));
+    rig.sent.try_recv().unwrap();
+    let id = rig.sent.last_request_id().unwrap();
+    rig.sent.reply_to(
+        id,
+        Reply::Rejected {
+            reason: Rejection::AutoApprovalUnavailable(
+                "set decision_model to use auto approval".into(),
+            ),
+        },
+    );
+
+    // No Session was published, so `observe` takes the unchanged-Session path.
+    rig.observe();
+
+    assert_eq!(
+        rig.notice().as_deref(),
+        Some("set decision_model to use auto approval")
+    );
+    assert_eq!(
+        rig.shown_summary(),
+        TurnSummary::Error("set decision_model to use auto approval".into())
+    );
+
+    // Cleared notice does not reappear on subsequent frames.
+    rig.ui
+        .borrow_mut()
+        .dispatch(UiAction::Turn(TurnAction::Notice(None)));
+    rig.observe();
+    assert_eq!(rig.notice(), None);
+}
+
+#[test]
+fn auto_approval_unavailable_rejection_also_surfaces_when_paired_with_a_publish() {
+    let mut rig = AutoRig::new();
+    rig.observe();
+
+    assert!(rig.agent.borrow_mut().set_auto_approval(true));
+    rig.sent.try_recv().unwrap();
+    let id = rig.sent.last_request_id().unwrap();
+    rig.sent.reply_to(
+        id,
+        Reply::Rejected {
+            reason: Rejection::AutoApprovalUnavailable("OPENAI_API_KEY missing".into()),
+        },
+    );
+
+    rig.publish(|session| {
+        crate::agent::types::apply_model(session, "openai/gpt-5.5".parse().unwrap());
+    });
+
+    assert_eq!(rig.notice().as_deref(), Some("OPENAI_API_KEY missing"));
+}

@@ -20,6 +20,7 @@ pub(crate) enum Owner {
 pub(crate) struct ApprovalCall {
     pub tool_item_id: ItemId,
     pub request: crate::tool::ApprovalRequest,
+    pub escalation_reason: Option<crate::agent::types::ReviewReason>,
 }
 
 /// Every call of one session waiting for a decision, in call order.
@@ -66,9 +67,14 @@ fn waiting_session(owner: Owner, session: &Session) -> Option<WaitingSession> {
         .awaiting_approvals()
         .into_iter()
         .filter_map(|tool| {
+            let escalation_reason = match tool.review() {
+                Some(crate::agent::types::GateReview::Escalated(reason)) => Some(reason.clone()),
+                _ => None,
+            };
             Some(ApprovalCall {
                 tool_item_id: tool.id(),
                 request: tool.approval()?.clone(),
+                escalation_reason,
             })
         })
         .collect();

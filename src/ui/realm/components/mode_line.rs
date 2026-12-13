@@ -3,7 +3,7 @@
 use crate::ui::component::Memo;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::agent::mode;
+use crate::ui::store::agent::{auto_approval, mode};
 use crate::ui::store::ui::{exit_armed, key_hints, theme};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
@@ -45,6 +45,7 @@ pub(crate) fn mode_line_props(
                 cycle: hints.cycle,
             }
         },
+        auto_approval: auto_approval(&agent.borrow()),
         theme: theme.clone(),
     }
 }
@@ -158,12 +159,12 @@ mod tests {
     /// The row the Mode Line draws.
     fn drawn(line: &mut ModeLine) -> String {
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 1)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 1)).unwrap();
         terminal
             .draw(|frame| line.view(frame, frame.area()))
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
-        (0..40)
+        (0..60)
             .map(|x| buffer[(x, 0)].symbol())
             .collect::<String>()
             .trim_end()
@@ -289,5 +290,32 @@ mod tests {
         for (drawn, text) in cases {
             assert_eq!(drawn, text);
         }
+    }
+
+    #[test]
+    fn auto_badge_follows_the_root_sessions_auto_approval_flag() {
+        let mut fixture = crate::ui::store::test_support::LiveFixture::new();
+        let (tx, _rx) = crate::ui::store::test_support::command_channel();
+        let agent = Shared::new(AgentStore::new(fixture.view.clone(), tx));
+        let ui = Shared::new(UiStore::default());
+        let mut line = ModeLine::new(agent.clone(), ui, composer(), "code".into(), system_clock());
+
+        let before = line.current_line();
+        assert!(!drawn(&mut line).contains("auto"));
+
+        fixture.live.edit_for_test(|session| {
+            crate::agent::types::apply_decider(session, |s| s.set_auto_approval(true)).unwrap();
+        });
+        agent.borrow_mut().pin_root();
+
+        let after_on = line.current_line();
+        assert!(!Arc::ptr_eq(&after_on, &before));
+        assert!(drawn(&mut line).contains("auto"), "{}", drawn(&mut line));
+
+        fixture.live.edit_for_test(|session| {
+            crate::agent::types::apply_decider(session, |s| s.set_auto_approval(false)).unwrap();
+        });
+        agent.borrow_mut().pin_root();
+        assert!(!drawn(&mut line).contains("auto"));
     }
 }

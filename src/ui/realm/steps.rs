@@ -181,6 +181,7 @@ pub(super) fn observe(
         let mut refocus = false;
         settle_submission(settled.submission, agent, ui, composer, &mut refocus);
         apply_prompt_failures(&settled.prompt_failures, agent, ui);
+        apply_auto_approval_failures(&settled.auto_approval_unavailable, agent, ui);
         return refocus;
     };
     if observed.as_ref().is_some_and(|seen| seen.same(&session)) {
@@ -189,6 +190,7 @@ pub(super) fn observe(
             restore_step(&session, agent, composer);
         }
         apply_prompt_failures(&settled.prompt_failures, agent, ui);
+        apply_auto_approval_failures(&settled.auto_approval_unavailable, agent, ui);
         release_hold(settled.moved, &session, ui);
         return refocus;
     }
@@ -232,6 +234,7 @@ fn apply(
         restore_step(session, agent, composer);
     }
     apply_prompt_failures(&settled.prompt_failures, agent, ui);
+    apply_auto_approval_failures(&settled.auto_approval_unavailable, agent, ui);
     let inputs_moved = turn_inputs(previous, session);
     apply_error(previous, session, inputs_moved, agent, ui);
     release_hold(reply_settled || inputs_moved, session, ui);
@@ -451,6 +454,16 @@ fn open_config(ui: &Shared<UiStore>, providers: Vec<ProviderStatus>, refocus: &m
     *refocus |= !was_open;
 }
 
+fn apply_auto_approval_failures(
+    reasons: &[String],
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+) {
+    for reason in reasons {
+        show_failure(agent, ui, reason.clone());
+    }
+}
+
 /// Offers a prompt again for each decision or answer the Agent refused in a `Rejected` reply, and
 /// tells the user why.
 fn apply_prompt_failures(
@@ -611,6 +624,9 @@ fn release_hold(inputs_moved: bool, session: &Session, ui: &Shared<UiStore>) {
 
 #[cfg(test)]
 mod apply_tests;
+
+#[cfg(test)]
+mod auto_approval_tests;
 
 #[cfg(test)]
 mod hold_tests;

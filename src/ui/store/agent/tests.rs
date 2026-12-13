@@ -601,6 +601,7 @@ fn each_action_reports_a_closed_link() {
         Box::new(move |s| s.ack_restoration(id, vec![])),
         Box::new(|s| s.add_shell_rule(rule("make"))),
         Box::new(|s| s.remove_shell_rule(rule("make"))),
+        Box::new(|s| s.set_auto_approval(true)),
         Box::new(|s| s.set_setting(Setting::Theme("dracula".into()))),
     ];
     for act in actions {
@@ -792,5 +793,54 @@ fn select_reads_the_attached_root_and_a_lost_connection_closes_the_store() {
     assert_eq!(
         crate::ui::store::test_support::detached_over(&wire).select(Session::is_root_without_turns),
         Some(true)
+    );
+}
+
+#[test]
+fn auto_approval_reads_the_root_session_and_set_auto_approval_sends_action() {
+    let mut fixture = LiveFixture::new();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
+    let mut store = AgentStore::new(fixture.view.clone(), tx);
+
+    assert!(!auto_approval(&AgentStore::detached()));
+    assert!(!auto_approval(&store));
+
+    fixture.live.edit_for_test(|session| {
+        apply_decider(session, |s| s.set_auto_approval(true)).unwrap();
+    });
+    store.pin_root();
+    assert!(auto_approval(&store));
+
+    assert!(store.set_auto_approval(false));
+    let (to, action) = rx.try_recv_to().unwrap();
+    assert_eq!(to, fixture.live.session().id());
+    assert_eq!(action, Action::SetAutoApproval(false));
+}
+
+#[test]
+fn set_auto_approval_unavailable_rejection_is_collected_without_moving_outcomes() {
+    let fixture = LiveFixture::new();
+    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
+    let mut store = AgentStore::new(fixture.view.clone(), tx);
+    store.pin_root();
+
+    assert!(store.set_auto_approval(true));
+    rx.try_recv().unwrap();
+    let id = rx.last_request_id().unwrap();
+    rx.reply_to(
+        id,
+        Reply::Rejected {
+            reason: crate::agent::types::event::Rejection::AutoApprovalUnavailable(
+                "set decision_model to use auto approval".into(),
+            ),
+        },
+    );
+
+    let settled = store.drain_replies();
+    assert!(!settled.moved);
+    assert_eq!(replies_settled(store.state()), 0);
+    assert_eq!(
+        settled.auto_approval_unavailable,
+        vec!["set decision_model to use auto approval".to_string()]
     );
 }

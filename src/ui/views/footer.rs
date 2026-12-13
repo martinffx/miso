@@ -289,6 +289,7 @@ pub fn mode_line_armed(
     mode_id: &str,
     armed: bool,
     keys: &ModeLineKeys,
+    auto_approval: bool,
     theme: &UiTheme,
 ) -> Line<'static> {
     if let (true, Some(exit)) = (armed, &keys.exit) {
@@ -307,6 +308,11 @@ pub fn mode_line_armed(
             theme.secondary,
         ));
     }
+    if auto_approval {
+        spans.push(Span::styled(" · ", theme.secondary));
+        spans.push(Span::styled("auto", theme.badge_info));
+    }
+    }
     Line::from(spans)
 }
 
@@ -322,7 +328,7 @@ mod tests {
         draft: &Arc<str>,
         theme: &UiTheme,
     ) -> Line<'static> {
-        mode_line_armed(mode_id, exit.is_armed_on(now, draft), &keys(), theme)
+        mode_line_armed(mode_id, exit.is_armed_on(now, draft), &keys(), false, theme)
     }
 
     /// The default keys.
@@ -683,11 +689,11 @@ mod tests {
         };
         let theme = UiTheme::default();
         assert_eq!(
-            text(&mode_line_armed("code", false, &keys, &theme)),
+            text(&mode_line_armed("code", false, &keys, false, &theme)),
             "  ⏵⏵ code mode (ctrl+y to cycle)"
         );
         assert_eq!(
-            text(&mode_line_armed("code", true, &keys, &theme)),
+            text(&mode_line_armed("code", true, &keys, false, &theme)),
             "  Press ctrl+q again to exit"
         );
     }
@@ -700,7 +706,7 @@ mod tests {
             ..keys()
         };
         assert_eq!(
-            text(&mode_line_armed("code", false, &no_cycle, &theme)),
+            text(&mode_line_armed("code", false, &no_cycle, false, &theme)),
             "  ⏵⏵ code mode"
         );
         let no_exit = ModeLineKeys {
@@ -708,7 +714,7 @@ mod tests {
             ..keys()
         };
         assert_eq!(
-            text(&mode_line_armed("code", true, &no_exit, &theme)),
+            text(&mode_line_armed("code", true, &no_exit, false, &theme)),
             "  ⏵⏵ code mode (shift+tab to cycle)"
         );
     }
@@ -743,5 +749,19 @@ mod tests {
         assert_eq!(line.spans[0].style, theme.accent_bold);
         assert_eq!(line.spans[1].content, " (shift+tab to cycle)");
         assert_eq!(line.spans[1].style, theme.secondary);
+    }
+
+    #[test]
+    fn mode_line_shows_auto_badge_only_when_enabled_and_disarmed() {
+        let theme = UiTheme::default();
+        let off = mode_line_armed("code", false, &keys(), false, &theme);
+        assert!(!text(&off).contains("auto"));
+
+        let on = mode_line_armed("code", false, &keys(), true, &theme);
+        assert!(text(&on).contains("auto"), "{:?}", text(&on));
+
+        let armed = mode_line_armed("code", true, &keys(), true, &theme);
+        assert_eq!(text(&armed), "  Press ctrl+c again to exit");
+        assert!(!text(&armed).contains("auto"));
     }
 }

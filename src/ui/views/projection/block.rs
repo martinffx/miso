@@ -282,6 +282,14 @@ impl BadgeRender {
         }
     }
 
+    pub(super) fn from_tool(tool: &crate::agent::types::ToolItem) -> Self {
+        if tool.is_reviewing() {
+            Self::new("reviewing…", BadgeTone::Info)
+        } else {
+            Self::from_status(tool.status())
+        }
+    }
+
     pub(super) fn from_status(status: ToolItemStatus) -> Self {
         match status {
             ToolItemStatus::Pending => Self::new("pending", BadgeTone::Warn),

@@ -233,15 +233,23 @@ impl PermissionPrompt {
             .collect()
     }
 
-    /// The body lines and how many of its leading lines identify the call: the command as far as
-    /// it is shown, or all of a non-shell call's text.
+    /// The body lines and how many of its leading lines identify the call: the escalation reason
+    /// (if escalated) plus the command as far as it is shown, or all of a non-shell call's text.
     fn body(&self, call: &ApprovalCall) -> (Vec<BodyLine>, usize) {
+        let mut lines = Vec::new();
+        let mut required_lines = 0;
+        if let Some(reason) = &call.escalation_reason {
+            let text = format!("Escalated: {}", sanitize_terminal_text(reason.as_str()));
+            required_lines += text.split('\n').count();
+            lines.push(BodyLine::muted(text));
+        }
         let Some(command) = command(call) else {
-            let lines = vec![
-                BodyLine::strong(sanitize_terminal_text(&call.request.title)),
-                BodyLine::strong(sanitize_terminal_text(&call.request.details.to_string())),
-            ];
-            return (lines, 2);
+            let title = sanitize_terminal_text(&call.request.title);
+            let details = sanitize_terminal_text(&call.request.details.to_string());
+            required_lines += title.split('\n').count() + details.split('\n').count();
+            lines.push(BodyLine::strong(title));
+            lines.push(BodyLine::strong(details));
+            return (lines, required_lines);
         };
         let command_lines: Vec<String> = sanitize_terminal_text(command)
             .split('\n')
@@ -258,7 +266,8 @@ impl PermissionPrompt {
         } else {
             &command_lines[..]
         };
-        let mut lines: Vec<BodyLine> = shown.iter().cloned().map(BodyLine::strong).collect();
+        lines.extend(shown.iter().cloned().map(BodyLine::strong));
+        required_lines += shown.len();
         if long {
             lines.push(BodyLine::muted(if clipped {
                 format!(
@@ -268,11 +277,12 @@ impl PermissionPrompt {
             } else {
                 "  showing all lines · V to collapse".to_owned()
             }));
+            required_lines += 1;
         }
         if command.contains('\t') {
             lines.push(BodyLine::muted("Tabs shown as spaces"));
+            required_lines += 1;
         }
-        let required_lines = lines.len();
         let details = &call.request.details;
         lines.push(BodyLine::muted(format!(
             "Timeout: {} ms",

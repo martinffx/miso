@@ -65,10 +65,7 @@ fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
         lines.push(format!("source: {}", fields.base_directory));
     }
     if tool.status() != ToolItemStatus::Completed {
-        lines.push(format!(
-            "status: {}",
-            BadgeRender::from_status(tool.status()).text
-        ));
+        lines.push(format!("status: {}", BadgeRender::from_tool(tool).text));
         if let Some(result) = tool.result() {
             lines.push(result.model_content());
         }
@@ -77,7 +74,7 @@ fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
         kind: ItemKind::Docs,
         title: format!("{SKILL_TITLE_PREFIX}{}", fields.name),
         summary: Some(fields.arguments),
-        badge: Some(BadgeRender::from_status(tool.status())),
+        badge: Some(BadgeRender::from_tool(tool)),
         body: if lines.is_empty() {
             Vec::new()
         } else {
@@ -300,7 +297,7 @@ fn project_assistant_item_block(
                             _ => summarize_tool_input(&tool.input),
                         }
                     },
-                    badge: Some(BadgeRender::from_status(tool.status())),
+                    badge: Some(BadgeRender::from_tool(tool)),
                     body,
                     repeat: Repeat::Single,
                 }),

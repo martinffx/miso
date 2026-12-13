@@ -36,6 +36,8 @@ enum Watched {
     Decision(ItemId),
     /// The reply to the answer to a question.
     Answer(QuestionId),
+    /// The reply to a `SetAutoApproval` request to the root.
+    AutoApproval,
     Nothing,
 }
 
@@ -62,6 +64,8 @@ pub(crate) struct Settled {
     pub cancel_refused: bool,
     /// The decisions and answers the Agent refused, in the order their replies settled.
     pub prompt_failures: Vec<PromptFailure>,
+    /// Reasons `SetAutoApproval` requests were refused with `AutoApprovalUnavailable`.
+    pub auto_approval_unavailable: Vec<String>,
 }
 
 /// Whether the reply to `action` can change what the turn shows: it settles a submission, a
@@ -123,6 +127,14 @@ impl PendingReplies {
                                     .push(PromptFailure::Answer { id, reason });
                             }
                         }
+                        Watched::AutoApproval => {
+                            if let Reply::Rejected {
+                                reason: Rejection::AutoApprovalUnavailable(reason),
+                            } = reply
+                            {
+                                settled.auto_approval_unavailable.push(reason);
+                            }
+                        }
                         Watched::Nothing => {}
                     }
                     false
@@ -161,6 +173,7 @@ impl AgentStore {
             Action::Cancel { .. } if to_root => Watched::Cancel,
             Action::ToolApproval { tool_item_id, .. } => Watched::Decision(*tool_item_id),
             Action::QuestionResponse(response) => Watched::Answer(response.id),
+            Action::SetAutoApproval(_) => Watched::AutoApproval,
             _ => Watched::Nothing,
         };
         let request_id = Uuid::new_v4();

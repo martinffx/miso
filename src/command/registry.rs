@@ -56,6 +56,12 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         description: "View and edit shell permission rules",
     },
     SlashCommand {
+        id: SlashCommandId::Auto,
+        name: "auto",
+        aliases: &[],
+        description: "Toggle auto approval",
+    },
+    SlashCommand {
         id: SlashCommandId::Config,
         name: "config",
         aliases: &[],
@@ -86,6 +92,7 @@ pub enum SlashCommandId {
     Theme,
     Mode,
     Permissions,
+    Auto,
     Config,
     /// Daemon build only: the Client stops the Daemon and starts one from its own binary.
     Restart,
@@ -233,12 +240,13 @@ mod tests {
                 "mode",
                 "agents",
                 "permissions",
+                "auto",
                 "config",
                 "restart",
                 "exit",
             ]
         );
-        assert_eq!(commands().len(), 12);
+        assert_eq!(commands().len(), 13);
     }
 
     #[test]

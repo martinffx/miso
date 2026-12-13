@@ -146,7 +146,7 @@ A Session, the root or a Subagent, whose Session shows something waiting on the 
 _Avoid_: Approval owner, prompt queue entry.
 
 **Permission Prompt**:
-The panel that replaces the Composer while it is shown and shows a Waiting Session's calls awaiting approval, one tab per call. Each tab offers numbered options: run once, run and always allow (only when the call offers rules), and deny, each with an optional note that opens under its option. Pressing an option's number chooses it at once; a choice takes effect on its own and is sent as one command. When a command contains a literal tab, the prompt notes that tabs are shown as spaces; a command over 12 lines is clipped until `V` unfolds it. It has the keyboard while shown and closes any open picker; the Composer keeps its draft and returns with it when the prompt goes. Esc or Ctrl-C cancels the turn (a Subagent's calls are denied instead).
+The panel that replaces the Composer while it is shown and shows a Waiting Session's calls awaiting approval, one tab per call. Each tab offers numbered options: run once, run and always allow (only when the call offers rules), and deny, each with an optional note that opens under its option. Pressing an option's number chooses it at once; a choice takes effect on its own and is sent as one command. When a command contains a literal tab, the prompt notes that tabs are shown as spaces; a command over 12 lines is clipped until `V` unfolds it. An escalated call shows its escalation reason above the command. It has the keyboard while shown and closes any open picker; the Composer keeps its draft and returns with it when the prompt goes. Esc or Ctrl-C cancels the turn (a Subagent's calls are denied instead).
 _Avoid_: Approval surface, approval overlay, approval page.
 
 **Question Prompt**:
@@ -182,7 +182,7 @@ The one-line footer under the Composer that shows the active Model ID, the Git b
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:
-The row below the Status Bar, above any Agent Rows. It shows the active Mode by id with the hint naming the key bound to cycling the Mode (Shift+Tab by default), for example `⏵⏵ plan mode (shift+tab to cycle)`, the hint being omitted when that action is unbound, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
+The row below the Status Bar, above any Agent Rows. It shows the active Mode by id with the hint naming the key bound to cycling the Mode (Shift+Tab by default), for example `⏵⏵ plan mode (shift+tab to cycle)`, the hint being omitted when that action is unbound, an `auto` badge while Auto Approval is on, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
 _Avoid_: Status Bar, mode label.
 
 **Git Snapshot**:
@@ -218,7 +218,7 @@ The UI projection-only content block rendered inside an ItemCard or AnswerBlock,
 _Avoid_: Agent Content Block when the UI-derived form matters.
 
 **Slash Command**:
-Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, a bare `/`, `/restart`, which stops the Daemon so the Client starts one from its own build, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/provider`, `/clear`, `/config`, `/quit`, a Skill). A built-in creates no User Turn.
+Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, `/auto`, a bare `/`, `/restart`, which stops the Daemon so the Client starts one from its own build, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/provider`, `/clear`, `/config`, `/quit`, a Skill). A built-in creates no User Turn.
 _Avoid_: UI control, session history, prompt text.
 
 **Command Registry**:

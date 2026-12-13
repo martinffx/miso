@@ -90,6 +90,12 @@ pub(crate) fn mode(agent: &AgentStore, startup: &str) -> String {
         .unwrap_or_else(|| startup.to_owned())
 }
 
+/// Selector: whether Auto Approval is on for the root Session. False before a Session is
+/// published.
+pub(crate) fn auto_approval(agent: &AgentStore) -> bool {
+    agent.select(Session::auto_approval).unwrap_or(false)
+}
+
 /// Selector: the Model ID in force, spelled by `spell`. A Model ID picked and not yet in force
 /// wins over the Session's; before a Session is published it is the `startup` name.
 pub(crate) fn model_name(
@@ -182,6 +188,11 @@ impl AgentStore {
     /// Removes `rule` from the root Session's shell Permission Rules.
     pub(crate) fn remove_shell_rule(&mut self, rule: PermissionRule) -> bool {
         self.dispatch(Action::RemoveSessionShellRule(rule))
+    }
+
+    /// Asks the root Session to turn Auto Approval on or off and says whether it reached the Agent.
+    pub(crate) fn set_auto_approval(&mut self, enabled: bool) -> bool {
+        self.dispatch(Action::SetAutoApproval(enabled))
     }
 
     /// Asks the Agent to save `setting` to `miso.toml`.
