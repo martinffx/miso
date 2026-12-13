@@ -508,6 +508,7 @@ impl LoopHarness {
                         max_concurrent: 4,
                         shell_rules: child_shell_rules.clone(),
                         models,
+                        auto_approval: None,
                     },
                     move |requested| {
                         let provider = child_provider.clone();

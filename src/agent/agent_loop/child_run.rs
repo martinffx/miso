@@ -1,5 +1,6 @@
 //! The run state of a delegated child loop and how it settles.
 
+use super::AutoApproval;
 use super::fresh_child_assignment;
 use super::provider_call::CallOutcome;
 use super::work::Work;
@@ -43,6 +44,7 @@ pub(crate) async fn child_task<P: Provider + Send + Sync + 'static>(
         ModelCatalog::empty(),
         remember,
         None,
+        None,
     )
     .await
 }
@@ -62,6 +64,7 @@ pub(crate) async fn child_task_with_handoff<P: Provider + Send + Sync + 'static>
     models: ModelCatalog,
     remember: Option<RememberSink>,
     handoff: Option<crate::agent::subagents::ChildHandoff>,
+    auto_approval: Option<AutoApproval<P>>,
 ) -> Result<Session, AgentError> {
     if !fresh_child_assignment(live.session()) {
         return Err(AgentError::Config(
@@ -85,6 +88,7 @@ pub(crate) async fn child_task_with_handoff<P: Provider + Send + Sync + 'static>
             rules: LoopRules::Child(shell_rules, remember),
             handoff,
             models,
+            auto_approval,
             ..LoopWiring::default()
         },
     })

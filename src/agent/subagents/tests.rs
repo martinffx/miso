@@ -60,6 +60,7 @@ fn fixture(
         admission: SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
         max_concurrent: limit,
         shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+        auto_approval: None,
     };
     let (owner, events) = SubagentCoordinator::start_with(
         config,
@@ -234,6 +235,7 @@ fn config(dir: &tempfile::TempDir) -> CoordinatorConfig {
         admission: SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
         max_concurrent: 1,
         shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+        auto_approval: None,
     }
 }
 #[tokio::test]

@@ -42,7 +42,7 @@ pub(crate) use child_run::child_task_with_handoff;
 use config_saves::SaveQueue;
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
-pub(crate) use review_outcomes::{AutoApproval, provider_credential_status};
+pub(crate) use review_outcomes::{AutoApproval, ChildAutoApproval, provider_credential_status};
 pub(crate) use root_close::RootClose;
 #[cfg(test)]
 use root_subagents::forward_child_event;
@@ -164,6 +164,12 @@ pub(crate) async fn agent_task_with_subagents(
     let child_admission = admission.clone();
     let child_providers = providers.clone();
     let child_models = config.wiring.models.clone();
+    let (auto_approval, auto_approval_toggle) = AutoApproval::from_pool(
+        providers.clone(),
+        auth_path.clone(),
+        config.wiring.config.as_ref().map(ConfigFollow::owner),
+    );
+    let child_auto_approval = auto_approval.for_children();
     let factory = Box::new(move |delegating_session_id| {
         SubagentCoordinator::new(
             CoordinatorConfig {
@@ -175,16 +181,12 @@ pub(crate) async fn agent_task_with_subagents(
                 max_concurrent: max_children,
                 shell_rules: child_shell_rules.clone(),
                 models: child_models.clone(),
+                auto_approval: Some(child_auto_approval.clone()),
             },
             child_providers.clone(),
             child_feeds.clone(),
         )
     });
-    let (auto_approval, auto_approval_toggle) = AutoApproval::from_pool(
-        providers.clone(),
-        auth_path.clone(),
-        config.wiring.config.as_ref().map(ConfigFollow::owner),
-    );
     let switch = ProviderSwitch::from_pool(providers, auth_path);
     let subagents = RootSubagents::new(config.live.session().id(), factory);
     let mut registry = (*config.registry).clone();
@@ -431,6 +433,10 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
 
     let mut last_review_session: Option<Session> = None;
     let mut rule_watch = RuleWatch::new(env.rules.reader());
+    let mut toggle_watch = review_outcomes::ToggleWatch::new(
+        state.auto_approval.as_ref(),
+        state.auto_approval_toggle.is_some(),
+    );
     // The writer's background failure, once. A batch is acknowledged on enqueue, so a failure
     // after that has no commit to observe it: the watcher wakes the loop to report it.
     let mut write_failures = live.failure_watcher();
@@ -544,6 +550,18 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                     && let Some(applied) = recheck(live, env.rules)
                 {
                     applied.settle(live, &mut state.work, &mut state.call);
+                }
+                Next::Continue
+            }
+            toggle_changed = toggle_watch.changed(),
+                if stage == CallStage::Idle && toggle_watch.is_active() => {
+                if toggle_changed {
+                    review_outcomes::on_toggle_changed(
+                        live,
+                        state.auto_approval.as_ref(),
+                        &mut state.reviews,
+                        &mut last_review_session,
+                    );
                 }
                 Next::Continue
             }

@@ -19,7 +19,7 @@ use crate::agent::config_owner::ConfigOwner;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::AgentError;
 use crate::agent::shell_permissions::LoopRules;
-use crate::agent::types::event::Rejection;
+use crate::agent::types::event::{Rejection, SessionDraft};
 use crate::agent::types::{
     Approver, GateReview, ItemId, ReviewReason, Session, ToolItem, ToolItemStatus,
 };
@@ -51,6 +51,32 @@ pub(crate) struct AutoApproval<P> {
     credential_status: Arc<dyn Fn(ProviderKind) -> CredentialStatus + Send + Sync>,
     config: Option<ConfigOwner>,
     fallback_decision_model: Option<ModelId>,
+}
+
+/// Non-generic receiver-side handle passed from the root to child coordinators without exposing
+/// the root's toggle writer or mutable config ownership.
+#[derive(Clone)]
+pub(crate) struct ChildAutoApproval {
+    enabled: watch::Receiver<bool>,
+    credential_status: Arc<dyn Fn(ProviderKind) -> CredentialStatus + Send + Sync>,
+    config: Option<ConfigOwner>,
+    fallback_decision_model: Option<ModelId>,
+}
+
+impl ChildAutoApproval {
+    /// Reattaches a provider resolver for a child loop.
+    pub(crate) fn into_auto_approval<P>(
+        self,
+        resolve: impl Fn(ProviderKind) -> ResolveProviderFuture<P> + Send + Sync + 'static,
+    ) -> AutoApproval<P> {
+        AutoApproval {
+            enabled: self.enabled,
+            resolve: Arc::new(resolve),
+            credential_status: self.credential_status,
+            config: self.config,
+            fallback_decision_model: self.fallback_decision_model,
+        }
+    }
 }
 
 impl<P> Clone for AutoApproval<P> {
@@ -121,6 +147,15 @@ impl<P> AutoApproval<P> {
             fallback_decision_model: decision_model,
         };
         (handle, toggle_tx)
+    }
+
+    pub(crate) fn for_children(&self) -> ChildAutoApproval {
+        ChildAutoApproval {
+            enabled: self.enabled.clone(),
+            credential_status: Arc::clone(&self.credential_status),
+            config: self.config.clone(),
+            fallback_decision_model: self.fallback_decision_model.clone(),
+        }
     }
 
     pub(crate) fn is_enabled(&self) -> bool {
@@ -324,35 +359,117 @@ pub(super) fn on_config_saved(
     apply_auto_approval_change(live, toggle, false, "decision_model cleared");
 }
 
+/// Wakes a child loop when the root's auto-approval toggle changes. Inactive for the root (which
+/// owns `auto_approval_toggle`) or when auto-approval is absent; disables itself once the sender
+/// closes so a biased `select!` never spins.
+pub(super) struct ToggleWatch {
+    receiver: Option<watch::Receiver<bool>>,
+}
+
+impl ToggleWatch {
+    pub(super) fn new<P>(auto_approval: Option<&AutoApproval<P>>, is_owner: bool) -> Self {
+        let receiver = if is_owner {
+            None
+        } else {
+            auto_approval.map(|auto| {
+                let mut receiver = auto.enabled.clone();
+                receiver.borrow_and_update();
+                receiver
+            })
+        };
+        Self { receiver }
+    }
+
+    pub(super) fn is_active(&self) -> bool {
+        self.receiver.is_some()
+    }
+
+    pub(super) async fn changed(&mut self) -> bool {
+        let Some(receiver) = self.receiver.as_mut() else {
+            return std::future::pending().await;
+        };
+        if receiver.changed().await.is_ok() {
+            true
+        } else {
+            self.receiver = None;
+            false
+        }
+    }
+}
+
+/// Reacts on a child loop when the root's auto-approval toggle changes: starts reviews on
+/// `Manual` calls when turned on, escalates `Reviewing` calls when turned off, and syncs
+/// `Reviews` tasks.
+pub(super) fn on_toggle_changed<P: Provider + Send + Sync + 'static>(
+    live: &mut LiveSession,
+    auto_approval: Option<&AutoApproval<P>>,
+    reviews: &mut Reviews,
+    last_review_session: &mut Option<Session>,
+) {
+    let Some(auto) = auto_approval else {
+        return;
+    };
+    if auto.is_enabled() {
+        begin_reviews(live);
+    } else {
+        let reviewing = reviewing_call_ids(live.session());
+        if !reviewing.is_empty() {
+            let mut draft = live.draft();
+            if apply_escalate_reviewing(live, &mut draft, &reviewing, "auto approval turned off") {
+                live.commit_or_report(draft);
+            }
+        }
+    }
+    reviews.sync(live.session(), auto);
+    *last_review_session = Some(live.session().clone());
+}
+
+fn reviewing_call_ids(session: &Session) -> Vec<ItemId> {
+    session
+        .gated_calls()
+        .into_iter()
+        .filter(|tool| tool.is_reviewing())
+        .map(ToolItem::id)
+        .collect()
+}
+
+fn apply_escalate_reviewing(
+    live: &mut LiveSession,
+    draft: &mut SessionDraft,
+    reviewing: &[ItemId],
+    escalate_reason: &str,
+) -> bool {
+    if reviewing.is_empty() {
+        return true;
+    }
+    let reason = ReviewReason::from_model_text(escalate_reason);
+    for &id in reviewing {
+        if let Err(err) = draft.apply_decider(|s| s.escalate_review(id, reason.clone())) {
+            send_error(live, AgentError::from(err));
+            return false;
+        }
+    }
+    true
+}
+
 fn apply_auto_approval_change(
     live: &mut LiveSession,
     toggle: Option<&watch::Sender<bool>>,
     enabled: bool,
     escalate_reason: &str,
 ) {
-    let reviewing: Vec<ItemId> = if enabled {
+    let reviewing = if enabled {
         Vec::new()
     } else {
-        live.session()
-            .gated_calls()
-            .into_iter()
-            .filter(|tool| tool.is_reviewing())
-            .map(ToolItem::id)
-            .collect()
+        reviewing_call_ids(live.session())
     };
     let mut draft = live.draft();
     if let Err(err) = draft.apply_decider(|s| s.set_auto_approval(enabled)) {
         send_error(live, AgentError::Other(err.to_string()));
         return;
     }
-    if !reviewing.is_empty() {
-        let reason = ReviewReason::from_model_text(escalate_reason);
-        for id in reviewing {
-            if let Err(err) = draft.apply_decider(|s| s.escalate_review(id, reason.clone())) {
-                send_error(live, AgentError::from(err));
-                return;
-            }
-        }
+    if !apply_escalate_reviewing(live, &mut draft, &reviewing, escalate_reason) {
+        return;
     }
     live.commit_or_report(draft);
     if let Some(toggle) = toggle {

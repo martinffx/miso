@@ -242,6 +242,7 @@ mod tests {
                 admission: admission.clone(),
                 max_concurrent: 1,
                 shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                auto_approval: None,
             },
             move |_| {
                 let provider = provider.clone();

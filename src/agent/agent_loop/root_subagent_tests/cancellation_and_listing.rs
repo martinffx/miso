@@ -59,6 +59,7 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
                     admission: factory_admission.clone(),
                     max_concurrent: 4,
                     shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                    auto_approval: None,
                 },
                 move |_| {
                     let provider = provider.clone();
@@ -242,6 +243,7 @@ fn start_delegating_root<P: Provider + Send + Sync + 'static>(provider: P) -> Ru
                     admission: factory_admission.clone(),
                     max_concurrent: 4,
                     shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                    auto_approval: None,
                 },
                 move |_| {
                     let provider = provider.clone();
