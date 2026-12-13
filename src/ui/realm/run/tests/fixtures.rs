@@ -236,6 +236,15 @@ pub(super) fn test_model() -> Runtime<FakeTerminal> {
     .unwrap()
 }
 
+/// Switches the Runtime to Verbose Mode (as Ctrl+O does), so tests that read card bodies and
+/// Delegated Result tails see them.
+pub(super) fn show_verbose(model: &mut Runtime<FakeTerminal>) {
+    model
+        .ui
+        .borrow_mut()
+        .dispatch(crate::ui::store::ui::UiAction::ToggleVerbosity);
+}
+
 pub(super) fn scrollback_model(width: u16) -> Runtime<FakeTerminal> {
     let terminal = FakeTerminal {
         width,

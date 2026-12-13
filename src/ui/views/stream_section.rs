@@ -16,11 +16,18 @@ use ratatui::text::Line;
 use std::io;
 use std::sync::Arc;
 
-/// Where the last scrollback commit ended and the width it was measured at. Re-measured against the
-/// live Session when the width changes.
+/// What line counts were measured at: they change with either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Measure {
+    width: u16,
+    verbosity: Verbosity,
+}
+
+/// Where the last scrollback commit ended and what it was measured at. Re-measured against the
+/// live Session when the width or the Verbosity changes.
 struct CommittedBoundary {
     boundary: Option<CommitBoundary>,
-    width: u16,
+    measure: Measure,
 }
 
 /// What a sync needs besides the Session.
@@ -30,6 +37,7 @@ pub(crate) struct SyncInputs<'a> {
     pub width: u16,
     /// The animation tick, or 0 when nothing on screen animates.
     pub thinking_tick: usize,
+    pub verbosity: Verbosity,
 }
 
 /// The inputs of the last plan: the Session slices that shape the rendered lines, by identity, and
@@ -41,6 +49,7 @@ struct Memo {
     theme: UiTheme,
     width: u16,
     thinking_tick: usize,
+    verbosity: Verbosity,
 }
 
 impl Memo {
@@ -52,6 +61,7 @@ impl Memo {
             theme: inputs.theme.clone(),
             width: inputs.width,
             thinking_tick: inputs.thinking_tick,
+            verbosity: inputs.verbosity,
         }
     }
 
@@ -59,6 +69,7 @@ impl Memo {
         let session = inputs.session;
         self.width == inputs.width
             && self.thinking_tick == inputs.thinking_tick
+            && self.verbosity == inputs.verbosity
             && &self.theme == inputs.theme
             && same_vec_by(&self.turns, session.turns(), |a, b| a.same(b))
             && same_map(&self.tool_progress, session.live().tool_progress())
@@ -119,38 +130,22 @@ impl StreamSection {
             theme,
             width,
             thinking_tick,
+            verbosity,
         } = *inputs;
+        let measure = Measure { width, verbosity };
         let rendered = Arc::new(render_session_cached(
             session,
             RenderContext {
                 theme,
                 width,
                 thinking_tick,
-                // T3 wires the real Verbosity.
-                verbosity: Verbosity::Verbose,
+                verbosity,
             },
             &tool_progress_output(session),
             true,
             &mut self.cache,
         ));
-        if let Some(committed) = &self.committed_boundary
-            && committed.width != width
-        {
-            // Recompute the same committed logical prefix at the new width;
-            // old physical line counts would duplicate history after resize.
-            self.committed_line_cursor = committed_prefix_line_count(
-                session,
-                committed.boundary.as_ref(),
-                theme,
-                width,
-                thinking_tick,
-                Verbosity::Verbose,
-            )
-            .unwrap_or_else(|| {
-                tracing::warn!("committed boundary missing from the live session");
-                rendered.stable_line_count
-            });
-        }
+        self.remeasure(inputs, rendered.stable_line_count);
         let plan = plan_line_commit(&rendered, self.committed_line_cursor);
         let inserted = plan.newly_committed.is_empty()
             || match insert(plan.newly_committed) {
@@ -166,10 +161,10 @@ impl StreamSection {
             {
                 self.committed_boundary = Some(CommittedBoundary {
                     boundary: rendered.boundary.clone(),
-                    width,
+                    measure,
                 });
             } else if let Some(committed) = self.committed_boundary.as_mut() {
-                committed.width = width;
+                committed.measure = measure;
             }
             self.committed_line_cursor = plan.next_committed_line_count;
         }
@@ -178,15 +173,53 @@ impl StreamSection {
         self.memo = inserted.then(|| Memo::of(inputs));
     }
 
-    /// Commit every stable line of `rendered` not yet in scrollback, for the final flush before exit.
+    /// Re-measures the committed cursor when the width or the Verbosity differs from what it was
+    /// measured at: the same committed logical prefix at the new measure, because the old physical
+    /// line count would duplicate or drop history. `fallback` is used if the boundary is lost.
+    fn remeasure(&mut self, inputs: &SyncInputs, fallback: usize) {
+        let measure = Measure {
+            width: inputs.width,
+            verbosity: inputs.verbosity,
+        };
+        let Some(committed) = &self.committed_boundary else {
+            return;
+        };
+        if committed.measure == measure {
+            return;
+        }
+        self.committed_line_cursor = committed_prefix_line_count(
+            inputs.session,
+            committed.boundary.as_ref(),
+            inputs.theme,
+            inputs.width,
+            inputs.thinking_tick,
+            inputs.verbosity,
+        )
+        .unwrap_or_else(|| {
+            tracing::warn!("committed boundary missing from the live session");
+            fallback
+        });
+    }
+
+    /// Commit every stable line of `rendered` (the Session at `inputs`) not yet in scrollback, for
+    /// the final flush before exit. A width or Verbosity change since the last sync is re-measured
+    /// first, so no line is inserted twice or skipped.
     pub(crate) fn flush_stable(
         &mut self,
-        session_id: uuid::Uuid,
+        inputs: &SyncInputs,
         rendered: &RenderedSession,
         insert: impl FnOnce(Vec<Line<'static>>) -> io::Result<()>,
     ) {
-        self.keyed_to(session_id);
+        self.keyed_to(inputs.session.id());
+        let measure = Measure {
+            width: inputs.width,
+            verbosity: inputs.verbosity,
+        };
         let flush_until = rendered.stable_line_count.min(rendered.len());
+        self.remeasure(inputs, flush_until);
+        if let Some(committed) = self.committed_boundary.as_mut() {
+            committed.measure = measure;
+        }
         let committed = self.committed_line_cursor.min(flush_until);
         if committed >= flush_until {
             return;
@@ -196,6 +229,10 @@ impl StreamSection {
             return;
         }
         self.committed_line_cursor = flush_until;
+        self.committed_boundary = Some(CommittedBoundary {
+            boundary: rendered.boundary.clone(),
+            measure,
+        });
     }
 
     /// A section that already shows `rendered` with `committed_line_cursor` lines in scrollback.
@@ -288,6 +325,7 @@ mod tests {
             theme,
             width,
             thinking_tick,
+            verbosity: Verbosity::Verbose,
         }
     }
 
@@ -340,3 +378,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod toggle_tests;

@@ -32,6 +32,18 @@ fn the_checklist_toggles_and_collapses() {
 }
 
 #[test]
+fn verbosity_is_quiet_until_toggled_and_toggles_back() {
+    let mut store = UiStore::default();
+    assert_eq!(store.select(verbosity), Verbosity::Quiet);
+    store.dispatch(UiAction::ToggleVerbosity);
+    assert_eq!(store.select(verbosity), Verbosity::Verbose);
+    store.dispatch(UiAction::Resized(10, 10));
+    assert_eq!(store.select(verbosity), Verbosity::Verbose);
+    store.dispatch(UiAction::ToggleVerbosity);
+    assert_eq!(store.select(verbosity), Verbosity::Quiet);
+}
+
+#[test]
 fn phase_and_git_replace_what_was_there() {
     let mut store = UiStore::default();
     assert_eq!(store.select(phase), 0);

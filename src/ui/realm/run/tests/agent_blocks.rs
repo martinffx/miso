@@ -66,6 +66,7 @@ fn agent_visibility_badges_and_completion_follow_events_without_runtime_commands
             }),
     )
     .unwrap();
+    show_verbose(&mut model);
     let mut rx = model.receiver();
     let mut root = Session::new();
     // A streaming root prevents the compact result from entering scrollback yet.

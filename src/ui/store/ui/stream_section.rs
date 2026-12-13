@@ -4,7 +4,7 @@
 use super::UiStore;
 use crate::agent::types::Session;
 use crate::ui::store::turn::SessionTurns;
-use crate::ui::views::projection::{Verbosity, render_session_lines_with_style_and_tick};
+use crate::ui::views::projection::render_session_lines_with_style_and_tick;
 use crate::ui::views::{StreamProps, SyncInputs};
 use ratatui::text::Line;
 use std::io;
@@ -32,28 +32,35 @@ impl UiStore {
                 theme: &self.state.theme.theme,
                 width: self.state.size.0,
                 thinking_tick,
+                verbosity: self.state.verbosity,
             },
             insert,
         );
     }
 
     /// Commits every stable line of `session` not yet in scrollback, rendered as the live frame
-    /// is, for the final flush before exit.
+    /// is, for the final flush before exit. A resize or a Verbosity toggle since the last frame is
+    /// re-measured first, so each line is inserted once.
     pub(crate) fn flush_stable(
         &mut self,
         session: &Session,
         insert: impl FnOnce(Vec<Line<'static>>) -> io::Result<()>,
     ) {
+        let inputs = SyncInputs {
+            session,
+            theme: &self.state.theme.theme,
+            width: self.state.size.0,
+            thinking_tick: self.state.phase,
+            verbosity: self.state.verbosity,
+        };
         let rendered = render_session_lines_with_style_and_tick(
             session,
-            &self.state.theme.theme,
-            self.state.size.0,
-            self.state.phase,
-            // T3 wires the real Verbosity.
-            Verbosity::Verbose,
+            inputs.theme,
+            inputs.width,
+            inputs.thinking_tick,
+            inputs.verbosity,
         );
-        self.stream_section
-            .flush_stable(session.id(), &rendered, insert);
+        self.stream_section.flush_stable(&inputs, &rendered, insert);
     }
 
     /// Selector: what the Stream Component cuts its tail from.
@@ -206,5 +213,107 @@ mod tests {
         });
         assert!(flushed.iter().any(|line| line.contains("hello")));
         assert!(commit(&mut store, &session).is_empty(), "already flushed");
+    }
+
+    fn with_read_and_answer(
+        mut session: crate::agent::types::Session,
+        body: &str,
+        answer: &str,
+    ) -> crate::agent::types::Session {
+        use crate::agent::types::{
+            AssistantTurn, Item, ResponseItem, ToolItem, ToolItemStatus, Turn, TurnStatus,
+            fixture_tool_result,
+        };
+        session
+            .turns_mut_for_test()
+            .push(Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::Finalized,
+                chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+                vec![
+                    Item::Tool(ToolItem::fixture(
+                        "read",
+                        r#"{"path": "a.rs"}"#,
+                        ToolItemStatus::Completed,
+                        Some(fixture_tool_result(
+                            ToolItemStatus::Completed,
+                            body.to_string(),
+                        )),
+                    )),
+                    Item::Response(ResponseItem::for_test(answer)),
+                ],
+            )));
+        session
+    }
+
+    fn flush(store: &mut UiStore, session: &crate::agent::types::Session) -> Vec<String> {
+        let mut flushed = Vec::new();
+        store.flush_stable(session, |lines| {
+            flushed.extend(lines.iter().map(|line| line.to_string()));
+            Ok(())
+        });
+        flushed
+    }
+
+    fn count(lines: &[String], needle: &str) -> usize {
+        lines.iter().filter(|line| line.contains(needle)).count()
+    }
+
+    #[test]
+    fn commit_follows_the_verbosity_in_the_store() {
+        let mut store = UiStore::default();
+        store.dispatch(UiAction::Resized(60, 24));
+        let first = with_read_and_answer(user_session("hello"), "BODY-A", "ANSWER-A");
+        let quiet = commit(&mut store, &first);
+        assert_eq!(count(&quiet, "read(a.rs)"), 1, "{quiet:?}");
+        assert_eq!(count(&quiet, "BODY-A"), 0, "{quiet:?}");
+
+        store.dispatch(UiAction::ToggleVerbosity);
+        let second = with_read_and_answer(first, "BODY-B", "ANSWER-B");
+        let verbose = commit(&mut store, &second);
+        assert_eq!(count(&verbose, "BODY-B"), 1, "{verbose:?}");
+        assert_eq!(count(&verbose, "ANSWER-B"), 1, "{verbose:?}");
+        assert_eq!(count(&verbose, "ANSWER-A"), 0, "{verbose:?}");
+    }
+
+    #[test]
+    fn a_toggle_right_before_the_final_flush_is_measured_first() {
+        let mut store = UiStore::default();
+        store.dispatch(UiAction::Resized(60, 24));
+        let first = with_read_and_answer(user_session("hello"), "BODY-A", "ANSWER-A");
+        commit(&mut store, &first);
+
+        // The user toggles and quits before another frame ran.
+        store.dispatch(UiAction::ToggleVerbosity);
+        let second = with_read_and_answer(first, "BODY-B", "ANSWER-B");
+        let flushed = flush(&mut store, &second);
+
+        assert_eq!(count(&flushed, "ANSWER-B"), 1, "{flushed:?}");
+        assert_eq!(
+            count(&flushed, "BODY-B"),
+            1,
+            "flushed in Verbose: {flushed:?}"
+        );
+        // Only the second turn's own header is flushed, not the first turn's again.
+        assert_eq!(count(&flushed, "read(a.rs)"), 1, "{flushed:?}");
+        for earlier in ["hello", "ANSWER-A"] {
+            assert_eq!(count(&flushed, earlier), 0, "{earlier}: {flushed:?}");
+        }
+        assert!(commit(&mut store, &second).is_empty(), "nothing left");
+    }
+
+    #[test]
+    fn a_resize_right_before_the_final_flush_is_measured_first() {
+        let mut store = UiStore::default();
+        store.dispatch(UiAction::Resized(80, 24));
+        let first = with_read_and_answer(user_session("hello"), "BODY-A", "ANSWER-A");
+        commit(&mut store, &first);
+
+        store.dispatch(UiAction::Resized(20, 24));
+        let second = with_read_and_answer(first, "BODY-B", "ANSWER-B");
+        let flushed = flush(&mut store, &second);
+
+        assert_eq!(count(&flushed, "ANSWER-B"), 1, "{flushed:?}");
+        assert_eq!(count(&flushed, "ANSWER-A"), 0, "{flushed:?}");
+        assert!(commit(&mut store, &second).is_empty(), "nothing left");
     }
 }

@@ -11,8 +11,8 @@ use crate::ui::store::agent::{AgentState, AgentStore, ChildView, child, children
 use crate::ui::store::ui::{UiAction, UiState};
 use crate::ui::store::{Shared, UiStore};
 use crate::ui::theme::UiTheme;
-use crate::ui::views::InspectorProps;
 use crate::ui::views::agent_header::{OutcomeKind, status};
+use crate::ui::views::{InspectorProps, Verbosity};
 use uuid::Uuid;
 
 /// Where the inspector's transcript starts. `End` counts rows up from the bottom and exists only
@@ -137,6 +137,7 @@ pub(crate) fn inspector_props(
     width: u16,
     tick: usize,
     theme: &UiTheme,
+    verbosity: Verbosity,
 ) -> Option<InspectorProps> {
     let view = child(agent, inspected?);
     let outcome = view.and_then(ChildView::outcome).map(OutcomeKind::from);
@@ -149,6 +150,7 @@ pub(crate) fn inspector_props(
         width,
         tick: if animated { tick } else { 0 },
         theme: theme.clone(),
+        verbosity,
     })
 }
 

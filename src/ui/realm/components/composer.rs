@@ -559,6 +559,17 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         if self.checklist_key(key) {
             return None;
         }
+        // Ctrl-O: Verbose Mode, whatever the draft or the todos.
+        if matches!(
+            key,
+            KeyEvent {
+                code: Key::Char('o' | 'O'),
+                modifiers: KeyModifiers::CONTROL,
+            }
+        ) {
+            self.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
+            return None;
+        }
 
         if matches!(key.code, Key::Char('/'))
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)

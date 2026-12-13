@@ -261,8 +261,9 @@ fn representative_session_history_matches_previously_streamed_stable_lines() {
         Runtime::new_test(RuntimeOpts::test(theme.clone()).with_terminal(terminal)).unwrap();
 
     model.publish(session.clone());
-    let streamed_stable_lines =
-        line_texts(&render_session_lines_with_style(&session, &theme, 60).to_vec());
+    let streamed_stable_lines = line_texts(
+        &render_session_lines_with_verbosity(&session, &theme, 60, Verbosity::Quiet).to_vec(),
+    );
 
     model.terminal.as_mut().unwrap().fail_insert = false;
     model.restore_terminal().unwrap();

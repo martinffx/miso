@@ -32,7 +32,7 @@ The Store of the draft the user is writing: its text and cursor, the hint for a 
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, whether Verbose Mode is on, the frame's animation phase, whether Miso is to quit, the running children the user hid, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -91,8 +91,12 @@ The full-width rendered session block used to present a User Turn inside the Str
 _Avoid_: Bubble when the terminal rendering is not box-shaped.
 
 **ItemCard**:
-The rendered session grouping for one durable assistant Item, shown as header plus optional indented body lines.
+The rendered session grouping for one durable assistant Item. It always shows its header line; its body shows only in Verbose Mode.
 _Avoid_: Event card, because Event refers to a live runtime signal.
+
+**Verbose Mode**:
+The run-wide UI state in which each ItemCard and Delegated Result shows its body under its header line. Quiet, the default, shows only the header line. Ctrl+O toggles it for the rest of the run, and lines already in Native Scrollback keep the mode they were drawn in.
+_Avoid_: Debug mode, expanded mode (Expanded belongs to the Checklist).
 
 **ItemKind**:
 The UI-only visual classification used to style an ItemCard, such as thinking, shell, search, read, write, or edit.

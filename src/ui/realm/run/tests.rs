@@ -24,7 +24,7 @@ use crate::ui::store::ui::PickerKind;
 use crate::ui::store::ui::modal_picker_open;
 use crate::ui::store::ui::terminal_size;
 use crate::ui::theme::UiTheme;
-use crate::ui::views::projection::render_session_lines_with_style;
+use crate::ui::views::projection::{Verbosity, render_session_lines_with_verbosity};
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
 use ratatui::text::Line;
@@ -64,6 +64,7 @@ mod stream_projection;
 mod stream_replanning;
 mod todo_checklist;
 mod turn_progress;
+mod verbose_mode;
 mod view_render;
 
 // Shared test helpers
