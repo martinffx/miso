@@ -1,7 +1,7 @@
 //! The Mode Line: the active mode, or the Exit Confirmation prompt while it is armed.
 //!
-//! [`ModeLineProps`] carries the mode and whether the exit confirmation is armed and builds the
-//! line; the Mode Line Component selects the props and caches the line.
+//! [`ModeLineProps`] carries the mode, Exit Confirmation state, `auto_approval`, and `theme`,
+//! and builds the line; the Mode Line Component selects the props and caches the line.
 
 use crate::identity::same_by_eq;
 use crate::ui::theme::UiTheme;

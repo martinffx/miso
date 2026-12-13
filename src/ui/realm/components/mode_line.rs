@@ -51,7 +51,8 @@ pub(crate) fn mode_line_props(
 }
 
 /// The Mode Line: selects its props from the stores in its draw and keeps its line in a `Memo`,
-/// so it is rebuilt only when the mode, the Exit Confirmation or the theme changes.
+/// so it is rebuilt only when the mode, the Exit Confirmation, `auto_approval` or the theme
+/// changes.
 pub(crate) struct ModeLine {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
