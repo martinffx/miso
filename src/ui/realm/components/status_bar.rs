@@ -214,16 +214,16 @@ mod tests {
         let agent = agent();
         let mut bar = StatusBar::new(agent.store.clone(), ui.clone(), "startup".into());
         set_footer(&agent, &ui, "gpt-5", None);
-        assert_eq!(drawn(&mut bar), "  Model: openai/gpt-5");
+        assert_eq!(drawn(&mut bar), "  openai/gpt-5");
         let first = bar.current_line(40);
-        assert_eq!(drawn(&mut bar), "  Model: openai/gpt-5");
+        assert_eq!(drawn(&mut bar), "  openai/gpt-5");
         assert!(
             Arc::ptr_eq(&bar.current_line(40), &first),
             "an unchanged frame reuses the line"
         );
 
         set_footer(&agent, &ui, "gpt-6", None);
-        assert_eq!(drawn(&mut bar), "  Model: openai/gpt-6");
+        assert_eq!(drawn(&mut bar), "  openai/gpt-6");
         let after_model = bar.current_line(40);
         assert!(
             !Arc::ptr_eq(&after_model, &first),
@@ -231,7 +231,7 @@ mod tests {
         );
 
         set_footer(&agent, &ui, "gpt-6", Some(branch(Some((3, 1)))));
-        assert_eq!(drawn(&mut bar), "  Model: openai/gpt-6   ⎇ main  (+3,-1)");
+        assert_eq!(drawn(&mut bar), "  openai/gpt-6   ⎇ main  (+3,-1)");
         let after_git = bar.current_line(40);
         assert!(
             !Arc::ptr_eq(&after_git, &after_model),
@@ -240,7 +240,7 @@ mod tests {
 
         ui.borrow_mut()
             .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("dracula"))));
-        assert_eq!(drawn(&mut bar), "  Model: openai/gpt-6   ⎇ main  (+3,-1)");
+        assert_eq!(drawn(&mut bar), "  openai/gpt-6   ⎇ main  (+3,-1)");
         assert!(
             !Arc::ptr_eq(&bar.current_line(40), &after_git),
             "a new theme rebuilds the line"
@@ -253,15 +253,15 @@ mod tests {
         let mut agent = agent();
         set_footer(&agent, &ui, "gpt-5", None);
         let mut bar = StatusBar::new(agent.store.clone(), ui, "startup".into());
-        assert_eq!(wide(&mut bar), "  Model: openai/gpt-5");
+        assert_eq!(wide(&mut bar), "  openai/gpt-5");
 
         agent.record_call(500, 20, 420_000);
 
         assert_eq!(
             wide(&mut bar),
             format!(
-                "  Model: openai/gpt-5{}520 (52%) · ↑500 ↓20 · ⟳0 · $0.42",
-                " ".repeat(25)
+                "  openai/gpt-5{}520 (52%) · ↑500 ↓20 · ⟳0 · $0.42",
+                " ".repeat(32)
             ),
             "the usage ends one cell from the right edge"
         );
@@ -307,20 +307,14 @@ mod tests {
     #[test]
     fn the_row_shows_the_model_and_git() {
         let cases = [
-            (row("gpt-5", None), "  Model: openai/gpt-5"),
-            (
-                row("gpt-5", Some(GitSnapshot::NoBranch)),
-                "  Model: openai/gpt-5",
-            ),
-            (
-                row("gpt-5", Some(branch(None))),
-                "  Model: openai/gpt-5   ⎇ main",
-            ),
+            (row("gpt-5", None), "  openai/gpt-5"),
+            (row("gpt-5", Some(GitSnapshot::NoBranch)), "  openai/gpt-5"),
+            (row("gpt-5", Some(branch(None))), "  openai/gpt-5   ⎇ main"),
             (
                 row("gpt-5", Some(branch(Some((3, 1))))),
-                "  Model: openai/gpt-5   ⎇ main  (+3,-1)",
+                "  openai/gpt-5   ⎇ main  (+3,-1)",
             ),
-            (row("bad\u{1b}[31mred", None), "  Model: openai/badred"),
+            (row("bad\u{1b}[31mred", None), "  openai/badred"),
         ];
         for (drawn, text) in cases {
             assert_eq!(drawn, text);
@@ -342,6 +336,6 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         let text: String = (0..40).map(|x| buffer[(x, 0)].symbol()).collect();
-        assert_eq!(text.trim_end(), "  Model: openai/current");
+        assert_eq!(text.trim_end(), "  openai/current");
     }
 }

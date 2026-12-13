@@ -97,7 +97,7 @@ for the whole run (it survives `/clear`), and is lost on exit.
 **Limits.** Prompts and question notes share a 32,000-character limit. An edit or
 paste that would exceed it is rejected whole, leaving your draft and cursor alone.
 
-**Status bar.** Under the Composer: `model  ⎇ branch  (+N,-M)`. The counts are
+**Status bar.** Under the Composer: `model  ⎇ branch  (+N,-M)`, with no label before the model. The counts are
 tracked changes against `HEAD` (untracked files are not counted). The branch and
 counts hide on a detached `HEAD` or outside a repository. Git state refreshes at
 startup and when a turn ends, within `file_reference_git_timeout_ms`.
@@ -106,9 +106,10 @@ Against the right edge of the Status Bar sit the Session's context fill, token u
 cost: `72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42`. That is how many tokens the last
 prompt used and how full that is against the model's input limit (or its context window
 when no input limit is known), coloured green, yellow from 50% and red from 80%; then input
-and output tokens, cached tokens and the cost. In a narrow terminal the diff counts, cached
-tokens, cost, token totals and branch drop out in that order, then the model name is
-shortened; the context fill stays. Subagent usage counts
+and output tokens, cached tokens and the cost. In a narrow terminal the diff counts and cached
+tokens drop out first, then the model loses its provider path a segment at a time
+(`openrouter/amazon/ergo-1.0`, `amazon/ergo-1.0`, `ergo-1.0`), then the cost, token
+totals and branch go, and last the model name is cut; the context fill stays. Subagent usage counts
 toward the parent Session. OpenRouter reports its own cost. Other costs are
 estimated from [models.dev](https://models.dev) prices, which Miso caches at
 `$XDG_CACHE_HOME/miso/models-dev.json` (or `~/.cache/miso/models-dev.json`) and

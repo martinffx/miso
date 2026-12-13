@@ -130,7 +130,7 @@ impl StatusParts {
     }
 
     fn left_width(&self) -> usize {
-        MODEL_LABEL.len()
+        INDENT.len()
             + Span::raw(self.model.as_str()).width()
             + self.branch.as_ref().map_or(0, Span::width)
             + self.diff.iter().flatten().map(Span::width).sum::<usize>()
@@ -150,32 +150,42 @@ impl StatusParts {
         self.left_width() + self.right_width() <= width
     }
 
-    /// Drops parts in order until the row fits, then shortens the model.
+    /// Drops parts in order until the row fits, then cuts the model name.
     fn fit(&mut self, width: usize) {
-        if self.fits(width) {
-            return;
-        }
-        self.diff = None;
-        let droppable: [fn(&mut Self); 4] = [
-            |parts| parts.cached = None,
-            |parts| parts.cost = None,
-            |parts| parts.totals = None,
-            |parts| parts.branch = None,
+        let steps: [fn(&mut Self) -> bool; 6] = [
+            |parts| parts.diff.take().is_some(),
+            |parts| parts.cached.take().is_some(),
+            Self::drop_model_prefix,
+            |parts| parts.cost.take().is_some(),
+            |parts| parts.totals.take().is_some(),
+            |parts| parts.branch.take().is_some(),
         ];
-        for drop in droppable {
-            if self.fits(width) {
-                return;
-            }
-            drop(self);
+        for step in steps {
+            // A step that shortens the model repeats while it still shortens it.
+            while !self.fits(width) && step(self) {}
         }
-        let room = width.saturating_sub(MODEL_LABEL.len() + self.right_width());
-        self.model = shorten(&self.model, room);
+        if !self.fits(width) {
+            let room = width.saturating_sub(INDENT.len() + self.right_width());
+            self.model = shorten(&self.model, room);
+        }
+    }
+
+    /// Drops the Model ID's first `/` segment: `openrouter/amazon/ergo-1.0` becomes
+    /// `amazon/ergo-1.0`. False when only the model's own name is left.
+    fn drop_model_prefix(&mut self) -> bool {
+        match self.model.split_once('/') {
+            Some((_, rest)) if !rest.is_empty() => {
+                self.model = rest.to_string();
+                true
+            }
+            _ => false,
+        }
     }
 
     fn into_line(self, width: usize, theme: &UiTheme) -> Line<'static> {
         let pad = width.saturating_sub(self.left_width() + self.right_width());
         let mut spans = vec![
-            Span::styled(MODEL_LABEL, theme.secondary),
+            Span::raw(INDENT),
             Span::styled(self.model.clone(), theme.accent_bold),
         ];
         spans.extend(self.branch.clone());
@@ -195,7 +205,7 @@ impl StatusParts {
     }
 }
 
-const MODEL_LABEL: &str = "  Model: ";
+const INDENT: &str = "  ";
 
 /// The Context Fill as `72.4k (18%)`, coloured by how full the window is, or `72k` in the
 /// secondary style when the model's limit is unknown. `None` before any call.
@@ -333,7 +343,7 @@ mod tests {
             &UiTheme::default(),
             80,
         );
-        assert_eq!(text(&line), "  Model: gpt-5");
+        assert_eq!(text(&line), "  gpt-5");
     }
 
     #[test]
@@ -346,7 +356,7 @@ mod tests {
             &UiTheme::default(),
             80,
         );
-        assert_eq!(text(&line), "  Model: gpt-5   ⎇ main  (+3,-1)");
+        assert_eq!(text(&line), "  gpt-5   ⎇ main  (+3,-1)");
     }
 
     #[test]
@@ -359,7 +369,7 @@ mod tests {
             &UiTheme::default(),
             80,
         );
-        assert_eq!(text(&line), "  Model: gpt-5   ⎇ main  (+0,-0)");
+        assert_eq!(text(&line), "  gpt-5   ⎇ main  (+0,-0)");
     }
 
     #[test]
@@ -372,7 +382,7 @@ mod tests {
             &UiTheme::default(),
             80,
         );
-        assert_eq!(text(&line), "  Model: gpt-5");
+        assert_eq!(text(&line), "  gpt-5");
     }
 
     #[test]
@@ -385,7 +395,7 @@ mod tests {
             &UiTheme::default(),
             80,
         );
-        assert_eq!(text(&line), "  Model: gpt-5   ⎇ main");
+        assert_eq!(text(&line), "  gpt-5   ⎇ main");
     }
 
     #[test]
@@ -398,7 +408,7 @@ mod tests {
             &UiTheme::default(),
             80,
         );
-        assert_eq!(text(&line), "  Model: gpt   ⎇ main");
+        assert_eq!(text(&line), "  gpt   ⎇ main");
     }
 
     #[test]
@@ -413,7 +423,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("no span containing {needle}"))
                 .style
         };
-        assert_eq!(style_of("Model: "), theme.secondary);
         assert_eq!(style_of("gpt-5"), theme.accent_bold);
         assert_eq!(style_of("main"), theme.git_accent);
         assert_eq!(style_of("+3"), theme.diff_add);
@@ -456,7 +465,7 @@ mod tests {
     fn status_bar_is_unchanged_for_empty_usage() {
         assert_eq!(
             bar(&SessionUsage::default(), 80),
-            "  Model: gpt-5   ⎇ main  (+3,-1)"
+            "  gpt-5   ⎇ main  (+3,-1)"
         );
     }
 
@@ -466,8 +475,8 @@ mod tests {
         assert_eq!(
             row,
             format!(
-                "  Model: gpt-5   ⎇ main  (+3,-1){}72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42 ",
-                " ".repeat(5)
+                "  gpt-5   ⎇ main  (+3,-1){}72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42 ",
+                " ".repeat(12)
             )
         );
         assert_eq!(
@@ -494,26 +503,61 @@ mod tests {
             &UiTheme::default(),
             30,
         ));
-        assert_eq!(row, "  Model: gpt-5  ↑100 ↓20 · ⟳0 ");
+        assert_eq!(row, "  gpt-5         ↑100 ↓20 · ⟳0 ");
     }
 
     #[test]
     fn a_narrow_row_drops_parts_in_order_and_keeps_the_context() {
+        let row = |model, width| {
+            let git = GitSnapshot::branch("main", Some((3, 1)));
+            text(&status_bar_line(
+                model,
+                Some(&git),
+                &full(),
+                &UiTheme::default(),
+                width,
+            ))
+        };
+        let ergo = "openrouter/amazon/ergo-1.0";
         let cases = [
             (
-                72,
-                "  Model: gpt-5   ⎇ main      72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42 ",
+                ergo,
+                90,
+                "  openrouter/amazon/ergo-1.0   ⎇ main          72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42 ",
             ),
             (
-                60,
-                "  Model: gpt-5   ⎇ main  72.4k (18%) · ↑12.3k ↓4.1k · $0.42 ",
+                ergo,
+                75,
+                "  openrouter/amazon/ergo-1.0   ⎇ main   72.4k (18%) · ↑12.3k ↓4.1k · $0.42 ",
             ),
-            (50, "  Model: gpt-5   ⎇ main               72.4k (18%) "),
-            (25, "  Model: g…  72.4k (18%) "),
-            (5, "  Model:   72.4k (18%) "),
+            (
+                ergo,
+                70,
+                "  amazon/ergo-1.0   ⎇ main         72.4k (18%) · ↑12.3k ↓4.1k · $0.42 ",
+            ),
+            (
+                ergo,
+                60,
+                "  ergo-1.0   ⎇ main      72.4k (18%) · ↑12.3k ↓4.1k · $0.42 ",
+            ),
+            (
+                ergo,
+                55,
+                "  ergo-1.0   ⎇ main         72.4k (18%) · ↑12.3k ↓4.1k ",
+            ),
+            (ergo, 40, "  ergo-1.0   ⎇ main         72.4k (18%) "),
+            (ergo, 30, "  ergo-1.0        72.4k (18%) "),
+            (ergo, 20, "  erg…  72.4k (18%) "),
+            (ergo, 5, "    72.4k (18%) "),
+            // A Model ID with no provider path has nothing to drop before the cost.
+            (
+                "gpt-5",
+                60,
+                "  gpt-5   ⎇ main         72.4k (18%) · ↑12.3k ↓4.1k · $0.42 ",
+            ),
         ];
-        for (width, expected) in cases {
-            assert_eq!(bar(&full(), width), expected, "at {width} cells");
+        for (model, width, expected) in cases {
+            assert_eq!(row(model, width), expected, "{model} at {width} cells");
         }
     }
 

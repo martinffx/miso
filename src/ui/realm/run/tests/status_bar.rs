@@ -40,7 +40,7 @@ fn a_later_failed_probe_keeps_the_previous_snapshot() {
 
     assert_eq!(
         status_text(&model),
-        "  Model: openai/gpt-6.2-sol   ⎇ main  (+3,-1)"
+        "  openai/gpt-6.2-sol   ⎇ main  (+3,-1)"
     );
     // The failed answer freed the probe schedule: the next request reaches the Daemon.
     let asked = git_probes(&model).len();
@@ -60,13 +60,13 @@ fn model_switch_updates_the_status_bar() {
     });
     model.request_git_probe();
     answer_git(&mut model, Some(git_snapshot(Some("main"), None)));
-    assert_eq!(status_text(&model), "  Model: openai/custom/model   ⎇ main");
+    assert_eq!(status_text(&model), "  openai/custom/model   ⎇ main");
 
     open_picker(&mut model, PickerKind::Models);
     send_key(&mut model, tuirealm::event::Key::Up);
     send_key(&mut model, tuirealm::event::Key::Enter);
 
-    assert_eq!(status_text(&model), "  Model: openai/gpt-6-luna   ⎇ main");
+    assert_eq!(status_text(&model), "  openai/gpt-6-luna   ⎇ main");
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn a_probe_result_reaches_the_status_bar_at_the_start_of_the_next_frame() {
 
     assert_eq!(
         status_text(&model),
-        "  Model: openai/gpt-6.2-sol   ⎇ feature  (+2,-0)"
+        "  openai/gpt-6.2-sol   ⎇ feature  (+2,-0)"
     );
 }
 
@@ -266,13 +266,13 @@ fn a_probe_result_is_applied_by_the_frame_tick_without_a_wake_event() {
     let mut model = idle_model();
     model.request_git_probe();
     git_answers(&model, Some(git_snapshot(Some("feature"), Some((2, 0)))));
-    assert_eq!(status_text(&model), "  Model: openai/gpt-6.2-sol");
+    assert_eq!(status_text(&model), "  openai/gpt-6.2-sol");
 
     model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
 
     assert_eq!(
         status_text(&model),
-        "  Model: openai/gpt-6.2-sol   ⎇ feature  (+2,-0)"
+        "  openai/gpt-6.2-sol   ⎇ feature  (+2,-0)"
     );
 }
 
@@ -366,7 +366,7 @@ fn startup_runs_one_probe() {
 
     assert_eq!(
         status_text(&model),
-        "  Model: openai/gpt-6.2-sol   ⎇ main  (+0,-0)"
+        "  openai/gpt-6.2-sol   ⎇ main  (+0,-0)"
     );
     assert_eq!(git_probes(&model).len(), 1);
 }
