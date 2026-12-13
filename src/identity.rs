@@ -45,7 +45,7 @@ macro_rules! same_by_eq {
 
 pub(crate) use same_by_eq;
 
-same_by_eq!(bool, u64, usize, String, str, uuid::Uuid);
+same_by_eq!(bool, u16, u64, usize, String, str, uuid::Uuid);
 
 /// Whether two vectors are the same: one allocation, or both small enough to be stored inline
 /// (where `Vector::ptr_eq` is always false) with equal length and every pair accepted by `eq`.

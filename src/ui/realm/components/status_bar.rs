@@ -45,7 +45,7 @@ pub(crate) struct StatusBar {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
     startup_model: String,
-    line: Memo<StatusBarProps, Arc<Line<'static>>>,
+    line: Memo<(StatusBarProps, u16), Arc<Line<'static>>>,
 }
 
 impl StatusBar {
@@ -58,23 +58,25 @@ impl StatusBar {
         }
     }
 
-    /// The line for the props the stores hold now, built only when they changed since the last
-    /// call; an unchanged line is the same `Arc`.
-    pub(crate) fn current_line(&mut self) -> Arc<Line<'static>> {
+    /// The line for the props the stores hold now on a row `width` cells wide, built only when
+    /// the props or the width changed since the last call; an unchanged line is the same `Arc`.
+    pub(crate) fn current_line(&mut self, width: u16) -> Arc<Line<'static>> {
         let props = status_bar_props(
             &self.agent,
             &self.ui,
             &self.startup_model,
             &self.ui.borrow().select(theme),
         );
-        Arc::clone(self.line.get(props, |props| Arc::new(props.line())))
+        Arc::clone(self.line.get((props, width), |(props, width)| {
+            Arc::new(props.line(*width))
+        }))
     }
 }
 
 impl Component for StatusBar {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
         let style = self.ui.borrow().select(theme).secondary;
-        let line = Line::clone(&self.current_line());
+        let line = Line::clone(&self.current_line(area.width));
         frame.render_widget(Paragraph::new(line).style(style), area);
     }
 
@@ -213,16 +215,16 @@ mod tests {
         let mut bar = StatusBar::new(agent.store.clone(), ui.clone(), "startup".into());
         set_footer(&agent, &ui, "gpt-5", None);
         assert_eq!(drawn(&mut bar), "  Model: openai/gpt-5");
-        let first = bar.current_line();
+        let first = bar.current_line(40);
         assert_eq!(drawn(&mut bar), "  Model: openai/gpt-5");
         assert!(
-            Arc::ptr_eq(&bar.current_line(), &first),
+            Arc::ptr_eq(&bar.current_line(40), &first),
             "an unchanged frame reuses the line"
         );
 
         set_footer(&agent, &ui, "gpt-6", None);
         assert_eq!(drawn(&mut bar), "  Model: openai/gpt-6");
-        let after_model = bar.current_line();
+        let after_model = bar.current_line(40);
         assert!(
             !Arc::ptr_eq(&after_model, &first),
             "a new model rebuilds the line"
@@ -230,7 +232,7 @@ mod tests {
 
         set_footer(&agent, &ui, "gpt-6", Some(branch(Some((3, 1)))));
         assert_eq!(drawn(&mut bar), "  Model: openai/gpt-6   ⎇ main  (+3,-1)");
-        let after_git = bar.current_line();
+        let after_git = bar.current_line(40);
         assert!(
             !Arc::ptr_eq(&after_git, &after_model),
             "a new Git Snapshot rebuilds the line"
@@ -240,7 +242,7 @@ mod tests {
             .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("dracula"))));
         assert_eq!(drawn(&mut bar), "  Model: openai/gpt-6   ⎇ main  (+3,-1)");
         assert!(
-            !Arc::ptr_eq(&bar.current_line(), &after_git),
+            !Arc::ptr_eq(&bar.current_line(40), &after_git),
             "a new theme rebuilds the line"
         );
     }
@@ -257,7 +259,11 @@ mod tests {
 
         assert_eq!(
             wide(&mut bar),
-            "  Model: openai/gpt-5  ↑500 ↓20 ⟳0 $0.42 52%"
+            format!(
+                "  Model: openai/gpt-5{}520 (52%) · ↑500 ↓20 · ⟳0 · $0.42",
+                " ".repeat(25)
+            ),
+            "the usage ends one cell from the right edge"
         );
         assert_eq!(wide(&mut bar), wide(&mut bar), "a second draw is the same");
     }
@@ -269,14 +275,18 @@ mod tests {
         set_footer(&agent, &ui, "gpt-5", None);
         let mut bar = StatusBar::new(agent.store.clone(), ui, "startup".into());
         agent.record_call(500, 20, 420_000);
-        let first = bar.current_line();
-        assert!(Arc::ptr_eq(&bar.current_line(), &first));
+        let first = bar.current_line(80);
+        assert!(Arc::ptr_eq(&bar.current_line(80), &first));
 
         agent.record_call(100, 10, 10_000);
 
-        let second = bar.current_line();
+        let second = bar.current_line(80);
         assert!(!Arc::ptr_eq(&second, &first), "new usage rebuilds the line");
-        assert!(Arc::ptr_eq(&bar.current_line(), &second));
+        assert!(Arc::ptr_eq(&bar.current_line(80), &second));
+        assert!(
+            !Arc::ptr_eq(&bar.current_line(60), &second),
+            "a new width rebuilds the line"
+        );
     }
 
     /// The row the Status Bar draws on a wide terminal.

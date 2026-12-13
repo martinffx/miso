@@ -21,8 +21,15 @@ pub(crate) struct StatusBarProps {
 same_by_eq!(StatusBarProps);
 
 impl StatusBarProps {
-    pub(crate) fn line(&self) -> Line<'static> {
-        status_bar_line(&self.model, self.git.as_ref(), &self.usage, &self.theme)
+    /// The line for a row `width` cells wide.
+    pub(crate) fn line(&self, width: u16) -> Line<'static> {
+        status_bar_line(
+            &self.model,
+            self.git.as_ref(),
+            &self.usage,
+            &self.theme,
+            width,
+        )
     }
 }
 

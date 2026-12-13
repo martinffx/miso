@@ -102,10 +102,13 @@ tracked changes against `HEAD` (untracked files are not counted). The branch and
 counts hide on a detached `HEAD` or outside a repository. Git state refreshes at
 startup and when a turn ends, within `file_reference_git_timeout_ms`.
 
-At the end of the Status Bar comes the Session's token usage and cost:
-`↑12.3k ↓4.1k ⟳8.0k $0.42 37%`. That is input, output and cached tokens, then the
-cost, then how full the last prompt was against the model's input limit, or against
-its context window when no input limit is known. Subagent usage counts
+Against the right edge of the Status Bar sit the Session's context fill, token usage and
+cost: `72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42`. That is how many tokens the last
+prompt used and how full that is against the model's input limit (or its context window
+when no input limit is known), coloured green, yellow from 50% and red from 80%; then input
+and output tokens, cached tokens and the cost. In a narrow terminal the diff counts, cached
+tokens, cost, token totals and branch drop out in that order, then the model name is
+shortened; the context fill stays. Subagent usage counts
 toward the parent Session. OpenRouter reports its own cost. Other costs are
 estimated from [models.dev](https://models.dev) prices, which Miso caches at
 `$XDG_CACHE_HOME/miso/models-dev.json` (or `~/.cache/miso/models-dev.json`) and
