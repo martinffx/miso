@@ -1,8 +1,7 @@
 use crate::agent::todo::TodoStatus;
-use crate::keymap::Action;
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{checklist_expanded, keymap, theme};
+use crate::ui::store::ui::{checklist_expanded, key_hints, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{ChecklistProps, ChecklistView, lines_over};
@@ -28,11 +27,7 @@ pub(crate) fn checklist_props(
             .select(|session| session.todos().clone())
             .unwrap_or_default(),
         expanded: ui.borrow().select(checklist_expanded),
-        toggle_key: ui
-            .borrow()
-            .select(keymap)
-            .keys_for(Action::ChecklistToggle)
-            .map(ToString::to_string),
+        toggle_key: ui.borrow().select(key_hints).checklist_toggle,
         theme: theme.clone(),
     }
 }

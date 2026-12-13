@@ -225,3 +225,35 @@ fn key_pending_appends_chords_and_clear_pending_forgets_them() {
         Some(vec![chord("a")])
     );
 }
+
+fn keymap_with(entries: &[(&str, &str)]) -> Arc<Keymap> {
+    let table: toml::Table = entries
+        .iter()
+        .map(|(id, keys)| ((*id).to_owned(), toml::Value::String((*keys).to_owned())))
+        .collect();
+    Arc::new(Keymap::parse(Some(&table)).unwrap())
+}
+
+#[test]
+fn key_hints_follow_the_keymap_and_are_none_when_unbound() {
+    let mut store = UiStore::default();
+    let hints = store.select(key_hints);
+    assert_eq!(hints.exit.as_deref(), Some("ctrl+c"));
+    assert_eq!(hints.cycle.as_deref(), Some("shift+tab"));
+    assert_eq!(hints.checklist_toggle.as_deref(), Some("ctrl+t"));
+
+    store.dispatch(UiAction::Keymap(keymap_with(&[(
+        "composer.cycle_mode",
+        "ctrl+y",
+    )])));
+    assert_eq!(store.select(key_hints).cycle.as_deref(), Some("ctrl+y"));
+
+    store.dispatch(UiAction::Keymap(keymap_with(&[
+        ("composer.cycle_mode", "none"),
+        ("checklist.toggle", "none"),
+    ])));
+    let hints = store.select(key_hints);
+    assert_eq!(hints.cycle, None);
+    assert_eq!(hints.checklist_toggle, None);
+    assert_eq!(hints.exit.as_deref(), Some("ctrl+c"));
+}

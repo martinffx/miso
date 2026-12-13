@@ -5,7 +5,7 @@
 
 use crate::agent::protocol::ProviderStatus;
 use crate::config::SpinnerVerbs;
-use crate::keymap::{Chord, Keymap};
+use crate::keymap::{Action, Chord, Keymap};
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
 use crate::ui::views::agent_header::TickReprojectionMemo;
@@ -63,6 +63,39 @@ impl Pending {
     }
 }
 
+/// The keys the hints name, as the Keymap spells them, worked out once when the Keymap is set so
+/// the selectors stay O(1); `None` is an unbound action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeyHints {
+    /// The key that cancels, which also confirms the exit.
+    pub exit: Option<Arc<str>>,
+    /// The key that cycles the mode.
+    pub cycle: Option<Arc<str>>,
+    /// The key that toggles the Checklist.
+    pub checklist_toggle: Option<Arc<str>>,
+}
+
+impl KeyHints {
+    fn of(keymap: &Keymap) -> Self {
+        let key = |action| {
+            keymap
+                .keys_for(action)
+                .map(|keys| Arc::from(keys.to_string()))
+        };
+        Self {
+            exit: key(Action::Cancel),
+            cycle: key(Action::CycleMode),
+            checklist_toggle: key(Action::ChecklistToggle),
+        }
+    }
+}
+
+impl Default for KeyHints {
+    fn default() -> Self {
+        Self::of(&Keymap::default())
+    }
+}
+
 /// What the UI Store knows.
 #[derive(Debug, Clone)]
 pub(crate) struct UiState {
@@ -106,6 +139,8 @@ pub(crate) struct UiState {
     pub picker: PickerRequests,
     /// The user's key bindings, set once at startup.
     pub keymap: Arc<Keymap>,
+    /// The keys the hints name, from `keymap`.
+    pub key_hints: KeyHints,
     /// The start of a Key Sequence the Composer is waiting to see finished.
     pub pending: Option<Pending>,
 }
@@ -132,6 +167,7 @@ impl Default for UiState {
             permissions_opens: 0,
             picker: PickerRequests::default(),
             keymap: Arc::new(Keymap::default()),
+            key_hints: KeyHints::default(),
             pending: None,
         }
     }
@@ -295,7 +331,11 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             theme: *theme,
             ..state
         },
-        UiAction::Keymap(keymap) => UiState { keymap, ..state },
+        UiAction::Keymap(keymap) => UiState {
+            key_hints: KeyHints::of(&keymap),
+            keymap,
+            ..state
+        },
         UiAction::KeyPending(chord) => {
             let mut chords = state.pending.map(|pending| pending.0).unwrap_or_default();
             chords.push(chord);
@@ -354,6 +394,11 @@ pub(crate) fn theme(state: &UiState) -> UiTheme {
 /// Selector: the user's key bindings.
 pub(crate) fn keymap(state: &UiState) -> Arc<Keymap> {
     state.keymap.clone()
+}
+
+/// Selector: the keys the hints name.
+pub(crate) fn key_hints(state: &UiState) -> KeyHints {
+    state.key_hints.clone()
 }
 
 /// Selector: the Key Sequence the Composer is waiting to see finished, if any.

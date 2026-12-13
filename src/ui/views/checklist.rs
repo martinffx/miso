@@ -12,6 +12,7 @@ use crate::ui::views::projection::split_and_wrap_lines;
 use crate::ui::views::text::SafeText;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use std::sync::Arc;
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone)]
@@ -19,7 +20,7 @@ pub(crate) struct ChecklistProps {
     pub todos: imbl::Vector<TodoItem>,
     pub expanded: bool,
     /// The key that toggles the view, as the Keymap spells it; `None` when unbound.
-    pub toggle_key: Option<String>,
+    pub toggle_key: Option<Arc<str>>,
     pub theme: UiTheme,
 }
 
