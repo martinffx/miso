@@ -3,7 +3,7 @@
 use crate::ui::component::Memo;
 use crate::ui::realm::layout::{ACTIVITY_HEIGHT, Measure};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::agent::{agent_error, agent_gone, awaiting};
+use crate::ui::store::agent::{agent_error, agent_gone, awaiting, waits_on_user};
 use crate::ui::store::turn::{CurrentRun, TurnSummary};
 use crate::ui::store::turn::{SessionTurnMemo, selected_turn};
 use crate::ui::store::{AgentStore, Shared, UiStore};
@@ -32,6 +32,7 @@ pub(crate) fn activity_props(
     let hold = ui.borrow().select(|state| state.turn.hold.is_some());
     let tick = ui.borrow().select(|state| state.phase);
     let awaiting = awaiting(agent.borrow().state()).is_some();
+    let prompting = waits_on_user(agent.borrow().state());
     // The Agent being gone is shown over the turn as a failure, unless the turn already failed.
     let gone = agent_gone(agent.borrow().state());
     let turn = match (agent_error(agent.borrow().state()), shown.summary) {
@@ -42,8 +43,16 @@ pub(crate) fn activity_props(
     };
     // A failure is shown over an interruption.
     let interrupted = hold && !matches!(turn, TurnSummary::Error(_));
-    ActivityProps::new(turn, interrupted, gone, shown.materializing, awaiting, tick)
-        .with_working(working(agent, ui, shown.current))
+    ActivityProps::new(
+        turn,
+        interrupted,
+        gone,
+        shown.materializing,
+        awaiting,
+        prompting,
+        tick,
+    )
+    .with_working(working(agent, ui, shown.current))
 }
 
 /// The working row's figures for the Current Run: its Spinner Verb, and how long it has run and
@@ -203,5 +212,41 @@ mod tests {
             !Arc::ptr_eq(&row.current_text(), &first),
             "a spinner tick rebuilds the text"
         );
+    }
+
+    #[test]
+    fn a_waiting_approval_hides_the_row_and_sending_the_answer_shows_work_at_once() {
+        use crate::agent::protocol::Decision;
+        use crate::ui::store::test_support::{LiveFixture, approving};
+        let mut live = LiveFixture::new();
+        let _commands = live.receiver();
+        let (mut session, ids) = approving(1);
+        session.set_id_for_test(live.live.session().id());
+        let mut store = live.store();
+        live.edit(|root| *root = session);
+        store.drain_inbound();
+        store.pin_root();
+        store.observe_prompts();
+        let agent = Shared::new(store);
+        let mut row = ActivityRow::new(
+            agent.clone(),
+            Shared::new(UiStore::default()),
+            Shared::default(),
+        );
+        assert_eq!(drawn(&mut row), "", "the prompt owns the screen");
+        assert_eq!(row.desired_height(40), 0);
+
+        assert!(
+            agent
+                .borrow_mut()
+                .decide(ids[0], Decision::Approve { note: None })
+        );
+
+        assert_eq!(
+            drawn(&mut row),
+            "⠋ working...",
+            "work shows before the Agent publishes the decision"
+        );
+        assert_eq!(row.desired_height(40), ACTIVITY_HEIGHT);
     }
 }

@@ -68,6 +68,15 @@ pub(crate) fn waiting_kind(state: &AgentState) -> Option<WaitingKind> {
     state.prompts.waiting_kind()
 }
 
+/// Selector: a prompt still waits on the user. An answer already sent no longer counts, so the
+/// UI shows work again before the Agent applies it.
+pub(crate) fn waits_on_user(state: &AgentState) -> bool {
+    state
+        .prompts
+        .shown()
+        .is_some_and(PromptQueue::waits_on_user)
+}
+
 /// Selector: how many Waiting Sessions have something to show.
 pub(crate) fn sessions_waiting(state: &AgentState) -> usize {
     state.prompts.sessions_waiting()

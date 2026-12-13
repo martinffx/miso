@@ -13,7 +13,6 @@ use crate::ui::views::thinking_indicator::{Working, live_activity_status};
 pub(crate) enum Activity {
     Awaiting,
     Streaming,
-    AwaitingToolResponse,
     Interrupted,
     Error,
     Idle,
@@ -31,6 +30,8 @@ pub(crate) struct ActivityProps {
     pub materializing: bool,
     /// A submission was sent and the Agent has not answered.
     pub awaiting: bool,
+    /// A prompt waits on the user's answer, so the Agent is not working.
+    pub prompting: bool,
     /// The animation phase while a spinner shows, otherwise 0, so phase changes do not change the props
     /// of a row that does not animate.
     pub phase: usize,
@@ -45,6 +46,7 @@ impl ActivityProps {
         disconnected: bool,
         materializing: bool,
         awaiting: bool,
+        prompting: bool,
         phase: usize,
     ) -> Self {
         let mut props = Self {
@@ -53,6 +55,7 @@ impl ActivityProps {
             disconnected,
             materializing,
             awaiting,
+            prompting,
             phase: 0,
             working: None,
         };
@@ -71,7 +74,8 @@ impl ActivityProps {
     }
 
     /// A pending submission counts as busy until the Agent answers, but an interruption or error
-    /// is shown over it.
+    /// is shown over it. Tools running and the next call starting count as working too, unless a
+    /// prompt waits on the user.
     pub(crate) fn activity(&self) -> Activity {
         match &self.turn {
             _ if self.interrupted => Activity::Interrupted,
@@ -79,7 +83,8 @@ impl ActivityProps {
             TurnSummary::Error(_) => Activity::Error,
             _ if self.awaiting => Activity::Awaiting,
             TurnSummary::Streaming => Activity::Streaming,
-            TurnSummary::AwaitingToolResponse => Activity::AwaitingToolResponse,
+            TurnSummary::AwaitingToolResponse if self.prompting => Activity::Idle,
+            TurnSummary::AwaitingToolResponse => Activity::Streaming,
             TurnSummary::Idle => Activity::Idle,
         }
     }
@@ -107,7 +112,6 @@ impl ActivityProps {
             Activity::Awaiting | Activity::Streaming => {
                 live_activity_status(self.phase, self.working.as_ref())
             }
-            Activity::AwaitingToolResponse => "awaiting tool response".to_string(),
             Activity::Interrupted | Activity::Error | Activity::Idle => self.exception_text(),
         }
     }
@@ -132,7 +136,7 @@ mod tests {
     use crate::ui::views::thinking_indicator::TurnProgress;
 
     fn props(turn: TurnSummary) -> ActivityProps {
-        ActivityProps::new(turn, false, false, false, false, 0)
+        ActivityProps::new(turn, false, false, false, false, false, 0)
     }
 
     /// The row's text: what the component draws.
@@ -141,7 +145,15 @@ mod tests {
     }
 
     fn streaming(tick: usize) -> ActivityProps {
-        ActivityProps::new(TurnSummary::Streaming, false, false, false, false, tick)
+        ActivityProps::new(
+            TurnSummary::Streaming,
+            false,
+            false,
+            false,
+            false,
+            false,
+            tick,
+        )
     }
 
     #[test]
@@ -150,9 +162,23 @@ mod tests {
             (props(TurnSummary::Idle), "", false),
             (streaming(0), "⠋ working...", true),
             (streaming(1), "⠙ working...", true),
+            // Tools running and the next call starting are work, unless a prompt waits on the user.
             (
                 props(TurnSummary::AwaitingToolResponse),
-                "awaiting tool response",
+                "⠋ working...",
+                true,
+            ),
+            (
+                ActivityProps::new(
+                    TurnSummary::AwaitingToolResponse,
+                    false,
+                    false,
+                    false,
+                    false,
+                    true,
+                    0,
+                ),
+                "",
                 false,
             ),
             (
@@ -162,7 +188,7 @@ mod tests {
             ),
             (props(TurnSummary::Interrupted), "interrupted", true),
             (
-                ActivityProps::new(TurnSummary::Idle, false, false, true, false, 0),
+                ActivityProps::new(TurnSummary::Idle, false, false, true, false, false, 0),
                 "Reading files...",
                 true,
             ),
@@ -174,13 +200,14 @@ mod tests {
                     false,
                     true,
                     false,
+                    false,
                     0,
                 ),
                 "Reading files...",
                 true,
             ),
             (
-                ActivityProps::new(TurnSummary::Idle, false, false, false, true, 0),
+                ActivityProps::new(TurnSummary::Idle, false, false, false, true, false, 0),
                 "⠋ working...",
                 true,
             ),
@@ -199,18 +226,20 @@ mod tests {
             true,
             false,
             false,
+            false,
             0,
         );
         assert_eq!(row(error.clone()), "error: gone");
         assert!(error.visible());
-        let streaming = ActivityProps::new(TurnSummary::Streaming, false, true, true, false, 0);
+        let streaming =
+            ActivityProps::new(TurnSummary::Streaming, false, true, true, false, false, 0);
         assert_eq!(row(streaming.clone()), "");
         assert!(!streaming.visible());
     }
 
     #[test]
     fn an_interrupt_wins_over_a_derived_turn() {
-        let held = ActivityProps::new(TurnSummary::Streaming, true, false, false, false, 0);
+        let held = ActivityProps::new(TurnSummary::Streaming, true, false, false, false, false, 0);
         assert_eq!(row(held.clone()), "interrupted");
         assert!(held.visible());
         assert!(!held.same(&streaming(0)));
@@ -219,10 +248,20 @@ mod tests {
     #[test]
     fn only_a_showing_spinner_depends_on_the_tick() {
         assert!(!streaming(0).same(&streaming(1)));
-        let idle = |tick| ActivityProps::new(TurnSummary::Idle, false, false, false, false, tick);
+        let idle =
+            |tick| ActivityProps::new(TurnSummary::Idle, false, false, false, false, false, tick);
         assert!(idle(0).same(&idle(7)));
-        let reading =
-            |tick| ActivityProps::new(TurnSummary::Streaming, false, false, true, false, tick);
+        let reading = |tick| {
+            ActivityProps::new(
+                TurnSummary::Streaming,
+                false,
+                false,
+                true,
+                false,
+                false,
+                tick,
+            )
+        };
         assert!(reading(0).same(&reading(7)));
     }
 
@@ -285,8 +324,9 @@ mod tests {
         let figures = working(Some("Fermenting"), Some((16, 886)));
         let idle = props(TurnSummary::Idle).with_working(figures.clone());
         assert_eq!(idle.working, None);
-        let reading = ActivityProps::new(TurnSummary::Streaming, false, false, true, false, 0)
-            .with_working(figures.clone());
+        let reading =
+            ActivityProps::new(TurnSummary::Streaming, false, false, true, false, false, 0)
+                .with_working(figures.clone());
         assert_eq!(reading.working, None);
         assert!(idle.same(&props(TurnSummary::Idle)));
         assert!(!streaming(0).with_working(figures).same(&streaming(0)));
@@ -301,6 +341,7 @@ mod tests {
                 disconnected,
                 materializing,
                 awaiting,
+                false,
                 0,
             )
         };

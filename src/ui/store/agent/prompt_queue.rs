@@ -209,6 +209,14 @@ impl PromptQueue {
         self.waiting.first().map(WaitingSession::kind)
     }
 
+    /// Whether an item still waits on the user: listed and not yet answered.
+    pub(crate) fn waits_on_user(&self) -> bool {
+        self.waiting
+            .iter()
+            .flat_map(WaitingSession::item_ids)
+            .any(|id| !self.sent.contains(&id))
+    }
+
     /// The session to prompt for, or `None` when nothing waits.
     pub(crate) fn head(&self) -> Option<PromptHead> {
         let session = self.waiting.first()?;

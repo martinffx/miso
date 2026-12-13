@@ -149,7 +149,7 @@ Full View while the Composer keeps focus.
 _Avoid_: Checklist navigation focus.
 
 **Activity Row**:
-The viewport-only line above the Composer that shows in-flight assistant activity while the spinner shows: a Spinner Verb or `working...`, then, once the Current Run has begun, its elapsed time and Turn Output (for example `Fermenting… (16s · ↓ 886 tokens)`). It also shows the exceptional state of the last Turn: `interrupted` or `error: …`. It hides again after the next submission.
+The viewport-only line above the Composer that shows in-flight assistant activity while the spinner shows. The spinner runs through the whole Current Run, including while tools run and the next call starts, and hides only while an Approval or Question waits on the user's answer (an answer once sent no longer waits). The row reads a Spinner Verb or `working...`, then, once the Current Run has begun, its elapsed time and Turn Output (for example `Fermenting… (16s · ↓ 886 tokens)`). It also shows the exceptional state of the last Turn: `interrupted` or `error: …`. It hides again after the next submission.
 _Avoid_: Thought content, status metadata.
 
 **Current Run**:
