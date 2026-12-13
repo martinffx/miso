@@ -245,6 +245,7 @@ fn thinking_items_produce_thinking_item_cards() {
             summary: None,
             badge: None,
             body: Vec::new(),
+            repeat: Repeat::Single,
         })]
     );
 }
@@ -270,6 +271,7 @@ fn running_thinking_items_use_spinner_prefix() {
             summary: None,
             badge: None,
             body: Vec::new(),
+            repeat: Repeat::Single,
         })]
     );
 }
@@ -292,6 +294,7 @@ fn running_empty_thinking_items_use_status_placeholder() {
             summary: None,
             badge: None,
             body: Vec::new(),
+            repeat: Repeat::Single,
         })]
     );
 }
@@ -354,6 +357,7 @@ fn tool_items_produce_item_cards_with_input_and_output_content() {
                     ],
                 }),
             ],
+            repeat: Repeat::Single,
         })]
     );
 }

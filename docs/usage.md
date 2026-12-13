@@ -69,7 +69,7 @@ appear in the picker; see [Skills](#skills).
 | Alt+D | Delete next word |
 | Ctrl+D, Delete | Delete the character under the cursor |
 | Ctrl+T | Show or hide the full [checklist](#checklist) |
-| Ctrl+O | Show or hide tool detail: each tool call and delegated result is one line by default, and Ctrl+O shows its output for the rest of the run |
+| Ctrl+O | Show or hide tool detail: each tool call and delegated result is one line by default (repeated identical calls fold into one line with a count), and Ctrl+O shows its output for the rest of the run |
 | `@` | Open the [file picker](#file-references) |
 
 ### Ctrl+C and Esc

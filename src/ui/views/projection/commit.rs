@@ -1,6 +1,6 @@
 use super::block::{
     AssistantBlockStreaming, CommitBoundary, LineCommitPlan, ProjectedAssistantBlock, RenderBlock,
-    RenderedBlocks, RenderedLine, RenderedSession, UserBlock, Verbosity,
+    RenderedBlocks, RenderedLine, RenderedSession, Repeat, UserBlock, Verbosity,
 };
 use super::item::{project_assistant_blocks_with_live_shell_output, project_user_blocks};
 use super::render::{content_width, display_width, prepend_blank_lines, render_blocks_to_lines};
@@ -461,6 +461,8 @@ fn draft_turn(
             .enumerate()
             {
                 let ProjectedAssistantBlock { block, streaming } = projected;
+                let folded =
+                    matches!(&block, RenderBlock::ItemCard(card) if card.repeat == Repeat::Folded);
                 let block_end = CommitBoundary::Block {
                     turn: turn_index,
                     block: block_index,
@@ -475,12 +477,15 @@ fn draft_turn(
                     width,
                     verbosity,
                 );
-                if lines.is_empty() {
+                // A Quiet Folded card draws nothing but keeps its boundary, so both modes
+                // name the same blocks.
+                if lines.is_empty() && !folded {
                     continue;
                 }
 
-                let block_separator_count =
-                    usize::from(turn_started || !prior_empty || !out.lines.is_empty());
+                let block_separator_count = usize::from(
+                    !lines.is_empty() && (turn_started || !prior_empty || !out.lines.is_empty()),
+                );
                 let lines =
                     prepend_blank_lines(lines, block_separator_count, Style::default(), width);
 
@@ -580,7 +585,7 @@ fn draft_turn(
                     },
                 }
 
-                turn_started = true;
+                turn_started |= !out.lines.is_empty();
             }
 
             if matches!(

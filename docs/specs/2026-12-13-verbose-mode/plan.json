@@ -188,6 +188,57 @@
               "make lint && make test pass"
             ]
           }
+        },
+        {
+          "id": "T4",
+          "name": "Fold repeated tool calls into one line in Quiet mode",
+          "depends_on": ["T3"],
+          "inputs": [
+            "design.md Architecture: Repeated calls",
+            "src/ui/views/projection/block.rs ItemCard, BadgeRender, BadgeTone",
+            "src/ui/views/projection/item.rs project_assistant_blocks_with_live_shell_output",
+            "src/ui/views/projection/render.rs render_item_card",
+            "src/ui/views/projection/commit.rs draft_turn Assistant loop (empty-block continue)"
+          ],
+          "description": "Add Repeat { Single, Folded, Last { count, tone } } to ItemCard. A new projection/runs.rs marks runs of consecutive tool cards with equal title and summary at the end of the assistant projection (Thinking, Answer, question and skill blocks break a run) and makes a trailing tool card unstable while its turn streams, and a run stable only when its last card is. Projection stays Verbosity-free. render_item_card in Quiet draws a Folded card as nothing and a Last card as its header with the worst tone in the run and a ` ×N` suffix; Verbose ignores Repeat. draft_turn keeps a zero-line Folded card's boundary, stability and stop handling so both modes record the same boundaries.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/ui/views/projection/runs.rs",
+              "src/ui/views/projection/tests/repeated_calls.rs"
+            ],
+            "modify": [
+              "src/ui/views/projection.rs",
+              "src/ui/views/projection/block.rs",
+              "src/ui/views/projection/item.rs",
+              "src/ui/views/projection/render.rs",
+              "src/ui/views/projection/commit.rs",
+              "src/ui/views/projection/tests.rs",
+              "src/ui/views/stream_section/toggle_tests.rs",
+              "src/ui/CONTEXT.md",
+              "docs/usage.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Repeat (block.rs) and mark_runs (runs.rs)",
+              "requirement": "Quiet shows a run of identical calls as one line with a count",
+              "consumers": ["projection/render.rs", "projection/commit.rs"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Quiet: four identical edits are one `edit(path) ×4` line; different paths, or a Thinking, Answer or skill block between, keep them apart",
+              "Run marker takes the worst status in the run",
+              "Verbose keeps every card with its body",
+              "Quiet and Verbose name the same boundary for a session with a run",
+              "Streaming: the trailing call is not stable; an appended identical call changes nothing already stable",
+              "StreamSection toggles never insert a run's lines twice"
+            ],
+            "acceptance": ["make lint && make test pass"]
+          }
         }
       ]
     }
