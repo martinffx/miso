@@ -4,6 +4,9 @@
 
 Accepted. Amends [ADR-0004](0004-shell-permission-rules.md): its first rejection (argument-path
 checks) is superseded here; its other rejections stand.
+Amended by [ADR-0016](0016-auto-approval-by-a-decision-model.md): when Auto Approval is
+enabled, calls flagged by the workspace-boundary guard are reviewed by the Decision Model
+and may be approved once without adding a persistent rule.
 
 ## Context
 

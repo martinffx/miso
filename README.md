@@ -52,9 +52,12 @@ Configuration lives in `~/.config/miso/miso.toml` (or under `$XDG_CONFIG_HOME`):
 ```toml
 model = "openai/gpt-6.2-sol"   # or e.g. openrouter/moonshotai/kimi-k3
 theme = "catppuccin"
+# decision_model = "openai/gpt-6-luna"  # optional Model ID for automated approval review
+# auto_approval = false                 # default for new sessions; requires decision_model
 ```
 
-Type `/` for commands, `@` to attach a file, and `?` for help.
+Type `/` for commands (including `/auto` to toggle automated approval review), `@` to
+attach a file, and `?` for help.
 
 ## Features
 
@@ -74,8 +77,9 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
 - [Skills](docs/usage.md#skills) and [subagents](docs/usage.md#subagents):
   Markdown definitions you control
 - [File references](docs/usage.md#file-references): `@path` with ranked fuzzy search
-- [Shell permission rules](docs/usage.md#shell-permission-rules): approve once,
-  allow patterns, never a sandbox
+- [Shell permission rules](docs/usage.md#shell-permission-rules) and
+  [approval prompts](docs/usage.md#approval-prompts): approve once, allow patterns,
+  optional `/auto` review, never a sandbox
 - [Sessions](docs/usage.md#sessions), [checklist](docs/usage.md#checklist),
   [questions](docs/usage.md#questions), [themes](docs/usage.md#themes),
   [spinner verbs](docs/usage.md#spinner-verbs)
