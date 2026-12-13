@@ -36,7 +36,13 @@ fn spawn_agent_header_names_the_agent_and_description() {
 fn spawn_agent_header_stays_one_line_for_multiline_description() {
     let input = serde_json::json!({"description": "first\nsecond\r\n\tthird", "prompt": "p"});
     let lines = header_lines("spawn_agent", &input.to_string());
-    assert_eq!(lines[0], "⏺ spawn_agent(first second third)");
+    assert_eq!(lines[0], "⏺ general(first second third)");
+}
+
+#[test]
+fn spawn_agent_header_defaults_to_general_when_agent_is_omitted() {
+    let input = serde_json::json!({"description": "Scout diff", "prompt": "p"});
+    assert_eq!(header("spawn_agent", input), "⏺ general(Scout diff)");
 }
 
 #[test]
@@ -52,7 +58,7 @@ fn spawn_agent_header_truncates_long_text_to_80_columns() {
     let input = serde_json::json!({"description": "d".repeat(200), "prompt": "p"});
     assert_eq!(
         header("spawn_agent", input),
-        format!("⏺ spawn_agent({})", "d".repeat(80))
+        format!("⏺ general({})", "d".repeat(80))
     );
 }
 

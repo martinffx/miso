@@ -24,7 +24,12 @@ impl ToolHeader {
                 (name.to_string(), field("path"))
             }
             (ToolKind::Other, "spawn_agent") => (
-                field("agent").unwrap_or_else(|| "spawn_agent".into()),
+                // An omitted `agent` defaults to `general` (the tool's serde
+                // default); a present-but-blank one fails validation.
+                match input.get("agent") {
+                    None => "general".into(),
+                    Some(_) => field("agent").unwrap_or_else(|| "spawn_agent".into()),
+                },
                 field("description"),
             ),
             (ToolKind::Other, "stop_agent") => ("stop_agent".into(), field("agent_id")),
