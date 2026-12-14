@@ -57,6 +57,7 @@ fn builds_the_golden_argv() {
             "/home/u/.netrc",
             "--tmpfs",
             "/run/user/1000",
+            "--new-session",
             "--unshare-net",
             "--unshare-pid",
             "--die-with-parent",

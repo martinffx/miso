@@ -34,6 +34,7 @@ pub(crate) fn argv(policy: &SandboxPolicy, shell: &OsStr, cmd: &OsStr) -> Argv {
     }
 
     push(&[
+        "--new-session".as_ref(),
         "--unshare-net".as_ref(),
         "--unshare-pid".as_ref(),
         "--die-with-parent".as_ref(),

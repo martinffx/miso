@@ -144,6 +144,47 @@ fn secrets_are_tagged_by_kind_and_missing_ones_dropped() {
 }
 
 #[test]
+fn a_symlinked_secret_dir_is_listed_as_its_canonical_target() {
+    let (_guard, base) = canonical_dir();
+    let (root, home, real) = (base.join("repo"), base.join("home"), base.join("elsewhere"));
+    for dir in [&root, &home, &real] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::os::unix::fs::symlink(&real, home.join(".ssh")).unwrap();
+
+    let policy = policy(
+        &root,
+        &env(&[("HOME", &home)]),
+        None,
+        &base.join("auth.json"),
+    );
+
+    assert!(policy.secrets().contains(&Secret {
+        path: real,
+        kind: SecretKind::Dir,
+    }));
+}
+
+#[test]
+fn a_secret_under_a_write_root_is_still_listed() {
+    let (_guard, root) = canonical_dir();
+    std::fs::create_dir(root.join(".ssh")).unwrap();
+
+    let policy = policy(
+        &root,
+        &env(&[("HOME", &root)]),
+        None,
+        &root.join("auth.json"),
+    );
+
+    assert!(policy.write_roots().contains(&root));
+    assert!(policy.secrets().contains(&Secret {
+        path: root.join(".ssh"),
+        kind: SecretKind::Dir,
+    }));
+}
+
+#[test]
 fn a_missing_cache_dir_is_listed_canonical_by_its_existing_parent() {
     let (_guard, base) = canonical_dir();
     let (root, real_home) = (base.join("repo"), base.join("real"));

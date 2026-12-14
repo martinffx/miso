@@ -83,8 +83,8 @@ pub struct ShellApproval {
     /// Empty when no rule could help (the command could not be read, or it leaves the workspace).
     pub offer: Vec<crate::agent::shell_permissions::PermissionRule>,
     /// Set on an Unsandboxed Request: why the model asked to leave the Sandbox.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Boxed so the approval does not widen every `Item::Tool`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<Box<crate::agent::shell::Justification>>,
 }
 
