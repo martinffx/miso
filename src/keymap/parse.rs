@@ -114,10 +114,10 @@ impl Keymap {
             None => Keymap::default().leader,
         };
         let mut replaced: HashMap<KeyAction, Vec<Candidate>> = HashMap::new();
-        for (entry, value) in table.iter().filter(|(entry, _)| *entry != "leader") {
-            let action = KeyAction::from_id(entry)
-                .ok_or_else(|| KeymapError::new(entry, "unknown action"))?;
-            replaced.insert(action, parse_entry(entry, action, value, leader)?);
+        for (entry, value) in flatten(table)? {
+            let action = KeyAction::from_id(&entry)
+                .ok_or_else(|| KeymapError::new(&entry, "unknown action"))?;
+            replaced.insert(action, parse_entry(&entry, action, value, leader)?);
         }
 
         let mut candidates: Vec<Candidate> = Vec::new();
@@ -163,6 +163,28 @@ impl Keymap {
     }
 }
 
+/// The action entries of the table, `leader` aside. One level of sub-table is a group:
+/// `command.model = ".."` and `[keybinds.command]` name the same action as `"command.model"`.
+fn flatten(table: &Table) -> Result<Vec<(String, &Value)>, KeymapError> {
+    let mut entries: Vec<(String, &Value)> = Vec::new();
+    for (key, value) in table.iter().filter(|(key, _)| *key != "leader") {
+        let named: Vec<(String, &Value)> = match value {
+            Value::Table(group) => group
+                .iter()
+                .map(|(name, value)| (format!("{key}.{name}"), value))
+                .collect(),
+            _ => vec![(key.clone(), value)],
+        };
+        for (id, value) in named {
+            if entries.iter().any(|(seen, _)| *seen == id) {
+                return Err(KeymapError::new(&id, format!("{id} set twice")));
+            }
+            entries.push((id, value));
+        }
+    }
+    Ok(entries)
+}
+
 /// `none` or an empty string unbinds everything the value would name.
 fn is_unbound(text: &str) -> bool {
     text.is_empty() || text == "none"
@@ -200,7 +222,7 @@ fn parse_entry(
     }
     let single_keys = matches!(
         action,
-        KeyAction::Edit(_) | KeyAction::Interrupt | KeyAction::Cancel
+        KeyAction::Edit(_) | KeyAction::Interrupt | KeyAction::Cancel | KeyAction::Newline
     );
     text.split(',')
         .map(str::trim)
@@ -229,6 +251,16 @@ fn parse_entry(
         .collect()
 }
 
+fn prefix_message(short: &Candidate, long: &Candidate) -> String {
+    format!(
+        "{:?} ({}) is a prefix of {:?} ({})",
+        short.text,
+        short.action.id(),
+        long.text,
+        long.action.id()
+    )
+}
+
 /// No sequence may run two actions or begin another. A clash among defaults can only come from
 /// the leader, so it is named after the first user entry involved, else after `leader`.
 fn check_conflicts(candidates: &[Candidate]) -> Result<(), KeymapError> {
@@ -243,9 +275,9 @@ fn check_conflicts(candidates: &[Candidate]) -> Result<(), KeymapError> {
                     b.action.id()
                 )
             } else if y.starts_with(x) {
-                format!("{:?} is a prefix of {:?}", a.text, b.text)
+                prefix_message(a, b)
             } else if x.starts_with(y) {
-                format!("{:?} is a prefix of {:?}", b.text, a.text)
+                prefix_message(b, a)
             } else {
                 continue;
             };
@@ -420,7 +452,7 @@ mod tests {
     fn a_sequence_cannot_be_a_prefix_of_another() {
         assert_eq!(
             error("\"command.theme\" = \"<leader>t y\"\n\"command.model\" = \"<leader>t\""),
-            r#"keybinds."command.model": "<leader>t" is a prefix of "<leader>t y""#
+            r#"keybinds."command.model": "<leader>t" (command.model) is a prefix of "<leader>t y" (command.theme)"#
         );
     }
 
@@ -464,7 +496,7 @@ mod tests {
     fn a_user_prefix_of_another_user_entry_is_an_error() {
         assert_eq!(
             error("\"command.theme\" = \"alt+n y\"\n\"command.model\" = \"alt+n\""),
-            r#"keybinds."command.model": "alt+n" is a prefix of "alt+n y""#
+            r#"keybinds."command.model": "alt+n" (command.model) is a prefix of "alt+n y" (command.theme)"#
         );
     }
 
@@ -506,7 +538,44 @@ mod tests {
     fn a_leader_that_collides_with_a_default_names_the_leader() {
         assert_eq!(
             error(r#"leader = "enter""#),
-            r#"keybinds.leader: "enter" is a prefix of "<leader>h""#
+            r#"keybinds.leader: "enter" (composer.submit) is a prefix of "<leader>h" (command.help)"#
+        );
+    }
+
+    #[test]
+    fn unquoted_dotted_ids_are_nested_tables() {
+        let want = keymap(r#""command.model" = "ctrl+o""#);
+        assert_eq!(keymap("command.model = \"ctrl+o\""), want);
+        assert_eq!(keymap("[command]\nmodel = \"ctrl+o\""), want);
+        assert_eq!(keymap("[command]\n\"model\" = \"ctrl+o\""), want);
+        assert_eq!(resolve(&want, "ctrl+o"), Resolution::Bound(model()));
+    }
+
+    #[test]
+    fn an_action_set_both_quoted_and_nested_is_an_error() {
+        assert_eq!(
+            error("\"command.model\" = \"ctrl+o\"\ncommand.model = \"alt+m\""),
+            r#"keybinds."command.model": command.model set twice"#
+        );
+    }
+
+    #[test]
+    fn deep_nesting_and_unknown_groups_are_errors() {
+        assert_eq!(
+            error("command.model.x = \"a\""),
+            r#"keybinds."command.model": expected a string, found table"#
+        );
+        assert_eq!(
+            error("nope.model = \"a\""),
+            r#"keybinds."nope.model": unknown action"#
+        );
+    }
+
+    #[test]
+    fn composer_newline_takes_single_keys() {
+        assert_eq!(
+            error(r#""composer.newline" = "<leader>n""#),
+            r#"keybinds."composer.newline": takes single keys, not "<leader>n""#
         );
     }
 

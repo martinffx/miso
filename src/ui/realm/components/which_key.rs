@@ -89,7 +89,8 @@ fn rows(key: &RowsKey) -> Vec<Line<'static>> {
     let width = usize::from(*width);
     let max_rows = usize::from(MAX_ROWS);
     // The fewest columns that hold every entry in at most MAX_ROWS rows and fit the width; when
-    // none fits, the fewest rows allow, and the draw clips.
+    // none fits, one column, so no entry is clipped (it may run past MAX_ROWS; the footer slot
+    // clamps its height).
     let fewest = cells.len().div_ceil(max_rows).max(1);
     let layout = |columns: usize| {
         let height = cells.len().div_ceil(columns);
@@ -102,7 +103,7 @@ fn rows(key: &RowsKey) -> Vec<Line<'static>> {
     let (height, widths) = (fewest..=cells.len().max(fewest))
         .map(layout)
         .find(|(_, widths)| widths.iter().sum::<usize>() + COLUMN_GAP * (widths.len() - 1) <= width)
-        .unwrap_or_else(|| layout(fewest));
+        .unwrap_or_else(|| layout(1));
     (0..height)
         .map(|row| {
             let mut text = String::new();
@@ -244,6 +245,26 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_terminal_gets_one_unclipped_column() {
+        let ui = Shared::new(UiStore::default());
+        let mut which_key = WhichKey::new(ui.clone());
+        pressed(&ui, &["ctrl+x"]);
+
+        let rows = which_key.desired_height(40);
+        let screen = drawn(&mut which_key, 40, rows);
+
+        let entries = Keymap::default().continuations(&[chord("ctrl+x")]);
+        assert_eq!(screen.len(), entries.len(), "one entry per row");
+        for (chord, entry) in entries {
+            let line = format!("{chord}  {entry}");
+            assert!(
+                screen.iter().any(|row| row.contains(&line)),
+                "{line:?} missing or clipped in {screen:#?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_nested_group_is_listed_as_its_label() {
         let ui = Shared::new(UiStore::default());
         ui.borrow_mut().dispatch(UiAction::Keymap(keymap_of(&[
@@ -293,7 +314,8 @@ mod tests {
 
         pressed(&ui, &["ctrl+x"]);
         assert!(which_key.desired_height(80) > 0);
-        assert!(which_key.desired_height(10) <= MAX_ROWS);
+        // Too narrow for columns: one column, every entry kept (the footer clamps the height).
+        assert_eq!(which_key.desired_height(10), 12);
 
         ui.borrow_mut().dispatch(UiAction::ClearPending);
         assert_eq!(which_key.desired_height(80), 0);

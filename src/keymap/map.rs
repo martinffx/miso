@@ -80,7 +80,10 @@ impl Keymap {
     pub fn resolve(&self, pending: &[Chord], chord: Chord) -> Resolution {
         let exact = self.resolve_exact(pending, chord);
         match (exact, chord.fallback()) {
-            (Resolution::Unbound, Some(bare)) => self.resolve_exact(pending, bare),
+            (Resolution::Unbound, Some(bare)) => match self.resolve_exact(pending, bare) {
+                bound @ Resolution::Bound(_) => bound,
+                _ => exact,
+            },
             _ => exact,
         }
     }
@@ -246,6 +249,33 @@ mod tests {
     }
 
     #[test]
+    fn extra_modifiers_on_shift_tab_and_alt_backspace_keep_the_default() {
+        let map = Keymap::default();
+        for keys in ["ctrl+shift+tab", "alt+shift+tab"] {
+            assert_eq!(
+                resolve(&map, keys),
+                Resolution::Bound(KeyAction::CycleMode),
+                "{keys}"
+            );
+        }
+        for keys in ["alt+shift+backspace", "ctrl+alt+backspace"] {
+            assert_eq!(
+                resolve(&map, keys),
+                Resolution::Bound(KeyAction::Edit(EditCommand::DeleteWordBack)),
+                "{keys}"
+            );
+        }
+        assert_eq!(resolve(&map, "ctrl+backspace"), Resolution::Unbound);
+    }
+
+    #[test]
+    fn a_fallback_that_is_only_a_prefix_does_not_hide_the_unbound_chord() {
+        let map = keymap(&[("composer.cycle_mode", "tab t")]);
+        assert_eq!(resolve(&map, "tab"), Resolution::Prefix);
+        assert_eq!(resolve(&map, "ctrl+tab"), Resolution::Unbound);
+    }
+
+    #[test]
     fn resolve_exact_has_no_modifier_fallback() {
         let map = Keymap::default();
         assert_eq!(
@@ -348,12 +378,12 @@ mod tests {
             ("composer.cycle_mode", "ctrl+x u a"),
             ("checklist.toggle", "ctrl+x u b"),
             ("picker.files", "ctrl+x u c"),
-            ("composer.newline", "ctrl+x v"),
+            ("composer.submit", "ctrl+x v"),
         ]);
         assert_eq!(
             map.continuations(&[chord("ctrl+x")]),
             vec![
-                (chord("v"), Entry::KeyAction("Insert a newline")),
+                (chord("v"), Entry::KeyAction("Send the draft")),
                 (chord("u"), Entry::Group("+3".into())),
                 (chord("t"), Entry::Group("+picker".into())),
             ]

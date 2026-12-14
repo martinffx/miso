@@ -79,3 +79,47 @@ Supersedes the config half of "T6b: Ctrl+Shift+letter now acts like Ctrl+letter"
 - **Answer:** `esc cancels a sequence`: any `esc` (with any modifiers) after the first chord is a config error. A single-chord `esc` binding stays valid.
 - **Why:** Esc cancels a pending sequence, so such a sequence could never complete.
 - **Source:** Human grill
+
+## Grill (human, 2026-12-14)
+
+### miso-06d7: unquoted dotted action IDs
+
+- **Answer:** `command.model = ...`, `"command.model" = ...` and a `[keybinds.command]` section are one entry: one level of sub-table flattens into `group.name`. Deeper nesting is "expected a string"; the same action in two forms is `<id> set twice`.
+- **Why:** the unquoted form is the natural TOML spelling and failed as `keybinds.command: unknown action`.
+- **Source:** Human grill
+
+### miso-acf1: Shift+Tab with extra modifiers
+
+- **Answer:** BackTab falls back like the other named keys, so Ctrl/Alt+Shift+Tab cycle the mode, as on main.
+- **Why:** an unintended regression, not one of the plan's accepted behaviour changes.
+- **Source:** Human grill
+
+### miso-u9cl: modifier fallback that would start a sequence
+
+- **Answer:** `Keymap::resolve` takes the bare-key fallback only when it is Bound; with `tab t` bound, `ctrl+tab` is Unbound.
+- **Why:** a fallback Prefix recorded the modified chord as pending and swallowed the next key.
+- **Source:** Human grill
+
+### miso-zxi0: which-key on narrow terminals
+
+- **Answer:** when no multi-column layout fits, one column of every entry; it may exceed MAX_ROWS (the footer slot clamps height). No paging.
+- **Why:** clipping hid keys; paging would need a new key and state.
+- **Source:** Human grill
+
+### miso-l06z: Alt+Backspace with extra modifiers
+
+- **Answer:** Backspace with Alt plus other modifiers falls back to `alt+backspace` (delete word), as on main; `ctrl+backspace` is unchanged.
+- **Why:** an unintended regression; one narrow fallback rule, no editor change.
+- **Source:** Human grill
+
+### miso-8u8b: composer.newline takes single keys
+
+- **Answer:** `composer.newline` joins the single-key actions; a sequence for it is a Validation error.
+- **Why:** the note editor resolves single chords only, so a sequence could never complete there.
+- **Source:** Human grill
+
+### miso-zmwr: prefix-conflict errors name the actions
+
+- **Answer:** `"<short>" (<action>) is a prefix of "<long>" (<action>)`, matching the same-sequence message.
+- **Why:** a clash such as `leader = "ctrl+a"` was unactionable without the colliding action.
+- **Source:** Human grill

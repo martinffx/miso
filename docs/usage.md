@@ -90,10 +90,14 @@ Every key above can be changed in the `[keybinds]` table of
 ```toml
 [keybinds]
 leader = "ctrl+x"
-"command.model" = "<leader>m,ctrl+o"   # comma: alternatives
-"command.theme" = "<leader>t y"        # space: a sequence, at most leader + 3 keys
-"composer.cycle_mode" = "none"         # "none" or "" unbinds
+command.model = "<leader>m,ctrl+o"   # comma: alternatives
+command.theme = "<leader>t y"        # space: a sequence, at most leader + 3 keys
+composer.cycle_mode = "none"         # "none" or "" unbinds
 ```
+
+Action IDs are dotted, so `command.model = "..."`, `"command.model" = "..."` and
+a `[keybinds.command]` section with `model = "..."` all mean the same entry.
+Setting one action twice, in two of these forms, is an error.
 
 - A key is `(ctrl|alt|shift)+…key`, for example `ctrl+o` or `shift+enter`. Keys
   are `a`-`z`, `0`-`9`, any single punctuation character, `comma`, `space`,
@@ -113,7 +117,7 @@ leader = "ctrl+x"
   come next. Sequences and the popup apply only in the Composer. Esc cancels a
   partial sequence, so `esc` cannot follow the first key of a sequence (a config
   error); a lone `esc` binding is fine.
-- `composer.interrupt`, `composer.cancel` and every `editor.*` action take single
+- `composer.newline`, `composer.interrupt`, `composer.cancel` and every `editor.*` action take single
   keys, not sequences.
 - Keys inside the file picker, command picker, prompts and the permissions
   panel are fixed.
