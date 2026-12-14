@@ -164,7 +164,7 @@ Automated judgment of a call awaiting approval, and the call's review state whil
 _Avoid_: Permission Rule, Approval Note.
 
 **Ruling**:
-The decision model's answer for a waiting call under Review: approve, deny with a reason, or escalate to the user with a reason. A ruling applies only while the call is still awaiting approval (first decision wins).
+The decision model's answer for a waiting call under Review: approve, deny with a reason, or escalate to the user with a reason. A ruling applies only while the call is still awaiting approval (first decision wins). It is read from the model's JSON reply, or from a Decisions Model's answer, where approve counts only above a probability threshold and a refusal escalates.
 _Avoid_: Approval Note, Decider.
 
 **Shell Call**:

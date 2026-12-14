@@ -1,6 +1,8 @@
 //! Pure automated-review core: request extraction, ruling parsing, and rubric projection.
 
+mod decisions;
 mod reviews;
+pub(crate) use decisions::review_decision_request;
 pub(crate) use reviews::*;
 
 use serde::Deserialize;

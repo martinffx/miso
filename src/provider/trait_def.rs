@@ -5,7 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use uuid::Uuid;
 
-use super::types::ProviderEvent;
+use super::types::{DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent};
 
 /// Abstraction over LLM provider wire formats.
 ///
@@ -32,6 +32,26 @@ pub trait Provider {
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> impl Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send;
+
+    /// Which API family serves `model` (the model name without its provider profile).
+    /// Defaults to `Responses`; a provider that cannot tell keeps that behaviour.
+    fn model_endpoint(&self, _model: &str) -> impl Future<Output = ModelEndpoint> + Send {
+        async { ModelEndpoint::Responses }
+    }
+
+    /// Ask a Decisions Model typed questions about `request.state`. Only called when
+    /// `model_endpoint` returned `Decisions`.
+    fn decide(
+        &self,
+        _model: &str,
+        _request: &DecisionRequest,
+    ) -> impl Future<Output = Result<DecisionAnswers, ProviderError>> + Send {
+        async {
+            Err(ProviderError::Internal(
+                "decisions not supported by this provider".to_string(),
+            ))
+        }
+    }
 }
 
 impl<P: Provider + Send + Sync> Provider for std::sync::Arc<P> {
@@ -42,5 +62,17 @@ impl<P: Provider + Send + Sync> Provider for std::sync::Arc<P> {
         settings: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
         self.as_ref().stream(session_id, projection, settings).await
+    }
+
+    async fn model_endpoint(&self, model: &str) -> ModelEndpoint {
+        self.as_ref().model_endpoint(model).await
+    }
+
+    async fn decide(
+        &self,
+        model: &str,
+        request: &DecisionRequest,
+    ) -> Result<DecisionAnswers, ProviderError> {
+        self.as_ref().decide(model, request).await
     }
 }

@@ -4,7 +4,9 @@ use crate::config::{Config, ProviderKind};
 use crate::provider::openai::OpenAiProvider;
 use crate::provider::openrouter::OpenRouterProvider;
 use crate::provider::trait_def::Provider;
-use crate::provider::types::{ProviderError, ProviderEvent};
+use crate::provider::types::{
+    DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
+};
 use futures::Stream;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -161,6 +163,24 @@ impl Provider for ActiveProvider {
             ActiveProvider::OpenRouter(provider) => {
                 provider.stream(session_id, projection, settings).await
             }
+        }
+    }
+
+    async fn model_endpoint(&self, model: &str) -> ModelEndpoint {
+        match self {
+            ActiveProvider::OpenAi(provider) => provider.model_endpoint(model).await,
+            ActiveProvider::OpenRouter(provider) => provider.model_endpoint(model).await,
+        }
+    }
+
+    async fn decide(
+        &self,
+        model: &str,
+        request: &DecisionRequest,
+    ) -> Result<DecisionAnswers, ProviderError> {
+        match self {
+            ActiveProvider::OpenAi(provider) => provider.decide(model, request).await,
+            ActiveProvider::OpenRouter(provider) => provider.decide(model, request).await,
         }
     }
 }

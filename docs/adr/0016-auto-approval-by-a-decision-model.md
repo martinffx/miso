@@ -41,3 +41,8 @@ Users want an opt-in way to hand off routine judgment of waiting calls without a
 - Because the Permission Prompt stays hidden while `Reviewing`, an ambiguous call waits up to 30 seconds before reaching the user as `Escalated` (toggling `/auto` off escalates in-flight reviews immediately).
 - False denials cost an assistant turn; the main model reads `denied by decision model: <reason>` and can adjust or ask the user.
 - `SessionKind::Root` gains `auto_approval`, `AwaitingApproval` gains `review: GateReview`, and `Approver` gains `Model`. Existing Session Logs remain readable (`#[serde(default)]`), while older builds cannot read logs containing the new variants (accepted pre-v1), and the daemon Protocol bumps `MIN_SUPPORTED` on release.
+
+## Addendum: Decisions Models
+
+The `decision_model` may be an OpenRouter Decisions Model (for example `openrouter/~typesafe/jev-latest`), which the Responses endpoint rejects. Before each review the Provider reports the model's Endpoint, looked up once per model from OpenRouter's public model record (`/api/v1/model/{slug}`, which resolves aliases) and cached; a model is a Decisions Model when its endpoints include `/api/alpha/decisions`, or its output modalities include `decisions`. A failed lookup is not cached and falls back to the Responses path. A Decisions Model gets the review prompt as state and one `ruling` choice question (approve, deny, escalate), under the same 30-second timeout. `deny` and `escalate` rule as chosen; `approve` rules only at probability 0.8 or more, and a lower probability, a refusal or a missing answer escalates, so uncertainty never approves.
+
