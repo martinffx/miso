@@ -224,11 +224,31 @@ fn areas_stack_the_bands_in_order() {
     );
     let areas = layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
 
-    assert_eq!(areas.todos.y, areas.stream.bottom() + 1);
-    assert_eq!(areas.activity.y, areas.todos.bottom());
+    assert_eq!(areas.activity.y, areas.stream.bottom());
     assert_eq!(areas.composer.y, areas.activity.bottom());
     assert_eq!(areas.status.y, areas.composer.bottom());
     assert_eq!(areas.mode_line.bottom(), layout.viewport_height);
+}
+
+#[test]
+fn one_blank_row_stands_the_activity_row_off_the_stream() {
+    let rows_between = |todo_rows| {
+        let layout = measure(
+            LayoutInputs {
+                activity_visible: true,
+                stream_lines: 3,
+                todo_rows,
+                ..inputs(20)
+            },
+            |_| 0,
+        );
+        let areas = layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
+        // The Activity Row draws its text on its bottom row.
+        (areas.activity.bottom() - 1) - areas.stream.bottom() - todo_rows
+    };
+
+    assert_eq!(rows_between(0), 1, "no Checklist");
+    assert_eq!(rows_between(2), 2, "a blank row on each side of the Checklist");
 }
 
 /// The layout of a `height`-row terminal with a draft of `composer_lines`, no stream, no
@@ -301,7 +321,7 @@ fn the_activity_row_sits_between_the_stream_and_the_composer() {
 
     assert_eq!(areas.stream.y, 0);
     assert_eq!(areas.activity.height, 2);
-    assert_eq!(areas.activity.y, areas.stream.bottom() + 1);
+    assert_eq!(areas.activity.y, areas.stream.bottom());
     assert_eq!(areas.composer.y, areas.activity.bottom());
     assert_eq!(areas.status.y, areas.composer.bottom());
 }
@@ -334,8 +354,9 @@ fn footer_heights(height: u16, activity: bool) -> (u16, u16) {
 
 #[test]
 fn short_terminals_give_up_the_mode_line_then_the_status_bar() {
-    // Fixed rows: stream 1 + gap 1 + Composer 3 = 5 (+2 with the Activity Row).
-    let activity_rows = ACTIVITY_HEIGHT;
+    // Fixed rows: stream 1 + gap 1 + Composer 3 = 5. The Activity Row's blank top row
+    // replaces the gap, so it adds one row.
+    let activity_rows = ACTIVITY_HEIGHT - 1;
     assert_eq!(footer_heights(5, false), (0, 0));
     assert_eq!(footer_heights(6, false), (1, 0));
     assert_eq!(footer_heights(7, false), (1, 1));
@@ -373,13 +394,14 @@ fn an_open_picker_keeps_its_row_in_a_short_terminal() {
 
 #[test]
 fn an_open_picker_keeps_a_composer_text_row_while_streaming() {
-    // 8 rows: stream 1 + gap 1 + Activity 2 + Composer 3 leave one row for the picker.
-    let metrics = measured(8, 1, true, Some(picker_of(3)));
+    // 7 rows: stream 1 + Activity 2 (its blank row is the gap) + Composer 3 leave one row
+    // for the picker.
+    let metrics = measured(7, 1, true, Some(picker_of(3)));
 
     assert_eq!(metrics.status_height, 1);
     assert_eq!(metrics.mode_line_height, 0);
     assert!(metrics.composer_height >= MIN_COMPOSER_HEIGHT);
-    assert_eq!(total(&metrics), 8);
+    assert_eq!(total(&metrics), 7);
 }
 
 #[test]

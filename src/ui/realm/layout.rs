@@ -251,9 +251,13 @@ fn below_gap(band: Rect) -> Rect {
 /// Rows that must stay free for the stream, its gap and the Activity Row; the Composer's own
 /// minimum is reserved on top unless the Composer is hidden.
 fn rows_above_composer(activity_visible: bool) -> u16 {
+    // A visible Activity Row's blank top row stands in for the gap.
     MIN_STREAM_HEIGHT
-        + STREAM_COMPOSER_GAP_HEIGHT
-        + if activity_visible { ACTIVITY_HEIGHT } else { 0 }
+        + if activity_visible {
+            ACTIVITY_HEIGHT
+        } else {
+            STREAM_COMPOSER_GAP_HEIGHT
+        }
 }
 
 /// Heights of the Status Bar and Mode Line rows. In a short terminal they give way so the
@@ -352,7 +356,15 @@ fn pass(inputs: &LayoutInputs, terminal_height: u16) -> Layout {
     let todo_height = inputs
         .todo_rows
         .min(terminal_height.saturating_sub(reserved_height + MIN_STREAM_HEIGHT));
-    let reserved_height = reserved_height + todo_height;
+    // The Activity Row's own blank row stands it off the stream, so the gap is only needed
+    // when a Checklist sits between them or the row is hidden.
+    let stream_composer_gap_height = if activity_height > 0 && todo_height == 0 {
+        0
+    } else {
+        STREAM_COMPOSER_GAP_HEIGHT
+    };
+    let reserved_height =
+        reserved_height - STREAM_COMPOSER_GAP_HEIGHT + stream_composer_gap_height + todo_height;
     let desired_stream_height = inputs.stream_lines.max(MIN_STREAM_HEIGHT);
     let viewport_height = reserved_height
         .saturating_add(desired_stream_height)
@@ -360,7 +372,7 @@ fn pass(inputs: &LayoutInputs, terminal_height: u16) -> Layout {
     let stream_height = viewport_height
         .saturating_sub(status_height)
         .saturating_sub(mode_line_height)
-        .saturating_sub(STREAM_COMPOSER_GAP_HEIGHT)
+        .saturating_sub(stream_composer_gap_height)
         .saturating_sub(activity_height)
         .saturating_sub(todo_height)
         .saturating_sub(composer_height)
@@ -369,7 +381,7 @@ fn pass(inputs: &LayoutInputs, terminal_height: u16) -> Layout {
     Layout {
         viewport_height,
         stream_height,
-        stream_composer_gap_height: STREAM_COMPOSER_GAP_HEIGHT,
+        stream_composer_gap_height,
         activity_height,
         todo_height,
         agents_height: 0,
