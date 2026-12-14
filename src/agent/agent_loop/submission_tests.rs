@@ -739,3 +739,60 @@ async fn provider_command_is_accepted_while_only_background_children_run() {
     let result = answer(id).await;
     assert!(matches!(result, Ok(Outcome::Providers(_))), "{result:?}");
 }
+
+#[tokio::test]
+async fn user_submission_clears_a_fully_completed_todo_list_but_keeps_incomplete_ones() {
+    use super::harness::{LoopHarness, seed};
+    use crate::agent::todo::{TodoItem, TodoStatus};
+    use crate::agent::types::apply_decider;
+    use crate::project::Project;
+    use crate::session_store::SessionStore;
+
+    fn seeded_harness(todos: Vec<TodoItem>) -> LoopHarness {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let mut session = Session::default();
+        apply_decider(&mut session, |s| s.replace_todos(todos)).unwrap();
+        let id = session.id();
+        seed(&store, &session);
+        LoopHarness::root_resumed(
+            dir,
+            store,
+            id,
+            inert_provider(),
+            Arc::new(inert_provider()),
+            Vec::new(),
+        )
+    }
+
+    // Incomplete list: preserved across a user submission.
+    let partial = seeded_harness(vec![
+        TodoItem {
+            content: "first".into(),
+            status: TodoStatus::Done,
+        },
+        TodoItem {
+            content: "second".into(),
+            status: TodoStatus::Todo,
+        },
+    ]);
+    let id = submit(&partial, "keep incomplete");
+    assert!(matches!(answer(id).await, Ok(Outcome::UserTurn)));
+    assert_eq!(partial.session().todos().len(), 2);
+
+    // Fully completed list: cleared on the next user submission.
+    let completed = seeded_harness(vec![
+        TodoItem {
+            content: "first".into(),
+            status: TodoStatus::Done,
+        },
+        TodoItem {
+            content: "second".into(),
+            status: TodoStatus::Done,
+        },
+    ]);
+    let id = submit(&completed, "next prompt");
+    assert!(matches!(answer(id).await, Ok(Outcome::UserTurn)));
+    assert!(completed.session().todos().is_empty());
+}
