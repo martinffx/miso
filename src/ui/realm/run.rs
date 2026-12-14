@@ -298,6 +298,17 @@ impl<T: MisoTerminal> Runtime<T> {
         }
     }
 
+    /// The root Session `miso --resume` can reopen: None while it has no turns, as it then has
+    /// no Session Log.
+    pub fn resumable_session(&mut self) -> Option<uuid::Uuid> {
+        let mut agent = self.agent.borrow_mut();
+        agent.pin_root();
+        agent
+            .root()
+            .filter(|root| !root.is_root_without_turns())
+            .map(Session::id)
+    }
+
     fn run_loop(&mut self) -> io::Result<()> {
         self.insert_startup_banner_once();
         self.request_git_probe();

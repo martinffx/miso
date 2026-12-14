@@ -148,3 +148,21 @@ fn activity_text_spins_while_streaming() {
     assert_eq!(inside, "⠋ working...");
     assert_eq!(second, "⠙ working...");
 }
+
+#[test]
+fn a_root_with_turns_is_resumable_on_exit() {
+    let mut harness = UiHarness::new();
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(user_turn("hello"));
+    let id = harness.root(session);
+
+    assert_eq!(harness.model.resumable_session(), Some(id));
+}
+
+#[test]
+fn a_root_without_turns_is_not_resumable_on_exit() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+
+    assert_eq!(harness.model.resumable_session(), None);
+}
