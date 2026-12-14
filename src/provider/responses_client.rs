@@ -22,7 +22,9 @@ use reqwest::{Response, StatusCode};
 use reqwest_middleware::ClientWithMiddleware;
 use uuid::Uuid;
 
-pub(crate) use errors::{MAX_ERROR_BODY_BYTES, non_success_error, read_error_body_capped};
+pub(crate) use errors::{
+    MAX_ERROR_BODY_BYTES, non_success_error, read_error_body_capped, request_error,
+};
 pub(crate) use events::{SseDecoder, process_sse_messages, stream_end_error};
 pub(crate) use request::{ResponsesRequest, build_request};
 

@@ -28,6 +28,14 @@ _Avoid_: Agent, session.
 The `responses` API family used for model interaction on a Provider Backend.
 _Avoid_: Chat API, route, URL.
 
+**Decisions Model**:
+A model that answers typed questions about a state with per-option probabilities and no free text, served only by a Decisions Endpoint. The Provider reports which Endpoint serves a model; a model whose Endpoint cannot be determined is treated as a Responses model.
+_Avoid_: Chat model, classifier.
+
+**Decisions Endpoint**:
+The one-shot, non-streaming API family that takes a state plus choice questions and returns an answer per question: a chosen option with its probabilities, or a refusal.
+_Avoid_: Responses Endpoint, route, URL.
+
 **Responses ProviderClient**:
 The internal client that sends `Prompt Projection` to a Backend's `Responses Endpoint` and normalizes the stream into `ProviderEvent`s.
 _Avoid_: Provider, Agent, session.

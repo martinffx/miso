@@ -94,6 +94,51 @@ pub enum StopReason {
     Other,
 }
 
+/// Which API family serves a model: streamed Responses, or the one-shot decisions API.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ModelEndpoint {
+    #[default]
+    Responses,
+    Decisions,
+}
+
+/// A question answered by choosing one of named criteria.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoiceQuestion {
+    pub instructions: String,
+    /// Option key to the description of when it applies.
+    pub criteria: std::collections::BTreeMap<String, String>,
+}
+
+/// State plus typed questions for a Decisions Model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionRequest {
+    pub state: String,
+    /// Question key (1 to 64 ASCII letters, digits, `_` or `-`) to question.
+    pub questions: std::collections::BTreeMap<String, ChoiceQuestion>,
+}
+
+/// One answered question. A refusal, or an answer type Miso does not know,
+/// is `Refusal`: the model did not answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    Choice {
+        choice: String,
+        probabilities: std::collections::BTreeMap<String, f64>,
+    },
+    Refusal,
+}
+
+/// A Decisions Model's answers, keyed by question key.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DecisionAnswers(pub std::collections::BTreeMap<String, Answer>);
+
+impl DecisionAnswers {
+    pub fn get(&self, key: &str) -> Option<&Answer> {
+        self.0.get(key)
+    }
+}
+
 /// Errors that can occur in the provider layer.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProviderError {

@@ -7,15 +7,22 @@ use crate::provider::responses_client::{
     self, ResponsesBackendPolicy, ResponsesClient, SseDecoder,
 };
 use crate::provider::trait_def::Provider;
-use crate::provider::types::{ProviderError, ProviderEvent};
+use crate::provider::types::{
+    DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
+};
 use futures::{Stream, StreamExt};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
 use reqwest_tracing::TracingMiddleware;
+use std::collections::HashMap;
 use std::pin::Pin;
+use std::sync::Mutex;
 use std::time::Duration;
 use uuid::Uuid;
 
+mod decisions;
+
+const OPENROUTER_BASE_URL: &str = "https://openrouter.ai";
 const OPENROUTER_RESPONSES_URL: &str = "https://openrouter.ai/api/v1/responses";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
@@ -24,6 +31,9 @@ const READ_TIMEOUT: Duration = Duration::from_secs(120);
 pub struct OpenRouterProvider {
     client: ClientWithMiddleware,
     responses_client: ResponsesClient,
+    base_url: String,
+    /// Endpoint family per model slug, filled by successful lookups only.
+    endpoints: Mutex<HashMap<String, ModelEndpoint>>,
 }
 
 impl OpenRouterProvider {
@@ -37,7 +47,15 @@ impl OpenRouterProvider {
         Ok(Self {
             client: build_client(api_key.expose_secret())?,
             responses_client: responses_client(),
+            base_url: OPENROUTER_BASE_URL.to_string(),
+            endpoints: Mutex::new(HashMap::new()),
         })
+    }
+
+    #[cfg(test)]
+    fn with_base_url(mut self, base_url: &str) -> Self {
+        self.base_url = base_url.trim_end_matches('/').to_string();
+        self
     }
 }
 
@@ -171,6 +189,18 @@ impl Provider for OpenRouterProvider {
 
             yield ProviderEvent::Error(responses_client.stream_end_error(&decoder));
         })
+    }
+
+    async fn model_endpoint(&self, model: &str) -> ModelEndpoint {
+        self.lookup_endpoint(model).await
+    }
+
+    async fn decide(
+        &self,
+        model: &str,
+        request: &DecisionRequest,
+    ) -> Result<DecisionAnswers, ProviderError> {
+        self.post_decision(model, request).await
     }
 }
 
