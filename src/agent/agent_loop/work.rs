@@ -56,11 +56,13 @@ pub(super) enum StopPoint {
     NewSession(CallStage),
 }
 
-/// Whether a provider call has something to run on: a fresh assignment, a queued User Turn or
-/// child result with no turn open, or a continuation ready.
+/// Whether a provider call has something to run on: a fresh assignment, a queued User Turn
+/// (Ready, or Recorded to ride along) or child result with no turn open, or a continuation ready.
+/// A Recorded turn alone never starts a call: the start latch is read from Ready turns only.
 fn can_start_provider_call(session: &Session) -> bool {
     fresh_child_assignment(session)
         || ((session.has_ready_user_turn()
+            || session.has_recorded_user_turn()
             || session.has_submitting_user_turn()
             || session.has_pending_child_results())
             && !session.has_active_assistant_turn())
@@ -218,9 +220,12 @@ impl Work {
         self.start_latch
     }
 
-    /// Whether the loop may start a provider call now.
+    /// Whether the loop may start a provider call now. A running User Shell Call holds every
+    /// fresh call, so a prompt typed meanwhile follows its output; a continuation still starts.
     pub(super) fn may_start(&self, session: &Session) -> bool {
-        self.start_latch && can_start_provider_call(session)
+        self.start_latch
+            && can_start_provider_call(session)
+            && (session.has_assistant_continuation_ready() || !self.user_shells.is_running())
     }
 
     // --- running ---
