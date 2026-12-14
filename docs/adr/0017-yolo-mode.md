@@ -5,7 +5,8 @@
 Accepted. Amends [ADR-0001](0001-approved-unsandboxed-shell-execution.md) (approval before every
 shell call; recovery never restores execution authority), [ADR-0004](0004-shell-permission-rules.md)
 (rules decide what skips approval) and [ADR-0005](0005-workspace-boundary-guard.md) (the guard
-prompts). The guard and the fail-closed lexer themselves are unchanged.
+prompts). Builds on [ADR-0016](0016-auto-approval-by-a-decision-model.md) (Auto Approval). The
+guard and the fail-closed lexer themselves are unchanged.
 
 ## Context
 
@@ -29,9 +30,9 @@ prompt.
    Mode skips the rules, so nothing would vet a program word that is a path outside the workspace
    (`/usr/bin/git`, `../other/deploy.sh`). Such a command is not refused: it goes through the
    Permission Rules exactly as with Yolo Mode off, and is permitted if every segment matches a
-   rule, otherwise it prompts. This is the only prompt under Yolo Mode. Yolo
-   Mode trusts an aligned model to write plain commands (ADR-0005's stance); it is not a sandbox
-   and permitted calls run unsandboxed with full authority (ADR-0001).
+   rule, otherwise it prompts. This is the only prompt under Yolo Mode. Yolo Mode trusts an
+   aligned model to write plain commands (ADR-0005's stance); it is not a sandbox and permitted
+   calls run unsandboxed with full authority (ADR-0001).
 
 3. **Yolo Mode is persisted on the root Session.** Resume restores it. This departs from
    ADR-0001's "recovery never restores execution authority" for this flag only. Calls that were in
@@ -50,6 +51,13 @@ prompt.
    `SessionPermissions` value. A waiting call rechecked as `Permitted` starts; one rechecked as
    `Refused` or `Prompt` stays as a prompt. There is no retroactive denial.
 
+7. **With Auto Approval (ADR-0016).** Yolo decides first for a call evaluated while Yolo Mode is
+   on. A refused call is a tool failure, creates no waiting item, and never reaches the Decision
+   Model. Only a call yolo leaves waiting (a program path outside the workspace that no rule
+   matches) is reviewed when Auto Approval is on. A call that was already waiting when Yolo Mode
+   was turned on is rechecked as decision 6 describes and, if it still waits, is reviewed like
+   any other waiting call. There is no retroactive refusal.
+
 ## Considered Options
 
 Rejected: yolo as a Session rule `*` (it cannot refuse without prompting and hides an authority
@@ -58,9 +66,10 @@ unreadable commands under yolo (stalls unattended runs).
 
 ## Consequences
 
-An unattended run does not stall on a shell prompt except for a program path outside the workspace that no rule matches, and the command the model must rewrite is
-named in the failure. The user accepts that every readable, in-workspace command runs without
-being shown, and that resuming a Session restores that authority without asking again.
+An unattended run does not stall on a shell prompt except for a program path outside the
+workspace that no rule matches, and the reason is named in the failure. The user accepts that
+every readable, in-workspace command runs without being shown, and that resuming a Session
+restores that authority without asking again.
 
 Downgrade cost: the log records the flag as a new `SessionField`, so a Session Log with a Yolo
 event cannot be read by a binary that predates it (`LogError::Corrupt`). Logs without the event

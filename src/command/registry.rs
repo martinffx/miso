@@ -65,7 +65,7 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         id: SlashCommandId::Yolo,
         name: "yolo",
         aliases: &[],
-        description: "Toggle Yolo: shell never prompts",
+        description: "Toggle Yolo: skip shell prompts",
     },
     SlashCommand {
         id: SlashCommandId::Config,

@@ -10,7 +10,8 @@
 
 ## Scope
 
-- **In scope:** a root-Session Yolo Mode that never prompts for shell calls; `miso --yolo`;
+- **In scope:** a root-Session Yolo Mode under which shell calls skip prompts (except a program run by a path
+  outside the workspace, which follows the rules); `miso --yolo`;
   a `/yolo` toggle; a status bar badge; persistence with the Session; delegated agents follow it.
 - **Out of scope:** widening the shell lexer (`$(…)`, subshells, heredocs); relaxing the workspace guard;
   a config key turning yolo on for every Session; approval gates for other tools.
@@ -161,7 +162,8 @@
 ## Terminology
 
 - **Yolo Mode** (root `CONTEXT.md`): the user-controlled root-Session setting under which shell
-  calls never prompt: readable, in-workspace calls run and all others are refused.
+  calls skip prompts: readable, in-workspace calls run and all others are refused, except a
+  program run by a path outside the workspace, which follows the Permission Rules.
   _Avoid_: bypass, dangerous mode. It is not a **Mode** (prompt selection); keep the two apart.
 
 ## Docs to update during implementation

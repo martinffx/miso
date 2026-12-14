@@ -29,3 +29,9 @@
 - **Answer:** With Yolo Mode and Auto Approval both on, yolo decides first: an unreadable or outside-workspace command is refused and never reviewed. Only a call yolo leaves waiting goes to the Decision Model. Recorded as ADR-0017 decision 7.
 - **Why:** A refusal is the fail-closed answer for commands Miso cannot check; routing them to a model would let an unreadable command run.
 - **Source:** Decided by the user after rebasing onto feat/automode
+
+## Review round 2: decision 7 covers calls evaluated under Yolo Mode
+
+- **Answer:** ADR-0017 decision 7 applies to calls evaluated while Yolo Mode is on. A call already waiting when Yolo Mode is turned on is rechecked (decision 6) and, if it still waits, is reviewed by the Decision Model like any other waiting call. No retroactive refusal; no code change.
+- **Why:** Decision 6 (no retroactive denial) was already approved. Refusing waiting calls on toggle would add a new path in the review loop for an edge case no worse than Auto Approval without yolo.
+- **Source:** Final review round 2 (Resolver, recommended option)
