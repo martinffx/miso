@@ -154,3 +154,24 @@ fn malformed_shell_result_has_safe_fallback() {
             .any(|line| line.contains("bad result"))
     );
 }
+
+#[test]
+fn a_shell_call_with_unsandboxed_still_shows_its_command() {
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(assistant_turn_with_items(
+        TurnStatus::Streaming,
+        vec![Item::Tool(ToolItem::fixture(
+            "shell",
+            r#"{"command":"cargo fetch","unsandboxed":"needs network"}"#,
+            ToolItemStatus::Running,
+            None,
+        ))],
+    ));
+
+    let lines = line_texts(&render_session_lines(&session).to_vec());
+
+    assert!(
+        lines.iter().any(|line| line.contains("cargo fetch")),
+        "{lines:?}"
+    );
+}

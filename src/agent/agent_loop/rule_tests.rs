@@ -193,6 +193,7 @@ impl Tool for GatedTool {
                     shell: (self.definition.name == "shell").then(|| ShellApproval {
                         command: command.clone(),
                         offer: self.offer.clone(),
+                        justification: None,
                     }),
                     title: "Run".into(),
                     details: serde_json::json!({"command": command}),

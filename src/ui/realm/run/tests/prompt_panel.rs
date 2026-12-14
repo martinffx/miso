@@ -21,6 +21,7 @@ fn a_command_that_does_not_fit_cannot_be_approved_without_scrolling_to_it() {
             Some(crate::tool::ShellApproval {
                 command: command.clone(),
                 offer: vec![permission_rule("echo *")],
+                justification: None,
             }),
         )],
     );

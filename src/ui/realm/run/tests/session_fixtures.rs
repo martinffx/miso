@@ -80,6 +80,7 @@ pub(super) fn proposing_batch(item: uuid::Uuid, propose: &[&str]) -> Vec<Item> {
         Some(crate::tool::ShellApproval {
             command: "cargo publish --dry-run".into(),
             offer: propose.iter().map(|text| permission_rule(text)).collect(),
+            justification: None,
         }),
     )]
 }

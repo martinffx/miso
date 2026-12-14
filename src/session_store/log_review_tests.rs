@@ -14,6 +14,7 @@ fn auto_approval_and_a_calls_review_state_replay_from_the_log() {
         shell: Some(ShellApproval {
             command: "ls".into(),
             offer: Vec::new(),
+            justification: None,
         }),
     };
     let call = ToolItem::fixture_gated(

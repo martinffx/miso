@@ -82,6 +82,18 @@ pub struct ShellApproval {
     pub command: String,
     /// Empty when no rule could help (the command could not be read, or it leaves the workspace).
     pub offer: Vec<crate::agent::shell_permissions::PermissionRule>,
+    /// Set on an Unsandboxed Request: why the model asked to leave the Sandbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Boxed so the approval does not widen every `Item::Tool`.
+    pub justification: Option<Box<crate::agent::shell::Justification>>,
+}
+
+impl ShellApproval {
+    /// An Unsandboxed Request: only the user may approve it. No Permission Rule clears it and the
+    /// Decision Model never rules on it.
+    pub fn user_only(&self) -> bool {
+        self.justification.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,6 +381,7 @@ mod tests {
             shell: Some(ShellApproval {
                 command: "cargo publish".into(),
                 offer: vec![PermissionRule::try_from("cargo publish".to_owned()).unwrap()],
+                justification: None,
             }),
             ..plain
         };
@@ -377,6 +390,35 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<ApprovalRequest>(json).unwrap(),
             shell
+        );
+    }
+
+    #[test]
+    fn a_justification_round_trips_as_a_plain_string_and_an_old_line_still_loads() {
+        let unsandboxed = ShellApproval {
+            command: "cargo fetch".into(),
+            offer: Vec::new(),
+            justification: Some(Box::new("needs network".to_owned().try_into().unwrap())),
+        };
+        assert!(unsandboxed.user_only());
+        let json = serde_json::to_value(&unsandboxed).unwrap();
+        assert_eq!(json["justification"], serde_json::json!("needs network"));
+        assert_eq!(
+            serde_json::from_value::<ShellApproval>(json).unwrap(),
+            unsandboxed
+        );
+
+        let ordinary = ShellApproval {
+            justification: None,
+            ..unsandboxed
+        };
+        assert!(!ordinary.user_only());
+        let json = serde_json::to_value(&ordinary).unwrap();
+        assert!(json.get("justification").is_none());
+        let old = serde_json::json!({"command": "cargo fetch", "offer": []});
+        assert_eq!(
+            serde_json::from_value::<ShellApproval>(old).unwrap(),
+            ordinary
         );
     }
 }

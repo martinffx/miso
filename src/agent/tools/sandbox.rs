@@ -9,6 +9,8 @@ use std::ffi::OsString;
 #[allow(dead_code)]
 pub(crate) mod bwrap;
 #[allow(dead_code)]
+pub(crate) mod plan;
+#[allow(dead_code)]
 pub(crate) mod policy;
 #[allow(dead_code)]
 pub(crate) mod seatbelt;

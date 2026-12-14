@@ -21,6 +21,7 @@ fn shell_approval(command: &str, shell: &str, workspace_root: &str) -> ApprovalR
         shell: Some(ShellApproval {
             command: command.into(),
             offer: Vec::new(),
+            justification: None,
         }),
     }
 }
@@ -309,6 +310,7 @@ fn from_session_prefers_canonical_shell_command_and_falls_back_to_details() {
             shell: Some(ShellApproval {
                 command: "canonical_cmd".into(),
                 offer: Vec::new(),
+                justification: None,
             }),
         },
     );
