@@ -1,5 +1,6 @@
 use crate::agent::protocol::AgentError;
 use crate::agent::shell_permissions::ShellPermissions;
+use crate::agent::tools::sandbox::launch::ShellSandbox;
 use crate::agent::workspace_scope::ReadRoot;
 use crate::config::ToolLimits;
 use crate::tool::ToolRegistry;
@@ -12,6 +13,12 @@ pub mod shell;
 pub(crate) mod subagent;
 pub mod todo;
 
+/// What gates and contains a Session's Shell Calls: the Permission Rules and the Sandbox.
+pub(crate) struct ShellGate {
+    pub(crate) permissions: ShellPermissions,
+    pub(crate) sandbox: Arc<ShellSandbox>,
+}
+
 /// The tools the Agent loop runs, scoped to a Workspace Root and Client Environment.
 pub(crate) fn runtime_tools(
     workspace_root: PathBuf,
@@ -20,7 +27,7 @@ pub(crate) fn runtime_tools(
     tool_limits: &ToolLimits,
     skills: Arc<crate::skills::SkillCatalog>,
     config_read_roots: &[ReadRoot],
-    shell_permissions: ShellPermissions,
+    shell_gate: ShellGate,
 ) -> Result<ToolRegistry, AgentError> {
     let mut registry = ToolRegistry::default();
     registry
@@ -43,12 +50,13 @@ pub(crate) fn runtime_tools(
         .map_err(|e| AgentError::Config(e.to_string()))?;
     registry
         .register(Arc::new(
-            crate::agent::tools::shell::ShellTool::with_permissions(
+            crate::agent::tools::shell::ShellTool::with_sandbox(
                 workspace_root.clone(),
                 shell.clone(),
                 env,
                 tool_limits,
-                shell_permissions,
+                shell_gate.permissions,
+                shell_gate.sandbox,
             ),
         ))
         .map_err(|e| AgentError::Config(e.to_string()))?;
@@ -79,7 +87,10 @@ pub fn workspace_tools(
         tool_limits,
         skills,
         &[],
-        ShellPermissions::prompt_always(),
+        ShellGate {
+            permissions: ShellPermissions::prompt_always(),
+            sandbox: Arc::new(ShellSandbox::Off),
+        },
     )
     .map(Arc::new)
 }

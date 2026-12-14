@@ -28,9 +28,14 @@ fn builds_the_golden_argv() {
         Some("/run/user/1000"),
     );
 
-    let argv = argv(&policy, "/bin/zsh".as_ref(), "echo hi".as_ref());
+    let argv = argv(
+        &policy,
+        "/usr/bin/bwrap".as_ref(),
+        "/bin/zsh".as_ref(),
+        "echo hi".as_ref(),
+    );
 
-    assert_eq!(argv.program, "bwrap");
+    assert_eq!(argv.program, "/usr/bin/bwrap");
     assert_eq!(
         strings(&argv),
         [
@@ -82,7 +87,12 @@ fn a_file_secret_is_bound_over_with_dev_null_and_a_dir_secret_gets_a_tmpfs() {
         None,
     );
 
-    let args = strings(&argv(&policy, "sh".as_ref(), "true".as_ref()));
+    let args = strings(&argv(
+        &policy,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
 
     position(&args, &["--tmpfs", "/h/dir"]);
     position(&args, &["--ro-bind", "/dev/null", "/h/file"]);
@@ -100,7 +110,12 @@ fn masks_come_after_every_bind() {
         Some("/run/user/1"),
     );
 
-    let args = strings(&argv(&policy, "sh".as_ref(), "true".as_ref()));
+    let args = strings(&argv(
+        &policy,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
 
     let last_bind = args.iter().rposition(|arg| arg == "--bind-try").unwrap();
     let first_mask = position(&args, &["--tmpfs", "/h/.ssh"]);
@@ -112,7 +127,12 @@ fn masks_come_after_every_bind() {
 fn the_command_is_one_argument_after_the_separator() {
     let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None);
 
-    let argv = argv(&policy, "sh".as_ref(), "echo 'a b'; ls".as_ref());
+    let argv = argv(
+        &policy,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "echo 'a b'; ls".as_ref(),
+    );
 
     assert_eq!(
         argv.args.last().unwrap().to_string_lossy(),
@@ -127,7 +147,7 @@ fn a_non_utf8_shell_path_passes_through() {
     let raw = OsStr::from_bytes(b"/r/\xff");
     let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None);
 
-    let argv = argv(&policy, raw, "true".as_ref());
+    let argv = argv(&policy, "/usr/bin/bwrap".as_ref(), raw, "true".as_ref());
 
     assert!(argv.args.contains(&raw.to_owned()));
 }

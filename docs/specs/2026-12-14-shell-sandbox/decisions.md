@@ -55,3 +55,9 @@ Tracker: beads epic `miso-jrn2`; T0..T9 are `miso-jrn2.1`..`miso-jrn2.10`.
 - **Answer:** `Justification` parsing strips control characters (as `normalize_command` does for commands) before the trim, empty and length checks. The bwrap argv adds `--new-session`. T5 always builds an empty offer for an Unsandboxed Request, and a `NonUtf8Path` from the Seatbelt builder fails the call closed. ADR-0017 (T9) also lists: secrets created after the daemon starts, and `.git/hooks` planted inside the workspace.
 - **Why:** the model controls the Justification, which the Permission Prompt shows; without `--new-session` a sandboxed command shares the controlling terminal (TIOCSTI). Both only tighten the design.
 - **Source:** Loop batch 1 gate
+
+## T5: wiring shape
+
+- **Answer:** `ShellSandbox` is an enum (`Off | Unavailable(reason) | Active{mode, availability, policy}`) in `sandbox/launch.rs`, so a policy exists only while a backend is active. `Availability::Bubblewrap` carries the bwrap path resolved once from the daemon's PATH, and the spawn uses it. `runtime_tools` takes a `ShellGate { permissions, sandbox }` (clippy's argument limit). The daemon test registry (`src/daemon/test_support.rs`) pins `sandbox_mode = off`, so its approval tests still park on a prompt.
+- **Why:** this makes impossible states impossible (ADR-0003); the probe and the spawn resolve bwrap the same way; with the default `on`, sandboxed calls no longer prompt.
+- **Source:** Loop batch 2

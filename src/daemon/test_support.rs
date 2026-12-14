@@ -309,6 +309,8 @@ impl Fixture {
         config_state.saved = Arc::new(crate::config::SavedDefaults {
             decision_model,
             auto_approval,
+            // These tests drive approvals and running tools, not the Sandbox.
+            sandbox_mode: crate::config::SandboxMode::Off,
             ..(*config_state.saved).clone()
         });
         let provider = Arc::new(ActiveProvider::OpenAi(

@@ -20,6 +20,8 @@ use crate::agent::config_owner::{ConfigFollow, ConfigOwner};
 use crate::agent::live_session::{LiveSession, StartupSession};
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
+use crate::agent::tools::sandbox::launch::ShellSandbox;
+use crate::agent::tools::sandbox::probe;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{Config, ConfigState, ToolLimits};
@@ -150,6 +152,12 @@ impl Host {
             WorkspaceScope::new(context.origin.workspace_root().to_path_buf())
                 .with_read_roots(&read_roots),
         );
+        let shell_sandbox = Arc::new(probe::shell_sandbox(
+            saved.sandbox_mode,
+            context.origin.workspace_root(),
+            &context.env,
+            &self.auth_path,
+        )?);
         Ok(Root {
             provider,
             providers: self.providers.clone(),
@@ -160,6 +168,7 @@ impl Host {
             context,
             tool_limits: saved.tool_limits.clone(),
             shell_permissions,
+            shell_sandbox,
             read_roots,
             rule_writer,
             auth_path: self.auth_path.clone(),
@@ -184,6 +193,8 @@ pub(crate) struct Root {
     tool_limits: ToolLimits,
     /// Read handle on Default, Config and Session shell rules; cloned into the shell tool.
     shell_permissions: ShellPermissions,
+    /// The Sandbox every Shell Call of this Session (children included) runs under.
+    shell_sandbox: Arc<ShellSandbox>,
     /// Read-only workspaces from config; the `read` tool may open files there.
     pub(crate) read_roots: Vec<ReadRoot>,
     /// The only write access to the Session rules; held by the root loop.
@@ -207,7 +218,10 @@ impl Root {
             &self.tool_limits,
             self.context.skills.clone(),
             &self.read_roots,
-            self.shell_permissions.clone(),
+            crate::agent::tools::ShellGate {
+                permissions: self.shell_permissions.clone(),
+                sandbox: Arc::clone(&self.shell_sandbox),
+            },
         )
     }
 

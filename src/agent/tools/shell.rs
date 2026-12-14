@@ -1,5 +1,6 @@
 #[cfg(test)]
 use crate::agent::shell::DEFAULT_TIMEOUT_MS;
+use crate::agent::shell::Justification;
 use crate::agent::shell::{
     ShellErrorCode, ShellInput, ShellOutputChunk, ShellParseError, ShellResult,
 };
@@ -9,6 +10,9 @@ use crate::agent::shell::{
 #[cfg(test)]
 use crate::agent::shell::{parse_shell_input, shell_tool_definition};
 use crate::agent::shell_permissions::{ShellPermissions, Verdict};
+use crate::agent::tools::sandbox::launch::ShellSandbox;
+use crate::agent::tools::sandbox::plan::{CallPlan, Gate, Run};
+use crate::config::SandboxMode;
 use crate::config::ToolLimits;
 use crate::tool::context::ToolOrigin;
 use crate::tool::{
@@ -33,9 +37,12 @@ pub struct ShellTool {
     env: crate::project::ClientEnv,
     limits: ToolLimits,
     permissions: ShellPermissions,
+    sandbox: Arc<ShellSandbox>,
 }
 
 impl ShellTool {
+    /// A Shell Tool with no Sandbox: every call is gated by the rules and runs as before.
+    #[cfg(test)]
     pub(crate) fn with_permissions(
         workspace_root: PathBuf,
         shell: PathBuf,
@@ -43,12 +50,35 @@ impl ShellTool {
         limits: &ToolLimits,
         permissions: ShellPermissions,
     ) -> Self {
-        let definition =
-            shell_tool_definition_with_limits(&authority_path_display(&shell), limits, false);
+        Self::with_sandbox(
+            workspace_root,
+            shell,
+            env,
+            limits,
+            permissions,
+            Arc::new(ShellSandbox::Off),
+        )
+    }
+
+    pub(crate) fn with_sandbox(
+        workspace_root: PathBuf,
+        shell: PathBuf,
+        env: crate::project::ClientEnv,
+        limits: &ToolLimits,
+        permissions: ShellPermissions,
+        sandbox: Arc<ShellSandbox>,
+    ) -> Self {
+        let mode = sandbox.active_mode();
+        let definition = shell_tool_definition_with_limits(
+            &authority_path_display(&shell),
+            limits,
+            mode.is_some(),
+        );
+        let description = definition["description"].as_str().unwrap();
         Self {
             definition: ToolDefinition {
                 name: "shell".into(),
-                description: definition["description"].as_str().unwrap().into(),
+                description: describe_approval(description, mode),
                 parameters: definition["parameters"].clone(),
                 eligibility: ToolEligibility::NonPlanModes,
                 scope: ToolScope::AllSessions,
@@ -58,36 +88,83 @@ impl ShellTool {
             env,
             limits: limits.clone(),
             permissions,
+            sandbox,
         }
     }
 
-    /// The approval to request for `input`, or `None` when the permissions let it skip approval.
-    /// A command that cannot be read fully, or that leaves the workspace, always prompts and
-    /// offers no rules. Under Yolo Mode such a command is refused instead: it never prompts and
-    /// never runs.
-    fn approval_for(&self, input: &ShellInput) -> Result<Option<ApprovalRequest>, ToolError> {
-        let offer = match self.permissions.evaluate(&input.command) {
-            Verdict::Permitted => return Ok(None),
-            Verdict::Refused(reason) => {
-                return Err(ToolError::failure("yolo_refused", reason.message()));
+    /// What `input` needs before it runs and where it runs. A command that cannot be read
+    /// fully, or that leaves the workspace, always prompts and offers no rules; an Unsandboxed
+    /// Request prompts the user alone, with no offer. Under Yolo Mode such a command from the
+    /// model is refused in every Sandbox Mode: it never prompts and never runs.
+    fn plan_for(
+        &self,
+        input: &ShellInput,
+        origin: ToolOrigin,
+    ) -> Result<(Option<ApprovalRequest>, Run), ToolError> {
+        let verdict = self.permissions.evaluate(&input.command);
+        if origin == ToolOrigin::Model
+            && let Verdict::Refused(reason) = &verdict
+        {
+            return Err(ToolError::failure("yolo_refused", reason.message()));
+        }
+        let CallPlan { gate, run } = self.sandbox.plan(&input.containment, verdict).map_err(
+            |ShellParseError { code, message }| ToolError::failure(code.to_string(), message),
+        )?;
+        let approval = match gate {
+            Gate::Open | Gate::Rules(Verdict::Permitted | Verdict::Refused(_)) => None,
+            Gate::Rules(Verdict::Prompt { offer }) => {
+                Some(self.approval("Run shell command", input, offer, None))
             }
-            Verdict::Prompt { offer } => offer,
+            Gate::UserOnly(justification) => Some(self.approval(
+                "Run unsandboxed",
+                input,
+                Vec::new(),
+                Some(Box::new(justification)),
+            )),
         };
-        Ok(Some(ApprovalRequest {
-            title: "Run shell command".into(),
-            details: json!({
-                "command": input.command,
-                "timeout_ms": input.timeout_ms,
-                "workspace_root": authority_path_display(&self.workspace_root),
-                "shell": authority_path_display(&self.shell),
-            }),
+        Ok((approval, run))
+    }
+
+    fn approval(
+        &self,
+        title: &str,
+        input: &ShellInput,
+        offer: Vec<crate::agent::shell_permissions::PermissionRule>,
+        justification: Option<Box<Justification>>,
+    ) -> ApprovalRequest {
+        let mut details = json!({
+            "command": input.command,
+            "timeout_ms": input.timeout_ms,
+            "workspace_root": authority_path_display(&self.workspace_root),
+            "shell": authority_path_display(&self.shell),
+        });
+        if let Some(justification) = &justification {
+            details["justification"] = json!(justification.as_str());
+        }
+        ApprovalRequest {
+            title: title.into(),
+            details,
             shell: Some(ShellApproval {
                 command: input.command.clone(),
                 offer,
-                justification: None,
+                justification,
             }),
-        }))
+        }
     }
+}
+
+/// The definition's approval sentence, made true for the Sandbox Mode (none when no Sandbox is
+/// active).
+fn describe_approval(description: &str, mode: Option<SandboxMode>) -> String {
+    const RULES_SENTENCE: &str = "Commands not covered by a permission rule require user approval.";
+    let replacement = match mode {
+        None => return description.to_owned(),
+        Some(SandboxMode::On) => "Sandboxed commands run without user approval.",
+        Some(SandboxMode::Prompt | SandboxMode::Off) => {
+            "Commands not covered by a permission rule require user approval, then run sandboxed."
+        }
+    };
+    description.replacen(RULES_SENTENCE, replacement, 1)
 }
 
 #[async_trait::async_trait]
@@ -104,19 +181,24 @@ impl Tool for ShellTool {
         let input = parse_shell_input_with_limits(&arguments.to_string(), &self.limits).map_err(
             |ShellParseError { code, message }| ToolError::failure(code.to_string(), message),
         )?;
+        let origin = context.origin();
+        let (approval, run) = self.plan_for(&input, origin)?;
         let mut gate = GateRequest::new(json!(input));
         // The user typed a User Shell Call, so it needs no approval; a model call still does.
-        if context.origin() == ToolOrigin::Model {
-            gate.approval = self.approval_for(&input)?;
+        if origin == ToolOrigin::Model {
+            gate.approval = approval;
         }
         context.permission(gate).await?;
+        let command = match run.command(&self.sandbox, &self.shell, &self.env, &input.command) {
+            Ok(command) => command,
+            Err(error) => return shell_execution_result(spawn_error(error)),
+        };
         let notify = Arc::new(Notify::new());
         let (output, monitor) = shell_output_state_with_limits(Arc::clone(&notify), &self.limits);
         let run = execute_shell_with_cancellation_and_output(
             &input,
             &self.workspace_root,
-            &self.shell,
-            &self.env,
+            command,
             context.cancellation.token(),
             Some(output),
             &self.limits,
@@ -152,201 +234,18 @@ pub(crate) fn shell_execution_result(result: ShellResult) -> Result<ToolOutput, 
     }
 }
 
+mod output;
+pub(crate) use output::ShellOutputSink;
+use output::shell_output_state_with_limits;
+#[cfg(test)]
+use output::{append_live_output, chunk_line_count, chunk_text};
+
 #[cfg(test)]
 const MAX_OUTPUT_BYTES: usize = 4 * 1024;
 #[cfg(test)]
 const STREAM_RESERVE_BYTES: usize = MAX_OUTPUT_BYTES / 2;
 #[cfg(test)]
 const MAX_LIVE_OUTPUT_BYTES: usize = 2 * 1024;
-
-#[derive(Default)]
-struct ShellOutputState {
-    chunks: Vec<ShellOutputChunk>,
-    /// Every line break the command wrote, counted before the cap drops any, so the count
-    /// is right however the reads split a line.
-    newlines: u64,
-    version: u64,
-    emitted_version: u64,
-}
-
-#[derive(Clone)]
-pub(crate) struct ShellOutputSink {
-    state: Arc<Mutex<ShellOutputState>>,
-    notify: Arc<Notify>,
-    limits: ToolLimits,
-}
-
-pub(crate) struct ShellOutputMonitor {
-    state: Arc<Mutex<ShellOutputState>>,
-}
-
-fn shell_output_state_with_limits(
-    notify: Arc<Notify>,
-    limits: &ToolLimits,
-) -> (ShellOutputSink, ShellOutputMonitor) {
-    let state = Arc::new(Mutex::new(ShellOutputState::default()));
-    (
-        ShellOutputSink {
-            state: Arc::clone(&state),
-            notify,
-            limits: limits.clone(),
-        },
-        ShellOutputMonitor { state },
-    )
-}
-
-impl ShellOutputSink {
-    fn append(&self, chunk: ShellOutputChunk) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.newlines += chunk_text(&chunk).matches('\n').count() as u64;
-        append_live_output_with_limits(&mut state.chunks, chunk, &self.limits);
-        state.version = state.version.wrapping_add(1);
-        drop(state);
-        self.notify.notify_one();
-    }
-}
-
-/// What the monitor hands out when output changed: the capped chunks, and how many lines the
-/// command has written in all, which the cap cannot lose.
-pub(crate) struct ShellOutputUpdate {
-    pub(crate) chunks: Vec<ShellOutputChunk>,
-    pub(crate) lines: u64,
-}
-
-impl ShellOutputMonitor {
-    pub(crate) fn take_update(&self) -> Option<ShellOutputUpdate> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.version == state.emitted_version {
-            return None;
-        }
-        state.emitted_version = state.version;
-        // A last line still being written counts as a line.
-        let unfinished = state
-            .chunks
-            .last()
-            .is_some_and(|chunk| !chunk_text(chunk).ends_with('\n'));
-        Some(ShellOutputUpdate {
-            chunks: state.chunks.clone(),
-            lines: state.newlines + u64::from(unfinished),
-        })
-    }
-}
-
-#[cfg(test)]
-fn append_live_output(chunks: &mut Vec<ShellOutputChunk>, chunk: ShellOutputChunk) {
-    append_live_output_with_limits(chunks, chunk, &ToolLimits::default());
-}
-
-fn append_live_output_with_limits(
-    chunks: &mut Vec<ShellOutputChunk>,
-    chunk: ShellOutputChunk,
-    limits: &ToolLimits,
-) {
-    match (chunks.last_mut(), chunk) {
-        (Some(ShellOutputChunk::Stdout(previous)), ShellOutputChunk::Stdout(next))
-        | (Some(ShellOutputChunk::Stderr(previous)), ShellOutputChunk::Stderr(next)) => {
-            previous.push_str(&next);
-        }
-        (_, ShellOutputChunk::Stdout(text)) if !text.is_empty() => {
-            chunks.push(ShellOutputChunk::Stdout(text));
-        }
-        (_, ShellOutputChunk::Stderr(text)) if !text.is_empty() => {
-            chunks.push(ShellOutputChunk::Stderr(text));
-        }
-        _ => return,
-    }
-    trim_live_output(chunks, limits);
-}
-
-fn trim_live_output(chunks: &mut Vec<ShellOutputChunk>, limits: &ToolLimits) {
-    let max_lines = limits.shell_live_output_lines.get();
-    let mut lines = chunks.iter().map(chunk_line_count).sum::<usize>();
-    while lines > max_lines {
-        let excess = lines - max_lines;
-        let removed = trim_oldest_lines(chunks, excess);
-        if removed == 0 {
-            break;
-        }
-        lines = lines.saturating_sub(removed);
-    }
-
-    let max_bytes = limits.shell_live_output_bytes.get();
-    let mut bytes = chunks.iter().map(chunk_text).map(str::len).sum::<usize>();
-    while bytes > max_bytes {
-        let removed = trim_oldest_bytes(chunks, bytes - max_bytes);
-        if removed == 0 {
-            break;
-        }
-        bytes = bytes.saturating_sub(removed);
-    }
-}
-
-fn trim_oldest_lines(chunks: &mut Vec<ShellOutputChunk>, lines: usize) -> usize {
-    let Some(chunk) = chunks.first_mut() else {
-        return 0;
-    };
-    let text = chunk_text_mut(chunk);
-    let available = text.lines().count().max(1);
-    if lines >= available {
-        chunks.remove(0);
-        return available;
-    }
-
-    let mut removed = 0;
-    let mut boundary = 0;
-    for (index, character) in text.char_indices() {
-        if character == '\n' {
-            removed += 1;
-            boundary = index + character.len_utf8();
-            if removed == lines {
-                break;
-            }
-        }
-    }
-    text.drain(..boundary);
-    removed
-}
-
-fn trim_oldest_bytes(chunks: &mut Vec<ShellOutputChunk>, bytes: usize) -> usize {
-    let Some(chunk) = chunks.first_mut() else {
-        return 0;
-    };
-    let text = chunk_text_mut(chunk);
-    if bytes >= text.len() {
-        let removed = text.len();
-        chunks.remove(0);
-        return removed;
-    }
-
-    let mut boundary = bytes;
-    while !text.is_char_boundary(boundary) {
-        boundary += 1;
-    }
-    text.drain(..boundary);
-    boundary
-}
-
-fn chunk_line_count(chunk: &ShellOutputChunk) -> usize {
-    chunk_text(chunk).lines().count().max(1)
-}
-
-fn chunk_text(chunk: &ShellOutputChunk) -> &str {
-    match chunk {
-        ShellOutputChunk::Stdout(text) | ShellOutputChunk::Stderr(text) => text,
-    }
-}
-
-fn chunk_text_mut(chunk: &mut ShellOutputChunk) -> &mut String {
-    match chunk {
-        ShellOutputChunk::Stdout(text) | ShellOutputChunk::Stderr(text) => text,
-    }
-}
 
 struct BoundedCapture {
     stdout: String,
@@ -444,11 +343,18 @@ pub async fn execute_shell_with_cancellation(
     shell: &std::path::Path,
     cancellation: tokio_util::sync::CancellationToken,
 ) -> ShellResult {
+    let command = Run::Unsandboxed
+        .command(
+            &ShellSandbox::Off,
+            shell,
+            &crate::project::ClientEnv::capture(),
+            &input.command,
+        )
+        .expect("an unsandboxed command always builds");
     execute_shell_with_cancellation_and_output(
         input,
         workspace_root,
-        shell,
-        &crate::project::ClientEnv::capture(),
+        command,
         cancellation,
         None,
         &ToolLimits::default(),
@@ -459,13 +365,12 @@ pub async fn execute_shell_with_cancellation(
 pub(crate) async fn execute_shell_with_cancellation_and_output(
     input: &ShellInput,
     workspace_root: &std::path::Path,
-    shell: &std::path::Path,
-    env: &crate::project::ClientEnv,
+    command: Command,
     cancellation: tokio_util::sync::CancellationToken,
     output: Option<ShellOutputSink>,
     limits: &ToolLimits,
 ) -> ShellResult {
-    let process = match spawn_shell(shell, env, workspace_root, &input.command) {
+    let process = match spawn_shell(command, workspace_root) {
         Ok(process) => process,
         Err(err) => return spawn_error(err),
     };
@@ -614,18 +519,9 @@ async fn wait_for_child_bounded(
     }
 }
 
-fn spawn_shell(
-    shell: &std::path::Path,
-    env: &crate::project::ClientEnv,
-    workspace_root: &std::path::Path,
-    command: &str,
-) -> io::Result<ShellProcess> {
-    let mut process = Command::new(shell);
+/// Wires the cwd, the pipes and the process group around the command `Run::command` built.
+fn spawn_shell(mut process: Command, workspace_root: &std::path::Path) -> io::Result<ShellProcess> {
     process
-        .arg("-c")
-        .arg(command)
-        .env_clear()
-        .envs(env.iter())
         .current_dir(workspace_root)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -946,5 +842,9 @@ fn spawn_error(error: io::Error) -> ShellResult {
 #[cfg(test)]
 mod tests;
 
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod os_sandbox_tests;
+#[cfg(test)]
+mod sandbox_tests;
 #[cfg(test)]
 mod tool_contract_tests;
