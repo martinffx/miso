@@ -24,10 +24,17 @@ impl ToolHeader {
                 (name.to_string(), field("path"))
             }
             (ToolKind::Other, "spawn_agent") => (
-                // An omitted `agent` defaults to `general` (the tool's serde
-                // default); a present-but-blank one fails validation.
+                // `general` (the tool's serde default) applies only to a
+                // parsed call that carries the required `description` and
+                // `prompt`. Streaming, truncated or `{}` overflow-sentinel
+                // input is not a real call (`{}` can never validate, so it
+                // is unambiguous) and keeps the tool name. A present-but-
+                // blank `agent` fails validation and also keeps it.
                 match input.get("agent") {
-                    None => "general".into(),
+                    None if input.get("description").is_some() && input.get("prompt").is_some() => {
+                        "general".into()
+                    }
+                    None => "spawn_agent".into(),
                     Some(_) => field("agent").unwrap_or_else(|| "spawn_agent".into()),
                 },
                 field("description"),

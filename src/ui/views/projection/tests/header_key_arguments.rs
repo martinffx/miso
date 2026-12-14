@@ -46,6 +46,23 @@ fn spawn_agent_header_defaults_to_general_when_agent_is_omitted() {
 }
 
 #[test]
+fn spawn_agent_header_keeps_the_tool_name_for_unparsed_input() {
+    // Empty (arguments still streaming), partial JSON, and the `{}` the
+    // agent loop substitutes for over-limit arguments.
+    for input in ["", r#"{"agent": "gen"#, r#"{"description": "d""#, "{}"] {
+        // The summary falls back to the raw input; only the title matters.
+        let line = &header_lines("spawn_agent", input)[0];
+        assert!(line.starts_with("⏺ spawn_agent"), "{input:?}: {line}");
+    }
+}
+
+#[test]
+fn spawn_agent_header_names_an_explicit_agent() {
+    let input = serde_json::json!({"agent": "explore", "description": "d", "prompt": "p"});
+    assert_eq!(header("spawn_agent", input), "⏺ explore(d)");
+}
+
+#[test]
 fn spawn_agent_header_falls_back_when_agent_is_blank() {
     for agent in ["", "  \n "] {
         let input = serde_json::json!({"agent": agent, "description": "d", "prompt": "p"});
