@@ -10,6 +10,7 @@
 
 use super::assistant_turns;
 use super::provider_call::{AfterEvent, CallOutcome, CallStage, ProviderCall};
+use super::user_shell::UserShells;
 use super::{
     LoopEnv, fresh_child_assignment, revert_submitting_user_turns, send_error, settle_turn,
 };
@@ -18,7 +19,7 @@ use crate::agent::materialization::{MaterializationCoordinator, MaterializationO
 use crate::agent::protocol::{AgentError, SubmissionId};
 use crate::agent::types::event::{LiveDelta, SessionDraft};
 use crate::agent::types::{ItemId, LiveChange, Session, ToolItemStatus, TurnId, UserTurnStatus};
-use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation};
+use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry};
 
 /// Whether a turn is in progress, as the calling stage knows it. Background
 /// children do not count: they never hold the loop's provider.
@@ -150,6 +151,8 @@ pub(super) struct Work {
     /// The latest accepted Composer submission, which a preparation failure is reported against.
     // review-decision: a preparation failure is tagged with the latest accepted submission's id, not a fresh id per batch — design.md's LiveChange contract tags a batch by its submission, which a Client can use to find its own failures. Reconsider if P3 routes failures to their submitter another way, or design.md drops that tag.
     submission: Option<SubmissionId>,
+    /// The User Shell Calls in flight, which settle their own Tool Items.
+    user_shells: UserShells,
     start_latch: bool,
 }
 
@@ -161,6 +164,7 @@ impl Work {
             scheduler,
             materialization: None,
             submission: None,
+            user_shells: UserShells::default(),
             start_latch: has_user_turn_provider_start(session),
         }
     }
@@ -223,6 +227,17 @@ impl Work {
 
     pub(super) fn admit(&mut self, invocation: ToolInvocation) {
         self.scheduler.admit(invocation);
+    }
+
+    /// Runs `command` as a User Shell Call, at once and whatever else is in flight.
+    pub(super) fn submit_shell(
+        &mut self,
+        registry: &ToolRegistry,
+        live: &mut LiveSession,
+        command: &str,
+    ) {
+        self.user_shells
+            .start(registry, live, &mut self.scheduler, command);
     }
 
     /// The next scheduler event; `None` once the scheduler is closed.
@@ -314,8 +329,13 @@ impl Work {
     pub(super) fn reduce(
         &mut self,
         live: &mut LiveSession,
-        event: Option<SchedulerEvent>,
+        mut event: Option<SchedulerEvent>,
     ) -> Result<(), AgentError> {
+        if let Some(shell_event) = event.take_if(|event| self.user_shells.owns(event)) {
+            return self
+                .user_shells
+                .reduce(live, &mut self.scheduler, shell_event);
+        }
         if event
             .as_ref()
             .is_some_and(SchedulerEvent::is_user_materialization)

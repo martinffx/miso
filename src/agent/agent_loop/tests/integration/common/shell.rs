@@ -37,20 +37,54 @@ impl ShellTestAgent {
         limits: ToolLimits,
         skills: Arc<crate::skills::SkillCatalog>,
     ) -> Self {
+        Self::start_in_mode(store, workspace, mode, None, scripts, limits, skills)
+    }
+
+    /// A new Session in the `plan` Mode.
+    pub(crate) fn start_in_plan_mode(store: &SessionStore, workspace: &Path) -> Self {
+        Self::start_in_mode(
+            store,
+            workspace,
+            StartupSessionMode::New,
+            Some("plan"),
+            Vec::new(),
+            ToolLimits::default(),
+            Arc::default(),
+        )
+    }
+
+    fn start_in_mode(
+        store: &SessionStore,
+        workspace: &Path,
+        mode: StartupSessionMode,
+        mode_id: Option<&str>,
+        scripts: Vec<StreamScript>,
+        limits: ToolLimits,
+        skills: Arc<crate::skills::SkillCatalog>,
+    ) -> Self {
         let observations = ProviderObservations::default();
         let runtime = LiveSession::start_mode(store.clone(), mode).unwrap();
         let (commands, command_rx) = root_channel(runtime.session().id());
         track_flush(store, &runtime);
         let feed = runtime.feed_handle();
         remember_feed(feed.clone());
-        let task = tokio::spawn(run_agent_loop(sh_workspace_config(
+        let config = sh_workspace_config(
             command_rx,
             ScriptedProvider::new(scripts, observations.clone()),
             runtime,
             workspace.to_path_buf(),
             limits,
             skills,
-        )));
+        );
+        let config = match mode_id {
+            Some(mode_id) => LoopConfig {
+                prompt_modes: mode_registry(),
+                mode_id: mode_id.to_string(),
+                ..config
+            },
+            None => config,
+        };
+        let task = tokio::spawn(run_agent_loop(config));
         Self {
             commands,
             task,

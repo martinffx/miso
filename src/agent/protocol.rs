@@ -144,6 +144,12 @@ pub enum Action {
         submission_id: SubmissionId,
         text: String,
     },
+    /// Run `command` as a User Shell Call. The Agent never parses `!`: the Client has already
+    /// decided this is a shell command.
+    SubmitShell {
+        submission_id: SubmissionId,
+        command: String,
+    },
     /// Confirm that restored text was installed in the Composer.
     AcknowledgeRestoration {
         session_id: Uuid,
@@ -320,6 +326,10 @@ mod tests {
         let _ = Action::SubmitComposer {
             submission_id: Uuid::nil(),
             text: "/help".to_string(),
+        };
+        let _ = Action::SubmitShell {
+            submission_id: Uuid::nil(),
+            command: "ls".to_string(),
         };
         let _ = Action::ToolResponse {
             tool_item_id: Uuid::nil(),
@@ -515,6 +525,10 @@ mod wire_tests {
             Action::SubmitComposer {
                 submission_id: Uuid::new_v4(),
                 text: "hello".into(),
+            },
+            Action::SubmitShell {
+                submission_id: Uuid::new_v4(),
+                command: "git status".into(),
             },
             Action::AcknowledgeRestoration {
                 session_id: Uuid::new_v4(),

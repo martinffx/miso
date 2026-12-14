@@ -10,6 +10,7 @@ use crate::agent::shell::{
 use crate::agent::shell::{parse_shell_input, shell_tool_definition};
 use crate::agent::shell_permissions::{ShellPermissions, Verdict};
 use crate::config::ToolLimits;
+use crate::tool::context::ToolOrigin;
 use crate::tool::{
     ApprovalRequest, GateRequest, ShellApproval, Tool, ToolContext, ToolDefinition,
     ToolEligibility, ToolError, ToolOutput, ToolScope,
@@ -102,7 +103,10 @@ impl Tool for ShellTool {
             |ShellParseError { code, message }| ToolError::failure(code.to_string(), message),
         )?;
         let mut gate = GateRequest::new(json!(input));
-        gate.approval = self.approval_for(&input)?;
+        // The user typed a User Shell Call, so it needs no approval; a model call still does.
+        if context.origin() == ToolOrigin::Model {
+            gate.approval = self.approval_for(&input)?;
+        }
         context.permission(gate).await?;
         let notify = Arc::new(Notify::new());
         let (output, monitor) = shell_output_state_with_limits(Arc::clone(&notify), &self.limits);

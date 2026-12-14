@@ -48,10 +48,6 @@ impl Session {
     /// text `!command` and a Running `shell` Tool Item that needs no approval. It closes the
     /// Steering accumulation and is allowed beside a Pending turn. The value is the turn and
     /// the Tool Item.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Agent loop calls it in the next task")
-    )]
     pub(crate) fn begin_user_shell_call(&self, command: &str) -> Decided<(TurnId, ItemId)> {
         let turn_id = Uuid::new_v4();
         let item_id = Uuid::new_v4();
@@ -93,10 +89,6 @@ impl Session {
 
     /// Settles the running User Shell Call of Materializing turn `turn_id` with `result` and
     /// records the turn. A Denied result is refused: a User Shell Call has no approval to deny.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Agent loop calls it in the next task")
-    )]
     pub(crate) fn settle_user_shell_call(
         &self,
         turn_id: TurnId,

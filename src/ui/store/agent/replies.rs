@@ -74,6 +74,7 @@ pub(crate) struct Settled {
 fn outcome_bearing(action: &Action) -> bool {
     match action {
         Action::SubmitComposer { .. }
+        | Action::SubmitShell { .. }
         | Action::ToolApproval { .. }
         | Action::ToolResponse { .. }
         | Action::QuestionResponse(_)
