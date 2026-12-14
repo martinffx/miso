@@ -65,7 +65,7 @@ fn default_config_has_all_sensible_defaults() {
     assert_eq!(config.reasoning_effort, None);
     assert_eq!(config.file_reference_git_timeout_ms, 2_000);
     assert_eq!(config.tools.limits.arguments_bytes.get(), 1024 * 1024);
-    assert_eq!(config.tools.limits.calls_per_turn.get(), 32);
+    assert_eq!(config.tools.limits.calls_per_turn.get(), 4096);
     assert_eq!(config.tools.limits.concurrent_tools.get(), 128);
     assert_eq!(
         config.tools.limits.edit_source_bytes.get(),

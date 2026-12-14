@@ -636,7 +636,9 @@ async fn child_tool_budget_overflow_fails_without_follow_up_call() {
     .unwrap()
     .unwrap();
     let expected = Some(RunOutcome::Failed {
-        error: "provider protocol error: provider tool call limit exceeded".into(),
+        error:
+            "the turn reached its tool-call limit; raise tools.limits.calls_per_turn to allow more"
+                .into(),
         incomplete_response: "working".into(),
     });
     assert_eq!(
