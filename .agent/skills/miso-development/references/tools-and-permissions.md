@@ -1,6 +1,6 @@
 # Tools and permissions
 
-Decisions: ADR-0001 (approved, unsandboxed shell), ADR-0004 (rules are not a security boundary), ADR-0005 (workspace boundary), ADR-0017 (yolo mode), ADR-0007 (minimal scope), ADR-0002 (store permissions).
+Decisions: ADR-0001 (approved, unsandboxed shell), ADR-0004 (rules are not a security boundary), ADR-0005 (workspace boundary), ADR-0017 (yolo mode), ADR-0018 (OS-native shell sandbox), ADR-0007 (minimal scope), ADR-0002 (store permissions).
 
 ## Tool layer
 
@@ -12,8 +12,9 @@ Decisions: ADR-0001 (approved, unsandboxed shell), ADR-0004 (rules are not a sec
 
 ## Shell and permissions
 
-- `ShellTool::approval_for` (`src/agent/tools/shell.rs`) asks `ShellPermissions::evaluate` (`src/agent/shell_permissions.rs`) for a `Verdict`; only `Verdict::Prompt { offer }` reaches the user. `Verdict::Refused(RefusalReason)` (Yolo Mode on, command unreadable or outside the workspace) never prompts: `ShellTool` turns it into a `yolo_refused` tool failure. Rules are `PermissionRule` values parsed once; sources are Default, Config (`[permissions] shell`), Session (`SessionRuleWriter`). `ShellPermissions` watches one `SessionPermissions { rules, yolo }` value, which `SessionRuleWriter::sync(&Session)` publishes after every rule or yolo change. `shell_segments.rs` splits a command into word-only segments and fails closed on anything else.
+- `ShellTool::plan_for` (`src/agent/tools/shell.rs`) asks `ShellPermissions::evaluate` (`src/agent/shell_permissions.rs`) for a `Verdict`; only `Verdict::Prompt { offer }` reaches the user. `Verdict::Refused(RefusalReason)` (Yolo Mode on, command unreadable or outside the workspace) never prompts: `ShellTool` turns it into a `yolo_refused` tool failure. Rules are `PermissionRule` values parsed once; sources are Default, Config (`[permissions] shell`), Session (`SessionRuleWriter`). `ShellPermissions` watches one `SessionPermissions { rules, yolo }` value, which `SessionRuleWriter::sync(&Session)` publishes after every rule or yolo change. `shell_segments.rs` splits a command into word-only segments and fails closed on anything else.
 - Workspace boundary (`src/agent/workspace_scope.rs`, `WorkspaceScope`, `ReadRoot`): a path outside the Workspace Root always prompts, whichever rule matches (Yolo Mode does not bypass it; it refuses instead). It is lexical and is not a sandbox. `[permissions] read_roots` are read-only extras.
+- Sandbox (`src/agent/tools/sandbox/`, ADR-0018): `[sandbox] mode` (`SandboxMode`: `on`, `prompt`, `off`) decides whether a Shell Call runs sandboxed and gated. An Unsandboxed Request (`unsandboxed` input, a `Justification`) is user-only: no rule, review or Remember applies (`ShellApproval::user_only`).
 - Decisions travel as `Command::ToolApproval { decision: Decision }`; `Remember` adds the offered rules. Rule edits are `AddSessionShellRules` and `RemoveSessionShellRule` (see `agent.md`). Yolo Mode is `Action::SetYolo(bool)`, sent only by the user (`/yolo`, `--yolo`); a child-addressed `SetYolo` is rejected `ChildNotWaiting`.
 - Do not add flag denylists, deny rules or rule precedence: ADR-0004 rejects them.
 

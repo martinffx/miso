@@ -249,22 +249,58 @@ can show that tool as cancelled even though the file changed.
 
 Every shell call shows the full command, timeout, Workspace Root, and resolved
 interpreter for approval unless a [permission rule](#shell-permission-rules)
-matches or [Yolo Mode](#yolo-mode) is on. Commands run **unsandboxed** from the
-Workspace Root with Miso's full environment and your OS permissions. The
-interpreter is `$SHELL`, or `/bin/sh` if it is unset or empty; Miso does not fall
-back to another if it cannot start. Miso supports Unix only.
+matches or [Yolo Mode](#yolo-mode) is on. By default (`[sandbox] mode = "on"`) commands run in an OS
+[sandbox](#the-shell-sandbox) from the Workspace Root and are not shown for approval.
+With `mode = "off"`, or when no sandbox is available, they run **unsandboxed** with
+Miso's full environment and your OS permissions. The interpreter is `$SHELL`, or `/bin/sh` if
+it is unset or empty; Miso does not fall back to another if it cannot start. Miso
+supports Unix only.
 
 Running commands show a bounded live output tail. On completion, timeout, or
 cancellation Miso tries to terminate the command's process group. Detached
 descendants and abrupt Miso termination can escape cleanup. Non-UTF-8 paths show as
 reversible `unix-bytes:` hex values in approval text.
 
+### The shell sandbox
+
+`[sandbox] mode` picks one of three behaviours:
+
+- `on` (default): a shell call runs sandboxed with no prompt. Permission rules, the
+  workspace guard and `/auto` do not apply to it.
+- `prompt`: calls are gated as without a sandbox (rules, guard, `/auto`), then the
+  approved call runs sandboxed.
+- `off`: shell calls run unsandboxed, as before.
+
+Inside the sandbox a command can write only in the Workspace Root, `/tmp`, `TMPDIR`,
+the git common dir (so `git commit` works from a worktree), `~/.cache`,
+`~/Library/Caches` and cargo's registry, git checkouts and lock files. It has no
+network except localhost. It cannot read or write `~/.ssh`, `~/.aws`, `~/.gnupg`,
+`~/.netrc`, `~/.config/gh`, `~/.kube`, `~/.docker` or Miso's auth file, and on Linux
+`$XDG_RUNTIME_DIR` is hidden. Environment variables named `*_KEY`, `*_TOKEN`,
+`*_SECRET`, `*PASSWORD*` or `AWS_*`, and `SSH_AUTH_SOCK`, are removed. The `read`,
+`write` and `edit` tools are not sandboxed.
+
+A sandboxed command that needs more (`cargo fetch`, `npm install`, a signed
+`git commit`) fails with its own error. The model then retries with an
+`unsandboxed` reason, which always stops on a prompt reading **Run unsandboxed** with
+that reason and never offers always allow. No rule or `/auto` approves it.
+
+Linux needs `bwrap` on PATH and unprivileged user namespaces; Ubuntu 24.04
+restricts them through AppArmor, so you may need to allow `bwrap` there. If the
+backend is missing or fails its check, shell calls run unsandboxed and the startup
+banner warns about it. The banner otherwise shows `sandbox: seatbelt (on)` or
+`sandbox: bubblewrap (prompt)`, and the unsandboxed warning when the mode is `off`.
+A mode saved in `/config` shows in the banner of a new client before running
+sessions restart. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md).
+
 ## Approval prompts
 
 When a tool call needs your approval, a panel replaces the Composer with one tab
 per waiting call. A Subagent's calls name the Subagent that owns them. Each call
 offers numbered options: **1 Run once**, **2 Run and always allow** (only when Miso
-can offer a [rule](#shell-permission-rules) for the command) and **3 Deny**. Deny
+can offer a [rule](#shell-permission-rules) for the command) and **3 Deny**. A call
+that asks to run outside the [sandbox](#the-shell-sandbox) shows its reason and offers
+**Run unsandboxed** instead of Run once, and never Run and always allow. Deny
 is always the last option, so it is option 2 when the call offers no rule. Each
 choice takes effect at once, and approving starts the call. A call shows
 `Sent; waiting for the agent` until the agent confirms. A command over 12 lines is
@@ -507,7 +543,9 @@ approval review as the default for new sessions; if `auto_approval = true` is
 set without `decision_model`, new sessions start with Auto Approval off and show
 the error "auto_approval disabled: set decision_model".
 
-`[sandbox] mode` (default `on`) sets how shell calls are sandboxed: `on` runs them sandboxed without a prompt, `prompt` gates them as today and then runs them sandboxed, `off` keeps today's unsandboxed behaviour. An unknown value logs a warning and uses `on`. It applies on restart.
+`[sandbox] mode` (default `on`) sets how shell calls are sandboxed; see
+[The shell sandbox](#the-shell-sandbox). An unknown value logs a warning and uses
+`on`. It applies on restart.
 
 ### Warnings and logs
 
@@ -820,7 +858,8 @@ warning in the log.
 A command that cannot be fully read, or that names a path outside the workspace,
 always prompts (with [Yolo Mode](#yolo-mode) on it is refused instead; otherwise, with Auto Approval on, the call goes to the Decision Model). Git can run hooks from a repository's own config, which the write
 and edit tools can change; `git status` is still a Default (see ADR-0005). This is
-a convenience filter, not a sandbox. Details:
+a convenience filter, not a sandbox (the [sandbox](#the-shell-sandbox) is separate, and
+rules apply only to calls that are gated). Details:
 [ADR-0004](adr/0004-shell-permission-rules.md) and
 [ADR-0005](adr/0005-workspace-boundary-guard.md).
 

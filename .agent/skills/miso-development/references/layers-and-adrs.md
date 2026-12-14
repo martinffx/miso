@@ -16,7 +16,7 @@ Read the ADR itself before changing the area. One line each:
 
 | ADR | Summary |
 | --- | --- |
-| 0001-approved-unsandboxed-shell-execution | Every shell call needs user approval; runs unsandboxed. (Note: a second 0001 file, prioritize-user-requested-tool-work, also exists.) |
+| 0001-approved-unsandboxed-shell-execution | Shell calls ran unsandboxed with Miso's full authority after approval (amended by 0017: sandboxed by default). (Note: a second 0001 file, prioritize-user-requested-tool-work, also exists.) |
 | 0002-private-session-store-permissions | Store dirs `0700`, session files `0600`. |
 | 0003-type-driven-simplification-and-file-size | Parse don't validate, impossible states, test at edges; file size is a signal. |
 | 0004-shell-permission-rules | Permission rules reduce prompts; not a security boundary. |
@@ -31,6 +31,8 @@ Read the ADR itself before changing the area. One line each:
 | 0013-lazy-typed-views-over-the-published-session | Typed props from O(1) selectors, `Same`-gated; the frame tick replaces the wake (amended). |
 | 0014-react-style-components-stores-and-a-frame-tick | tuirealm components with local state, Agent and UI Stores, a 16 ms frame tick with named steps. |
 | 0015-agent-daemon-and-client-protocol | One Agent daemon serves many Clients over an ACP-shaped protocol. |
+| 0016-auto-approval-by-a-decision-model | Opt-in Decision Model reviews waiting calls (approve, deny, escalate); not a security boundary. |
+| 0018-os-native-shell-sandbox | Shell calls run in an OS sandbox (Seatbelt, bwrap) by default; an Unsandboxed Request is user-only. |
 
 ## CONTEXT.md rules
 
