@@ -1,0 +1,210 @@
+//! The sandbox policy: the paths a sandboxed Shell Call may write or must not touch.
+
+use crate::project::ClientEnv;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Directories under the Client's HOME a sandboxed call may write.
+const HOME_WRITE_ROOTS: &[&str] = &[".cache", ".cargo/registry", ".cargo/git"];
+/// Files cargo writes directly under `~/.cargo`.
+const HOME_WRITE_FILES: &[&str] = &[
+    ".cargo/.package-cache",
+    ".cargo/.package-cache-mutate",
+    ".cargo/.global-cache",
+    ".cargo/.global-cache-journal",
+];
+/// Credentials a sandboxed call can neither read nor write.
+const HOME_SECRETS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".netrc",
+    ".config/gh",
+    ".kube",
+    ".docker",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SecretKind {
+    File,
+    Dir,
+}
+
+/// A path that exists and must be hidden from a sandboxed call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Secret {
+    pub(crate) path: PathBuf,
+    pub(crate) kind: SecretKind,
+}
+
+/// What a sandboxed Shell Call may write, and what it must not read or write.
+/// Every path is canonical (or canonical up to its deepest existing ancestor).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SandboxPolicy {
+    root: PathBuf,
+    write_roots: Vec<PathBuf>,
+    write_files: Vec<PathBuf>,
+    socket_roots: Vec<PathBuf>,
+    secrets: Vec<Secret>,
+    runtime_dir: Option<PathBuf>,
+}
+
+impl SandboxPolicy {
+    /// Builds the policy from the Workspace Root, the Client Environment's HOME, TMPDIR and
+    /// XDG_RUNTIME_DIR, the git common dir and Miso's auth file. Reads the filesystem to
+    /// canonicalize and tag paths; never the process environment.
+    pub(crate) fn new(
+        workspace_root: &Path,
+        env: &ClientEnv,
+        git_common_dir: Option<PathBuf>,
+        auth_path: &Path,
+    ) -> io::Result<Self> {
+        let root = workspace_root.canonicalize()?;
+        let home = env_path(env, "HOME");
+        let tmpdir = env_path(env, "TMPDIR");
+        let in_home = |rel: &str| home.as_ref().map(|home| home.join(rel));
+        let system_tmp = canonical_lenient(Path::new("/tmp"));
+        let tmpdir = tmpdir.map(|dir| canonical_lenient(&dir));
+
+        let mut write_roots = vec![root.clone(), system_tmp.clone()];
+        write_roots.extend(tmpdir.clone());
+        write_roots.extend(git_common_dir.map(|dir| canonical_lenient(&dir)));
+        write_roots.extend(HOME_WRITE_ROOTS.iter().copied().filter_map(in_home));
+        if cfg!(target_os = "macos") {
+            write_roots.extend(in_home("Library/Caches"));
+        }
+        let write_roots = prune_nested(write_roots.iter().map(|path| canonical_lenient(path)));
+
+        let write_files = dedup(
+            HOME_WRITE_FILES
+                .iter()
+                .copied()
+                .filter_map(in_home)
+                .map(|path| canonical_lenient(&path)),
+        );
+
+        let mut socket_roots = vec![system_tmp];
+        socket_roots.extend(tmpdir);
+        let socket_roots = prune_nested(socket_roots);
+
+        let secrets = HOME_SECRETS
+            .iter()
+            .copied()
+            .filter_map(in_home)
+            .chain(std::iter::once(auth_path.to_path_buf()))
+            .filter_map(|path| secret(&path))
+            .collect();
+
+        let runtime_dir = env_path(env, "XDG_RUNTIME_DIR").and_then(|dir| dir.canonicalize().ok());
+
+        Ok(Self {
+            root,
+            write_roots,
+            write_files,
+            socket_roots,
+            secrets,
+            runtime_dir,
+        })
+    }
+
+    /// The canonical Workspace Root.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Directories (recursively) a call may write.
+    pub(crate) fn write_roots(&self) -> &[PathBuf] {
+        &self.write_roots
+    }
+
+    /// Single files a call may write.
+    pub(crate) fn write_files(&self) -> &[PathBuf] {
+        &self.write_files
+    }
+
+    /// Directories where a call may bind and connect unix sockets.
+    pub(crate) fn socket_roots(&self) -> &[PathBuf] {
+        &self.socket_roots
+    }
+
+    /// Existing credentials hidden from a call.
+    pub(crate) fn secrets(&self) -> &[Secret] {
+        &self.secrets
+    }
+
+    /// The Client's XDG_RUNTIME_DIR (D-Bus, the Miso daemon socket), when set and present.
+    pub(crate) fn runtime_dir(&self) -> Option<&Path> {
+        self.runtime_dir.as_deref()
+    }
+}
+
+/// The Client Environment's variables that name a non-empty path.
+fn env_path(env: &ClientEnv, name: &str) -> Option<PathBuf> {
+    env.get(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Canonicalizes the deepest existing ancestor of `path` and re-appends the rest.
+fn canonical_lenient(path: &Path) -> PathBuf {
+    if let Ok(canonical) = path.canonicalize() {
+        return canonical;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => canonical_lenient(parent).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+fn secret(path: &Path) -> Option<Secret> {
+    let path = path.canonicalize().ok()?;
+    let kind = if std::fs::symlink_metadata(&path).ok()?.is_dir() {
+        SecretKind::Dir
+    } else {
+        SecretKind::File
+    };
+    Some(Secret { path, kind })
+}
+
+fn dedup(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        if !unique.contains(&path) {
+            unique.push(path);
+        }
+    }
+    unique
+}
+
+/// Drops duplicates and every path already under another path in the list.
+fn prune_nested(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let paths = dedup(paths);
+    paths
+        .iter()
+        .filter(|path| {
+            !paths
+                .iter()
+                .any(|other| other != *path && path.starts_with(other))
+        })
+        .cloned()
+        .collect()
+}
+
+/// A copy of `env` without credentials: `*_KEY`, `*_TOKEN`, `*_SECRET`, `*PASSWORD*`, `AWS_*`
+/// (any case) and `SSH_AUTH_SOCK`.
+pub(crate) fn scrub_env(env: &ClientEnv) -> ClientEnv {
+    ClientEnv::from_vars(env.iter().filter(|(name, _)| !is_credential(name)))
+}
+
+fn is_credential(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy().to_uppercase();
+    name == "SSH_AUTH_SOCK"
+        || name.starts_with("AWS_")
+        || name.contains("PASSWORD")
+        || ["_KEY", "_TOKEN", "_SECRET"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+}
+
+#[cfg(test)]
+mod tests;
