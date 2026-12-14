@@ -3,7 +3,7 @@
 use crate::config::ModelId;
 use crate::ui::component::Memo;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::agent::model_name;
+use crate::ui::store::agent::{model_name, yolo};
 use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
@@ -34,13 +34,14 @@ pub(crate) fn status_bar_props(
         model: model_name(&agent, startup_model, ModelId::to_string),
         git,
         usage: agent.select(|session| *session.usage()).unwrap_or_default(),
+        yolo: yolo(&agent),
         theme: theme.clone(),
     }
 }
 
 /// The Status Bar: selects its props from the stores in its draw and keeps its line in a `Memo`,
-/// so it is rebuilt only when the Model ID, the Git Snapshot, the Session usage or the theme
-/// changes.
+/// so it is rebuilt only when the Model ID, the Git Snapshot, the Session usage, Yolo Mode or the
+/// theme changes.
 pub(crate) struct StatusBar {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
@@ -151,6 +152,17 @@ mod tests {
         /// Plays the Agent recording one call of `input` and `output` tokens, billed `micro_usd`
         /// with a 1,000 token window, then has the store pin the published Session. The provider
         /// types are reached through a default `SessionUsage`, never imported.
+        /// Plays the Agent turning Yolo Mode `on`, then has the store pin the published Session.
+        fn set_yolo(&mut self, on: bool) {
+            let mut session = self._fixture.live.session().clone();
+            crate::agent::types::apply_decider(&mut session, |session| session.set_yolo(on))
+                .unwrap();
+            self._fixture.publish(&session);
+            let mut store = self.store.borrow_mut();
+            store.drain_inbound();
+            store.pin_root();
+        }
+
         fn record_call(&mut self, input: u64, output: u64, micro_usd: u64) {
             let mut call = CallUsage {
                 tokens: SessionUsage::default().tokens,
@@ -287,6 +299,26 @@ mod tests {
             !Arc::ptr_eq(&bar.current_line(60), &second),
             "a new width rebuilds the line"
         );
+    }
+
+    #[test]
+    fn the_row_shows_yolo_only_while_yolo_is_on_and_flipping_it_rebuilds_the_line() {
+        let ui = Shared::new(UiStore::default());
+        let mut agent = agent();
+        set_footer(&agent, &ui, "gpt-5", None);
+        let mut bar = StatusBar::new(agent.store.clone(), ui, "startup".into());
+        assert_eq!(wide(&mut bar), "  openai/gpt-5");
+        let off = bar.current_line(80);
+
+        agent.set_yolo(true);
+        assert_eq!(wide(&mut bar), "  openai/gpt-5  yolo");
+        let on = bar.current_line(80);
+        assert!(!Arc::ptr_eq(&on, &off), "turning yolo on rebuilds the line");
+        assert!(Arc::ptr_eq(&bar.current_line(80), &on));
+
+        agent.set_yolo(false);
+        assert_eq!(wide(&mut bar), "  openai/gpt-5");
+        assert!(!Arc::ptr_eq(&bar.current_line(80), &on));
     }
 
     /// The row the Status Bar draws on a wide terminal.

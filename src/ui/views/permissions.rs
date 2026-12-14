@@ -52,6 +52,8 @@ pub(crate) struct PermissionsProps {
     /// The text being typed while adding a rule.
     pub adding: Option<String>,
     pub error: Option<String>,
+    /// Yolo Mode is on for the root Session.
+    pub yolo: bool,
     pub theme: UiTheme,
 }
 
@@ -177,14 +179,18 @@ pub(crate) fn lines(props: &PermissionsProps) -> (Vec<Line<'static>>, Option<usi
     let theme = &props.theme;
     let data = &props.data;
     let sources = &data.sources;
-    let mut lines = vec![
-        Line::styled(
-            "Shell permission rules apply to this session and its Subagent Runs.",
-            theme.secondary,
-        ),
-        Line::default(),
-        Line::styled("Session rules (editable)", theme.primary_bold),
-    ];
+    let mut lines = vec![Line::styled(
+        "Shell permission rules apply to this session and its Subagent Runs.",
+        theme.secondary,
+    )];
+    if props.yolo {
+        lines.push(Line::styled(
+            "Yolo Mode on: shell never prompts; unreadable or outside-workspace commands are refused",
+            theme.badge_warn,
+        ));
+    }
+    lines.push(Line::default());
+    lines.push(Line::styled("Session rules (editable)", theme.primary_bold));
     let mut selected_line = None;
     if data.session.is_empty() {
         lines.push(Line::styled("    (none)", theme.secondary));
@@ -296,6 +302,7 @@ mod tests {
             selected,
             adding: None,
             error: None,
+            yolo: false,
             theme: UiTheme::default(),
         }
     }

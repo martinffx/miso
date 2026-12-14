@@ -15,6 +15,8 @@ pub(crate) struct StatusBarProps {
     pub model: String,
     pub git: Option<GitSnapshot>,
     pub usage: SessionUsage,
+    /// Yolo Mode is on for the root Session: the line carries a `yolo` badge.
+    pub yolo: bool,
     pub theme: UiTheme,
 }
 
@@ -27,6 +29,7 @@ impl StatusBarProps {
             &self.model,
             self.git.as_ref(),
             &self.usage,
+            self.yolo,
             &self.theme,
             width,
         )
@@ -44,6 +47,7 @@ mod tests {
             model: model.into(),
             git,
             usage: SessionUsage::default(),
+            yolo: false,
             theme: UiTheme::default(),
         }
     }
@@ -65,6 +69,9 @@ mod tests {
         let mut used = base.clone();
         used.usage.tokens.input = 1;
         assert!(!base.same(&used));
+        let mut yolo = base.clone();
+        yolo.yolo = true;
+        assert!(!base.same(&yolo));
         let mut themed = base.clone();
         themed.theme = crate::ui::theme::resolve("dracula");
         assert!(!base.same(&themed));
