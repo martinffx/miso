@@ -20,6 +20,11 @@ impl UserTurn {
             .find(|tool| tool.name == "shell" && tool.origin.is_user_context())
     }
 
+    /// Whether this turn is Materializing by reading files, not by running a User Shell Call.
+    pub fn is_reading_files(&self) -> bool {
+        self.status == UserTurnStatus::Materializing && self.shell_item().is_none()
+    }
+
     /// The status a Submitting turn returns to when its send never completed: Recorded for a
     /// User Shell Call, Ready for a prompt. Derived from the content, never stored.
     pub(in crate::agent::types) fn returned_status(&self) -> UserTurnStatus {

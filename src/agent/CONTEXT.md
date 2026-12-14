@@ -85,7 +85,7 @@ The per-model prices and context windows from models.dev that the Agent reads to
 _Avoid_: Price table, agent catalog (the Agent Catalog holds subagent definitions).
 
 **Work**:
-The tool calls and file-reference reads an Agent loop has in flight, and the Start latch that says whether the loop may start the next Provider Call.
+The tool calls, file-reference reads and User Shell Calls an Agent loop has in flight, and the Start latch that says whether the loop may start the next Provider Call.
 _Avoid_: Pending work, in-flight state.
 
 **Start latch**:
@@ -101,7 +101,7 @@ A durable User Turn queued for preparation before a future Provider call. It may
 _Avoid_: Draft, Composer buffer, raw message queue.
 
 **Materializing User Turn**:
-A User Turn whose user-requested context is being prepared before it can be sent to the Provider.
+A User Turn whose user-requested context is being prepared before it can be sent to the Provider, or that holds a running User Shell Call.
 _Avoid_: Submitting User Turn, model-requested tool work.
 
 **Recorded User Turn**:
@@ -311,14 +311,14 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
   Checklist separately from durable Turn history.
 
 - The Command Picker submits a built-in immediately (the draft the user already had is neither sent nor cleared) and otherwise only edits the Composer draft; a later Composer Enter sends a Composer Submission. The UI retains and locks the submitted text until the Agent answers that submission: acceptance clears it (ordinary input is accepted once it is enqueued in the live Session; a built-in is accepted after it ran, and the UI then opens the requested picker or exits; `/quit` is accepted as soon as it is recognised: the UI then exits and the parent process sends `Shutdown`, which drains children and waits for the root's Session Log to be written; built-ins take no arguments and a trailing argument fails the submission), and a rejection preserves the text and unlocks editing; a submission taken but not saved (`Failed`) clears it like an acceptance and shows why. Results for other submission IDs change nothing. Appending a recognized reference to an open Ready turn atomically updates the new text and Materializing status before acknowledgment.
-- Only a `Ready User Turn` is actionable Steering. `Pending` and `Materializing` turns do not interrupt Assistant work.
+- Only a `Ready User Turn` or a `Recorded User Turn` is actionable Steering: either ends an Assistant Turn at a tool boundary. `Pending` and `Materializing` turns do not interrupt Assistant work.
 - Startup prepares recovered `Pending User Turn`s. These never-submitted turns remain open for accumulation while preparation runs; recovered Ready snapshots remain closed to new input.
-- A Provider call may select an ordered batch of `Ready User Turn`s. The selected turns become `Submitting` together, then become `Done` together when the first Provider Event arrives.
-- If a Provider call fails before its first Event, every selected `Submitting User Turn` returns to `Ready` without merging with later Turns.
+- A Provider call may select an ordered batch of `Ready User Turn`s and `Recorded User Turn`s; a Recorded one never opens a call from idle. The selected turns become `Submitting` together, then become `Done` together when the first Provider Event arrives.
+- If a Provider call fails before its first Event, every selected `Submitting User Turn` returns to `Ready` (`Recorded` when it holds a User Shell Call) without merging with later Turns.
 - User-requested File Reference reads may run while Assistant work is active. They have priority over queued Provider-requested tools but never preempt running work or a mutation commit.
 - User-requested Tool Items have no Provider Item identity because the Provider did not originate them. Their persisted Call identity correlates native call/output projection.
 - After an accepted Provider stream fails or ends unexpectedly, cancel only Provider tool work, drain committing mutations, and interrupt the previous Assistant Turn. User-requested reads continue; the next durably Ready batch submits automatically. Pre-acceptance failure retains Ready snapshots without an automatic retry loop.
-- Rejection, cancellation, and activation recovery of Materializing turns atomically remove the affected User Turn and enqueue a Pending Restoration. Publish the cleaned Session together with the ordered session-scoped restoration batch. Remove restorations only after UI insertion acknowledgment; delayed acknowledgments update their originating Session. Materializing recovery never rereads files automatically.
+- Rejection, cancellation, and activation recovery of Materializing turns atomically remove the affected User Turn and enqueue a Pending Restoration, except a turn holding a User Shell Call: it is settled (Failed on activation recovery) and becomes a `Recorded User Turn`, never restored. Publish the cleaned Session together with the ordered session-scoped restoration batch. Remove restorations only after UI insertion acknowledgment; delayed acknowledgments update their originating Session. Materializing recovery never rereads files automatically.
 - Each new User Turn reads its files and stores full bounded snapshots with whole-source hashes. Prompt Projection omits a user-owned native pair only if the latest included snapshot for its normalized path matches hash, read options, and output. A → B → A emits all versions; distinct paths and Sessions remain separate. Provider write/edit activity invalidates affected paths, or all paths for an unknown target. Legacy unhashed snapshots emit normally. Replay requires no filesystem access.
 - Stored open Assistant Turns recover as `Interrupted` on startup. Unstarted Tool Items become `Cancelled`; running items become `Interrupted`. Terminal items retain their common result. Recovery never executes tools.
 - Approval-required calls move from `AwaitingApproval` through `Approved` authority recorded in the Session before they run. Recovery never restores execution authority. `Approved` and `Running` carry who approved the call (`Approver`: `Auto` when a permission rule cleared a call that was already waiting, `Manual` with the user's optional note; a call a rule permits before it is prepared never waits and runs `Ungated`); the approval travels into `Settled` as a `Clearance` (`Ungated`, `Approved`, `Denied`, `Unanswered`). A denial is accepted only from `AwaitingApproval`; a denial that arrives after the call was approved is refused. The model sees a denial as `denied by user: <note>` and an approved call's note as `User note: <note>` after its output.
