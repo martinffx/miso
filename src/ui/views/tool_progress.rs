@@ -1,7 +1,7 @@
 //! The live output of running tools, read from the Tool Progress the Agent published.
 
 use crate::agent::shell::ShellOutputChunk;
-use crate::agent::types::{Item, ItemId, Session, ToolItemStatus, Turn};
+use crate::agent::types::{Item, ItemId, Session, ToolItem, ToolItemStatus, ToolKind, Turn};
 use std::collections::HashMap;
 
 /// The Tool Progress of every running tool of `session`, as output chunks. A tool that is no longer
@@ -15,27 +15,41 @@ pub(crate) fn tool_progress_output(session: &Session) -> HashMap<ItemId, Vec<She
     session
         .turns()
         .iter()
-        .filter_map(|turn| match &**turn {
-            Turn::Assistant(assistant) => Some(assistant.items()),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|item| match &**item {
-            Item::Tool(tool) if tool.status() == ToolItemStatus::Running => {
-                let progress = progress.get(&tool.id())?;
-                let chunks = (tool.name() == "shell")
-                    .then(|| {
-                        progress
-                            .data
-                            .as_ref()
-                            .and_then(|data| data.get("chunks"))
-                            .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .flat_map(|turn| -> Vec<&ToolItem> {
+            match &**turn {
+                Turn::Assistant(assistant) => assistant
+                    .items()
+                    .iter()
+                    .filter_map(|item| match &**item {
+                        Item::Tool(tool) => Some(tool),
+                        _ => None,
                     })
-                    .flatten()
-                    .unwrap_or_else(|| vec![ShellOutputChunk::Stdout(progress.text.clone())]);
-                Some((tool.id(), chunks))
+                    .collect(),
+                // A User Shell Call runs inside its User Turn; its other tool items never show
+                // progress.
+                Turn::User(user) => user
+                    .tool_items()
+                    .iter()
+                    .filter(|tool| tool.kind() == ToolKind::Shell)
+                    .map(|tool| &**tool)
+                    .collect(),
+                Turn::DelegatedResult(_) | Turn::Summary(_) => Vec::new(),
             }
-            _ => None,
+        })
+        .filter(|tool| tool.status() == ToolItemStatus::Running)
+        .filter_map(|tool| {
+            let progress = progress.get(&tool.id())?;
+            let chunks = (tool.name() == "shell")
+                .then(|| {
+                    progress
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.get("chunks"))
+                        .and_then(|value| serde_json::from_value(value.clone()).ok())
+                })
+                .flatten()
+                .unwrap_or_else(|| vec![ShellOutputChunk::Stdout(progress.text.clone())]);
+            Some((tool.id(), chunks))
         })
         .collect()
 }
@@ -216,6 +230,35 @@ mod tests {
             assert!(contains(&rows, "stderr: err line"), "{rows:?}");
             assert!(!contains(&rows, "ignored"), "{rows:?}");
         }
+    }
+
+    #[test]
+    fn a_running_user_shell_call_shows_stdout_and_stderr_in_the_root() {
+        use crate::agent::types::{ToolItemOrigin, UserTurn, UserTurnStatus};
+        let id = Uuid::new_v4();
+        let tool = ToolItem::fixture(
+            "shell",
+            r#"{"command":"make"}"#,
+            ToolItemStatus::Running,
+            None,
+        )
+        .with_id(id)
+        .with_origin(ToolItemOrigin::user_context("user-shell"));
+        let mut session = Session::new();
+        session.turns_mut_for_test().push(Turn::User(
+            UserTurn::for_test(
+                Uuid::new_v4(),
+                timestamp(),
+                &["!make"],
+                UserTurnStatus::Materializing,
+            )
+            .with_tool_item(tool),
+        ));
+        session.live_mut().set_tool_progress(id, chunked("ignored"));
+
+        let rows = root_text(&session);
+        assert!(contains(&rows, "stdout: out line"), "{rows:?}");
+        assert!(contains(&rows, "stderr: err line"), "{rows:?}");
     }
 
     #[test]

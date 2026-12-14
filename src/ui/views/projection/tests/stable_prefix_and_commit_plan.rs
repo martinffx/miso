@@ -413,3 +413,130 @@ fn later_assistant_deltas_stay_above_later_pending_user_turns() {
         ]
     );
 }
+
+/// A User Turn holding one user-context `shell` call, as `SubmitShell` records it.
+fn user_shell_turn(
+    tool_id: Uuid,
+    command: &str,
+    status: UserTurnStatus,
+    tool_status: ToolItemStatus,
+) -> Turn {
+    let tool = ToolItem::fixture(
+        "shell",
+        format!(r#"{{"command":"{command}"}}"#),
+        tool_status,
+        (tool_status == ToolItemStatus::Completed).then(|| {
+            crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, "out".to_string())
+        }),
+    )
+    .with_id(tool_id)
+    .with_origin(ToolItemOrigin::user_context("user-shell"));
+    Turn::User(
+        UserTurn::for_test(
+            Uuid::new_v4(),
+            timestamp(),
+            &[&format!("!{command}")],
+            status,
+        )
+        .with_tool_item(tool),
+    )
+}
+
+#[test]
+fn a_running_user_shell_call_renders_a_shell_card_with_live_output() {
+    let tool_id = Uuid::new_v4();
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(user_shell_turn(
+        tool_id,
+        "make test",
+        UserTurnStatus::Materializing,
+        ToolItemStatus::Running,
+    ));
+
+    let rendered = render_session_lines_with_live_shell_output(
+        &session,
+        RenderContext {
+            theme: &default_theme(),
+            width: 80,
+            thinking_tick: 0,
+            verbosity: Verbosity::Verbose,
+        },
+        &HashMap::from([(
+            tool_id,
+            vec![ShellOutputChunk::Stdout("compiling".to_string())],
+        )]),
+    );
+
+    let lines = line_texts(&rendered.to_vec());
+    assert!(
+        lines.iter().any(|line| line.contains("> !make test")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line.contains("shell(make test)")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line.contains("compiling")),
+        "{lines:?}"
+    );
+    assert_eq!(rendered.stable_line_count, 0, "a running call is live");
+}
+
+#[test]
+fn a_user_turn_hides_its_read_tool_items_but_shows_its_shell_call() {
+    let mut session = Session::default();
+    let read = ToolItem::fixture("read", r#"{"path":"a.rs"}"#, ToolItemStatus::Running, None)
+        .with_origin(ToolItemOrigin::user_context("user-read"));
+    let Turn::User(turn) = user_shell_turn(
+        Uuid::new_v4(),
+        "ls",
+        UserTurnStatus::Materializing,
+        ToolItemStatus::Running,
+    ) else {
+        unreachable!()
+    };
+    session
+        .turns_mut_for_test()
+        .push(Turn::User(turn.with_tool_item(read)));
+
+    let lines = line_texts(&render_session_lines(&session).to_vec());
+
+    assert!(
+        lines.iter().any(|line| line.contains("shell(ls)")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("read(")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_recorded_turn_and_the_content_after_it_commit_to_scrollback() {
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(user_shell_turn(
+        Uuid::new_v4(),
+        "ls",
+        UserTurnStatus::Recorded,
+        ToolItemStatus::Completed,
+    ));
+    session
+        .turns_mut_for_test()
+        .push(user_turn(Uuid::new_v4(), "after"));
+
+    let rendered = render_session_lines(&session);
+
+    assert!(rendered.len() > 0);
+    assert_eq!(rendered.stable_line_count, rendered.len());
+    let plan = plan_line_commit(&rendered, 0);
+    let committed = line_texts(&plan.newly_committed);
+    assert!(
+        committed.iter().any(|line| line.contains("> !ls")),
+        "{committed:?}"
+    );
+    assert!(
+        committed.iter().any(|line| line.contains("> after")),
+        "{committed:?}"
+    );
+}

@@ -34,7 +34,7 @@ pub(crate) fn project_session_blocks(session: &Session) -> RenderedBlocks {
 #[cfg(test)]
 fn project_turn_blocks(turn: &Turn, thinking_tick: usize) -> Vec<RenderBlock> {
     match turn {
-        Turn::User(user) => project_user_blocks(user),
+        Turn::User(user) => project_user_blocks(user, &HashMap::new()),
         Turn::Assistant(assistant) => project_assistant_blocks(assistant.items(), thinking_tick)
             .into_iter()
             .map(|projected| projected.block)
@@ -43,18 +43,27 @@ fn project_turn_blocks(turn: &Turn, thinking_tick: usize) -> Vec<RenderBlock> {
     }
 }
 
-pub(super) fn project_user_blocks(user: &UserTurn) -> Vec<RenderBlock> {
+/// A User Turn's text, then its Skill receipts and User Shell Calls. Its other user-requested
+/// context, such as File Reference reads, stays hidden.
+pub(super) fn project_user_blocks(
+    user: &UserTurn,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+) -> Vec<RenderBlock> {
     let mut blocks = Vec::new();
     let text = user_turn_text(user);
     if !text.is_empty() {
         blocks.push(RenderBlock::UserBlock(UserBlock { text }));
     }
-    blocks.extend(
-        user.tool_items()
-            .iter()
-            .filter(|tool| tool.kind() == ToolKind::Skill)
-            .map(|tool| RenderBlock::ItemCard(skill_receipt(tool))),
-    );
+    for tool in user.tool_items() {
+        match tool.kind() {
+            ToolKind::Skill => blocks.push(RenderBlock::ItemCard(skill_receipt(tool))),
+            ToolKind::Shell => blocks.extend(
+                tool_card_block(tool, AssistantProjectionState::default(), live_shell_output)
+                    .map(|projected| projected.block),
+            ),
+            _ => {}
+        }
+    }
     blocks
 }
 
@@ -194,123 +203,125 @@ fn project_assistant_item_block(
                 },
             })
         }
-        Item::Tool(tool) => {
-            let tool_kind = tool.kind();
-            if tool_kind == ToolKind::Skill {
-                return Some(ProjectedAssistantBlock {
-                    block: RenderBlock::ItemCard(skill_receipt(tool)),
-                    streaming: AssistantBlockStreaming::ItemCard {
-                        stable_while_streaming: !state.empty_response_before
-                            && matches!(
-                                tool.status(),
-                                ToolItemStatus::Completed | ToolItemStatus::Failed
-                            ),
-                    },
-                });
-            }
-            let mut kind = ItemKind::from_tool_name(&tool.name);
-            let classify_diff_lines = kind == ItemKind::Edit;
-            let payload = (tool_kind == ToolKind::Question)
-                .then(|| QuestionPayload::from_tool(tool))
-                .flatten();
-            let question = payload
-                .as_ref()
-                .and_then(|payload| question_body(tool, payload));
-            // An unanswered question is on screen in the prompt panel; its card waits for the
-            // answer.
-            if question.as_ref().is_some_and(Vec::is_empty) {
-                return None;
-            }
-            let specialized_question = question.is_some();
-            if specialized_question {
-                kind = ItemKind::Question;
-            }
-            let header = match payload.as_ref().filter(|_| specialized_question) {
-                Some(payload) => Some(ToolHeader::question(payload)),
-                None => ToolHeader::from_tool(tool),
-            };
-            let mut body = Vec::new();
-            if let Some(question) = question {
-                body = question;
-            } else if tool_kind == ToolKind::Shell {
-                body = shell_body(tool, live_shell_output.get(&tool.id()));
-            } else if tool_kind != ToolKind::Todo && !tool.input.is_empty() {
-                body.push(RenderedContentBlock::Pre(pre_block(
-                    &tool.input,
-                    classify_diff_lines,
-                )));
-            }
-            if !specialized_question
-                && tool_kind != ToolKind::Shell
-                && tool_kind != ToolKind::Todo
-                && tool.status() == ToolItemStatus::Running
-                && let Some(chunks) = live_shell_output.get(&tool.id())
-            {
-                let text = chunks
-                    .iter()
-                    .map(|chunk| match chunk {
-                        ShellOutputChunk::Stdout(text) | ShellOutputChunk::Stderr(text) => {
-                            text.as_str()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                body.push(RenderedContentBlock::Pre(pre_block(&text, false)));
-            }
-            if !specialized_question
-                && tool_kind != ToolKind::Shell
-                && tool_kind != ToolKind::Todo
-                && let Some(output) = tool.model_output().filter(|output| !output.is_empty())
-            {
-                body.push(RenderedContentBlock::Pre(pre_block(
-                    &output,
-                    classify_diff_lines,
-                )));
-            }
-
-            Some(ProjectedAssistantBlock {
-                block: RenderBlock::ItemCard(ItemCard {
-                    kind,
-                    title: header
-                        .as_ref()
-                        .map_or_else(|| tool_title(&tool.name, kind), |h| h.title.clone()),
-                    summary: if let Some(header) = header {
-                        header.summary
-                    } else {
-                        match tool_kind {
-                            ToolKind::Todo => tool.result().map(|result| match result {
-                                crate::tool::ToolResult::Completed { output } => {
-                                    output.text.clone()
-                                }
-                                crate::tool::ToolResult::Failed { .. }
-                                | crate::tool::ToolResult::Denied { .. } => result.model_content(),
-                                crate::tool::ToolResult::Cancelled { .. } => {
-                                    "Checklist update cancelled.".into()
-                                }
-                                crate::tool::ToolResult::Interrupted { .. } => {
-                                    "Checklist update interrupted.".into()
-                                }
-                            }),
-                            ToolKind::Shell => parse_shell_input(&tool.input)
-                                .ok()
-                                .map(|input| input.command),
-                            _ => summarize_tool_input(&tool.input),
-                        }
-                    },
-                    badge: Some(BadgeRender::from_tool(tool)),
-                    body,
-                    repeat: Repeat::Single,
-                }),
-                streaming: AssistantBlockStreaming::ItemCard {
-                    stable_while_streaming: !state.empty_response_before
-                        && matches!(
-                            tool.status(),
-                            ToolItemStatus::Completed | ToolItemStatus::Failed
-                        ),
-                },
-            })
-        }
+        Item::Tool(tool) => tool_card_block(tool, state, live_shell_output),
     }
+}
+
+fn tool_card_block(
+    tool: &crate::agent::types::ToolItem,
+    state: AssistantProjectionState,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+) -> Option<ProjectedAssistantBlock> {
+    let tool_kind = tool.kind();
+    if tool_kind == ToolKind::Skill {
+        return Some(ProjectedAssistantBlock {
+            block: RenderBlock::ItemCard(skill_receipt(tool)),
+            streaming: AssistantBlockStreaming::ItemCard {
+                stable_while_streaming: !state.empty_response_before
+                    && matches!(
+                        tool.status(),
+                        ToolItemStatus::Completed | ToolItemStatus::Failed
+                    ),
+            },
+        });
+    }
+    let mut kind = ItemKind::from_tool_name(&tool.name);
+    let classify_diff_lines = kind == ItemKind::Edit;
+    let payload = (tool_kind == ToolKind::Question)
+        .then(|| QuestionPayload::from_tool(tool))
+        .flatten();
+    let question = payload
+        .as_ref()
+        .and_then(|payload| question_body(tool, payload));
+    // An unanswered question is on screen in the prompt panel; its card waits for the
+    // answer.
+    if question.as_ref().is_some_and(Vec::is_empty) {
+        return None;
+    }
+    let specialized_question = question.is_some();
+    if specialized_question {
+        kind = ItemKind::Question;
+    }
+    let header = match payload.as_ref().filter(|_| specialized_question) {
+        Some(payload) => Some(ToolHeader::question(payload)),
+        None => ToolHeader::from_tool(tool),
+    };
+    let mut body = Vec::new();
+    if let Some(question) = question {
+        body = question;
+    } else if tool_kind == ToolKind::Shell {
+        body = shell_body(tool, live_shell_output.get(&tool.id()));
+    } else if tool_kind != ToolKind::Todo && !tool.input.is_empty() {
+        body.push(RenderedContentBlock::Pre(pre_block(
+            &tool.input,
+            classify_diff_lines,
+        )));
+    }
+    if !specialized_question
+        && tool_kind != ToolKind::Shell
+        && tool_kind != ToolKind::Todo
+        && tool.status() == ToolItemStatus::Running
+        && let Some(chunks) = live_shell_output.get(&tool.id())
+    {
+        let text = chunks
+            .iter()
+            .map(|chunk| match chunk {
+                ShellOutputChunk::Stdout(text) | ShellOutputChunk::Stderr(text) => text.as_str(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        body.push(RenderedContentBlock::Pre(pre_block(&text, false)));
+    }
+    if !specialized_question
+        && tool_kind != ToolKind::Shell
+        && tool_kind != ToolKind::Todo
+        && let Some(output) = tool.model_output().filter(|output| !output.is_empty())
+    {
+        body.push(RenderedContentBlock::Pre(pre_block(
+            &output,
+            classify_diff_lines,
+        )));
+    }
+
+    Some(ProjectedAssistantBlock {
+        block: RenderBlock::ItemCard(ItemCard {
+            kind,
+            title: header
+                .as_ref()
+                .map_or_else(|| tool_title(&tool.name, kind), |h| h.title.clone()),
+            summary: if let Some(header) = header {
+                header.summary
+            } else {
+                match tool_kind {
+                    ToolKind::Todo => tool.result().map(|result| match result {
+                        crate::tool::ToolResult::Completed { output } => output.text.clone(),
+                        crate::tool::ToolResult::Failed { .. }
+                        | crate::tool::ToolResult::Denied { .. } => result.model_content(),
+                        crate::tool::ToolResult::Cancelled { .. } => {
+                            "Checklist update cancelled.".into()
+                        }
+                        crate::tool::ToolResult::Interrupted { .. } => {
+                            "Checklist update interrupted.".into()
+                        }
+                    }),
+                    ToolKind::Shell => parse_shell_input(&tool.input)
+                        .ok()
+                        .map(|input| input.command),
+                    _ => summarize_tool_input(&tool.input),
+                }
+            },
+            badge: Some(BadgeRender::from_tool(tool)),
+            body,
+            repeat: Repeat::Single,
+        }),
+        streaming: AssistantBlockStreaming::ItemCard {
+            stable_while_streaming: !state.empty_response_before
+                && matches!(
+                    tool.status(),
+                    ToolItemStatus::Completed | ToolItemStatus::Failed
+                ),
+        },
+    })
 }
 
 pub(super) fn question_body(
