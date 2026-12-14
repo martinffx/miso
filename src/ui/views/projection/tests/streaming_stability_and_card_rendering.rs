@@ -348,7 +348,7 @@ fn user_blocks_and_answer_blocks_do_not_truncate() {
     let lines = render_blocks_to_lines(&blocks, &default_theme(), 20, Verbosity::Verbose);
     let texts = trimmed_line_texts(&lines);
 
-    assert!(texts.iter().any(|line| line.starts_with("> six")));
+    assert!(texts.iter().any(|line| line.starts_with("  six")));
     assert!(texts.iter().any(|line| line.starts_with("  zeta")));
     assert!(!texts.iter().any(|line| line.contains("lines hidden")));
 }

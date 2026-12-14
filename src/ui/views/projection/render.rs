@@ -63,12 +63,17 @@ pub(crate) fn render_blocks_to_lines(
 
 fn render_user_block(user: &UserBlock, theme: &UiTheme, width: u16) -> Vec<RenderedLine> {
     let width = usize::from(width);
-    let indent = "> ";
-    let indent_width = display_width(indent);
+    // Only the first line carries the `>`; the rest line up under it.
+    let (marker, continuation) = ("> ", "  ");
+    let indent_width = display_width(marker);
     let content_width = content_width(width, indent_width);
     let mut lines = Vec::new();
 
-    for logical_line in split_and_wrap_lines(&user.text, content_width) {
+    for (index, logical_line) in split_and_wrap_lines(&user.text, content_width)
+        .into_iter()
+        .enumerate()
+    {
+        let indent = if index == 0 { marker } else { continuation };
         let padding = if width == 0 {
             String::new()
         } else {

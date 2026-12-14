@@ -154,7 +154,7 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
                 .iter()
                 .map(|cell| cell.symbol())
                 .collect::<String>()
-                .contains("> line 19"))
+                .contains("  line 19"))
     );
     assert_eq!(
         model.ui.borrow().live_tail().committed_line_cursor,
@@ -176,7 +176,10 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
         assert_eq!(
             history
                 .iter()
-                .filter(|line| line.trim() == format!("> line {n}"))
+                .filter(|line| {
+                    let prefix = if n == 0 { "> " } else { "" };
+                    line.trim() == format!("{prefix}line {n}")
+                })
                 .count(),
             1
         );
@@ -209,14 +212,14 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
     model.terminal.as_mut().unwrap().width = 20;
     model.draw();
     assert!(model.terminal.as_ref().unwrap().last_height > wide_height);
-    assert!(live_text(&mut model).contains("> last"));
+    assert!(live_text(&mut model).contains("  last"));
 
     model.terminal.as_mut().unwrap().screen_height = Some(12);
     set_composer_lines(&mut model, 3);
     open_picker(&mut model, PickerKind::Help);
     model.draw();
     assert_eq!(model.terminal.as_ref().unwrap().last_height, 12);
-    assert!(live_text(&mut model).contains("> last"));
+    assert!(live_text(&mut model).contains("  last"));
     assert!(activity_text(&model).contains("Reading files"));
     assert_eq!(model.ui.borrow().live_tail().committed_line_cursor, 1);
 
