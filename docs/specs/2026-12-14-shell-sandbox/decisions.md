@@ -49,3 +49,9 @@ Tracker: beads epic `miso-jrn2`; T0..T9 are `miso-jrn2.1`..`miso-jrn2.10`.
 - **Answer:** `ShellApproval.justification` is `Option<Box<Justification>>`; it still serializes as a plain string or is absent.
 - **Why:** the unboxed `String` grew `Item::Tool` past clippy's `large_enum_variant` limit (`make lint` fails). Boxing the field is local; boxing `Item::Tool` or allowing the lint would touch shared types.
 - **Source:** Loop batch 1
+
+## Batch 1 review: Justification control characters and bwrap --new-session
+
+- **Answer:** `Justification` parsing strips control characters (as `normalize_command` does for commands) before the trim, empty and length checks. The bwrap argv adds `--new-session`. T5 always builds an empty offer for an Unsandboxed Request, and a `NonUtf8Path` from the Seatbelt builder fails the call closed. ADR-0017 (T9) also lists: secrets created after the daemon starts, and `.git/hooks` planted inside the workspace.
+- **Why:** the model controls the Justification, which the Permission Prompt shows; without `--new-session` a sandboxed command shares the controlling terminal (TIOCSTI). Both only tighten the design.
+- **Source:** Loop batch 1 gate

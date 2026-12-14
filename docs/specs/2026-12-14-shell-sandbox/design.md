@@ -138,7 +138,7 @@ New module `src/agent/tools/sandbox/`. It is a functional core plus one probe.
   - `--ro-bind / / --dev /dev --proc /proc`
   - `--bind r r` for each write root
   - masks placed after the binds: `--tmpfs` for a secret dir, `--ro-bind /dev/null <file>` for a secret file, and `--tmpfs $XDG_RUNTIME_DIR`
-  - `--unshare-net --unshare-pid --die-with-parent --chdir <root> -- $SHELL -c cmd`; loopback stays up
+  - `--new-session --unshare-net --unshare-pid --die-with-parent --chdir <root> -- $SHELL -c cmd`; loopback stays up
 - `probe.rs` (IO, once per daemon process). Runs the backend's real argv with `true` and returns `Availability { Seatbelt | Bubblewrap | Unavailable(reason) }`. With `MISO_REQUIRE_SANDBOX=1`, Unavailable is a startup error; this is for tests and CI.
 - `plan.rs` (pure). `plan_call(mode, &Availability, &Containment, Verdict) -> Result<CallPlan { gate, run }, InputError>`:
   - active + `Unsandboxed(j)` → user-only gate with justification, no offer → `Run::Unsandboxed`

@@ -33,7 +33,7 @@ struct RawShellInput {
 /// The longest Justification, in characters.
 const JUSTIFICATION_MAX_CHARS: usize = 500;
 
-/// Why a Shell Call must run outside the Sandbox: trimmed, non-empty and at most
+/// Why a Shell Call must run outside the Sandbox: one line (control characters stripped), trimmed, non-empty and at most
 /// [`JUSTIFICATION_MAX_CHARS`] characters. Deserializing parses it, so a stored one is valid.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String")]
@@ -61,7 +61,9 @@ impl TryFrom<String> for Justification {
     type Error = JustificationError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        let trimmed = value.trim();
+        // One line, and nothing a terminal would act on: the user reads it on the approval.
+        let stripped: String = value.chars().filter(|c| !c.is_control()).collect();
+        let trimmed = stripped.trim();
         if trimmed.is_empty() {
             return Err(JustificationError::Empty);
         }
@@ -504,6 +506,18 @@ mod tests {
     #[test]
     fn unsandboxed_must_be_a_string() {
         assert!(parse(json!({"command": "ls", "unsandboxed": true})).is_err());
+    }
+
+    #[test]
+    fn a_justification_has_its_control_characters_stripped() {
+        let escape = Justification::try_from("\x1b[2J reason".to_owned()).unwrap();
+        assert!(!escape.as_str().contains('\x1b'));
+        let lines = Justification::try_from("a\r\nb".to_owned()).unwrap();
+        assert!(!lines.as_str().contains(['\r', '\n']));
+        assert_eq!(
+            Justification::try_from("\x1b\t\n\r".to_owned()),
+            Err(JustificationError::Empty)
+        );
     }
 
     #[test]
