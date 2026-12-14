@@ -4,8 +4,12 @@ use super::common::*;
 use crate::agent::live_session::StartupSessionMode;
 use crate::agent::projection::PromptTurn;
 use crate::agent::protocol::{Action, Decision};
-use crate::agent::types::{ItemId, Session, ToolItem, ToolItemStatus, UserTurnStatus};
+use crate::agent::types::{
+    CallSettings, ItemId, Session, ToolItem, ToolItemStatus, UserTurnStatus, apply_certain_decider,
+    apply_decider,
+};
 use crate::provider::types::{ProviderEvent, StopReason};
+use crate::tool::{ToolOutput, ToolResult};
 use uuid::Uuid;
 
 fn submit_shell(command: &str) -> Action {
@@ -318,4 +322,145 @@ async fn a_continuation_call_does_not_carry_a_shell_call_that_is_still_running()
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert_eq!(agent.observations.prompts.lock().unwrap().len(), 2);
     agent.shutdown().await;
+}
+
+/// Starts a user shell call that prints `partial` then sleeps, and waits until it has output.
+async fn start_long_shell_call(agent: &ShellTestAgent) -> ItemId {
+    agent
+        .commands
+        .send(submit_shell("echo partial; sleep 30"))
+        .unwrap();
+    let running = wait_for_published(2_000, |session| user_shell_item(session).is_some()).await;
+    let item_id = user_shell_item(&running).unwrap().id();
+    wait_for_shell_output(item_id).await;
+    item_id
+}
+
+/// Asserts the Session holds one Recorded turn whose shell call was interrupted with its partial
+/// output, and that nothing was restored to the Composer.
+fn assert_interrupted_and_recorded(session: &Session) {
+    assert_eq!(user_turn_statuses(session), [UserTurnStatus::Recorded]);
+    let tool = user_shell_item(session).expect("the turn keeps its shell call");
+    assert_eq!(tool.status(), ToolItemStatus::Interrupted);
+    assert!(format!("{:?}", tool.result()).contains("partial"));
+    assert!(session.pending_restorations().is_empty());
+}
+
+#[tokio::test]
+async fn cancel_with_only_a_shell_call_running_keeps_its_partial_output_and_records_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let agent = ShellTestAgent::start(&store, dir.path(), StartupSessionMode::New, Vec::new());
+    start_long_shell_call(&agent).await;
+
+    agent.commands.send(cancel_current()).unwrap();
+    let session = wait_for_published(5_000, |session| {
+        user_turn_statuses(session) == [UserTurnStatus::Recorded]
+    })
+    .await;
+
+    assert_interrupted_and_recorded(&session);
+    assert!(agent.observations.prompts.lock().unwrap().is_empty());
+    agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_prompt_typed_after_a_cancelled_shell_call_is_sent_with_its_partial_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let agent = ShellTestAgent::start(
+        &store,
+        dir.path(),
+        StartupSessionMode::New,
+        vec![done_script()],
+    );
+    start_long_shell_call(&agent).await;
+    agent.commands.send(cancel_current()).unwrap();
+    wait_for_published(5_000, |session| {
+        user_turn_statuses(session) == [UserTurnStatus::Recorded]
+    })
+    .await;
+
+    // The cancel left the loop free to start a call again, and the Recorded turn waited.
+    agent.commands.send(submit_prompt("and now")).unwrap();
+    wait_for_prompt_count(&agent.observations, 1).await;
+    let prompts = agent.observations.prompts.lock().unwrap().clone();
+    assert_eq!(
+        outline(&prompts[0]),
+        [
+            "user: !echo partial; sleep 30",
+            "call: shell",
+            "output: partial",
+            "user: and now"
+        ]
+    );
+    agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn new_session_settles_a_running_shell_call_in_the_old_sessions_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let agent = ShellTestAgent::start(&store, dir.path(), StartupSessionMode::New, Vec::new());
+    start_long_shell_call(&agent).await;
+    let old_id = last_published().id();
+
+    agent.commands.send(submit_prompt("/clear")).unwrap();
+    wait_for_published(5_000, |session| session.id() != old_id).await;
+    flush_store(&store).await;
+
+    assert_interrupted_and_recorded(&store.read(old_id).unwrap().session);
+    agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_settles_a_running_shell_call_in_the_session_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let agent = ShellTestAgent::start(&store, dir.path(), StartupSessionMode::New, Vec::new());
+    start_long_shell_call(&agent).await;
+    let id = last_published().id();
+
+    agent.shutdown().await;
+    flush_store(&store).await;
+
+    assert_interrupted_and_recorded(&store.read(id).unwrap().session);
+}
+
+#[tokio::test]
+async fn cancel_while_a_call_carrying_a_recorded_turn_starts_reverts_it_and_starts_no_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let mut session = Session::default();
+    let (shell_turn, _) = apply_certain_decider(&mut session, |s| s.begin_user_shell_call("ls"));
+    let output = ToolResult::Completed {
+        output: ToolOutput::from("a"),
+    };
+    apply_decider(&mut session, |s| {
+        s.settle_user_shell_call(shell_turn, output)
+    })
+    .unwrap();
+    let runtime = start_runtime_with_session(store.clone(), session);
+    let (commands, command_rx) = root_channel(runtime.session().id());
+    let task = tokio::spawn(agent_task(
+        command_rx,
+        BlockingStartupProvider,
+        CallSettings::default(),
+        runtime,
+    ));
+
+    commands.send(submit_prompt("go")).unwrap();
+    wait_for_published(2_000, |session| session.has_submitting_user_turn()).await;
+    commands.send(cancel_current()).unwrap();
+    let reverted = wait_for_published(2_000, |session| !session.has_submitting_user_turn()).await;
+
+    assert_eq!(
+        user_turn_statuses(&reverted),
+        [UserTurnStatus::Recorded, UserTurnStatus::Ready]
+    );
+    // Nothing starts again: the turns stay queued.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!last_published().has_submitting_user_turn());
+    drop(commands);
+    let _ = task.await;
 }

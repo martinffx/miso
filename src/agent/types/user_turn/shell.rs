@@ -13,7 +13,7 @@ use crate::agent::types::{Item, ItemId, Session, ToolItem, ToolItemStatus, TurnI
 
 impl UserTurn {
     /// The `shell` Tool Item this turn holds, if it is a User Shell Call turn.
-    fn shell_item(&self) -> Option<&ToolItem> {
+    pub(in crate::agent::types) fn shell_item(&self) -> Option<&ToolItem> {
         self.tool_items
             .iter()
             .map(|tool| &**tool)

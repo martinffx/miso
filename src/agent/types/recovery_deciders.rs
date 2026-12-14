@@ -7,9 +7,10 @@ use super::decider::Decided;
 use super::event::{SessionEvent, SessionField};
 use super::user_turn::user_header;
 use super::{
-    Accumulation, AssistantTurn, AssistantTurnStatus, RestoredUserTurn, Session, UserTurnStatus,
-    end_time_after,
+    Accumulation, AssistantTurn, AssistantTurnStatus, RestoredUserTurn, Session, ToolItemStatus,
+    UserTurnStatus, end_time_after,
 };
+use crate::tool::ToolResult;
 
 impl Session {
     /// Returns every Submitting user turn to Ready, or to Recorded when it holds a User Shell
@@ -29,6 +30,31 @@ impl Session {
             events,
             accumulation: Some(accumulation),
         }
+    }
+
+    /// Settles every User Shell Call a crash left Running as Failed ("interrupted by restart")
+    /// and records its turn, so `recover_materializing_user_turns` never restores its `!command`
+    /// text to the Composer.
+    pub(crate) fn recover_running_user_shell_calls(&self) -> Decided<()> {
+        let events = self
+            .turns
+            .iter()
+            .filter_map(|turn| turn.as_user())
+            .filter(|user| user.status == UserTurnStatus::Materializing)
+            .filter(|user| {
+                user.shell_item()
+                    .is_some_and(|tool| tool.status() == ToolItemStatus::Running)
+            })
+            .filter_map(|user| {
+                let interrupted = ToolResult::Failed {
+                    code: "interrupted".to_string(),
+                    message: "interrupted by restart".to_string(),
+                };
+                self.settle_user_shell_call(user.id, interrupted).ok()
+            })
+            .flat_map(|settled| settled.events)
+            .collect();
+        Decided::new((), events)
     }
 
     /// Removes every Materializing user turn and records its text for restoration, oldest first.

@@ -64,3 +64,34 @@ fn startup_recovery_gives_the_preserved_outcome_by_value() {
         .count();
     assert_eq!(interrupted, 1);
 }
+
+#[test]
+fn startup_recovery_records_a_running_shell_call_and_restores_only_other_materializing_text() {
+    let (mut session, _, materializing, _) = crashed_session();
+    let shell_turn = {
+        let mut draft = SessionDraft::new(session);
+        let (turn_id, _) = draft.apply_certain_decider(|s| s.begin_user_shell_call("make"));
+        session = draft.into_parts().0;
+        turn_id
+    };
+
+    let mut draft = SessionDraft::new(session);
+    recover_startup_session(&mut draft);
+    let recovered = draft.session().clone();
+
+    assert_eq!(
+        user_status(&recovered, shell_turn),
+        Some(UserTurnStatus::Recorded)
+    );
+    let tool = &recovered.user_turn(shell_turn).unwrap().tool_items()[0];
+    assert_eq!(tool.status(), ToolItemStatus::Failed);
+    assert!(format!("{:?}", tool.result()).contains("interrupted by restart"));
+    assert_eq!(
+        recovered
+            .pending_restorations()
+            .iter()
+            .map(|turn| turn.turn_id)
+            .collect::<Vec<_>>(),
+        vec![materializing]
+    );
+}
