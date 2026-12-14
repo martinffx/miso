@@ -93,7 +93,9 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     // The Status Bar, the Mode Line and the viewed child's Agent Row stay under the inspector;
     // the Composer (and its draft, checked above) does not.
     let rows: Vec<_> = inspecting_second.lines().collect();
-    let status = rows.iter().position(|row| row.contains("deepseek-v4.1-flash"));
+    let status = rows
+        .iter()
+        .position(|row| row.contains("deepseek-v4.1-flash"));
     let agent_row = rows
         .iter()
         .rposition(|row| row.contains("Recovered child · "));
@@ -102,7 +104,12 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
         status.is_some() && status < mode_line && mode_line < agent_row,
         "Status Bar, Mode Line, Agent Row in order:\n{inspecting_second}"
     );
-    assert_eq!(rows.iter().filter(|row| row.contains("deepseek-v4.1-flash")).count(), 1);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.contains("deepseek-v4.1-flash"))
+            .count(),
+        1
+    );
 
     harness.key(Key::PageDown);
     let scrolled = harness.frame();
@@ -147,7 +154,9 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     // At the smaller size the prompt takes a band above the footer, not the footer itself.
     let prompting = harness.frame();
     let rows: Vec<_> = prompting.lines().collect();
-    let status = rows.iter().position(|row| row.contains("deepseek-v4.1-flash"));
+    let status = rows
+        .iter()
+        .position(|row| row.contains("deepseek-v4.1-flash"));
     let prompt = rows.iter().position(|row| row.contains("Approve"));
     assert!(
         prompt.is_some() && prompt < status,

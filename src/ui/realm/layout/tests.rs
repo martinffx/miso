@@ -248,7 +248,11 @@ fn one_blank_row_stands_the_activity_row_off_the_stream() {
     };
 
     assert_eq!(rows_between(0), 1, "no Checklist");
-    assert_eq!(rows_between(2), 2, "a blank row on each side of the Checklist");
+    assert_eq!(
+        rows_between(2),
+        2,
+        "a blank row on each side of the Checklist"
+    );
 }
 
 /// The layout of a `height`-row terminal with a draft of `composer_lines`, no stream, no
