@@ -1,7 +1,7 @@
 //! The plain text editor the Composer and the prompt notes share.
 //!
-//! A [`TextEditor`] owns the `TextArea`, the cursor (and the hints the widget does not expose),
-//! the blink, paste cleaning and the 32,000-character input limit. It knows no pickers, no
+//! A [`TextEditor`] owns the wrapping `TextArea`, the blink, paste cleaning and the
+//! 32,000-character input limit. It knows no pickers, no
 //! submission and no history: the Composer wraps it and adds those, and the Approval and
 //! Question notes use it as it is.
 
@@ -12,15 +12,11 @@ use crate::ui::theme::UiTheme;
 use crate::ui::views::text::sanitize_terminal_text;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tui_realm_textarea::{
-    TEXTAREA_CMD_DEL_LINE_BY_END, TEXTAREA_CMD_DEL_LINE_BY_HEAD, TEXTAREA_CMD_DEL_NEXT_WORD,
-    TEXTAREA_CMD_DEL_WORD, TEXTAREA_CMD_MOVE_WORD_BACK, TEXTAREA_CMD_MOVE_WORD_FORWARD,
-    TEXTAREA_CMD_NEWLINE, TEXTAREA_CURSOR_LINE_STYLE, TEXTAREA_CURSOR_STYLE, TextArea,
-};
+use tui_textarea::{CursorMove, TextArea, WrapMode};
 use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::Component;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
-use tuirealm::props::{AttrValue, Attribute, BorderSides, Borders, QueryResult};
+use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::ratatui::style::Style;
@@ -95,23 +91,6 @@ impl EditAction {
             _ => None,
         }
     }
-
-    fn command(&self) -> Cmd {
-        match self {
-            Self::Type(ch) => Cmd::Type(*ch),
-            Self::Move(direction) => Cmd::Move(*direction),
-            Self::GoTo(position) => Cmd::GoTo(*position),
-            Self::Delete => Cmd::Delete,
-            Self::Cancel => Cmd::Cancel,
-            Self::Newline => Cmd::Custom(TEXTAREA_CMD_NEWLINE),
-            Self::DelLineByEnd => Cmd::Custom(TEXTAREA_CMD_DEL_LINE_BY_END),
-            Self::DelLineByHead => Cmd::Custom(TEXTAREA_CMD_DEL_LINE_BY_HEAD),
-            Self::DelWord => Cmd::Custom(TEXTAREA_CMD_DEL_WORD),
-            Self::DelNextWord => Cmd::Custom(TEXTAREA_CMD_DEL_NEXT_WORD),
-            Self::MoveWordBack => Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_BACK),
-            Self::MoveWordForward => Cmd::Custom(TEXTAREA_CMD_MOVE_WORD_FORWARD),
-        }
-    }
 }
 
 pub(crate) struct TextEditor {
@@ -121,31 +100,32 @@ pub(crate) struct TextEditor {
     blink_origin: Instant,
     cursor_visible: bool,
     limit_error: bool,
-    /// Whether the editor has the keyboard; kept here because rebuilding the `TextArea` drops it.
+    /// Whether the editor has the keyboard; an editor without it draws no cursor.
     focused: bool,
-    component: TextArea<'static>,
+    /// Wraps long lines at the width it was last drawn in, so the cursor steps through the
+    /// wrapped rows.
+    widget: TextArea<'static>,
     theme: UiTheme,
-    line_count: usize,
-    cursor_column_hint: Option<usize>,
-    cursor_index_hint: Option<usize>,
 }
 
 impl TextEditor {
     pub(crate) fn new(theme: UiTheme) -> Self {
         let clock = system_clock();
-        Self {
+        let mut widget = TextArea::default();
+        widget.set_wrap_mode(WrapMode::WordOrGlyph);
+        widget.set_tab_length(4);
+        let mut editor = Self {
             blink_origin: clock(),
             clock,
             keymap: Arc::default(),
             cursor_visible: true,
             limit_error: false,
             focused: false,
-            component: Self::textarea(theme.clone(), true, false),
-            theme,
-            line_count: 1,
-            cursor_column_hint: Some(0),
-            cursor_index_hint: Some(0),
-        }
+            widget,
+            theme: theme.clone(),
+        };
+        editor.set_theme(theme);
+        editor
     }
 
     /// Reads time from `clock` instead of the wall clock.
@@ -161,24 +141,13 @@ impl TextEditor {
         self
     }
 
-    fn cursor_style(theme: &UiTheme, visible: bool) -> Style {
-        if visible {
-            theme.accent_bold.reversed()
+    /// The style of the cursor cell: none while the editor lacks the keyboard or the blink is off.
+    fn cursor_style(&self) -> Style {
+        if self.focused && self.cursor_visible {
+            self.theme.accent_bold.reversed()
         } else {
             Style::default()
         }
-    }
-
-    fn textarea(theme: UiTheme, cursor_visible: bool, focused: bool) -> TextArea<'static> {
-        let mut textarea = TextArea::default()
-            .borders(Borders::default().sides(BorderSides::NONE))
-            .layout_margin(0)
-            .style(theme.primary_bold)
-            .cursor_style(Self::cursor_style(&theme, cursor_visible))
-            .cursor_line_style(theme.secondary)
-            .tab_length(4);
-        textarea.attr(Attribute::Focus, AttrValue::Flag(focused));
-        textarea
     }
 
     pub(crate) fn theme(&self) -> &UiTheme {
@@ -187,28 +156,12 @@ impl TextEditor {
 
     /// The text.
     pub(crate) fn text(&self) -> String {
-        match self.component.state() {
-            State::Vec(lines) => lines
-                .into_iter()
-                .map(|line| match line {
-                    StateValue::String(line) => line,
-                    _ => String::new(),
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-            _ => String::new(),
-        }
+        self.widget.lines().join("\n")
     }
 
-    /// Lines in the text, never fewer than one.
-    pub(crate) fn line_count(&self) -> usize {
-        self.line_count.max(1)
-    }
-
-    fn recount_lines(&mut self) {
-        if let State::Vec(lines) = self.component.state() {
-            self.line_count = lines.len();
-        }
+    /// Rows the text takes at `width`, wrapped, never fewer than one.
+    pub(crate) fn rows(&mut self, width: u16) -> u16 {
+        self.widget.measure(width.max(1)).content_rows.max(1)
     }
 
     /// Flags or clears the input-limit error.
@@ -221,24 +174,10 @@ impl TextEditor {
         self.limit_error
     }
 
-    /// The cursor's char offset, when it is known.
-    pub(crate) fn cursor(&self) -> Option<usize> {
-        self.cursor_index_hint.or(self.cursor_column_hint)
-    }
-
-    /// Empties the text and puts the cursor at the start.
-    pub(crate) fn clear(&mut self) {
-        self.limit_error = false;
-        self.component = Self::textarea(self.theme.clone(), self.cursor_visible, self.focused);
-        self.line_count = 1;
-        self.cursor_column_hint = Some(0);
-        self.cursor_index_hint = Some(0);
-    }
-
     /// Whether `action` may run: an insertion that would pass the input limit is refused, and
     /// the refusal is flagged.
     pub(crate) fn admits(&mut self, action: &EditAction) -> bool {
-        match self.added_chars(&action.command()) {
+        match self.added_chars(action) {
             Some(added) => self.allow_insertion(added),
             None => true,
         }
@@ -250,42 +189,70 @@ impl TextEditor {
         fits
     }
 
-    fn added_chars(&self, cmd: &Cmd) -> Option<usize> {
-        match cmd {
-            Cmd::Type('\t') => {
-                let text = self.text();
-                let column = text
+    fn added_chars(&self, action: &EditAction) -> Option<usize> {
+        match action {
+            EditAction::Type('\t') => {
+                let (row, col) = self.widget.cursor();
+                let column = self.widget.lines()[row]
                     .chars()
-                    .take(
-                        self.cursor_index_hint
-                            .unwrap_or_else(|| text.chars().count()),
-                    )
+                    .take(col)
                     .fold(0, |column, ch| {
-                        if ch == '\n' {
-                            0
-                        } else {
-                            column + unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)
-                        }
+                        column + unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)
                     });
                 Some(4 - column % 4)
             }
-            Cmd::Type(_) | Cmd::Custom(TEXTAREA_CMD_NEWLINE) => Some(1),
+            EditAction::Type(_) | EditAction::Newline => Some(1),
             _ => None,
         }
     }
 
-    /// Applies one edit and keeps the cursor hints in step. A refused insertion changes nothing.
+    /// Moves the cursor: `Visual` when it moved, else `NoChange`.
+    fn step(&mut self, to: CursorMove) -> CmdResult {
+        let before = self.widget.cursor();
+        self.widget.move_cursor(to);
+        if self.widget.cursor() == before {
+            CmdResult::NoChange
+        } else {
+            CmdResult::Visual
+        }
+    }
+
+    /// Applies one edit. A refused insertion changes nothing.
     pub(crate) fn edit(&mut self, action: &EditAction) -> CmdResult {
         if !self.admits(action) {
             return CmdResult::NoChange;
         }
-        let previous_text = self.text();
-        let result = self.perform(action.command());
-        self.update_cursor_hint(action, &previous_text);
-        if matches!(result, CmdResult::Changed(_)) {
-            self.recount_lines();
+        let changed = match action {
+            EditAction::Move(Direction::Up) => return self.step(CursorMove::Up),
+            EditAction::Move(Direction::Down) => return self.step(CursorMove::Down),
+            EditAction::Move(Direction::Left) => return self.step(CursorMove::Back),
+            EditAction::Move(Direction::Right) => return self.step(CursorMove::Forward),
+            EditAction::GoTo(Position::Begin) => return self.step(CursorMove::Head),
+            EditAction::GoTo(Position::End) => return self.step(CursorMove::End),
+            EditAction::MoveWordBack => return self.step(CursorMove::WordBack),
+            EditAction::MoveWordForward => return self.step(CursorMove::WordForward),
+            EditAction::GoTo(Position::At(_)) => return CmdResult::NoChange,
+            EditAction::Type('\t') => self.widget.insert_tab(),
+            EditAction::Type(ch) => {
+                self.widget.insert_char(*ch);
+                true
+            }
+            EditAction::Newline => {
+                self.widget.insert_newline();
+                true
+            }
+            EditAction::Delete => self.widget.delete_char(),
+            EditAction::Cancel => self.widget.delete_next_char(),
+            EditAction::DelLineByEnd => self.widget.delete_line_by_end(),
+            EditAction::DelLineByHead => self.widget.delete_line_by_head(),
+            EditAction::DelWord => self.widget.delete_word(),
+            EditAction::DelNextWord => self.widget.delete_next_word(),
+        };
+        if !changed {
+            return CmdResult::NoChange;
         }
-        result
+        self.limit_error = !input_fits(&self.text());
+        CmdResult::Changed(State::None)
     }
 
     /// Applies the edit a key stands for; any other key changes nothing.
@@ -299,73 +266,44 @@ impl TextEditor {
     /// Inserts pasted text after cleaning it of terminal escapes. Returns the text inserted, or
     /// `None` when it would pass the input limit and nothing was inserted.
     pub(crate) fn paste(&mut self, text: &str) -> Option<String> {
-        let sanitized = sanitize_terminal_text(text);
+        // Terminals send a pasted line break as `\r`, which the sanitizer would drop.
+        let sanitized = sanitize_terminal_text(&text.replace("\r\n", "\n").replace('\r', "\n"));
         if !self.allow_insertion(sanitized.chars().count()) {
             return None;
         }
-        let previous_text = self.text();
-        self.component.paste(&sanitized);
-        self.update_cursor_hint_after_paste(&previous_text, &sanitized);
-        self.recount_lines();
+        self.widget.insert_str(&sanitized);
         Some(sanitized)
     }
 
     /// Switches to `theme`; the text and cursor are kept.
     pub(crate) fn set_theme(&mut self, theme: UiTheme) {
-        self.theme = theme.clone();
-        self.component.attr(
-            Attribute::Borders,
-            AttrValue::Borders(
-                Borders::default()
-                    .sides(BorderSides::NONE)
-                    .color(theme.accent),
-            ),
-        );
-        self.component
-            .attr(Attribute::Style, AttrValue::Style(theme.primary_bold));
-        self.component.attr(
-            Attribute::Custom(TEXTAREA_CURSOR_STYLE),
-            AttrValue::Style(Self::cursor_style(&theme, self.cursor_visible)),
-        );
-        self.component.attr(
-            Attribute::Custom(TEXTAREA_CURSOR_LINE_STYLE),
-            AttrValue::Style(theme.secondary),
-        );
+        self.widget.set_style(theme.primary_bold);
+        // The cursor's line looks like the rest; the cursor alone marks it.
+        self.widget.set_cursor_line_style(theme.primary_bold);
+        self.theme = theme;
     }
 
     /// Whether the editor has the keyboard; an editor without it draws no cursor.
     pub(crate) fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
-        self.component
-            .attr(Attribute::Focus, AttrValue::Flag(focused));
-    }
-
-    fn set_cursor_visible(&mut self, visible: bool) {
-        self.cursor_visible = visible;
-        self.component.attr(
-            Attribute::Custom(TEXTAREA_CURSOR_STYLE),
-            AttrValue::Style(Self::cursor_style(&self.theme, visible)),
-        );
     }
 
     /// The blink is a pure function of clock time, so drawing more often does not change it.
     pub(crate) fn blink(&mut self) {
         let elapsed = (self.clock)().saturating_duration_since(self.blink_origin);
-        let visible = (elapsed.as_millis() / BLINK_PERIOD.as_millis()).is_multiple_of(2);
-        if visible != self.cursor_visible {
-            self.set_cursor_visible(visible);
-        }
+        self.cursor_visible = (elapsed.as_millis() / BLINK_PERIOD.as_millis()).is_multiple_of(2);
     }
 
     /// Shows the cursor and restarts its blink, as after a picker selection.
     pub(crate) fn reset_cursor(&mut self) {
         self.blink_origin = (self.clock)();
-        self.set_cursor_visible(true);
+        self.cursor_visible = true;
     }
 
     /// Draws the text in `area`, with no chrome and no error line.
     pub(crate) fn draw(&mut self, frame: &mut Frame, area: Rect) {
-        self.component.view(frame, area);
+        self.widget.set_cursor_style(self.cursor_style());
+        frame.render_widget(&self.widget, area);
     }
 }
 
@@ -390,30 +328,27 @@ impl Component for TextEditor {
     }
 
     fn query<'a>(&'a self, attr: Attribute) -> Option<QueryResult<'a>> {
-        self.component.query(attr)
+        (attr == Attribute::Focus).then(|| QueryResult::Owned(AttrValue::Flag(self.focused)))
     }
 
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
-        if let (Attribute::Focus, AttrValue::Flag(focused)) = (&attr, &value) {
-            self.focused = *focused;
+        if let (Attribute::Focus, AttrValue::Flag(focused)) = (attr, value) {
+            self.focused = focused;
         }
-        self.component.attr(attr, value);
     }
 
     fn state(&self) -> State {
-        self.component.state()
+        State::Vec(
+            self.widget
+                .lines()
+                .iter()
+                .map(|line| StateValue::String(line.clone()))
+                .collect(),
+        )
     }
 
-    fn perform(&mut self, cmd: Cmd) -> CmdResult {
-        if let Some(added) = self.added_chars(&cmd)
-            && !self.allow_insertion(added)
-        {
-            return CmdResult::NoChange;
-        }
-        let result = self.component.perform(cmd);
-        if matches!(result, CmdResult::Changed(_)) {
-            self.limit_error = !input_fits(&self.text());
-        }
-        result
+    /// All editing goes through [`TextEditor::edit`].
+    fn perform(&mut self, _cmd: Cmd) -> CmdResult {
+        CmdResult::NoChange
     }
 }

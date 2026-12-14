@@ -46,7 +46,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
 tuirealm = "4"
-tui-realm-textarea = "4"
+tui-textarea-2 = "0.10"
 unicode-width = "0.2"
 libc = "0.2"
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "process-group", "kill-on-drop"] }

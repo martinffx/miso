@@ -15,14 +15,8 @@ fn theme_selection_updates_live_component_styles() {
     terminal
         .draw(|frame| model.app.view(&Id::Composer, frame, frame.area()))
         .unwrap();
-    let composer_borders = model
-        .app
-        .query(&Id::Composer, Attribute::Borders)
-        .unwrap()
-        .unwrap()
-        .as_ref()
-        .unwrap_borders();
-    assert_eq!(composer_borders.color, model.theme().accent);
+    let drawn = terminal.backend().buffer();
+    assert_eq!(drawn[(0, 0)].fg, model.theme().secondary.fg.unwrap());
 
     // The mounted Status Bar ("  " then the model, accent) and Mode Line ("  ⏵⏵ code mode", accent)
     // carry the new theme's colours; column 2 is the first drawn cell after the indent.

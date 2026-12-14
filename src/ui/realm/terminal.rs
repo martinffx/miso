@@ -4,7 +4,8 @@ use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::crossterm::cursor::{MoveTo, position as cursor_position};
 use ratatui::crossterm::event::{
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::style::Print;
 use ratatui::crossterm::terminal::{self, Clear, ClearType, supports_keyboard_enhancement};
@@ -172,6 +173,8 @@ impl RealmTerminal {
             },
         )?;
         terminal::enable_raw_mode()?;
+        // A paste arrives as one `Event::Paste`, not as keys (its line breaks would be Enter).
+        ratatui::crossterm::execute!(terminal.backend_mut(), EnableBracketedPaste)?;
         let kbd_enhanced = Self::keyboard_enhancement_supported();
         if kbd_enhanced {
             let _ = ratatui::crossterm::execute!(
@@ -438,7 +441,8 @@ impl MisoTerminal for RealmTerminal {
 }
 
 /// Gives the shell its terminal modes back, whatever state the UI was in: optionally leaves the
-/// alternate screen and pops the keyboard-enhancement flags, then shows the cursor and disables
+/// alternate screen and pops the keyboard-enhancement flags, then turns off bracketed paste,
+/// shows the cursor and disables
 /// raw mode. Every step is attempted; the first error is returned. It touches no `RealmTerminal`
 /// state, so a signal handler can call it too.
 pub fn restore_terminal_modes(
@@ -456,9 +460,10 @@ pub fn restore_terminal_modes(
     } else {
         Ok(())
     };
+    let paste = ratatui::crossterm::execute!(out, DisableBracketedPaste);
     let cursor = ratatui::crossterm::execute!(out, ratatui::crossterm::cursor::Show);
     let raw_mode = terminal::disable_raw_mode();
-    alternate.and(keyboard).and(cursor).and(raw_mode)
+    alternate.and(keyboard).and(paste).and(cursor).and(raw_mode)
 }
 
 impl Drop for RealmTerminal {

@@ -28,7 +28,7 @@ fn multi_line_user_turns_retain_consistent_indentation() {
 
     let lines = render_blocks_to_lines(&blocks, &default_theme(), 12, Verbosity::Verbose);
 
-    assert_eq!(line_texts(&lines), ["> first     ", "> second    "]);
+    assert_eq!(line_texts(&lines), ["> first     ", "  second    "]);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn wrapped_session_text_reserves_a_right_margin_before_wrapping() {
         10,
         Verbosity::Verbose,
     );
-    assert_eq!(line_texts(&user_lines), ["> 1234567 ", "> 89      "]);
+    assert_eq!(line_texts(&user_lines), ["> 1234567 ", "  89      "]);
 
     let answer_lines = render_blocks_to_lines(
         &RenderedBlocks {
@@ -75,7 +75,7 @@ fn wrapped_session_text_uses_terminal_display_width() {
         Verbosity::Verbose,
     );
 
-    assert_eq!(line_texts(&lines), ["> ab界c ", "> d     "]);
+    assert_eq!(line_texts(&lines), ["> ab界c ", "  d     "]);
 }
 
 #[test]

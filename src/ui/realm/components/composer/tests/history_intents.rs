@@ -262,3 +262,33 @@ fn history_is_not_recalled_by_a_locked_composer() {
     assert_eq!(composer.on(&key(Key::Down)), None);
     assert_eq!(draft(&composer), "");
 }
+
+#[test]
+fn up_on_a_lower_wrapped_row_moves_the_cursor_before_it_recalls() {
+    let mut composer = Composer::detached();
+    remember(&composer, "earlier");
+    let long = "alpha bravo charlie delta echo foxtrot golf hotel";
+    composer.store.borrow_mut().edit(long, long.chars().count());
+    // Wrapped at 22 columns, the cursor at the end sits on a lower visual row.
+    render_composer_buffer(&mut composer, 22, 8);
+
+    composer.on(&key(Key::Up));
+    assert_eq!(
+        draft(&composer),
+        long,
+        "the first Up steps up a wrapped row"
+    );
+    assert!(cursor(&composer) < long.chars().count());
+
+    for _ in 0..8 {
+        composer.on(&key(Key::Up));
+        if draft(&composer) != long {
+            break;
+        }
+    }
+    assert_eq!(
+        draft(&composer),
+        "earlier",
+        "at the top row Up recalls history"
+    );
+}

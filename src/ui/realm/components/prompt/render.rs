@@ -213,14 +213,28 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     /// strip, spacers, the whole body, every option with its gaps, the note editor if open, and
     /// the footer. The caller caps it to
     /// the room it has.
-    /// Rows the open note editor takes: one per line of the note, at least one, at most
-    /// [`MAX_NOTE_ROWS`]; none when it is closed.
-    fn note_rows(&self) -> u16 {
+    /// The label before the open note editor, `note: ` by default.
+    fn editor_label_text(&self) -> String {
+        format!(
+            "{}: ",
+            sanitize_terminal_text(self.editor_label.as_deref().unwrap_or("note"))
+        )
+    }
+
+    /// Columns the open note editor gets in a row `inner_width` wide, after the indent and label.
+    fn note_width(&self, inner_width: u16) -> u16 {
+        let label = self.editor_label_text().chars().count() as u16;
+        inner_width.saturating_sub(DETAIL_INDENT.len() as u16 + label)
+    }
+
+    /// Rows the open note editor takes in a row `inner_width` wide: the note wrapped, at least
+    /// one, at most [`MAX_NOTE_ROWS`]; none when it is closed.
+    fn note_rows(&mut self, inner_width: u16) -> u16 {
         if !self.editing {
             return 0;
         }
-        let lines = self.editor.line_count();
-        u16::try_from(lines.clamp(1, usize::from(MAX_NOTE_ROWS))).unwrap_or(MAX_NOTE_ROWS)
+        let width = self.note_width(inner_width);
+        self.editor.rows(width).min(MAX_NOTE_ROWS)
     }
 
     /// The error hung under the open editor, wrapped like a description.
@@ -231,10 +245,10 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         }
     }
 
-    pub(crate) fn desired_height(&self, width: u16) -> u16 {
+    pub(crate) fn desired_height(&mut self, width: u16) -> u16 {
         let inner = width.saturating_sub(2 * PANEL_PADDING).max(1);
         let rows = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
-        let editor = self.note_rows();
+        let editor = self.note_rows(inner);
         // Two borders, strip, three spacers and the footer.
         7u16.saturating_add(self.banner_height())
             .saturating_add(rows(self.body_lines(inner).0.len()))
@@ -279,7 +293,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let strip_height = take(1);
         let footer_height = take(1);
         let banner_height = take(self.banner_height());
-        let editor_height = take(self.note_rows());
+        let editor_height = take(self.note_rows(inner.width));
         let rows = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
         let error_lines = self.error_lines(inner.width);
         let error_height = if editor_height > 0 {
@@ -344,10 +358,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             frame.render_widget(Paragraph::new(lines[..head].to_vec()), row(rows(head)));
             let editor = row(editor_height);
             let indent = DETAIL_INDENT.len() as u16;
-            let label_text = format!(
-                "{}: ",
-                sanitize_terminal_text(self.editor_label.as_deref().unwrap_or("note"))
-            );
+            let label_text = self.editor_label_text();
             let label = label_text.chars().count() as u16;
             if editor.width > indent + label {
                 frame.render_widget(
