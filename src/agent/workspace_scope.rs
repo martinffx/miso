@@ -99,8 +99,7 @@ impl WorkspaceScope {
     }
 
     /// True when any argument of any segment is a path outside the scope. The program word is
-    /// exempt: rules already match it literally (Yolo Mode consults no rule; see
-    /// `leaves_workspace_or_program`). With `reading_only`, paths inside a read-only root count as
+    /// exempt: rules already match it literally (see `program_leaves_workspace`). With `reading_only`, paths inside a read-only root count as
     /// inside too; the caller passes it only for commands that cannot write.
     pub(crate) fn leaves_workspace(&self, segments: &[Segment], reading_only: bool) -> bool {
         segments
@@ -109,21 +108,17 @@ impl WorkspaceScope {
             .any(|word| self.is_outside(word, reading_only))
     }
 
-    /// Like `leaves_workspace`, but each segment's program word is checked too, with the same
-    /// rule and never as a read-only root path. For Yolo Mode, where no rule vets the program.
-    pub(crate) fn leaves_workspace_or_program(
-        &self,
-        segments: &[Segment],
-        reading_only: bool,
-    ) -> bool {
-        self.leaves_workspace(segments, reading_only)
-            || segments
-                .iter()
-                .filter_map(|segment| segment.words.first())
-                .any(|word| self.is_outside(word, false))
+    /// True when some segment's program word is a path outside the scope. Checked with the same
+    /// rule as arguments and never as a read-only root path. Under Yolo Mode such a command goes
+    /// through the Permission Rules and may prompt.
+    pub(crate) fn program_leaves_workspace(&self, segments: &[Segment]) -> bool {
+        segments
+            .iter()
+            .filter_map(|segment| segment.words.first())
+            .any(|word| self.is_outside(word, false))
     }
 
-    // review-decision: flag values (`--x=/etc/y`, `-f/etc/y`) and interpreter scripts (`sh -c '…'`) are not inspected as paths — this is a lexical filter, not a sandbox (ADR-0005). Under Yolo Mode they run unprompted; the user accepted this and ADR-0016 records it as a limitation. Reconsider if Yolo Mode is meant to be a security boundary.
+    // review-decision: flag values (`--x=/etc/y`, `-f/etc/y`) and interpreter scripts (`sh -c '…'`) are not inspected as paths — this is a lexical filter, not a sandbox (ADR-0005). Under Yolo Mode they run unprompted; the user accepted this and ADR-0017 records it as a limitation. Reconsider if Yolo Mode is meant to be a security boundary.
     fn is_outside(&self, word: &str, reading_only: bool) -> bool {
         if !(word.contains('/') || word == "..") {
             return false;
@@ -208,13 +203,15 @@ mod tests {
     }
 
     #[test]
-    fn the_program_word_is_checked_only_on_request() {
+    fn the_program_word_is_checked_by_its_own_method() {
         let scope = WorkspaceScope::for_tests();
         let outside = [seg(&["/usr/bin/git", "status"])];
         assert!(!scope.leaves_workspace(&outside, false));
-        assert!(scope.leaves_workspace_or_program(&outside, false));
-        assert!(scope.leaves_workspace_or_program(&[seg(&["../x/run"])], false));
-        assert!(!scope.leaves_workspace_or_program(&[seg(&["./a.sh"]), seg(&["cargo"])], false));
+        assert!(scope.program_leaves_workspace(&outside));
+        assert!(scope.program_leaves_workspace(&[seg(&["ls"]), seg(&["../x/run"])]));
+        assert!(
+            !scope.program_leaves_workspace(&[seg(&["./a.sh", "/etc/passwd"]), seg(&["cargo"])])
+        );
     }
 
     #[test]

@@ -537,7 +537,7 @@ fn refusal_messages_name_the_reason() {
     );
     assert_eq!(
         RefusalReason::OutsideWorkspace.message(),
-        "Yolo Mode refused this command: it reaches outside the workspace. Do not work around this; if the task needs it, tell the user."
+        "Yolo Mode refused this command: it reaches outside the workspace. Work within the workspace; if the task needs something outside it, tell the user."
     );
 }
 
@@ -669,12 +669,11 @@ fn only_file_reading_defaults_may_touch_a_read_only_workspace() {
 }
 
 #[test]
-fn yolo_checks_the_program_word_against_the_workspace() {
+fn yolo_sends_a_program_path_outside_the_workspace_through_the_rules() {
     let permissions = yolo_permissions();
     for command in ["/usr/bin/git status", "../other/deploy.sh"] {
-        assert_eq!(
-            permissions.evaluate(command),
-            Verdict::Refused(RefusalReason::OutsideWorkspace),
+        assert!(
+            matches!(permissions.evaluate(command), Verdict::Prompt { .. }),
             "{command}"
         );
     }
@@ -685,10 +684,21 @@ fn yolo_checks_the_program_word_against_the_workspace() {
             "{command}"
         );
     }
+
+    let (permissions, writer) = for_tests(ShellRules::default(), ShellRules::default());
+    writer.sync(&session_with(&["/usr/bin/git *"], true));
+    assert_eq!(
+        permissions.evaluate("/usr/bin/git status"),
+        Verdict::Permitted
+    );
+    assert!(matches!(
+        permissions.evaluate("/usr/bin/git status | ../x/run"),
+        Verdict::Prompt { .. }
+    ));
 }
 
 #[test]
-fn yolo_with_a_read_only_root_allows_only_file_reading() {
+fn yolo_with_a_read_only_root_allows_only_file_reading_and_prompts_for_its_programs() {
     let workspace = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();
     let other_path = std::fs::canonicalize(other.path()).unwrap();
@@ -708,15 +718,16 @@ fn yolo_with_a_read_only_root_allows_only_file_reading() {
         permissions.evaluate(&format!("cat {root}/f")),
         Verdict::Permitted
     );
-    for command in [
-        format!("rm {root}/f"),
-        format!("touch {root}/f"),
-        format!("{root}/bin/tool"),
-    ] {
+    for command in [format!("rm {root}/f"), format!("touch {root}/f")] {
         assert_eq!(
             permissions.evaluate(&command),
             Verdict::Refused(RefusalReason::OutsideWorkspace),
             "{command}"
         );
     }
+    // A read root never excuses a program word: it goes through the rules and prompts.
+    assert!(matches!(
+        permissions.evaluate(&format!("{root}/bin/tool")),
+        Verdict::Prompt { .. }
+    ));
 }

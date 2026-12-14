@@ -18,15 +18,18 @@ prompt.
 
 1. **Yolo Mode refuses instead of prompting.** With it on, `ShellPermissions::evaluate` returns
    `Verdict::Refused(RefusalReason)` for a command it cannot read or that leaves the workspace, and
-   `Permitted` for everything else. A refusal creates no approval item: the model gets a
-   `yolo_refused` tool failure naming the reason. For an outside-workspace refusal the model is
-   told not to work around it and to tell the user; for an unreadable command it is told to
-   rewrite it as plain commands without reaching outside the workspace.
+   `Permitted` for everything else, with one exception (decision 2). A refusal creates no approval
+   item: the model gets a `yolo_refused` tool failure naming the reason. For an outside-workspace
+   refusal the model is told to work within the workspace and, if the task needs something outside
+   it, to tell the user; for an unreadable command it is told to rewrite it as plain commands
+   without reaching outside the workspace.
 
 2. **The guard and the lexer stay.** The ADR-0005 workspace-boundary guard still runs first, and
-   anything the lexer cannot read still fails closed, which under Yolo Mode means a refusal. Under
-   Yolo Mode no rule vets the program word, so the guard also checks it with the same rule as
-   arguments (`/usr/bin/git`, `../other/deploy.sh` are refused). Yolo
+   anything the lexer cannot read still fails closed, which under Yolo Mode means a refusal. Yolo
+   Mode skips the rules, so nothing would vet a program word that is a path outside the workspace
+   (`/usr/bin/git`, `../other/deploy.sh`). Such a command is not refused: it goes through the
+   Permission Rules exactly as with Yolo Mode off, and is permitted if every segment matches a
+   rule, otherwise it prompts. This is the only prompt under Yolo Mode. Yolo
    Mode trusts an aligned model to write plain commands (ADR-0005's stance); it is not a sandbox
    and permitted calls run unsandboxed with full authority (ADR-0001).
 
@@ -55,7 +58,7 @@ unreadable commands under yolo (stalls unattended runs).
 
 ## Consequences
 
-An unattended run never stalls on a shell prompt, and the command the model must rewrite is
+An unattended run does not stall on a shell prompt except for a program path outside the workspace that no rule matches, and the command the model must rewrite is
 named in the failure. The user accepts that every readable, in-workspace command runs without
 being shown, and that resuming a Session restores that authority without asking again.
 

@@ -91,6 +91,7 @@
   - unreadable → yolo ? `Refused(Unreadable)` : `Prompt { offer: [] }`
   - leaves workspace → yolo ? `Refused(OutsideWorkspace)` : `Prompt { offer: [] }`
   - otherwise → yolo ? `Permitted` : today's rule match.
+  - A program word that is a path outside the workspace skips the yolo `Permitted`: it goes through the rules and may prompt.
 - **Effect (edge):** `ShellTool` maps `Refused` to
   `ToolError::failure("yolo_refused", message)` before calling the gate, so no approval item is
   created and nothing is shown to the user beyond the failed Tool Item.
@@ -129,7 +130,7 @@
 - Tool failure contract: code `yolo_refused`; message
   `"Yolo Mode refused this command: it could not be read. Rewrite it as plain commands, without
   reaching outside the workspace."` or `"Yolo Mode refused this command: it reaches outside the
-  workspace. Do not work around this; if the task needs it, tell the user."`
+  workspace. Work within the workspace; if the task needs something outside it, tell the user."`
 - CLI: `miso --yolo [-c | -r <id>]`.
 - Slash: `/yolo` takes no arguments (`BuiltinTakesNoArguments` otherwise).
 
