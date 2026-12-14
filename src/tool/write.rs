@@ -293,7 +293,7 @@ mod tests {
 
     fn refused(error: ToolError) -> bool {
         matches!(&error, ToolError::Failure { code, message }
-            if code == "protected_path" && message.contains("Protected Path") && message.contains("unsandboxed"))
+            if code == "protected_path" && message.contains("Protected Path") && message.contains("use the shell tool (set `unsandboxed` with a reason when a sandbox is active)"))
     }
 
     #[tokio::test]
@@ -313,6 +313,19 @@ mod tests {
         }
         assert!(!workspace.path().join(".git/hooks/pre-commit").exists());
         assert!(!workspace.path().join(".miso").exists());
+    }
+
+    #[tokio::test]
+    async fn a_differently_cased_protected_name_is_refused_with_none_present() {
+        let workspace = tempdir().unwrap();
+
+        for path in [".MISO/agents/x.md", ".GIT/hooks/x", ".Miso"] {
+            let error = call(workspace.path(), json!({"path": path, "content": "x"}))
+                .await
+                .unwrap_err();
+            assert!(refused(error), "{path}");
+        }
+        assert_eq!(fs::read_dir(workspace.path()).unwrap().count(), 0);
     }
 
     #[cfg(unix)]

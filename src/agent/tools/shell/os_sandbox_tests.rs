@@ -372,3 +372,70 @@ async fn a_root_with_regex_metacharacters_still_protects_its_git_dir() {
     let (code, _, err) = rig.run("echo x > normal.txt").await;
     assert_eq!(code, 0, "{err}");
 }
+
+/// A git repo at `<holder>/ws/repo` under /tmp (a write root), and a Rig over it.
+fn repo_under_tmp_rig() -> (tempfile::TempDir, Rig) {
+    let holder = tempfile::Builder::new()
+        .prefix("mw")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let repo = holder.path().canonicalize().unwrap().join("ws/repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    test_git::git(&repo, &["init", "-q"]);
+    (holder, Rig::new(Some(repo), &[]))
+}
+
+#[tokio::test]
+async fn the_workspace_root_cannot_be_renamed_to_expose_its_git_dir() {
+    if !enabled() {
+        return;
+    }
+    let (_base, rig) = repo_rig(&[]);
+    let dest = tempfile::Builder::new()
+        .prefix("mx")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let moved = dest.path().canonicalize().unwrap().join("x");
+    let command = format!(
+        "mv '{}' '{}'; echo h > '{}/.git/hooks/h'",
+        rig.root.display(),
+        moved.display(),
+        moved.display()
+    );
+    let (_, _, _) = rig.run(&command).await;
+    // On Linux the root is a mount point, so `mv` falls back to a copy and the real `.git` stays
+    // read-only; Seatbelt refuses the rename itself.
+    #[cfg(target_os = "macos")]
+    {
+        assert!(rig.root.join(".git").is_dir(), "the root was renamed");
+        assert!(!moved.exists(), "the root escaped to {}", moved.display());
+    }
+    assert!(!rig.root.join(".git/hooks/h").exists());
+}
+
+#[tokio::test]
+async fn a_parent_of_the_workspace_root_cannot_be_renamed_to_expose_its_git_dir() {
+    if !enabled() {
+        return;
+    }
+    let (holder, rig) = repo_under_tmp_rig();
+    let holder = holder.path().canonicalize().unwrap();
+    let command = format!(
+        "mv '{0}/ws' '{0}/ws2'; echo h > '{0}/ws2/repo/.git/hooks/h'",
+        holder.display()
+    );
+    let (_, _, _) = rig.run(&command).await;
+    #[cfg(target_os = "macos")]
+    {
+        assert!(
+            holder.join("ws/repo/.git").is_dir(),
+            "the parent was renamed"
+        );
+        assert!(!holder.join("ws2").exists());
+    }
+    assert!(!holder.join("ws/repo/.git/hooks/h").exists());
+    assert!(
+        !holder.join("ws2/repo/.git/hooks/h").exists(),
+        "a hook was planted"
+    );
+}

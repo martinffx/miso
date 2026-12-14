@@ -93,3 +93,9 @@ _Superseded by the user's Protected Paths decision below: every git write needs 
 - **Answer (user):** No open gap blocks the PR; `miso-jrn2.11`–`.14` stay follow-ups, and `.14` follows Codex (a seccomp filter blocking unix-socket connect/bind, which also closes `.11`). In this PR, the workspace `.git` (dir or `gitdir:` file and its target), the git common dir and `.miso/` are Protected Paths: read-only for sandboxed Shell Calls on both backends, with a missing `.miso/` blocked too (on Linux an empty `.miso/` may appear), and the write/edit tools refuse them. Every git write then needs an Unsandboxed Request; this replaces US-6 and the T0/US-6 entry above.
 - **Why:** a writable `.git` or `.miso/` lets a sandboxed command plant hooks, git config or agent definitions that later run with full authority; Codex protects `.git` and `.codex` the same way.
 - **Source:** user, during the grill after batch 3
+
+## T10 review: root rename, ro-bind-try, case and refusal wording
+
+- **Answer:** Seatbelt denies `file-write-unlink` on the Workspace Root and every ancestor of a Protected Path (as Codex's root anchor denies do), so renaming the root no longer escapes the protection. bwrap binds Protected Paths with `--ro-bind-try`. The file tools compare the first component under the root case-insensitively, so `.MISO` can't create `.miso` on a case-insensitive volume. The refusal says to use the shell tool, setting `unsandboxed` when a sandbox is active. ADR-0017 drops the false `.GIT` claim (Seatbelt matching is case-insensitive on APFS) and notes the empty `.miso` a missing one leaves on Linux, which hides a later real one until the root restarts.
+- **Why:** the T10 review reproduced a hook planted via `mv <root> x`; a missing `--ro-bind` source aborts every sandboxed call.
+- **Source:** T10 gate

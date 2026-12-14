@@ -465,6 +465,19 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_edit_under_a_differently_cased_protected_name_is_refused() {
+        let workspace = tempdir().unwrap();
+
+        for path in [".MISO/agents/x.md", ".GIT/hooks/x"] {
+            let error = call(workspace.path(), args(path)).await.unwrap_err();
+            assert!(
+                matches!(&error, ToolError::Failure { code, .. } if code == "protected_path"),
+                "{path}: {error:?}"
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn an_edit_through_a_symlink_into_the_git_dir_is_refused() {

@@ -125,7 +125,7 @@
 New module `src/agent/tools/sandbox/`. It is a functional core plus one probe.
 - `policy.rs` (pure). `SandboxPolicy { write_roots, secrets: [(path, File|Dir)], runtime_dir, protected }`. It is built per Session from:
   - the Workspace Root, temp dirs and cache dirs
-  - `ProtectedPaths::of(root)` (read from the filesystem once): `<root>/.git` when present, its `gitdir:` target and common dir (`commondir` file), and `<root>/.miso`, present or not. The `write` and `edit` tools (`WorkspaceResolver::resolve_for_mutation`) share it
+  - `ProtectedPaths::of(root)` (read from the filesystem once): `<root>/.git` when present, its `gitdir:` target and common dir (`commondir` file), and `<root>/.miso`, present or not. The sandbox computes them once per root; the `write` and `edit` tools (`WorkspaceResolver::resolve_for_mutation`) share the type but re-read them on every call, and also refuse a first component `.git` or `.miso` in any case
   - the built-in secret list and the Miso auth path
   - the Client's HOME, TMPDIR and XDG_RUNTIME_DIR
 
@@ -134,6 +134,7 @@ New module `src/agent/tools/sandbox/`. It is a functional core plus one probe.
   - `(deny default)`, plus the spike's allow-list
   - `(allow file-write* (subpath …))` for the write roots, `/dev/null|stdout|stderr|tty|zero` and `/dev/fd/*`
   - `(deny file-write* (regex …))` after it, one regex-escaped `^path(/.*)?$` per Protected Path, so create, rename and write under them fail
+  - `(deny file-write-unlink (require-all (literal …) (vnode-type DIRECTORY)))` for the Workspace Root and each ancestor of a Protected Path, so the root can't be renamed away
   - loopback only: `(allow network-bind network-inbound (local ip "localhost:*"))` and `(allow network-outbound (remote ip "localhost:*"))`
   - `(deny file-read* file-write* …)` for the secrets, placed last
 
@@ -141,7 +142,7 @@ New module `src/agent/tools/sandbox/`. It is a functional core plus one probe.
 - `bwrap.rs` (pure). Policy → `bwrap`:
   - `--ro-bind / / --dev /dev --proc /proc`
   - `--bind r r` for each write root
-  - after the binds and before the masks: `--ro-bind p p` for each present Protected Path, and `--perms 555 --tmpfs p --remount-ro p` for a missing `.miso`
+  - after the binds and before the masks: `--ro-bind-try p p` for each present Protected Path, and `--perms 555 --tmpfs p --remount-ro p` for a missing `.miso`
   - masks placed after the binds: `--tmpfs` for a secret dir, `--ro-bind /dev/null <file>` for a secret file, and `--tmpfs $XDG_RUNTIME_DIR`
   - `--new-session --unshare-net --unshare-pid --die-with-parent --chdir <root> -- $SHELL -c cmd`; loopback stays up
 - `probe.rs` (IO, once per daemon process). Runs the backend's real argv with `true` and returns `Availability { Seatbelt | Bubblewrap | Unavailable(reason) }`. With `MISO_REQUIRE_SANDBOX=1`, Unavailable is a startup error; this is for tests and CI.

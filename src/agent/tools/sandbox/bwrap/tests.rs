@@ -59,10 +59,10 @@ fn builds_the_golden_argv() {
             "--bind-try",
             "/home/u/.cargo/.package-cache",
             "/home/u/.cargo/.package-cache",
-            "--ro-bind",
+            "--ro-bind-try",
             "/work/repo/.git",
             "/work/repo/.git",
-            "--ro-bind",
+            "--ro-bind-try",
             "/main/.git",
             "/main/.git",
             "--perms",
@@ -159,7 +159,7 @@ fn protected_paths_are_bound_read_only_after_every_bind_and_before_every_mask() 
     ));
 
     let last_bind = args.iter().rposition(|arg| arg == "--bind-try").unwrap();
-    let ro_git = position(&args, &["--ro-bind", "/r/.git", "/r/.git"]);
+    let ro_git = position(&args, &["--ro-bind-try", "/r/.git", "/r/.git"]);
     let empty_miso = position(&args, &["--tmpfs", "/r/.miso"]);
     let first_mask = position(&args, &["--tmpfs", "/h/.ssh"]);
     assert!(last_bind < ro_git && ro_git < empty_miso && empty_miso < first_mask);
