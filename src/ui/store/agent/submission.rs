@@ -46,11 +46,33 @@ impl AgentStore {
     /// Sends `text` to the Agent unchanged and records the submission as awaiting its answer.
     /// None when the Agent is gone: nothing is awaited, and the link says so.
     pub(crate) fn submit(&mut self, text: String, source: SubmissionSource) -> Option<Uuid> {
-        let id = Uuid::new_v4();
-        self.dispatch(Action::SubmitComposer {
-            submission_id: id,
+        self.submit_action(source, |submission_id| Action::SubmitComposer {
+            submission_id,
             text,
-        });
+        })
+    }
+
+    /// Sends the Shell Draft `command` to the Agent to run as a User Shell Call, unchanged and
+    /// with no local built-in or quit handling, and records the submission as awaiting its
+    /// answer. None when the Agent is gone: nothing is awaited, and the link says so.
+    pub(crate) fn submit_shell(&mut self, command: String) -> Option<Uuid> {
+        let source = SubmissionSource::Composer {
+            draft: command.clone(),
+            kind: DraftKind::Shell,
+        };
+        self.submit_action(source, |submission_id| Action::SubmitShell {
+            submission_id,
+            command,
+        })
+    }
+
+    fn submit_action(
+        &mut self,
+        source: SubmissionSource,
+        action: impl FnOnce(Uuid) -> Action,
+    ) -> Option<Uuid> {
+        let id = Uuid::new_v4();
+        self.dispatch(action(id));
         if super::agent_error(&self.state).is_some() {
             return None;
         }
@@ -162,6 +184,36 @@ mod tests {
         );
         assert!(is_awaiting(store.state(), id));
         assert_eq!(awaiting(store.state()).map(|a| a.id), Some(id));
+    }
+
+    #[test]
+    fn submit_shell_sends_the_command_and_waits_as_a_shell_draft() {
+        let (mut store, mut rx, _fixture) = store();
+
+        let id = store.submit_shell("ls -la".into()).unwrap();
+
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Action::SubmitShell {
+                submission_id: id,
+                command: "ls -la".into()
+            }
+        );
+        let waiting = awaiting(store.state()).unwrap();
+        assert_eq!(waiting.id, id);
+        assert!(matches!(
+            &waiting.source,
+            SubmissionSource::Composer { draft, kind: DraftKind::Shell } if draft == "ls -la"
+        ));
+    }
+
+    #[test]
+    fn submit_shell_to_a_gone_agent_awaits_nothing() {
+        let (mut store, _rx, fixture) = store();
+        disconnect(&fixture.wire, &mut store);
+
+        assert!(store.submit_shell("ls".into()).is_none());
+        assert!(awaiting(store.state()).is_none());
     }
 
     #[test]

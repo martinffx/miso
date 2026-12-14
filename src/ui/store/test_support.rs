@@ -545,7 +545,8 @@ impl ActionReceiver {
     {
         let (id, session_id, action) = self.next_request()?;
         let submission = match &action {
-            crate::agent::protocol::Action::SubmitComposer { submission_id, .. } => {
+            crate::agent::protocol::Action::SubmitComposer { submission_id, .. }
+            | crate::agent::protocol::Action::SubmitShell { submission_id, .. } => {
                 Some(*submission_id)
             }
             _ => None,

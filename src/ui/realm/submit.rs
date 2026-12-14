@@ -4,6 +4,7 @@
 use crate::command::registry::{RecognizedSlash, SlashCommandId, recognize};
 use crate::ui::realm::components::activity::activity_props;
 use crate::ui::store::agent::{SubmissionSource, agent_gone, auto_approval, composer_free, yolo};
+use crate::ui::store::composer::DraftKind;
 use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnSummary, write_turn};
 use crate::ui::store::ui::{PickerRequest, UiAction, permissions_open};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
@@ -76,6 +77,21 @@ pub(crate) fn send_submission(
         ui.borrow_mut()
             .dispatch(UiAction::Turn(TurnAction::Hold(None)));
         write_turn(agent, ui, TurnSummary::Idle);
+    }
+    // A Shell Draft is a command, never a built-in or `/quit`: the text is the Agent's to run.
+    if matches!(
+        source,
+        SubmissionSource::Composer {
+            kind: DraftKind::Shell,
+            ..
+        }
+    ) {
+        let sent = agent.borrow_mut().submit_shell(text).is_some();
+        if sent {
+            ui.borrow_mut()
+                .dispatch(UiAction::Turn(TurnAction::Notice(None)));
+        }
+        return sent;
     }
     if let Some(local) = local_builtin(&text) {
         // The error the Agent left on its Session was dismissed with the rest of the display: it
@@ -198,6 +214,59 @@ mod tests {
         ));
         assert!(awaiting(stores.agent.borrow().state()).is_some());
         assert!(!stores.ui.borrow().select(quit));
+    }
+
+    fn send_shell(stores: &Stores, command: &str) -> bool {
+        send_submission(
+            &stores.agent,
+            &stores.ui,
+            &stores.turn,
+            &stores.composer,
+            command.to_string(),
+            SubmissionSource::Composer {
+                draft: command.into(),
+                kind: crate::ui::store::composer::DraftKind::Shell,
+            },
+        )
+    }
+
+    #[test]
+    fn a_shell_draft_is_sent_as_a_shell_command_whatever_it_says() {
+        for command in ["ls", "/quit", "/help", "/clear"] {
+            let (stores, mut rx) = stores();
+
+            assert!(send_shell(&stores, command), "{command}");
+
+            assert!(
+                matches!(
+                    rx.try_recv().unwrap(),
+                    Action::SubmitShell { command: sent, .. } if sent == command
+                ),
+                "{command}"
+            );
+            assert!(rx.try_recv().is_err(), "{command}");
+            assert!(
+                awaiting(stores.agent.borrow().state()).is_some(),
+                "{command}"
+            );
+            assert_eq!(stores.ui.borrow().select(picker_open), None, "{command}");
+            assert!(!stores.ui.borrow().select(quit), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_shell_draft_is_not_sent_while_a_submission_awaits_or_the_agent_is_gone() {
+        let (stores, mut rx) = stores();
+        assert!(send_shell(&stores, "ls"));
+        rx.try_recv().unwrap();
+
+        assert!(!send_shell(&stores, "pwd"));
+        assert!(rx.try_recv().is_err());
+
+        let (gone, _rx) = self::stores();
+        gone.disconnect();
+        assert!(!send_shell(&gone, "ls"));
+        assert!(awaiting(gone.agent.borrow().state()).is_none());
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::ui::realm::components::prompt::Clock;
 use crate::ui::store::agent::{
     ItemState, Owner, PromptHead, agent_error, agent_gone, awaiting, prompt_head, waiting_kind,
 };
+use crate::ui::store::composer::DraftKind;
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, TurnAction, TurnState, TurnSummary, selected_turn, write_turn,
 };
@@ -27,6 +28,8 @@ pub(crate) enum InterruptAction {
     CancelTurn(uuid::Uuid),
     DenyCalls(Vec<ItemId>),
     CancelWork,
+    /// Closes the open Shell Draft, keeping its text as a prompt draft.
+    CloseShellDraft,
     ClearDraft,
     ArmExit,
     Exit,
@@ -75,7 +78,8 @@ fn prompt_interrupt(head: Option<&PromptHead>, drawn: bool) -> Option<InterruptA
 }
 
 /// What `press` does, in order: the prompt on screen (a prompt not yet drawn acts like the
-/// Composer), active work, the draft, then the Exit Confirmation.
+/// Composer), an open Shell Draft (not while its submission awaits an answer: that is active
+/// work), active work, the draft, then the Exit Confirmation.
 pub(crate) fn interrupt_action(
     agent: &AgentStore,
     ui: &UiStore,
@@ -87,7 +91,11 @@ pub(crate) fn interrupt_action(
     if let Some(action) = prompt_interrupt(head.as_ref(), press.prompt_drawn) {
         return action;
     }
-    let has_active_work = awaiting(agent.state()).is_some()
+    let submission_awaits = awaiting(agent.state()).is_some();
+    if composer.draft_kind() == DraftKind::Shell && !submission_awaits {
+        return InterruptAction::CloseShellDraft;
+    }
+    let has_active_work = submission_awaits
         || agent
             .root()
             .is_some_and(|session| SessionTurn::of(session).summary.is_active())
@@ -189,6 +197,10 @@ impl Interrupter {
                 }
             }
             InterruptAction::CancelWork => self.cancel_work(),
+            InterruptAction::CloseShellDraft => {
+                self.composer.borrow_mut().close_shell();
+                self.ui.borrow_mut().dispatch(UiAction::DisarmExit);
+            }
             InterruptAction::ClearDraft => self.composer.borrow_mut().clear(),
             InterruptAction::ArmExit => {
                 let draft = self.composer.borrow().draft().clone();

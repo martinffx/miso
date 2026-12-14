@@ -60,6 +60,7 @@ mod runtime_lifecycle;
 mod scrollback;
 mod scrollback_resize;
 mod shell_approval;
+mod shell_draft;
 mod status_bar;
 mod stream_projection;
 mod stream_replanning;

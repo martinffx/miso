@@ -12,6 +12,7 @@ use crate::ui::realm::submit::send_submission;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::agent::{awaiting, composer_free, mode};
+use crate::ui::store::composer::DraftKind;
 use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::{
     ActiveTheme, PickerKey, PickerRequest, UiAction, keymap, modal_picker_open, pending,
@@ -193,6 +194,23 @@ impl Composer {
         awaiting(self.agent.borrow().state()).is_some()
     }
 
+    /// Whether a Shell Draft is open: its text is literal, so no picker opens in it.
+    fn in_shell_draft(&self) -> bool {
+        self.store.borrow().draft_kind() == DraftKind::Shell
+    }
+
+    /// Backspace on an empty Shell Draft closes it instead of deleting. Returns whether it did.
+    fn close_empty_shell_draft(&self, key: &KeyEvent) -> bool {
+        let closes = key.code == Key::Backspace
+            && key.modifiers.is_empty()
+            && self.in_shell_draft()
+            && self.store.borrow().draft().is_empty();
+        if closes {
+            self.store.borrow_mut().close_shell();
+        }
+        closes
+    }
+
     /// Resets the editor to the store's text and cursor when another writer changed the draft
     /// since the editor last matched it.
     fn resync(&mut self) {
@@ -213,6 +231,11 @@ impl Composer {
         let cursor = self.editor.cursor();
         let mut store = self.store.borrow_mut();
         store.edit(&text, cursor);
+        // The store may hold other text than was typed: a `!` that opened a Shell Draft is not
+        // part of it, so the editor drops it too.
+        if **store.draft() != *text {
+            self.editor.set_text(store.draft(), store.cursor());
+        }
         self.synced = store.draft().clone();
     }
 
@@ -247,6 +270,9 @@ impl Composer {
     /// Opens the Command Picker after typing its `/`, when the draft is empty or the cursor is
     /// at its start. Returns whether it did; otherwise the key is typed.
     fn open_commands(&mut self) -> bool {
+        if self.in_shell_draft() {
+            return false;
+        }
         if !(self.editor.text().is_empty() || self.editor.is_at_start()) {
             return false;
         }
@@ -267,7 +293,7 @@ impl Composer {
 
     /// Opens the Help Menu on an empty draft. Returns whether it did; otherwise the key is typed.
     fn open_help(&self) -> bool {
-        if !self.editor.text().is_empty() {
+        if self.in_shell_draft() || !self.editor.text().is_empty() {
             return false;
         }
         self.ui
@@ -279,7 +305,7 @@ impl Composer {
     /// Opens the File Reference picker after typing its `@`, at a word start. Returns whether it
     /// did; otherwise the key is typed.
     fn open_files(&mut self) -> bool {
-        if !self.editor.is_at_word_start() {
+        if self.in_shell_draft() || !self.editor.is_at_word_start() {
             return false;
         }
         if !self.editor.admits(&EditAction::Type('@')) {
@@ -586,6 +612,9 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         }
         self.clear_pending();
         if continuing && resolution == Resolution::Unbound {
+            return None;
+        }
+        if resolution == Resolution::Unbound && self.close_empty_shell_draft(key) {
             return None;
         }
         // What the key edits: a bound edit or newline, or typing. An opener key not taken below
