@@ -1,12 +1,11 @@
-use crate::agent::shell_permissions::ShellPermissions;
+use crate::agent::shell_permissions::{SessionPermissions, ShellPermissions};
 use std::sync::Arc;
 
 /// Wakes when the shell rules this loop reads change. A closed `watch` channel (the writer is
 /// gone) makes `changed()` return immediately forever, which would spin a biased `select!`, so
 /// the watch disables itself after the first such error.
 pub(super) struct RuleWatch {
-    receiver:
-        Option<tokio::sync::watch::Receiver<Arc<crate::agent::shell_permissions::ShellRules>>>,
+    receiver: Option<tokio::sync::watch::Receiver<Arc<SessionPermissions>>>,
 }
 
 impl RuleWatch {

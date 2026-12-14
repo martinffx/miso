@@ -50,11 +50,10 @@ async fn child_inherits_root_rules_live() {
     let (mut child, stream) = child_with_real_shell(workspace.path(), &permissions).await;
 
     // The rule is added after the child is already running, by the root.
-    writer.replace(
-        ShellRules::default()
-            .with_added(&[rule("touch *")])
-            .unwrap(),
-    );
+    let mut session = crate::agent::types::Session::default();
+    crate::agent::types::apply_decider(&mut session, |s| s.add_shell_rules(&[rule("touch *")]))
+        .unwrap();
+    writer.sync(&session);
     call_events(&stream, &[("shell", "touch made_by_child")]);
     done(&stream);
 

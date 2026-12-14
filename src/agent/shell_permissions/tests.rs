@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::apply_decider;
 
 fn rule(text: &str) -> PermissionRule {
     PermissionRule::try_from(text.to_owned()).expect("valid rule")
@@ -287,8 +288,17 @@ fn permitted(permissions: &ShellPermissions, command: &str) -> bool {
 fn offer(permissions: &ShellPermissions, command: &str) -> Vec<String> {
     match permissions.evaluate(command) {
         Verdict::Prompt { offer } => texts(&offer),
-        Verdict::Permitted => panic!("{command:?} was permitted"),
+        other => panic!("{command:?} was {other:?}"),
     }
+}
+
+/// A root Session holding exactly `rules`, with yolo as given.
+fn session_with(rules: &[&str], yolo: bool) -> Session {
+    let mut session = Session::default();
+    let added: Vec<PermissionRule> = rules.iter().map(|text| rule(text)).collect();
+    apply_decider(&mut session, |s| s.add_shell_rules(&added)).unwrap();
+    apply_decider(&mut session, |s| s.set_yolo(yolo)).unwrap();
+    session
 }
 
 fn for_tests(config: ShellRules, session: ShellRules) -> (ShellPermissions, SessionRuleWriter) {
@@ -444,36 +454,98 @@ fn prompt_always_offers_rules_but_permits_nothing() {
 }
 
 #[test]
-fn replace_is_visible_to_clones_and_wakes_subscribers() {
+fn sync_is_visible_to_clones_and_wakes_subscribers() {
     let (permissions, writer) = for_tests(ShellRules::default(), ShellRules::default());
     let clone = permissions.clone();
     let mut changes = clone.subscribe();
     assert!(!permitted(&clone, "make build"));
     assert!(!changes.has_changed().unwrap());
 
-    writer.replace(shell_rules(&["make *"]));
+    writer.sync(&session_with(&["make *"], false));
     assert!(permitted(&clone, "make build"));
     assert!(permitted(&permissions, "make build"));
     assert!(changes.has_changed().unwrap());
     changes.mark_unchanged();
 
-    writer.replace(ShellRules::default());
+    writer.sync(&session_with(&[], false));
     assert!(!permitted(&clone, "make build"));
     assert!(changes.has_changed().unwrap());
 }
 
 #[test]
-fn an_identical_replace_wakes_nobody() {
+fn an_identical_sync_wakes_nobody() {
     let (permissions, writer) = for_tests(ShellRules::default(), shell_rules(&["make *"]));
     let changes = permissions.subscribe();
-    writer.replace(shell_rules(&["make *"]));
+    writer.sync(&session_with(&["make *"], false));
     assert!(!changes.has_changed().unwrap());
 }
 
 #[test]
-fn replace_touches_only_session_rules() {
+fn a_yolo_change_wakes_subscribers_once() {
+    let (permissions, writer) = for_tests(ShellRules::default(), ShellRules::default());
+    let mut changes = permissions.subscribe();
+    writer.sync(&session_with(&[], true));
+    assert!(changes.has_changed().unwrap());
+    changes.mark_unchanged();
+    writer.sync(&session_with(&[], true));
+    assert!(!changes.has_changed().unwrap());
+}
+
+fn yolo_permissions() -> ShellPermissions {
+    let (permissions, writer) = for_tests(ShellRules::default(), ShellRules::default());
+    writer.sync(&session_with(&[], true));
+    permissions
+}
+
+#[test]
+fn yolo_permits_readable_in_workspace_commands() {
+    let permissions = yolo_permissions();
+    assert_eq!(permissions.evaluate("ls"), Verdict::Permitted);
+    assert_eq!(permissions.evaluate("make build"), Verdict::Permitted);
+}
+
+#[test]
+fn yolo_refuses_what_it_cannot_read() {
+    assert_eq!(
+        yolo_permissions().evaluate("echo $(date)"),
+        Verdict::Refused(RefusalReason::Unreadable)
+    );
+}
+
+#[test]
+fn yolo_refuses_what_leaves_the_workspace() {
+    assert_eq!(
+        yolo_permissions().evaluate("cat /etc/hosts"),
+        Verdict::Refused(RefusalReason::OutsideWorkspace)
+    );
+}
+
+#[test]
+fn without_yolo_the_same_commands_prompt_as_before() {
+    let (permissions, _writer) = for_tests(ShellRules::default(), ShellRules::default());
+    assert_eq!(permissions.evaluate("ls"), Verdict::Permitted);
+    assert_eq!(permissions.evaluate("echo $(date)"), prompt(&[]));
+    assert_eq!(permissions.evaluate("cat /etc/hosts"), prompt(&[]));
+    assert_eq!(permissions.evaluate("make build"), prompt(&["make build"]));
+}
+
+#[test]
+fn refusal_messages_name_the_reason() {
+    assert_eq!(
+        RefusalReason::Unreadable.message(),
+        "Yolo Mode refused this command: it could not be read. Rewrite it as plain commands inside the workspace."
+    );
+    assert!(
+        RefusalReason::OutsideWorkspace
+            .message()
+            .contains("reaches outside the workspace")
+    );
+}
+
+#[test]
+fn sync_touches_only_session_rules() {
     let (permissions, writer) = for_tests(shell_rules(&["cargo test *"]), shell_rules(&["make *"]));
-    writer.replace(ShellRules::default());
+    writer.sync(&session_with(&[], false));
     assert!(permitted(&permissions, "cargo test"));
     assert!(permitted(&permissions, "git status"));
     assert!(!permitted(&permissions, "make all"));
@@ -518,12 +590,9 @@ fn without_removes_exactly_one_rule() {
 async fn subscribers_are_woken_by_a_change() {
     let (permissions, writer) = for_tests(ShellRules::default(), ShellRules::default());
     let mut changes = permissions.subscribe();
-    writer.replace(shell_rules(&["make *"]));
+    writer.sync(&session_with(&["make *"], false));
     changes.changed().await.expect("sender alive");
-    assert_eq!(
-        *changes.borrow_and_update(),
-        Arc::new(shell_rules(&["make *"]))
-    );
+    assert_eq!(changes.borrow_and_update().rules, shell_rules(&["make *"]));
 }
 
 #[test]

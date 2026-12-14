@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use super::shell_segments::{self, ParseOutcome, Segment};
+use super::types::Session;
 use super::workspace_scope::WorkspaceScope;
 
 /// Longest accepted rule, in bytes.
@@ -314,13 +315,48 @@ pub(crate) struct ShellPermissions {
     repo_defaults: Arc<[PermissionRule]>,
     config_rules: Arc<ShellRules>,
     scope: Arc<WorkspaceScope>,
-    session_rules: watch::Receiver<Arc<ShellRules>>,
+    session: watch::Receiver<Arc<SessionPermissions>>,
+}
+
+/// What the root Session says about shell permissions: its Session Rules and whether Yolo Mode is
+/// on. One value, so a toggle wakes the same watchers a rule change does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SessionPermissions {
+    pub(crate) rules: ShellRules,
+    pub(crate) yolo: bool,
+}
+
+/// Why Yolo Mode refused a command instead of running it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusalReason {
+    Unreadable,
+    OutsideWorkspace,
+}
+
+impl RefusalReason {
+    /// The model-facing text of the refusal.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by the shell tool in the next task")
+    )]
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Unreadable => {
+                "Yolo Mode refused this command: it could not be read. Rewrite it as plain commands inside the workspace."
+            }
+            Self::OutsideWorkspace => {
+                "Yolo Mode refused this command: it reaches outside the workspace. Rewrite it as plain commands inside the workspace."
+            }
+        }
+    }
 }
 
 /// Whether a shell command may skip the approval prompt, decided in one place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Verdict {
     Permitted,
+    /// Yolo Mode is on and the command cannot be checked: it never runs and never prompts.
+    Refused(RefusalReason),
     /// The user must decide. `offer` holds the rules "don't ask again" would add; it is empty
     /// when no rule could help (the command could not be read, or it leaves the workspace).
     Prompt {
@@ -328,10 +364,10 @@ pub(crate) enum Verdict {
     },
 }
 
-/// Write handle on the Session Rules. Root loop only; a child loop is handed a
+/// Write handle on the Session Rules and Yolo Mode. Root loop only; a child loop is handed a
 /// [`ShellPermissions`] and no writer.
 pub(crate) struct SessionRuleWriter {
-    session_rules: watch::Sender<Arc<ShellRules>>,
+    session: watch::Sender<Arc<SessionPermissions>>,
 }
 
 impl ShellPermissions {
@@ -340,18 +376,21 @@ impl ShellPermissions {
         session: ShellRules,
         scope: WorkspaceScope,
     ) -> (Self, SessionRuleWriter) {
-        let (session_tx, session_rx) = watch::channel(Arc::new(session));
+        let (session_tx, session_rx) = watch::channel(Arc::new(SessionPermissions {
+            rules: session,
+            yolo: false,
+        }));
         let permissions = Self {
             read_defaults: defaults(READ_DEFAULTS),
             repo_defaults: defaults(REPO_DEFAULTS),
             config_rules: Arc::new(config),
             scope: Arc::new(scope),
-            session_rules: session_rx,
+            session: session_rx,
         };
         (
             permissions,
             SessionRuleWriter {
-                session_rules: session_tx,
+                session: session_tx,
             },
         )
     }
@@ -364,26 +403,38 @@ impl ShellPermissions {
             repo_defaults: Arc::from([]),
             config_rules: Arc::default(),
             scope: Arc::new(WorkspaceScope::new(std::path::PathBuf::from("/"))),
-            session_rules: watch::channel(Arc::default()).1,
+            session: watch::channel(Arc::default()).1,
         }
     }
 
     /// Decides whether `command` may skip approval. In order: a command that cannot be read
     /// fully always prompts; so does one with a path argument outside the workspace, whichever
-    /// rule would match (ADR-0005); otherwise every segment must match a rule. The Session Rules
-    /// are read once, so the verdict and its offer come from the same rule set.
+    /// rule would match (ADR-0005); otherwise every segment must match a rule. With Yolo Mode on,
+    /// the first two cases are refused instead of prompted and anything else is permitted. The
+    /// Session is read once, so the verdict and its offer come from the same snapshot.
     pub(crate) fn evaluate(&self, command: &str) -> Verdict {
+        let session = self.session.borrow().clone();
         let ParseOutcome::Segments(segments) = shell_segments::parse(command) else {
-            return Verdict::Prompt { offer: Vec::new() };
+            return if session.yolo {
+                Verdict::Refused(RefusalReason::Unreadable)
+            } else {
+                Verdict::Prompt { offer: Vec::new() }
+            };
         };
         if self
             .scope
             .leaves_workspace(&segments, permits(self.read_defaults.iter(), &segments))
         {
-            return Verdict::Prompt { offer: Vec::new() };
+            return if session.yolo {
+                Verdict::Refused(RefusalReason::OutsideWorkspace)
+            } else {
+                Verdict::Prompt { offer: Vec::new() }
+            };
         }
-        let session = self.session_rules.borrow().clone();
-        let rules = self.rules(&session);
+        if session.yolo {
+            return Verdict::Permitted;
+        }
+        let rules = self.rules(&session.rules);
         if permits(rules.clone(), &segments) {
             Verdict::Permitted
         } else {
@@ -406,13 +457,13 @@ impl ShellPermissions {
 
     /// All active permission rules (built-in defaults, config rules, and session rules).
     pub(crate) fn all_rules(&self) -> Vec<PermissionRule> {
-        let session = self.session_rules.borrow().clone();
-        self.rules(&session).cloned().collect()
+        let session = self.session.borrow().clone();
+        self.rules(&session.rules).cloned().collect()
     }
 
-    /// A receiver that is marked changed every time the Session Rules change.
-    pub(crate) fn subscribe(&self) -> watch::Receiver<Arc<ShellRules>> {
-        self.session_rules.clone()
+    /// A receiver that is marked changed every time the Session Rules or Yolo Mode change.
+    pub(crate) fn subscribe(&self) -> watch::Receiver<Arc<SessionPermissions>> {
+        self.session.clone()
     }
 }
 
@@ -421,14 +472,17 @@ fn defaults(texts: &[&str]) -> Arc<[PermissionRule]> {
 }
 
 impl SessionRuleWriter {
-    /// Replaces the whole Session Rule set (loop start, new session, every rule change). Readers
-    /// are only woken when the set actually differs.
-    pub(crate) fn replace(&self, rules: ShellRules) {
-        self.session_rules.send_if_modified(|current| {
-            if **current == rules {
+    /// Publishes `session`'s rules and yolo flag (loop start, new session, every rule or yolo
+    /// change). Readers are only woken when either differs.
+    pub(crate) fn sync(&self, session: &Session) {
+        self.session.send_if_modified(|current| {
+            if current.rules == *session.shell_rules() && current.yolo == session.yolo() {
                 return false;
             }
-            *current = Arc::new(rules);
+            *current = Arc::new(SessionPermissions {
+                rules: session.shell_rules().clone(),
+                yolo: session.yolo(),
+            });
             true
         });
     }

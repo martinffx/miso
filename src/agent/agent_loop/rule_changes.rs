@@ -9,7 +9,7 @@ use crate::agent::types::event::Rejection;
 /// writer, so a child loop (or a loop with no rules) leaves the handle alone.
 pub(super) fn activate_session_rules(rules: &LoopRules, session: &Session) {
     if let Some(writer) = rules.writer() {
-        writer.replace(session.shell_rules().clone());
+        writer.sync(session);
     }
 }
 
@@ -52,5 +52,5 @@ pub(super) fn apply_session_rule_change(
         return;
     }
     live.commit_or_report(prepared);
-    writer.replace(live.session().shell_rules().clone());
+    writer.sync(live.session());
 }

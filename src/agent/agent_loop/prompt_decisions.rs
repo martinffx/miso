@@ -227,7 +227,7 @@ pub(super) fn decide_with(
     if matches!(settlement, Settlement::Remember(_))
         && let Some(writer) = rules.writer()
     {
-        writer.replace(live.session().shell_rules().clone());
+        writer.sync(live.session());
     }
     if !remembered.is_empty()
         && let Some(sink) = rules.remember_sink()

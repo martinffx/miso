@@ -296,13 +296,6 @@ impl Session {
     }
 
     /// Whether yolo mode is on. Always false for a Delegated Session.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by the yolo-mode tasks that follow; remove when used"
-        )
-    )]
     pub(crate) fn yolo(&self) -> bool {
         matches!(self.kind, SessionKind::Root { yolo: true, .. })
     }
