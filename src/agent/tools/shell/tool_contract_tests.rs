@@ -372,3 +372,58 @@ async fn prompt_always_prompts_even_for_default_permitted_commands() {
     gate.decision.send(Err(ToolError::denied("no"))).unwrap();
     let _ = task.await.unwrap();
 }
+
+/// A tool whose permissions were synced from a root Session with Yolo Mode on.
+fn yolo_tool(root: &std::path::Path) -> ShellTool {
+    let (permissions, writer) = ShellPermissions::new(
+        rules(&[]),
+        rules(&[]),
+        crate::agent::workspace_scope::WorkspaceScope::new(root.to_path_buf()),
+    );
+    let mut session = crate::agent::types::Session::default();
+    crate::agent::types::apply_decider(&mut session, |s| s.set_yolo(true)).unwrap();
+    writer.sync(&session);
+    ShellTool::with_permissions(
+        root.to_path_buf(),
+        PathBuf::from("/bin/sh"),
+        crate::project::ClientEnv::capture(),
+        &crate::config::ToolLimits::default(),
+        permissions,
+    )
+}
+
+#[tokio::test]
+async fn yolo_refuses_unreadable_and_outside_commands_without_asking_or_running() {
+    let root = tempfile::tempdir().unwrap();
+    for command in ["echo $(date)", "cat /etc/hosts"] {
+        let tool = yolo_tool(root.path());
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let result = tool
+            .execute(json!({"command": command, "timeout_ms": 10000}), context)
+            .await;
+        match result {
+            Err(ToolError::Failure { code, message }) => {
+                assert_eq!(code, "yolo_refused", "{command}");
+                assert!(
+                    message.contains("Yolo Mode refused"),
+                    "{command}: {message}"
+                );
+            }
+            other => panic!("{command}: {other:?}"),
+        }
+        assert!(
+            runtime.requests.try_recv().is_err(),
+            "{command} asked the gate"
+        );
+    }
+}
+
+#[tokio::test]
+async fn yolo_runs_a_readable_in_workspace_command_without_an_approval_request() {
+    let root = tempfile::tempdir().unwrap();
+    let (gate, task, _runtime) = gate_for(yolo_tool(root.path()), "pwd").await;
+    assert!(gate.request.approval.is_none());
+    gate.decision.send(Ok(())).unwrap();
+    let result = ToolResult::from_execution(task.await.unwrap(), true);
+    assert_eq!(result.status(), ToolStatus::Completed);
+}
