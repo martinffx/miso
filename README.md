@@ -44,6 +44,7 @@ miso auth logout openai # remove a saved credential
 miso                   # start a new session in the current project
 miso --continue        # reopen the latest session of this workspace root
 miso --resume <uuid>   # reopen one exact session, from any worktree of the project (miso prints the command on exit)
+miso --yolo            # shell calls never prompt (also works with --continue / --resume)
 miso --version
 ```
 
@@ -77,6 +78,8 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
 - [Skills](docs/usage.md#skills) and [subagents](docs/usage.md#subagents):
   Markdown definitions you control
 - [File references](docs/usage.md#file-references): `@path` with ranked fuzzy search
+- [Yolo Mode](docs/usage.md#yolo-mode): `miso --yolo` or `/yolo` runs readable,
+  in-workspace shell calls without a prompt and refuses the rest
 - [Shell permission rules](docs/usage.md#shell-permission-rules) and
   [approval prompts](docs/usage.md#approval-prompts): approve once, allow patterns,
   optional `/auto` review, never a sandbox

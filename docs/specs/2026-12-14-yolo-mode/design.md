@@ -12,7 +12,7 @@
 
 - **In scope:** a root-Session Yolo Mode that never prompts for shell calls; `miso --yolo`;
   a `/yolo` toggle; a status bar badge; persistence with the Session; delegated agents follow it.
-- **Out of scope:** widening the shell lexer (redirects, `$(…)`); relaxing the workspace guard;
+- **Out of scope:** widening the shell lexer (`$(…)`, subshells, heredocs); relaxing the workspace guard;
   a config key turning yolo on for every Session; approval gates for other tools.
 
 ## User Stories
@@ -22,18 +22,20 @@
   - Given a yolo Session, when the model calls `cargo test` in the workspace, then it runs with no
     approval item.
 - US-2 (must): As a user, I want yolo to refuse instead of prompt so that the run never stalls.
-  - Given a yolo Session, when the model calls an unreadable command (`ls 2>&1`) or one with a
+  - Given a yolo Session, when the model calls an unreadable command (`echo $(date)`) or one with a
     path outside the workspace (`cat /etc/hosts`), then no prompt appears and the model receives a
     `yolo_refused` tool failure naming the reason and asking it to rewrite the command.
 - US-3 (must): As a user, I want `/yolo` so that I can turn it on and off mid-Session.
-  - Given yolo off with calls waiting for approval, when I run `/yolo`, then the status bar shows
-    `yolo` and the waiting calls that are now permitted start; the others stay as prompts.
+  - Given yolo off, when I run `/yolo`, then the status bar shows `yolo` and later shell calls
+    are evaluated under yolo.
   - Given yolo on, when I run `/yolo`, then the badge disappears and later calls prompt as usual.
 - US-4 (must): As a user, I want delegated agents to follow the root's yolo state live.
   - Given a running Subagent Run, when I toggle yolo, then its next shell call is evaluated under
     the new state.
 - US-5 (must): As a user, I want resume to restore yolo.
   - Given a saved yolo Session, when I run `miso -r <id>`, then yolo is on.
+  - Given a yolo Session, when I run `/clear` (or `/restart` before the first turn), then the new
+    Session starts with yolo off: yolo belongs to the Session, not the process.
 - US-6 (must): As a user, I want only myself to control yolo.
   - No tool, model output or delegated agent can send `SetYolo`.
 
@@ -83,7 +85,7 @@
   Session holds none and reads the root's value.
 - **Propagation:** the value `ShellPermissions` watches becomes `SessionPermissions { rules, yolo }`
   (one channel), so `RuleWatch` and the existing recheck fire on a toggle with no new wake path.
-  `SessionRuleWriter` gains `set_yolo`.
+  `SessionRuleWriter::sync(&Session)` publishes both.
 - **Decision (functional core):** `Verdict` gains `Refused(RefusalReason)`, with
   `RefusalReason::{Unreadable, OutsideWorkspace}`. `evaluate` reads one snapshot:
   - unreadable → yolo ? `Refused(Unreadable)` : `Prompt { offer: [] }`
@@ -92,11 +94,14 @@
 - **Effect (edge):** `ShellTool` maps `Refused` to
   `ToolError::failure("yolo_refused", message)` before calling the gate, so no approval item is
   created and nothing is shown to the user beyond the failed Tool Item.
-- **Recheck:** a waiting call rechecked as `Permitted` starts. One rechecked as `Refused` or
+- **Recheck:** the Composer is locked while an approval waits, so the user cannot run `/yolo`
+  then, but the recheck still runs on any change to the watched value (a rule edit, or a toggle
+  from another Client), so a waiting call rechecked as `Permitted` starts. One rechecked as `Refused` or
   `Prompt` stays waiting: the user is already looking at it. No retroactive denial.
 - **Commands:** the root loop handles `Action::SetYolo(bool)` like rule edits: copy-on-write on
   the root Session (no-op when the value is unchanged, so nothing is published), then
-  `set_yolo` on the writer. A `SetYolo` addressed to a child Session is refused (`Rejection::RulesRefused`), as rule edits are.
+  the writer syncs. A `SetYolo` addressed to a child Session is rejected as
+  `Rejection::ChildNotWaiting`, the same gate that stops a child taking any non-approval action.
 - **Client:** `--yolo` makes the Client send `SetYolo(true)` once it's attached (new, `-c` or
   `-r`), which reuses the toggle path. `/yolo` is Client-resolved and sends `SetYolo(!current)`
   from the Agent Store selector.
@@ -107,7 +112,7 @@
 
 | Module grown | What it gains |
 |---|---|
-| `agent/shell_permissions.rs` | `RefusalReason`, `Verdict::Refused`, yolo in the watched value, `set_yolo` |
+| `agent/shell_permissions.rs` | `RefusalReason`, `Verdict::Refused`, yolo in the watched value, `sync` publishes it |
 | `agent/tools/shell.rs` | map `Refused` to `yolo_refused` |
 | `agent/types.rs` | `yolo` on `SessionKind::Root`, accessor and mutator |
 | `agent/protocol.rs` | `Action::SetYolo(bool)` |
@@ -120,7 +125,7 @@
 ## API Design
 
 - Protocol: `Action::SetYolo(bool)`, idempotent under its Request Id like other Actions. The reply
-  is the usual acceptance; a request addressed to a child Session is refused.
+  is the usual acceptance; a request addressed to a child Session is rejected (`ChildNotWaiting`).
 - Tool failure contract: code `yolo_refused`; message
   `"Yolo Mode refused this command: <it could not be read | it reaches outside the workspace>.
   Rewrite it as plain commands inside the workspace."`
@@ -132,6 +137,10 @@
 - The root Session in the stored format gains `"yolo": true`, written only when true and read
   with a default of `false`, so older files load unchanged and no format bump is needed. Add a
   golden fixture in `src/session_store/golden_tests.rs`.
+- **Downgrade cost:** the log records yolo as a new `SessionField`, so a Session Log holding a
+  Yolo event is unreadable by a pre-yolo binary (unknown field, `LogError::Corrupt`). Accepted;
+  recorded in ADR-0017.
+- A new Session (`/clear`, `/restart` before the first turn) starts with yolo off.
 
 ## Trade-offs
 
@@ -143,8 +152,9 @@
 - **Accepted: persisted authority.** Resuming restores yolo, which departs from ADR-0001's "recovery
   never restores execution authority" for this flag. In-flight calls are still revoked on
   recovery. Record this in a new ADR.
-- **Limitation:** agents that habitually write `cmd 2>&1` will see refusals until they rewrite.
-  Widening the lexer is a separate change.
+- **Limitation:** agents that habitually write `$(…)`, subshells or heredocs will see refusals
+  until they rewrite. (The lexer already reads `2>&1`, `>/dev/null` and `2>/dev/null`.) Widening
+  it is a separate change.
 
 ## Terminology
 
@@ -154,7 +164,7 @@
 
 ## Docs to update during implementation
 
-- Root `CONTEXT.md` (Yolo Mode), new ADR-0016 (unattended refusal and persisted authority;
+- Root `CONTEXT.md` (Yolo Mode), new ADR-0017 (unattended refusal and persisted authority;
   amends ADR-0001/0004/0005 without changing the guard), `README.md`, `docs/usage.md`.
 
 ## Open Questions
