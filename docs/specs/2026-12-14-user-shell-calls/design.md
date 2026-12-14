@@ -20,7 +20,7 @@ The user wants to run shell commands from the Composer by typing `!`, the way Cl
 10. **Literal text:** no pickers in a Shell Draft; no File References or Slash Commands parsed.
 11. **Mode Line:** shows `! shell command (esc to exit)` in the accent colour while a Shell Draft is open; Shift+Tab still cycles the Mode.
 12. **Protocol:** typed. New `Action::SubmitShell { submission_id, command }` beside `Action::SubmitComposer` (`src/agent/protocol.rs:143`); the Agent never parses `!`.
-13. **Transcript:** one shell ItemCard titled `!cmd` with its status badge, Live Output and result; the turn shows no separate `> !cmd` line.
+13. **Transcript:** rendered with the existing shell ItemCard (`shell(cmd)`) and Live Output; no separate `!cmd` prompt line.
 
 ## Domain docs to update (same change)
 - `src/ui/CONTEXT.md`: add **Shell Draft** (avoid: shell mode, Bash mode); update Composer, Composer History, Mode Line, Exit Confirmation (Ctrl-C first closes a Shell Draft).
