@@ -120,7 +120,8 @@ pub(super) fn decide(
 }
 
 /// Approves this loop's own waiting shell calls that the current rules now permit, which also
-/// starts them. Does nothing while the response still streams (no call is waiting then).
+/// starts them. An Unsandboxed Request is never approved this way: it waits for the user. Does
+/// nothing while the response still streams (no call is waiting then).
 #[must_use]
 pub(super) fn recheck(live: &mut LiveSession, rules: &LoopRules) -> Option<Applied> {
     let reader = rules.reader()?;
@@ -131,7 +132,9 @@ pub(super) fn recheck(live: &mut LiveSession, rules: &LoopRules) -> Option<Appli
         .filter(|tool| {
             tool.approval()
                 .and_then(|approval| approval.shell.as_ref())
-                .is_some_and(|shell| reader.evaluate(&shell.command) == Verdict::Permitted)
+                .is_some_and(|shell| {
+                    !shell.user_only() && reader.evaluate(&shell.command) == Verdict::Permitted
+                })
         })
         .map(|tool| tool.id())
         .collect();

@@ -187,13 +187,22 @@ impl Tool for GatedTool {
         mut context: ToolContext,
     ) -> Result<ToolOutput, ToolError> {
         let command = arguments["command"].as_str().unwrap_or_default().to_owned();
+        // As the real shell tool does, a call carrying `unsandboxed` is an Unsandboxed Request:
+        // user only, with no offer.
+        let justification = arguments["unsandboxed"]
+            .as_str()
+            .map(|reason| Box::new(reason.to_owned().try_into().unwrap()));
         context
             .permission(GateRequest {
                 approval: Some(ApprovalRequest {
                     shell: (self.definition.name == "shell").then(|| ShellApproval {
                         command: command.clone(),
-                        offer: self.offer.clone(),
-                        justification: None,
+                        offer: if justification.is_some() {
+                            Vec::new()
+                        } else {
+                            self.offer.clone()
+                        },
+                        justification,
                     }),
                     title: "Run".into(),
                     details: serde_json::json!({"command": command}),
@@ -328,5 +337,6 @@ mod remember_decisions;
 mod rule_commands_and_resync;
 mod rule_writes;
 mod shared_rules;
+mod unsandboxed_requests;
 mod waiting_approval_recheck;
 mod yolo;
