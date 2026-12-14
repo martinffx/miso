@@ -612,6 +612,6 @@ fn the_resume_hint_names_the_command_that_reopens_the_session() {
 
     assert_eq!(
         resume_hint(id),
-        format!("Resume this session with:\nmiso --resume {id}")
+        format!("\nResume this session with:\nmiso --resume {id}")
     );
 }
