@@ -335,10 +335,6 @@ pub(crate) enum RefusalReason {
 
 impl RefusalReason {
     /// The model-facing text of the refusal.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by the shell tool in the next task")
-    )]
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Unreadable => {

@@ -61,12 +61,17 @@ impl ShellTool {
 
     /// The approval to request for `input`, or `None` when the permissions let it skip approval.
     /// A command that cannot be read fully, or that leaves the workspace, always prompts and
-    /// offers no rules.
-    fn approval_for(&self, input: &ShellInput) -> Option<ApprovalRequest> {
-        let Verdict::Prompt { offer } = self.permissions.evaluate(&input.command) else {
-            return None;
+    /// offers no rules. Under Yolo Mode such a command is refused instead: it never prompts and
+    /// never runs.
+    fn approval_for(&self, input: &ShellInput) -> Result<Option<ApprovalRequest>, ToolError> {
+        let offer = match self.permissions.evaluate(&input.command) {
+            Verdict::Permitted => return Ok(None),
+            Verdict::Refused(reason) => {
+                return Err(ToolError::failure("yolo_refused", reason.message()));
+            }
+            Verdict::Prompt { offer } => offer,
         };
-        Some(ApprovalRequest {
+        Ok(Some(ApprovalRequest {
             title: "Run shell command".into(),
             details: json!({
                 "command": input.command,
@@ -78,7 +83,7 @@ impl ShellTool {
                 command: input.command.clone(),
                 offer,
             }),
-        })
+        }))
     }
 }
 
@@ -97,7 +102,7 @@ impl Tool for ShellTool {
             |ShellParseError { code, message }| ToolError::failure(code.to_string(), message),
         )?;
         let mut gate = GateRequest::new(json!(input));
-        gate.approval = self.approval_for(&input);
+        gate.approval = self.approval_for(&input)?;
         context.permission(gate).await?;
         let notify = Arc::new(Notify::new());
         let (output, monitor) = shell_output_state_with_limits(Arc::clone(&notify), &self.limits);
