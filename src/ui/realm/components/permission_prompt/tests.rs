@@ -30,6 +30,7 @@ fn shell_call(command: &str, offer: &[&str]) -> ApprovalCall {
             shell: Some(ShellApproval {
                 command: command.to_owned(),
                 offer: offer.iter().map(|text| rule(text)).collect(),
+                justification: None,
             }),
         },
         escalation_reason: None,

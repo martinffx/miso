@@ -37,3 +37,15 @@ Tracker: beads epic `miso-jrn2`; T0..T9 are `miso-jrn2.1`..`miso-jrn2.10`.
 - **Answer:** T3 also edits `src/ui/store/agent/remote/tests.rs` (the `SavedDefaults` literal in `saved()`), the config tests under `src/config/tests/`, and `src/agent/agent_loop/active_choice.rs` (`Agent::apply_setting`): `Setting::SandboxMode(_)` joins the arms that return `Change::Applied`, since the mode applies on restart. If `config_prompt.rs` (925 lines) would cross 1000 lines, the new row's helpers move to a new sibling module under `src/ui/realm/components/config_prompt/`.
 - **Why:** the plan's file list missed the exhaustive match at active_choice.rs:207-232; the crate doesn't compile without it. There is no `daemon` Cargo feature, so the serde derives are unconditional like the other settings.
 - **Source:** Loop batch 1
+
+## T4: compile-only edits in the T5 file
+
+- **Answer:** T4 makes two mechanical edits in `src/agent/tools/shell.rs` (pass `false` for `sandbox_active`, add `justification: None` in `approval_for`) and adds `containment: Sandboxed` to the `ShellInput` literals in `src/agent/tools/shell/tests.rs`, plus `justification: None` in other test literals. The tool input error is the existing `ShellParseError`; the plan named an `InputError` that does not exist.
+- **Why:** the new parameter and field don't compile otherwise; T5 still owns the wiring.
+- **Source:** Loop batch 1
+
+## T4: ShellApproval.justification is boxed
+
+- **Answer:** `ShellApproval.justification` is `Option<Box<Justification>>`; it still serializes as a plain string or is absent.
+- **Why:** the unboxed `String` grew `Item::Tool` past clippy's `large_enum_variant` limit (`make lint` fails). Boxing the field is local; boxing `Item::Tool` or allowing the lint would touch shared types.
+- **Source:** Loop batch 1

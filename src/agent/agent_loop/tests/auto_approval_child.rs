@@ -55,6 +55,7 @@ fn hold_registry() -> (Arc<HoldTool>, ToolRegistry) {
     let shell = Some(ShellApproval {
         command: "echo ok".into(),
         offer: Vec::new(),
+        justification: None,
     });
     let hold = Arc::new(HoldTool::new("shell").approval(ApprovalRequest {
         title: "Run shell command".into(),

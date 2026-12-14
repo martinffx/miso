@@ -206,6 +206,7 @@ fn shell_input_requires_a_command_and_constrains_timeout() {
         Ok(ShellInput {
             command: "pwd".to_string(),
             timeout_ms: 120_000,
+            containment: crate::agent::shell::Containment::Sandboxed,
         })
     );
 }
@@ -217,6 +218,7 @@ fn shell_input_strips_disallowed_control_characters() {
         Ok(ShellInput {
             command: "printf one\t\ntwo".to_string(),
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            containment: crate::agent::shell::Containment::Sandboxed,
         })
     );
 }
@@ -301,6 +303,7 @@ async fn shell_execution_uses_workspace_root_and_keeps_streams_separate() {
         &ShellInput {
             command: "pwd; printf out; printf err >&2".to_string(),
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            containment: crate::agent::shell::Containment::Sandboxed,
         },
         workspace.path(),
         Path::new("/bin/sh"),
@@ -328,6 +331,7 @@ async fn shell_execution_preserves_non_zero_exit_as_completed_result() {
         &ShellInput {
             command: "printf failure >&2; exit 7".to_string(),
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            containment: crate::agent::shell::Containment::Sandboxed,
         },
         workspace.path(),
         Path::new("/bin/sh"),
@@ -420,6 +424,7 @@ async fn shell_execution_reports_timeout() {
         &ShellInput {
             command: "sleep 5".to_string(),
             timeout_ms: 1,
+            containment: crate::agent::shell::Containment::Sandboxed,
         },
         workspace.path(),
         Path::new("/bin/sh"),
@@ -447,6 +452,7 @@ async fn shell_execution_timeout_hides_exit_status() {
         &ShellInput {
             command: "trap 'exit 42' TERM; sleep 5".to_string(),
             timeout_ms: 1,
+            containment: crate::agent::shell::Containment::Sandboxed,
         },
         workspace.path(),
         Path::new("/bin/sh"),
@@ -474,6 +480,7 @@ async fn shell_execution_kills_term_ignoring_descendant_after_normal_exit() {
     let pid_file = workspace.path().join("descendant.pid");
     let result = execute_shell(
         &ShellInput {
+            containment: crate::agent::shell::Containment::Sandboxed,
             command: format!(
                 "(trap '' TERM; while :; do sleep 30; done) </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > {}; exit 0",
                 pid_file.display()
@@ -502,6 +509,7 @@ async fn shell_execution_kills_term_ignoring_descendant_after_timeout() {
     let workspace = tempfile::tempdir().unwrap();
     let pid_file = workspace.path().join("descendant.pid");
     let input = ShellInput {
+        containment: crate::agent::shell::Containment::Sandboxed,
         command: format!(
             "(trap '' TERM; while :; do sleep 30; done) </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > {}; sleep 30",
             pid_file.display()
@@ -536,6 +544,7 @@ async fn shell_execution_abort_kills_term_ignoring_descendant() {
     let workspace = tempfile::tempdir().unwrap();
     let pid_file = workspace.path().join("descendant.pid");
     let input = ShellInput {
+        containment: crate::agent::shell::Containment::Sandboxed,
         command: format!(
             "(trap '' TERM; while :; do sleep 30; done) </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > {}; sleep 30",
             pid_file.display()
@@ -559,6 +568,7 @@ async fn shell_execution_closes_stdin() {
     let workspace = tempfile::tempdir().unwrap();
     let result = execute_shell(
         &ShellInput {
+            containment: crate::agent::shell::Containment::Sandboxed,
             command: "cat".to_string(),
             // Shell and cat startup run inside this budget, so keep it well above load jitter;
             // a stdin left open makes cat block until the timeout.
@@ -589,6 +599,7 @@ async fn shell_execution_reports_a_structured_error_when_selected_shell_is_not_e
         &ShellInput {
             command: "printf fallback".to_string(),
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            containment: crate::agent::shell::Containment::Sandboxed,
         },
         workspace.path(),
         &unavailable_shell,
@@ -611,6 +622,7 @@ async fn shell_execution_cancellation_kills_term_ignoring_descendant() {
     let pid_file = workspace.path().join("descendant.pid");
     let cancellation = tokio_util::sync::CancellationToken::new();
     let input = ShellInput {
+        containment: crate::agent::shell::Containment::Sandboxed,
         command: format!(
             "(trap '' TERM; while :; do sleep 30; done) </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > {}; sleep 30",
             pid_file.display()

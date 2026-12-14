@@ -32,6 +32,7 @@ fn shell_approval(command: &str) -> ApprovalRequest {
         shell: Some(ShellApproval {
             command: command.into(),
             offer: Vec::new(),
+            justification: None,
         }),
     }
 }

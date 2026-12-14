@@ -43,7 +43,8 @@ impl ShellTool {
         limits: &ToolLimits,
         permissions: ShellPermissions,
     ) -> Self {
-        let definition = shell_tool_definition_with_limits(&authority_path_display(&shell), limits);
+        let definition =
+            shell_tool_definition_with_limits(&authority_path_display(&shell), limits, false);
         Self {
             definition: ToolDefinition {
                 name: "shell".into(),
@@ -83,6 +84,7 @@ impl ShellTool {
             shell: Some(ShellApproval {
                 command: input.command.clone(),
                 offer,
+                justification: None,
             }),
         }))
     }

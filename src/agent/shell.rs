@@ -17,6 +17,9 @@ pub enum ShellOutputChunk {
 pub struct ShellInput {
     pub command: String,
     pub timeout_ms: u64,
+    /// Not part of the gate's arguments: the Justification travels on the approval request.
+    #[serde(skip)]
+    pub containment: Containment,
 }
 
 #[derive(Deserialize)]
@@ -24,6 +27,64 @@ pub struct ShellInput {
 struct RawShellInput {
     command: Option<String>,
     timeout_ms: Option<u64>,
+    unsandboxed: Option<String>,
+}
+
+/// The longest Justification, in characters.
+const JUSTIFICATION_MAX_CHARS: usize = 500;
+
+/// Why a Shell Call must run outside the Sandbox: trimmed, non-empty and at most
+/// [`JUSTIFICATION_MAX_CHARS`] characters. Deserializing parses it, so a stored one is valid.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Justification(String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JustificationError {
+    Empty,
+    TooLong,
+}
+
+impl std::fmt::Display for JustificationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("unsandboxed must not be empty"),
+            Self::TooLong => write!(
+                formatter,
+                "unsandboxed must be at most {JUSTIFICATION_MAX_CHARS} characters"
+            ),
+        }
+    }
+}
+
+impl TryFrom<String> for Justification {
+    type Error = JustificationError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Err(JustificationError::Empty);
+        }
+        if trimmed.chars().count() > JUSTIFICATION_MAX_CHARS {
+            return Err(JustificationError::TooLong);
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+}
+
+impl Justification {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Whether a Shell Call runs inside the Sandbox or the model asked to leave it (an
+/// Unsandboxed Request).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Containment {
+    #[default]
+    Sandboxed,
+    Unsandboxed(Justification),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,9 +284,19 @@ pub fn parse_shell_input_with_limits(
         ));
     }
 
+    let containment = match raw.unsandboxed {
+        None => Containment::Sandboxed,
+        Some(reason) => {
+            Containment::Unsandboxed(Justification::try_from(reason).map_err(|error| {
+                ShellParseError::new(ShellErrorCode::InvalidArguments, error.to_string())
+            })?)
+        }
+    };
+
     Ok(ShellInput {
         command,
         timeout_ms,
+        containment,
     })
 }
 
@@ -267,22 +338,40 @@ fn encode_hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 pub fn shell_tool_definition(resolved_shell: &str) -> Value {
-    shell_tool_definition_with_limits(resolved_shell, &ToolLimits::default())
+    shell_tool_definition_with_limits(resolved_shell, &ToolLimits::default(), false)
 }
 
-pub fn shell_tool_definition_with_limits(resolved_shell: &str, limits: &ToolLimits) -> Value {
+/// What the model is told about the Sandbox, appended to the description only while one is active.
+const SANDBOX_LIMITS: &str = " Commands run in a sandbox: they can write only in the workspace, temp dirs, the git common dir and user caches; they have no network except localhost; credential files and credential env vars are hidden. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked. Signed git commits need `unsandboxed`; never bypass signing with `--no-gpg-sign` or `-c commit.gpgsign=false`.";
+
+/// `sandbox_active` advertises `unsandboxed` and the Sandbox limits; without it the definition is
+/// what it was before the Sandbox.
+pub fn shell_tool_definition_with_limits(
+    resolved_shell: &str,
+    limits: &ToolLimits,
+    sandbox_active: bool,
+) -> Value {
+    let mut description = format!(
+        "Execute a non-interactive command with {resolved_shell} -c from the Workspace Root. Commands not covered by a permission rule require user approval."
+    );
+    let mut properties = json!({
+        "command": { "type": "string", "description": format!("At most {} UTF-8 bytes after control-character normalization.", limits.shell_command_bytes) },
+        "timeout_ms": { "type": "integer", "minimum": 1, "maximum": limits.shell_max_timeout_ms, "default": limits.shell_default_timeout_ms }
+    });
+    if sandbox_active {
+        description.push_str(SANDBOX_LIMITS);
+        properties["unsandboxed"] = json!({
+            "type": "string",
+            "description": format!("Why this command must run outside the sandbox: 1 to {JUSTIFICATION_MAX_CHARS} characters. The user is always asked to approve it.")
+        });
+    }
     json!({
         "type": "function",
         "name": "shell",
-        "description": format!(
-            "Execute a non-interactive command with {resolved_shell} -c from the Workspace Root. Commands not covered by a permission rule require user approval."
-        ),
+        "description": description,
         "parameters": {
             "type": "object",
-            "properties": {
-                "command": { "type": "string", "description": format!("At most {} UTF-8 bytes after control-character normalization.", limits.shell_command_bytes) },
-                "timeout_ms": { "type": "integer", "minimum": 1, "maximum": limits.shell_max_timeout_ms, "default": limits.shell_default_timeout_ms }
-            },
+            "properties": properties,
             "required": ["command"],
             "additionalProperties": false
         }
@@ -367,5 +456,99 @@ mod tests {
             authority_path_display(Path::new("unix-bytes:ff")),
             "unix-bytes:ff"
         );
+    }
+
+    fn parse(arguments: serde_json::Value) -> Result<ShellInput, ShellParseError> {
+        parse_shell_input(&arguments.to_string())
+    }
+
+    fn containment(reason: &str) -> Result<Containment, ShellParseError> {
+        parse(json!({"command": "ls", "unsandboxed": reason})).map(|input| input.containment)
+    }
+
+    #[test]
+    fn a_call_without_unsandboxed_is_sandboxed() {
+        assert_eq!(
+            parse(json!({"command": "ls"})).unwrap().containment,
+            Containment::Sandboxed
+        );
+    }
+
+    #[test]
+    fn unsandboxed_carries_its_trimmed_justification() {
+        let Containment::Unsandboxed(justification) = containment("  needs network \n").unwrap()
+        else {
+            panic!("expected an Unsandboxed Request");
+        };
+        assert_eq!(justification.as_str(), "needs network");
+    }
+
+    #[test]
+    fn unsandboxed_rejects_an_empty_or_blank_reason() {
+        for reason in ["", "   ", "\t\n"] {
+            let error = containment(reason).unwrap_err();
+            assert_eq!(error.code, ShellErrorCode::InvalidArguments);
+            assert_eq!(error.message, "unsandboxed must not be empty", "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn unsandboxed_counts_characters_not_bytes() {
+        assert!(containment(&"é".repeat(500)).is_ok());
+        assert!(containment(&format!("  {}  ", "x".repeat(500))).is_ok());
+        let error = containment(&"é".repeat(501)).unwrap_err();
+        assert_eq!(error.code, ShellErrorCode::InvalidArguments);
+        assert_eq!(error.message, "unsandboxed must be at most 500 characters");
+    }
+
+    #[test]
+    fn unsandboxed_must_be_a_string() {
+        assert!(parse(json!({"command": "ls", "unsandboxed": true})).is_err());
+    }
+
+    #[test]
+    fn justification_serializes_as_a_plain_string_and_parses_on_deserialize() {
+        let justification = Justification::try_from("needs network".to_owned()).unwrap();
+        assert_eq!(json!(justification), json!("needs network"));
+        assert_eq!(
+            serde_json::from_value::<Justification>(json!(" needs network ")).unwrap(),
+            justification
+        );
+        assert!(serde_json::from_value::<Justification>(json!("  ")).is_err());
+    }
+
+    #[test]
+    fn the_definition_hides_the_sandbox_until_one_is_active() {
+        let inactive = shell_tool_definition_with_limits("/bin/zsh", &ToolLimits::default(), false);
+        assert!(inactive["parameters"]["properties"]["unsandboxed"].is_null());
+        let description = inactive["description"].as_str().unwrap();
+        assert!(!description.contains("sandbox"), "{description}");
+        assert!(!description.contains("unsandboxed"), "{description}");
+    }
+
+    #[test]
+    fn the_definition_advertises_unsandboxed_and_the_limits_when_a_sandbox_is_active() {
+        let active = shell_tool_definition_with_limits("/bin/zsh", &ToolLimits::default(), true);
+        assert_eq!(
+            active["parameters"]["properties"]["unsandboxed"]["type"],
+            "string"
+        );
+        assert_eq!(active["parameters"]["required"], json!(["command"]));
+        let description = active["description"].as_str().unwrap();
+        for needle in [
+            "write only in the workspace, temp dirs, the git common dir and user caches",
+            "no network except localhost",
+            "credential files and credential env vars are hidden",
+            "retry it with `unsandboxed` set to a short reason",
+            "the user is always asked",
+            "Signed git commits need `unsandboxed`",
+            "--no-gpg-sign",
+            "-c commit.gpgsign=false",
+        ] {
+            assert!(
+                description.contains(needle),
+                "missing {needle:?}: {description}"
+            );
+        }
     }
 }

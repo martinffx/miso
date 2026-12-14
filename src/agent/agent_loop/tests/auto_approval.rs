@@ -62,6 +62,7 @@ pub(super) fn gated_shell_request(command: &str) -> ApprovalRequest {
         shell: Some(ShellApproval {
             command: command.into(),
             offer: vec![PermissionRule::try_from(command.to_owned()).unwrap()],
+            justification: None,
         }),
     }
 }
