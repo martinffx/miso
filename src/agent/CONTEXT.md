@@ -180,7 +180,7 @@ How long a Prompt may wait, whether or not any Client is attached. When it expir
 _Avoid_: Auto-deny, approval expiry.
 
 **Permission Rule**:
-A shell glob (literal words with an optional trailing `*`) that lets a Shell Call skip approval when it matches every pipeline/`;`/`&&`/`||` segment of its canonical command. Rules come from three sources combined by union with no precedence: Default Permissions, user-authored Config, and Session Rules. A call with an unparseable command, or with even one unmatched segment, still prompts. Permission Rules only reduce prompts; they are not a security boundary.
+A shell glob (literal words with an optional trailing `*`) that lets a Shell Call skip approval when it matches every pipeline/`;`/`&&`/`||` segment of its canonical command. Rules come from three sources combined by union with no precedence: Default Permissions, user-authored Config, and Session Rules. A call with an unparseable command, or with even one unmatched segment, still prompts (under Yolo Mode an unparseable one is refused instead). Permission Rules only reduce prompts; they are not a security boundary.
 _Avoid_: Allowlist, permission policy, deny rule.
 
 **Default Permissions**:
@@ -188,7 +188,7 @@ The built-in, fixed Permission Rules for routine read-only commands that have no
 _Avoid_: Whitelist.
 
 **Workspace Guard**:
-The lexical check that a Shell Call naming a path outside the Workspace Root always prompts, whichever Permission Rule matches, and offers no "don't ask again"; with Auto Approval on, the call goes to the Decision Model instead of prompting. Not a sandbox: it does not follow symlinks or inspect flag values.
+The lexical check that a Shell Call naming a path outside the Workspace Root always prompts (or, under Yolo Mode, is refused), whichever Permission Rule matches, and offers no "don't ask again"; with Auto Approval on, a call that would prompt goes to the Decision Model instead. Not a sandbox: it does not follow symlinks or inspect flag values.
 
 **Read-only Workspace**:
 An extra directory from `[permissions] read_roots` in the config. The `read` tool may open files there, and a Shell Call may name paths there only when every segment is a file-reading Default Permission. Nothing there can be written or run without a prompt.
