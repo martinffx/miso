@@ -461,6 +461,9 @@ read_roots = ["~/code/other-repo"]
 [keybinds]
 leader = "ctrl+x"               # see Keybindings
 
+[sandbox]
+mode = "on"                     # on | prompt | off; applies on restart
+
 [agents]
 max_concurrent = 4
 
@@ -503,6 +506,8 @@ automated approval review. `auto_approval` (default `false`) enables automated
 approval review as the default for new sessions; if `auto_approval = true` is
 set without `decision_model`, new sessions start with Auto Approval off and show
 the error "auto_approval disabled: set decision_model".
+
+`[sandbox] mode` (default `on`) sets how shell calls are sandboxed: `on` runs them sandboxed without a prompt, `prompt` gates them as today and then runs them sandboxed, `off` keeps today's unsandboxed behaviour. An unknown value logs a warning and uses `on`. It applies on restart.
 
 ### Warnings and logs
 
@@ -566,7 +571,7 @@ four tabs. Each tab is a form of `field: value` rows over `miso.toml`.
 | --- | --- |
 | General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms` |
 | Model | provider (with its credential status), `model`, `reasoning_effort`, `mode` |
-| Permissions | `[permissions]` `shell` rules and `read_roots` (each with `+ Add` and `Remove`), `auto_approval`, `decision_model` |
+| Permissions | `[permissions]` `shell` rules and `read_roots` (each with `+ Add` and `Remove`), `auto_approval`, `decision_model`, `[sandbox]` `mode` |
 | Tools | the 24 `[tools.limits]` values |
 
 | Keys | Action |
@@ -582,7 +587,7 @@ save fails, the tab shows a `Not saved: ...` banner.
 The form shows the saved defaults in `miso.toml`, which can differ from this run
 after `/model`, `/provider`, `/theme` or `/mode`, and from a resumed session. Theme,
 model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
-the permission lists and the tool limits apply on restart. A field whose environment
+the permission lists, the sandbox mode and the tool limits apply on restart. A field whose environment
 variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
 and read-only: its row says `set by VAR` and the tab shows a banner.
 `/theme`, `/model`, `/provider` and `/mode` save their pick as the Saved Default. If an env var locks the key (mode has no env lock) or no config is loaded, the pick applies for the session only and nothing is saved or reported. Shift-Tab mode cycling stays session-only.

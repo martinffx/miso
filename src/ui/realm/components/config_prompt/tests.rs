@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::protocol::Action;
 use crate::auth::CredentialStatus;
-use crate::config::EnvLock;
+use crate::config::{EnvLock, SandboxMode};
 use crate::ui::realm::components::prompt::{system_clock, test_support};
 use crate::ui::store::test_support::LiveFixture;
 use crate::ui::store::ui::{UiAction, config_open};
@@ -192,6 +192,7 @@ fn the_permissions_tab_lists_rules_roots_and_add_rows() {
         "auto approval: off",
         "Default for new sessions.",
         "decision model: unset",
+        "sandbox: on",
         "Session rules live in /permissions.",
     ] {
         assert!(shows(&screen, text), "{text}:\n{}", screen.join("\n"));
@@ -475,6 +476,38 @@ fn auto_approval_picker_toggles_between_on_and_off() {
         rig.tap(Key::Enter);
         assert_eq!(rig.sent(), vec![Setting::AutoApproval(false)]);
     }
+}
+
+#[test]
+fn sandbox_mode_picker_lists_the_modes_and_saves_the_choice() {
+    let mut rig = rig(Some(state(|_| {})));
+    go_to(&mut rig, 2);
+    let screen = rig.draw();
+    assert!(shows(&screen, "sandbox: on"), "{}", screen.join("\n"));
+
+    down(&mut rig, 4);
+    rig.tap(Key::Enter);
+    let screen = rig.draw();
+    for text in ["sandbox", "on", "prompt", "off"] {
+        assert!(shows(&screen, text), "{text}:\n{}", screen.join("\n"));
+    }
+    assert!(!shows(&screen, "decision model"));
+
+    rig.tap(Key::Down);
+    rig.tap(Key::Enter);
+    assert_eq!(rig.sent(), vec![Setting::SandboxMode(SandboxMode::Prompt)]);
+    assert!(shows(&rig.draw(), "+ Add a shell rule"));
+}
+
+#[test]
+fn the_sandbox_row_shows_the_saved_mode_and_that_it_applies_on_restart() {
+    let mut rig = rig(Some(state(|state| {
+        saved(state, |saved| saved.sandbox_mode = SandboxMode::Off)
+    })));
+    go_to(&mut rig, 2);
+    let screen = rig.draw();
+    assert!(shows(&screen, "sandbox: off"), "{}", screen.join("\n"));
+    assert!(shows(&screen, "Applies on restart."));
 }
 
 #[test]

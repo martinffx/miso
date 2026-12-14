@@ -2,7 +2,7 @@
 //! environment overrides) and the Env Locks that record which overrides are in force.
 
 use super::{
-    AgentsConfig, ModelId, ProviderKind, ToolLimits, default_log_level, default_mode,
+    AgentsConfig, ModelId, ProviderKind, SandboxMode, ToolLimits, default_log_level, default_mode,
     effective_log_filter, resolve_model,
 };
 use crate::agent::types::Effort;
@@ -28,6 +28,7 @@ pub enum SettingKey {
     ReadRoots,
     DecisionModel,
     AutoApproval,
+    SandboxMode,
 }
 
 /// One field of `ToolLimits`, in the order the Config Panel groups them.
@@ -104,6 +105,7 @@ impl std::fmt::Display for SettingKey {
             Self::ReadRoots => "permissions.read_roots",
             Self::DecisionModel => "decision_model",
             Self::AutoApproval => "auto_approval",
+            Self::SandboxMode => "sandbox.mode",
         })
     }
 }
@@ -119,6 +121,7 @@ impl SettingKey {
                 | Self::ToolLimit(_)
                 | Self::ShellRules
                 | Self::ReadRoots
+                | Self::SandboxMode
         )
     }
 }
@@ -141,6 +144,7 @@ pub enum Setting {
     ReadRoots(Vec<String>),
     DecisionModel(Option<ModelId>),
     AutoApproval(bool),
+    SandboxMode(SandboxMode),
 }
 
 impl Setting {
@@ -158,6 +162,7 @@ impl Setting {
             Self::ReadRoots(_) => SettingKey::ReadRoots,
             Self::DecisionModel(_) => SettingKey::DecisionModel,
             Self::AutoApproval(_) => SettingKey::AutoApproval,
+            Self::SandboxMode(_) => SettingKey::SandboxMode,
         }
     }
 }
@@ -179,6 +184,7 @@ pub struct SavedDefaults {
     /// Missing means `false`, so a Client still reads the Snapshot of a Daemon built before it.
     #[serde(default)]
     pub auto_approval: bool,
+    pub sandbox_mode: SandboxMode,
 }
 
 impl SavedDefaults {
@@ -225,6 +231,12 @@ impl SavedDefaults {
             .get("auto_approval")
             .and_then(toml::Value::as_bool)
             .unwrap_or(false);
+        let sandbox_mode = SandboxMode::lenient(
+            table
+                .get("sandbox")
+                .and_then(|sandbox| sandbox.get("mode"))
+                .and_then(toml::Value::as_str),
+        );
         Self {
             theme: text("theme").unwrap_or_default().to_owned(),
             model,
@@ -240,6 +252,7 @@ impl SavedDefaults {
             read_roots: strings("read_roots"),
             decision_model,
             auto_approval,
+            sandbox_mode,
         }
     }
 }
@@ -337,6 +350,7 @@ impl ConfigState {
             read_roots: Vec::new(),
             decision_model: None,
             auto_approval: false,
+            sandbox_mode: SandboxMode::default(),
         };
         Self::new(saved, env_locks, path)
     }
@@ -473,6 +487,7 @@ mod wire_tests {
             Setting::DecisionModel(None),
             Setting::AutoApproval(true),
             Setting::AutoApproval(false),
+            Setting::SandboxMode(SandboxMode::Prompt),
         ] {
             round_trip(setting);
         }

@@ -178,6 +178,7 @@ fn saved(model: &str, effort: Option<Effort>) -> Arc<ConfigState> {
         read_roots: Vec::new(),
         decision_model: None,
         auto_approval: false,
+        sandbox_mode: Default::default(),
     };
     Arc::new(ConfigState::new(
         saved,

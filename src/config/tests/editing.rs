@@ -42,6 +42,10 @@ fn all_settings() -> Vec<(Setting, &'static str)> {
             "decision_model = \"openai/gpt-6-luna\"",
         ),
         (Setting::AutoApproval(true), "auto_approval = true"),
+        (
+            Setting::SandboxMode(SandboxMode::Prompt),
+            "[sandbox]\nmode = \"prompt\"",
+        ),
     ]
 }
 
@@ -147,6 +151,7 @@ fn config_file_save_round_trips_every_setting_through_load() {
             Setting::ReadRoots(v) => assert_eq!(saved.read_roots, v),
             Setting::DecisionModel(v) => assert_eq!(saved.decision_model, v),
             Setting::AutoApproval(v) => assert_eq!(saved.auto_approval, v),
+            Setting::SandboxMode(v) => assert_eq!(saved.sandbox_mode, v),
         }
     }
 }
