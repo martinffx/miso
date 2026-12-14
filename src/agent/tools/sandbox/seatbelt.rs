@@ -83,6 +83,18 @@ fn profile_for(policy: &SandboxPolicy) -> Result<String, NonUtf8Path> {
             })
             .collect::<Result<Vec<_>, NonUtf8Path>>()?;
         let _ = writeln!(out, "(deny file-read* file-write*\n  {})", denied.join(" "));
+        // A unix socket is reached by connect, not by file access, so deny that too. One
+        // filter per path, as for the allows above.
+        for (rule, side) in [("network-bind", "local"), ("network-outbound", "remote")] {
+            for secret in policy.secrets() {
+                let filter = match secret.kind {
+                    SecretKind::Dir => "subpath",
+                    SecretKind::File => "literal",
+                };
+                let path = quoted(&secret.path)?;
+                let _ = writeln!(out, "(deny {rule} ({side} unix-socket ({filter} {path})))");
+            }
+        }
     }
 
     // Fixed and last: on older macOS the ssh-agent listener sits under /private/tmp.

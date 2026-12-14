@@ -79,3 +79,9 @@ Tracker: beads epic `miso-jrn2`; T0..T9 are `miso-jrn2.1`..`miso-jrn2.10`.
 - **Answer:** The probe has a 5s deadline and is killed on timeout (`Unavailable("probe timed out")`). `ShellSandbox::Active` holds `ActiveMode { On, Prompt }` and `plan_call` takes `Option<ActiveMode>`, so there are no placeholder arguments. `Host::catalogs` reads only an already-cached probe (`cached_availability`) and reports `Off` until a sandboxed root has probed, so it never probes on an async thread. Linux-run tests create their dirs under `target/`, not `/tmp` (a write root). The CI sysctl tolerates a missing key.
 - **Why:** the batch 2 review found the Linux job red and an `Active{Off}` state (ADR-0003). Probing from catalogs under `spawn_blocking` would need daemon server files; follow-up `miso-jrn2.12` reads the live root's sandbox instead.
 - **Source:** Loop batch 2 gate
+
+## Batch 3 review: the Daemon's runtime dir is masked on both backends
+
+- **Answer:** `SandboxPolicy` masks the Daemon's runtime directory (`fs_private::runtime_dir()`, the dir holding its socket and lock, resolved in the daemon process) as a Dir secret, so bwrap mounts a tmpfs over it and Seatbelt denies it, whether or not `XDG_RUNTIME_DIR` is set. ADR-0017 and docs/usage.md are corrected: the whole filesystem is readable except the listed secrets; on Linux loopback is private (`--unshare-net`) and unix sockets outside the masked dirs (docker, system D-Bus) stay reachable; on macOS every mach lookup but `opendirectoryd.libinfo` is denied; `--new-session` is a new terminal session, not a namespace; follow-up `miso-jrn2.13` is named.
+- **Why:** US-3 requires the Daemon socket unreachable; with `XDG_RUNTIME_DIR` unset the socket falls back to the state dir, which nothing masked on Linux, so a sandboxed command could reach the Daemon. Overstated protection in the docs is a security bug.
+- **Source:** Loop batch 3 gate

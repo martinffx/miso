@@ -274,9 +274,12 @@ reversible `unix-bytes:` hex values in approval text.
 Inside the sandbox a command can write only in the Workspace Root, `/tmp`, `TMPDIR`,
 the git common dir (so `git commit` works from a worktree), `~/.cache`,
 `~/Library/Caches` and cargo's registry, git checkouts and lock files. It has no
-network except localhost. It cannot read or write `~/.ssh`, `~/.aws`, `~/.gnupg`,
-`~/.netrc`, `~/.config/gh`, `~/.kube`, `~/.docker` or Miso's auth file, and on Linux
-`$XDG_RUNTIME_DIR` is hidden. Environment variables named `*_KEY`, `*_TOKEN`,
+network except localhost (on macOS the host's loopback, so local services are
+reachable; on Linux a private one, so they are not). It can read the whole filesystem
+except `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.config/gh`, `~/.kube`,
+`~/.docker`, Miso's auth file and the Daemon's runtime directory, so files such as
+`~/.npmrc`, `~/.git-credentials` and Miso's session store stay readable. On Linux
+`$XDG_RUNTIME_DIR` is also hidden when set. Environment variables named `*_KEY`, `*_TOKEN`,
 `*_SECRET`, `*PASSWORD*` or `AWS_*`, and `SSH_AUTH_SOCK`, are removed. The `read`,
 `write` and `edit` tools are not sandboxed.
 
@@ -290,8 +293,8 @@ restricts them through AppArmor, so you may need to allow `bwrap` there. If the
 backend is missing or fails its check, shell calls run unsandboxed and the startup
 banner warns about it. The banner otherwise shows `sandbox: seatbelt (on)` or
 `sandbox: bubblewrap (prompt)`, and the unsandboxed warning when the mode is `off`.
-A mode saved in `/config` shows in the banner of a new client before running
-sessions restart. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md).
+The banner shows `Off` until a sandboxed root has probed, so a mode saved in `/config`
+while the daemon runs shows in a new client's banner before running sessions restart. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md).
 
 ## Approval prompts
 

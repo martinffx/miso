@@ -13,7 +13,7 @@ fn env(vars: &[(&str, &Path)]) -> ClientEnv {
 }
 
 fn policy(root: &Path, env: &ClientEnv, common: Option<PathBuf>, auth: &Path) -> SandboxPolicy {
-    SandboxPolicy::new(root, env, common, auth).unwrap()
+    SandboxPolicy::new(root, env, common, auth, &root.join("daemon-run")).unwrap()
 }
 
 #[test]
@@ -222,6 +222,40 @@ fn without_home_there_are_no_home_entries() {
     assert_eq!(roots, expected);
     assert!(policy.write_files().is_empty());
     assert!(policy.secrets().is_empty());
+}
+
+#[test]
+fn the_daemon_runtime_dir_is_a_dir_secret_even_under_a_write_root() {
+    let (_guard, base) = canonical_dir();
+    let (root, daemon) = (base.join("repo"), base.join("repo/run"));
+    std::fs::create_dir_all(&daemon).unwrap();
+
+    let with = SandboxPolicy::new(
+        &root,
+        &ClientEnv::default(),
+        None,
+        &base.join("auth.json"),
+        &daemon,
+    )
+    .unwrap();
+    let missing = SandboxPolicy::new(
+        &root,
+        &ClientEnv::default(),
+        None,
+        &base.join("auth.json"),
+        &base.join("gone"),
+    )
+    .unwrap();
+
+    assert!(with.write_roots().contains(&root));
+    assert_eq!(
+        with.secrets(),
+        [Secret {
+            path: daemon,
+            kind: SecretKind::Dir
+        }]
+    );
+    assert!(missing.secrets().is_empty());
 }
 
 #[test]
