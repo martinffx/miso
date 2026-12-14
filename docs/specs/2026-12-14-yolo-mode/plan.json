@@ -1,0 +1,398 @@
+{
+  "feature": "yolo-mode",
+  "spec": "docs/specs/2026-12-14-yolo-mode/design.md",
+  "goal": "Let an aligned model run shell commands unattended: yolo never prompts, and refuses what it cannot check.",
+  "preserved_behavior": [
+    "With yolo off, every verdict, prompt, offer and Remember flow is unchanged",
+    "The ADR-0005 workspace guard and the fail-closed segment lexer are unchanged",
+    "Session records without a yolo key load as yolo off",
+    "Session Rules stay root-only and are read live by children; child-addressed rule Actions are rejected with ChildNotWaiting",
+    "Recovery interrupts in-flight shell calls on resume and never runs them",
+    "Tools other than shell are untouched"
+  ],
+  "design_corrections": [
+    "A new Session (/clear, /restart before the first turn) starts with yolo off (Session-owned); document in README",
+    "US-3: drop 'waiting calls start when I run /yolo' (Composer is locked while an approval waits); the internal recheck still runs",
+    "A child-addressed SetYolo is rejected as ChildNotWaiting (agent_loop.rs:763), not RulesRefused",
+    "A Session Log with a Yolo event is unreadable by a pre-yolo binary (unknown SessionField -> LogError::Corrupt); accepted downgrade cost, recorded in ADR-0016"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "The Agent decides shell calls under yolo",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "The root Session carries yolo and the log replays it",
+          "depends_on": [],
+          "inputs": [
+            "design.md Data Model",
+            "SessionKind::Root and its Same impl (src/agent/types/delegation.rs:49-90)",
+            "SessionField and with_field_set (src/agent/types/event.rs:81, :580)",
+            "add_shell_rules decider (src/agent/types/session_deciders.rs)",
+            "review-decision comment at src/session_store/log.rs:61"
+          ],
+          "description": "Add yolo: bool to SessionKind::Root (serde default, skipped when false) and include it in Same. Add Session::yolo() (false for a Delegated Session), SessionField::Yolo(bool) (NotRoot on a child), and a set_yolo decider that reports unchanged when equal so a no-op publishes nothing. Update the log.rs:61 review-decision to note this adds a SessionField variant (downgrade cost).",
+          "files": {
+            "reuse": ["src/agent/types/session_deciders.rs (add_shell_rules pattern)"],
+            "create": ["src/session_store/fixtures/root_session_with_yolo.json"],
+            "modify": [
+              "src/agent/types/delegation.rs",
+              "src/agent/types/event.rs",
+              "src/agent/types.rs",
+              "src/agent/types/session_deciders.rs",
+              "src/session_store/log.rs (comment only)",
+              "src/session_store/golden_tests.rs",
+              "src/session_store/log_tests.rs (add fixture to V5_FIXTURES at :391)"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "SessionField::Yolo",
+              "requirement": "US-3 toggle and US-5 resume restores yolo",
+              "consumers": ["T4 SetYolo handler", "Session Log replay"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/types/event.rs",
+              "gains": "one SessionField arm",
+              "why_here": "it is the existing home of every Session field change"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "golden: root_session_with_yolo.json round-trips with yolo true",
+              "golden: root_session_with_shell_rules.json loads with yolo false and writes no yolo key",
+              "golden: a log with a SessionSet(Yolo(true)) line replays with yolo on",
+              "decider: set_yolo is a no-op when unchanged",
+              "decider: set_yolo on a Delegated Session is NotRoot"
+            ],
+            "acceptance": [
+              "Existing fixtures load unchanged",
+              "cargo test --locked --lib session_store and agent::types pass"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "ShellPermissions refuses under yolo, and one sync keeps it in step with the Session",
+          "depends_on": ["T1"],
+          "inputs": [
+            "ShellPermissions::evaluate, Verdict, SessionRuleWriter::replace, subscribe (src/agent/shell_permissions.rs)",
+            "RuleWatch (src/agent/agent_loop/rule_watch.rs)",
+            "writer call sites: loop start agent_loop.rs:323, activate_session_rules agent_loop.rs:551 (in-loop /clear at :685), rule edits agent_loop.rs:592, Remember prompt_decisions.rs:210-214"
+          ],
+          "description": "The watched value becomes SessionPermissions { rules, yolo }. Replace replace(rules) with sync(&Session), which publishes rules and yolo from the committed Session (send-if-modified). All four sites call sync, so loop start seeds yolo on resume and /clear resets it. ShellPermissions::new keeps its signature (yolo off until the first sync); host.rs and test call sites stay unchanged. Add Verdict::Refused(RefusalReason::{Unreadable, OutsideWorkspace}), with the model-facing message on RefusalReason. evaluate with yolo on: unreadable -> Refused(Unreadable); leaves workspace -> Refused(OutsideWorkspace); otherwise Permitted. With yolo off it behaves as today. recheck keeps comparing against Permitted only.",
+          "files": {
+            "reuse": ["src/agent/workspace_scope.rs", "src/agent/shell_segments.rs"],
+            "create": [],
+            "modify": [
+              "src/agent/shell_permissions.rs",
+              "src/agent/shell_permissions/tests.rs",
+              "src/agent/agent_loop/rule_watch.rs",
+              "src/agent/agent_loop.rs (three writer call sites)",
+              "src/agent/agent_loop/prompt_decisions.rs (one writer call site)"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "SessionPermissions",
+              "requirement": "US-3/US-4: one watch so a yolo toggle wakes RuleWatch and children read it live",
+              "consumers": ["ShellPermissions::evaluate", "RuleWatch", "prompt_decisions::recheck"]
+            },
+            {
+              "name": "RefusalReason",
+              "requirement": "US-2: refuse with a reason the model can act on",
+              "consumers": ["ShellTool (T3)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/shell_permissions.rs",
+              "gains": "the yolo branch of the verdict",
+              "why_here": "it already owns the single shell verdict"
+            },
+            {
+              "module": "src/agent/agent_loop.rs",
+              "gains": "nothing net; existing call sites switch to sync",
+              "why_here": "the call sites already live there"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "evaluate, yolo on: ls -> Permitted",
+              "evaluate, yolo on: ls 2>&1 -> Refused(Unreadable)",
+              "evaluate, yolo on: cat /etc/hosts -> Refused(OutsideWorkspace)",
+              "evaluate, yolo on: unmatched in-workspace command -> Permitted",
+              "evaluate, yolo off: unchanged results for the same commands",
+              "sync notifies subscribers only on change"
+            ],
+            "acceptance": [
+              "Existing shell_permissions and rule_tests pass unchanged",
+              "No call site publishes rules without yolo"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "The shell tool turns a refusal into yolo_refused",
+          "depends_on": ["T2"],
+          "inputs": [
+            "ShellTool::approval_for and execute (src/agent/tools/shell.rs:64-100; file at 917 lines)",
+            "the current let-else on Verdict::Prompt would silently run a Refused call",
+            "design.md API Design message"
+          ],
+          "description": "approval_for returns Result<Option<ApprovalRequest>, ToolError> via an exhaustive match on Verdict (no wildcard). Refused(reason) -> ToolError::failure(\"yolo_refused\", reason.message()) returned before context.permission, so no approval item is created.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/tools/shell.rs",
+              "src/agent/tools/shell/tool_contract_tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/tools/shell.rs",
+              "gains": "a few lines mapping Refused to a tool failure",
+              "why_here": "the tool owns turning a verdict into a gate request"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "yolo on: unreadable command fails with yolo_refused and the gate is never asked",
+              "yolo on: outside-workspace command fails with yolo_refused",
+              "yolo on: readable command runs without approval"
+            ],
+            "acceptance": [
+              "No wildcard match on Verdict in shell.rs",
+              "shell.rs stays under 1000 lines"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "SetYolo toggles the Session",
+          "depends_on": ["T1", "T2", "T3"],
+          "inputs": [
+            "apply_session_rule_change and SessionRuleChange (src/agent/agent_loop.rs:557-593)",
+            "child_action_allowed (agent_loop.rs:595) and its ChildNotWaiting rejection (:763)",
+            "Action and its round-trip tests (src/agent/protocol.rs:335, :510-530)",
+            "recover_open_tool_response_turns (src/agent/types/recovery_deciders.rs:82)"
+          ],
+          "description": "Add Action::SetYolo(bool) and a SessionRuleChange::Yolo(bool) arm that applies the T1 decider then syncs. Edit agent_loop.rs in place; move code out only if make lint fails on size (then update root_subagents.rs:2,496 imports).",
+          "files": {
+            "reuse": ["src/agent/agent_loop/prompt_decisions.rs (recheck)", "src/agent/agent_loop/rule_watch.rs"],
+            "create": ["src/agent/agent_loop/rule_tests/yolo.rs"],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/protocol.rs",
+              "src/agent/agent_loop/rule_tests.rs (register yolo.rs)"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Action::SetYolo",
+              "requirement": "US-1 and US-3: only the user turns yolo on or off",
+              "consumers": ["/yolo (T5)", "--yolo (T6)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/protocol.rs",
+              "gains": "one Action variant",
+              "why_here": "every Session-changing request is an Action"
+            },
+            {
+              "module": "src/agent/agent_loop.rs",
+              "gains": "about 7 lines in the existing rule-change handler",
+              "why_here": "SetYolo is handled exactly like rule edits; stays under 1000 lines"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "under yolo, a new unreadable call ends as a failed Tool Item with yolo_refused and no approval",
+              "a readable waiting call starts when SetYolo(true) lands (recheck)",
+              "a child's next call follows a root toggle live",
+              "SetYolo(true) twice publishes once",
+              "child-addressed SetYolo is rejected with ChildNotWaiting",
+              "SetYolo(false) makes the next unmatched call prompt",
+              "SetYolo(true) then /clear: new Session is yolo off and an unreadable call prompts",
+              "resuming a yolo Session with an open shell call interrupts it rather than running it",
+              "protocol Action round-trip includes SetYolo"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib agent::agent_loop passes",
+              "make lint passes (file-size check)"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "The Client turns yolo on and shows it",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "/yolo toggles yolo",
+          "depends_on": ["T4"],
+          "inputs": [
+            "BUILTIN_COMMANDS and SlashCommandId (src/command/registry.rs)",
+            "LocalBuiltin, local_builtin, open_local (src/ui/realm/submit.rs)",
+            "Builtin::ClientOnly mapping (src/agent/command/submission.rs:69)",
+            "AgentStore::add_shell_rule (src/ui/store/agent.rs:179)",
+            "outcome_bearing exhaustive match on Action (src/ui/store/agent/replies.rs:69-84)"
+          ],
+          "description": "Add SlashCommandId::Yolo and LocalBuiltin::Yolo; open_local calls AgentStore::set_yolo(!current), with current from a select(|s| s.yolo()) selector. The Agent maps Yolo to ClientOnly. outcome_bearing classifies SetYolo as non-outcome-bearing. /yolo with arguments is refused like other built-ins.",
+          "files": {
+            "reuse": ["src/ui/store/agent.rs (rule sender pattern)"],
+            "create": [],
+            "modify": [
+              "src/command/registry.rs",
+              "src/ui/realm/submit.rs",
+              "src/agent/command/submission.rs",
+              "src/ui/store/agent.rs",
+              "src/ui/store/agent/replies.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "AgentStore::set_yolo",
+              "requirement": "US-1 and US-3 send SetYolo from the Client",
+              "consumers": ["/yolo", "--yolo attach (T6)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/ui/store/agent.rs",
+              "gains": "one Action sender and a yolo selector",
+              "why_here": "the Agent Store is the UI's only way to send Actions and read the Session"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "/yolo sends SetYolo(true) when off and SetYolo(false) when on",
+              "/yolo creates no User Turn",
+              "/yolo x is refused"
+            ],
+            "acceptance": ["cargo test --locked --lib ui:: and command:: pass"]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "miso --yolo turns yolo on at attach, and says when it could not",
+          "depends_on": ["T5"],
+          "inputs": [
+            "Cli, parse_from, Command (src/cli.rs)",
+            "Launch::Client (src/main.rs:227)",
+            "ClientInputs, ClientApp::connect, Standing::Other notice (src/app/remote.rs:82-88)",
+            "error replies (src/ui/store/agent/remote.rs:419-432)",
+            "fake Daemon used by remote tests"
+          ],
+          "description": "Add --yolo (valid alone or with -c/-r; clap rejects it with subcommands) and carry it to ClientInputs. After open_session the Client sends SetYolo(true) via AgentStore::set_yolo before the UI runs. If that request is refused (e.g. an older daemon), show an error line 'yolo is off: the daemon refused it'. Under Standing::Other the notice adds that yolo is off until /restart.",
+          "files": {
+            "reuse": ["AgentStore::set_yolo (T5)"],
+            "create": [],
+            "modify": [
+              "src/cli.rs",
+              "src/main.rs",
+              "src/app/remote.rs",
+              "src/ui/store/agent/remote.rs (only if the refusal needs routing)"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/cli.rs",
+              "gains": "one flag",
+              "why_here": "all launch flags are parsed there"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "parse: --yolo, --yolo -c, --yolo -r <id> accepted",
+              "parse: daemon --yolo rejected",
+              "fake Daemon sees SetYolo(true) after open with the flag, and nothing without it",
+              "fake Daemon refusing SetYolo: error line shown and no badge"
+            ],
+            "acceptance": ["cargo test --locked cli and app::remote tests pass"]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "The status bar and /permissions show yolo",
+          "depends_on": ["T5"],
+          "inputs": [
+            "status_bar_props, StatusBarProps and its Memo (src/ui/realm/components/status_bar.rs)",
+            "permissions panel (src/ui/realm/components/permissions.rs)"
+          ],
+          "description": "StatusBarProps gains yolo from the selector; the line shows a themed yolo badge when on. The permissions panel shows a line saying yolo is on and what it refuses.",
+          "files": {
+            "reuse": ["yolo selector (T5)"],
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/status_bar.rs",
+              "src/ui/realm/components/permissions.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "status line contains yolo only when the Session's yolo is true",
+              "status line memo rebuilds when yolo flips",
+              "permissions panel shows the yolo line only when on"
+            ],
+            "acceptance": ["cargo test --locked --lib ui::realm passes"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Docs",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Design corrections, glossary, ADR and user docs",
+          "depends_on": ["T4", "T6"],
+          "inputs": ["design_corrections above", "AGENTS.md documentation map", "docs/adr/0001, 0004, 0005"],
+          "description": "Apply the four design corrections to design.md. Add Yolo Mode to root CONTEXT.md (Avoid: bypass, dangerous mode, Mode). Write docs/adr/0016-yolo-mode.md: refuse instead of prompt; persisted authority (amends ADR-0001/0004/0005); downgrade cost; question tool still pauses unattended runs; new Sessions start off. Add it to the AGENTS.md ADR list. Update README.md (incl. /clear starts with yolo off), docs/usage.md, and .agent/skills/miso-development/references/tools-and-permissions.md (Verdict::Refused, sync, SetYolo).",
+          "files": {
+            "reuse": [],
+            "create": ["docs/adr/0016-yolo-mode.md"],
+            "modify": [
+              "docs/specs/2026-12-14-yolo-mode/design.md",
+              "CONTEXT.md",
+              "AGENTS.md",
+              "README.md",
+              "docs/usage.md",
+              ".agent/skills/miso-development/references/tools-and-permissions.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "make lint and make test pass",
+              "Docs match implemented behaviour",
+              "Manual: miso --yolo; ls runs, ls 2>&1 and cat /etc/hosts are refused; /yolo off brings prompts back; /clear shows no badge"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
