@@ -11,6 +11,7 @@ use super::{Item, Session, TurnHeader, TurnId, end_time_after};
 use std::collections::HashSet;
 
 mod intake;
+mod shell;
 pub(crate) use intake::Accumulation;
 pub(super) use intake::UserTurnIntake;
 
@@ -203,6 +204,8 @@ pub enum UserTurnStatus {
     Pending,
     Materializing,
     Ready,
+    /// A settled User Shell Call turn: prepared like Ready, but it starts no Provider call.
+    Recorded,
     Submitting,
     Done,
 }
@@ -407,7 +410,12 @@ impl Session {
             .turns
             .iter()
             .filter_map(|turn| turn.as_user())
-            .filter(|user| user.status == UserTurnStatus::Ready)
+            .filter(|user| {
+                matches!(
+                    user.status,
+                    UserTurnStatus::Ready | UserTurnStatus::Recorded
+                )
+            })
             .collect();
         let selected: Vec<TurnId> = ready.iter().map(|user| user.id).collect();
         let events = ready
@@ -427,14 +435,14 @@ impl Session {
         &self,
         turn_ids: &[TurnId],
     ) -> Result<Decided<()>, UserTurnUpdateError> {
-        self.decide_submitting_batch(turn_ids, UserTurnStatus::Done)
+        self.decide_submitting_batch(turn_ids, Some(UserTurnStatus::Done))
     }
 
     pub fn revert_submitting_user_turns_to_ready(
         &self,
         turn_ids: &[TurnId],
     ) -> Result<Decided<()>, UserTurnUpdateError> {
-        self.decide_submitting_batch(turn_ids, UserTurnStatus::Ready)
+        self.decide_submitting_batch(turn_ids, None)
     }
 
     /// Reopens accumulation on an existing turn (e.g. a `Pending` turn found
@@ -486,10 +494,13 @@ impl Session {
     /// handed it out; that status is recomputed here from `self.turns`
     /// rather than cached, so a batch requested against stale state is
     /// rejected instead of silently transitioning the wrong turns.
+    ///
+    /// `to` is the status the batch moves to; `None` reverts each turn to the status it was
+    /// selected from (`UserTurn::returned_status`).
     fn decide_submitting_batch(
         &self,
         turn_ids: &[TurnId],
-        to: UserTurnStatus,
+        to: Option<UserTurnStatus>,
     ) -> Result<Decided<()>, UserTurnUpdateError> {
         if turn_ids.is_empty() || self.submitting_user_turn_ids() != turn_ids {
             return Err(UserTurnUpdateError::InvalidUserTurnBatch);
@@ -499,7 +510,10 @@ impl Session {
             .iter()
             .filter_map(|turn| turn.as_user())
             .filter(|user| turn_ids.contains(&user.id))
-            .map(|user| user_header(self, user.with_status(to)))
+            .map(|user| {
+                let status = to.unwrap_or_else(|| user.returned_status());
+                user_header(self, user.with_status(status))
+            })
             .collect();
         Ok(Decided::new((), events))
     }

@@ -21,6 +21,7 @@ mod tool_approvals;
 mod tool_deciders;
 mod tool_items;
 mod turn_order_replay;
+mod user_shell_calls;
 mod user_turn_batches;
 mod user_turn_deciders;
 mod user_turn_transitions;

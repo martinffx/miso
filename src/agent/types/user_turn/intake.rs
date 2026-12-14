@@ -136,6 +136,13 @@ impl Session {
         })
     }
 
+    pub fn has_recorded_user_turn(&self) -> bool {
+        self.turns.iter().any(|turn| {
+            turn.as_user()
+                .is_some_and(|user| user.status() == UserTurnStatus::Recorded)
+        })
+    }
+
     pub fn has_submitting_user_turn(&self) -> bool {
         self.turns.iter().any(|turn| {
             turn.as_user()

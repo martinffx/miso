@@ -194,6 +194,7 @@ impl Session {
                         UserTurnStatus::Pending => pending_user_turns += 1,
                         UserTurnStatus::Materializing
                         | UserTurnStatus::Ready
+                        | UserTurnStatus::Recorded
                         | UserTurnStatus::Submitting
                         | UserTurnStatus::Done => {}
                     }
@@ -210,7 +211,7 @@ impl Session {
                         // be checked separately; `ToolItemLifecycle`
                         // (miso-0ff.27) now guarantees they agree, so a
                         // single match on the settled variant is enough.
-                        if !is_user_context_result(tool) {
+                        if !is_user_context_result(tool) && !user.admits_shell_item(tool) {
                             return Err(SessionValidationError::InvalidUserToolItem);
                         }
                         let call_id = tool.call_id();
