@@ -245,6 +245,18 @@ impl ProtectedPaths {
             .any(|protected| path.starts_with(protected))
     }
 
+    /// Whether the first component of `relative` (a path under the Workspace Root) is `.git` or
+    /// `.miso` in any case, so `.MISO` can't create `.miso` on a case-insensitive volume while
+    /// none exists to canonicalize to.
+    pub(crate) fn names_protected_dir(relative: &Path) -> bool {
+        relative.components().next().is_some_and(|first| {
+            let first = first.as_os_str();
+            [".git", ".miso"]
+                .iter()
+                .any(|name| first.eq_ignore_ascii_case(name))
+        })
+    }
+
     fn add_present(&mut self, path: PathBuf) {
         let canonical = path.canonicalize().ok().filter(|real| *real != path);
         for path in std::iter::once(path).chain(canonical) {

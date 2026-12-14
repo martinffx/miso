@@ -20,11 +20,12 @@ pub(crate) fn argv(policy: &SandboxPolicy, program: &Path, shell: &OsStr, cmd: &
         push(&["--bind-try".as_ref(), path.as_os_str(), path.as_os_str()]);
     }
 
-    // Protected Paths are read-only over the binds above. A missing one gets an empty read-only
-    // directory, so creating it fails.
+    // Protected Paths are read-only over the binds above. `-try`: one removed since the policy
+    // was built must not abort every call. A missing one gets an empty read-only directory, so
+    // creating it fails.
     let protected = policy.protected();
     for path in protected.present() {
-        push(&["--ro-bind".as_ref(), path.as_os_str(), path.as_os_str()]);
+        push(&["--ro-bind-try".as_ref(), path.as_os_str(), path.as_os_str()]);
     }
     for path in protected.absent_dirs() {
         push(&[

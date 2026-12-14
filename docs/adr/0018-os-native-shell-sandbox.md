@@ -41,7 +41,9 @@ Both backends are a fixed, narrow filter. Known limits:
 - On macOS loopback reaches local services (databases, an sccache server that compiles outside the sandbox). On Linux the loopback is private.
 - Unix sockets under `/tmp` and `TMPDIR` are reachable (an ssh ControlMaster, a manually started ssh-agent). Narrowing the socket roots is follow-up `miso-jrn2.11`.
 - Writable caches can be poisoned.
-- Protected Paths are resolved once per root Session: a `.git` created later (`git init` in a sandboxed call), or one in a nested directory, is not protected. Matching is by path, so a case-insensitive filesystem reaches `.git` as `.GIT`.
+- Protected Paths are resolved once per root Session: a `.git` created later (`git init` in a sandboxed call), or one in a nested directory, is not protected. The file tools re-read them on every call and match the first path component `.git`/`.miso` in any case, so `.MISO` cannot create `.miso` on a case-insensitive volume. Seatbelt matches paths case-insensitively on APFS, so `.GIT` is no bypass there.
+- The Workspace Root cannot be renamed, and on macOS nor can an ancestor of a Protected Path, so `mv root x` cannot move `.git` out of its protection: Seatbelt denies `file-write-unlink` on each of those directories, and on Linux the root is a mount point (a rename fails with `EBUSY`) while a renamed ancestor keeps the read-only mounts with it. bwrap binds present Protected Paths with `--ro-bind-try`, so one removed after the policy was built does not abort every call.
+- On Linux a missing `.miso` leaves an empty `.miso/` in the workspace, and it hides a real `.miso` created later (for example by an Unsandboxed Request) until the root restarts.
 - Secrets created after the daemon starts are not masked, because the list is resolved once per root.
 - On Linux, unix sockets outside the masked dirs stay reachable (for example `/run/docker.sock`, the system D-Bus); follow-up `miso-jrn2.14`.
 - `sandbox-exec` is deprecated by Apple and may be removed.

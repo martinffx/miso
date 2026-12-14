@@ -46,6 +46,8 @@ fn builds_the_golden_profile() {
   (regex #"^/dev/fd/"))
 (deny file-write*
   (regex #"^/work/repo/\.git(/.*)?$") (regex #"^/work/repo/\.miso(/.*)?$"))
+(deny file-write-unlink (require-all (literal "/work/repo") (vnode-type DIRECTORY)))
+(deny file-write-unlink (require-all (literal "/work") (vnode-type DIRECTORY)))
 (allow network-bind network-inbound (local ip "localhost:*"))
 (allow network-outbound (remote ip "localhost:*"))
 (allow network-bind (local unix-socket (subpath "/private/tmp")))
@@ -112,6 +114,35 @@ fn a_protected_root_is_regex_escaped_and_string_escaped() {
 
     assert!(profile.contains(r#"(regex #"^/Users/a\.b/c\+d \(x\)/\[r\]/\.git(/.*)?$")"#));
     assert!(profile.contains(r#"(regex #"^/q\"uo\\te/\.git(/.*)?$")"#));
+}
+
+#[test]
+fn the_root_and_each_protected_ancestor_are_denied_an_unlink_once() {
+    let policy =
+        SandboxPolicy::for_test("/a/b/r", &["/a"], &[], &[], &[], None).with_protected_for_test(
+            ProtectedPaths::for_test(&["/a/b/r/.git", "/a/c/main/.git"], &["/a/b/r/.miso"]),
+        );
+
+    let profile = profile(&policy);
+
+    let denied: Vec<_> = profile
+        .lines()
+        .filter_map(|line| line.strip_prefix("(deny file-write-unlink (require-all (literal "))
+        .collect();
+    let paths: Vec<_> = denied
+        .iter()
+        .map(|line| line.split(')').next().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            r#""/a/b/r""#,
+            r#""/a/b""#,
+            r#""/a""#,
+            r#""/a/c/main""#,
+            r#""/a/c""#
+        ]
+    );
 }
 
 #[test]

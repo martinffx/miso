@@ -66,17 +66,19 @@ impl WorkspaceResolver {
     }
 
     /// Like `resolve`, for a path a tool is about to write: a Protected Path (the workspace's
-    /// `.git`, its gitdir target and common dir, `.miso`) is refused, whatever the Sandbox Mode.
+    /// `.git`, its gitdir target and common dir, `.miso`) is refused, whatever the Sandbox Mode (`.git` and `.miso` match in any case).
     pub(crate) fn resolve_for_mutation(
         &self,
         path: impl AsRef<Path>,
     ) -> Result<ResolvedPath, ToolError> {
         let resolved = self.resolve(path)?;
-        if ProtectedPaths::of(&self.root).contains(resolved.execution_path()) {
+        if ProtectedPaths::names_protected_dir(resolved.relative_path())
+            || ProtectedPaths::of(&self.root).contains(resolved.execution_path())
+        {
             return Err(ToolError::failure(
                 "protected_path",
                 format!(
-                    "{} is a Protected Path; use the shell with `unsandboxed` and a reason",
+                    "{} is a Protected Path; use the shell tool (set `unsandboxed` with a reason when a sandbox is active)",
                     resolved.relative_path().display()
                 ),
             ));
