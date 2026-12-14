@@ -254,7 +254,7 @@ mod tests {
                 "exit",
             ]
         );
-        assert_eq!(commands().len(), 13);
+        assert_eq!(commands().len(), 14);
     }
 
     #[test]
