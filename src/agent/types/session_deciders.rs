@@ -213,7 +213,7 @@ impl Session {
         Decided::new((), events)
     }
 
-    /// Turns yolo mode on or off, deciding nothing when it already is. Refused on a Delegated
+    /// Turns Yolo Mode on or off, deciding nothing when it already is. Refused on a Delegated
     /// Session.
     pub(crate) fn set_yolo(&self, on: bool) -> Result<Decided<()>, ApplyError> {
         let SessionKind::Root { yolo, .. } = &self.kind else {

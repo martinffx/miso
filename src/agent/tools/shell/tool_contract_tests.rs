@@ -421,9 +421,16 @@ async fn yolo_refuses_unreadable_and_outside_commands_without_asking_or_running(
 #[tokio::test]
 async fn yolo_runs_a_readable_in_workspace_command_without_an_approval_request() {
     let root = tempfile::tempdir().unwrap();
-    let (gate, task, _runtime) = gate_for(yolo_tool(root.path()), "pwd").await;
+    // `touch` is in no default rule: without Yolo Mode it asks.
+    let (gate, task, _runtime) = gate_for(tool_with(root.path(), &[], &[]), "touch made").await;
+    assert!(gate.request.approval.is_some());
+    gate.decision.send(Err(ToolError::denied("no"))).unwrap();
+    let _ = task.await.unwrap();
+
+    let (gate, task, _runtime) = gate_for(yolo_tool(root.path()), "touch made").await;
     assert!(gate.request.approval.is_none());
     gate.decision.send(Ok(())).unwrap();
     let result = ToolResult::from_execution(task.await.unwrap(), true);
     assert_eq!(result.status(), ToolStatus::Completed);
+    assert!(root.path().join("made").exists());
 }

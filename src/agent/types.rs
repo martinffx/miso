@@ -295,7 +295,7 @@ impl Session {
         &self.usage
     }
 
-    /// Whether yolo mode is on. Always false for a Delegated Session.
+    /// Whether Yolo Mode is on. Always false for a Delegated Session.
     pub(crate) fn yolo(&self) -> bool {
         matches!(self.kind, SessionKind::Root { yolo: true, .. })
     }
