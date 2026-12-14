@@ -183,6 +183,7 @@ impl Host {
             context.origin.workspace_root(),
             &context.env,
             &self.auth_path,
+            &crate::fs_private::runtime_dir(),
         )?);
         Ok(Root {
             provider,

@@ -15,7 +15,7 @@ fn sandbox(mode: SandboxMode, availability: Availability, root: &Path) -> Arc<Sh
     let env = crate::project::ClientEnv::capture();
     Arc::new(
         ShellSandbox::new(mode, availability, || {
-            SandboxPolicy::new(root, &env, None, &root.join("auth.json"))
+            SandboxPolicy::new(root, &env, None, &root.join("auth.json"), &root.join("run"))
         })
         .unwrap(),
     )

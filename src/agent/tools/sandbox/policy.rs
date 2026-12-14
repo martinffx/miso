@@ -51,13 +51,15 @@ pub(crate) struct SandboxPolicy {
 
 impl SandboxPolicy {
     /// Builds the policy from the Workspace Root, the Client Environment's HOME, TMPDIR and
-    /// XDG_RUNTIME_DIR, the git common dir and Miso's auth file. Reads the filesystem to
+    /// XDG_RUNTIME_DIR, the git common dir, Miso's auth file and the Daemon's runtime dir (its
+    /// socket and lock, masked like a secret; the caller resolves it). Reads the filesystem to
     /// canonicalize and tag paths; never the process environment.
     pub(crate) fn new(
         workspace_root: &Path,
         env: &ClientEnv,
         git_common_dir: Option<PathBuf>,
         auth_path: &Path,
+        daemon_dir: &Path,
     ) -> io::Result<Self> {
         let root = workspace_root.canonicalize()?;
         let home = env_path(env, "HOME");
@@ -91,7 +93,7 @@ impl SandboxPolicy {
             .iter()
             .copied()
             .filter_map(in_home)
-            .chain(std::iter::once(auth_path.to_path_buf()))
+            .chain([auth_path.to_path_buf(), daemon_dir.to_path_buf()])
             .filter_map(|path| secret(&path))
             .collect();
 

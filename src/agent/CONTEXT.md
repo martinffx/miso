@@ -156,7 +156,7 @@ A Shell Call the user ran from a Shell Draft, recorded as a Tool Item in its own
 _Avoid_: Bash command, bang command, user-approved shell call.
 
 **Approval Note**:
-Optional text the user attaches to an approval decision: trimmed, non-empty and within the input limit, parsed once at the UI boundary. The model reads it as `denied by user: <note>` when the call is denied, or as `User note: <note>` after the output of an approved call.
+Optional text the user attaches to an approval decision: trimmed, non-empty and at most 500 characters, parsed once at the UI boundary. The model reads it as `denied by user: <note>` when the call is denied, or as `User note: <note>` after the output of an approved call.
 _Avoid_: Comment, reason, feedback.
 
 **Approver**:
@@ -184,7 +184,7 @@ The OS-level boundary a Shell Call runs inside, which limits where it can write,
 _Avoid_: Jail, container, Workspace Guard.
 
 **Sandbox Mode**:
-The `[sandbox] mode` setting: `on` (Shell Calls run in the Sandbox with no prompt), `prompt` (they are gated as without a Sandbox, then run in it) or `off` (no Sandbox). It applies on restart.
+The `[sandbox] mode` setting: `on` (Shell Calls run in the Sandbox with no prompt), `prompt` (they are gated as without a Sandbox, then run in it) or `off` (no Sandbox).
 _Avoid_: Mode (which selects a Mode Prompt), Auto Approval.
 
 **Unsandboxed Request**:

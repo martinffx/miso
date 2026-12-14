@@ -18,6 +18,8 @@ use crate::agent::tools::sandbox::target_dir;
 
 struct Rig {
     _home_dir: tempfile::TempDir,
+    /// The fake Daemon runtime dir, short so a socket path fits `sun_path`.
+    daemon_dir: tempfile::TempDir,
     home: PathBuf,
     root: PathBuf,
     env: ClientEnv,
@@ -46,12 +48,22 @@ impl Rig {
         ];
         vars.extend(extra.iter().map(|(k, v)| ((*k).into(), (*v).into())));
         let env = ClientEnv::from_vars(vars);
-        let sandbox =
-            probe::shell_sandbox(SandboxMode::On, &root, &env, &home.join("miso/auth.json"))
-                .expect("the sandbox backend works (MISO_REQUIRE_SANDBOX=1)");
+        let daemon_dir = tempfile::Builder::new()
+            .prefix("mr")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let sandbox = probe::shell_sandbox(
+            SandboxMode::On,
+            &root,
+            &env,
+            &home.join("miso/auth.json"),
+            daemon_dir.path(),
+        )
+        .expect("the sandbox backend works (MISO_REQUIRE_SANDBOX=1)");
         assert!(sandbox.active_mode().is_some());
         Self {
             _home_dir: home_dir,
+            daemon_dir,
             home,
             root,
             env,
@@ -129,6 +141,34 @@ async fn credential_files_and_env_vars_are_hidden() {
     assert_eq!((code, out.as_str()), (0, "plain text"), "{err}");
     let (_, out, _) = rig.run("printenv FOO_TOKEN; printenv KEEP_ME").await;
     assert_eq!(out.trim(), "kept");
+}
+
+#[tokio::test]
+async fn the_daemon_runtime_dir_is_hidden_and_other_sockets_work() {
+    if !enabled() {
+        return;
+    }
+    let rig = Rig::new(None, &[]);
+    let daemon = rig.daemon_dir.path().join("d.sock");
+    let _daemon_listener = std::os::unix::net::UnixListener::bind(&daemon).unwrap();
+    let control_dir = tempfile::Builder::new()
+        .prefix("mc")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let control = control_dir.path().join("c.sock");
+    let _control_listener = std::os::unix::net::UnixListener::bind(&control).unwrap();
+    let connect = |path: &std::path::Path| {
+        format!(
+            "python3 -c \"import socket; s=socket.socket(socket.AF_UNIX); s.connect('{}')\"",
+            path.display()
+        )
+    };
+
+    let (code, _, err) = rig.run(&connect(&control)).await;
+    assert_eq!(code, 0, "the control socket is reachable: {err}");
+    assert_ne!(rig.run(&connect(&daemon)).await.0, 0, "the daemon socket");
+    let test = format!("test -S '{}'", daemon.display());
+    assert_ne!(rig.run(&test).await.0, 0, "the daemon socket is visible");
 }
 
 #[cfg(target_os = "linux")]

@@ -73,6 +73,7 @@ fn probe_with(build: impl FnOnce(&SandboxPolicy) -> Result<Argv, String>) -> Res
         &ClientEnv::default(),
         None,
         &root.path().join("auth.json"),
+        &root.path().join("run"),
     )
     .map_err(|error| format!("policy: {error}"))?;
     run_probe(&build(&policy)?, PROBE_TIMEOUT)
@@ -170,6 +171,7 @@ pub(crate) fn shell_sandbox(
     workspace_root: &Path,
     env: &ClientEnv,
     auth_path: &Path,
+    daemon_dir: &Path,
 ) -> io::Result<ShellSandbox> {
     if mode == SandboxMode::Off {
         return Ok(ShellSandbox::Off);
@@ -183,6 +185,7 @@ pub(crate) fn shell_sandbox(
             env,
             git_common_dir(workspace_root),
             auth_path,
+            daemon_dir,
         )
     })
 }

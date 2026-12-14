@@ -48,6 +48,10 @@ fn builds_the_golden_profile() {
 (allow network-outbound (remote unix-socket (subpath "/private/var/t")))
 (deny file-read* file-write*
   (subpath "/h/.ssh") (literal "/h/.netrc"))
+(deny network-bind (local unix-socket (subpath "/h/.ssh")))
+(deny network-bind (local unix-socket (literal "/h/.netrc")))
+(deny network-outbound (remote unix-socket (subpath "/h/.ssh")))
+(deny network-outbound (remote unix-socket (literal "/h/.netrc")))
 (deny network-outbound (remote unix-socket (regex #"^/private/tmp/com\.apple\.launchd\.")))
 "#;
     assert_eq!(profile(&policy), expected);
