@@ -273,6 +273,10 @@ fn each_other_action_sends_exactly_one_request_to_the_root() {
         ),
         (
             true,
+            Box::new(|_, _, _| (Box::new(|s| s.set_yolo(true)), Action::SetYolo(true))),
+        ),
+        (
+            true,
             Box::new(|_, _, _| {
                 (
                     Box::new(|s| s.set_setting(Setting::Theme("dracula".into()))),

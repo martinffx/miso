@@ -67,7 +67,8 @@ fn builtin_for(id: SlashCommandId) -> Builtin {
         | SlashCommandId::Mode
         | SlashCommandId::Agents
         | SlashCommandId::Permissions
-        | SlashCommandId::Auto => Builtin::ClientOnly,
+        | SlashCommandId::Auto
+        | SlashCommandId::Yolo => Builtin::ClientOnly,
         SlashCommandId::Restart | SlashCommandId::Exit => Builtin::ClientOnly,
         SlashCommandId::Provider => Builtin::ChooseProvider,
         SlashCommandId::Config => Builtin::OpenConfig,
@@ -131,6 +132,7 @@ mod tests {
             ("/agents", ClientOnly),
             ("/permissions", ClientOnly),
             ("/auto", ClientOnly),
+            ("/yolo", ClientOnly),
             ("/config", OpenConfig),
             ("/clear", NewSession),
             ("/quit", Exit),
@@ -147,6 +149,7 @@ mod tests {
             "/quit now",
             "/permissions list",
             "/auto on",
+            "/yolo on",
             "/config now",
         ] {
             assert!(

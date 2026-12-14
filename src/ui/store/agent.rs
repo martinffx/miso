@@ -96,6 +96,11 @@ pub(crate) fn auto_approval(agent: &AgentStore) -> bool {
     agent.select(Session::auto_approval).unwrap_or(false)
 }
 
+/// Selector: whether Yolo Mode is on for the root Session; off before one is published.
+pub(crate) fn yolo(agent: &AgentStore) -> bool {
+    agent.select(Session::yolo).unwrap_or(false)
+}
+
 /// Selector: the Model ID in force, spelled by `spell`. A Model ID picked and not yet in force
 /// wins over the Session's; before a Session is published it is the `startup` name.
 pub(crate) fn model_name(
@@ -193,6 +198,11 @@ impl AgentStore {
     /// Asks the root Session to turn Auto Approval on or off and says whether it reached the Agent.
     pub(crate) fn set_auto_approval(&mut self, enabled: bool) -> bool {
         self.dispatch(Action::SetAutoApproval(enabled))
+    }
+
+    /// Turns Yolo Mode on or off for the root Session and says whether it reached the Agent.
+    pub(crate) fn set_yolo(&mut self, on: bool) -> bool {
+        self.dispatch(Action::SetYolo(on))
     }
 
     /// Asks the Agent to save `setting` to `miso.toml`.
