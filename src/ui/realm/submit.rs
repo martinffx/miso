@@ -89,8 +89,8 @@ pub(crate) fn send_submission(
         }
         ui.borrow_mut()
             .dispatch(UiAction::Turn(TurnAction::Notice(None)));
-        if let SubmissionSource::Composer { draft } = &source {
-            composer.borrow_mut().settle(draft);
+        if let SubmissionSource::Composer { draft, kind } = &source {
+            composer.borrow_mut().settle(draft, *kind);
         }
         open_local(agent, ui, local);
         return true;
@@ -179,7 +179,10 @@ mod tests {
             &stores.turn,
             &stores.composer,
             text.to_string(),
-            SubmissionSource::Composer { draft: text.into() },
+            SubmissionSource::Composer {
+                draft: text.into(),
+                kind: crate::ui::store::composer::DraftKind::Prompt,
+            },
         )
     }
 

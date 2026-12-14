@@ -162,7 +162,10 @@ fn a_submission_sends_its_text_as_one_request_to_the_root() {
     let id = store
         .submit(
             "hi".into(),
-            SubmissionSource::Composer { draft: "hi".into() },
+            SubmissionSource::Composer {
+                draft: "hi".into(),
+                kind: crate::ui::store::composer::DraftKind::Prompt,
+            },
         )
         .unwrap();
 
@@ -347,7 +350,10 @@ fn submit_text(store: &mut AgentStore) -> bool {
     store
         .submit(
             "hi".into(),
-            crate::ui::store::agent::SubmissionSource::Composer { draft: "hi".into() },
+            crate::ui::store::agent::SubmissionSource::Composer {
+                draft: "hi".into(),
+                kind: crate::ui::store::composer::DraftKind::Prompt,
+            },
         )
         .is_some()
 }

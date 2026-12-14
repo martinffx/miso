@@ -68,7 +68,10 @@ impl Rig {
     /// Types `text` and submits it as the Composer does; returns the submission id.
     fn submit(&mut self, text: &str) -> uuid::Uuid {
         self.composer.borrow_mut().edit(text, text.len());
-        let source = SubmissionSource::Composer { draft: text.into() };
+        let source = SubmissionSource::Composer {
+            draft: text.into(),
+            kind: crate::ui::store::composer::DraftKind::Prompt,
+        };
         let id = self.agent.borrow_mut().submit(text.into(), source).unwrap();
         self.sent.try_recv().unwrap();
         id
@@ -708,7 +711,8 @@ fn a_pure_ui_built_in_typed_in_the_composer_is_recorded_like_any_turn() {
         &rig.composer,
         "/help".into(),
         SubmissionSource::Composer {
-            draft: "/help".into()
+            draft: "/help".into(),
+            kind: crate::ui::store::composer::DraftKind::Prompt,
         },
     ));
 
