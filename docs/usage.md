@@ -134,7 +134,8 @@ Setting one action twice, in two of these forms, is an error.
 | `composer.interrupt` | `esc` |
 | `composer.cancel` | `ctrl+c` |
 | `composer.cycle_mode` | `shift+tab` |
-| `checklist.toggle`, `checklist.page_up`, `checklist.page_down` | `ctrl+t`, `pageup`, `pagedown` |
+| `checklist.toggle` | `ctrl+t` |
+| `verbose.toggle` | `ctrl+o` |
 | `picker.commands`, `picker.help`, `picker.files` | `/`, `?`, `@` |
 | `editor.cursor.left`, `right`, `up`, `down` | `left,ctrl+b`, `right,ctrl+f`, `up,ctrl+p`, `down,ctrl+n` |
 | `editor.line.start`, `editor.line.end` | `home,ctrl+a`, `end,ctrl+e` |

@@ -227,7 +227,7 @@ mod tests {
             ("shift+tab", KeyAction::CycleMode),
             ("ctrl+a", KeyAction::Edit(EditCommand::LineStart)),
             ("/", KeyAction::OpenPicker(PickerKind::Commands)),
-            ("pagedown", KeyAction::ChecklistPage { down: true }),
+            ("ctrl+o", KeyAction::VerboseToggle),
         ];
         for (keys, action) in cases {
             assert_eq!(resolve(&map, keys), Resolution::Bound(action), "{keys}");

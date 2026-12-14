@@ -343,14 +343,7 @@ mod tests {
             &UiTheme::default(),
         );
         let header = |key| {
-            lines_over(
-                false,
-                (0, 1),
-                &content,
-                (40, 5),
-                (key, &UiTheme::default()),
-            )[0]
-            .to_string()
+            lines_over(false, (0, 1), &content, (40, 5), (key, &UiTheme::default()))[0].to_string()
         };
         assert_eq!(header(Some("ctrl+y")), "Todos 0/1 · ctrl+y");
         assert_eq!(header(None), "Todos 0/1");
