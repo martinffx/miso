@@ -818,16 +818,19 @@ Yolo Mode stops shell calls from prompting so a long run is not left waiting. Tu
 with `miso --yolo` (also with `--continue` or `--resume`) or `/yolo`; `/yolo` again turns it
 off. While it is on the status bar shows `yolo`.
 
-With Yolo Mode on, a shell call either runs or is refused; it never prompts:
+With Yolo Mode on, a shell call runs or is refused, and prompts only in one case (below):
 
 - **Runs:** commands Miso can fully read that stay inside the workspace, whether or not a
   rule matches (`cargo test`, `rm build/old.txt`). They run unsandboxed, like any approved call.
 - **Refused:** commands Miso cannot fully read (`echo $(date)`, subshells, heredocs) and
-  commands with a path outside the workspace (`cat /etc/hosts`). The program path counts
-  (`/usr/bin/git`, `../x/run`), and read-only roots count as inside only for file-reading
-  commands. The model gets a `yolo_refused` failure: for an unreadable command it is asked to
-  rewrite it as plain commands, and for an outside-workspace one it is told not to work around
-  the refusal and to tell you.
+  commands with a path argument outside the workspace (`cat /etc/hosts`). Read-only roots
+  count as inside only for file-reading commands. The model gets a `yolo_refused` failure: for
+  an unreadable command it is asked to rewrite it as plain commands, and for an
+  outside-workspace one it is told to work within the workspace and to tell you if the task
+  needs more.
+- **Normal rules:** a command run by a path outside the workspace (`/usr/bin/git status`,
+  `../x/run`) goes through the shell permission rules as with Yolo Mode off: it runs if a rule
+  matches every segment, otherwise it prompts.
 
 The workspace guard is lexical, not a sandbox. It does not see flag values (`--out=/x`,
 `-C/x`, `of=/x`), code inside interpreter arguments (`sh -c '…'`), a bare `cd` (which moves to

@@ -124,6 +124,24 @@ async fn yolo_refuses_a_new_unreadable_call_without_an_approval() {
 }
 
 #[tokio::test]
+async fn yolo_waits_for_approval_on_a_program_path_outside_the_workspace() {
+    const OUTSIDE: &str = "../other/deploy.sh";
+    let mut yolo = yolo_loop();
+    yolo.set_yolo(true).await;
+    let _stream = yolo.issue(&[OUTSIDE]).await;
+
+    let session = yolo
+        .harness
+        .session_until(|session| offered(session).is_some())
+        .await;
+    assert_eq!(
+        shell_status(&session, OUTSIDE),
+        Some(ToolItemStatus::AwaitingApproval)
+    );
+    assert!(!failed_with_yolo_refused(&session, OUTSIDE));
+}
+
+#[tokio::test]
 async fn setting_yolo_starts_a_waiting_readable_call() {
     let mut yolo = yolo_loop();
     // `touch` is not a default rule, so the call waits for a decision.

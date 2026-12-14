@@ -14,9 +14,9 @@
 
 ## Review round 1: the guard checks the program word under yolo; its other lexical limits are documented
 
-- **Answer:** Under Yolo Mode the workspace guard also checks the program word, so `../other/deploy.sh` and `/usr/bin/git` are refused. The outside-workspace refusal tells the model not to work around it and to tell the user. ADR-0016, `docs/usage.md` and the glossary state that flag values, `sh -c '…'` scripts, a bare `cd` and symlinks are still not seen and run unprompted.
+- **Answer:** Under Yolo Mode a program word that is a path outside the workspace (`../other/deploy.sh`, `/usr/bin/git`) goes through the Permission Rules and prompts when none matches. The outside-workspace refusal tells the model to work within the workspace. ADR-0017, `docs/usage.md` and the glossary state that flag values, `sh -c '…'` scripts, a bare `cd` and symlinks are still not seen and run unprompted.
 - **Why:** Review found that the refusal text invited rewrites the lexical guard cannot see, and that the docs promised more than the guard enforces. Closing every shape would need a denylist (rejected by ADR-0004/0005) or a sandbox.
-- **Source:** Final review, decided by the user
+- **Source:** Final review, decided by the user (revised by the user)
 
 ## Review round 1: `miso --yolo` on a new Session loses the another-build notice
 
