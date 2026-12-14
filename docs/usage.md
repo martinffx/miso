@@ -272,8 +272,10 @@ reversible `unix-bytes:` hex values in approval text.
 - `off`: shell calls run unsandboxed, as before.
 
 Inside the sandbox a command can write only in the Workspace Root, `/tmp`, `TMPDIR`,
-the git common dir (so `git commit` works from a worktree), `~/.cache`,
-`~/Library/Caches` and cargo's registry, git checkouts and lock files. It has no
+`~/.cache`,
+`~/Library/Caches` and cargo's registry, git checkouts and lock files. Inside the workspace, `.git` (and for a worktree its `gitdir:` target and
+the git common dir) and `.miso/` are read-only, and a missing `.miso/` cannot be created.
+The `write` and `edit` tools refuse those paths in every mode. It has no
 network except localhost (on macOS the host's loopback, so local services are
 reachable; on Linux a private one, so they are not). It can read the whole filesystem
 except `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.config/gh`, `~/.kube`,
@@ -283,8 +285,8 @@ except `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.config/gh`, `~/.kube`,
 `*_SECRET`, `*PASSWORD*` or `AWS_*`, and `SSH_AUTH_SOCK`, are removed. The `read`,
 `write` and `edit` tools are not sandboxed.
 
-A sandboxed command that needs more (`cargo fetch`, `npm install`, a signed
-`git commit`) fails with its own error. The model then retries with an
+A sandboxed command that needs more (`cargo fetch`, `npm install`, any git write
+such as `git add` or `git commit`) fails with its own error. The model then retries with an
 `unsandboxed` reason, which always stops on a prompt reading **Run unsandboxed** with
 that reason and never offers always allow. No rule or `/auto` approves it.
 

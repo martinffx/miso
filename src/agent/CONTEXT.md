@@ -187,6 +187,10 @@ _Avoid_: Jail, container, Workspace Guard.
 The `[sandbox] mode` setting: `on` (Shell Calls run in the Sandbox with no prompt), `prompt` (they are gated as without a Sandbox, then run in it) or `off` (no Sandbox).
 _Avoid_: Mode (which selects a Mode Prompt), Auto Approval.
 
+**Protected Path**:
+The workspace `.git`, its git directory, the git common dir and `.miso/`: read-only to a Sandboxed Shell Call and refused by the write and edit tools, so changing them takes an Unsandboxed Request.
+_Avoid_: Blocked path, deny list.
+
 **Unsandboxed Request**:
 A Shell Call that asks, with a Justification, to run outside the Sandbox. Only the user can approve it: no Permission Rule clears it and the Decision Model never reviews it.
 _Avoid_: Escalation (Auto Approval's term), sandbox escape, override.

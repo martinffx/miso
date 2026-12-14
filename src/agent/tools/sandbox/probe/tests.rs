@@ -1,5 +1,4 @@
 use super::*;
-use crate::project::test_git;
 
 fn sh(script: &str) -> Argv {
     Argv {
@@ -56,14 +55,6 @@ fn a_program_resolves_to_an_absolute_path_from_the_given_path() {
     assert_eq!(resolve_program("bwrap", Some(&path)), Some(exe));
     assert_eq!(resolve_program("bwrap", Some(OsStr::new("relative"))), None);
     assert_eq!(resolve_program("bwrap", None), None);
-}
-
-#[test]
-fn the_git_common_dir_of_a_worktree_is_the_main_repos_git_dir() {
-    let (_tmp, repo, other) = test_git::repo_with_worktree();
-    let expected = repo.join(".git").canonicalize().unwrap();
-    assert_eq!(git_common_dir(&other), Some(expected.clone()));
-    assert_eq!(git_common_dir(&repo), Some(expected));
 }
 
 #[test]

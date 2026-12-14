@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::tools::sandbox::policy::SecretKind;
+use crate::agent::tools::sandbox::policy::{ProtectedPaths, SecretKind};
 
 fn policy(secrets: &[(&str, SecretKind)], socket_roots: &[&str]) -> SandboxPolicy {
     SandboxPolicy::for_test(
@@ -10,6 +10,10 @@ fn policy(secrets: &[(&str, SecretKind)], socket_roots: &[&str]) -> SandboxPolic
         secrets,
         None,
     )
+    .with_protected_for_test(ProtectedPaths::for_test(
+        &["/work/repo/.git"],
+        &["/work/repo/.miso"],
+    ))
 }
 
 /// The profile as `sandbox-exec` receives it.
@@ -40,6 +44,8 @@ fn builds_the_golden_profile() {
   (literal "/h/.cargo/.package-cache")
   (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/zero")
   (regex #"^/dev/fd/"))
+(deny file-write*
+  (regex #"^/work/repo/\.git(/.*)?$") (regex #"^/work/repo/\.miso(/.*)?$"))
 (allow network-bind network-inbound (local ip "localhost:*"))
 (allow network-outbound (remote ip "localhost:*"))
 (allow network-bind (local unix-socket (subpath "/private/tmp")))
@@ -83,6 +89,36 @@ fn secret_denies_follow_every_allow_and_the_launchd_deny_is_last() {
         .unwrap();
     assert!(secret_deny < launchd);
     assert!(profile.trim_end().ends_with(r#"launchd\.")))"#));
+}
+
+#[test]
+fn the_protected_deny_follows_the_write_allow_and_precedes_the_secret_deny() {
+    let profile = profile(&policy(&[("/h/.ssh", SecretKind::Dir)], &[]));
+
+    let write_allow = profile.find("(allow file-write*").unwrap();
+    let protected = profile.find("(deny file-write*\n").unwrap();
+    let secret = profile.find("(deny file-read* file-write*").unwrap();
+    assert!(write_allow < protected && protected < secret);
+}
+
+#[test]
+fn a_protected_root_is_regex_escaped_and_string_escaped() {
+    let policy =
+        SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None).with_protected_for_test(
+            ProtectedPaths::for_test(&["/Users/a.b/c+d (x)/[r]/.git", r#"/q"uo\te/.git"#], &[]),
+        );
+
+    let profile = profile(&policy);
+
+    assert!(profile.contains(r#"(regex #"^/Users/a\.b/c\+d \(x\)/\[r\]/\.git(/.*)?$")"#));
+    assert!(profile.contains(r#"(regex #"^/q\"uo\\te/\.git(/.*)?$")"#));
+}
+
+#[test]
+fn the_protected_deny_is_omitted_without_protected_paths() {
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None);
+
+    assert!(!profile(&policy).contains("(deny file-write*"));
 }
 
 #[test]

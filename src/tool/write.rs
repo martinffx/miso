@@ -75,7 +75,7 @@ impl Tool for WriteTool {
             .map_err(|_| ToolError::failure("invalid_arguments", "invalid write arguments"))?;
         arguments.validate(self.content_bytes)?;
         context.check_cancelled()?;
-        let path = self.resolver.resolve(&arguments.path)?;
+        let path = self.resolver.resolve_for_mutation(&arguments.path)?;
         let mut gate = GateRequest::new(json!(arguments));
         gate.exclusive_resource = Some(path.mutation_key().to_path_buf());
         context.permission(gate).await?;
@@ -139,8 +139,12 @@ pub(crate) fn write_file_with_cancellation(
 #[cfg(test)]
 mod tests {
     use super::WriteArguments;
-    use super::{write_file, write_file_with_cancellation};
-    use crate::tool::{ToolCancellation, ToolFailure, WorkspaceResolver};
+    use super::{WriteTool, write_file, write_file_with_cancellation};
+    use crate::config::ToolLimits;
+    use crate::tool::{
+        Tool, ToolCancellation, ToolContext, ToolError, ToolFailure, WorkspaceResolver,
+    };
+    use serde_json::json;
     use std::fs;
     use tempfile::tempdir;
 
@@ -275,5 +279,73 @@ mod tests {
             Err(ToolFailure::Cancelled)
         );
         assert!(!workspace.path().join("cancelled.txt").exists());
+    }
+
+    async fn call(root: &std::path::Path, arguments: serde_json::Value) -> Result<(), ToolError> {
+        let tool = WriteTool::with_limits(root, &ToolLimits::default()).unwrap();
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let task = tokio::spawn(async move { tool.execute(arguments, context).await });
+        if let Some(gate) = runtime.requests.recv().await {
+            gate.decision.send(Ok(())).unwrap();
+        }
+        task.await.unwrap().map(|_| ())
+    }
+
+    fn refused(error: ToolError) -> bool {
+        matches!(&error, ToolError::Failure { code, message }
+            if code == "protected_path" && message.contains("Protected Path") && message.contains("unsandboxed"))
+    }
+
+    #[tokio::test]
+    async fn a_write_under_a_protected_path_is_refused() {
+        let workspace = tempdir().unwrap();
+        fs::create_dir_all(workspace.path().join(".git/hooks")).unwrap();
+        for path in [
+            ".git/hooks/pre-commit",
+            ".git/config",
+            ".miso/agents/x.md",
+            ".miso",
+        ] {
+            let error = call(workspace.path(), json!({"path": path, "content": "x"}))
+                .await
+                .unwrap_err();
+            assert!(refused(error), "{path}");
+        }
+        assert!(!workspace.path().join(".git/hooks/pre-commit").exists());
+        assert!(!workspace.path().join(".miso").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symlink_into_the_git_dir_is_refused() {
+        let workspace = tempdir().unwrap();
+        fs::create_dir_all(workspace.path().join(".git/hooks")).unwrap();
+        std::os::unix::fs::symlink(".git", workspace.path().join("link")).unwrap();
+
+        let error = call(
+            workspace.path(),
+            json!({"path": "link/hooks/x", "content": "x"}),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(refused(error));
+        assert!(!workspace.path().join(".git/hooks/x").exists());
+    }
+
+    #[tokio::test]
+    async fn a_normal_file_next_to_a_protected_path_still_writes() {
+        let workspace = tempdir().unwrap();
+        fs::create_dir_all(workspace.path().join(".git")).unwrap();
+
+        for path in ["src/a.rs", ".gitignore", ".github/ci.yml"] {
+            call(workspace.path(), json!({"path": path, "content": "x"}))
+                .await
+                .unwrap();
+            assert_eq!(
+                fs::read_to_string(workspace.path().join(path)).unwrap(),
+                "x"
+            );
+        }
     }
 }

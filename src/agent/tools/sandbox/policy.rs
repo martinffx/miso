@@ -47,17 +47,18 @@ pub(crate) struct SandboxPolicy {
     socket_roots: Vec<PathBuf>,
     secrets: Vec<Secret>,
     runtime_dir: Option<PathBuf>,
+    protected: ProtectedPaths,
 }
 
 impl SandboxPolicy {
     /// Builds the policy from the Workspace Root, the Client Environment's HOME, TMPDIR and
-    /// XDG_RUNTIME_DIR, the git common dir, Miso's auth file and the Daemon's runtime dir (its
-    /// socket and lock, masked like a secret; the caller resolves it). Reads the filesystem to
-    /// canonicalize and tag paths; never the process environment.
+    /// XDG_RUNTIME_DIR, Miso's auth file and the Daemon's runtime dir (its socket and lock,
+    /// masked like a secret; the caller resolves it). Reads the filesystem to canonicalize and
+    /// tag paths, and the Workspace Root's `.git` to find its Protected Paths; never the process
+    /// environment.
     pub(crate) fn new(
         workspace_root: &Path,
         env: &ClientEnv,
-        git_common_dir: Option<PathBuf>,
         auth_path: &Path,
         daemon_dir: &Path,
     ) -> io::Result<Self> {
@@ -70,7 +71,6 @@ impl SandboxPolicy {
 
         let mut write_roots = vec![root.clone(), system_tmp.clone()];
         write_roots.extend(tmpdir.clone());
-        write_roots.extend(git_common_dir.map(|dir| canonical_lenient(&dir)));
         write_roots.extend(HOME_WRITE_ROOTS.iter().copied().filter_map(in_home));
         if cfg!(target_os = "macos") {
             write_roots.extend(in_home("Library/Caches"));
@@ -98,6 +98,7 @@ impl SandboxPolicy {
             .collect();
 
         let runtime_dir = env_path(env, "XDG_RUNTIME_DIR").and_then(|dir| dir.canonicalize().ok());
+        let protected = ProtectedPaths::of(&root);
 
         Ok(Self {
             root,
@@ -106,6 +107,7 @@ impl SandboxPolicy {
             socket_roots,
             secrets,
             runtime_dir,
+            protected,
         })
     }
 
@@ -133,7 +135,15 @@ impl SandboxPolicy {
                 })
                 .collect(),
             runtime_dir: runtime_dir.map(PathBuf::from),
+            protected: ProtectedPaths::default(),
         }
+    }
+
+    /// `self` with explicit Protected Paths.
+    #[cfg(test)]
+    pub(crate) fn with_protected_for_test(mut self, protected: ProtectedPaths) -> Self {
+        self.protected = protected;
+        self
     }
 
     /// `self` with one more write root, for paths `for_test` can't spell.
@@ -168,10 +178,104 @@ impl SandboxPolicy {
         &self.secrets
     }
 
+    /// The Protected Paths: read-only to a call whatever the write roots say.
+    pub(crate) fn protected(&self) -> &ProtectedPaths {
+        &self.protected
+    }
+
     /// The Client's XDG_RUNTIME_DIR (D-Bus, the Miso daemon socket), when set and present.
     pub(crate) fn runtime_dir(&self) -> Option<&Path> {
         self.runtime_dir.as_deref()
     }
+}
+
+/// The paths a sandboxed call and the file tools must not write under a Workspace Root: its
+/// `.git` (and, for a worktree or submodule, the `gitdir:` target and the git common dir) and
+/// `.miso`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ProtectedPaths {
+    present: Vec<PathBuf>,
+    absent_dirs: Vec<PathBuf>,
+}
+
+impl ProtectedPaths {
+    /// The Protected Paths of the canonical Workspace Root `root`, read from the filesystem
+    /// now: `.git` only when it exists, `.miso` always.
+    pub(crate) fn of(root: &Path) -> Self {
+        let mut paths = Self::default();
+        let git = root.join(".git");
+        if let Ok(meta) = std::fs::metadata(&git) {
+            paths.add_present(git.clone());
+            let gitdir = if meta.is_file() {
+                gitdir_target(&git, root)
+            } else {
+                git.canonicalize().ok()
+            };
+            if let Some(gitdir) = gitdir {
+                paths.add_present(gitdir.clone());
+                if let Some(common) = common_dir(&gitdir) {
+                    paths.add_present(common);
+                }
+            }
+        }
+        let miso = root.join(".miso");
+        if std::fs::symlink_metadata(&miso).is_ok() {
+            paths.add_present(miso);
+        } else {
+            paths.absent_dirs.push(miso);
+        }
+        paths
+    }
+
+    /// Paths that exist, each also by its canonical target when it is a symlink.
+    pub(crate) fn present(&self) -> &[PathBuf] {
+        &self.present
+    }
+
+    /// Directories that do not exist yet and must stay uncreatable.
+    pub(crate) fn absent_dirs(&self) -> &[PathBuf] {
+        &self.absent_dirs
+    }
+
+    /// Whether `path` is a Protected Path or lies under one.
+    pub(crate) fn contains(&self, path: &Path) -> bool {
+        self.present
+            .iter()
+            .chain(&self.absent_dirs)
+            .any(|protected| path.starts_with(protected))
+    }
+
+    fn add_present(&mut self, path: PathBuf) {
+        let canonical = path.canonicalize().ok().filter(|real| *real != path);
+        for path in std::iter::once(path).chain(canonical) {
+            if !self.present.contains(&path) {
+                self.present.push(path);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(present: &[&str], absent_dirs: &[&str]) -> Self {
+        let paths = |paths: &[&str]| paths.iter().map(PathBuf::from).collect();
+        Self {
+            present: paths(present),
+            absent_dirs: paths(absent_dirs),
+        }
+    }
+}
+
+/// The canonical target of a `.git` file's `gitdir:` line, when it exists.
+fn gitdir_target(git_file: &Path, root: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(git_file).ok()?;
+    let target = text.lines().find_map(|line| line.strip_prefix("gitdir:"))?;
+    root.join(target.trim()).canonicalize().ok()
+}
+
+/// The canonical git common dir of a gitdir that names one in its `commondir` file (a linked
+/// worktree), which is not the gitdir itself.
+fn common_dir(gitdir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
+    gitdir.join(text.trim()).canonicalize().ok()
 }
 
 /// The Client Environment's variables that name a non-empty path.

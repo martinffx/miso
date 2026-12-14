@@ -12,8 +12,8 @@ fn env(vars: &[(&str, &Path)]) -> ClientEnv {
     ClientEnv::from_vars(vars.iter().map(|(k, v)| (*k, v.as_os_str())))
 }
 
-fn policy(root: &Path, env: &ClientEnv, common: Option<PathBuf>, auth: &Path) -> SandboxPolicy {
-    SandboxPolicy::new(root, env, common, auth, &root.join("daemon-run")).unwrap()
+fn policy(root: &Path, env: &ClientEnv, auth: &Path) -> SandboxPolicy {
+    SandboxPolicy::new(root, env, auth, &root.join("daemon-run")).unwrap()
 }
 
 #[test]
@@ -27,7 +27,6 @@ fn lists_the_write_roots_and_files_from_the_client_env() {
     let policy = policy(
         &root,
         &env(&[("HOME", &home), ("TMPDIR", &tmp)]),
-        None,
         &base.join("auth.json"),
     );
 
@@ -62,34 +61,105 @@ fn lists_the_write_roots_and_files_from_the_client_env() {
 }
 
 #[test]
-fn a_worktree_adds_its_git_common_dir() {
-    let (_guard, base) = canonical_dir();
-    let (root, common) = (base.join("wt"), base.join("main/.git"));
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::create_dir_all(&common).unwrap();
-
-    let policy = policy(&root, &ClientEnv::default(), Some(common.clone()), &base);
-
-    assert!(policy.write_roots().contains(&common));
-}
-
-#[test]
-fn a_plain_repo_common_dir_is_not_listed_beside_the_root() {
+fn a_plain_repo_protects_its_git_dir_and_a_missing_miso_dir() {
     let (_guard, base) = canonical_dir();
     let root = base.join("repo");
     std::fs::create_dir_all(root.join(".git")).unwrap();
 
-    let policy = policy(&root, &ClientEnv::default(), Some(root.join(".git")), &base);
+    let policy = policy(&root, &ClientEnv::default(), &base);
 
+    let protected = policy.protected();
+    assert_eq!(protected.present(), [root.join(".git")]);
+    assert_eq!(protected.absent_dirs(), [root.join(".miso")]);
     assert!(policy.write_roots().contains(&root));
     assert!(!policy.write_roots().contains(&root.join(".git")));
+}
+
+#[test]
+fn an_existing_miso_dir_is_present_not_absent() {
+    let (_guard, base) = canonical_dir();
+    let root = base.join("repo");
+    std::fs::create_dir_all(root.join(".miso/agents")).unwrap();
+
+    let policy = policy(&root, &ClientEnv::default(), &base);
+
+    assert_eq!(policy.protected().present(), [root.join(".miso")]);
+    assert!(policy.protected().absent_dirs().is_empty());
+}
+
+#[test]
+fn a_worktree_protects_its_git_file_gitdir_target_and_common_dir() {
+    let (_tmp, repo, other) = crate::project::test_git::repo_with_worktree();
+    let (repo, other) = (repo.canonicalize().unwrap(), other.canonicalize().unwrap());
+    let (_guard, base) = canonical_dir();
+
+    let policy = policy(&other, &ClientEnv::default(), &base);
+
+    let protected = policy.protected();
+    let gitdir = repo.join(".git/worktrees/other").canonicalize().unwrap();
+    let common = repo.join(".git").canonicalize().unwrap();
+    assert_eq!(
+        protected.present(),
+        [other.join(".git"), gitdir.clone(), common.clone()]
+    );
+    assert!(!policy.write_roots().contains(&common));
+    assert!(!policy.write_roots().contains(&gitdir));
+}
+
+#[test]
+fn without_a_repo_only_miso_is_protected() {
+    let (_guard, root) = canonical_dir();
+
+    let policy = policy(&root, &ClientEnv::default(), &root);
+
+    assert!(policy.protected().present().is_empty());
+    assert_eq!(policy.protected().absent_dirs(), [root.join(".miso")]);
+}
+
+#[test]
+fn a_git_file_with_a_missing_target_protects_only_the_file() {
+    let (_guard, root) = canonical_dir();
+    std::fs::write(root.join(".git"), "gitdir: /nonexistent/elsewhere\n").unwrap();
+
+    let policy = policy(&root, &ClientEnv::default(), &root);
+
+    assert_eq!(policy.protected().present(), [root.join(".git")]);
+}
+
+#[test]
+fn a_symlinked_git_dir_protects_the_link_and_its_target() {
+    let (_guard, base) = canonical_dir();
+    let (root, real) = (base.join("repo"), base.join("realgit"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, root.join(".git")).unwrap();
+
+    let policy = policy(&root, &ClientEnv::default(), &base);
+
+    assert_eq!(policy.protected().present(), [root.join(".git"), real]);
+}
+
+#[test]
+fn protected_paths_contain_themselves_and_whatever_is_below_them() {
+    let (_guard, base) = canonical_dir();
+    let root = base.join("repo");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let protected = ProtectedPaths::of(&root);
+
+    assert!(protected.contains(&root.join(".git")));
+    assert!(protected.contains(&root.join(".git/hooks/pre-commit")));
+    assert!(protected.contains(&root.join(".miso")));
+    assert!(protected.contains(&root.join(".miso/agents/x.md")));
+    assert!(!protected.contains(&root.join(".github/workflows")));
+    assert!(!protected.contains(&root.join(".gitignore")));
+    assert!(!protected.contains(&root.join("src/main.rs")));
 }
 
 #[test]
 fn a_tmpdir_equal_to_the_system_temp_dir_is_listed_once() {
     let (_guard, root) = canonical_dir();
 
-    let policy = policy(&root, &env(&[("TMPDIR", Path::new("/tmp"))]), None, &root);
+    let policy = policy(&root, &env(&[("TMPDIR", Path::new("/tmp"))]), &root);
 
     let system_tmp = Path::new("/tmp").canonicalize().unwrap();
     let count = |paths: &[PathBuf]| paths.iter().filter(|p| **p == system_tmp).count();
@@ -102,7 +172,7 @@ fn a_tmpdir_equal_to_the_system_temp_dir_is_listed_once() {
 fn the_system_temp_dir_is_private_tmp_on_macos() {
     let (_guard, root) = canonical_dir();
 
-    let policy = policy(&root, &ClientEnv::default(), None, &root);
+    let policy = policy(&root, &ClientEnv::default(), &root);
 
     assert!(
         policy
@@ -121,7 +191,7 @@ fn secrets_are_tagged_by_kind_and_missing_ones_dropped() {
     let auth = base.join("auth.json");
     std::fs::write(&auth, "{}").unwrap();
 
-    let policy = policy(&root, &env(&[("HOME", &home)]), None, &auth);
+    let policy = policy(&root, &env(&[("HOME", &home)]), &auth);
 
     let mut secrets = policy.secrets().to_vec();
     secrets.sort_by(|a, b| a.path.cmp(&b.path));
@@ -152,12 +222,7 @@ fn a_symlinked_secret_dir_is_listed_as_its_canonical_target() {
     }
     std::os::unix::fs::symlink(&real, home.join(".ssh")).unwrap();
 
-    let policy = policy(
-        &root,
-        &env(&[("HOME", &home)]),
-        None,
-        &base.join("auth.json"),
-    );
+    let policy = policy(&root, &env(&[("HOME", &home)]), &base.join("auth.json"));
 
     assert!(policy.secrets().contains(&Secret {
         path: real,
@@ -170,12 +235,7 @@ fn a_secret_under_a_write_root_is_still_listed() {
     let (_guard, root) = canonical_dir();
     std::fs::create_dir(root.join(".ssh")).unwrap();
 
-    let policy = policy(
-        &root,
-        &env(&[("HOME", &root)]),
-        None,
-        &root.join("auth.json"),
-    );
+    let policy = policy(&root, &env(&[("HOME", &root)]), &root.join("auth.json"));
 
     assert!(policy.write_roots().contains(&root));
     assert!(policy.secrets().contains(&Secret {
@@ -193,7 +253,7 @@ fn a_missing_cache_dir_is_listed_canonical_by_its_existing_parent() {
     let link = base.join("link");
     std::os::unix::fs::symlink(&real_home, &link).unwrap();
 
-    let policy = policy(&root, &env(&[("HOME", &link)]), None, &base);
+    let policy = policy(&root, &env(&[("HOME", &link)]), &base);
 
     assert!(policy.write_roots().contains(&real_home.join(".cache")));
     assert!(
@@ -207,12 +267,7 @@ fn a_missing_cache_dir_is_listed_canonical_by_its_existing_parent() {
 fn without_home_there_are_no_home_entries() {
     let (_guard, root) = canonical_dir();
 
-    let policy = policy(
-        &root,
-        &ClientEnv::default(),
-        None,
-        &root.join("absent.json"),
-    );
+    let policy = policy(&root, &ClientEnv::default(), &root.join("absent.json"));
 
     let system_tmp = Path::new("/tmp").canonicalize().unwrap();
     let mut roots = policy.write_roots().to_vec();
@@ -233,7 +288,6 @@ fn the_daemon_runtime_dir_is_a_dir_secret_even_under_a_write_root() {
     let with = SandboxPolicy::new(
         &root,
         &ClientEnv::default(),
-        None,
         &base.join("auth.json"),
         &daemon,
     )
@@ -241,7 +295,6 @@ fn the_daemon_runtime_dir_is_a_dir_secret_even_under_a_write_root() {
     let missing = SandboxPolicy::new(
         &root,
         &ClientEnv::default(),
-        None,
         &base.join("auth.json"),
         &base.join("gone"),
     )
@@ -264,11 +317,10 @@ fn the_runtime_dir_is_carried_when_it_exists() {
     let run = base.join("run");
     std::fs::create_dir(&run).unwrap();
 
-    let with = policy(&base, &env(&[("XDG_RUNTIME_DIR", &run)]), None, &base);
+    let with = policy(&base, &env(&[("XDG_RUNTIME_DIR", &run)]), &base);
     let missing = policy(
         &base,
         &env(&[("XDG_RUNTIME_DIR", &base.join("gone"))]),
-        None,
         &base,
     );
 

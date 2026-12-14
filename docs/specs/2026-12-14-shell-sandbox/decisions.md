@@ -10,6 +10,8 @@ Tracker: beads epic `miso-jrn2`; T0..T9 are `miso-jrn2.1`..`miso-jrn2.10`.
 
 ## T0/US-6: signed commits fail sandboxed
 
+_Superseded by the user's Protected Paths decision below: every git write needs an Unsandboxed Request._
+
 - **Answer:** US-6 holds for unsigned commits. A signed commit (`commit.gpgsign`, any `gpg.format`) needs `~/.gnupg` or the ssh agent, both masked by US-3, so it needs an Unsandboxed Request; `off` mode is unchanged. The T5 OS test commits with `-c commit.gpgsign=false` (existing fixture pinning) and keeps the main repo outside every temp write root so the git common dir rule is exercised. The tool description's sandbox limits say signing needs `unsandboxed` and must never be bypassed with `--no-gpg-sign` or `-c commit.gpgsign=false`. ADR-0017 and docs/usage.md list the limit.
 - **Why:** US-3 is a must and US-6 a should; carving out the gpg agent would let any sandboxed command sign or decrypt. Fixture pinning follows src/project.rs `test_git`.
 - **Source:** Loop batch 1 (Resolver)
@@ -85,3 +87,9 @@ Tracker: beads epic `miso-jrn2`; T0..T9 are `miso-jrn2.1`..`miso-jrn2.10`.
 - **Answer:** `SandboxPolicy` masks the Daemon's runtime directory (`fs_private::runtime_dir()`, the dir holding its socket and lock, resolved in the daemon process) as a Dir secret, so bwrap mounts a tmpfs over it and Seatbelt denies it, whether or not `XDG_RUNTIME_DIR` is set. ADR-0017 and docs/usage.md are corrected: the whole filesystem is readable except the listed secrets; on Linux loopback is private (`--unshare-net`) and unix sockets outside the masked dirs (docker, system D-Bus) stay reachable; on macOS every mach lookup but `opendirectoryd.libinfo` is denied; `--new-session` is a new terminal session, not a namespace; follow-up `miso-jrn2.13` is named.
 - **Why:** US-3 requires the Daemon socket unreachable; with `XDG_RUNTIME_DIR` unset the socket falls back to the state dir, which nothing masked on Linux, so a sandboxed command could reach the Daemon. Overstated protection in the docs is a security bug.
 - **Source:** Loop batch 3 gate
+
+## User decisions (grill, 2026-12-14): Protected Paths in this PR
+
+- **Answer (user):** No open gap blocks the PR; `miso-jrn2.11`–`.14` stay follow-ups, and `.14` follows Codex (a seccomp filter blocking unix-socket connect/bind, which also closes `.11`). In this PR, the workspace `.git` (dir or `gitdir:` file and its target), the git common dir and `.miso/` are Protected Paths: read-only for sandboxed Shell Calls on both backends, with a missing `.miso/` blocked too (on Linux an empty `.miso/` may appear), and the write/edit tools refuse them. Every git write then needs an Unsandboxed Request; this replaces US-6 and the T0/US-6 entry above.
+- **Why:** a writable `.git` or `.miso/` lets a sandboxed command plant hooks, git config or agent definitions that later run with full authority; Codex protects `.git` and `.codex` the same way.
+- **Source:** user, during the grill after batch 3

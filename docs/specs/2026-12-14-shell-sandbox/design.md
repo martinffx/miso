@@ -9,7 +9,7 @@
 - **In:**
   - an OS-native sandbox for Shell Calls: Seatbelt (`sandbox-exec`, deny-by-default) on macOS, bubblewrap on Linux
   - `[sandbox] mode = on|prompt|off`
-  - writes only in the Workspace Root, temp dirs, git common dir and user cache dirs
+  - writes only in the Workspace Root, temp dirs and user cache dirs, except Protected Paths (the workspace `.git`, its `gitdir:` target, the git common dir and `.miso/`), which are read-only
   - external network blocked, loopback allowed
   - built-in secret paths and the user runtime dir unreadable
   - credential env vars scrubbed
@@ -17,7 +17,7 @@
   - fallback with a banner warning when no backend is available
   - CI that runs the sandbox tests
 - **Out:**
-  - sandboxing read/write/edit tools
+  - sandboxing read/write/edit tools (they only refuse Protected Paths, in every Sandbox Mode)
   - configurable secret lists, write roots or network allow-lists
   - LiteBox
   - Windows
@@ -27,14 +27,14 @@
 - US-1 (must) In `on` mode, a Shell Call without `unsandboxed` runs sandboxed without a gate. The Workspace Guard and Permission Rules don't apply, and Auto Approval doesn't review it.
 - US-2 (must) In `prompt` mode, gating is unchanged (rules, guard, Auto Approval), and the approved call runs sandboxed.
 - US-3 (must) Inside the sandbox:
-  - writes fail outside these roots: the Workspace Root, `/private/tmp` (macOS) or `/tmp` (Linux), the Client's `TMPDIR`, the git common dir, `~/.cache`, `~/Library/Caches`, `~/.cargo/registry` and `~/.cargo/git`
+  - writes fail outside these roots: the Workspace Root, `/private/tmp` (macOS) or `/tmp` (Linux), the Client's `TMPDIR`, `~/.cache`, `~/Library/Caches`, `~/.cargo/registry` and `~/.cargo/git`
   - connections to non-loopback addresses fail; binding and connecting on localhost work
   - these can't be read or written: `~/.ssh ~/.aws ~/.gnupg ~/.netrc ~/.config/gh ~/.kube ~/.docker`, Miso's auth file, and on Linux `$XDG_RUNTIME_DIR` (D-Bus, the Miso daemon socket)
   - on macOS a command can't start processes outside the sandbox through launchd (`open`, `launchctl submit`)
   - env vars matching `*_KEY *_TOKEN *_SECRET *PASSWORD* AWS_*`, and `SSH_AUTH_SOCK`, are removed
 - US-4 (must) A call with `unsandboxed: "<reason>"` always shows the user a Permission Prompt with "Run unsandboxed" and the reason, and no always-allow option. The Decision Model never rules on it, and no Permission Rule (Default, Config or Session) approves it. If approved, it runs unsandboxed with the full env (ADR-0001).
 - US-5 (must) If the backend is missing or fails its probe, the banner warns once and Shell Calls behave as in `off` mode.
-- US-6 (should) `git commit` works from a git worktree, and `make test` in this repo passes sandboxed.
+- US-6 (must) Protected Paths are read-only for a sandboxed Shell Call on both backends: the workspace `.git` (a directory, or a `.git` file and its resolved `gitdir:` target), the git common dir and `.miso/`. A missing `.miso/` can't be created either (on Linux an empty `.miso/` may appear). The `write` and `edit` tools refuse a path under them, whatever the Sandbox Mode. Every git write (add, commit, checkout, stash, fetch) therefore needs an Unsandboxed Request; `make test` in this repo still passes sandboxed. (Replaces "`git commit` works from a worktree", by user decision.)
 - `off` mode, or no backend: today's behaviour exactly. A supplied `unsandboxed` is a tool input error, because it is advertised only when a sandbox is active.
 
 ## Constraints
@@ -54,7 +54,7 @@
   - It uses the term "escalate", so this spec avoids it.
 - Daemon: shells spawn in the daemon process with each Session's captured Client env. HOME and TMPDIR come from that env, so the sandbox applies at spawn.
 - Gotchas:
-  - worktrees keep their `.git` data in the main repo, outside the Workspace Root
+  - worktrees keep their `.git` data in the main repo, outside the Workspace Root; it is read-only like the rest of the filesystem
   - macOS `/tmp` is a symlink to `/private/tmp`, and Seatbelt needs canonical paths
   - `~/.netrc` and `auth.json` are files, and bwrap's `--tmpfs` can't mask a file
 - Tested on macOS during planning:
@@ -68,8 +68,8 @@
   - cargo also writes the lock files `~/.cargo/.package-cache`, `.package-cache-mutate`, `.global-cache` and `.global-cache-journal`. They are `literal` write rules next to the cache roots.
   - Unix sockets need separate rules from `ip`. Daemon tests bind in `$TMPDIR` and `/private/tmp` (short `sun_path`). Each path needs its own `(local unix-socket …)`/`(remote unix-socket …)`: two subpaths in one `unix-socket` filter only honoured the first. A fixed last rule denies `/private/tmp/com.apple.launchd.*` sockets (the ssh-agent listener on older macOS); on macOS 26 the listener is under `/private/var/run/com.apple.launchd.*`, outside every socket root, so `(deny default)` already blocks it. The Miso daemon socket (`~/.local/state/miso`) is outside every socket root.
   - `/dev`: the literals plus `(regex #"^/dev/fd/")` are enough. `file-ioctl` wasn't needed, but every check ran without a tty, as Shell Calls do (piped).
-  - unexpected: a signed commit (`commit.gpgsign`) fails, because `~/.gnupg` is a secret (`~/.ssh` for `gpg.format=ssh`). US-6 holds only for unsigned commits; signing needs an Unsandboxed Request. Setuid binaries (`ps`, `pkill`) can't exec. zsh prints `nice(5) failed` for `cmd &` (harmless). Background children outlive the sandboxed shell unless the process group is killed.
-  - template (`<H>` = canonical HOME, `<TMP>` = canonical TMPDIR, `<ROOT>`, `<GIT>` = canonical git common dir; secrets that don't exist are dropped):
+  - unexpected: setuid binaries (`ps`, `pkill`) can't exec. zsh prints `nice(5) failed` for `cmd &` (harmless). Background children outlive the sandboxed shell unless the process group is killed.
+  - template (`<H>` = canonical HOME, `<TMP>` = canonical TMPDIR, `<ROOT>`, `<PROT>` = a Protected Path (`<ROOT>/.git`, its gitdir target, the common dir, `<ROOT>/.miso`); secrets that don't exist are dropped):
 
     ```scheme
     (version 1)
@@ -80,7 +80,7 @@
     (allow file-read*)
     (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
     (allow file-write*
-      (subpath "<ROOT>") (subpath "/private/tmp") (subpath "<TMP>") (subpath "<GIT>")
+      (subpath "<ROOT>") (subpath "/private/tmp") (subpath "<TMP>")
       (subpath "<H>/.cache") (subpath "<H>/Library/Caches")
       (subpath "<H>/.cargo/registry") (subpath "<H>/.cargo/git")
       (literal "<H>/.cargo/.package-cache") (literal "<H>/.cargo/.package-cache-mutate")
@@ -88,6 +88,8 @@
       (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr")
       (literal "/dev/tty") (literal "/dev/zero")
       (regex #"^/dev/fd/"))
+    (deny file-write*
+      (regex #"^<PROT>(/.*)?$"))   ; one regex per Protected Path, regex-escaped
     (allow network-bind network-inbound (local ip "localhost:*"))
     (allow network-outbound (remote ip "localhost:*"))
     (allow network-bind
@@ -121,8 +123,9 @@
 
 ## Architecture
 New module `src/agent/tools/sandbox/`. It is a functional core plus one probe.
-- `policy.rs` (pure). `SandboxPolicy { write_roots, secrets: [(path, File|Dir)], runtime_dir }`. It is built per Session from:
-  - the Workspace Root, temp dirs, git common dir (resolved once) and cache dirs
+- `policy.rs` (pure). `SandboxPolicy { write_roots, secrets: [(path, File|Dir)], runtime_dir, protected }`. It is built per Session from:
+  - the Workspace Root, temp dirs and cache dirs
+  - `ProtectedPaths::of(root)` (read from the filesystem once): `<root>/.git` when present, its `gitdir:` target and common dir (`commondir` file), and `<root>/.miso`, present or not. The `write` and `edit` tools (`WorkspaceResolver::resolve_for_mutation`) share it
   - the built-in secret list and the Miso auth path
   - the Client's HOME, TMPDIR and XDG_RUNTIME_DIR
 
@@ -130,6 +133,7 @@ New module `src/agent/tools/sandbox/`. It is a functional core plus one probe.
 - `seatbelt.rs` (pure). Policy → SBPL profile:
   - `(deny default)`, plus the spike's allow-list
   - `(allow file-write* (subpath …))` for the write roots, `/dev/null|stdout|stderr|tty|zero` and `/dev/fd/*`
+  - `(deny file-write* (regex …))` after it, one regex-escaped `^path(/.*)?$` per Protected Path, so create, rename and write under them fail
   - loopback only: `(allow network-bind network-inbound (local ip "localhost:*"))` and `(allow network-outbound (remote ip "localhost:*"))`
   - `(deny file-read* file-write* …)` for the secrets, placed last
 
@@ -137,6 +141,7 @@ New module `src/agent/tools/sandbox/`. It is a functional core plus one probe.
 - `bwrap.rs` (pure). Policy → `bwrap`:
   - `--ro-bind / / --dev /dev --proc /proc`
   - `--bind r r` for each write root
+  - after the binds and before the masks: `--ro-bind p p` for each present Protected Path, and `--perms 555 --tmpfs p --remount-ro p` for a missing `.miso`
   - masks placed after the binds: `--tmpfs` for a secret dir, `--ro-bind /dev/null <file>` for a secret file, and `--tmpfs $XDG_RUNTIME_DIR`
   - `--new-session --unshare-net --unshare-pid --die-with-parent --chdir <root> -- $SHELL -c cmd`; loopback stays up
 - `probe.rs` (IO, once per daemon process). Runs the backend's real argv with `true` and returns `Availability { Seatbelt | Bubblewrap | Unavailable(reason) }`. With `MISO_REQUIRE_SANDBOX=1`, Unavailable is a startup error; this is for tests and CI.

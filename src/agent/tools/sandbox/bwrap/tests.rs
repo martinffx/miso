@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::tools::sandbox::policy::SecretKind;
+use crate::agent::tools::sandbox::policy::{ProtectedPaths, SecretKind};
 
 fn strings(argv: &Argv) -> Vec<String> {
     argv.args
@@ -26,7 +26,11 @@ fn builds_the_golden_argv() {
             ("/home/u/.netrc", SecretKind::File),
         ],
         Some("/run/user/1000"),
-    );
+    )
+    .with_protected_for_test(ProtectedPaths::for_test(
+        &["/work/repo/.git", "/main/.git"],
+        &["/work/repo/.miso"],
+    ));
 
     let argv = argv(
         &policy,
@@ -55,6 +59,18 @@ fn builds_the_golden_argv() {
             "--bind-try",
             "/home/u/.cargo/.package-cache",
             "/home/u/.cargo/.package-cache",
+            "--ro-bind",
+            "/work/repo/.git",
+            "/work/repo/.git",
+            "--ro-bind",
+            "/main/.git",
+            "/main/.git",
+            "--perms",
+            "555",
+            "--tmpfs",
+            "/work/repo/.miso",
+            "--remount-ro",
+            "/work/repo/.miso",
             "--tmpfs",
             "/home/u/.ssh",
             "--ro-bind",
@@ -121,6 +137,32 @@ fn masks_come_after_every_bind() {
     let first_mask = position(&args, &["--tmpfs", "/h/.ssh"]);
     assert!(last_bind < first_mask);
     assert!(first_mask < position(&args, &["--tmpfs", "/run/user/1"]));
+}
+
+#[test]
+fn protected_paths_are_bound_read_only_after_every_bind_and_before_every_mask() {
+    let policy = SandboxPolicy::for_test(
+        "/r",
+        &["/r", "/tmp"],
+        &["/h/.cargo/.lock"],
+        &[],
+        &[("/h/.ssh", SecretKind::Dir)],
+        Some("/run/user/1"),
+    )
+    .with_protected_for_test(ProtectedPaths::for_test(&["/r/.git"], &["/r/.miso"]));
+
+    let args = strings(&argv(
+        &policy,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
+
+    let last_bind = args.iter().rposition(|arg| arg == "--bind-try").unwrap();
+    let ro_git = position(&args, &["--ro-bind", "/r/.git", "/r/.git"]);
+    let empty_miso = position(&args, &["--tmpfs", "/r/.miso"]);
+    let first_mask = position(&args, &["--tmpfs", "/h/.ssh"]);
+    assert!(last_bind < ro_git && ro_git < empty_miso && empty_miso < first_mask);
 }
 
 #[test]

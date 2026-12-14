@@ -92,7 +92,7 @@ impl Tool for EditTool {
             .map_err(|_| ToolError::failure("invalid_arguments", "invalid edit arguments"))?;
         arguments.validate()?;
         context.check_cancelled()?;
-        let path = self.resolver.resolve(&arguments.path)?;
+        let path = self.resolver.resolve_for_mutation(&arguments.path)?;
         let mut gate = GateRequest::new(json!(arguments));
         gate.exclusive_resource = Some(path.mutation_key().to_path_buf());
         context.permission(gate).await?;
@@ -248,9 +248,12 @@ fn persist_if_unchanged(
 #[cfg(test)]
 mod tests {
     use super::EditArguments;
-    use super::{edit_file, edit_file_with_cancellation, persist_if_unchanged};
+    use super::{EditTool, edit_file, edit_file_with_cancellation, persist_if_unchanged};
     use crate::config::ToolLimits;
-    use crate::tool::{ToolCancellation, ToolFailure, WorkspaceResolver};
+    use crate::tool::{
+        Tool, ToolCancellation, ToolContext, ToolError, ToolFailure, WorkspaceResolver,
+    };
+    use serde_json::json;
     use std::fs;
     use tempfile::tempdir;
 
@@ -424,5 +427,70 @@ mod tests {
             Err(ToolFailure::TooLarge)
         );
         assert_eq!(fs::read_to_string(path).unwrap(), "x");
+    }
+
+    async fn call(root: &std::path::Path, arguments: serde_json::Value) -> Result<(), ToolError> {
+        let tool = EditTool::new(root, &ToolLimits::default()).unwrap();
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let task = tokio::spawn(async move { tool.execute(arguments, context).await });
+        if let Some(gate) = runtime.requests.recv().await {
+            gate.decision.send(Ok(())).unwrap();
+        }
+        task.await.unwrap().map(|_| ())
+    }
+
+    fn args(path: &str) -> serde_json::Value {
+        json!({"path": path, "old_string": "old", "new_string": "new"})
+    }
+
+    #[tokio::test]
+    async fn an_edit_under_a_protected_path_is_refused() {
+        let workspace = tempdir().unwrap();
+        fs::create_dir_all(workspace.path().join(".git/hooks")).unwrap();
+        fs::write(workspace.path().join(".git/hooks/pre-commit"), "old").unwrap();
+        fs::create_dir_all(workspace.path().join(".miso/agents")).unwrap();
+        fs::write(workspace.path().join(".miso/agents/x.md"), "old").unwrap();
+
+        for path in [".git/hooks/pre-commit", ".miso/agents/x.md"] {
+            let error = call(workspace.path(), args(path)).await.unwrap_err();
+            assert!(
+                matches!(&error, ToolError::Failure { code, message }
+                    if code == "protected_path" && message.contains("unsandboxed")),
+                "{path}: {error:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(workspace.path().join(path)).unwrap(),
+                "old"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_edit_through_a_symlink_into_the_git_dir_is_refused() {
+        let workspace = tempdir().unwrap();
+        fs::create_dir_all(workspace.path().join(".git/hooks")).unwrap();
+        fs::write(workspace.path().join(".git/hooks/x"), "old").unwrap();
+        std::os::unix::fs::symlink(".git", workspace.path().join("link")).unwrap();
+
+        assert!(call(workspace.path(), args("link/hooks/x")).await.is_err());
+        assert_eq!(
+            fs::read_to_string(workspace.path().join(".git/hooks/x")).unwrap(),
+            "old"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_normal_file_still_edits() {
+        let workspace = tempdir().unwrap();
+        fs::create_dir_all(workspace.path().join(".git")).unwrap();
+        fs::write(workspace.path().join("a.txt"), "old").unwrap();
+
+        call(workspace.path(), args("a.txt")).await.unwrap();
+
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("a.txt")).unwrap(),
+            "new"
+        );
     }
 }

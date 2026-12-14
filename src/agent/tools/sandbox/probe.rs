@@ -1,12 +1,11 @@
-//! The only IO of the sandbox besides the spawn: finding a working backend, the git common
-//! dir, and the startup check that tests and CI use to insist on a Sandbox.
+//! The only IO of the sandbox besides the spawn: finding a working backend and the startup
+//! check that tests and CI use to insist on a Sandbox.
 
 use super::Argv;
 use super::launch::ShellSandbox;
 use super::plan::Availability;
 use super::policy::SandboxPolicy;
 use crate::config::SandboxMode;
-use crate::git_command::run_git_with_timeout;
 use crate::project::ClientEnv;
 use std::ffi::OsStr;
 use std::io;
@@ -16,7 +15,6 @@ use std::time::{Duration, Instant};
 
 /// Set to `1` in the daemon's environment to make a missing backend a startup error.
 pub(crate) const REQUIRE_SANDBOX_VAR: &str = "MISO_REQUIRE_SANDBOX";
-const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 static PROBED: OnceLock<Availability> = OnceLock::new();
@@ -71,7 +69,6 @@ fn probe_with(build: impl FnOnce(&SandboxPolicy) -> Result<Argv, String>) -> Res
     let policy = SandboxPolicy::new(
         root.path(),
         &ClientEnv::default(),
-        None,
         &root.path().join("auth.json"),
         &root.path().join("run"),
     )
@@ -134,20 +131,6 @@ fn resolve_program(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
         })
 }
 
-/// The canonical git common dir of `root`'s repository, where a worktree keeps its `.git` data.
-pub(crate) fn git_common_dir(root: &Path) -> Option<PathBuf> {
-    let output = run_git_with_timeout(root, &["rev-parse", "--git-common-dir"], GIT_TIMEOUT)?;
-    if !output.status.success() {
-        return None;
-    }
-    let printed = String::from_utf8(output.stdout).ok()?;
-    let printed = printed.trim();
-    if printed.is_empty() {
-        return None;
-    }
-    root.join(printed).canonicalize().ok()
-}
-
 /// A startup error when `require` asks for a Sandbox, the mode wants one and none works.
 pub(crate) fn require_available(
     mode: SandboxMode,
@@ -180,13 +163,7 @@ pub(crate) fn shell_sandbox(
     let require = std::env::var_os(REQUIRE_SANDBOX_VAR).is_some_and(|v| v == "1");
     require_available(mode, &availability, require)?;
     ShellSandbox::new(mode, availability, || {
-        SandboxPolicy::new(
-            workspace_root,
-            env,
-            git_common_dir(workspace_root),
-            auth_path,
-            daemon_dir,
-        )
+        SandboxPolicy::new(workspace_root, env, auth_path, daemon_dir)
     })
 }
 
