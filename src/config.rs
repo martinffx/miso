@@ -229,7 +229,7 @@ impl Default for ToolLimits {
     fn default() -> Self {
         Self {
             arguments_bytes: nz(1024 * 1024),
-            calls_per_turn: nz(32),
+            calls_per_turn: nz(4096),
             concurrent_tools: nz(128),
             edit_source_bytes: nz(10 * 1024 * 1024),
             edit_result_bytes: nz(10 * 1024 * 1024),
@@ -836,7 +836,7 @@ pub(crate) fn default_config_toml() -> &'static str {
         "max_concurrent = 4\n",
         "\n[tools.limits]\n",
         "arguments_bytes = 1048576\n",
-        "calls_per_turn = 32\n",
+        "calls_per_turn = 4096\n",
         "concurrent_tools = 128\n",
         "edit_source_bytes = 10485760\n",
         "edit_result_bytes = 10485760\n",

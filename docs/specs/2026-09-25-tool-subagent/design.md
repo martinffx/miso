@@ -263,7 +263,7 @@ concurrent_tools = 128
 ```
 
 Both limits must be positive. The child limit excludes the root and is separate
-from tool-execution capacity. `tools.limits.calls_per_turn` retains its default 32.
+from tool-execution capacity. `tools.limits.calls_per_turn` retains its default 4096.
 
 Load direct Markdown definitions from:
 

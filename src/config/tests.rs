@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 
 const OPERATIONAL_DEFAULTS: &[(&str, usize)] = &[
     ("arguments_bytes", 1048576),
-    ("calls_per_turn", 32),
+    ("calls_per_turn", 4096),
     ("concurrent_tools", 128),
     ("edit_source_bytes", 10485760),
     ("edit_result_bytes", 10485760),

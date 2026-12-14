@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(super) const TOOL_CALL_LIMIT_ERROR: &str =
-    "provider protocol error: provider tool call limit exceeded";
+    "the turn reached its tool-call limit; raise tools.limits.calls_per_turn to allow more";
 
 pub(super) struct ToolCallAssembly {
     registry: Arc<ToolRegistry>,
