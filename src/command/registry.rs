@@ -62,6 +62,12 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         description: "Toggle auto approval",
     },
     SlashCommand {
+        id: SlashCommandId::Yolo,
+        name: "yolo",
+        aliases: &[],
+        description: "Toggle Yolo: shell runs without prompts; unreadable or outside-workspace commands are refused",
+    },
+    SlashCommand {
         id: SlashCommandId::Config,
         name: "config",
         aliases: &[],
@@ -93,6 +99,7 @@ pub enum SlashCommandId {
     Mode,
     Permissions,
     Auto,
+    Yolo,
     Config,
     /// Daemon build only: the Client stops the Daemon and starts one from its own binary.
     Restart,
@@ -241,6 +248,7 @@ mod tests {
                 "agents",
                 "permissions",
                 "auto",
+                "yolo",
                 "config",
                 "restart",
                 "exit",

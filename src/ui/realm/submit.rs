@@ -3,7 +3,9 @@
 
 use crate::command::registry::{RecognizedSlash, SlashCommandId, recognize};
 use crate::ui::realm::components::activity::activity_props;
-use crate::ui::store::agent::{SubmissionSource, agent_gone, auto_approval, composer_free};
+use crate::ui::store::agent::{
+    SubmissionSource, agent_gone, auto_approval, composer_free, yolo,
+};
 use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnSummary, write_turn};
 use crate::ui::store::ui::{PickerRequest, UiAction, permissions_open};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
@@ -14,6 +16,8 @@ enum LocalBuiltin {
     Picker(PickerRequest),
     Permissions,
     Auto,
+    /// Flips Yolo Mode on the root Session.
+    Yolo,
     /// Stops the Daemon, so the Client starts one from its own binary.
     Restart,
     /// Stops the Daemon and quits.
@@ -23,7 +27,7 @@ enum LocalBuiltin {
 /// The UI a pure-UI built-in opens, or `None` for anything the Agent acts on, including a
 /// built-in with arguments, which the Agent refuses.
 fn local_builtin(text: &str) -> Option<LocalBuiltin> {
-    use LocalBuiltin::{Permissions, Picker};
+    use LocalBuiltin::{Permissions, Picker, Yolo};
     match recognize(text) {
         RecognizedSlash::Empty => Some(Picker(PickerRequest::Commands)),
         RecognizedSlash::Command(resolved) if resolved.args.trim().is_empty() => {
@@ -35,6 +39,7 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
                 SlashCommandId::Agents => Some(Picker(PickerRequest::Agents)),
                 SlashCommandId::Permissions => Some(Permissions),
                 SlashCommandId::Auto => Some(LocalBuiltin::Auto),
+                SlashCommandId::Yolo => Some(Yolo),
                 SlashCommandId::Restart => Some(LocalBuiltin::Restart),
                 SlashCommandId::Exit => Some(LocalBuiltin::Exit),
                 SlashCommandId::Provider
@@ -105,14 +110,18 @@ pub(crate) fn send_submission(
     true
 }
 
-/// Applies what `local` names. `/auto` (`set_auto_approval`), `/restart`, and `/exit` call the
-/// Agent Store; the others only update UI state.
+/// Applies what `local` names. `/auto` (`set_auto_approval`), `/yolo` (`set_yolo`), `/restart`
+/// and `/exit` call the Agent Store; the others only update UI state.
 fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuiltin) {
     match local {
         LocalBuiltin::Restart => agent.borrow_mut().restart(),
         LocalBuiltin::Exit => {
             agent.borrow_mut().restart();
             ui.borrow_mut().dispatch(UiAction::Quit(true));
+        }
+        LocalBuiltin::Yolo => {
+            let on = !yolo(&agent.borrow());
+            agent.borrow_mut().set_yolo(on);
         }
         LocalBuiltin::Picker(request) => ui.borrow_mut().dispatch(UiAction::OpenPicker(request)),
         LocalBuiltin::Permissions => {
@@ -292,6 +301,50 @@ mod tests {
             assert_eq!(stores.ui.borrow().select(picker_open), None, "{text}");
         }
     }
+    #[test]
+    fn yolo_flips_yolo_on_the_session_creates_no_turn_and_settles_the_draft() {
+        use crate::agent::types::{Session, apply_decider};
+        for (was_on, expected) in [(false, true), (true, false)] {
+            let wire = crate::ui::store::agent::remote::fake::FakeConnection::default();
+            let mut session = Session::default();
+            if was_on {
+                apply_decider(&mut session, |s| s.set_yolo(true)).unwrap();
+            }
+            let snapshot = crate::protocol::Snapshot::of(0, session, Vec::new());
+            let (stores, _rx) = stores();
+            *stores.agent.borrow_mut() = AgentStore::remote(
+                Box::new(wire.clone()),
+                crate::ui::store::test_support::open_params(),
+                snapshot,
+            );
+            let mut rx = crate::ui::store::test_support::ActionReceiver::over(wire);
+            stores.composer.borrow_mut().edit("/yolo", 5);
+
+            assert!(send(&stores, "/yolo"));
+
+            assert!(
+                matches!(rx.try_recv().unwrap(), Action::SetYolo(on) if on == expected),
+                "was_on={was_on}"
+            );
+            assert!(rx.try_recv().is_err(), "nothing else is sent");
+            assert!(awaiting(stores.agent.borrow().state()).is_none());
+            assert_eq!(stores.composer.borrow().draft().to_string(), "");
+            assert_eq!(stores.ui.borrow().select(picker_open), None);
+        }
+    }
+
+    #[test]
+    fn yolo_with_arguments_is_sent_to_the_agent_to_refuse() {
+        let (stores, mut rx) = stores();
+
+        assert!(send(&stores, "/yolo x"));
+
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Action::SubmitComposer { text, .. } if text == "/yolo x"
+        ));
+    }
+
     #[test]
     fn restart_asks_the_daemon_to_shut_down_sends_no_submission_and_settles_the_draft() {
         use crate::protocol::{ClientCall, OpenParams, OpenStart, Snapshot};
