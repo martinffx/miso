@@ -88,6 +88,8 @@ pub(crate) enum SessionField {
     Model(Option<ModelId>),
     /// Root only.
     AutoApproval(bool),
+    /// Root only.
+    Yolo(bool),
     Restorations(imbl::Vector<RestoredUserTurn>),
     /// Delegated only, and forward-only.
     DelegationOutcome(RunOutcome),
@@ -614,6 +616,10 @@ impl Session {
             },
             SessionField::AutoApproval(enabled) => match &mut next.kind {
                 SessionKind::Root { auto_approval, .. } => *auto_approval = *enabled,
+                SessionKind::Delegated(_) => return Err(ApplyError::NotRoot),
+            },
+            SessionField::Yolo(on) => match &mut next.kind {
+                SessionKind::Root { yolo, .. } => *yolo = *on,
                 SessionKind::Delegated(_) => return Err(ApplyError::NotRoot),
             },
             SessionField::DelegationOutcome(outcome) => {

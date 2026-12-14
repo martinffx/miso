@@ -213,6 +213,27 @@ impl Session {
         Decided::new((), events)
     }
 
+    /// Turns yolo mode on or off, deciding nothing when it already is. Refused on a Delegated
+    /// Session.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by the yolo-mode tasks that follow; remove when used"
+        )
+    )]
+    pub(crate) fn set_yolo(&self, on: bool) -> Result<Decided<()>, ApplyError> {
+        let SessionKind::Root { yolo, .. } = &self.kind else {
+            return Err(ApplyError::NotRoot);
+        };
+        let events = if *yolo == on {
+            Vec::new()
+        } else {
+            vec![SessionEvent::SessionSet(SessionField::Yolo(on))]
+        };
+        Ok(Decided::new((), events))
+    }
+
     /// Replaces the checklist wholesale, refusing an invalid one (blank or oversized content, too
     /// many items, more than one `in_progress`) and deciding nothing for it.
     pub(crate) fn replace_todos(&self, todos: Vec<TodoItem>) -> Result<Decided<()>, ApplyError> {

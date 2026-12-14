@@ -25,6 +25,7 @@ const ROOT_SESSION_WITH_SHELL_RULES: &str =
     include_str!("fixtures/root_session_with_shell_rules.json");
 const ROOT_SESSION_WITH_MODEL: &str = include_str!("fixtures/root_session_with_model.json");
 const ROOT_SESSION_WITH_USAGE: &str = include_str!("fixtures/root_session_with_usage.json");
+const ROOT_SESSION_WITH_YOLO: &str = include_str!("fixtures/root_session_with_yolo.json");
 
 /// Loads a fixture, deserializes it into `StoredSession`, and asserts that
 /// re-serializing produces the exact same JSON structure (proving a lossless
@@ -369,6 +370,51 @@ fn root_session_with_shell_rules_round_trips() {
         .map(ToString::to_string)
         .collect();
     assert_eq!(rules, ["cargo test *", "npm run *", "make"]);
+}
+
+#[test]
+fn root_session_with_yolo_round_trips() {
+    let record = assert_round_trips(ROOT_SESSION_WITH_YOLO);
+    assert!(record.session.yolo());
+}
+
+/// `yolo` is additive: a record that never had it loads with yolo off and writes no key.
+#[test]
+fn a_root_session_without_yolo_loads_off_and_writes_no_key() {
+    let record = assert_round_trips(ROOT_SESSION_WITH_SHELL_RULES);
+    assert!(!record.session.yolo());
+    let json = serde_json::to_value(&record).expect("serializes");
+    assert!(json["session"]["kind"]["Root"].get("yolo").is_none());
+}
+
+#[test]
+fn a_log_with_a_yolo_event_replays_with_yolo_on() {
+    use crate::agent::types::event::{SessionEvent, SessionField};
+    use crate::session_store::log::{LogLine, replay};
+
+    let record: StoredSession = serde_json::from_str(MINIMAL_ROOT_SESSION).unwrap();
+    let line = |seq, event| LogLine {
+        seq,
+        at: record.created_at,
+        request_id: None,
+        event,
+        end: true,
+    };
+    let created = SessionEvent::Created {
+        id: record.session.id(),
+        kind: record.session.kind().clone(),
+        origin: crate::session_store::test_origin(),
+        branch: None,
+        created_at: record.created_at,
+        session: Box::new(record.session.clone()),
+    };
+    let lines = [
+        line(1, created),
+        line(2, SessionEvent::SessionSet(SessionField::Yolo(true))),
+    ];
+
+    let session = replay(&lines).unwrap().unwrap();
+    assert!(session.yolo());
 }
 
 #[test]
