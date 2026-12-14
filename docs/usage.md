@@ -25,6 +25,7 @@ the session format; see [CHANGELOG.md](../CHANGELOG.md).
   - [Skills](#skills) (`.agents/skills/`)
   - [Providers and models](#providers-and-models)
   - [Shell permission rules](#shell-permission-rules)
+  - [Yolo Mode](#yolo-mode)
   - [Themes](#themes)
 
 # Using Miso
@@ -50,6 +51,7 @@ Enter runs it. Esc restores your draft.
 | `/agents` | View child agents |
 | `/permissions` | View and edit shell permission rules |
 | `/auto` | Toggle automated approval review for this Session |
+| `/yolo` | Toggle [Yolo Mode](#yolo-mode) for this Session |
 
 Built-ins take no arguments (`/clear x` is an error and keeps your text). Unknown
 `/something` text is sent to the assistant as an ordinary message. Skills also
@@ -246,7 +248,7 @@ can show that tool as cancelled even though the file changed.
 
 Every shell call shows the full command, timeout, Workspace Root, and resolved
 interpreter for approval unless a [permission rule](#shell-permission-rules)
-matches. Commands run **unsandboxed** from the Workspace Root with Miso's full
+matches or [Yolo Mode](#yolo-mode) is on. Commands run **unsandboxed** from the Workspace Root with Miso's full
 environment and your OS permissions. The interpreter is `$SHELL`, or `/bin/sh` if
 it is unset or empty; Miso does not fall back to another if it cannot start. Miso
 supports Unix only.
@@ -809,6 +811,27 @@ and edit tools can change; `git status` is still a Default (see ADR-0005). This 
 a convenience filter, not a sandbox. Details:
 [ADR-0004](adr/0004-shell-permission-rules.md) and
 [ADR-0005](adr/0005-workspace-boundary-guard.md).
+
+## Yolo Mode
+
+Yolo Mode stops shell calls from prompting so a long run is not left waiting. Turn it on
+with `miso --yolo` (also with `--continue` or `--resume`) or `/yolo`; `/yolo` again turns it
+off. While it is on the status bar shows `yolo`.
+
+With Yolo Mode on, a shell call either runs or is refused; it never prompts:
+
+- **Runs:** commands Miso can fully read that stay inside the workspace, whether or not a
+  rule matches (`cargo test`, `rm build/old.txt`). They run unsandboxed, like any approved call.
+- **Refused:** commands Miso cannot fully read (`echo $(date)`, subshells, heredocs) and
+  commands with a path outside the workspace (`cat /etc/hosts`). The model gets a
+  `yolo_refused` failure and is asked to rewrite the command as plain commands inside the
+  workspace. The workspace guard still applies; Yolo Mode does not bypass it.
+
+Delegated agents follow the root Session's setting, so toggling it applies to their next
+shell call. Only you can change it; no tool or agent can. It is saved with the Session, and
+`--continue` or `--resume` restores it. `/clear` starts a new Session with Yolo Mode off.
+The `question` tool still pauses a run until you answer. A Session log that records Yolo Mode
+cannot be read by a Miso build that predates it. See [ADR-0017](adr/0017-yolo-mode.md).
 
 ## Themes
 

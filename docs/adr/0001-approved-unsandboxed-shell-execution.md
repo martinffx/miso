@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. Amended by [ADR-0017](0017-yolo-mode.md): with Yolo Mode on, shell calls run without approval, and the setting is restored on resume.
 
 ## Context
 

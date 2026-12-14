@@ -113,7 +113,7 @@ The permission a Tool awaits after local validation and resolution. It opens onl
 _Avoid_: Preparation method, execution slot while waiting for approval.
 
 **Shell Tool**:
-The model-facing tool that requests a one-shot Shell Call from the Workspace Root using the canonical command and resolved interpreter shown to the user. A call needs user approval unless every segment of its command matches a Permission Rule; with Auto Approval on, a call needing approval goes to the Decision Model first.
+The model-facing tool that requests a one-shot Shell Call from the Workspace Root using the canonical command and resolved interpreter shown to the user. A call needs user approval unless every segment of its command matches a Permission Rule, or Yolo Mode is on, in which case the call runs or is refused and never prompts. With Auto Approval on, a call needing approval goes to the Decision Model first.
 _Avoid_: Bash mode, interactive shell.
 
 **Auto Approval**:
@@ -123,6 +123,10 @@ _Avoid_: Auto mode, Mode, permission policy, sandbox.
 **Decision Model**:
 The configured Model selected to issue a Ruling (approve, deny, or escalate to the user) on a call awaiting approval while Auto Approval is on.
 _Avoid_: Decider (a side-effect-free Session function), reviewer agent.
+
+**Yolo Mode**:
+The user-controlled root-Session setting under which shell calls never prompt: readable, in-workspace calls run and all others are refused.
+_Avoid_: bypass, dangerous mode, Mode (the prompt selection).
 
 **Turn**:
 The canonical ordered unit inside a Session.

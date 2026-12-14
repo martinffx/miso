@@ -1,0 +1,63 @@
+# ADR-0017: Yolo Mode Refuses Instead Of Prompting
+
+## Status
+
+Accepted. Amends [ADR-0001](0001-approved-unsandboxed-shell-execution.md) (approval before every
+shell call; recovery never restores execution authority), [ADR-0004](0004-shell-permission-rules.md)
+(rules decide what skips approval) and [ADR-0005](0005-workspace-boundary-guard.md) (the guard
+prompts). The guard and the fail-closed lexer themselves are unchanged.
+
+## Context
+
+Long unattended runs stall on shell prompts. Session rules such as `*` cover readable, in-workspace
+commands, but a command the lexer cannot read, or one that reaches outside the workspace, still
+stops the run until a human answers. The user wants a mode in which the run never waits on a shell
+prompt.
+
+## Decision
+
+1. **Yolo Mode refuses instead of prompting.** With it on, `ShellPermissions::evaluate` returns
+   `Verdict::Refused(RefusalReason)` for a command it cannot read or that leaves the workspace, and
+   `Permitted` for everything else. A refusal creates no approval item: the model gets a
+   `yolo_refused` tool failure naming the reason and asking it to rewrite the command as plain
+   commands inside the workspace.
+
+2. **The guard and the lexer stay.** The ADR-0005 workspace-boundary guard still runs first, and
+   anything the lexer cannot read still fails closed, which under Yolo Mode means a refusal. Yolo
+   Mode trusts an aligned model to write plain commands (ADR-0005's stance); it is not a sandbox
+   and permitted calls run unsandboxed with full authority (ADR-0001).
+
+3. **Yolo Mode is persisted on the root Session.** Resume restores it. This departs from
+   ADR-0001's "recovery never restores execution authority" for this flag only. Calls that were in
+   flight when Miso stopped are still interrupted on recovery and need a new Provider call.
+
+4. **A new Session starts with Yolo Mode off.** `/clear` and `/restart` before the first turn
+   begin a Session without it. The setting belongs to the Session, not the process.
+
+5. **Only the user toggles it.** The single entry point is `Action::SetYolo(bool)`, sent by the
+   `/yolo` slash command or by the Client at attach when `miso --yolo` is given. No tool, model
+   output or delegated agent can send it; a `SetYolo` addressed to a child Session is rejected as
+   `ChildNotWaiting`. Delegated agents read the root's value live, so a toggle applies to their
+   next shell call.
+
+6. **Rechecks are unchanged.** The root Session's rules and yolo flag travel through one watched
+   `SessionPermissions` value. A waiting call rechecked as `Permitted` starts; one rechecked as
+   `Refused` or `Prompt` stays as a prompt. There is no retroactive denial.
+
+## Consequences
+
+An unattended run never stalls on a shell prompt, and the command the model must rewrite is
+named in the failure. The user accepts that every readable, in-workspace command runs without
+being shown, and that resuming a Session restores that authority without asking again.
+
+Downgrade cost: the log records the flag as a new `SessionField`, so a Session Log with a Yolo
+event cannot be read by a binary that predates it (`LogError::Corrupt`). Logs without the event
+load unchanged and no format bump is made. This is accepted.
+
+Limitation: the `question` tool still pauses an unattended run until the user answers. Agents
+that habitually write `$(…)`, subshells or heredocs see refusals until they rewrite; widening the
+lexer is a separate change.
+
+Rejected: yolo as a Session rule `*` (it cannot refuse without prompting and hides an authority
+mode in the rule list); a second watch channel (duplicates the rule recheck); prompting on
+unreadable commands under yolo (stalls unattended runs).

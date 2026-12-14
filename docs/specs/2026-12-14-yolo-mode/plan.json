@@ -14,7 +14,7 @@
     "A new Session (/clear, /restart before the first turn) starts with yolo off (Session-owned); document in README",
     "US-3: drop 'waiting calls start when I run /yolo' (Composer is locked while an approval waits); the internal recheck still runs",
     "A child-addressed SetYolo is rejected as ChildNotWaiting (agent_loop.rs:763), not RulesRefused",
-    "A Session Log with a Yolo event is unreadable by a pre-yolo binary (unknown SessionField -> LogError::Corrupt); accepted downgrade cost, recorded in ADR-0016"
+    "A Session Log with a Yolo event is unreadable by a pre-yolo binary (unknown SessionField -> LogError::Corrupt); accepted downgrade cost, recorded in ADR-0017"
   ],
   "phases": [
     {
@@ -367,10 +367,10 @@
           "name": "Design corrections, glossary, ADR and user docs",
           "depends_on": ["T4", "T6"],
           "inputs": ["design_corrections above", "AGENTS.md documentation map", "docs/adr/0001, 0004, 0005"],
-          "description": "Apply the four design corrections to design.md. Add Yolo Mode to root CONTEXT.md (Avoid: bypass, dangerous mode, Mode). Write docs/adr/0016-yolo-mode.md: refuse instead of prompt; persisted authority (amends ADR-0001/0004/0005); downgrade cost; question tool still pauses unattended runs; new Sessions start off. Add it to the AGENTS.md ADR list. Update README.md (incl. /clear starts with yolo off), docs/usage.md, and .agent/skills/miso-development/references/tools-and-permissions.md (Verdict::Refused, sync, SetYolo).",
+          "description": "Apply the four design corrections to design.md. Add Yolo Mode to root CONTEXT.md (Avoid: bypass, dangerous mode, Mode). Write docs/adr/0017-yolo-mode.md: refuse instead of prompt; persisted authority (amends ADR-0001/0004/0005); downgrade cost; question tool still pauses unattended runs; new Sessions start off. Add it to the AGENTS.md ADR list. Update README.md (incl. /clear starts with yolo off), docs/usage.md, and .agent/skills/miso-development/references/tools-and-permissions.md (Verdict::Refused, sync, SetYolo).",
           "files": {
             "reuse": [],
-            "create": ["docs/adr/0016-yolo-mode.md"],
+            "create": ["docs/adr/0017-yolo-mode.md"],
             "modify": [
               "docs/specs/2026-12-14-yolo-mode/design.md",
               "CONTEXT.md",
