@@ -4,7 +4,7 @@
 use super::*;
 use crate::agent::protocol::ProviderStatus;
 use crate::auth::CredentialStatus;
-use crate::config::ProviderKind;
+use crate::config::{ConfigState, EnvLock, ProviderKind, Setting, SettingKey};
 use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::submit::send_submission;
 use crate::ui::store::agent::SubmissionSource;
@@ -126,6 +126,114 @@ fn selecting_a_mode_sends_set_mode_and_closes() {
 
     assert_eq!(fixture.sent_commands(), [Action::SetMode("plan".into())]);
     assert!(!fixture.is_open());
+}
+
+/// A Picker over an Agent whose Session has a loaded config with `locks` in force.
+fn fixture_with_config(locks: &[(SettingKey, &'static str)]) -> Fixture {
+    let mut live = LiveFixture::new();
+    let locks = locks
+        .iter()
+        .map(|(key, var)| {
+            (
+                *key,
+                EnvLock {
+                    var,
+                    value: String::new(),
+                },
+            )
+        })
+        .collect();
+    let config = ConfigState::for_test_on(
+        crate::config::Config::on_openai().model,
+        locks,
+        std::path::Path::new("/cfg/miso.toml"),
+    );
+    live.live
+        .change(|draft| draft.live_mut().set_config(Arc::new(config)));
+    let sent = live.receiver();
+    let mut agent = live.store();
+    agent.pin_root();
+    fixture_over(agent, sent)
+}
+
+#[test]
+fn a_theme_pick_with_a_config_is_shown_and_saved() {
+    let mut fixture = fixture_with_config(&[]);
+    fixture.asks_for(PickerKind::Themes);
+
+    fixture.presses(Key::Down);
+    fixture.presses(Key::Enter);
+
+    assert_eq!(fixture.theme_name(), "catppuccin");
+    assert_eq!(
+        fixture.sent_commands(),
+        [Action::SetSetting(Setting::Theme("catppuccin".into()))]
+    );
+}
+
+#[test]
+fn a_theme_pick_locked_by_the_environment_is_shown_and_saves_nothing() {
+    let mut fixture = fixture_with_config(&[(SettingKey::Theme, "MISO_THEME")]);
+    fixture.asks_for(PickerKind::Themes);
+
+    fixture.presses(Key::Down);
+    fixture.presses(Key::Enter);
+
+    assert_eq!(fixture.theme_name(), "catppuccin");
+    assert!(fixture.sent_commands().is_empty());
+}
+
+#[test]
+fn a_mode_pick_with_a_config_is_saved() {
+    let mut fixture = fixture_with_config(&[]);
+    fixture.asks_for(PickerKind::Modes);
+
+    fixture.presses(Key::Down);
+    fixture.presses(Key::Enter);
+
+    assert_eq!(
+        fixture.sent_commands(),
+        [Action::SetSetting(Setting::Mode("plan".into()))]
+    );
+    assert!(!fixture.is_open());
+}
+
+#[test]
+fn a_model_pick_with_a_config_is_saved_and_one_locked_by_the_environment_is_not() {
+    let pick = |locks: &[(SettingKey, &'static str)]| {
+        let mut fixture = fixture_with_config(locks);
+        fixture.asks_for(PickerKind::Models);
+        fixture.presses(Key::Down);
+        fixture.presses(Key::Enter);
+        fixture.sent_commands()
+    };
+
+    let saved = pick(&[]);
+    let session_only = pick(&[(SettingKey::Model, "MISO_MODEL")]);
+    let [Action::SetSetting(Setting::Model(saved))] = saved.as_slice() else {
+        panic!("expected SetSetting(Model), got {saved:?}");
+    };
+    let [Action::SetModel(session_only)] = session_only.as_slice() else {
+        panic!("expected SetModel, got {session_only:?}");
+    };
+    assert_eq!(saved, session_only);
+}
+
+#[test]
+fn the_providers_chain_saves_its_model_pick_with_a_config() {
+    let mut fixture = fixture_with_config(&[]);
+    fixture.asks_for_providers(providers(CredentialStatus::Available));
+    fixture.presses(Key::Down);
+    fixture.presses(Key::Enter);
+    fixture.presses(Key::Enter);
+
+    assert_eq!(
+        fixture.sent_commands(),
+        ["openrouter/moonshotai/kimi-k3.1-pro"
+            .parse()
+            .map(|model| Action::SetSetting(Setting::Model(model)))
+            .unwrap()]
+    );
 }
 
 #[test]

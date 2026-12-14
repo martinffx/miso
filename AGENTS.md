@@ -145,7 +145,7 @@ theme = "catppuccin"
 
 If the config file is missing or the theme is unrecognized, the `default` theme is used.
 
-`/config` can change and save the theme (and other settings) without editing the file; `/theme` stays session-only.
+`/config` can change and save the theme (and other settings) without editing the file; `/theme`, `/model`, `/provider` and `/mode` also save their pick, unless an env var locks the key (mode has none) or no config is loaded, which makes the pick session-only; Shift-Tab mode cycling stays session-only.
 
 ## Documentation Map
 

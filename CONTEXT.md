@@ -149,7 +149,7 @@ The user-controlled startup configuration that selects product behavior such as 
 _Avoid_: Session state, auth state.
 
 **Saved Default**:
-A setting's value in `miso.toml`, used when a new session starts. It differs from the session's current value after a session-only picker choice or on a resumed session.
+A setting's value in `miso.toml`, used when a new session starts. The theme, model and mode pickers save their pick to it. It differs from the session's current value after a pick that could not be saved (an env-locked key or no loaded config), after Shift-Tab mode cycling, or on a resumed session.
 _Avoid_: Current setting, preference.
 
 **Env Lock**:

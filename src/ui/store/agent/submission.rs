@@ -3,7 +3,7 @@
 
 use super::{AgentState, AgentStore};
 use crate::agent::protocol::Action;
-use crate::config::{ModelId, ProviderKind};
+use crate::config::{ModelId, ProviderKind, Setting, SettingKey};
 use uuid::Uuid;
 
 /// A Composer submission sent to the Agent and not yet answered. One value
@@ -69,7 +69,8 @@ impl AgentStore {
         self.state.awaiting.take()
     }
 
-    /// Sends `SetModel` and says whether it reached the Agent. A same-provider pick shows at
+    /// Sends the Model pick and says whether it reached the Agent: `SetSetting` when the pick can
+    /// be saved as the Saved Default, `SetModel` (this session only) when it cannot. A same-provider pick shows at
     /// once; a cross-provider one waits for the Agent's Session, so nothing names a model the
     /// Agent has not switched to.
     /// `startup_provider` stands for the provider in force until the first Session is pinned.
@@ -86,7 +87,12 @@ impl AgentStore {
             None => (startup_provider, false),
         };
         let same_provider = provider == Some(model_id.provider());
-        if !self.dispatch(Action::SetModel(model_id.clone())) {
+        let action = if self.saves_default(SettingKey::Model) {
+            Action::SetSetting(Setting::Model(model_id.clone()))
+        } else {
+            Action::SetModel(model_id.clone())
+        };
+        if !self.dispatch(action) {
             return false;
         }
         // Selecting the model in force publishes nothing, so no change would clear it, unless an
@@ -211,6 +217,31 @@ mod tests {
         store.pin_root();
         store.settle_pending_model();
         assert_eq!(pending_model(store.state()), None);
+    }
+
+    #[test]
+    fn a_model_pick_under_a_loaded_config_is_saved_and_stays_pending_as_before() {
+        let mut fixture = LiveFixture::new();
+        let config = crate::config::ConfigState::for_test_on(
+            crate::config::Config::on_openai().model,
+            Default::default(),
+            std::path::Path::new("/cfg/miso.toml"),
+        );
+        fixture
+            .live
+            .change(|draft| draft.live_mut().set_config(std::sync::Arc::new(config)));
+        let mut rx = fixture.receiver();
+        let mut store = fixture.store();
+        store.pin_root();
+        let other = model_other_than_current(&fixture);
+
+        assert!(store.set_model(other.clone(), None));
+
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Action::SetSetting(Setting::Model(other.clone()))
+        );
+        assert_eq!(pending_model(store.state()), Some(&other));
     }
 
     #[test]
