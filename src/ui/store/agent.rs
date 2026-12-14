@@ -4,7 +4,7 @@
 use crate::agent::protocol::Action;
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::Session;
-use crate::config::{ModelId, Setting};
+use crate::config::{ModelId, Setting, SettingKey};
 use crate::file_search::FileReference;
 use crate::git_snapshot::GitSnapshot;
 use uuid::Uuid;
@@ -187,6 +187,14 @@ impl AgentStore {
     /// Asks the Agent to save `setting` to `miso.toml`.
     pub(crate) fn set_setting(&mut self, setting: Setting) -> bool {
         self.dispatch(Action::SetSetting(setting))
+    }
+
+    /// Whether a pick of `key` can be saved: the root Session's config is loaded and no
+    /// environment variable locks the key. Otherwise a pick applies for the session only.
+    pub(crate) fn saves_default(&self, key: SettingKey) -> bool {
+        self.root()
+            .and_then(|root| root.live().config())
+            .is_some_and(|config| !config.env_locks.contains_key(&key))
     }
 
     /// Sends `action` to the root Session and says whether it reached the Agent.

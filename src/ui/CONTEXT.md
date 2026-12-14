@@ -258,7 +258,7 @@ One form of the Config Prompt. It is not a Screen and not a Modal.
 _Avoid_: Page.
 
 **Theme Picker**:
-The Modal that lets the user choose the live UI Theme. A session-only choice; saving a theme belongs to the Config Prompt's General tab.
+The Modal that lets the user choose the live UI Theme. The choice is also saved as the Saved Default, unless an env var locks the theme or no config is loaded, which makes it session-only.
 _Avoid_: Persistent settings screen, Agent control.
 
 ## Operational Rules

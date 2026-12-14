@@ -560,7 +560,7 @@ model, mode and reasoning effort apply at once. Max agents, log level, git timeo
 the permission lists and the tool limits apply on restart. A field whose environment
 variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
 and read-only: its row says `set by VAR` and the tab shows a banner.
-`/theme`, `/model`, `/provider` and `/mode` stay session-only and save nothing.
+`/theme`, `/model`, `/provider` and `/mode` save their pick as the Saved Default. If an env var locks the key (mode has no env lock) or no config is loaded, the pick applies for the session only and nothing is saved or reported. Shift-Tab mode cycling stays session-only.
 `/permissions` and `/agents` are separate: `/permissions` opens the permissions page
 and `/agents` the child agents picker.
 

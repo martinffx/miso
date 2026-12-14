@@ -1,7 +1,9 @@
 //! The Modal pickers: Help, Agents, Models, Modes, Themes and Providers. A Modal takes the keys
 //! from the derived Screen and hides the Composer, so it reads its own keys and never touches
-//! the draft. What a choice does it does itself, through the stores: the Agent Store sends
-//! `SetModel` and `SetMode`, the UI Store holds the theme and the inspected child.
+//! the draft. What a choice does it does itself, through the stores: the Agent Store sends the
+//! model, mode and theme picks (as `SetSetting`, which saves the Saved Default, when the config is
+//! loaded and the key is not env-locked; as the session-only `SetModel` and `SetMode` otherwise),
+//! and the UI Store holds the theme and the inspected child.
 //!
 //! `/provider` is a chain: choose a provider, then one of its models. Escape drops the whole
 //! chain.
@@ -9,7 +11,7 @@
 use super::{Open, Picker, picker_key};
 use crate::agent::protocol::ProviderStatus;
 use crate::auth::CredentialStatus;
-use crate::config::{ModelId, ProviderKind};
+use crate::config::{ModelId, ProviderKind, Setting, SettingKey};
 use crate::ui::realm::agents::picker_items;
 use crate::ui::realm::components::text_editor::EditAction;
 use crate::ui::realm::slash::catalog::picker_model_name;
@@ -192,7 +194,14 @@ impl Picker {
                 }
             }
             (PickerKind::Modes, Some(item)) => {
-                if self.agent.borrow_mut().set_mode(item.value) {
+                let mut agent = self.agent.borrow_mut();
+                let sent = if agent.saves_default(SettingKey::Mode) {
+                    agent.set_setting(Setting::Mode(item.value))
+                } else {
+                    agent.set_mode(item.value)
+                };
+                drop(agent);
+                if sent {
                     self.close();
                 }
             }
@@ -201,6 +210,11 @@ impl Picker {
                 self.ui
                     .borrow_mut()
                     .dispatch(UiAction::Theme(Box::new(active)));
+                let mut agent = self.agent.borrow_mut();
+                if agent.saves_default(SettingKey::Theme) {
+                    agent.set_setting(Setting::Theme(item.value));
+                }
+                drop(agent);
                 self.close();
             }
             (PickerKind::Providers, Some(item)) => self.select_provider(&item.value),
@@ -208,7 +222,7 @@ impl Picker {
         }
     }
 
-    /// Sends `SetModel` and closes. A same-provider pick shows at once; a cross-provider one
+    /// Sends the model pick (see `AgentStore::set_model`) and closes. A same-provider pick shows at once; a cross-provider one
     /// waits for the Agent's Session, so the Status Bar never names a model the Agent has not
     /// switched to.
     fn set_model(&mut self, model: ModelId) {
