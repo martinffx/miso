@@ -247,7 +247,7 @@ impl TurnState {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct SessionTurn {
     pub summary: TurnSummary,
-    /// A user turn is still reading its referenced files.
+    /// A user turn is still reading its referenced files; a running User Shell Call is not.
     pub materializing: bool,
     /// The Current Run, if there is one.
     pub current: Option<CurrentRun>,
@@ -258,13 +258,18 @@ pub(crate) use current_run::CurrentRun;
 
 impl SessionTurn {
     pub(crate) fn of(session: &Session) -> Self {
-        let materializing = session.turns().iter().any(|turn| {
-            matches!(&**turn, Turn::User(user) if user.status() == UserTurnStatus::Materializing)
-        });
+        let user_turns = || {
+            session.turns().iter().filter_map(|turn| match &**turn {
+                Turn::User(user) => Some(user),
+                _ => None,
+            })
+        };
+        let working = user_turns().any(|user| user.status() == UserTurnStatus::Materializing);
+        let materializing = user_turns().any(|user| user.is_reading_files());
         let summary = if session.is_in_flight()
             || session.has_pending_user_turn()
             || session.has_submitting_user_turn()
-            || materializing
+            || working
         {
             TurnSummary::Streaming
         } else if session.has_active_assistant_turn() {
@@ -684,5 +689,25 @@ mod tests {
             s.select_ready_user_turns()
         });
         assert_eq!(SessionTurn::of(&submitting).summary, TurnSummary::Streaming);
+    }
+
+    #[test]
+    fn a_running_user_shell_call_is_streaming_but_not_reading_files() {
+        let mut session = Session::default();
+        crate::agent::types::apply_certain_decider(&mut session, |s| {
+            s.begin_user_shell_call("sleep 10")
+        });
+        let own = SessionTurn::of(&session);
+        assert_eq!(own.summary, TurnSummary::Streaming);
+        assert!(!own.materializing);
+    }
+
+    #[test]
+    fn a_materializing_file_reference_turn_is_reading_files() {
+        let (mut session, id) = pending_user_session();
+        apply_decider(&mut session, |s| s.start_user_turn_materialization(id)).unwrap();
+        let own = SessionTurn::of(&session);
+        assert_eq!(own.summary, TurnSummary::Streaming);
+        assert!(own.materializing);
     }
 }
