@@ -217,7 +217,7 @@ async fn set_auto_approval_true_refused_without_decision_model_or_credentials_an
             ),
         }
     );
-    let after = fx_no_model.view.observe();
+    let after = fx_no_model.view.session();
     assert!(baseline.same(&after));
     assert!(after.live().error().is_none());
     assert!(!after.auto_approval());
@@ -225,7 +225,7 @@ async fn set_auto_approval_true_refused_without_decision_model_or_credentials_an
     assert!(
         tokio::time::timeout(
             Duration::from_millis(50),
-            fx_no_model.view.wait_for(|s| !s.same(&baseline)),
+            fx_no_model.view.session_until(|s| !s.same(&baseline)),
         )
         .await
         .is_err(),
@@ -259,7 +259,7 @@ async fn set_auto_approval_true_refused_without_decision_model_or_credentials_an
         ),
         "expected AutoApprovalUnavailable mentioning OPENROUTER_API_KEY, got {reply:?}"
     );
-    let after = fx_missing_creds.view.observe();
+    let after = fx_missing_creds.view.session();
     assert!(baseline.same(&after));
     assert!(after.live().error().is_none());
     assert!(!after.auto_approval());
@@ -267,7 +267,7 @@ async fn set_auto_approval_true_refused_without_decision_model_or_credentials_an
     assert!(
         tokio::time::timeout(
             Duration::from_millis(50),
-            fx_missing_creds.view.wait_for(|s| !s.same(&baseline)),
+            fx_missing_creds.view.session_until(|s| !s.same(&baseline)),
         )
         .await
         .is_err(),

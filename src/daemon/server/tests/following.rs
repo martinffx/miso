@@ -525,3 +525,89 @@ async fn a_model_set_on_an_empty_root_reaches_an_attached_client() {
     client.hang_up().await;
     f.settle().await;
 }
+
+async fn wait_closed(client: &mut Client, expected_id: Uuid) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let (from, update) = client.next_update().await;
+            assert_eq!(from, expected_id);
+            if matches!(update, Update::Closed) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("follower received Update::Closed to reattach");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turnless_root_toggles_auto_approval_live_for_attached_followers() {
+    let f = Fixture::with_auto_approval(instant("hi"), Some("openai/gpt-5.5"), false, true).await;
+    let (mut follower, id) = f.open(OpenStart::New).await;
+    let (mut driver, _) = f.open(OpenStart::Resume { id }).await;
+    let initial = follower.attach_snapshot(id).await.session;
+    assert!(!initial.auto_approval());
+
+    let enable = driver.request(id, Action::SetAutoApproval(true)).await;
+    assert!(matches!(enable, Reply::Accepted { .. }), "{enable:?}");
+    wait_closed(&mut follower, id).await;
+    let enabled = follower.attach_snapshot(id).await.session;
+    assert!(enabled.auto_approval());
+
+    let disable = driver.request(id, Action::SetAutoApproval(false)).await;
+    assert!(matches!(disable, Reply::Accepted { .. }), "{disable:?}");
+    wait_closed(&mut follower, id).await;
+    let disabled = follower.attach_snapshot(id).await.session;
+    assert!(!disabled.auto_approval());
+
+    follower.leave().await;
+    driver.hang_up().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turnless_clear_with_saved_auto_approval_and_clearing_decision_model_updates_followers() {
+    let f = Fixture::with_auto_approval(instant("hi"), Some("openai/gpt-5.5"), true, true).await;
+    let (mut client, id) = f.open(OpenStart::New).await;
+    let initial = client.attach_snapshot(id).await.session;
+    assert!(initial.auto_approval());
+
+    let reply = client.submit(id, "/clear").await;
+    let Some(Outcome::NewSession {
+        session_id: Some(fresh),
+    }) = outcome(&reply)
+    else {
+        panic!("expected a new Session, got {reply:?}");
+    };
+    let fresh = *fresh;
+    client.updates.clear();
+    let fresh_session = client.attach_snapshot(fresh).await.session;
+    assert!(fresh_session.auto_approval());
+
+    let saved = client
+        .request(
+            fresh,
+            Action::SetSetting(crate::config::Setting::DecisionModel(None)),
+        )
+        .await;
+    assert!(matches!(saved, Reply::Accepted { .. }), "{saved:?}");
+
+    wait_closed(&mut client, fresh).await;
+    let snapshot = client.attach_snapshot(fresh).await;
+    let session = snapshot
+        .live
+        .iter()
+        .fold(snapshot.session, |session, change| {
+            session.apply_live(change)
+        });
+    assert!(!session.auto_approval());
+    assert!(
+        session
+            .live()
+            .config()
+            .is_some_and(|c| c.saved.decision_model.is_none())
+    );
+
+    client.leave().await;
+    f.settle().await;
+}

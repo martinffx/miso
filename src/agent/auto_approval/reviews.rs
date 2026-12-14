@@ -232,6 +232,7 @@ async fn collect_ruling<P: Provider + Send + Sync>(
             | ProviderEvent::ReasoningTextDelta { .. }
             | ProviderEvent::ReasoningStarted { .. }
             | ProviderEvent::ReasoningDone(_)
+            | ProviderEvent::Usage(_)
             | ProviderEvent::ToolCallStarted { .. }
             | ProviderEvent::ToolCallArgumentsDelta { .. }
             | ProviderEvent::ToolCallArgumentsDone { .. } => {}

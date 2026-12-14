@@ -799,15 +799,16 @@ fn select_reads_the_attached_root_and_a_lost_connection_closes_the_store() {
 #[test]
 fn auto_approval_reads_the_root_session_and_set_auto_approval_sends_action() {
     let mut fixture = LiveFixture::new();
-    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
-    let mut store = AgentStore::new(fixture.view.clone(), tx);
+    let mut rx = fixture.receiver();
+    let mut store = fixture.store();
 
-    assert!(!auto_approval(&AgentStore::detached()));
+    assert!(!auto_approval(&crate::ui::store::test_support::detached()));
     assert!(!auto_approval(&store));
 
-    fixture.live.edit_for_test(|session| {
+    fixture.edit(|session| {
         apply_decider(session, |s| s.set_auto_approval(true)).unwrap();
     });
+    store.drain_inbound();
     store.pin_root();
     assert!(auto_approval(&store));
 
@@ -820,8 +821,8 @@ fn auto_approval_reads_the_root_session_and_set_auto_approval_sends_action() {
 #[test]
 fn set_auto_approval_unavailable_rejection_is_collected_without_moving_outcomes() {
     let fixture = LiveFixture::new();
-    let (tx, mut rx) = crate::ui::store::test_support::command_channel();
-    let mut store = AgentStore::new(fixture.view.clone(), tx);
+    let mut rx = fixture.receiver();
+    let mut store = fixture.store();
     store.pin_root();
 
     assert!(store.set_auto_approval(true));
@@ -836,6 +837,7 @@ fn set_auto_approval_unavailable_rejection_is_collected_without_moving_outcomes(
         },
     );
 
+    store.drain_inbound();
     let settled = store.drain_replies();
     assert!(!settled.moved);
     assert_eq!(replies_settled(store.state()), 0);

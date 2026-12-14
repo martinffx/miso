@@ -61,6 +61,7 @@ async fn a_root_does_not_close_while_a_childs_request_holds_commits() {
                     admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
                     max_concurrent: 4,
                     shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                    auto_approval: None,
                 },
                 |_| async { Ok(Arc::new(CommittingChild(AtomicUsize::new(0)))) },
                 crate::agent::live_session::attach::ChildFeeds::default(),
