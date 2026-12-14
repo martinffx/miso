@@ -8,6 +8,8 @@ Amended by [ADR-0016](0016-auto-approval-by-a-decision-model.md): when Auto Appr
 enabled, a Decision Model may rule on waiting calls and its rulings are recorded on the
 Tool Item and shown to the user or assistant.
 Amended by [ADR-0017](0017-yolo-mode.md): Yolo Mode skips rule matching, except for a program run by a path outside the workspace, which follows the rules.
+Amended by [ADR-0018](0018-os-native-shell-sandbox.md): Permission Rules apply only to gated
+calls, and never approve an Unsandboxed Request.
 
 ## Context
 

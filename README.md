@@ -92,7 +92,9 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
   sandbox); a new Session (`/clear`) starts with it off
 - [Shell permission rules](docs/usage.md#shell-permission-rules) and
   [approval prompts](docs/usage.md#approval-prompts): approve once, allow patterns,
-  optional `/auto` review, never a sandbox
+  optional `/auto` review
+- [Shell sandbox](docs/usage.md#the-shell-sandbox): shell calls run in an OS sandbox by
+  default, and the model must ask to leave it
 - [Sessions](docs/usage.md#sessions), [checklist](docs/usage.md#checklist),
   [questions](docs/usage.md#questions), [themes](docs/usage.md#themes),
   [spinner verbs](docs/usage.md#spinner-verbs)

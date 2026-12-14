@@ -160,7 +160,7 @@ Optional text the user attaches to an approval decision: trimmed, non-empty and 
 _Avoid_: Comment, reason, feedback.
 
 **Approver**:
-Who approved a gated call: a Permission Rule (`Auto`, which cleared a call that was already waiting), the decision model (`Model`, with no note), or the user (`Manual`, with an optional Approval Note). It travels with the call from `Approved` through `Running` into its Clearance.
+Who approved a gated call: a Permission Rule (`Auto`, which cleared a call that was already waiting), the decision model (`Model`, with no note), or the user (`Manual`, with an optional Approval Note). An Unsandboxed Request is approved only by the user. It travels with the call from `Approved` through `Running` into its Clearance.
 _Avoid_: Decision maker, actor.
 
 **Clearance**:
@@ -168,7 +168,7 @@ How a settled Tool Item related to approval: `Ungated` (it needed none, or was s
 _Avoid_: Approval status, gate result.
 
 **Review**:
-Automated judgment of a call awaiting approval, and the call's review state while awaiting approval: `Manual` (waiting on the user, never reviewed), `Reviewing` (under review, hidden from the Prompt and counted as executing), or `Escalated` (returned to the Prompt with a trimmed, bounded, non-empty reason). Approving or settling a waiting call drops its review state.
+Automated judgment of a call awaiting approval, and the call's review state while awaiting approval: `Manual` (waiting on the user, never reviewed; always so for an Unsandboxed Request), `Reviewing` (under review, hidden from the Prompt and counted as executing), or `Escalated` (returned to the Prompt with a trimmed, bounded, non-empty reason). Approving or settling a waiting call drops its review state.
 _Avoid_: Permission Rule, Approval Note.
 
 **Ruling**:
@@ -179,8 +179,24 @@ _Avoid_: Approval Note, Decider.
 One Provider-requested Shell Tool invocation, represented by a Tool Item and correlated by its Provider call identity. Its canonical command and resolved interpreter are fixed before approval.
 _Avoid_: Shell session, background job.
 
+**Sandbox**:
+The OS-level boundary a Shell Call runs inside, which limits where it can write, blocks external network and hides credentials. Without a usable OS backend there is no Sandbox, and Shell Calls run as in `off` mode.
+_Avoid_: Jail, container, Workspace Guard.
+
+**Sandbox Mode**:
+The `[sandbox] mode` setting: `on` (Shell Calls run in the Sandbox with no prompt), `prompt` (they are gated as without a Sandbox, then run in it) or `off` (no Sandbox). It applies on restart.
+_Avoid_: Mode (which selects a Mode Prompt), Auto Approval.
+
+**Unsandboxed Request**:
+A Shell Call that asks, with a Justification, to run outside the Sandbox. Only the user can approve it: no Permission Rule clears it and the Decision Model never reviews it.
+_Avoid_: Escalation (Auto Approval's term), sandbox escape, override.
+
+**Justification**:
+The model's reason for an Unsandboxed Request: one trimmed, non-empty line within the input limit, shown to the user at the Permission Prompt.
+_Avoid_: Approval Note (the user's), Review reason.
+
 **Prompt**:
-What is waiting on the user, read from the Session and nothing else: the Tool Items awaiting approval that are not `Reviewing` (both `Manual` and `Escalated`), or asked Questionnaires. A Session is prompted once its Assistant Turn is `AwaitingToolResponse` and every call in the response is prepared. What waits changes through Commands (`ToolApproval`, `QuestionResponse`), each taking effect on its own (approving a call starts it, denying settles it), through a Permission Rule that clears a waiting call, through a Review that begins or escalates, and through an interrupt that withdraws it. Tools supply canonical arguments and approval facts; Shell Calls include the command, timeout, Workspace Root, and resolved interpreter.
+What is waiting on the user, read from the Session and nothing else: the Tool Items awaiting approval that are not `Reviewing` (both `Manual` and `Escalated`), or asked Questionnaires. A Session is prompted once its Assistant Turn is `AwaitingToolResponse` and every call in the response is prepared. What waits changes through Commands (`ToolApproval`, `QuestionResponse`), each taking effect on its own (approving a call starts it, denying settles it), through a Permission Rule that clears a waiting call (never an Unsandboxed Request), through a Review that begins or escalates, and through an interrupt that withdraws it. Tools supply canonical arguments and approval facts; Shell Calls include the command, timeout, Workspace Root, and resolved interpreter.
 _Avoid_: Approval Batch, Provider stream, permission policy.
 
 **Prompt Timeout**:
@@ -196,7 +212,7 @@ The built-in, fixed Permission Rules for routine read-only commands that have no
 _Avoid_: Whitelist.
 
 **Workspace Guard**:
-The lexical check that a Shell Call naming a path outside the Workspace Root always prompts (or, under Yolo Mode, is refused), whichever Permission Rule matches, and offers no "don't ask again"; with Auto Approval on, a call that would prompt goes to the Decision Model instead. A program word that is a path outside the Workspace Root is not refused under Yolo Mode; it goes through the Permission Rules and may prompt. Not a sandbox: it does not follow symlinks or inspect flag values.
+The lexical check that a Shell Call naming a path outside the Workspace Root always prompts (or, under Yolo Mode, is refused in every Sandbox Mode), whichever Permission Rule matches, and offers no "don't ask again"; with Auto Approval on, a call that would prompt goes to the Decision Model instead. A program word that is a path outside the Workspace Root is not refused under Yolo Mode; it goes through the Permission Rules and may prompt. Outside Yolo Mode it applies only to gated calls, which in `on` Sandbox Mode excludes sandboxed ones. Not a Sandbox: it does not follow symlinks or inspect flag values.
 
 **Read-only Workspace**:
 An extra directory from `[permissions] read_roots` in the config. The `read` tool may open files there, and a Shell Call may name paths there only when every segment is a file-reading Default Permission. Nothing there can be written or run without a prompt (under Yolo Mode, without a refusal).
