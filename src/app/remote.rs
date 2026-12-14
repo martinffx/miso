@@ -151,7 +151,7 @@ impl ClientApp {
 
 /// How to reopen Session `id` from the command line.
 fn resume_hint(id: Uuid) -> String {
-    format!("Resume this session with:\nmiso --resume {id}")
+    format!("\nResume this session with:\nmiso --resume {id}")
 }
 
 fn open_start(mode: StartupSessionMode) -> OpenStart {
