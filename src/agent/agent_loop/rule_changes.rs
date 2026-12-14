@@ -16,6 +16,7 @@ pub(super) fn activate_session_rules(rules: &LoopRules, session: &Session) {
 pub(super) enum SessionRuleChange {
     Add(Vec<PermissionRule>),
     Remove(PermissionRule),
+    Yolo(bool),
 }
 
 /// Applies a shell rule change to the root Session: draft, decide, then commit and publish,
@@ -39,6 +40,7 @@ pub(super) fn apply_session_rule_change(
             .apply_decider(|s| s.add_shell_rules(&added))
             .map(|()| true),
         SessionRuleChange::Remove(rule) => prepared.apply_decider(|s| s.remove_shell_rule(&rule)),
+        SessionRuleChange::Yolo(on) => prepared.apply_decider(|s| s.set_yolo(on)).map(|()| true),
     };
     match changed {
         Err(error) => {
