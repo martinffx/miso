@@ -220,6 +220,7 @@ const COMMAND_KEYS: &[(SlashCommandId, &[&str])] = &[
     (SlashCommandId::Agents, &["<leader>a"]),
     (SlashCommandId::Permissions, &["<leader>s"]),
     (SlashCommandId::Auto, &["<leader>u"]),
+    (SlashCommandId::Yolo, &["<leader>y"]),
     (SlashCommandId::Config, &["<leader>c"]),
     (SlashCommandId::Restart, &["<leader>r"]),
     (SlashCommandId::Exit, &["<leader>x"]),

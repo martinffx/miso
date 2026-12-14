@@ -3,9 +3,7 @@
 
 use crate::command::registry::{RecognizedSlash, SlashCommandId, recognize};
 use crate::ui::realm::components::activity::activity_props;
-use crate::ui::store::agent::{
-    SubmissionSource, agent_gone, auto_approval, composer_free, yolo,
-};
+use crate::ui::store::agent::{SubmissionSource, agent_gone, auto_approval, composer_free, yolo};
 use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnSummary, write_turn};
 use crate::ui::store::ui::{PickerRequest, UiAction, permissions_open};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
