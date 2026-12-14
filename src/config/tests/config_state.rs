@@ -82,6 +82,7 @@ fn saved_defaults_ignore_env_overrides() {
             read_roots: Vec::new(),
             decision_model: None,
             auto_approval: false,
+            sandbox_mode: SandboxMode::On,
         }
     );
 }

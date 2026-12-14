@@ -227,7 +227,8 @@ impl<P> ActiveChoice<P> {
             | Setting::ShellRules(_)
             | Setting::ReadRoots(_)
             | Setting::DecisionModel(_)
-            | Setting::AutoApproval(_) => Change::Applied,
+            | Setting::AutoApproval(_)
+            | Setting::SandboxMode(_) => Change::Applied,
         }
     }
 

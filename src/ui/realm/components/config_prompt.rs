@@ -20,7 +20,8 @@ use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::Effort;
 use crate::auth::CredentialStatus;
 use crate::config::{
-    ConfigState, ModelId, ProviderKind, Setting, SettingKey, ToolLimit, models_for_provider,
+    ConfigState, ModelId, ProviderKind, SandboxMode, Setting, SettingKey, ToolLimit,
+    models_for_provider,
 };
 use crate::keymap::Keymap;
 use crate::ui::realm::slash::{ModeCatalogEntry, theme_catalog};
@@ -76,7 +77,8 @@ impl TabKey {
             SettingKey::ShellRules
             | SettingKey::ReadRoots
             | SettingKey::DecisionModel
-            | SettingKey::AutoApproval => Self::Permissions,
+            | SettingKey::AutoApproval
+            | SettingKey::SandboxMode => Self::Permissions,
             SettingKey::ToolLimit(_) => Self::Tools,
         }
     }
@@ -418,6 +420,12 @@ impl ConfigPrompt {
                         .map_or_else(|| "unset".to_owned(), ToString::to_string),
                     None,
                 ));
+                rows.push(setting(
+                    SettingKey::SandboxMode,
+                    "sandbox",
+                    saved.sandbox_mode.as_str().to_owned(),
+                    Some(RESTART),
+                ));
                 (
                     rows,
                     vec![BodyLine::muted(
@@ -509,6 +517,20 @@ impl ConfigPrompt {
                     })
                     .collect(),
                 auto_approval_name(saved.auto_approval).to_owned(),
+            ),
+            Field::Setting(SettingKey::SandboxMode) => (
+                "sandbox".into(),
+                SandboxMode::ALL
+                    .into_iter()
+                    .map(|mode| {
+                        save(
+                            mode.as_str().to_owned(),
+                            Setting::SandboxMode(mode),
+                            Some(sandbox_note(mode).to_owned()),
+                        )
+                    })
+                    .collect(),
+                saved.sandbox_mode.as_str().to_owned(),
             ),
             Field::Setting(SettingKey::Model) => {
                 return Some(models_values(saved.model.provider(), &saved.model, back));
@@ -823,6 +845,14 @@ fn effort_name(effort: Option<Effort>) -> &'static str {
 
 fn auto_approval_name(enabled: bool) -> &'static str {
     if enabled { "on" } else { "off" }
+}
+
+fn sandbox_note(mode: SandboxMode) -> &'static str {
+    match mode {
+        SandboxMode::On => "Sandboxed, no prompt.",
+        SandboxMode::Prompt => "Prompts as before, then sandboxed.",
+        SandboxMode::Off => "Not sandboxed.",
+    }
 }
 
 fn number_name(key: SettingKey) -> String {

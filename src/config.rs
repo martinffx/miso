@@ -8,9 +8,11 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 mod edit;
+mod sandbox;
 mod settings;
 mod spinner_verbs;
 pub use edit::save;
+pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
 pub use spinner_verbs::SpinnerVerbs;
 
@@ -346,6 +348,7 @@ pub struct Config {
     pub tools: ToolsConfig,
     pub agents: AgentsConfig,
     pub permissions: PermissionsConfig,
+    pub sandbox: SandboxMode,
     pub spinner_verbs: SpinnerVerbs,
     /// From the `[keybinds]` table, which `RawConfig` ignores: see `load_with_state_from_env`.
     pub keymap: crate::keymap::Keymap,
@@ -381,6 +384,8 @@ struct RawConfig {
     #[serde(default, rename = "auto_approval")]
     _auto_approval: bool,
     #[serde(default)]
+    sandbox: sandbox::RawSandbox,
+    #[serde(default)]
     spinner_verbs: spinner_verbs::RawSpinnerVerbs,
 }
 
@@ -408,6 +413,7 @@ impl TryFrom<RawConfig> for Config {
             tools: raw.tools,
             agents: raw.agents,
             permissions: raw.permissions,
+            sandbox: raw.sandbox.into_mode(),
             spinner_verbs: raw.spinner_verbs.into(),
             keymap: crate::keymap::Keymap::default(),
         })
@@ -426,6 +432,7 @@ impl Default for Config {
             tools: ToolsConfig::default(),
             agents: AgentsConfig::default(),
             permissions: PermissionsConfig::default(),
+            sandbox: SandboxMode::default(),
             spinner_verbs: SpinnerVerbs::default(),
             keymap: crate::keymap::Keymap::default(),
         }

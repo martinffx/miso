@@ -31,3 +31,9 @@ Tracker: beads epic `miso-jrn2`; T0..T9 are `miso-jrn2.1`..`miso-jrn2.10`.
 - **Answer:** `SandboxPolicy` carries `write_files` (the four cargo lock files under `~/.cargo`) next to `write_roots`, and `socket_roots` (system temp dir and TMPDIR) for the unix-socket rules. Write roots that don't exist yet (e.g. no `~/.cache`) are kept, canonical by their deepest existing ancestor; bwrap binds them with `--bind-try`. Secrets that don't exist are dropped, as designed.
 - **Why:** the T0 spike found cargo writes those files directly under `~/.cargo` and the daemon tests need temp-dir sockets; bwrap fails on a missing `--bind` source.
 - **Source:** Loop batch 1
+
+## T3: exhaustive match on Setting outside the plan's files
+
+- **Answer:** T3 also edits `src/ui/store/agent/remote/tests.rs` (the `SavedDefaults` literal in `saved()`), the config tests under `src/config/tests/`, and `src/agent/agent_loop/active_choice.rs` (`Agent::apply_setting`): `Setting::SandboxMode(_)` joins the arms that return `Change::Applied`, since the mode applies on restart. If `config_prompt.rs` (925 lines) would cross 1000 lines, the new row's helpers move to a new sibling module under `src/ui/realm/components/config_prompt/`.
+- **Why:** the plan's file list missed the exhaustive match at active_choice.rs:207-232; the crate doesn't compile without it. There is no `daemon` Cargo feature, so the serde derives are unconditional like the other settings.
+- **Source:** Loop batch 1
