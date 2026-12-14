@@ -1,5 +1,5 @@
 use crate::auth::{
-    AuthError, OAuthCredentials, OPENAI_OAUTH_PROVIDER, SecretValue, load_auth_store,
+    AuthError, OAuthCredentials, OPENAI_OAUTH_PROVIDER, REDACTED, SecretValue, load_auth_store,
     store_openai_oauth_record,
 };
 use base64::Engine;
@@ -26,13 +26,22 @@ pub const CALLBACK_TIMEOUT_SECS: u64 = 300;
 pub const TOKEN_EXCHANGE_TIMEOUT_SECS: u64 = 30;
 pub const REFRESH_WINDOW_MS: u64 = 5 * 60 * 1000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PkceCodes {
     pub verifier: String,
     pub challenge: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+impl std::fmt::Debug for PkceCodes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PkceCodes")
+            .field("verifier", &REDACTED)
+            .field("challenge", &self.challenge)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct TokenResponse {
     pub id_token: String,
     pub access_token: String,
@@ -40,12 +49,37 @@ pub struct TokenResponse {
     pub expires_in: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+impl std::fmt::Debug for TokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenResponse")
+            .field("id_token", &REDACTED)
+            .field("access_token", &REDACTED)
+            .field("refresh_token", &REDACTED)
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct RefreshTokenResponse {
     pub id_token: Option<String>,
     pub access_token: String,
     pub refresh_token: Option<String>,
     pub expires_in: Option<u64>,
+}
+
+impl std::fmt::Debug for RefreshTokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RefreshTokenResponse")
+            .field("id_token", &self.id_token.as_ref().map(|_| REDACTED))
+            .field("access_token", &REDACTED)
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| REDACTED),
+            )
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

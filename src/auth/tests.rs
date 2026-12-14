@@ -744,3 +744,26 @@ fn remove_auth_records_without_a_record_is_an_error() {
     assert!(matches!(err, AuthError::MissingCredentials(_)));
     assert!(!path.exists());
 }
+
+#[test]
+fn persisted_record_debug_redacts_secrets() {
+    let oauth = format!(
+        "{:?}",
+        PersistedAuthRecord::OAuth {
+            access: "access-secret".into(),
+            refresh: "refresh-secret".into(),
+            expires: 42,
+            account_id: Some("acct-1".into()),
+        }
+    );
+    assert!(oauth.contains("OAuth") && oauth.contains("acct-1") && oauth.contains("42"));
+    assert!(!oauth.contains("access-secret") && !oauth.contains("refresh-secret"));
+
+    let key = format!(
+        "{:?}",
+        PersistedAuthRecord::ApiKey {
+            key: "sk-secret".into()
+        }
+    );
+    assert!(key.contains("ApiKey") && !key.contains("sk-secret"));
+}

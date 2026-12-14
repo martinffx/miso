@@ -21,9 +21,20 @@ impl SecretValue {
     }
 }
 
-impl std::fmt::Debug for SecretValue {
+/// Placeholder printed in `Debug` output in place of a secret.
+pub(crate) struct Redacted;
+
+pub(crate) const REDACTED: Redacted = Redacted;
+
+impl std::fmt::Debug for Redacted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("[REDACTED]")
+    }
+}
+
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        REDACTED.fmt(f)
     }
 }
 
@@ -65,7 +76,7 @@ pub struct AuthStore {
     records: BTreeMap<String, AuthRecord>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 enum PersistedAuthRecord {
     #[serde(rename = "oauth")]
@@ -78,6 +89,25 @@ enum PersistedAuthRecord {
     },
     #[serde(rename = "api_key")]
     ApiKey { key: String },
+}
+
+impl std::fmt::Debug for PersistedAuthRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OAuth {
+                expires,
+                account_id,
+                ..
+            } => f
+                .debug_struct("OAuth")
+                .field("access", &REDACTED)
+                .field("refresh", &REDACTED)
+                .field("expires", expires)
+                .field("account_id", account_id)
+                .finish(),
+            Self::ApiKey { .. } => f.debug_struct("ApiKey").field("key", &REDACTED).finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
