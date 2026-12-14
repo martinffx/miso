@@ -188,10 +188,10 @@ The built-in, fixed Permission Rules for routine read-only commands that have no
 _Avoid_: Whitelist.
 
 **Workspace Guard**:
-The lexical check that a Shell Call naming a path outside the Workspace Root always prompts (or, under Yolo Mode, is refused), whichever Permission Rule matches, and offers no "don't ask again"; with Auto Approval on, a call that would prompt goes to the Decision Model instead. Not a sandbox: it does not follow symlinks or inspect flag values.
+The lexical check that a Shell Call naming a path outside the Workspace Root always prompts (or, under Yolo Mode, is refused), whichever Permission Rule matches, and offers no "don't ask again"; with Auto Approval on, a call that would prompt goes to the Decision Model instead. Under Yolo Mode it also checks each command's program word. Not a sandbox: it does not follow symlinks or inspect flag values.
 
 **Read-only Workspace**:
-An extra directory from `[permissions] read_roots` in the config. The `read` tool may open files there, and a Shell Call may name paths there only when every segment is a file-reading Default Permission. Nothing there can be written or run without a prompt.
+An extra directory from `[permissions] read_roots` in the config. The `read` tool may open files there, and a Shell Call may name paths there only when every segment is a file-reading Default Permission. Nothing there can be written or run without a prompt (under Yolo Mode, without a refusal).
 
 **Session Rules**:
 The Permission Rules stored on the root Session and read live by every Subagent of that Delegating Session. They are added by explicit "don't ask again" choices or `/permissions`, and the user can remove them; Config and Default Permissions are read-only. Only the root loop writes them, through Deciders that refuse a Delegated Session.

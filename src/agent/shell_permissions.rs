@@ -338,10 +338,10 @@ impl RefusalReason {
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Unreadable => {
-                "Yolo Mode refused this command: it could not be read. Rewrite it as plain commands inside the workspace."
+                "Yolo Mode refused this command: it could not be read. Rewrite it as plain commands, without reaching outside the workspace."
             }
             Self::OutsideWorkspace => {
-                "Yolo Mode refused this command: it reaches outside the workspace. Rewrite it as plain commands inside the workspace."
+                "Yolo Mode refused this command: it reaches outside the workspace. Do not work around this; if the task needs it, tell the user."
             }
         }
     }
@@ -351,7 +351,8 @@ impl RefusalReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Verdict {
     Permitted,
-    /// Yolo Mode is on and the command cannot be checked: it never runs and never prompts.
+    /// Yolo Mode is on and the command cannot be read or leaves the workspace: it never runs and
+    /// never prompts.
     Refused(RefusalReason),
     /// The user must decide. `offer` holds the rules "don't ask again" would add; it is empty
     /// when no rule could help (the command could not be read, or it leaves the workspace).
@@ -406,7 +407,8 @@ impl ShellPermissions {
     /// Decides whether `command` may skip approval. In order: a command that cannot be read
     /// fully always prompts; so does one with a path argument outside the workspace, whichever
     /// rule would match (ADR-0005); otherwise every segment must match a rule. With Yolo Mode on,
-    /// the first two cases are refused instead of prompted and anything else is permitted. The
+    /// the first two cases are refused instead of prompted (and the guard also checks each
+    /// segment's program word, as no rule vets it) and anything else is permitted. The
     /// Session is read once, so the verdict and its offer come from the same snapshot.
     pub(crate) fn evaluate(&self, command: &str) -> Verdict {
         let session = self.session.borrow().clone();
@@ -417,10 +419,14 @@ impl ShellPermissions {
                 Verdict::Prompt { offer: Vec::new() }
             };
         };
-        if self
-            .scope
-            .leaves_workspace(&segments, permits(self.read_defaults.iter(), &segments))
-        {
+        let reading_only = permits(self.read_defaults.iter(), &segments);
+        let leaves = if session.yolo {
+            self.scope
+                .leaves_workspace_or_program(&segments, reading_only)
+        } else {
+            self.scope.leaves_workspace(&segments, reading_only)
+        };
+        if leaves {
             return if session.yolo {
                 Verdict::Refused(RefusalReason::OutsideWorkspace)
             } else {

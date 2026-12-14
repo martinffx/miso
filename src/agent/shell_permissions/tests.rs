@@ -533,12 +533,11 @@ fn without_yolo_the_same_commands_prompt_as_before() {
 fn refusal_messages_name_the_reason() {
     assert_eq!(
         RefusalReason::Unreadable.message(),
-        "Yolo Mode refused this command: it could not be read. Rewrite it as plain commands inside the workspace."
+        "Yolo Mode refused this command: it could not be read. Rewrite it as plain commands, without reaching outside the workspace."
     );
-    assert!(
-        RefusalReason::OutsideWorkspace
-            .message()
-            .contains("reaches outside the workspace")
+    assert_eq!(
+        RefusalReason::OutsideWorkspace.message(),
+        "Yolo Mode refused this command: it reaches outside the workspace. Do not work around this; if the task needs it, tell the user."
     );
 }
 
@@ -666,5 +665,58 @@ fn only_file_reading_defaults_may_touch_a_read_only_workspace() {
         format!("cat {}-x/f", other_path.display()),
     ] {
         assert_eq!(permissions.evaluate(&command), prompt(&[]), "{command}");
+    }
+}
+
+#[test]
+fn yolo_checks_the_program_word_against_the_workspace() {
+    let permissions = yolo_permissions();
+    for command in ["/usr/bin/git status", "../other/deploy.sh"] {
+        assert_eq!(
+            permissions.evaluate(command),
+            Verdict::Refused(RefusalReason::OutsideWorkspace),
+            "{command}"
+        );
+    }
+    for command in ["./scripts/x.sh", "cargo test", "bin/tool"] {
+        assert_eq!(
+            permissions.evaluate(command),
+            Verdict::Permitted,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn yolo_with_a_read_only_root_allows_only_file_reading() {
+    let workspace = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let other_path = std::fs::canonicalize(other.path()).unwrap();
+    let read_root = crate::agent::workspace_scope::ReadRoot::resolve(
+        other_path.display().to_string(),
+        &crate::project::ClientEnv::default(),
+    )
+    .unwrap();
+    let (permissions, writer) = ShellPermissions::new(
+        shell_rules(&["rm *"]),
+        shell_rules(&["touch *"]),
+        WorkspaceScope::new(workspace.path().to_path_buf()).with_read_roots(&[read_root]),
+    );
+    writer.sync(&session_with(&[], true));
+    let root = other_path.display();
+    assert_eq!(
+        permissions.evaluate(&format!("cat {root}/f")),
+        Verdict::Permitted
+    );
+    for command in [
+        format!("rm {root}/f"),
+        format!("touch {root}/f"),
+        format!("{root}/bin/tool"),
+    ] {
+        assert_eq!(
+            permissions.evaluate(&command),
+            Verdict::Refused(RefusalReason::OutsideWorkspace),
+            "{command}"
+        );
     }
 }

@@ -823,9 +823,16 @@ With Yolo Mode on, a shell call either runs or is refused; it never prompts:
 - **Runs:** commands Miso can fully read that stay inside the workspace, whether or not a
   rule matches (`cargo test`, `rm build/old.txt`). They run unsandboxed, like any approved call.
 - **Refused:** commands Miso cannot fully read (`echo $(date)`, subshells, heredocs) and
-  commands with a path outside the workspace and its read-only roots (`cat /etc/hosts`). The model gets a
-  `yolo_refused` failure and is asked to rewrite the command as plain commands inside the
-  workspace. The workspace guard still applies; Yolo Mode does not bypass it.
+  commands with a path outside the workspace (`cat /etc/hosts`). The program path counts
+  (`/usr/bin/git`, `../x/run`), and read-only roots count as inside only for file-reading
+  commands. The model gets a `yolo_refused` failure: for an unreadable command it is asked to
+  rewrite it as plain commands, and for an outside-workspace one it is told not to work around
+  the refusal and to tell you.
+
+The workspace guard is lexical, not a sandbox. It does not see flag values (`--out=/x`,
+`-C/x`, `of=/x`), code inside interpreter arguments (`sh -c '…'`), a bare `cd` (which moves to
+`$HOME`) or symlinks, and those run unprompted under Yolo Mode. For real isolation, run Miso in
+a container or VM.
 
 Delegated agents follow the root Session's setting, so toggling it applies to their next
 shell call. Only you can change it; no tool or agent can. It is saved with the Session, and
