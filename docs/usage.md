@@ -299,7 +299,8 @@ When Auto Approval is turned on (with `/auto` or `auto_approval = true` and a
 configured `decision_model`), a call that would prompt is reviewed by the
 Decision Model instead: its tool row shows `reviewing…` and the prompt stays
 hidden unless the Decision Model escalates, times out, or fails, in which case
-the prompt appears with the reason above the command.
+the prompt appears with the reason above the command. With [Yolo Mode](#yolo-mode) on, only
+a call yolo leaves waiting is reviewed.
 
 ## Watching children
 
@@ -831,6 +832,10 @@ With Yolo Mode on, a shell call runs or is refused, and prompts only in one case
 - **Normal rules:** a command run by a path outside the workspace (`/usr/bin/git status`,
   `../x/run`) goes through the shell permission rules as with Yolo Mode off: it runs if a rule
   matches every segment, otherwise it prompts.
+
+With Auto Approval (`/auto`) on, Yolo Mode decides first. A refused
+call never reaches the Decision Model; only a call yolo leaves waiting (a program path outside
+the workspace that no rule matches) is reviewed.
 
 The workspace guard is lexical, not a sandbox. It does not see flag values (`--out=/x`,
 `-C/x`, `of=/x`), code inside interpreter arguments (`sh -c '…'`), a bare `cd` (which moves to

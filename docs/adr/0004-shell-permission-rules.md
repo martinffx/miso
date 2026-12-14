@@ -7,7 +7,7 @@ rejection below (argument-path checks) was reversed; the other rejections stand.
 Amended by [ADR-0016](0016-auto-approval-by-a-decision-model.md): when Auto Approval is
 enabled, a Decision Model may rule on waiting calls and its rulings are recorded on the
 Tool Item and shown to the user or assistant.
-Amended by [ADR-0017](0017-yolo-mode.md): Yolo Mode skips rule matching.
+Amended by [ADR-0017](0017-yolo-mode.md): Yolo Mode skips rule matching, except for a program run by a path outside the workspace, which follows the rules.
 
 ## Context
 

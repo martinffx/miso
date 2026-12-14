@@ -185,7 +185,7 @@ pub(crate) fn lines(props: &PermissionsProps) -> (Vec<Line<'static>>, Option<usi
     )];
     if props.yolo {
         lines.push(Line::styled(
-            "Yolo Mode on: shell never prompts; unreadable or outside-workspace commands are refused",
+            "Yolo Mode on: readable in-workspace shell calls run without a prompt; unreadable or outside-workspace ones are refused; a program run by a path outside the workspace follows the rules below",
             theme.badge_warn,
         ));
     }

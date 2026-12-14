@@ -42,7 +42,8 @@ struct Cli {
         value_parser = parse_resume_session_id
     )]
     resume_session: Option<Uuid>,
-    /// Turn Yolo Mode on for the Session: shell commands run without asking.
+    /// Turn Yolo Mode on for the Session: shell calls skip prompts, and unreadable or
+    /// outside-workspace ones are refused.
     #[arg(long)]
     yolo: bool,
     #[command(subcommand)]

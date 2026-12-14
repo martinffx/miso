@@ -176,8 +176,9 @@ pub enum Action {
     /// Remove exactly one shell Permission Rule from the root Session.
     RemoveSessionShellRule(crate::agent::shell_permissions::PermissionRule),
     /// Turn Yolo Mode on or off for the root Session: shell calls the Agent cannot read or that
-    /// leave the workspace are refused, and every other shell call runs without asking. Only the
-    /// user sends it; a Subagent cannot.
+    /// leave the workspace are refused, and every other shell call runs without asking, except that
+    /// a command whose program word is a path outside the workspace goes through the rules and
+    /// may prompt. Only the user sends it; a Subagent cannot.
     SetYolo(bool),
     /// Save one setting to `miso.toml`. The Agent refuses a setting an environment variable locks.
     SetSetting(crate::config::Setting),

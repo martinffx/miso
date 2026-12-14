@@ -99,8 +99,9 @@ impl WorkspaceScope {
     }
 
     /// True when any argument of any segment is a path outside the scope. The program word is
-    /// exempt: rules already match it literally (see `program_leaves_workspace`). With `reading_only`, paths inside a read-only root count as
-    /// inside too; the caller passes it only for commands that cannot write.
+    /// exempt: rules already match it literally (see `program_leaves_workspace`). With
+    /// `reading_only`, paths inside a read-only root count as inside too; the caller passes it
+    /// only for commands that cannot write.
     pub(crate) fn leaves_workspace(&self, segments: &[Segment], reading_only: bool) -> bool {
         segments
             .iter()
