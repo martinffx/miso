@@ -7,6 +7,7 @@ pub(super) struct FakeTerminal {
     pub(super) inspection_transitions: Vec<bool>,
     pub(super) fail_draw: bool,
     pub(super) fail_insert: bool,
+    pub(super) fail_inspection: bool,
     pub(super) restored: bool,
     pub(super) width: u16,
     pub(super) last_height: u16,
@@ -25,6 +26,7 @@ impl Default for FakeTerminal {
             inspection_transitions: Vec::new(),
             fail_draw: false,
             fail_insert: false,
+            fail_inspection: false,
             restored: false,
             width: 80,
             last_height: 0,
@@ -71,6 +73,9 @@ impl MisoTerminal for FakeTerminal {
     }
 
     fn set_inspection(&mut self, active: bool) -> io::Result<()> {
+        if self.fail_inspection {
+            return Err(io::Error::other("inspection failed"));
+        }
         if self.inspection != active {
             self.inspection_transitions.push(active);
         }
