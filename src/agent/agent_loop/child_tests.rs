@@ -756,7 +756,9 @@ fn child_task_receives_reader_but_no_writer() {
         ShellRules::default(),
         crate::agent::workspace_scope::WorkspaceScope::for_tests(),
     );
-    writer.replace(ShellRules::default().with_added(&[rule]).unwrap());
+    let mut session = crate::agent::types::Session::default();
+    crate::agent::types::apply_decider(&mut session, |s| s.add_shell_rules(&[rule])).unwrap();
+    writer.sync(&session);
 
     // The shape `child_task` builds from the coordinator's read handle.
     let child = LoopRules::Child(reader.clone(), None);
