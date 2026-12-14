@@ -23,3 +23,9 @@
 - **Answer:** Leave it. Against a daemon from another build, `SetYolo(true)` on a root with no turns restarts its followers; the Client re-attaches and the Snapshot replaces the Client-local "/restart to update" notice.
 - **Why:** Re-showing the notice after a re-attach would need a new handling path for a Low-impact case.
 - **Source:** Final review, decided by the user
+
+## Rebase on Auto Approval: yolo refusals do not go to the Decision Model
+
+- **Answer:** With Yolo Mode and Auto Approval both on, yolo decides first: an unreadable or outside-workspace command is refused and never reviewed. Only a call yolo leaves waiting goes to the Decision Model. Recorded as ADR-0017 decision 7.
+- **Why:** A refusal is the fail-closed answer for commands Miso cannot check; routing them to a model would let an unreadable command run.
+- **Source:** Decided by the user after rebasing onto feat/automode
