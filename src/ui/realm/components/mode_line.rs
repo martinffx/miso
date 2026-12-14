@@ -1,14 +1,16 @@
 //! The Mode Line Component: the active mode, or the Exit Confirmation prompt while it is armed.
 
+use crate::identity::same_by_eq;
 use crate::ui::component::Memo;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{auto_approval, mode, yolo};
+use crate::ui::store::composer::DraftKind;
 use crate::ui::store::ui::{exit_armed, key_hints, theme};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::{ModeLineKeys, ModeLineProps};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
 use std::time::Instant;
@@ -21,9 +23,31 @@ use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 
-/// Selector: the Mode Line's props. The mode is the Session's once published (a blank mode
-/// changes nothing), the startup mode before that. The Exit Confirmation is armed while `now` is
-/// inside its window and the draft is the one it was armed on.
+/// What the Mode Line shows: the shell hint while a Shell Draft is open, otherwise the Mode.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ModeLineView {
+    Shell(UiTheme),
+    Mode(ModeLineProps),
+}
+
+same_by_eq!(ModeLineView);
+
+impl ModeLineView {
+    fn line(&self) -> Line<'static> {
+        match self {
+            Self::Shell(theme) => Line::from(Span::styled(
+                "  ! shell command (esc to exit)",
+                theme.accent_bold,
+            )),
+            Self::Mode(props) => props.line(),
+        }
+    }
+}
+
+/// Selector: what the Mode Line shows. While a Shell Draft is open it is the shell hint. Otherwise
+/// the mode is the Session's once published (a blank mode changes nothing), the startup mode
+/// before that, and the Exit Confirmation is armed while `now` is inside its window and the draft
+/// is the one it was armed on.
 pub(crate) fn mode_line_props(
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
@@ -31,9 +55,12 @@ pub(crate) fn mode_line_props(
     startup_mode: &str,
     now: Instant,
     theme: &UiTheme,
-) -> ModeLineProps {
+) -> ModeLineView {
+    if composer.borrow().draft_kind() == DraftKind::Shell {
+        return ModeLineView::Shell(theme.clone());
+    }
     let agent = agent.borrow();
-    ModeLineProps {
+    ModeLineView::Mode(ModeLineProps {
         mode: mode(&agent, startup_mode),
         exit_armed: {
             let draft = composer.borrow().draft().clone();
@@ -49,19 +76,19 @@ pub(crate) fn mode_line_props(
         yolo: yolo(&agent),
         auto_approval: auto_approval(&agent),
         theme: theme.clone(),
-    }
+    })
 }
 
 /// The Mode Line: selects its props from the stores in its draw and keeps its line in a `Memo`,
-/// so it is rebuilt only when the mode, the Exit Confirmation, Yolo Mode, `auto_approval` or the
-/// theme changes.
+/// so it is rebuilt only when the mode, the Shell Draft, the Exit Confirmation, Yolo Mode,
+/// `auto_approval` or the theme changes.
 pub(crate) struct ModeLine {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
     composer: Shared<ComposerStore>,
     startup_mode: String,
     clock: Clock,
-    line: Memo<ModeLineProps, Arc<Line<'static>>>,
+    line: Memo<ModeLineView, Arc<Line<'static>>>,
 }
 
 impl ModeLine {
@@ -366,5 +393,84 @@ mod tests {
             drawn(&mut line),
             "  ⏵⏵ code mode (shift+tab to cycle) · auto"
         );
+    }
+
+    fn selected(
+        composer: &Shared<ComposerStore>,
+        ui: &Shared<UiStore>,
+        theme: &UiTheme,
+    ) -> ModeLineView {
+        mode_line_props(
+            &Shared::new(crate::ui::store::test_support::detached()),
+            ui,
+            composer,
+            "code",
+            Instant::now(),
+            theme,
+        )
+    }
+
+    #[test]
+    fn props_show_the_shell_hint_while_a_shell_draft_is_open_and_the_mode_otherwise() {
+        let ui = Shared::new(UiStore::default());
+        let composer = composer();
+        let theme = UiTheme::default();
+        assert!(matches!(
+            selected(&composer, &ui, &theme),
+            ModeLineView::Mode(props) if props.mode == "code"
+        ));
+
+        composer.borrow_mut().edit("!", 1);
+        assert_eq!(
+            selected(&composer, &ui, &theme),
+            ModeLineView::Shell(theme.clone())
+        );
+
+        composer.borrow_mut().close_shell();
+        assert!(matches!(
+            selected(&composer, &ui, &theme),
+            ModeLineView::Mode(_)
+        ));
+    }
+
+    #[test]
+    fn a_shell_draft_replaces_the_mode_with_an_accent_hint_and_closing_it_brings_the_mode_back() {
+        let ui = Shared::new(UiStore::default());
+        let composer = composer();
+        let mut line = ModeLine::new(
+            Shared::new(crate::ui::store::test_support::detached()),
+            ui.clone(),
+            composer.clone(),
+            "code".into(),
+            system_clock(),
+        );
+        assert_eq!(drawn(&mut line), "  ⏵⏵ code mode (shift+tab to cycle)");
+
+        composer.borrow_mut().edit("!", 1);
+        assert_eq!(drawn(&mut line), "  ! shell command (esc to exit)");
+        let accent = ui.borrow().select(theme).accent;
+        assert_eq!(
+            Line::clone(&line.current_line()).spans[0].style.fg,
+            Some(accent)
+        );
+
+        composer.borrow_mut().close_shell();
+        assert_eq!(drawn(&mut line), "  ⏵⏵ code mode (shift+tab to cycle)");
+    }
+
+    #[test]
+    fn a_shell_draft_outranks_an_armed_exit_prompt() {
+        let ui = Shared::new(UiStore::default());
+        let composer = composer();
+        arm_exit(&ui, &composer);
+        composer.borrow_mut().edit("!", 1);
+        let mut line = ModeLine::new(
+            Shared::new(crate::ui::store::test_support::detached()),
+            ui,
+            composer,
+            "code".into(),
+            system_clock(),
+        );
+        assert_eq!(drawn(&mut line), "  ! shell command (esc to exit)");
     }
 }

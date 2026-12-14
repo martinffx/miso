@@ -60,6 +60,11 @@ theme = "catppuccin"
 Type `/` for commands (including `/auto` to toggle automated approval review), `@` to
 attach a file, and `?` for help.
 
+Type `!` first in an empty Composer to run a shell command yourself, such as
+`!git status`. It runs without approval, in any Mode, and the output shows in the
+transcript. The model sees it on its next call. Esc, Ctrl-C or Backspace on an
+empty draft leaves the shell command and keeps what you typed.
+
 ## Features
 
 Everything below is covered in [docs/usage.md](docs/usage.md).
