@@ -27,6 +27,11 @@ impl UserShells {
         }
     }
 
+    /// Whether a User Shell Call is still running.
+    pub(super) fn is_running(&self) -> bool {
+        !self.running.is_empty()
+    }
+
     /// Records the User Turn for `command`, acknowledges the submission, and admits the `shell`
     /// tool as user work. A shell tool that is not registered fails the request instead.
     pub(super) fn start(

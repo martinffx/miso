@@ -108,3 +108,4 @@ mod prompt_projection;
 mod provider_tool_items_and_reasoning;
 mod skill_and_todo_context;
 mod turn_projection;
+mod user_shell_calls;

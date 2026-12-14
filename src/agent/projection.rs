@@ -147,7 +147,10 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
             Turn::User(user) => {
                 if matches!(
                     user.status(),
-                    UserTurnStatus::Pending | UserTurnStatus::Materializing | UserTurnStatus::Ready
+                    UserTurnStatus::Pending
+                        | UserTurnStatus::Materializing
+                        | UserTurnStatus::Ready
+                        | UserTurnStatus::Recorded
                 ) {
                     continue;
                 }

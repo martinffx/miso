@@ -21,15 +21,15 @@ impl Settled {
 }
 
 /// The one rule for what follows a settled call, read from Session state alone: a queued User
-/// Turn interrupts the turn once no call is open, otherwise the turn continues when its
-/// continuation is ready. Every settle path (a scheduler result, a decision, an answer, the end
+/// Turn (Ready or Recorded) interrupts the turn once no call is open, otherwise the turn continues
+/// when its continuation is ready. Every settle path (a scheduler result, a decision, an answer, the end
 /// of a response) goes through here.
 pub(super) fn settle_turn(draft: &mut SessionDraft) -> Settled {
     let session = draft.session();
     if session.has_open_tool_item() {
         return Settled::Waiting;
     }
-    if session.has_ready_user_turn() {
+    if session.has_ready_user_turn() || session.has_recorded_user_turn() {
         super::assistant_turns::interrupt(draft);
         Settled::Interrupted
     } else if session.has_assistant_continuation_ready() {
