@@ -61,3 +61,9 @@ Tracker: beads epic `miso-jrn2`; T0..T9 are `miso-jrn2.1`..`miso-jrn2.10`.
 - **Answer:** `ShellSandbox` is an enum (`Off | Unavailable(reason) | Active{mode, availability, policy}`) in `sandbox/launch.rs`, so a policy exists only while a backend is active. `Availability::Bubblewrap` carries the bwrap path resolved once from the daemon's PATH, and the spawn uses it. `runtime_tools` takes a `ShellGate { permissions, sandbox }` (clippy's argument limit). The daemon test registry (`src/daemon/test_support.rs`) pins `sandbox_mode = off`, so its approval tests still park on a prompt.
 - **Why:** this makes impossible states impossible (ADR-0003); the probe and the spawn resolve bwrap the same way; with the default `on`, sandboxed calls no longer prompt.
 - **Source:** Loop batch 2
+
+## T6: MIN_SUPPORTED stays at 0.1.0 until the first release
+
+- **Answer:** `MIN_SUPPORTED` and the crate version stay `0.1.0`; the first release sets `MIN_SUPPORTED` to its own version and must cover `ShellApproval::justification` (noted on `miso-f39`). The comment on `MIN_SUPPORTED` says what an older Client shows. **Condition:** before merge, run `git ls-remote --tags origin`; if a `vX.Y.Z` tag exists, this decision no longer holds and goes back to the human.
+- **Why:** release-plz sets versions (ADR-0006) and ADR-0015 ties `MIN_SUPPORTED` to releases; a value above `0.1.0` makes every dev build refuse its own daemon. An older Client ignores `justification` but sees an empty offer, so it shows no always-allow, and the Daemon refuses a Remember: the gap is display only. Same call as provider-cloudflare T11.
+- **Source:** Loop batch 2 (Resolver)

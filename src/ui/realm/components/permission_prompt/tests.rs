@@ -691,3 +691,40 @@ fn the_body_shows_the_calls_timeout_workspace_and_shell_but_no_startup_warning()
     // The authority warning lives in the startup banner, never in a prompt.
     assert!(!shows(&screen, "unsandboxed"), "{screen:#?}");
 }
+
+fn unsandboxed_call(command: &str, reason: &str) -> ApprovalCall {
+    let mut call = shell_call(command, &[]);
+    let shell = call.request.shell.as_mut().unwrap();
+    shell.justification = Some(Box::new(reason.to_owned().try_into().unwrap()));
+    call.request.title = "Run unsandboxed".into();
+    call
+}
+
+#[test]
+fn an_unsandboxed_request_shows_the_reason_above_the_command_and_never_offers_always_allow() {
+    let call = unsandboxed_call("cat Cargo.toml", "needs the network");
+    let mut waiting = waiting(&[call]);
+    let screen = draw(&mut waiting.prompt, 80, 30);
+    assert!(shows(&screen, "Run unsandboxed"), "{screen:#?}");
+    assert!(shows(&screen, "needs the network"), "{screen:#?}");
+    assert!(!shows(&screen, "always allow"), "{screen:#?}");
+    let position = |text: &str| screen.iter().position(|row| row.contains(text)).unwrap();
+    assert!(position("needs the network") < position("$ cat Cargo.toml"));
+    assert_eq!(draw(&mut waiting.prompt, 80, 30), screen);
+}
+
+#[test]
+fn an_unsandboxed_request_offers_only_run_and_deny_even_when_rules_are_offered() {
+    let mut call = unsandboxed_call("cat Cargo.toml", "needs the network");
+    call.request.shell.as_mut().unwrap().offer = vec![rule("cat *")];
+    let mut waiting = waiting(&[call]);
+    let screen = draw(&mut waiting.prompt, 80, 30);
+    assert!(shows(&screen, "2. Deny"), "{screen:#?}");
+    assert!(!shows(&screen, "3."), "{screen:#?}");
+    // The second option denies: there is no rule to remember.
+    waiting.tap(Key::Char('2'));
+    assert_eq!(
+        waiting.sent(),
+        vec![(waiting.ids[0], Decision::Deny { note: None })]
+    );
+}
