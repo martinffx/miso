@@ -898,6 +898,9 @@ async fn dispatch_command<P>(
         Action::RemoveSessionShellRule(rule) => {
             apply_session_rule_change(env.rules, live, SessionRuleChange::Remove(rule));
         }
+        Action::SetYolo(on) => {
+            apply_session_rule_change(env.rules, live, SessionRuleChange::Yolo(on));
+        }
         Action::SetModel(model) => {
             let wait = switch_wait(stage, command_rx, role, env.skills, live, work, call);
             if choice.set_model(model, wait, live).await == Change::Shutdown {

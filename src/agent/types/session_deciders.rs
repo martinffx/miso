@@ -215,13 +215,6 @@ impl Session {
 
     /// Turns yolo mode on or off, deciding nothing when it already is. Refused on a Delegated
     /// Session.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by the yolo-mode tasks that follow; remove when used"
-        )
-    )]
     pub(crate) fn set_yolo(&self, on: bool) -> Result<Decided<()>, ApplyError> {
         let SessionKind::Root { yolo, .. } = &self.kind else {
             return Err(ApplyError::NotRoot);

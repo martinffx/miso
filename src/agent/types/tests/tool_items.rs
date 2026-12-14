@@ -423,3 +423,32 @@ fn recover_open_tool_response_turns_interrupts_and_cancels_open_tools_only() {
         Some("done")
     );
 }
+
+#[test]
+fn recovering_a_yolo_session_interrupts_its_open_shell_calls_instead_of_running_them() {
+    let (pending_id, pending_tool) = tool_item(ToolItemStatus::Pending, None);
+    let (running_id, running_tool) = tool_item(ToolItemStatus::Running, None);
+    let mut session = Session {
+        turns: arcs(vec![assistant_turn(
+            TurnStatus::AwaitingToolResponse,
+            vec![pending_tool, running_tool],
+        )]),
+        ..Session::default()
+    };
+    apply_decider(&mut session, |s| s.set_yolo(true)).unwrap();
+
+    assert!(apply_certain_decider(&mut session, |s| {
+        s.recover_open_tool_response_turns()
+    }));
+
+    assert!(session.yolo(), "recovery keeps the Session in yolo");
+    assert_eq!(
+        session.tool_item_status(pending_id),
+        Some(ToolItemStatus::Cancelled)
+    );
+    assert_eq!(
+        session.tool_item_status(running_id),
+        Some(ToolItemStatus::Interrupted)
+    );
+    assert!(!session.has_running_tool_item());
+}
