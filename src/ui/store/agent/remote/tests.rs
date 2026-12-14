@@ -814,12 +814,6 @@ fn clear_moves_the_store_to_the_root_the_reply_names() {
     assert!(rig.store.drain_replies().submission.is_some());
 }
 
-mod additive;
-mod children;
-mod files;
-mod git;
-mod restorations;
-
 fn shown_error(rig: &Rig) -> Option<String> {
     rig.store
         .select(|session| session.live().error().map(ToString::to_string))
@@ -891,3 +885,37 @@ fn a_refused_request_to_turn_yolo_off_shows_no_error() {
 
     assert_eq!(shown_error(&rig), None);
 }
+
+#[test]
+fn a_request_to_turn_yolo_on_lost_to_a_reconnect_shows_that_yolo_is_off() {
+    let mut rig = Rig::new();
+    assert!(rig.store.set_yolo(true));
+    rig.reconnects();
+
+    rig.receive(Inbound::Disconnected(None));
+
+    assert_eq!(
+        shown_error(&rig).as_deref(),
+        Some("yolo is off: the daemon refused it")
+    );
+}
+
+#[test]
+fn a_request_to_turn_yolo_on_that_landed_before_a_reconnect_shows_no_error() {
+    let mut rig = Rig::new();
+    assert!(rig.store.set_yolo(true));
+    let mut session = Session::default();
+    session.set_id_for_test(rig.root);
+    crate::agent::types::apply_decider(&mut session, |session| session.set_yolo(true)).unwrap();
+    rig.wire.reconnects_with(Ok(snapshot(session)));
+
+    rig.receive(Inbound::Disconnected(None));
+
+    assert_eq!(shown_error(&rig), None);
+}
+
+mod additive;
+mod children;
+mod files;
+mod git;
+mod restorations;

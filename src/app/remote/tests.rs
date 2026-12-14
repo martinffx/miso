@@ -669,12 +669,21 @@ fn without_yolo_no_set_yolo_is_sent() {
         conn.read();
     });
 
-    let _app = connect_yolo(&daemon, StartupSessionMode::New, false).unwrap();
+    let mut app = connect_yolo(&daemon, StartupSessionMode::New, false).unwrap();
+    // A sentinel request: once it arrives, anything sent at connect would have arrived before it.
+    assert!(app.store.set_mode("plan".into()));
 
-    thread::sleep(Duration::from_millis(150));
+    let deadline = Instant::now() + PATIENCE;
+    while daemon.calls().len() < 4 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
     let calls = daemon.calls();
     let methods: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
-    assert_eq!(methods, ["hello", "open", "attach"]);
+    assert_eq!(methods, ["hello", "open", "attach", "request"]);
+    assert_eq!(
+        calls[3].1["action"],
+        serde_json::json!({ "SetMode": "plan" })
+    );
 }
 
 #[test]

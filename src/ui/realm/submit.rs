@@ -301,6 +301,7 @@ mod tests {
             assert_eq!(stores.ui.borrow().select(picker_open), None, "{text}");
         }
     }
+
     #[test]
     fn yolo_flips_yolo_on_the_session_creates_no_turn_and_settles_the_draft() {
         use crate::agent::types::{Session, apply_decider};

@@ -192,7 +192,7 @@ impl Remote {
         if let Action::SubmitComposer { submission_id, .. } = &action {
             self.submissions.insert(*submission_id);
         }
-        if action == Action::SetYolo(true) {
+        if matches!(action, Action::SetYolo(true)) {
             self.yolo_asked = Some(request_id);
         }
         let call = ClientCall::Request(RequestParams { session_id, action });
@@ -324,7 +324,9 @@ impl Remote {
         self.abandon_git();
         self.abandon_files();
         // A dropped sender would leave its submission awaiting for good: answer each as refused.
-        for (_, sender) in self.replies.drain() {
+        let mut failed = Vec::new();
+        for (id, sender) in self.replies.drain() {
+            failed.push(id);
             sender.send(Reply::Rejected {
                 reason: Rejection::UnknownSession,
             });
@@ -343,7 +345,17 @@ impl Remote {
             ..self.open.clone()
         };
         match self.connection.reconnect(&open) {
-            Ok(snapshot) => self.fold_snapshot(snapshot),
+            Ok(snapshot) => {
+                self.fold_snapshot(snapshot);
+                // After the fold, which replaces the copy the error would be shown on. A Session
+                // the Daemon reports with yolo on took the request before the drop.
+                if self.session().yolo() {
+                    self.yolo_asked = None;
+                }
+                for id in failed {
+                    self.yolo_refused(id);
+                }
+            }
             Err(error) => self.lose(&format!("lost the daemon: {error}")),
         }
     }
@@ -398,6 +410,8 @@ impl Remote {
         };
         if matches!(reply, Reply::Rejected { .. }) {
             self.yolo_refused(id);
+        } else if self.yolo_asked == Some(id) {
+            self.yolo_asked = None;
         }
         if let Reply::Accepted {
             outcome: Some(outcome),

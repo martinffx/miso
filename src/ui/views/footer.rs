@@ -176,7 +176,8 @@ impl StatusParts {
             while !self.fits(width) && step(self) {}
         }
         if !self.fits(width) {
-            let room = width.saturating_sub(INDENT.len() + self.right_width());
+            let badge = self.yolo.as_ref().map_or(0, Span::width);
+            let room = width.saturating_sub(INDENT.len() + badge + self.right_width());
             self.model = shorten(&self.model, room);
         }
     }
@@ -411,6 +412,17 @@ mod tests {
         );
         let narrow = status_bar_line("gpt-5", Some(&git), &usage, true, &theme, 12);
         assert!(text(&narrow).contains("yolo"), "{}", text(&narrow));
+        assert!(narrow.width() <= 12, "{}", text(&narrow));
+        let long = status_bar_line(
+            "a-very-long-model-name",
+            Some(&git),
+            &usage,
+            true,
+            &theme,
+            16,
+        );
+        assert!(text(&long).contains("yolo"), "{}", text(&long));
+        assert!(long.width() <= 16, "{}", text(&long));
         let off = status_bar_line("gpt-5", Some(&git), &usage, false, &theme, 80);
         assert!(!text(&off).contains("yolo"));
     }
