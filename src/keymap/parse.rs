@@ -405,6 +405,14 @@ mod tests {
     }
 
     #[test]
+    fn the_removed_checklist_paging_actions_are_unknown() {
+        assert_eq!(
+            error(r#""checklist.page_up" = "ctrl+o""#),
+            r#"keybinds."checklist.page_up": unknown action"#
+        );
+    }
+
+    #[test]
     fn unknown_keys_name_the_entry() {
         assert_eq!(
             error(r#""command.model" = "ctl+m""#),

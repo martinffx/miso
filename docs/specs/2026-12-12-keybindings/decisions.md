@@ -123,3 +123,23 @@ Supersedes the config half of "T6b: Ctrl+Shift+letter now acts like Ctrl+letter"
 - **Answer:** `"<short>" (<action>) is a prefix of "<long>" (<action>)`, matching the same-sequence message.
 - **Why:** a clash such as `leader = "ctrl+a"` was unactionable without the colliding action.
 - **Source:** Human grill
+
+## Rebase onto main (2026-12-14)
+
+### verbose.toggle added
+
+- **Answer:** Ctrl-O (Verbose Mode, `UiAction::ToggleVerbosity`) is the rebindable action `verbose.toggle`, default `ctrl+o`, handled in the Composer's resolution match beside `checklist.toggle`; the hard-coded block is gone.
+- **Why:** main added Ctrl-O as a hard-coded key; every Composer key is rebindable, and a hard-coded one ate user bindings.
+- **Source:** Rebase
+
+### Checklist paging actions removed
+
+- **Answer:** `checklist.page_up` and `checklist.page_down` (`KeyAction::ChecklistPage`) are removed and are now unknown actions.
+- **Why:** main removed Checklist paging (`UiAction::PageChecklist` is gone).
+- **Source:** Rebase
+
+### Down on an empty draft views the first Agent Row
+
+- **Answer:** Down on an empty draft now views the first Agent Row (main's Agent Rows), only on plain Down, replacing the branch's "any cursor-down opens the Agents picker" change.
+- **Why:** main's Agent Rows replaced the Agents picker shortcut; the rebase kept main's behaviour in the Composer's history step.
+- **Source:** Rebase

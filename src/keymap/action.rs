@@ -3,7 +3,7 @@
 use crate::command::registry::{SlashCommandId, commands};
 
 use EditCommand as E;
-use KeyAction::{ChecklistPage, Edit, OpenPicker};
+use KeyAction::{Edit, OpenPicker};
 
 /// A text-editing intent. The keymap's own enum, so it needs nothing from the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -43,9 +43,7 @@ pub enum KeyAction {
     Cancel,
     CycleMode,
     ChecklistToggle,
-    ChecklistPage {
-        down: bool,
-    },
+    VerboseToggle,
     OpenPicker(PickerKind),
     Edit(EditCommand),
 }
@@ -106,16 +104,10 @@ const ROWS: &[Row] = &[
         &["ctrl+t"],
     ),
     row(
-        "checklist.page_up",
-        ChecklistPage { down: false },
-        "Scroll the checklist up a page",
-        &["pageup"],
-    ),
-    row(
-        "checklist.page_down",
-        ChecklistPage { down: true },
-        "Scroll the checklist down a page",
-        &["pagedown"],
+        "verbose.toggle",
+        KeyAction::VerboseToggle,
+        "Show or hide tool card bodies (Verbose Mode)",
+        &["ctrl+o"],
     ),
     row(
         "picker.commands",

@@ -206,13 +206,7 @@ mod tests {
     fn full_view_wraps_saved_order() {
         let todos = wrapped_todos();
         let content = content_lines(&todos, true, 6, &UiTheme::default());
-        let all = lines_over(
-            true,
-            (1, 2),
-            &content,
-            (6, 20),
-            (None, &UiTheme::default()),
-        );
+        let all = lines_over(true, (1, 2), &content, (6, 20), (None, &UiTheme::default()));
         assert!(all[1].to_string().contains("abcd"));
         assert!(all[4].to_string().contains("klmn"));
         assert_eq!(all.len(), 6);

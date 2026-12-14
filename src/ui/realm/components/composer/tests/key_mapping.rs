@@ -490,6 +490,41 @@ fn the_default_checklist_toggle_needs_todos() {
     assert!(!checklist_expanded(&composer));
 }
 
+fn verbosity(composer: &Composer) -> crate::ui::views::Verbosity {
+    composer.ui.borrow().select(crate::ui::store::ui::verbosity)
+}
+
+#[test]
+fn the_default_verbose_toggle_flips_verbosity_whatever_the_draft() {
+    use crate::ui::views::Verbosity;
+    let mut composer = Composer::detached();
+    type_text(&mut composer, "hi");
+
+    composer.on(&ctrl_key(Key::Char('o')));
+    assert_eq!(verbosity(&composer), Verbosity::Verbose);
+    assert_eq!(draft(&composer), "hi");
+
+    composer.on(&ctrl_key(Key::Char('o')));
+    assert_eq!(verbosity(&composer), Verbosity::Quiet);
+}
+
+#[test]
+fn a_rebound_verbose_toggle_moves_to_the_new_key() {
+    use crate::ui::views::Verbosity;
+    let mut composer = Composer::detached();
+    rebind(&composer, &[("verbose.toggle", "ctrl+g")]);
+
+    composer.on(&ctrl_key(Key::Char('o')));
+    assert_eq!(
+        verbosity(&composer),
+        Verbosity::Quiet,
+        "ctrl+o no longer toggles"
+    );
+
+    composer.on(&ctrl_key(Key::Char('g')));
+    assert_eq!(verbosity(&composer), Verbosity::Verbose);
+}
+
 #[test]
 fn a_rebound_help_opener_opens_help_on_an_empty_draft_only() {
     let mut composer = Composer::detached();

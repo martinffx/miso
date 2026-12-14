@@ -598,17 +598,6 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         {
             return None;
         }
-        // Ctrl-O: Verbose Mode, whatever the draft or the todos.
-        if matches!(
-            key,
-            KeyEvent {
-                code: Key::Char('o' | 'O'),
-                modifiers: KeyModifiers::CONTROL,
-            }
-        ) {
-            self.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
-            return None;
-        }
         // The guards keep a typed `/`, `?` or `@` text. An opener whose guard fails leaves a
         // single key to be typed, below; a sequence's last key is never typed.
         match resolution {
@@ -638,6 +627,9 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             Resolution::Bound(KeyAction::CycleMode) => self.cycle_mode(),
             Resolution::Bound(KeyAction::Command(id)) => self.run_command(id),
             Resolution::Bound(KeyAction::ChecklistToggle) => self.toggle_checklist(),
+            Resolution::Bound(KeyAction::VerboseToggle) => {
+                self.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
+            }
             // A key that was not an edit (see above), an opener that typed instead, or a
             // Prefix, which returned above.
             Resolution::Bound(_) | Resolution::Prefix | Resolution::Unbound => {}

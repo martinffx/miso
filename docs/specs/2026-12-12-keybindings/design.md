@@ -69,9 +69,8 @@
     takes precedence over typing it.
   - Up/Down history recall happens at the edge of whatever keys `editor.cursor.up` /
     `editor.cursor.down` are bound to.
-  - Behaviour change: today only plain Down on an empty draft opens the Agents picker (Ctrl-N
-    does not). That special case is dropped: any `editor.cursor.down` key at the bottom edge with
-    no newer history on an empty draft opens it. `command.agents` also has its own key.
+  - Plain Down on an empty draft with no newer history views the first Agent Row (main's Agent
+    Rows); Ctrl-N and other `editor.cursor.down` keys do not. `command.agents` has its own key.
 - **US-6** (should): As a user, I want hints to show my keys, so that the UI tells the truth.
   - The Ctrl-C exit hint, the Checklist `Ctrl+T` hint and the Mode Line Shift+Tab hint render the
     configured key, and are omitted when the action is unbound.
@@ -133,7 +132,7 @@ No dependency on `src/ui`. It uses `tuirealm::event` key types only as plain dat
   keys`.
   - `Command(SlashCommandId)`: `command.<name>`, one per `registry::commands()` entry.
   - Composer actions: `Submit`, `Newline`, `Interrupt`, `Cancel`, `CycleMode`, `ChecklistToggle`,
-    `ChecklistPage { down }`, `OpenPicker(Commands | Help | Files)`.
+    `VerboseToggle`, `OpenPicker(Commands | Help | Files)`.
   - `Edit(EditCommand)`: `EditCommand` is the keymap's own enum of editing intents (cursor,
     word, line, delete, tab), so the module needs nothing from the UI.
 - **`keymap.rs`**: `Keymap`.
@@ -274,7 +273,8 @@ composer.cycle_mode = "none"         # "none" or "" unbinds
 | `composer.interrupt` | `esc` |
 | `composer.cancel` | `ctrl+c` |
 | `composer.cycle_mode` | `shift+tab` |
-| `checklist.toggle` / `checklist.page_up` / `checklist.page_down` | `ctrl+t` / `pageup` / `pagedown` |
+| `checklist.toggle` | `ctrl+t` |
+| `verbose.toggle` | `ctrl+o` |
 | `picker.commands` / `picker.help` / `picker.files` | `/` / `?` / `@` |
 | `editor.cursor.left` / `right` / `up` / `down` | `left,ctrl+b` / `right,ctrl+f` / `up,ctrl+p` / `down,ctrl+n` |
 | `editor.line.start` / `editor.line.end` | `home,ctrl+a` / `end,ctrl+e` |
