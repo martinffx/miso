@@ -1,0 +1,165 @@
+use super::*;
+use crate::agent::tools::sandbox::policy::SecretKind;
+
+fn policy(secrets: &[(&str, SecretKind)], socket_roots: &[&str]) -> SandboxPolicy {
+    SandboxPolicy::for_test(
+        "/work/repo",
+        &["/work/repo", "/private/tmp"],
+        &["/h/.cargo/.package-cache"],
+        socket_roots,
+        secrets,
+        None,
+    )
+}
+
+/// The profile as `sandbox-exec` receives it.
+fn profile(policy: &SandboxPolicy) -> String {
+    let argv = argv(policy, "sh".as_ref(), "true".as_ref()).unwrap();
+    argv.args[1].to_str().unwrap().to_owned()
+}
+
+#[test]
+fn builds_the_golden_profile() {
+    let policy = policy(
+        &[
+            ("/h/.ssh", SecretKind::Dir),
+            ("/h/.netrc", SecretKind::File),
+        ],
+        &["/private/tmp", "/private/var/t"],
+    );
+
+    let expected = r#"(version 1)
+(deny default)
+(allow process-exec process-fork)
+(allow signal (target same-sandbox))
+(allow sysctl-read)
+(allow file-read*)
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
+(allow file-write*
+  (subpath "/work/repo") (subpath "/private/tmp")
+  (literal "/h/.cargo/.package-cache")
+  (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/zero")
+  (regex #"^/dev/fd/"))
+(allow network-bind network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))
+(allow network-bind (local unix-socket (subpath "/private/tmp")))
+(allow network-bind (local unix-socket (subpath "/private/var/t")))
+(allow network-outbound (remote unix-socket (subpath "/private/tmp")))
+(allow network-outbound (remote unix-socket (subpath "/private/var/t")))
+(deny file-read* file-write*
+  (subpath "/h/.ssh") (literal "/h/.netrc"))
+(deny network-outbound (remote unix-socket (regex #"^/private/tmp/com\.apple\.launchd\.")))
+"#;
+    assert_eq!(profile(&policy), expected);
+}
+
+#[test]
+fn the_argv_runs_the_shell_under_sandbox_exec() {
+    let policy = policy(&[], &[]);
+
+    let argv = argv(&policy, "/bin/zsh".as_ref(), "echo hi".as_ref()).unwrap();
+
+    assert_eq!(argv.program, "/usr/bin/sandbox-exec");
+    assert_eq!(argv.args[0], "-p");
+    assert_eq!(argv.args[1].to_str().unwrap(), profile(&policy));
+    assert_eq!(&argv.args[2..], ["/bin/zsh", "-c", "echo hi"]);
+}
+
+#[test]
+fn secret_denies_follow_every_allow_and_the_launchd_deny_is_last() {
+    let policy = policy(&[("/h/.ssh", SecretKind::Dir)], &["/private/tmp"]);
+
+    let profile = profile(&policy);
+
+    let secret_deny = profile.find("(deny file-read* file-write*").unwrap();
+    let last_allow = profile.rfind("(allow ").unwrap();
+    assert!(last_allow < secret_deny);
+    let launchd = profile
+        .find("(deny network-outbound (remote unix-socket")
+        .unwrap();
+    assert!(secret_deny < launchd);
+    assert!(profile.trim_end().ends_with(r#"launchd\.")))"#));
+}
+
+#[test]
+fn the_secret_deny_is_omitted_without_secrets() {
+    let profile = profile(&policy(&[], &[]));
+
+    assert!(!profile.contains("(deny file-read*"));
+    assert!(profile.contains("launchd"));
+}
+
+#[test]
+fn dir_secrets_use_subpath_and_file_secrets_use_literal() {
+    let profile = profile(&policy(
+        &[("/h/d", SecretKind::Dir), ("/h/f", SecretKind::File)],
+        &[],
+    ));
+
+    assert!(profile.contains(r#"(subpath "/h/d")"#));
+    assert!(profile.contains(r#"(literal "/h/f")"#));
+}
+
+#[test]
+fn quotes_backslashes_and_spaces_are_escaped() {
+    let policy = SandboxPolicy::for_test(
+        "/r",
+        &[r#"/r/a "b" \c"#, "/Users/u/Library/Application Support/x"],
+        &[],
+        &[],
+        &[],
+        None,
+    );
+
+    let profile = profile(&policy);
+
+    assert!(profile.contains(r#"(subpath "/r/a \"b\" \\c")"#));
+    assert!(profile.contains(r#"(subpath "/Users/u/Library/Application Support/x")"#));
+}
+
+#[test]
+fn newlines_are_escaped() {
+    let policy = SandboxPolicy::for_test("/r", &["/r/a\nb"], &[], &[], &[], None);
+
+    assert!(profile(&policy).contains(r#"(subpath "/r/a\nb")"#));
+}
+
+#[test]
+fn each_socket_root_gets_its_own_unix_socket_filter() {
+    let profile = profile(&policy(&[], &["/a", "/b"]));
+
+    for direction in ["local", "remote"] {
+        for root in ["/a", "/b"] {
+            assert!(profile.contains(&format!(r#"({direction} unix-socket (subpath "{root}"))"#)));
+        }
+    }
+    assert!(!profile.contains(r#"(subpath "/a") (subpath "/b")"#));
+    assert_eq!(profile.matches("unix-socket (subpath").count(), 4);
+}
+
+#[test]
+fn network_rules_name_local_ip_only_for_bind_and_inbound() {
+    let profile = profile(&policy(&[("/h/.ssh", SecretKind::Dir)], &["/a"]));
+
+    for line in profile.lines().filter(|line| line.contains("local ip")) {
+        assert_eq!(
+            line,
+            r#"(allow network-bind network-inbound (local ip "localhost:*"))"#
+        );
+    }
+    assert!(!profile.contains("network*"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_path_is_a_typed_error() {
+    use std::os::unix::ffi::OsStrExt;
+    let bad = PathBuf::from(OsStr::from_bytes(b"/r/\xff"));
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None);
+    let policy = policy.with_write_root_for_test(bad.clone());
+
+    assert_eq!(
+        argv(&policy, "sh".as_ref(), "true".as_ref()),
+        Err(NonUtf8Path(bad))
+    );
+}
