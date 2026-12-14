@@ -25,7 +25,7 @@ fn typed(store: &mut ComposerStore, text: &str) {
 /// Submits `text` as the draft and settles it accepted, as an Agent acceptance does.
 fn accept(store: &mut ComposerStore, text: &str) {
     typed(store, text);
-    assert!(store.settle(text));
+    assert!(store.settle(text, DraftKind::Prompt));
 }
 
 #[test]
@@ -97,13 +97,19 @@ fn the_cursor_is_always_a_position_in_the_draft() {
 fn settle_clears_only_an_unchanged_draft_and_records_history() {
     let mut store = store();
     typed(&mut store, "hello");
-    assert!(store.settle("hello"), "unchanged draft is cleared");
+    assert!(
+        store.settle("hello", DraftKind::Prompt),
+        "unchanged draft is cleared"
+    );
     assert_eq!(&**store.draft(), "");
     assert_eq!(store.cursor(), 0);
 
     typed(&mut store, "second");
     typed(&mut store, "second, then edited");
-    assert!(!store.settle("second"), "an edited draft is kept");
+    assert!(
+        !store.settle("second", DraftKind::Prompt),
+        "an edited draft is kept"
+    );
     assert_eq!(&**store.draft(), "second, then edited");
 
     store.clear();
@@ -317,4 +323,206 @@ fn restored_text_ends_browsing_and_goes_ahead_of_the_shown_entry() {
 
     assert!(!store.newer(), "the restoration ended the browsing");
     assert_eq!(&**store.draft(), "r\n\nentry");
+}
+
+/// Types `text` into the draft the way the Composer does: the whole text so far, cursor at the end.
+fn shell_draft(store: &mut ComposerStore, command: &str) {
+    typed(store, &format!("!{command}"));
+    assert_eq!(store.draft_kind(), DraftKind::Shell);
+}
+
+#[test]
+fn a_bang_first_in_an_empty_draft_opens_a_shell_draft_typed_or_pasted() {
+    let mut typed_bang = store();
+    assert_eq!(typed_bang.draft_kind(), DraftKind::Prompt);
+    let before = typed_bang.draft().clone();
+    typed(&mut typed_bang, "!");
+    assert_eq!(typed_bang.draft_kind(), DraftKind::Shell);
+    assert_eq!(&**typed_bang.draft(), "", "the bang is consumed");
+    assert!(
+        !Arc::ptr_eq(&before, typed_bang.draft()),
+        "the draft is published as changed, so the editor drops its bang"
+    );
+    typed(&mut typed_bang, "ls");
+    assert_eq!(&**typed_bang.draft(), "ls");
+    assert_eq!(typed_bang.draft_kind(), DraftKind::Shell);
+
+    let mut pasted = store();
+    pasted.edit("!git status", 11);
+    assert_eq!(pasted.draft_kind(), DraftKind::Shell);
+    assert_eq!(&**pasted.draft(), "git status");
+    assert_eq!(pasted.cursor(), 10, "the cursor follows the text it was in");
+}
+
+#[test]
+fn a_bang_anywhere_else_is_ordinary_text() {
+    let mut store = store();
+    typed(&mut store, "a");
+    typed(&mut store, "a!");
+    assert_eq!(store.draft_kind(), DraftKind::Prompt);
+    assert_eq!(&**store.draft(), "a!");
+
+    let mut in_shell = self::store();
+    shell_draft(&mut in_shell, "echo");
+    typed(&mut in_shell, "echo !");
+    assert_eq!(&**in_shell.draft(), "echo !");
+    in_shell.clear();
+    in_shell.edit("!", 1); // opens the Shell Draft
+    in_shell.edit("!", 1);
+    assert_eq!(
+        &**in_shell.draft(),
+        "!",
+        "a bang typed into a Shell Draft is part of the command"
+    );
+}
+
+#[test]
+fn a_shell_draft_parses_no_skill_arguments() {
+    let (mut store, _root) = store_with_skills();
+    typed(&mut store, "!/review ");
+    assert_eq!(store.draft_kind(), DraftKind::Shell);
+    assert_eq!(store.argument_hint(), "");
+}
+
+#[test]
+fn closing_a_shell_draft_keeps_its_text_as_a_prompt_draft() {
+    let (mut store, _root) = store_with_skills();
+    shell_draft(&mut store, "/review ");
+
+    store.close_shell();
+
+    assert_eq!(store.draft_kind(), DraftKind::Prompt);
+    assert_eq!(&**store.draft(), "/review ");
+    assert_eq!(store.cursor(), 8);
+    assert_eq!(store.argument_hint(), "<path>", "now an ordinary draft");
+
+    let before = store.draft().clone();
+    store.close_shell();
+    assert!(
+        Arc::ptr_eq(&before, store.draft()),
+        "closing a prompt is a no-op"
+    );
+}
+
+#[test]
+fn settling_a_shell_draft_returns_to_a_prompt_and_records_the_command_with_its_bang() {
+    let mut store = store();
+    shell_draft(&mut store, "ls -la");
+
+    assert!(store.settle("ls -la", DraftKind::Shell));
+
+    assert_eq!(store.draft_kind(), DraftKind::Prompt);
+    assert_eq!(&**store.draft(), "");
+    assert!(store.older());
+    assert_eq!(
+        store.draft_kind(),
+        DraftKind::Shell,
+        "history holds `!ls -la`"
+    );
+    assert_eq!(&**store.draft(), "ls -la");
+}
+
+#[test]
+fn a_shell_submission_settles_only_a_draft_that_is_still_that_shell_draft() {
+    let mut store = store();
+    shell_draft(&mut store, "ls");
+    store.close_shell();
+
+    assert!(
+        !store.settle("ls", DraftKind::Shell),
+        "the prompt `ls` is not the shell draft that was sent"
+    );
+    assert_eq!(&**store.draft(), "ls");
+}
+
+#[test]
+fn recalling_a_shell_entry_reopens_a_shell_draft_and_stays_browsing() {
+    let mut store = store();
+    accept(&mut store, "prompt one");
+    shell_draft(&mut store, "ls");
+    assert!(store.settle("ls", DraftKind::Shell));
+    accept(&mut store, "prompt two");
+
+    assert!(store.older());
+    assert_eq!(store.draft_kind(), DraftKind::Prompt);
+    assert_eq!(&**store.draft(), "prompt two");
+    assert!(store.older());
+    assert_eq!(store.draft_kind(), DraftKind::Shell);
+    assert_eq!(&**store.draft(), "ls");
+    assert_eq!(store.cursor(), 2);
+    assert!(
+        store.older(),
+        "still browsing: Up goes on to the older entry"
+    );
+    assert_eq!(store.draft_kind(), DraftKind::Prompt);
+    assert_eq!(&**store.draft(), "prompt one");
+    assert!(store.newer());
+    assert_eq!(store.draft_kind(), DraftKind::Shell);
+    assert_eq!(&**store.draft(), "ls");
+}
+
+#[test]
+fn browsing_away_from_a_shell_draft_and_back_restores_it() {
+    let mut store = store();
+    accept(&mut store, "older");
+    shell_draft(&mut store, "half typed");
+
+    assert!(store.older());
+    assert_eq!(store.draft_kind(), DraftKind::Prompt);
+    assert_eq!(&**store.draft(), "older");
+    assert!(store.newer());
+
+    assert_eq!(store.draft_kind(), DraftKind::Shell);
+    assert_eq!(&**store.draft(), "half typed");
+}
+
+#[test]
+fn closing_or_editing_a_recalled_shell_entry_ends_browsing() {
+    let mut closed = store();
+    shell_draft(&mut closed, "ls");
+    assert!(closed.settle("ls", DraftKind::Shell));
+    assert!(closed.older());
+    closed.close_shell();
+    assert!(!closed.newer(), "`ls` is no longer the entry shown");
+
+    let mut edited = store();
+    shell_draft(&mut edited, "ls");
+    assert!(edited.settle("ls", DraftKind::Shell));
+    assert!(edited.older());
+    edited.edit("ls -a", 5);
+    assert!(!edited.newer());
+    assert_eq!(edited.draft_kind(), DraftKind::Shell);
+}
+
+#[test]
+fn clearing_a_shell_draft_returns_to_a_prompt() {
+    let mut store = store();
+    shell_draft(&mut store, "ls");
+    store.clear();
+    assert_eq!(store.draft_kind(), DraftKind::Prompt);
+    assert_eq!(&**store.draft(), "");
+}
+
+#[test]
+fn restoring_prompt_text_closes_an_open_shell_draft_first() {
+    let mut store = store();
+    shell_draft(&mut store, "ls");
+
+    store.restore("refused");
+
+    assert_eq!(store.draft_kind(), DraftKind::Prompt);
+    assert_eq!(&**store.draft(), "refused\n\nls");
+}
+
+#[test]
+fn restoring_nothing_leaves_a_shell_draft_open_and_a_bang_in_restored_text_is_text() {
+    let mut store = store();
+    shell_draft(&mut store, "ls");
+    store.restore("");
+    assert_eq!(store.draft_kind(), DraftKind::Shell);
+
+    let mut empty = self::store();
+    empty.restore("!important");
+    assert_eq!(empty.draft_kind(), DraftKind::Prompt);
+    assert_eq!(&**empty.draft(), "!important");
 }

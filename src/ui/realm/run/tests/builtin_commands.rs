@@ -44,7 +44,13 @@ fn a_typed_bare_slash_opens_the_command_picker_at_once_and_sends_nothing() {
     let (mut model, mut rx) = sink_model();
     let closed = rendered_picker(&mut model);
 
-    model.submit("/".into(), SubmissionSource::Composer { draft: "/".into() });
+    model.submit(
+        "/".into(),
+        SubmissionSource::Composer {
+            draft: "/".into(),
+            kind: crate::ui::store::composer::DraftKind::Prompt,
+        },
+    );
     tick_picker(&mut model);
 
     assert!(rx.try_recv().is_err(), "no request is sent");

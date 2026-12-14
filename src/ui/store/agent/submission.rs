@@ -4,6 +4,7 @@
 use super::{AgentState, AgentStore};
 use crate::agent::protocol::Action;
 use crate::config::{ModelId, ProviderKind, Setting, SettingKey};
+use crate::ui::store::composer::DraftKind;
 use uuid::Uuid;
 
 /// A Composer submission sent to the Agent and not yet answered. One value
@@ -19,8 +20,8 @@ pub(crate) struct AwaitingSubmission {
 #[derive(Debug, Clone)]
 pub(crate) enum SubmissionSource {
     /// Composer Enter. The exact text sent is cleared on acceptance, but only
-    /// while the Composer still holds it.
-    Composer { draft: String },
+    /// while the Composer still holds it as a draft of the same kind.
+    Composer { draft: String, kind: DraftKind },
     /// A built-in chosen in the Command Picker. The Composer holds the draft
     /// the user had before opening the picker, which acceptance leaves alone.
     Picker,

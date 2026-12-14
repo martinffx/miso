@@ -310,6 +310,7 @@ impl Composer {
         }
         let source = SubmissionSource::Composer {
             draft: text.clone(),
+            kind: self.store.borrow().draft_kind(),
         };
         if send_submission(&self.agent, &self.ui, &self.turn, &self.store, text, source) {
             self.editor.reset_cursor();
