@@ -128,6 +128,13 @@ impl ToolLifecycle {
         }
     }
 
+    pub(super) fn approver(&self) -> Option<&Approver> {
+        match self {
+            Self::Exec(lifecycle) => lifecycle.approver(),
+            Self::Question(_) => None,
+        }
+    }
+
     pub(super) fn approval_note(&self) -> Option<&ApprovalNote> {
         match self {
             Self::Exec(lifecycle) => lifecycle.approval_note(),

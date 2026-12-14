@@ -12,6 +12,7 @@ use tokio::task::{AbortHandle, JoinSet};
 use super::{ReviewRequest, Ruling, review_decision_request, review_projection};
 use crate::agent::projection::PromptProjection;
 use crate::agent::protocol::AgentError;
+use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{CallSettings, ItemId, ReviewReason, Session};
 use crate::config::{ModelId, ProviderKind};
 use crate::provider::trait_def::Provider;
@@ -93,7 +94,17 @@ impl Reviews {
         ReviewTicket(self.next_ticket)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn sync<R: ReviewResolver>(&mut self, session: &Session, resolver: &R) {
+        self.sync_with_permissions(session, None, resolver);
+    }
+
+    pub(crate) fn sync_with_permissions<R: ReviewResolver>(
+        &mut self,
+        session: &Session,
+        permissions: Option<&ShellPermissions>,
+        resolver: &R,
+    ) {
         let reviewing_ids: Vec<ItemId> = session
             .gated_calls()
             .into_iter()
@@ -116,7 +127,9 @@ impl Reviews {
             if self.active.contains_key(&id) {
                 continue;
             }
-            let Some(request) = ReviewRequest::from_session(session, id) else {
+            let Some(request) =
+                ReviewRequest::from_session_with_permissions(session, id, permissions)
+            else {
                 continue;
             };
             let projection = review_projection(&request);

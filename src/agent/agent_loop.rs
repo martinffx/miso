@@ -560,6 +560,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                         state.auto_approval.as_ref(),
                         &mut state.reviews,
                         &mut last_review_session,
+                        env.rules,
                     );
                 }
                 Next::Continue

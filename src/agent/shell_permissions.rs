@@ -404,6 +404,12 @@ impl ShellPermissions {
             .chain(session.iter())
     }
 
+    /// All active permission rules (built-in defaults, config rules, and session rules).
+    pub(crate) fn all_rules(&self) -> Vec<PermissionRule> {
+        let session = self.session_rules.borrow().clone();
+        self.rules(&session).cloned().collect()
+    }
+
     /// A receiver that is marked changed every time the Session Rules change.
     pub(crate) fn subscribe(&self) -> watch::Receiver<Arc<ShellRules>> {
         self.session_rules.clone()

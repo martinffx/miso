@@ -257,7 +257,7 @@ pub(super) fn sync_top<P: Provider + Send + Sync + 'static>(
         }
     }
     if let Some(auto) = auto_approval {
-        reviews.sync(live.session(), auto);
+        reviews.sync_with_permissions(live.session(), env.rules.reader(), auto);
     }
     *last_review_session = Some(live.session().clone());
 }
@@ -423,6 +423,7 @@ pub(super) fn on_toggle_changed<P: Provider + Send + Sync + 'static>(
     auto_approval: Option<&AutoApproval<P>>,
     reviews: &mut Reviews,
     last_review_session: &mut Option<Session>,
+    rules: &LoopRules,
 ) {
     let Some(auto) = auto_approval else {
         return;
@@ -438,7 +439,7 @@ pub(super) fn on_toggle_changed<P: Provider + Send + Sync + 'static>(
             }
         }
     }
-    reviews.sync(live.session(), auto);
+    reviews.sync_with_permissions(live.session(), rules.reader(), auto);
     *last_review_session = Some(live.session().clone());
 }
 
