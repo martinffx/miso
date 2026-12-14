@@ -384,17 +384,20 @@ impl<T: MisoTerminal> Runtime<T> {
         self.startup_banner_inserted = true;
     }
 
+    /// Every step runs, whatever an earlier one did; the first error is returned.
     fn restore_terminal(&mut self) -> io::Result<()> {
         self.ui.borrow_mut().dispatch(UiAction::Inspect(None));
-        if let Some(terminal) = self.terminal.as_mut() {
-            terminal.set_inspection(false)?;
-        }
+        let inspection = match self.terminal.as_mut() {
+            Some(terminal) => terminal.set_inspection(false),
+            None => Ok(()),
+        };
         self.flush_stable_uncommitted_lines();
-        if let Some(terminal) = self.terminal.as_mut() {
-            terminal.restore()?;
-        }
+        let restored = match self.terminal.as_mut() {
+            Some(terminal) => terminal.restore(),
+            None => Ok(()),
+        };
 
-        Ok(())
+        inspection.and(restored)
     }
 
     fn flush_stable_uncommitted_lines(&mut self) {

@@ -27,6 +27,23 @@ fn run_restores_terminal_when_initial_view_fails() {
 }
 
 #[test]
+fn restore_terminal_restores_even_when_leaving_inspection_fails() {
+    let terminal = FakeTerminal {
+        fail_inspection: true,
+        ..FakeTerminal::default()
+    };
+    let mut model = Runtime::new_test(
+        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+    )
+    .unwrap();
+
+    let error = model.restore_terminal().unwrap_err();
+
+    assert_eq!(error.to_string(), "inspection failed");
+    assert!(model.terminal.as_ref().unwrap().restored);
+}
+
+#[test]
 fn startup_banner_is_inserted_once_before_first_view() {
     let terminal = FakeTerminal {
         last_height: 24,
