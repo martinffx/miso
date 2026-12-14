@@ -37,3 +37,9 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Answer:** Deleted the UiHarness tests for Enter-on-empty, Backspace-closes and no-picker, the `submit.rs` loop test, and the duplicate Recorded-commit Stream Section test. The behaviour stays covered at component, store and projection level.
 - **Why:** The rule says "Test a step, a component or a store at its own level, not here."
 - **Source:** Finish review round 1
+
+## A finished `!cmd` calls the model, and its card is titled `!cmd`
+
+- **Answer:** A User Shell Call that runs to its end (`Completed` or `Failed`) opens the start latch, so an idle `!cmd` starts a Provider call carrying the command and its output. A cancelled or interrupted one starts none. The shell turn renders as one card titled `!cmd`, with no `> !cmd` line.
+- **Why:** The human tried the feature and wants `!cmd` sent to the model as the prompt when nothing else is pending. This reverses design decisions 1 and 14 ("never starts a Provider call itself"). Rendering both a prompt line and a `shell(cmd)` card showed the command twice.
+- **Source:** user feedback on PR #116

@@ -105,7 +105,7 @@ A User Turn whose user-requested context is being prepared before it can be sent
 _Avoid_: Submitting User Turn, model-requested tool work.
 
 **Recorded User Turn**:
-A prepared User Turn holding only a User Shell Call. It starts no Provider call from idle; the next fresh Provider call takes it with any Ready User Turns, in Session order, and during an Assistant Turn it ends the turn at a tool boundary like Steering.
+A prepared User Turn holding only a User Shell Call. The next Provider call takes it with any Ready User Turns, in Session order, and during an Assistant Turn it ends the turn at a tool boundary like Steering. A call that ran to its end starts that Provider call; one the user cancelled, and one restored after a restart, wait for the next prompt.
 _Avoid_: Ready User Turn, silent turn.
 
 **Ready User Turn**:
@@ -152,7 +152,7 @@ Shell Calls belong to their User Turn; provider-requested tools belong to their 
 _Avoid_: Tool call event, tool result event as separate durable units, Assistant-only item.
 
 **User Shell Call**:
-A Shell Call the user ran from a Shell Draft, recorded as a Tool Item in its own User Turn, which becomes a Recorded User Turn once the call settles. It needs no approval and no Permission Rule, runs in every Mode, and starts no Provider call; the model sees its output on its next Provider call. Submitted during an Assistant Turn it closes the Steering accumulation and reaches the model at the same boundary. No fresh Provider call starts while it runs, so a prompt typed meanwhile follows its output. Cancelling it kills the command and keeps the User Turn with the partial output.
+A Shell Call the user ran from a Shell Draft, recorded as a Tool Item in its own User Turn, which becomes a Recorded User Turn once the call settles. It needs no approval and no Permission Rule, runs in every Mode, and once it ends the model answers its output, unless the user cancelled it. Submitted during an Assistant Turn it closes the Steering accumulation and reaches the model at the same boundary. No fresh Provider call starts while it runs, so a prompt typed meanwhile follows its output. Cancelling it kills the command and keeps the User Turn with the partial output.
 _Avoid_: Bash command, bang command, user-approved shell call.
 
 **Approval Note**:
@@ -313,7 +313,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 - The Command Picker submits a built-in immediately (the draft the user already had is neither sent nor cleared) and otherwise only edits the Composer draft; a later Composer Enter sends a Composer Submission. The UI retains and locks the submitted text until the Agent answers that submission: acceptance clears it (ordinary input is accepted once it is enqueued in the live Session; a built-in is accepted after it ran, and the UI then opens the requested picker or exits; `/quit` is accepted as soon as it is recognised: the UI then exits and the parent process sends `Shutdown`, which drains children and waits for the root's Session Log to be written; built-ins take no arguments and a trailing argument fails the submission), and a rejection preserves the text and unlocks editing; a submission taken but not saved (`Failed`) clears it like an acceptance and shows why. Results for other submission IDs change nothing. Appending a recognized reference to an open Ready turn atomically updates the new text and Materializing status before acknowledgment.
 - Only a `Ready User Turn` or a `Recorded User Turn` is actionable Steering: either ends an Assistant Turn at a tool boundary. `Pending` and `Materializing` turns do not interrupt Assistant work.
 - Startup prepares recovered `Pending User Turn`s. These never-submitted turns remain open for accumulation while preparation runs; recovered Ready snapshots remain closed to new input.
-- A Provider call may select an ordered batch of `Ready User Turn`s and `Recorded User Turn`s; a Recorded one never opens a call from idle. The selected turns become `Submitting` together, then become `Done` together when the first Provider Event arrives.
+- A Provider call may select an ordered batch of `Ready User Turn`s and `Recorded User Turn`s; a Recorded one opens a call only when its User Shell Call ran to its end. The selected turns become `Submitting` together, then become `Done` together when the first Provider Event arrives.
 - If a Provider call fails before its first Event, every selected `Submitting User Turn` returns to `Ready` (`Recorded` when it holds a User Shell Call) without merging with later Turns.
 - User-requested File Reference reads may run while Assistant work is active. They have priority over queued Provider-requested tools but never preempt running work or a mutation commit.
 - User-requested Tool Items have no Provider Item identity because the Provider did not originate them. Their persisted Call identity correlates native call/output projection.
