@@ -25,3 +25,9 @@ Tracker: beads epic `miso-jrn2`; T0..T9 are `miso-jrn2.1`..`miso-jrn2.10`.
 - **Answer:** Keep the spike's socket roots (daemon tests need them). ADR-0017 (T9) lists the exposure next to "loopback reaches local services"; follow-up `miso-jrn2.11`.
 - **Why:** Narrowing socket roots changes the design; the user decides.
 - **Source:** Loop batch 1 (Resolver)
+
+## T1: cargo lock files and missing write roots
+
+- **Answer:** `SandboxPolicy` carries `write_files` (the four cargo lock files under `~/.cargo`) next to `write_roots`, and `socket_roots` (system temp dir and TMPDIR) for the unix-socket rules. Write roots that don't exist yet (e.g. no `~/.cache`) are kept, canonical by their deepest existing ancestor; bwrap binds them with `--bind-try`. Secrets that don't exist are dropped, as designed.
+- **Why:** the T0 spike found cargo writes those files directly under `~/.cargo` and the daemon tests need temp-dir sockets; bwrap fails on a missing `--bind` source.
+- **Source:** Loop batch 1

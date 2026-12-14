@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub mod question;
+pub(crate) mod sandbox;
 pub mod shell;
 pub(crate) mod subagent;
 pub mod todo;
