@@ -819,3 +819,75 @@ mod children;
 mod files;
 mod git;
 mod restorations;
+
+fn shown_error(rig: &Rig) -> Option<String> {
+    rig.store
+        .select(|session| session.live().error().map(ToString::to_string))
+        .flatten()
+}
+
+#[test]
+fn a_refused_request_to_turn_yolo_on_shows_that_yolo_is_off() {
+    let refusals = [
+        Inbound::Message(ServerMessage::Error {
+            id: Some(Uuid::nil()),
+            error: RpcError::Server(ServerError::NotLive),
+        }),
+        answer(
+            Uuid::nil(),
+            ServerResult::Reply(Reply::Rejected {
+                reason: Rejection::NotIdle,
+            }),
+        ),
+    ];
+    for mut refusal in refusals {
+        let mut rig = Rig::new();
+        assert!(rig.store.set_yolo(true));
+        let call_id = rig.calls()[0].id;
+        match &mut refusal {
+            Inbound::Message(ServerMessage::Error { id, .. }) => *id = Some(call_id),
+            Inbound::Message(ServerMessage::Result { id, .. }) => *id = call_id,
+            _ => unreachable!(),
+        }
+
+        rig.receive(refusal);
+
+        assert_eq!(
+            shown_error(&rig).as_deref(),
+            Some("yolo is off: the daemon refused it")
+        );
+    }
+}
+
+#[test]
+fn an_accepted_request_to_turn_yolo_on_shows_no_error() {
+    let mut rig = Rig::new();
+    assert!(rig.store.set_yolo(true));
+    let call_id = rig.calls()[0].id;
+
+    rig.reply(
+        call_id,
+        Reply::Accepted {
+            seqs: 1..=1,
+            outcome: None,
+        },
+    );
+
+    assert_eq!(shown_error(&rig), None);
+}
+
+#[test]
+fn a_refused_request_to_turn_yolo_off_shows_no_error() {
+    let mut rig = Rig::new();
+    assert!(rig.store.set_yolo(false));
+    let call_id = rig.calls()[0].id;
+
+    rig.reply(
+        call_id,
+        Reply::Rejected {
+            reason: Rejection::NotIdle,
+        },
+    );
+
+    assert_eq!(shown_error(&rig), None);
+}

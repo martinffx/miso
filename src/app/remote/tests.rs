@@ -184,6 +184,14 @@ fn cwd() -> PathBuf {
 }
 
 fn connect(daemon: &FakeDaemon, start: StartupSessionMode) -> io::Result<ClientApp> {
+    connect_yolo(daemon, start, false)
+}
+
+fn connect_yolo(
+    daemon: &FakeDaemon,
+    start: StartupSessionMode,
+    yolo: bool,
+) -> io::Result<ClientApp> {
     let config = Config::default();
     ClientApp::connect(
         daemon.target(),
@@ -191,6 +199,7 @@ fn connect(daemon: &FakeDaemon, start: StartupSessionMode) -> io::Result<ClientA
             theme: crate::ui::theme::default_theme(),
             config: &config,
             start,
+            yolo,
             cwd: cwd(),
             env: ClientEnv::from_vars([("MISO_CLIENT_MARK", "kept")]),
         },
@@ -613,5 +622,93 @@ fn the_resume_hint_names_the_command_that_reopens_the_session() {
     assert_eq!(
         resume_hint(id),
         format!("\nResume this session with:\nmiso --resume {id}")
+    );
+}
+
+fn shown_error(app: &ClientApp) -> Option<String> {
+    app.store
+        .select(|session| session.live().error().map(ToString::to_string))
+        .flatten()
+}
+
+/// Drains the store until `done` holds or patience runs out.
+fn drain_until(app: &mut ClientApp, done: impl Fn(&ClientApp) -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !done(app) && Instant::now() < deadline {
+        app.store.drain_inbound();
+        app.store.pin_root();
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn yolo_sends_set_yolo_after_the_session_is_open() {
+    let daemon = FakeDaemon::start(|_, conn| {
+        conn.seat();
+        conn.read();
+        conn.hold();
+    });
+
+    let _app = connect_yolo(&daemon, StartupSessionMode::New, true).unwrap();
+
+    let deadline = Instant::now() + PATIENCE;
+    while daemon.calls().len() < 4 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let calls = daemon.calls();
+    let methods: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
+    assert_eq!(methods, ["hello", "open", "attach", "request"]);
+    assert_eq!(calls[3].1["action"], serde_json::json!({ "SetYolo": true }));
+}
+
+#[test]
+fn without_yolo_no_set_yolo_is_sent() {
+    let daemon = FakeDaemon::start(|_, conn| {
+        conn.seat();
+        // Reads a request if one is sent, so it would be seen.
+        conn.read();
+    });
+
+    let _app = connect_yolo(&daemon, StartupSessionMode::New, false).unwrap();
+
+    thread::sleep(Duration::from_millis(150));
+    let calls = daemon.calls();
+    let methods: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
+    assert_eq!(methods, ["hello", "open", "attach"]);
+}
+
+#[test]
+fn a_daemon_that_refuses_set_yolo_shows_that_yolo_is_off() {
+    let daemon = FakeDaemon::start(|_, conn| {
+        conn.seat();
+        let request = conn.read();
+        conn.send(&ServerMessage::error(
+            Some(request.id),
+            RpcError::Server(ServerError::NotLive),
+        ));
+        conn.hold();
+    });
+    let mut app = connect_yolo(&daemon, StartupSessionMode::New, true).unwrap();
+
+    drain_until(&mut app, |app| shown_error(app).is_some());
+
+    assert_eq!(
+        shown_error(&app).as_deref(),
+        Some("yolo is off: the daemon refused it")
+    );
+}
+
+#[test]
+fn a_daemon_from_another_build_adds_that_yolo_may_be_off() {
+    let daemon = daemon_of("0.2.0+newer", "0.1.0");
+
+    let app = connect_yolo(&daemon, StartupSessionMode::New, true).unwrap();
+
+    assert_eq!(
+        shown_error(&app).as_deref(),
+        Some(
+            "the daemon is from another miso (0.2.0+newer); /restart to update; \
+             yolo may be off until then"
+        )
     );
 }

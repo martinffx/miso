@@ -50,7 +50,10 @@ fn startup_error(kind: std::io::ErrorKind, err: impl std::fmt::Display) -> std::
 /// What a command that does not finish at once goes on to run.
 enum Launch {
     /// Miso as a Client of the Daemon, starting this Session.
-    Client(StartupSessionMode),
+    Client {
+        start: StartupSessionMode,
+        yolo: bool,
+    },
     /// The Daemon, holding its instance lock.
     Daemon(miso::daemon::InstanceLock),
 }
@@ -224,9 +227,18 @@ fn run() -> std::io::Result<()> {
             "skipped prompt file");
     }
     let launch = match command {
-        miso::cli::Command::Run => Launch::Client(StartupSessionMode::New),
-        miso::cli::Command::Continue => Launch::Client(StartupSessionMode::Continue),
-        miso::cli::Command::Resume(id) => Launch::Client(StartupSessionMode::Resume(id)),
+        miso::cli::Command::Run { yolo } => Launch::Client {
+            start: StartupSessionMode::New,
+            yolo,
+        },
+        miso::cli::Command::Continue { yolo } => Launch::Client {
+            start: StartupSessionMode::Continue,
+            yolo,
+        },
+        miso::cli::Command::Resume { id, yolo } => Launch::Client {
+            start: StartupSessionMode::Resume(id),
+            yolo,
+        },
         // The Daemon takes its instance lock before any other startup work, so a second one
         // fails before it resolves credentials or builds a Host.
         miso::cli::Command::Daemon => {
@@ -293,7 +305,7 @@ fn run() -> std::io::Result<()> {
     let lock = match launch {
         // Miso as a Client of the Daemon: the Daemon holds the credentials and runs the Session,
         // so nothing below (auth, provider, Agent) is needed.
-        Launch::Client(start) => return run_client(&config, start),
+        Launch::Client { start, yolo } => return run_client(&config, start, yolo),
         Launch::Daemon(lock) => lock,
     };
     let auth_path = miso::auth::auth_store_path().map_err(|e| {
@@ -328,7 +340,11 @@ fn launch_directory() -> std::io::Result<std::path::PathBuf> {
 }
 
 /// Runs `miso`, `miso --continue` and `miso --resume <id>` as a Client of the Daemon.
-fn run_client(config: &miso::config::Config, start: StartupSessionMode) -> std::io::Result<()> {
+fn run_client(
+    config: &miso::config::Config,
+    start: StartupSessionMode,
+    yolo: bool,
+) -> std::io::Result<()> {
     let cwd = launch_directory()?;
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
@@ -339,6 +355,7 @@ fn run_client(config: &miso::config::Config, start: StartupSessionMode) -> std::
             theme: miso::ui::theme::resolve(&config.theme),
             config,
             start,
+            yolo,
             cwd,
             env: miso::project::ClientEnv::capture(),
         }))
@@ -418,7 +435,7 @@ mod tests {
     #[test]
     fn run_command_config_failures_remain_fatal() {
         let err = resolve_startup_config(
-            &miso::cli::Command::Run,
+            &miso::cli::Command::Run { yolo: false },
             Err(miso::config::ConfigError::Validation(
                 "bad config".to_string(),
             )),
@@ -431,7 +448,7 @@ mod tests {
     #[test]
     fn continue_command_config_failures_remain_fatal() {
         let err = resolve_startup_config(
-            &miso::cli::Command::Continue,
+            &miso::cli::Command::Continue { yolo: false },
             Err(miso::config::ConfigError::Validation(
                 "bad config".to_string(),
             )),
@@ -444,7 +461,10 @@ mod tests {
     #[test]
     fn resume_command_config_failures_remain_fatal() {
         let err = resolve_startup_config(
-            &miso::cli::Command::Resume(uuid::Uuid::new_v4()),
+            &miso::cli::Command::Resume {
+                id: uuid::Uuid::new_v4(),
+                yolo: false,
+            },
             Err(miso::config::ConfigError::Validation(
                 "bad config".to_string(),
             )),
@@ -585,7 +605,8 @@ mod tests {
         let config_path = tempdir.path().join("miso.toml");
         std::fs::write(&config_path, "mode = \"review\"\n").unwrap();
 
-        let err = load_startup_config(&miso::cli::Command::Run, &config_path).unwrap_err();
+        let err = load_startup_config(&miso::cli::Command::Run { yolo: false }, &config_path)
+            .unwrap_err();
 
         assert_eq!(
             err.to_string(),
