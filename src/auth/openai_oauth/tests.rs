@@ -488,3 +488,44 @@ fn validated_token_response_rejects_expiry_overflow() {
 
     assert!(err.to_string().contains("expires_in overflow"));
 }
+
+#[test]
+fn debug_output_redacts_oauth_secrets() {
+    let pkce = format!(
+        "{:?}",
+        PkceCodes {
+            verifier: "pkce-verifier-secret".into(),
+            challenge: "pkce-challenge".into(),
+        }
+    );
+    assert!(pkce.contains("PkceCodes"));
+    assert!(!pkce.contains("pkce-verifier-secret"));
+
+    let token = format!(
+        "{:?}",
+        TokenResponse {
+            id_token: "id-secret".into(),
+            access_token: "access-secret".into(),
+            refresh_token: "refresh-secret".into(),
+            expires_in: Some(3600),
+        }
+    );
+    assert!(token.contains("TokenResponse") && token.contains("3600"));
+    for secret in ["id-secret", "access-secret", "refresh-secret"] {
+        assert!(!token.contains(secret), "{token}");
+    }
+
+    let refresh = format!(
+        "{:?}",
+        RefreshTokenResponse {
+            id_token: Some("id-secret".into()),
+            access_token: "access-secret".into(),
+            refresh_token: Some("refresh-secret".into()),
+            expires_in: None,
+        }
+    );
+    assert!(refresh.contains("RefreshTokenResponse"));
+    for secret in ["id-secret", "access-secret", "refresh-secret"] {
+        assert!(!refresh.contains(secret), "{refresh}");
+    }
+}
