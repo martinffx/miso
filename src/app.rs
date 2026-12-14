@@ -50,11 +50,12 @@ fn selection_metadata(
 }
 
 impl MisoUi {
+    /// Runs the UI until the user quits, then says which root Session can be resumed.
     pub async fn run(
         self,
         agent: AgentStore,
         quit: Arc<std::sync::atomic::AtomicBool>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<uuid::Uuid>> {
         let theme = self.theme;
         let selection_metadata = self.selection_metadata;
         let catalog = self.catalog;
@@ -62,7 +63,8 @@ impl MisoUi {
             let mut runtime = Runtime::new_with_io(agent, theme, selection_metadata)?;
             runtime.set_agent_catalog(catalog);
             runtime.set_external_quit(quit);
-            runtime.run()
+            runtime.run()?;
+            Ok(runtime.resumable_session())
         })
         .await
         .map_err(|err| io::Error::other(err.to_string()))?

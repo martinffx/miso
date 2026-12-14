@@ -605,3 +605,13 @@ fn a_daemon_this_miso_is_too_old_for_after_a_drop_ends_the_store_and_says_why() 
         Some("this miso is too old for the running daemon; update miso")
     );
 }
+
+#[test]
+fn the_resume_hint_names_the_command_that_reopens_the_session() {
+    let id = Uuid::new_v4();
+
+    assert_eq!(
+        resume_hint(id),
+        format!("Resume this session with:\nmiso --resume {id}")
+    );
+}

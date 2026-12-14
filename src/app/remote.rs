@@ -28,6 +28,7 @@ use crate::ui::realm::LoadWarning;
 use crate::ui::store::AgentStore;
 use crate::ui::store::agent::remote::DaemonConnection;
 use crate::ui::theme::UiTheme;
+use uuid::Uuid;
 
 /// What the daemon-build startup is given.
 pub struct ClientInputs<'a> {
@@ -141,8 +142,16 @@ impl ClientApp {
         if let Some(reason) = ended.reason() {
             eprintln!("{reason}");
         }
-        result
+        if let Some(id) = result? {
+            println!("{}", resume_hint(id));
+        }
+        Ok(())
     }
+}
+
+/// How to reopen Session `id` from the command line.
+fn resume_hint(id: Uuid) -> String {
+    format!("Resume this session with:\nmiso --resume {id}")
 }
 
 fn open_start(mode: StartupSessionMode) -> OpenStart {
