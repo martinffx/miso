@@ -219,7 +219,6 @@ fn session_saved_with_reviewing_call_recovers_as_cancelled_unanswered() {
     assert!(!recovered_json.contains("Approved"), "{recovered_json}");
 }
 
-#[cfg(feature = "daemon")]
 #[test]
 fn is_executing_counts_reviewing_as_executing_but_not_manual_or_escalated() {
     let mut session = Session::default();

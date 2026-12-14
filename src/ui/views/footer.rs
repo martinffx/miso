@@ -312,7 +312,6 @@ pub fn mode_line_armed(
         spans.push(Span::styled(" · ", theme.secondary));
         spans.push(Span::styled("auto", theme.badge_info));
     }
-    }
     Line::from(spans)
 }
 

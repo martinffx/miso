@@ -43,3 +43,9 @@ Decisions adopted by the Resolver during `/spec-loop` execution. Review each in 
 - **Answer:** Create `src/ui/realm/steps/auto_approval_tests.rs` (declared in `src/ui/realm/steps.rs`) for T9's step tests instead of appending to `src/ui/realm/steps/apply_tests.rs`. Update the mechanical `ApprovalCall` struct-literal test helpers in `src/ui/realm/interrupt/tests.rs` (`escalation_reason: None`) and `src/ui/realm/components/permission_prompt/tests.rs`.
 - **Why:** `src/ui/realm/steps/apply_tests.rs` is already 989 lines, right under the 1000-line hard limit (`scripts/check-file-size.sh`), so adding the auto-approval step tests there would break `make lint`. `ApprovalCall` gained `escalation_reason: Option<ReviewReason>` in T9, requiring the mechanical test-helper updates.
 - **Source:** Loop batch 3
+
+## Post-rebase (`3d17c2db`): Turn-less root follower updates use `restart_followers()`
+
+- **Answer:** During the rebase onto `main` (`3d17c2db`), `Update::Unlogged` (previously added in `197aa56d` to broadcast unlogged `SessionEvent`s on turnless roots) was superseded by `main`'s `76052c0f`, in which `LiveSession::append` calls `restart_followers()` on turnless durable changes so followers receive `Update::Closed` and re-attach for a fresh `Snapshot`. Keep the two turnless-root daemon server tests (`turnless_root_toggles_auto_approval_live_for_attached_followers` and `turnless_clear_with_saved_auto_approval_and_clearing_decision_model_updates_followers`) in `src/daemon/server/tests/following.rs` adapted to the `Update::Closed` + `attach_snapshot` flow.
+- **Why:** Reusing `main`'s `restart_followers()` mechanism avoids adding a second protocol `Update` variant (`Update::Unlogged`) while still preserving live coverage for `Action::SetAutoApproval` and `/config` `decision_model` clear on turnless roots.
+- **Source:** Rebase onto `main` (`3d17c2db`)

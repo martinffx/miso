@@ -296,26 +296,27 @@ mod tests {
     #[test]
     fn auto_badge_follows_the_root_sessions_auto_approval_flag() {
         let mut fixture = crate::ui::store::test_support::LiveFixture::new();
-        let (tx, _rx) = crate::ui::store::test_support::command_channel();
-        let agent = Shared::new(AgentStore::new(fixture.view.clone(), tx));
+        let agent = Shared::new(fixture.store());
         let ui = Shared::new(UiStore::default());
         let mut line = ModeLine::new(agent.clone(), ui, composer(), "code".into(), system_clock());
 
         let before = line.current_line();
         assert!(!drawn(&mut line).contains("auto"));
 
-        fixture.live.edit_for_test(|session| {
+        fixture.edit(|session| {
             crate::agent::types::apply_decider(session, |s| s.set_auto_approval(true)).unwrap();
         });
+        agent.borrow_mut().drain_inbound();
         agent.borrow_mut().pin_root();
 
         let after_on = line.current_line();
         assert!(!Arc::ptr_eq(&after_on, &before));
         assert!(drawn(&mut line).contains("auto"), "{}", drawn(&mut line));
 
-        fixture.live.edit_for_test(|session| {
+        fixture.edit(|session| {
             crate::agent::types::apply_decider(session, |s| s.set_auto_approval(false)).unwrap();
         });
+        agent.borrow_mut().drain_inbound();
         agent.borrow_mut().pin_root();
         assert!(!drawn(&mut line).contains("auto"));
     }

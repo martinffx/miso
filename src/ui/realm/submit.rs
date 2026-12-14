@@ -366,12 +366,13 @@ mod tests {
     #[test]
     fn auto_sends_negated_set_auto_approval_and_settles_the_draft() {
         let mut fixture = crate::ui::store::test_support::LiveFixture::new();
-        let (tx, mut rx) = crate::ui::store::test_support::command_channel();
+        let mut rx = fixture.receiver();
         let stores = Stores {
-            agent: Shared::new(AgentStore::new(fixture.view.clone(), tx)),
+            agent: Shared::new(fixture.store()),
             ui: Shared::default(),
             turn: Shared::default(),
             composer: Shared::new(ComposerStore::new(std::sync::Arc::default())),
+            wire: fixture.wire.clone(),
         };
         stores.composer.borrow_mut().edit("/auto", 5);
 
@@ -380,9 +381,10 @@ mod tests {
         assert!(awaiting(stores.agent.borrow().state()).is_none());
         assert_eq!(stores.composer.borrow().draft().to_string(), "");
 
-        fixture.live.edit_for_test(|session| {
+        fixture.edit(|session| {
             crate::agent::types::apply_decider(session, |s| s.set_auto_approval(true)).unwrap();
         });
+        stores.agent.borrow_mut().drain_inbound();
         stores.agent.borrow_mut().pin_root();
         stores.composer.borrow_mut().edit("/auto", 5);
 

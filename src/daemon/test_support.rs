@@ -259,21 +259,66 @@ impl Fixture {
         script: Script,
         env_locks: BTreeMap<SettingKey, EnvLock>,
     ) -> Self {
+        Self::build(script, env_locks, None, false, false).await
+    }
+
+    /// A registry seeded with saved `decision_model`, `auto_approval`, and optional local
+    /// OpenAI credentials in `auth.json` (never mutating process env).
+    pub(super) async fn with_auto_approval(
+        script: Script,
+        decision_model: Option<&str>,
+        auto_approval: bool,
+        with_credentials: bool,
+    ) -> Self {
+        Self::build(
+            script,
+            Default::default(),
+            decision_model.map(|model| model.parse().unwrap()),
+            auto_approval,
+            with_credentials,
+        )
+        .await
+    }
+
+    async fn build(
+        script: Script,
+        env_locks: BTreeMap<SettingKey, EnvLock>,
+        decision_model: Option<crate::config::ModelId>,
+        auto_approval: bool,
+        with_credentials: bool,
+    ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let model = model(script).await;
         let config_path = tmp.path().join("miso.toml");
+        let auth_path = tmp.path().join("auth.json");
+        if with_credentials {
+            let mut auth = crate::auth::AuthStore::default();
+            auth.insert(
+                crate::auth::OPENAI_OAUTH_PROVIDER,
+                crate::auth::AuthRecord::OAuth {
+                    access: SecretValue::from("access"),
+                    refresh: SecretValue::from("refresh"),
+                    expires: u64::MAX,
+                    account_id: Some("acct-test".into()),
+                },
+            );
+            auth.write_to(&auth_path).unwrap();
+        }
+        let mut config_state =
+            ConfigState::for_test_on(Config::on_openai().model, env_locks, &config_path);
+        config_state.saved = Arc::new(crate::config::SavedDefaults {
+            decision_model,
+            auto_approval,
+            ..(*config_state.saved).clone()
+        });
         let provider = Arc::new(ActiveProvider::OpenAi(
             OpenAiProvider::for_api_key_at(SecretValue::from("sk-test"), model.uri()).unwrap(),
         ));
         let host = Host::new(HostInputs {
             config: &Config::on_openai(),
             prompt_modes: PromptModeRegistry::built_in(),
-            auth_path: tmp.path().join("auth.json"),
-            config_state: ConfigState::for_test_on(
-                Config::on_openai().model,
-                env_locks,
-                &config_path,
-            ),
+            auth_path,
+            config_state,
             provider,
             models: ModelCatalog::empty(),
         });

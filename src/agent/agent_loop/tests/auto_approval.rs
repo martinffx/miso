@@ -1,8 +1,10 @@
 use super::assistant_turns;
 use super::harness::HoldTool;
+use super::harness::follower::Follower;
 use super::*;
 use crate::agent::config_owner::ConfigOwner;
-use crate::agent::live_session::{FlushHandle, SessionView, StartupSessionMode};
+use crate::agent::live_session::attach::FeedHandle;
+use crate::agent::live_session::{FlushHandle, StartupSessionMode};
 use crate::agent::protocol::{Decision, Reply};
 use crate::agent::shell_permissions::{PermissionRule, ShellPermissions};
 use crate::agent::types::{GateReview, ReviewReason, ToolItemStatus};
@@ -23,7 +25,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::oneshot;
-#[cfg(feature = "daemon")]
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -198,7 +199,8 @@ impl Provider for ScriptedCallProvider {
 pub(super) struct AutoFixture {
     _dir: tempfile::TempDir,
     store: SessionStore,
-    pub(super) view: SessionView,
+    pub(super) view: Follower,
+    pub(super) feed: FeedHandle,
     flush: FlushHandle,
     pub(super) commands: mpsc::UnboundedSender<Command>,
     run: JoinHandle<Result<Session, AgentError>>,
@@ -206,7 +208,6 @@ pub(super) struct AutoFixture {
     pub(super) auto_handle: AutoApproval<ScriptedCallProvider>,
     pub(super) main_provider: ScriptedCallProvider,
     pub(super) main_calls: mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>,
-    #[cfg(feature = "daemon")]
     seats_tx: Option<watch::Sender<usize>>,
 }
 
@@ -216,7 +217,6 @@ pub(super) struct FixtureOptions {
     pub(super) decision_model: Option<ModelId>,
     pub(super) has_credentials: bool,
     pub(super) with_rules: bool,
-    #[cfg(feature = "daemon")]
     pub(super) initial_seats: Option<usize>,
 }
 
@@ -228,7 +228,6 @@ impl Default for FixtureOptions {
             decision_model: Some(model_id("openai/gpt-6-luna")),
             has_credentials: true,
             with_rules: false,
-            #[cfg(feature = "daemon")]
             initial_seats: None,
         }
     }
@@ -243,8 +242,9 @@ impl AutoFixture {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let (mut live, view) =
-            LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let mut live = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let feed = live.feed_handle();
+        let view = Follower::attach(feed.clone());
         let mut config_state =
             ConfigState::for_test(Default::default(), &dir.path().join("miso.toml"));
         config_state.saved = Arc::new(SavedDefaults {
@@ -287,7 +287,6 @@ impl AutoFixture {
         registry.register_all(tools).unwrap();
         let (commands, cmd_rx) = mpsc::unbounded_channel();
 
-        #[cfg(feature = "daemon")]
         let (close, seats_tx) = match opts.initial_seats {
             Some(seats) => {
                 let (seats_tx, seats_rx) = watch::channel(seats);
@@ -304,7 +303,6 @@ impl AutoFixture {
             rules,
             auto_approval: Some(auto_handle.clone()),
             auto_approval_toggle: Some(toggle_tx),
-            #[cfg(feature = "daemon")]
             close,
             ..LoopWiring::default()
         };
@@ -316,6 +314,7 @@ impl AutoFixture {
             _dir: dir,
             store,
             view,
+            feed,
             flush,
             commands,
             run,
@@ -323,13 +322,12 @@ impl AutoFixture {
             auto_handle,
             main_provider,
             main_calls,
-            #[cfg(feature = "daemon")]
             seats_tx,
         }
     }
 
-    pub(super) fn request(&self, action: Action) -> oneshot::Receiver<Reply> {
-        let session_id = self.view.observe().id();
+    pub(super) fn request(&mut self, action: Action) -> oneshot::Receiver<Reply> {
+        let session_id = self.view.session().id();
         let (reply, rx) = crate::agent::protocol::ReplySender::channel();
         self.commands
             .send(Command::Request {
@@ -342,14 +340,12 @@ impl AutoFixture {
         rx
     }
 
-    pub(super) fn send(&self, action: Action) {
+    pub(super) fn send(&mut self, action: Action) {
         drop(self.request(action));
     }
 
     pub(super) async fn session_until(&mut self, pred: impl FnMut(&Session) -> bool) -> Session {
-        let held = within("published Session", self.view.wait_for(pred)).await;
-        assert!(held, "view closed before expected state");
-        self.view.observe()
+        self.view.session_until_within(TEST_TIMEOUT, pred).await
     }
 
     pub(super) async fn next_main_call(&mut self) -> mpsc::UnboundedSender<ProviderEvent> {
@@ -414,7 +410,7 @@ impl AutoFixture {
     }
 
     pub(super) async fn clear_and_wait(&mut self) -> Session {
-        let old_id = self.view.observe().id();
+        let old_id = self.view.session().id();
         self.send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text: "/clear".into(),
@@ -443,21 +439,39 @@ async fn model_approves_runs_call_records_approver_model_and_never_publishes_pro
         vec![hold.clone() as Arc<dyn Tool>],
     );
 
-    let mut observer = fx.view.clone();
+    let mut observer = fx.feed.attach(None).await.unwrap();
     let saw_prompt = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let saw_prompt_flag = Arc::clone(&saw_prompt);
     let watch_task = tokio::spawn(async move {
-        while observer
-            .wait_for(|session| {
-                if !session.awaiting_approvals().is_empty() {
-                    saw_prompt_flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                    true
-                } else {
-                    false
+        let crate::agent::live_session::attach::Start::Snapshot { seq, ref session } =
+            observer.start
+        else {
+            return;
+        };
+        let mut replica = crate::agent::replica::Replica::new(seq, (**session).clone());
+        while let Ok(Some(update)) = observer.recv().await {
+            let _ = replica.apply(&update);
+            let mut ended = false;
+            while let Some(step) =
+                futures::FutureExt::now_or_never(tokio::task::coop::unconstrained(observer.recv()))
+            {
+                match step {
+                    Ok(Some(next)) => {
+                        let _ = replica.apply(&next);
+                    }
+                    _ => {
+                        ended = true;
+                        break;
+                    }
                 }
-            })
-            .await
-        {}
+            }
+            if !replica.session().awaiting_approvals().is_empty() {
+                saw_prompt_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            if ended {
+                break;
+            }
+        }
     });
 
     fx.submit_shell("run tests", "fc1", "cargo test", true)
@@ -603,7 +617,7 @@ async fn user_approves_reviewing_call_runs_manual_and_late_ruling_drops_without_
 async fn stale_ticket_after_rereview_is_dropped_and_current_ticket_applies() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let (mut live, _view) = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let mut live = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     live.change(|draft| {
         draft.apply_decider(|s| s.set_auto_approval(true)).unwrap();
         crate::agent::live_session::add_turn(draft, "hi");
@@ -775,7 +789,6 @@ async fn interrupt_cancel_during_review_settles_cancelled_and_aborts_review() {
     fx.shutdown().await;
 }
 
-#[cfg(feature = "daemon")]
 #[tokio::test]
 async fn daemon_root_stays_open_while_reviewing_and_closes_when_escalated() {
     let hold = Arc::new(HoldTool::new("shell").approval(gated_shell_request("git push")));
@@ -833,7 +846,7 @@ async fn clear_reseeds_auto_approval_from_live_saved_defaults() {
         decision_provider,
         vec![],
     );
-    assert!(!fx.view.observe().auto_approval());
+    assert!(!fx.view.session().auto_approval());
     assert!(!fx.auto_handle.is_enabled());
 
     let next_saved = SavedDefaults {
@@ -928,6 +941,7 @@ fn host_start_root_initializes_auto_approval_and_writes_no_log_for_empty_session
             auth_path: auth,
             config_state: cfg_state,
             provider: provider.clone(),
+            models: crate::model_catalog::ModelCatalog::empty(),
         });
         let startup = crate::startup::resolve_startup(
             state_dir.clone(),

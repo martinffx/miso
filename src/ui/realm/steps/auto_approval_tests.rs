@@ -16,8 +16,8 @@ struct AutoRig {
 impl AutoRig {
     fn new() -> Self {
         let fixture = LiveFixture::new();
-        let (tx, sent) = crate::ui::store::test_support::command_channel();
-        let agent = Shared::new(AgentStore::new(fixture.view.clone(), tx));
+        let sent = fixture.receiver();
+        let agent = Shared::new(fixture.store());
         Self {
             fixture,
             agent,
@@ -29,13 +29,14 @@ impl AutoRig {
     }
 
     fn observe(&mut self) -> bool {
+        self.agent.borrow_mut().drain_inbound();
         let refocus = observe(&mut self.observed, &self.agent, &self.ui, &self.composer);
         shown_prompt(&self.agent, &self.ui);
         refocus
     }
 
     fn publish(&mut self, change: impl FnOnce(&mut Session)) -> bool {
-        self.fixture.live.edit_for_test(change);
+        self.fixture.edit(change);
         self.observe()
     }
 
