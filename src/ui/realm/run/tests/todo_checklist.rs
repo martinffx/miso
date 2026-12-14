@@ -209,3 +209,25 @@ fn todo_picker_precedence_and_resize_preserve_usable_layout() {
         }
     }
 }
+
+#[test]
+fn a_checklist_has_one_blank_row_above_it_and_one_above_the_working_verb() {
+    let mut model = todo_model();
+    let mut session = todo_session(2);
+    apply_start_assistant_turn(&mut session).unwrap();
+    apply_response_text(&mut session, "streaming").unwrap();
+    model.publish(session);
+
+    let frame = super::rendering::frame_text(&mut model);
+    let rows: Vec<&str> = frame.lines().map(str::trim_end).collect();
+    let stream = rows.iter().position(|row| row.contains("streaming"));
+    let checklist = rows.iter().position(|row| row.starts_with("Todos "));
+    let working = rows.iter().position(|row| row.contains("working"));
+    let (Some(stream), Some(checklist), Some(working)) = (stream, checklist, working) else {
+        panic!("stream, checklist and working verb all draw:\n{frame}");
+    };
+    assert_eq!(checklist, stream + 2, "{frame}");
+    assert!(rows[stream + 1].trim().is_empty(), "{frame}");
+    assert!(rows[working - 1].trim().is_empty(), "{frame}");
+    assert!(!rows[working - 2].trim().is_empty(), "{frame}");
+}
