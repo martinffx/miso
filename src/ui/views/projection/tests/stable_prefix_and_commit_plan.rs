@@ -437,7 +437,7 @@ fn nothing_after_an_open_assistant_turn_is_stable() {
 
         let committed = line_texts(&plan.newly_committed);
         assert!(
-            !committed.iter().any(|line| line.contains("!ls")),
+            !committed.iter().any(|line| line.contains("⏺ !ls")),
             "{status:?}: {committed:?}"
         );
     }
@@ -497,12 +497,17 @@ fn a_running_user_shell_call_renders_a_shell_card_with_live_output() {
     );
 
     let lines = line_texts(&rendered.to_vec());
+    // One card titled with the command, and no separate prompt line.
     assert!(
-        lines.iter().any(|line| line.contains("> !make test")),
+        lines.iter().any(|line| line.contains("⏺ !make test")),
         "{lines:?}"
     );
     assert!(
-        lines.iter().any(|line| line.contains("shell(make test)")),
+        !lines.iter().any(|line| line.contains("> !make test")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("shell(make test)")),
         "{lines:?}"
     );
     assert!(
@@ -510,6 +515,34 @@ fn a_running_user_shell_call_renders_a_shell_card_with_live_output() {
         "{lines:?}"
     );
     assert_eq!(rendered.stable_line_count, 0, "a running call is live");
+}
+
+#[test]
+fn a_user_shell_call_is_one_card_titled_with_its_command_and_carrying_its_status_and_output() {
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(user_shell_turn(
+        Uuid::new_v4(),
+        "ls",
+        UserTurnStatus::Recorded,
+        ToolItemStatus::Completed,
+    ));
+
+    let lines = line_texts(&render_session_lines(&session).to_vec());
+
+    assert_eq!(
+        lines.iter().filter(|line| line.contains("!ls")).count(),
+        1,
+        "{lines:?}"
+    );
+    assert!(lines.iter().any(|line| line.contains("⏺ !ls")), "{lines:?}");
+    assert!(
+        !lines.iter().any(|line| line.contains("> !ls")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("shell(")),
+        "{lines:?}"
+    );
 }
 
 #[test]
@@ -531,10 +564,7 @@ fn a_user_turn_hides_its_read_tool_items_but_shows_its_shell_call() {
 
     let lines = line_texts(&render_session_lines(&session).to_vec());
 
-    assert!(
-        lines.iter().any(|line| line.contains("shell(ls)")),
-        "{lines:?}"
-    );
+    assert!(lines.iter().any(|line| line.contains("⏺ !ls")), "{lines:?}");
     assert!(
         !lines.iter().any(|line| line.contains("read(")),
         "{lines:?}"
@@ -561,7 +591,11 @@ fn a_recorded_turn_and_the_content_after_it_commit_to_scrollback() {
     let plan = plan_line_commit(&rendered, 0);
     let committed = line_texts(&plan.newly_committed);
     assert!(
-        committed.iter().any(|line| line.contains("> !ls")),
+        committed.iter().any(|line| line.contains("⏺ !ls")),
+        "{committed:?}"
+    );
+    assert!(
+        !committed.iter().any(|line| line.contains("> !ls")),
         "{committed:?}"
     );
     assert!(
