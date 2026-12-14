@@ -1,4 +1,3 @@
-use super::cursor::move_cursor_by_word;
 use super::*;
 use crate::ui::realm::components::prompt::test_support::keymap_binding;
 use crate::ui::theme::default_theme;
@@ -52,7 +51,15 @@ fn paste_is_cleaned_of_terminal_escapes_and_counts_sanitized_chars() {
     let mut editor = editor();
     assert_eq!(editor.paste("\u{1b}[31mred").as_deref(), Some("red"));
     assert_eq!(editor.text(), "red");
-    assert_eq!(editor.cursor(), Some(3));
+    assert_eq!(editor.cursor(), 3);
+}
+
+#[test]
+fn paste_keeps_carriage_return_line_breaks() {
+    let mut editor = editor();
+    editor.paste("a\rb\r\nc");
+    assert_eq!(editor.text(), "a\nb\nc");
+    assert_eq!(editor.cursor(), 5);
 }
 
 #[test]
@@ -69,7 +76,6 @@ fn keys_edit_the_text_and_move_the_cursor() {
         modifiers: KeyModifiers::SHIFT,
     });
     assert_eq!(editor.text(), "one twX\no");
-    assert_eq!(editor.line_count(), 2);
 }
 
 #[test]
@@ -97,8 +103,56 @@ fn set_text_over_the_limit_can_shrink_but_not_grow() {
 }
 
 #[test]
-fn backward_word_hint_skips_trailing_whitespace() {
-    assert_eq!(move_cursor_by_word("one two ", 8, false), 4);
+fn a_word_back_skips_trailing_whitespace() {
+    let mut editor = editor();
+    editor.set_text("one two ", 8);
+    editor.edit(&EditAction::MoveWordBack);
+    assert_eq!(editor.cursor(), 4);
+    editor.edit(&EditAction::MoveWordForward);
+    assert_eq!(editor.cursor(), 8);
+}
+
+#[test]
+fn set_text_places_the_cursor_by_char_offset_across_lines() {
+    let mut editor = editor();
+    editor.set_text("ab\ncdé\nf", 5);
+    assert_eq!(editor.cursor(), 5);
+    typed(&mut editor, "X");
+    assert_eq!(editor.text(), "ab\ncdXé\nf");
+    editor.set_text("ab\ncd", 99);
+    assert_eq!(editor.cursor(), 5, "past the end lands at the end");
+    editor.set_text("ab\ncd", 2);
+    assert_eq!(editor.cursor(), 2, "the end of the first line");
+}
+
+#[test]
+fn rows_wrap_the_text_at_the_width() {
+    let mut editor = editor();
+    assert_eq!(editor.rows(10), 1, "empty text is a row");
+    editor.set_text(&"word ".repeat(10), 0);
+    assert_eq!(editor.rows(50), 1);
+    assert!(editor.rows(10) >= 5, "{}", editor.rows(10));
+    assert!(editor.rows(10) > editor.rows(20));
+    editor.set_text("one\ntwo\nthree", 0);
+    assert_eq!(editor.rows(80), 3);
+    assert!(
+        editor.rows(0) >= 3,
+        "a zero width is measured as one column"
+    );
+}
+
+#[test]
+fn the_cursor_follows_edits_and_pastes() {
+    let mut editor = editor();
+    typed(&mut editor, "abc");
+    assert_eq!(editor.cursor(), 3);
+    editor.paste("x\ny");
+    assert_eq!(editor.text(), "abcx\ny");
+    assert_eq!(editor.cursor(), 6);
+    press(&mut editor, Key::Up, KeyModifiers::NONE);
+    assert_eq!(editor.cursor(), 1, "up keeps the column");
+    press(&mut editor, Key::End, KeyModifiers::NONE);
+    assert_eq!(editor.cursor(), 4, "to the end of the line");
 }
 
 fn press(editor: &mut TextEditor, code: Key, modifiers: KeyModifiers) {

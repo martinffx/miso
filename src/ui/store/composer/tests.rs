@@ -29,19 +29,17 @@ fn accept(store: &mut ComposerStore, text: &str) {
 }
 
 #[test]
-fn edit_sets_the_draft_and_cursor_and_counts_lines() {
+fn edit_sets_the_draft_and_cursor() {
     let mut store = store();
     assert_eq!(&**store.draft(), "");
-    assert_eq!(store.line_count(), 1);
 
     store.edit("one\ntwo", 2);
 
     assert_eq!(&**store.draft(), "one\ntwo");
     assert_eq!(store.cursor(), 2);
-    assert_eq!(store.line_count(), 2);
 
     store.clear();
-    assert_eq!(store.line_count(), 1);
+    assert_eq!(&**store.draft(), "");
 }
 
 #[test]

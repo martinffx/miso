@@ -109,7 +109,7 @@ fn multi_item_user_turns_render_in_submission_order() {
 
     assert_eq!(
         line_texts(&rendered.to_vec()),
-        ["> first", "> ", "> second", "> ", "> third"]
+        ["> first", "  ", "  second", "  ", "  third"]
     );
     assert_eq!(rendered.stable_line_count, 5);
 }
@@ -338,8 +338,8 @@ fn multi_item_pending_user_turns_after_streaming_tail_remain_visible_but_uncommi
             "  partial",
             "",
             "> follow up",
-            "> ",
-            "> with detail",
+            "  ",
+            "  with detail",
         ]
     );
     assert_eq!(rendered.stable_line_count, 3);

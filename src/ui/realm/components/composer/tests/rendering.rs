@@ -1,22 +1,70 @@
 use super::*;
 
 #[test]
-fn textarea_has_no_status_bar() {
-    let composer = Composer::detached();
-
-    assert!(
-        composer
-            .query(Attribute::Custom(tui_realm_textarea::TEXTAREA_STATUS_FMT))
-            .is_none()
-    );
-}
-
-#[test]
 fn it_measures_the_lines_of_the_draft() {
     let mut composer = Composer::detached();
     assert_eq!(composer.desired_height(80), 1, "an empty draft is a line");
     load(&mut composer, "one\ntwo\nthree");
     assert_eq!(composer.desired_height(80), 3);
+}
+
+const LONG_DRAFT: &str = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima";
+
+#[test]
+fn a_long_draft_measures_more_rows_at_a_narrower_width() {
+    let mut composer = Composer::detached();
+    load(&mut composer, LONG_DRAFT);
+    assert_eq!(composer.desired_height(80), 1, "it fits a wide Composer");
+    let narrow = composer.desired_height(32);
+    let narrower = composer.desired_height(17);
+    assert!(narrow > 1, "wraps at 32 columns: {narrow}");
+    assert!(
+        narrower > narrow,
+        "wraps further at 17: {narrower} vs {narrow}"
+    );
+}
+
+#[test]
+fn a_long_draft_draws_over_several_rows_with_no_sideways_scroll() {
+    let mut composer = Composer::detached();
+    load(&mut composer, LONG_DRAFT);
+    let width = 22;
+    let height = composer.desired_height(width) + 2;
+    assert!(height > 3);
+
+    let buffer = render_composer_buffer(&mut composer, width, height);
+
+    let shown = (1..height - 1)
+        .map(|row| {
+            let line = buffer_row_string(&buffer, row);
+            line.chars().skip(2).collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        buffer_row_string(&buffer, 1).starts_with("> alpha"),
+        "{shown:?}"
+    );
+    assert_eq!(
+        shown
+            .iter()
+            .map(|row| row.trim())
+            .collect::<Vec<_>>()
+            .join(" "),
+        LONG_DRAFT,
+        "every word is drawn once, in order: {shown:?}"
+    );
+}
+
+#[test]
+fn drawing_a_wrapped_draft_twice_gives_the_same_buffer() {
+    let mut composer = Composer::detached();
+    load(&mut composer, LONG_DRAFT);
+    let height = composer.desired_height(22) + 2;
+
+    let first = render_composer_buffer(&mut composer, 22, height);
+    let second = render_composer_buffer(&mut composer, 22, height);
+
+    assert_eq!(first, second);
 }
 
 #[test]
@@ -135,4 +183,15 @@ fn multiline_composer_renders_first_line_prompt_and_indented_continuations() {
     assert_eq!(buffer_row_string(&buffer, 2), "  asdad       ");
     assert_eq!(buffer_row_string(&buffer, 3), "  qsdafasdgd  ");
     assert_eq!(buffer_row_string(&buffer, 4), "──────────────");
+}
+
+#[test]
+fn every_line_of_the_draft_is_drawn_in_one_style() {
+    let mut composer = Composer::detached();
+    load(&mut composer, "one\ntwo");
+
+    let buffer = render_composer_buffer(&mut composer, 20, 4);
+
+    // Row 1 is "> one", row 2 is "  two" with the cursor after it.
+    assert_eq!(buffer[(2, 1)].style(), buffer[(2, 2)].style());
 }

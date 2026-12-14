@@ -20,7 +20,7 @@ use crate::ui::store::ui::{
 use crate::ui::store::ui::{Pending, PickerKind};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::sync::Arc;
-use tuirealm::command::{Cmd, CmdResult};
+use tuirealm::command::{Cmd, CmdResult, Direction};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::NoUserEvent;
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers};
@@ -210,9 +210,7 @@ impl Composer {
     /// Tells the store the editor's text and cursor, as after a keystroke.
     fn dispatch_edit(&mut self) {
         let text = self.editor.text();
-        // The editor loses its cursor after Up/Down in multi-line text; end of
-        // text is the fallback the pickers and history can live with.
-        let cursor = self.editor.cursor().unwrap_or_else(|| text.chars().count());
+        let cursor = self.editor.cursor();
         let mut store = self.store.borrow_mut();
         store.edit(&text, cursor);
         self.synced = store.draft().clone();
@@ -340,21 +338,21 @@ impl Composer {
         }
     }
 
-    /// The history step for a key that moves the cursor up or down off the draft's edge.
-    fn history_step(&self, key: &KeyEvent) -> Option<HistoryStep> {
+    /// The cursor move and history step for a key that moves the cursor up or down: the history
+    /// step is taken when the move leaves the cursor where it was.
+    fn history_step(&self, key: &KeyEvent) -> Option<(Direction, HistoryStep)> {
         // Only a chord bound directly recalls history; a modified arrow that falls back moves
         // the cursor but does not.
         match self.keymap().resolve_exact(&[], Chord::from(key)) {
-            Resolution::Bound(KeyAction::Edit(EditCommand::CursorUp)) => self
-                .editor
-                .is_at_vertical_edge(-1)
-                .then_some(HistoryStep::Older),
-            Resolution::Bound(KeyAction::Edit(EditCommand::CursorDown)) => self
-                .editor
-                .is_at_vertical_edge(1)
-                .then_some(HistoryStep::Newer {
+            Resolution::Bound(KeyAction::Edit(EditCommand::CursorUp)) => {
+                Some((Direction::Up, HistoryStep::Older))
+            }
+            Resolution::Bound(KeyAction::Edit(EditCommand::CursorDown)) => Some((
+                Direction::Down,
+                HistoryStep::Newer {
                     views_agent: key.code == Key::Down && key.modifiers.is_empty(),
-                }),
+                },
+            )),
             _ => None,
         }
     }
@@ -421,9 +419,11 @@ impl Composer {
 }
 
 impl Measure for Composer {
-    /// Lines in the draft, never fewer than one; the layout adds the border.
-    fn desired_height(&mut self, _width: u16) -> u16 {
-        u16::try_from(self.store.borrow().line_count()).unwrap_or(u16::MAX)
+    /// Rows the draft takes wrapped at `width` less the `> ` gutter, never fewer than one; the
+    /// layout adds the border.
+    fn desired_height(&mut self, width: u16) -> u16 {
+        self.resync();
+        self.editor.rows(width.saturating_sub(2))
     }
 }
 
@@ -564,8 +564,13 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             self.clear_pending();
             return None;
         }
-        if !continuing && let Some(step) = self.history_step(key) {
-            self.recall(step);
+        if !continuing && let Some((direction, step)) = self.history_step(key) {
+            // The cursor steps through the draft's rows first; at an edge it stays and history
+            // is recalled.
+            match self.editor.edit(&EditAction::Move(direction)) {
+                CmdResult::NoChange => self.recall(step),
+                moved => self.edited(moved),
+            }
             return None;
         }
         let resolution = self.resolve(chords, key);
