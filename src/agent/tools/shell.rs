@@ -11,8 +11,7 @@ use crate::agent::shell::{
 use crate::agent::shell::{parse_shell_input, shell_tool_definition};
 use crate::agent::shell_permissions::{ShellPermissions, Verdict};
 use crate::agent::tools::sandbox::launch::ShellSandbox;
-use crate::agent::tools::sandbox::plan::{CallPlan, Gate, Run};
-use crate::config::SandboxMode;
+use crate::agent::tools::sandbox::plan::{ActiveMode, CallPlan, Gate, Run};
 use crate::config::ToolLimits;
 use crate::tool::context::ToolOrigin;
 use crate::tool::{
@@ -155,12 +154,12 @@ impl ShellTool {
 
 /// The definition's approval sentence, made true for the Sandbox Mode (none when no Sandbox is
 /// active).
-fn describe_approval(description: &str, mode: Option<SandboxMode>) -> String {
+fn describe_approval(description: &str, mode: Option<ActiveMode>) -> String {
     const RULES_SENTENCE: &str = "Commands not covered by a permission rule require user approval.";
     let replacement = match mode {
         None => return description.to_owned(),
-        Some(SandboxMode::On) => "Sandboxed commands run without user approval.",
-        Some(SandboxMode::Prompt | SandboxMode::Off) => {
+        Some(ActiveMode::On) => "Sandboxed commands run without user approval.",
+        Some(ActiveMode::Prompt) => {
             "Commands not covered by a permission rule require user approval, then run sandboxed."
         }
     };

@@ -19,7 +19,7 @@ fn policy() -> SandboxPolicy {
 
 fn active(availability: Availability) -> ShellSandbox {
     ShellSandbox::Active {
-        mode: SandboxMode::On,
+        mode: ActiveMode::On,
         availability,
         policy: policy(),
     }
@@ -95,7 +95,7 @@ fn a_non_utf8_path_fails_the_seatbelt_call_instead_of_running_it_unsandboxed() {
     use std::os::unix::ffi::OsStrExt;
     let bad = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b"/work/\xff"));
     let sandbox = ShellSandbox::Active {
-        mode: SandboxMode::On,
+        mode: ActiveMode::On,
         availability: Availability::Seatbelt,
         policy: SandboxPolicy::for_test("/work", &["/work"], &[], &[], &[], None)
             .with_write_root_for_test(bad),
@@ -124,5 +124,5 @@ fn only_an_active_backend_builds_a_policy() {
     );
     let sandbox =
         ShellSandbox::new(SandboxMode::Prompt, Availability::Seatbelt, || Ok(policy())).unwrap();
-    assert_eq!(sandbox.active_mode(), Some(SandboxMode::Prompt));
+    assert_eq!(sandbox.active_mode(), Some(ActiveMode::Prompt));
 }

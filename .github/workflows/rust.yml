@@ -26,7 +26,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bubblewrap
           # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # The sysctl may not exist; MISO_REQUIRE_SANDBOX still fails the job if bwrap can't run.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Run tests
         env:

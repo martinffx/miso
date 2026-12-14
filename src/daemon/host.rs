@@ -46,16 +46,22 @@ pub(crate) struct HostInputs<'a> {
     pub models: ModelCatalog,
 }
 
-/// What a Client is told about the Sandbox of a daemon running `mode`. `availability` is the
-/// probe, run only when the mode asks for a Sandbox.
-fn sandbox_status(mode: SandboxMode, availability: impl FnOnce() -> Availability) -> SandboxStatus {
+/// What a Client is told about the Sandbox of a daemon running `mode`. `availability` is what the
+/// probe found so far, read only when the mode asks for a Sandbox. `None` means no root has
+/// probed yet, so every live root runs as in `off`; `catalogs` runs on the async runtime and
+/// must not probe.
+fn sandbox_status(
+    mode: SandboxMode,
+    availability: impl FnOnce() -> Option<Availability>,
+) -> SandboxStatus {
     if mode == SandboxMode::Off {
         return SandboxStatus::Off;
     }
     let backend = match availability() {
-        Availability::Seatbelt => SandboxBackend::Seatbelt,
-        Availability::Bubblewrap(_) => SandboxBackend::Bubblewrap,
-        Availability::Unavailable(reason) => return SandboxStatus::Unavailable(reason),
+        None => return SandboxStatus::Off,
+        Some(Availability::Seatbelt) => SandboxBackend::Seatbelt,
+        Some(Availability::Bubblewrap(_)) => SandboxBackend::Bubblewrap,
+        Some(Availability::Unavailable(reason)) => return SandboxStatus::Unavailable(reason),
     };
     match mode {
         SandboxMode::Prompt => SandboxStatus::Prompt(backend),
@@ -120,7 +126,7 @@ impl Host {
                 read_roots,
             ),
             model: state.effective_model(),
-            sandbox: sandbox_status(state.saved.sandbox_mode, probe::availability),
+            sandbox: sandbox_status(state.saved.sandbox_mode, probe::cached_availability),
         }
     }
 

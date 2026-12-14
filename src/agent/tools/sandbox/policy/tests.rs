@@ -1,9 +1,9 @@
 use super::*;
 use tempfile::TempDir;
 
-/// A canonical temp dir, so expected paths match the policy's canonical output.
+/// A canonical dir outside the system temp dirs, so expected paths match the policy's output.
 fn canonical_dir() -> (TempDir, PathBuf) {
-    let tmp = TempDir::new().unwrap();
+    let tmp = crate::agent::tools::sandbox::target_dir();
     let path = tmp.path().canonicalize().unwrap();
     (tmp, path)
 }

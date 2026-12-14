@@ -12,16 +12,24 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Set to `1` in the daemon's environment to make a missing backend a startup error.
 pub(crate) const REQUIRE_SANDBOX_VAR: &str = "MISO_REQUIRE_SANDBOX";
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+static PROBED: OnceLock<Availability> = OnceLock::new();
 
 /// The backend that works here, probed once per process by running its real argv with `true`.
+/// The first call spawns a process, so never call it from an async runtime thread.
 pub(crate) fn availability() -> Availability {
-    static PROBED: OnceLock<Availability> = OnceLock::new();
     PROBED.get_or_init(detect).clone()
+}
+
+/// What the probe found, if it has run; never probes.
+pub(crate) fn cached_availability() -> Option<Availability> {
+    PROBED.get().cloned()
 }
 
 #[cfg(target_os = "macos")]
@@ -67,22 +75,49 @@ fn probe_with(build: impl FnOnce(&SandboxPolicy) -> Result<Argv, String>) -> Res
         &root.path().join("auth.json"),
     )
     .map_err(|error| format!("policy: {error}"))?;
-    run_probe(&build(&policy)?)
+    run_probe(&build(&policy)?, PROBE_TIMEOUT)
 }
 
-/// Runs `argv` once; a failure is its exit status and stderr.
-fn run_probe(argv: &Argv) -> Result<(), String> {
-    let output = std::process::Command::new(&argv.program)
+/// Runs `argv` once, killing it after `timeout`; a failure is its exit status and stderr.
+fn run_probe(argv: &Argv, timeout: Duration) -> Result<(), String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let name = argv.program.to_string_lossy();
+    let mut child = std::process::Command::new(&argv.program)
         .args(&argv.args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|error| format!("{}: {error}", argv.program.to_string_lossy()))?;
-    if output.status.success() {
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("{name}: {error}"))?;
+    // Drain stderr while waiting so a chatty probe cannot block on a full pipe.
+    let mut pipe = child.stderr.take().ok_or("probe has no stderr")?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        bytes
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                // The reader is left to finish on its own: a grandchild may hold the pipe.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("probe timed out".into());
+            }
+            Err(error) => return Err(format!("{name}: {error}")),
+        }
+    };
+    if status.success() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = reader.join().unwrap_or_default();
+    let stderr = String::from_utf8_lossy(&stderr);
     let stderr: String = stderr.trim().chars().take(300).collect();
-    Err(format!("probe exited with {}: {stderr}", output.status))
+    Err(format!("probe exited with {status}: {stderr}"))
 }
 
 /// The absolute path of the executable `name` in `path` (a PATH value), as the first match.

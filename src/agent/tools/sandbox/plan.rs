@@ -1,20 +1,28 @@
 //! The call plan: what a Shell Call needs before it runs and where it runs, decided from the
-//! Sandbox Mode, the backend's availability, the call's containment and the Permission Rules'
-//! verdict. Pure.
+//! active Sandbox (if any), the call's containment and the Permission Rules' verdict. Pure.
 
 use crate::agent::shell::{Containment, Justification, ShellErrorCode, ShellParseError};
 use crate::agent::shell_permissions::Verdict;
-use crate::config::SandboxMode;
 use std::path::PathBuf;
 
 /// Which backend can sandbox a call here, found once by probing it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Availability {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Seatbelt,
     /// The absolute path of the `bwrap` the probe ran; the spawn runs the same one.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Bubblewrap(PathBuf),
     Unavailable(String),
+}
+
+/// The modes that sandbox calls: `Off` and a missing backend have no active Sandbox at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActiveMode {
+    /// Sandboxed without a prompt.
+    On,
+    /// Gated by the rules, then sandboxed.
+    Prompt,
 }
 
 /// Where a call runs. The spawn turns it into a command line.
@@ -41,28 +49,29 @@ pub(crate) struct CallPlan {
     pub(crate) run: Run,
 }
 
-/// Plans one Shell Call. An Unsandboxed Request is an error while no Sandbox is active, because
-/// the model is only told about `unsandboxed` when one is.
+/// Plans one Shell Call; `active` is `None` while no Sandbox is active (mode `off`, or no
+/// backend). An Unsandboxed Request is an error then, because the model is only told about
+/// `unsandboxed` when a Sandbox is active.
 pub(crate) fn plan_call(
-    mode: SandboxMode,
-    availability: &Availability,
+    active: Option<ActiveMode>,
     containment: &Containment,
     verdict: Verdict,
 ) -> Result<CallPlan, ShellParseError> {
-    let active = mode != SandboxMode::Off && !matches!(availability, Availability::Unavailable(_));
     let (gate, run) = match (containment, active) {
-        (Containment::Unsandboxed(reason), true) => {
+        (Containment::Unsandboxed(reason), Some(_)) => {
             (Gate::UserOnly(reason.clone()), Run::Unsandboxed)
         }
-        (Containment::Unsandboxed(_), false) => {
+        (Containment::Unsandboxed(_), None) => {
             return Err(ShellParseError {
                 code: ShellErrorCode::InvalidArguments,
                 message: "unsandboxed is only accepted while a sandbox is active".into(),
             });
         }
-        (Containment::Sandboxed, true) if mode == SandboxMode::On => (Gate::Open, Run::Sandboxed),
-        (Containment::Sandboxed, true) => (Gate::Rules(verdict), Run::Sandboxed),
-        (Containment::Sandboxed, false) => (Gate::Rules(verdict), Run::Unsandboxed),
+        (Containment::Sandboxed, Some(ActiveMode::On)) => (Gate::Open, Run::Sandboxed),
+        (Containment::Sandboxed, Some(ActiveMode::Prompt)) => {
+            (Gate::Rules(verdict), Run::Sandboxed)
+        }
+        (Containment::Sandboxed, None) => (Gate::Rules(verdict), Run::Unsandboxed),
     };
     Ok(CallPlan { gate, run })
 }

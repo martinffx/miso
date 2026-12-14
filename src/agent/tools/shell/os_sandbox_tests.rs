@@ -3,26 +3,25 @@
 
 use super::*;
 use crate::agent::tools::sandbox::probe;
+use crate::config::SandboxMode;
 use crate::project::{ClientEnv, test_git};
-use std::path::Path;
 
 fn enabled() -> bool {
-    std::env::var_os(probe::REQUIRE_SANDBOX_VAR).is_some_and(|value| value == "1")
+    let enabled = std::env::var_os(probe::REQUIRE_SANDBOX_VAR).is_some_and(|value| value == "1");
+    if !enabled {
+        eprintln!("skipped: the OS sandbox tests need MISO_REQUIRE_SANDBOX=1");
+    }
+    enabled
 }
 
-/// A canonical temp dir under `target/`, outside every temp write root.
-fn target_dir() -> tempfile::TempDir {
-    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
-    std::fs::create_dir_all(&target).unwrap();
-    tempfile::tempdir_in(target).unwrap()
-}
+use crate::agent::tools::sandbox::target_dir;
 
 struct Rig {
     _home_dir: tempfile::TempDir,
     home: PathBuf,
     root: PathBuf,
     env: ClientEnv,
-    tool: ShellTool,
+    sandbox: Arc<ShellSandbox>,
 }
 
 impl Rig {
@@ -33,6 +32,7 @@ impl Rig {
         std::fs::write(home.join(".netrc"), "machine x password y").unwrap();
         std::fs::create_dir(home.join(".ssh")).unwrap();
         std::fs::write(home.join(".ssh/id"), "key").unwrap();
+        std::fs::write(home.join("plain.txt"), "plain text").unwrap();
         let root = root.unwrap_or_else(|| {
             let root = home.join("work");
             std::fs::create_dir(&root).unwrap();
@@ -50,20 +50,12 @@ impl Rig {
             probe::shell_sandbox(SandboxMode::On, &root, &env, &home.join("miso/auth.json"))
                 .expect("the sandbox backend works (MISO_REQUIRE_SANDBOX=1)");
         assert!(sandbox.active_mode().is_some());
-        let tool = ShellTool::with_sandbox(
-            root.clone(),
-            "/bin/sh".into(),
-            env.clone(),
-            &ToolLimits::default(),
-            ShellPermissions::prompt_always(),
-            Arc::new(sandbox),
-        );
         Self {
             _home_dir: home_dir,
             home,
             root,
             env,
-            tool,
+            sandbox: Arc::new(sandbox),
         }
     }
 
@@ -76,7 +68,7 @@ impl Rig {
             self.env.clone(),
             &ToolLimits::default(),
             ShellPermissions::prompt_always(),
-            Arc::clone(&self.tool.sandbox),
+            Arc::clone(&self.sandbox),
         );
         let arguments = json!({"command": command, "timeout_ms": 60000});
         let task = tokio::spawn(async move { tool.execute(arguments, context).await });
@@ -129,8 +121,12 @@ async fn credential_files_and_env_vars_are_hidden() {
         return;
     }
     let rig = Rig::new(None, &[]);
-    assert_ne!(rig.run("cat \"$HOME/.netrc\"").await.0, 0);
-    assert_ne!(rig.run("ls \"$HOME/.ssh\"").await.0, 0);
+    // bwrap masks a directory with an empty tmpfs, so assert on content, not exit codes.
+    let (_, out, _) = rig.run("cat \"$HOME/.netrc\"").await;
+    assert!(!out.contains("machine x password y"), "{out}");
+    assert_ne!(rig.run("test -e \"$HOME/.ssh/id\"").await.0, 0);
+    let (code, out, err) = rig.run("cat \"$HOME/plain.txt\"").await;
+    assert_eq!((code, out.as_str()), (0, "plain text"), "{err}");
     let (_, out, _) = rig.run("printenv FOO_TOKEN; printenv KEEP_ME").await;
     assert_eq!(out.trim(), "kept");
 }
