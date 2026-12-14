@@ -1,0 +1,123 @@
+//! The Seatbelt backend: a policy and a command become a `sandbox-exec` argv. Pure.
+//!
+//! The profile is deny-by-default; the allow-list comes from the T0 spike in the
+//! shell sandbox design.
+
+use super::Argv;
+use super::policy::{SandboxPolicy, SecretKind};
+use std::ffi::OsStr;
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+
+const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+
+/// SBPL strings are UTF-8; a path that is not cannot be written into a profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NonUtf8Path(pub(crate) PathBuf);
+
+/// `sandbox-exec -p <profile> shell -c cmd`.
+pub(crate) fn argv(
+    policy: &SandboxPolicy,
+    shell: &OsStr,
+    cmd: &OsStr,
+) -> Result<Argv, NonUtf8Path> {
+    Ok(Argv {
+        program: SANDBOX_EXEC.into(),
+        args: vec![
+            "-p".into(),
+            profile_for(policy)?.into(),
+            shell.to_owned(),
+            "-c".into(),
+            cmd.to_owned(),
+        ],
+    })
+}
+
+/// The SBPL profile for `policy`.
+fn profile_for(policy: &SandboxPolicy) -> Result<String, NonUtf8Path> {
+    let mut out = String::from(
+        r#"(version 1)
+(deny default)
+(allow process-exec process-fork)
+(allow signal (target same-sandbox))
+(allow sysctl-read)
+(allow file-read*)
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
+(allow file-write*
+  "#,
+    );
+    let subpaths = filters("subpath", policy.write_roots())?;
+    let literals = filters("literal", policy.write_files())?;
+    out.push_str(&subpaths.join(" "));
+    out.push_str("\n  ");
+    if !literals.is_empty() {
+        out.push_str(&literals.join(" "));
+        out.push_str("\n  ");
+    }
+    out.push_str(
+        r#"(literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/zero")
+  (regex #"^/dev/fd/"))
+(allow network-bind network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))
+"#,
+    );
+
+    // One unix-socket filter per path: two subpaths in one filter only honour the first.
+    for (rule, side) in [("network-bind", "local"), ("network-outbound", "remote")] {
+        for root in policy.socket_roots() {
+            let path = quoted(root)?;
+            let _ = writeln!(out, "(allow {rule} ({side} unix-socket (subpath {path})))");
+        }
+    }
+
+    if !policy.secrets().is_empty() {
+        let denied = policy
+            .secrets()
+            .iter()
+            .map(|secret| {
+                let kind = match secret.kind {
+                    SecretKind::Dir => "subpath",
+                    SecretKind::File => "literal",
+                };
+                Ok(format!("({kind} {})", quoted(&secret.path)?))
+            })
+            .collect::<Result<Vec<_>, NonUtf8Path>>()?;
+        let _ = writeln!(out, "(deny file-read* file-write*\n  {})", denied.join(" "));
+    }
+
+    // Fixed and last: on older macOS the ssh-agent listener sits under /private/tmp.
+    out.push_str(
+        r#"(deny network-outbound (remote unix-socket (regex #"^/private/tmp/com\.apple\.launchd\.")))
+"#,
+    );
+    Ok(out)
+}
+
+fn filters(kind: &str, paths: &[PathBuf]) -> Result<Vec<String>, NonUtf8Path> {
+    paths
+        .iter()
+        .map(|path| Ok(format!("({kind} {})", quoted(path)?)))
+        .collect()
+}
+
+/// A path as an SBPL double-quoted string.
+fn quoted(path: &Path) -> Result<String, NonUtf8Path> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| NonUtf8Path(path.to_path_buf()))?;
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests;

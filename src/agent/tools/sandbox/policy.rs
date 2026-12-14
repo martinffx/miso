@@ -107,6 +107,40 @@ impl SandboxPolicy {
         })
     }
 
+    /// A policy from explicit fields, so backend goldens need no real HOME.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        root: &str,
+        write_roots: &[&str],
+        write_files: &[&str],
+        socket_roots: &[&str],
+        secrets: &[(&str, SecretKind)],
+        runtime_dir: Option<&str>,
+    ) -> Self {
+        let paths = |paths: &[&str]| paths.iter().map(PathBuf::from).collect();
+        Self {
+            root: root.into(),
+            write_roots: paths(write_roots),
+            write_files: paths(write_files),
+            socket_roots: paths(socket_roots),
+            secrets: secrets
+                .iter()
+                .map(|(path, kind)| Secret {
+                    path: path.into(),
+                    kind: *kind,
+                })
+                .collect(),
+            runtime_dir: runtime_dir.map(PathBuf::from),
+        }
+    }
+
+    /// `self` with one more write root, for paths `for_test` can't spell.
+    #[cfg(test)]
+    pub(crate) fn with_write_root_for_test(mut self, path: PathBuf) -> Self {
+        self.write_roots.push(path);
+        self
+    }
+
     /// The canonical Workspace Root.
     pub(crate) fn root(&self) -> &Path {
         &self.root
