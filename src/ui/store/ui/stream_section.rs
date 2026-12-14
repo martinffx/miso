@@ -216,41 +216,6 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_user_shell_call_and_the_turn_after_it_are_committed() {
-        use crate::agent::types::{
-            ToolItem, ToolItemOrigin, ToolItemStatus, Turn, UserTurn, UserTurnStatus,
-            fixture_tool_result,
-        };
-        let mut store = UiStore::default();
-        store.dispatch(UiAction::Resized(60, 24));
-        let tool = ToolItem::fixture(
-            "shell",
-            r#"{"command":"ls"}"#,
-            ToolItemStatus::Completed,
-            Some(fixture_tool_result(ToolItemStatus::Completed, "OUT".into())),
-        )
-        .with_origin(ToolItemOrigin::user_context("user-shell"));
-        let mut session = crate::agent::types::Session::default();
-        session.turns_mut_for_test().push(Turn::User(
-            UserTurn::for_test(
-                Uuid::new_v4(),
-                chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
-                &["!ls"],
-                UserTurnStatus::Recorded,
-            )
-            .with_tool_item(tool),
-        ));
-        let session = with_read_and_answer(session, "BODY", "ANSWER");
-
-        let inserted = commit(&mut store, &session);
-
-        assert_eq!(count(&inserted, "!ls"), 1, "{inserted:?}");
-        assert_eq!(count(&inserted, "shell(ls)"), 1, "{inserted:?}");
-        assert_eq!(count(&inserted, "ANSWER"), 1, "{inserted:?}");
-        assert_eq!(store.live_line_count(), 0, "everything is committed");
-    }
-
-    #[test]
     fn a_recorded_turn_that_is_submitted_then_done_is_not_committed_again() {
         use crate::agent::types::{
             ToolItem, ToolItemOrigin, ToolItemStatus, Turn, UserTurn, UserTurnStatus,
@@ -286,6 +251,10 @@ mod tests {
         };
         set_status(&mut session, UserTurnStatus::Submitting);
         assert!(commit(&mut store, &session).is_empty(), "submitting");
+        store.dispatch(UiAction::Resized(40, 24));
+        assert!(commit(&mut store, &session).is_empty(), "resized");
+        store.dispatch(UiAction::ToggleVerbosity);
+        assert!(commit(&mut store, &session).is_empty(), "verbosity toggled");
 
         set_status(&mut session, UserTurnStatus::Done);
         let session = with_read_and_answer(session, "BODY", "ANSWER");

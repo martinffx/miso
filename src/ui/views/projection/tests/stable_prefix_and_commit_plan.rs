@@ -414,6 +414,35 @@ fn later_assistant_deltas_stay_above_later_pending_user_turns() {
     );
 }
 
+#[test]
+fn nothing_after_an_open_assistant_turn_is_stable() {
+    for status in [TurnStatus::Streaming, TurnStatus::AwaitingToolResponse] {
+        let mut session = Session::default();
+        session
+            .turns_mut_for_test()
+            .push(user_turn(Uuid::new_v4(), "first"));
+        session.turns_mut_for_test().push(assistant_turn_with_items(
+            status,
+            vec![thinking_item("pondered", ReasoningItemStatus::Completed)],
+        ));
+        session.turns_mut_for_test().push(user_shell_turn(
+            Uuid::new_v4(),
+            "ls",
+            UserTurnStatus::Recorded,
+            ToolItemStatus::Completed,
+        ));
+
+        let rendered = render_session_lines(&session);
+        let plan = plan_line_commit(&rendered, 0);
+
+        let committed = line_texts(&plan.newly_committed);
+        assert!(
+            !committed.iter().any(|line| line.contains("!ls")),
+            "{status:?}: {committed:?}"
+        );
+    }
+}
+
 /// A User Turn holding one user-context `shell` call, as `SubmitShell` records it.
 fn user_shell_turn(
     tool_id: Uuid,

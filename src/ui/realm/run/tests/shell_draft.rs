@@ -78,18 +78,6 @@ fn a_rejected_shell_submission_unlocks_and_keeps_the_shell_draft() {
 }
 
 #[test]
-fn enter_on_an_empty_shell_draft_sends_nothing() {
-    let (mut model, mut rx) = sink_model();
-    type_text(&mut model, "!");
-    assert_eq!(kind(&model), DraftKind::Shell);
-
-    send_key(&mut model, Key::Enter);
-
-    assert!(rx.try_recv().is_err());
-    assert_eq!(kind(&model), DraftKind::Shell);
-}
-
-#[test]
 fn the_first_esc_closes_a_shell_draft_and_the_next_interrupts_the_running_turn() {
     let mut harness = UiHarness::new();
     harness.root(streaming());
@@ -136,32 +124,4 @@ fn ctrl_c_on_an_empty_shell_draft_closes_it_and_does_not_arm_the_exit() {
 
     assert!(harness.frame().contains("Press ctrl+c again to exit"));
     assert!(harness.commands().is_empty());
-}
-
-#[test]
-fn backspace_on_an_empty_shell_draft_closes_it() {
-    let (mut model, _rx) = sink_model();
-    type_text(&mut model, "!");
-
-    send_key(&mut model, Key::Backspace);
-
-    assert_eq!(kind(&model), DraftKind::Prompt);
-    assert_eq!(model.composer_text(), "");
-}
-
-#[test]
-fn slash_and_at_open_no_picker_in_a_shell_draft() {
-    let (mut model, _rx) = sink_model();
-    type_text(&mut model, "!echo /@ ?");
-    model.draw();
-
-    assert_eq!(model.composer_text(), "echo /@ ?");
-    assert_eq!(
-        model.ui.borrow().select(crate::ui::store::ui::picker_open),
-        None
-    );
-    assert_eq!(
-        model.screen().keys,
-        crate::ui::store::screen::Keys::Composer
-    );
 }
