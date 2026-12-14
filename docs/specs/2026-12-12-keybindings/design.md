@@ -239,10 +239,14 @@ No protocol, Agent or provider changes. The contract is the `[keybinds]` config 
 ```toml
 [keybinds]
 leader = "ctrl+x"
-"command.model" = "<leader>m,ctrl+o"   # alternatives: comma-separated
-"command.theme" = "<leader>t y"        # sequence: space-separated, at most leader + 3
-"composer.cycle_mode" = "none"         # "none" or "" unbinds
+command.model = "<leader>m,ctrl+o"   # alternatives: comma-separated
+command.theme = "<leader>t y"        # sequence: space-separated, at most leader + 3
+composer.cycle_mode = "none"         # "none" or "" unbinds
 ```
+
+- Action IDs are dotted, which TOML reads as nested tables. Exactly one level of sub-table is
+  flattened into `group.name`, so `command.model`, `"command.model"` and a `[keybinds.command]`
+  section are the same entry; setting one action in two forms is `command.model set twice`.
 
 - chord = `(ctrl|alt|shift)+…key`. The keys are `a`–`z`, `0`–`9`, any single punctuation char,
   `comma`, `space`, `enter`, `esc`, `tab`, `backspace`, `delete`, `up`, `down`, `left`, `right`,
@@ -256,7 +260,7 @@ leader = "ctrl+x"
   ID; unknown key (`keybinds."command.model": unknown key "ctl+m"`); `shift+` on a character
   (`"shift+m": shift cannot modify a character; use the character`); `esc cancels a sequence`;
   `"ctrl+x" is the leader`; sequence too long; between two user entries only, `"ctrl+o" bound
-  to both command.model and command.mode` and `"alt+n" is a prefix of "alt+n y"`; `<leader>` used while leader is "none"; `editor.* takes single keys`.
+  to both command.model and command.mode` and `"alt+n" (command.model) is a prefix of "alt+n y" (command.theme)`; `<leader>` used while leader is "none"; `editor.*`, `composer.newline`, `composer.interrupt` and `composer.cancel` take single keys.
 
 ### Defaults
 

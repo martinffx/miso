@@ -95,8 +95,15 @@ impl Chord {
     }
 
     /// The chord a modified press falls back to when it has no binding of its own: the bare
-    /// key. `None` for a bare key, and for keys that never fall back (Enter, characters, ...).
+    /// key, or `alt+backspace` for Backspace held with Alt and other modifiers. `None` for a
+    /// bare key, and for keys that never fall back (Enter, characters, ...).
     pub fn fallback(self) -> Option<Chord> {
+        if self.key == Key::Backspace
+            && self.modifiers.contains(KeyModifiers::ALT)
+            && self.modifiers != KeyModifiers::ALT
+        {
+            return Some(Self::new(Key::Backspace, KeyModifiers::ALT));
+        }
         let falls_back = matches!(
             self.key,
             Key::Left
@@ -107,6 +114,7 @@ impl Chord {
                 | Key::End
                 | Key::Delete
                 | Key::Tab
+                | Key::BackTab
                 | Key::Esc
         );
         (falls_back && !self.modifiers.is_empty()).then(|| Self::new(self.key, KeyModifiers::NONE))
@@ -354,6 +362,25 @@ mod tests {
         assert_eq!(chord("left").fallback(), None);
         assert_eq!(chord("ctrl+x").fallback(), None);
         assert_eq!(chord("alt+backspace").fallback(), None);
+        assert_eq!(chord("ctrl+backspace").fallback(), None);
+    }
+
+    #[test]
+    fn fallback_of_alt_backspace_with_more_modifiers_is_alt_backspace() {
+        for text in ["alt+shift+backspace", "ctrl+alt+backspace"] {
+            assert_eq!(
+                chord(text).fallback(),
+                Some(chord("alt+backspace")),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn fallback_of_modified_back_tab_is_back_tab() {
+        assert_eq!(chord("ctrl+shift+tab").fallback(), Some(chord("shift+tab")));
+        assert_eq!(chord("alt+shift+tab").fallback(), Some(chord("shift+tab")));
+        assert_eq!(chord("shift+tab").fallback(), None);
     }
 
     #[test]
