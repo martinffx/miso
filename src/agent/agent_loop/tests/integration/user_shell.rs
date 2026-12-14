@@ -1,5 +1,5 @@
-//! User Shell Calls: `Action::SubmitShell` runs a command with no approval, in any Mode, and
-//! records it as a User Turn without starting a Provider call.
+//! User Shell Calls: `Action::SubmitShell` runs a command with no approval, in any Mode, records
+//! it as a User Turn, and starts a Provider call once it ends, unless the user stopped it.
 use super::common::*;
 use crate::agent::live_session::StartupSessionMode;
 use crate::agent::projection::PromptTurn;
@@ -40,24 +40,36 @@ fn user_turn_statuses(session: &Session) -> Vec<UserTurnStatus> {
 }
 
 #[tokio::test]
-async fn an_idle_shell_submission_records_a_settled_turn_and_never_calls_the_provider() {
+async fn an_idle_shell_submission_records_a_settled_turn_and_calls_the_model_with_its_output() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let agent = ShellTestAgent::start(&store, dir.path(), StartupSessionMode::New, Vec::new());
+    let agent = ShellTestAgent::start(
+        &store,
+        dir.path(),
+        StartupSessionMode::New,
+        vec![done_script()],
+    );
 
     let reply = agent.commands.request(submit_shell("echo hello"));
     wait_for_submission_accepted(reply).await;
+    wait_for_prompt_count(&agent.observations, 1).await;
     let session = wait_for_published(2_000, |session| {
-        user_turn_statuses(session) == [UserTurnStatus::Recorded]
+        user_shell_item(session).is_some_and(|tool| tool.status() == ToolItemStatus::Completed)
     })
     .await;
 
     let tool = user_shell_item(&session).expect("the turn holds the shell call");
-    assert_eq!(tool.status(), ToolItemStatus::Completed);
     assert!(format!("{:?}", tool.result()).contains("hello"));
     let turn = session.turns()[0].as_user().unwrap();
     assert_eq!(turn.items()[0].text(), "!echo hello");
-    assert!(agent.observations.prompts.lock().unwrap().is_empty());
+    // Exactly one call, carrying the command and its output.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let prompts = agent.observations.prompts.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(
+        outline(&prompts[0]),
+        ["user: !echo hello", "call: shell", "output: hello"]
+    );
     agent.shutdown().await;
 }
 
@@ -66,7 +78,7 @@ async fn a_shell_submission_runs_in_plan_mode_without_asking_for_approval() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let marker = dir.path().join("ran");
-    let agent = ShellTestAgent::start_in_plan_mode(&store, dir.path());
+    let agent = ShellTestAgent::start_in_plan_mode(&store, dir.path(), vec![done_script()]);
 
     agent
         .commands
@@ -78,7 +90,7 @@ async fn a_shell_submission_runs_in_plan_mode_without_asking_for_approval() {
             WaitingApprovals::from_session(session).is_none(),
             "a User Shell Call asked for approval"
         );
-        user_turn_statuses(session) == [UserTurnStatus::Recorded]
+        user_shell_item(session).is_some_and(|tool| tool.status() == ToolItemStatus::Completed)
     })
     .await;
 
@@ -87,7 +99,7 @@ async fn a_shell_submission_runs_in_plan_mode_without_asking_for_approval() {
         Some(ToolItemStatus::Completed)
     );
     assert!(marker.exists(), "the command did not run");
-    assert!(agent.observations.prompts.lock().unwrap().is_empty());
+    wait_for_prompt_count(&agent.observations, 1).await;
     agent.shutdown().await;
 }
 
@@ -95,7 +107,12 @@ async fn a_shell_submission_runs_in_plan_mode_without_asking_for_approval() {
 async fn live_output_is_published_while_the_shell_call_runs() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
-    let agent = ShellTestAgent::start(&store, dir.path(), StartupSessionMode::New, Vec::new());
+    let agent = ShellTestAgent::start(
+        &store,
+        dir.path(),
+        StartupSessionMode::New,
+        vec![done_script()],
+    );
 
     agent
         .commands
@@ -112,7 +129,7 @@ async fn live_output_is_published_while_the_shell_call_runs() {
     );
     // A Client attaching after the call settled sees no Live Output for it.
     wait_for_published(5_000, |session| {
-        user_turn_statuses(session) == [UserTurnStatus::Recorded]
+        user_shell_item(session).is_some_and(|tool| tool.status() == ToolItemStatus::Completed)
     })
     .await;
     assert!(
@@ -163,33 +180,38 @@ fn outline(prompt: &[PromptTurn]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_prompt_after_a_settled_shell_call_sends_one_call_carrying_both_in_order() {
+async fn a_prompt_after_a_settled_shell_call_follows_the_shells_own_call_in_order() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let agent = ShellTestAgent::start(
         &store,
         dir.path(),
         StartupSessionMode::New,
-        vec![done_script()],
+        vec![done_script(), done_script()],
     );
 
     agent.commands.send(submit_shell("echo hello")).unwrap();
+    // The shell's own call answers first; wait for that answer to finish.
     wait_for_published(2_000, |session| {
-        user_turn_statuses(session) == [UserTurnStatus::Recorded]
+        session.turns().len() == 2 && !session.has_active_assistant_turn()
     })
     .await;
-    assert!(agent.observations.prompts.lock().unwrap().is_empty());
     agent.commands.send(submit_prompt("what was that")).unwrap();
-    wait_for_prompt_count(&agent.observations, 1).await;
+    wait_for_prompt_count(&agent.observations, 2).await;
 
     let prompts = agent.observations.prompts.lock().unwrap().clone();
-    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts.len(), 2);
     assert_eq!(
         outline(&prompts[0]),
+        ["user: !echo hello", "call: shell", "output: hello"]
+    );
+    assert_eq!(
+        outline(&prompts[1]),
         [
             "user: !echo hello",
             "call: shell",
             "output: hello",
+            "assistant: noted",
             "user: what was that"
         ]
     );
@@ -281,14 +303,18 @@ async fn a_shell_call_during_an_assistant_turn_reaches_the_model_at_the_tool_bou
 }
 
 #[tokio::test]
-async fn a_continuation_call_does_not_carry_a_shell_call_that_is_still_running() {
+async fn a_continuation_call_does_not_carry_a_running_shell_call_which_then_gets_its_own_call() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let agent = ShellTestAgent::start(
         &store,
         dir.path(),
         StartupSessionMode::New,
-        vec![shell_calls(&[("model", "echo from-model")]), done_script()],
+        vec![
+            shell_calls(&[("model", "echo from-model")]),
+            done_script(),
+            done_script(),
+        ],
     );
 
     agent.commands.send(submit_prompt("go")).unwrap();
@@ -313,14 +339,70 @@ async fn a_continuation_call_does_not_carry_a_shell_call_that_is_still_running()
         ["user: go", "call: shell", "output: from-model"]
     );
 
-    // Once the command settles it is Recorded, and it starts no call of its own.
-    let settled = wait_for_published(5_000, |session| {
-        user_turn_statuses(session).contains(&UserTurnStatus::Recorded)
+    // Once the command settles it starts a call of its own, which carries it after the turn
+    // the continuation finished.
+    wait_for_prompt_count(&agent.observations, 3).await;
+    let prompts = agent.observations.prompts.lock().unwrap().clone();
+    assert_eq!(
+        outline(&prompts[2]),
+        [
+            "user: go",
+            "call: shell",
+            "output: from-model",
+            "assistant: noted",
+            "user: !sleep 1; echo from-user",
+            "call: shell",
+            "output: from-user"
+        ]
+    );
+    agent.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_shell_call_that_ends_while_a_turn_streams_makes_one_call_after_the_turn_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let streaming = StreamScript::Gated(
+        vec![ProviderEvent::TextDelta("thinking aloud".to_string())],
+        release.clone(),
+        ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        },
+    );
+    let agent = ShellTestAgent::start(
+        &store,
+        dir.path(),
+        StartupSessionMode::New,
+        vec![streaming, done_script()],
+    );
+
+    agent.commands.send(submit_prompt("go")).unwrap();
+    wait_for_prompt_count(&agent.observations, 1).await;
+    agent.commands.send(submit_shell("echo from-user")).unwrap();
+    // The command ends while the turn still streams: no second call yet.
+    wait_for_published(2_000, |session| {
+        user_shell_item(session).is_some_and(|tool| tool.status() == ToolItemStatus::Completed)
     })
     .await;
-    assert!(!settled.has_ready_user_turn());
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 2);
+    assert_eq!(agent.observations.prompts.lock().unwrap().len(), 1);
+
+    release.notify_one();
+    wait_for_prompt_count(&agent.observations, 2).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let prompts = agent.observations.prompts.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(
+        outline(&prompts[1]),
+        [
+            "user: go",
+            "assistant: thinking aloud",
+            "user: !echo from-user",
+            "call: shell",
+            "output: from-user"
+        ]
+    );
     agent.shutdown().await;
 }
 
@@ -360,6 +442,8 @@ async fn cancel_with_only_a_shell_call_running_keeps_its_partial_output_and_reco
     .await;
 
     assert_interrupted_and_recorded(&session);
+    // The user stopped it, so the model is not called.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(agent.observations.prompts.lock().unwrap().is_empty());
     agent.shutdown().await;
 }

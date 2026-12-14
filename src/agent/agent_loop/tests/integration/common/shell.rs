@@ -41,13 +41,17 @@ impl ShellTestAgent {
     }
 
     /// A new Session in the `plan` Mode.
-    pub(crate) fn start_in_plan_mode(store: &SessionStore, workspace: &Path) -> Self {
+    pub(crate) fn start_in_plan_mode(
+        store: &SessionStore,
+        workspace: &Path,
+        scripts: Vec<StreamScript>,
+    ) -> Self {
         Self::start_in_mode(
             store,
             workspace,
             StartupSessionMode::New,
             Some("plan"),
-            Vec::new(),
+            scripts,
             ToolLimits::default(),
             Arc::default(),
         )

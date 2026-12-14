@@ -6,7 +6,7 @@ use super::send_error;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{AgentError, Outcome};
 use crate::agent::types::{ItemId, TurnId};
-use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry};
+use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry, ToolStatus};
 use std::collections::HashMap;
 
 /// The User Shell Calls still running: each Tool Item and the User Turn that holds it.
@@ -62,17 +62,19 @@ impl UserShells {
             .admit_user_materialization(ToolInvocation::registered(0, item_id, tool, arguments));
     }
 
-    /// Settles one scheduler event of a running User Shell Call into the Session.
+    /// Settles one scheduler event of a running User Shell Call into the Session. Returns true
+    /// when the call ran to its end (`Completed` or `Failed`), so the model should answer it;
+    /// a call the user stopped (`Cancelled` or `Interrupted`) returns false.
     pub(super) fn reduce(
         &mut self,
         live: &mut LiveSession,
         scheduler: &mut Scheduler,
         event: SchedulerEvent,
-    ) -> Result<(), AgentError> {
+    ) -> Result<bool, AgentError> {
         match event {
             SchedulerEvent::Started { item_id, .. } => {
                 if scheduler.acknowledge_started(item_id) {
-                    Ok(())
+                    Ok(false)
                 } else {
                     Err(AgentError::Other(
                         "scheduler could not acknowledge a started user shell call".to_string(),
@@ -83,15 +85,18 @@ impl UserShells {
                 item_id, result, ..
             } => {
                 let Some(turn_id) = self.running.remove(&item_id) else {
-                    return Ok(());
+                    return Ok(false);
                 };
+                let ran_to_its_end =
+                    matches!(result.status(), ToolStatus::Completed | ToolStatus::Failed);
                 live.change(|draft| {
                     draft.apply_decider(|s| s.settle_user_shell_call(turn_id, result))?;
                     draft.live_mut().prune_tool_progress(item_id);
-                    Ok(())
-                })
+                    Ok::<_, AgentError>(())
+                })?;
+                Ok(ran_to_its_end)
             }
-            SchedulerEvent::Prepared { .. } | SchedulerEvent::Progress { .. } => Ok(()),
+            SchedulerEvent::Prepared { .. } | SchedulerEvent::Progress { .. } => Ok(false),
         }
     }
 }

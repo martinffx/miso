@@ -6,13 +6,13 @@ Status: approved (grill session 2026-12-14, bd miso-v778).
 The user wants to run shell commands from the Composer by typing `!`, the way Claude Code, Codex and opencode do. Miso already materializes user-requested Tool Items (File References, Skill Invocations) inside a User Turn before inference, gives that work priority (ADR-0001), and projects it to the model as synthetic native call/output pairs (`docs/specs/2026-07-22-file-reference-projections`). `!cmd` fits that model as a user-requested Shell Tool Item.
 
 ## Decisions (grill session, settled)
-1. **Effect:** `!cmd` records a User Turn holding a **User Shell Call**. Output shows in the transcript; the model sees it on its next Provider call. It never starts a Provider call itself.
+1. **Effect:** `!cmd` records a User Turn holding a **User Shell Call**. Output shows in the transcript; once it finishes it starts a Provider call, so the model answers the output, unless the user cancelled it. If a prompt or turn is pending, it rides along in that call.
 2. **Gate:** no approval, no Permission Rules; runs in every Mode including plan. Same Workspace Root, interpreter, timeout, output caps and closed stdin as the Shell Tool.
 3. **Shell Draft:** `!` typed (or pasted) as the first character of an empty draft opens a Shell Draft: the `!` becomes the prompt glyph and the Composer border takes the accent colour.
 4. **Leaving:** Esc, Ctrl-C, or Backspace on an empty draft. The first Esc/Ctrl-C only closes the Shell Draft; the next one interrupts/cancels a running turn as usual. Text is kept as an ordinary prompt draft.
 5. **Not sticky:** submitting returns to a prompt draft. Enter on an empty Shell Draft does nothing.
 6. **While busy:** `!cmd` during an Assistant Turn runs at once with non-preemptive user-requested priority (ADR-0001). It is always its own User Turn and closes the Steering accumulation, so text typed after it lands in a later turn; the model sees it at the same safe boundary as Steering.
-14. **Recorded User Turn:** a settled User Shell Call turn becomes `Recorded`, not `Ready`. It starts no Provider call (`can_start_provider_call` counts only Ready), and `select_ready_user_turns` takes Recorded turns along with Ready ones, in Session order, into the next fresh call. (Added in planning: a Ready turn starts a call when idle.)
+14. **Recorded User Turn:** a settled User Shell Call turn becomes `Recorded`, not `Ready`. `can_start_provider_call` counts a Recorded turn, but only an open start latch starts a call: the latch opens when a User Shell Call finishes (`Completed` or `Failed`), never when it is cancelled, and `select_ready_user_turns` takes Recorded turns along with Ready ones, in Session order, into that call. A restart reads Ready turns only, so a recovered Recorded turn starts nothing.
 15. **Order:** while a User Shell Call runs, no fresh Provider call starts; a prompt typed meanwhile waits and goes in the same call after the shell output, in typed order. A Recorded turn interrupts an Assistant Turn at a tool boundary the way Ready Steering does. (Added in planning.)
 7. **Cancel:** Esc/Ctrl-C while a User Shell Call runs kills it; the Tool Item settles with its partial output (`Interrupted` once started, `Cancelled` before) and the turn becomes Recorded (not restored to the Composer). Shutdown, `/clear` and daemon restart settle a running User Shell Call the same way.
 8. **Projection:** user message `!cmd`, then a synthetic native `shell` function_call/output pair, reusing the File Reference synthetic-history path (there is no prose fallback; see decisions.md).
@@ -20,7 +20,7 @@ The user wants to run shell commands from the Composer by typing `!`, the way Cl
 10. **Literal text:** no pickers in a Shell Draft; no File References or Slash Commands parsed.
 11. **Mode Line:** shows `! shell command (esc to exit)` in the accent colour while a Shell Draft is open; Shift+Tab still cycles the Mode.
 12. **Protocol:** typed. New `Action::SubmitShell { submission_id, command }` beside `Action::SubmitComposer` (`src/agent/protocol.rs:143`); the Agent never parses `!`.
-13. **Transcript:** rendered with the existing shell ItemCard and Live Output (default, not debated).
+13. **Transcript:** one shell ItemCard titled `!cmd` with its status badge, Live Output and result; the turn shows no separate `> !cmd` line.
 
 ## Domain docs to update (same change)
 - `src/ui/CONTEXT.md`: add **Shell Draft** (avoid: shell mode, Bash mode); update Composer, Composer History, Mode Line, Exit Confirmation (Ctrl-C first closes a Shell Draft).

@@ -59,7 +59,8 @@ pub(super) enum StopPoint {
 
 /// Whether a provider call has something to run on: a fresh assignment, a queued User Turn
 /// (Ready, or Recorded to ride along) or child result with no turn open, or a continuation ready.
-/// A Recorded turn alone never starts a call: the start latch is read from Ready turns only.
+/// A Recorded turn starts a call only when the start latch was opened for it, which a User Shell
+/// Call that ran to its end does; a restart reads Ready turns only.
 fn can_start_provider_call(session: &Session) -> bool {
     fresh_child_assignment(session)
         || ((session.has_ready_user_turn()
@@ -70,6 +71,9 @@ fn can_start_provider_call(session: &Session) -> bool {
         || session.has_assistant_continuation_ready()
 }
 
+/// Whether a restart or a materialization has a turn to start on. A Recorded turn is not one: it
+/// starts a call only when a User Shell Call that just ran to its end opens the latch, so a
+/// recovered one waits for the next prompt.
 fn has_user_turn_provider_start(session: &Session) -> bool {
     fresh_child_assignment(session)
         || session.has_ready_user_turn()
@@ -157,6 +161,10 @@ pub(super) struct Work {
     /// The User Shell Calls in flight, which settle their own Tool Items.
     user_shells: UserShells,
     start_latch: bool,
+    /// A User Shell Call ran to its end and the model has not yet answered it. A turn that ends
+    /// meanwhile reads this back into the start latch, because a Recorded turn alone does not
+    /// open it. A stop clears it: the user stopped the work.
+    shell_answer_due: bool,
 }
 
 impl Work {
@@ -169,6 +177,7 @@ impl Work {
             submission: None,
             user_shells: UserShells::default(),
             start_latch: has_user_turn_provider_start(session),
+            shell_answer_due: false,
         }
     }
 
@@ -177,6 +186,7 @@ impl Work {
     /// Closed: nothing is waiting to start.
     fn close(&mut self) {
         self.start_latch = false;
+        self.shell_answer_due = false;
     }
 
     /// A child's result is waiting.
@@ -184,9 +194,12 @@ impl Work {
         self.start_latch = true;
     }
 
-    /// Open exactly when a queued User Turn follows an interrupt.
+    /// Open exactly when a queued User Turn follows an interrupt: a Ready one, or a Recorded one
+    /// whose User Shell Call ran to its end while the turn was active.
     fn after_interrupt(&mut self, session: &Session) {
-        self.start_latch = session.has_ready_user_turn();
+        self.start_latch = session.has_ready_user_turn()
+            || (self.shell_answer_due && session.has_recorded_user_turn());
+        self.shell_answer_due = false;
     }
 
     /// Re-read from the Session: open when a User Turn is ready to start.
@@ -338,9 +351,13 @@ impl Work {
         mut event: Option<SchedulerEvent>,
     ) -> Result<(), AgentError> {
         if let Some(shell_event) = event.take_if(|event| self.user_shells.owns(event)) {
-            return self
+            // A call that ran to its end asks the model to answer it; one the user stopped does not.
+            let ran_to_its_end = self
                 .user_shells
-                .reduce(live, &mut self.scheduler, shell_event);
+                .reduce(live, &mut self.scheduler, shell_event)?;
+            self.open_if(ran_to_its_end);
+            self.shell_answer_due |= ran_to_its_end;
+            return Ok(());
         }
         if event
             .as_ref()
@@ -584,6 +601,7 @@ impl Work {
         at: StopPoint,
     ) -> Result<(), AgentError> {
         live.change(|draft| draft.apply_certain_decider(Session::revert_child_results));
+        self.shell_answer_due = false;
         match at {
             StopPoint::Cancel(CallStage::Starting { continuation_start }) => {
                 restore_cancelled_materialization(live, &mut self.materialization)?;
