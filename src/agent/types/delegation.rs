@@ -62,12 +62,16 @@ pub(crate) enum SessionKind {
         model: Option<ModelId>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         auto_approval: bool,
+        /// Yolo mode: the Session runs shell commands without asking. Only a root carries it: a
+        /// Delegated Session follows its Delegating Session's.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        yolo: bool,
     },
     Delegated(Arc<DelegationMetadata>),
 }
 
-/// Roots are the same when their rules, stored Model ID, and auto-approval are equal; a Delegated
-/// Session when it shares its metadata.
+/// Roots are the same when their rules, stored Model ID, auto-approval and yolo are equal; a
+/// Delegated Session when it shares its metadata.
 impl Same for SessionKind {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
@@ -76,17 +80,22 @@ impl Same for SessionKind {
                     shell,
                     model,
                     auto_approval,
+                    yolo,
                 },
                 SessionKind::Root {
                     shell: other_shell,
                     model: other_model,
                     auto_approval: other_auto_approval,
+                    yolo: other_yolo,
                 },
             ) => {
                 // ShellRules has no pointer identity (it is a small imbl vector) and is bounded at
                 // MAX_SESSION_PERMISSION_RULES, so comparing by value is cheap enough. A Model ID
                 // is a provider and a short string.
-                shell == other_shell && model == other_model && auto_approval == other_auto_approval
+                shell == other_shell
+                    && model == other_model
+                    && auto_approval == other_auto_approval
+                    && yolo == other_yolo
             }
             (SessionKind::Delegated(metadata), SessionKind::Delegated(other_metadata)) => {
                 metadata.same(other_metadata)
@@ -111,12 +120,13 @@ where
 }
 
 impl SessionKind {
-    /// A root with no shell rules, no stored Model ID, and auto-approval off.
+    /// A root with no shell rules, no stored Model ID, and auto-approval and yolo off.
     pub(crate) fn root() -> Self {
         Self::Root {
             shell: ShellRules::default(),
             model: None,
             auto_approval: false,
+            yolo: false,
         }
     }
 }
@@ -360,6 +370,7 @@ mod tests {
             shell: ShellRules::default(),
             model: None,
             auto_approval: true,
+            yolo: false,
         };
         let encoded = serde_json::to_value(&enabled).unwrap();
         assert_eq!(

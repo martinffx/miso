@@ -1,0 +1,20 @@
+{
+  "format": "miso-session-v5",
+  "origin": {
+    "workspace_root": "/tmp/projects/miso",
+    "launch_directory": "/tmp/projects/miso/sub"
+  },
+  "branch": null,
+  "created_at": "2023-11-14T22:13:20Z",
+  "updated_at": "2023-11-14T22:13:20Z",
+  "session": {
+    "kind": {
+      "Root": {
+        "yolo": true
+      }
+    },
+    "id": "00000000-0000-0000-0000-000000000004",
+    "todos": [],
+    "turns": []
+  }
+}

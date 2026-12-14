@@ -129,3 +129,35 @@ fn stored_shell_rules_that_do_not_load_are_dropped_not_fatal() {
     let session = Session::from_value_for_test(value).expect("loads");
     assert_eq!(session.shell_rules().iter().count(), 1);
 }
+
+#[test]
+fn set_yolo_decides_nothing_when_unchanged() {
+    let mut session = Session::default();
+    let decided = session.set_yolo(false).unwrap();
+    assert!(decided.events.is_empty());
+
+    apply_decider(&mut session, |s| s.set_yolo(true)).unwrap();
+    assert!(session.yolo());
+    assert!(session.set_yolo(true).unwrap().events.is_empty());
+}
+
+#[test]
+fn set_yolo_on_a_delegated_session_is_not_root() {
+    use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
+    let session = Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            Uuid::new_v4(),
+            "spawn-1".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect".into(),
+            },
+            "Inspection".into(),
+        ),
+    );
+    assert!(!session.yolo());
+    assert!(matches!(session.set_yolo(true), Err(ApplyError::NotRoot)));
+}

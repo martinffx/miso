@@ -246,6 +246,7 @@ impl Session {
             shell: ShellRules::default(),
             model: Some(settings.model.clone()),
             auto_approval: false,
+            yolo: false,
         };
         Self {
             kind,
@@ -292,6 +293,18 @@ impl Session {
 
     pub fn usage(&self) -> &SessionUsage {
         &self.usage
+    }
+
+    /// Whether yolo mode is on. Always false for a Delegated Session.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by the yolo-mode tasks that follow; remove when used"
+        )
+    )]
+    pub(crate) fn yolo(&self) -> bool {
+        matches!(self.kind, SessionKind::Root { yolo: true, .. })
     }
 
     /// The shell Permission Rules stored on this Session. Always empty for a Delegated Session.
