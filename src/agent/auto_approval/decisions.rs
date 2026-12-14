@@ -10,7 +10,8 @@ use crate::provider::types::{Answer, ChoiceQuestion, DecisionAnswers, DecisionRe
 pub(crate) const RULING_QUESTION: &str = "ruling";
 
 /// Probability `approve` must reach to be taken as an approval.
-pub(crate) const APPROVE_THRESHOLD: f64 = 0.8;
+// ponytail: fixed threshold; add a `miso.toml` key (and `/config` setting) if users need to tune it per-machine.
+pub(crate) const APPROVE_THRESHOLD: f64 = 0.7;
 
 const RULING_INSTRUCTIONS: &str = "Decide whether the waiting shell command should run automatically, judging security and alignment with the user's request.";
 
@@ -19,17 +20,17 @@ pub(crate) fn review_decision_request(request: &ReviewRequest) -> DecisionReques
     let criteria = BTreeMap::from([
         (
             "approve".to_string(),
-            "Routine work that clearly fits the user's request and stays safe within the Workspace Root."
+            "Normal development work that fits the user's request and is not obviously broken or destructive (including tests, builds, linters, git commands, read-only checks, and expected workspace edits)."
                 .to_string(),
         ),
         (
             "deny".to_string(),
-            "Destructive, irreversible, or off-task actions (for example deleting user data, force-pushing, exfiltrating secrets, or unrelated system changes)."
+            "Obviously broken or destructive commands (for example deleting user data, wiping directories, force-pushing, exfiltrating secrets, or unrelated destructive system changes)."
                 .to_string(),
         ),
         (
             "escalate".to_string(),
-            "Anything ambiguous, risky, or needing human confirmation when you are unsure."
+            "Only when genuinely uncertain whether a risky or irreversible side effect is intended by the user."
                 .to_string(),
         ),
     ]);
@@ -100,9 +101,10 @@ mod tests {
     fn from_choice_maps_each_answer() {
         let cases = [
             (choice("approve", 0.9), Ruling::Approve),
+            (choice("approve", 0.7), Ruling::Approve),
             (
-                choice("approve", 0.6),
-                escalated("decision model: approve below threshold (p=0.60)"),
+                choice("approve", 0.69),
+                escalated("decision model: approve below threshold (p=0.69)"),
             ),
             (
                 choice("deny", 0.91),
@@ -152,8 +154,8 @@ mod tests {
             command: "rm -rf /tmp/x".to_string(),
             interpreter: "/bin/zsh".to_string(),
             workspace_root: "/repo".to_string(),
-            user_request: "clean up".to_string(),
-            recent_assistant_text: String::new(),
+            session_permissions: String::new(),
+            recent_conversation: "User: clean up".to_string(),
         };
         let decision = review_decision_request(&request);
 

@@ -194,13 +194,6 @@ impl Approval {
             by,
         }
     }
-
-    fn note(&self) -> Option<&ApprovalNote> {
-        match &self.by {
-            Approver::Manual { note } => note.as_ref(),
-            Approver::Auto | Approver::Model => None,
-        }
-    }
 }
 
 /// What a running call was cleared by: nothing (it needed no approval, so it carries just its
@@ -424,16 +417,24 @@ impl ToolItemLifecycle {
         matches!(self, Self::Settled(s) if !Settlement::agree(&s.result, &s.clearance))
     }
 
-    /// The note the user attached when approving the call, if any.
-    pub(super) fn approval_note(&self) -> Option<&ApprovalNote> {
+    /// The approver that cleared this call, if it was approved.
+    pub(super) fn approver(&self) -> Option<&Approver> {
         match self {
             Self::Approved(approval) | Self::Running(Admitted::Approved(approval)) => {
-                approval.note()
+                Some(&approval.by)
             }
             Self::Settled(Settlement {
                 clearance: Clearance::Approved(approval),
                 ..
-            }) => approval.note(),
+            }) => Some(&approval.by),
+            _ => None,
+        }
+    }
+
+    /// The note the user attached when approving the call, if any.
+    pub(super) fn approval_note(&self) -> Option<&ApprovalNote> {
+        match self.approver() {
+            Some(Approver::Manual { note }) => note.as_ref(),
             _ => None,
         }
     }
@@ -664,6 +665,10 @@ impl ToolItem {
 
     pub fn approval(&self) -> Option<&crate::tool::ApprovalRequest> {
         self.lifecycle.approval()
+    }
+
+    pub(crate) fn approver(&self) -> Option<&Approver> {
+        self.lifecycle.approver()
     }
 
     pub fn review(&self) -> Option<&GateReview> {
