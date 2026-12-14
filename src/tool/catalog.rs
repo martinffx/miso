@@ -96,12 +96,33 @@ impl ToolRegistry {
         arguments: &Value,
         mode: &str,
     ) -> Result<Arc<dyn Tool>, ToolError> {
+        self.find(name, arguments, |definition| {
+            definition.eligibility.allows(mode)
+        })
+    }
+
+    /// A tool the user asked for by name. Eligibility says which tools the model is offered in a
+    /// Mode, so it does not apply: the user's request runs in every Mode.
+    pub(crate) fn lookup_for_user(
+        &self,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<Arc<dyn Tool>, ToolError> {
+        self.find(name, arguments, |_| true)
+    }
+
+    fn find(
+        &self,
+        name: &str,
+        arguments: &Value,
+        eligible: impl Fn(&ToolDefinition) -> bool,
+    ) -> Result<Arc<dyn Tool>, ToolError> {
         let entry = self
             .entries
             .iter()
             .find(|entry| {
                 let definition = entry.implementation.definition();
-                definition.name == name && definition.eligibility.allows(mode)
+                definition.name == name && eligible(definition)
             })
             .ok_or_else(|| ToolError::failure("unknown_tool", "tool is unknown or ineligible"))?;
         entry
@@ -155,6 +176,34 @@ mod tests {
     };
     use serde_json::json;
     use std::sync::Arc;
+
+    #[test]
+    fn a_user_lookup_ignores_eligibility_but_still_validates_arguments() {
+        let mut registry = ToolRegistry::default();
+        registry
+            .register(dynamic(
+                "plan_hidden",
+                json!({"type":"object","required":["value"],"properties":{"value":{"type":"integer"}},"additionalProperties":false}),
+            ))
+            .unwrap();
+
+        assert!(
+            registry
+                .lookup("plan_hidden", &json!({"value": 1}), "plan")
+                .is_err()
+        );
+        assert!(
+            registry
+                .lookup_for_user("plan_hidden", &json!({"value": 1}))
+                .is_ok()
+        );
+        assert!(
+            registry
+                .lookup_for_user("plan_hidden", &json!({"value": "x"}))
+                .is_err()
+        );
+        assert!(registry.lookup_for_user("missing", &json!({})).is_err());
+    }
 
     struct DynamicTool(RegisteredDefinition);
 

@@ -15,6 +15,7 @@ mod rule_watch;
 mod submission;
 mod tool_call_assembly;
 mod turn_settle;
+mod user_shell;
 mod work;
 use crate::agent::auto_approval::Reviews;
 use crate::agent::config_owner::ConfigFollow;
@@ -861,6 +862,7 @@ async fn dispatch_command<P>(
                 }
             }
         }
+        Action::SubmitShell { command, .. } => work.submit_shell(env.registry, live, &command),
         Action::ToolResponse {
             tool_item_id,
             response,

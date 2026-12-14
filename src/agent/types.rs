@@ -385,15 +385,26 @@ impl Session {
         })
     }
 
+    /// The status of Tool Item `tool_item_id`, whether an Assistant Turn or a User Turn holds it.
     pub fn tool_item_status(&self, tool_item_id: ItemId) -> Option<ToolItemStatus> {
         self.turns.iter().find_map(|turn| {
-            turn.as_assistant()?
-                .items()
-                .iter()
-                .find_map(|item| match &**item {
-                    Item::Tool(tool) if tool.id == tool_item_id => Some(tool.status()),
-                    Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            let user = turn
+                .as_user()
+                .and_then(|user| {
+                    user.tool_items()
+                        .iter()
+                        .find(|tool| tool.id == tool_item_id)
                 })
+                .map(|tool| tool.status());
+            user.or_else(|| {
+                turn.as_assistant()?
+                    .items()
+                    .iter()
+                    .find_map(|item| match &**item {
+                        Item::Tool(tool) if tool.id == tool_item_id => Some(tool.status()),
+                        Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                    })
+            })
         })
     }
 

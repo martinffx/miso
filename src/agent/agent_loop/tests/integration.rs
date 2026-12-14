@@ -11,3 +11,4 @@ mod steering;
 mod submitting_gap;
 mod todo;
 mod tool_lifecycle;
+mod user_shell;
