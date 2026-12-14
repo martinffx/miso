@@ -2,7 +2,6 @@
 //! Skill's arguments and Composer History. Every writer of the draft goes through it, so the
 //! history rules and "clear only if unchanged" live here.
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::command::registry::{SkillLookup, skill_named_by};
@@ -44,25 +43,6 @@ pub(crate) enum DraftKind {
     Prompt,
     /// A Shell Draft. Its text is the command, without the `!` that opened it.
     Shell,
-}
-
-impl DraftKind {
-    /// `text` as Composer History keeps it: a Shell Draft's command with its `!`. The one place
-    /// that spells the encoding, for recording, comparing and stashing.
-    fn encode(self, text: &str) -> Cow<'_, str> {
-        match self {
-            Self::Prompt => Cow::Borrowed(text),
-            Self::Shell => Cow::Owned(format!("!{text}")),
-        }
-    }
-
-    /// The kind and text an encoded history entry stands for.
-    fn decode(entry: &str) -> (Self, &str) {
-        match entry.strip_prefix('!') {
-            Some(command) => (Self::Shell, command),
-            None => (Self::Prompt, entry),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -122,7 +102,7 @@ impl ComposerStore {
             self.draft = Arc::from(command);
             self.cursor = cursor.saturating_sub(1).min(command.chars().count());
             self.argument_hint.clear();
-            self.history.reconcile(&self.kind.encode(&self.draft));
+            self.history.reconcile(self.kind, &self.draft);
             return;
         }
         self.apply(text, cursor);
@@ -133,7 +113,7 @@ impl ComposerStore {
         if self.kind == DraftKind::Shell {
             self.kind = DraftKind::Prompt;
             self.argument_hint = self.hint_for(&self.draft);
-            self.history.reconcile(&self.draft);
+            self.history.reconcile(self.kind, &self.draft);
         }
     }
 
@@ -150,14 +130,14 @@ impl ComposerStore {
         self.kind = DraftKind::Prompt;
         self.set("", 0);
         self.argument_hint.clear();
-        self.history.reconcile("");
+        self.history.reconcile(self.kind, "");
     }
 
     /// The Agent accepted `submitted`, the draft of `kind` that was sent: records it in history
     /// and clears the draft, back to a prompt, unless the user has changed it since. True when it
     /// was cleared.
     pub(crate) fn settle(&mut self, submitted: &str, kind: DraftKind) -> bool {
-        self.history.record(&kind.encode(submitted));
+        self.history.record(kind, submitted);
         let unchanged = *self.draft == *submitted && self.kind == kind;
         if unchanged {
             self.clear();
@@ -182,24 +162,21 @@ impl ComposerStore {
 
     /// Shows the next older history entry. False when there is none.
     pub(crate) fn older(&mut self) -> bool {
-        let entry = self
-            .history
-            .older(self.kind.encode(&self.draft).into_owned());
+        let entry = self.history.older((self.kind, self.draft.to_string()));
         self.show_entry(entry)
     }
 
     /// Shows the next newer history entry, or the draft put aside. False when not browsing.
     pub(crate) fn newer(&mut self) -> bool {
-        let entry = self.history.newer(&self.kind.encode(&self.draft));
+        let entry = self.history.newer(self.kind, &self.draft);
         self.show_entry(entry)
     }
 
-    fn show_entry(&mut self, entry: Option<String>) -> bool {
+    fn show_entry(&mut self, entry: Option<(DraftKind, String)>) -> bool {
         match entry {
-            Some(entry) => {
-                let (kind, text) = DraftKind::decode(&entry);
+            Some((kind, text)) => {
                 self.kind = kind;
-                self.show(text);
+                self.show(&text);
                 true
             }
             None => false,
@@ -219,7 +196,7 @@ impl ComposerStore {
             DraftKind::Prompt => self.hint_for(text),
             DraftKind::Shell => String::new(),
         };
-        self.history.reconcile(&self.kind.encode(&self.draft));
+        self.history.reconcile(self.kind, &self.draft);
     }
 
     /// Replaces the draft `Arc` when the text or the cursor differs, so a holder that compares

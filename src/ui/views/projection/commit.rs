@@ -421,12 +421,11 @@ fn draft_turn(
     };
     match turn {
         Turn::User(user) => {
-            // A Recorded turn is settled: its lines never change and it is not restored.
-            if !matches!(
-                user.status(),
-                crate::agent::types::UserTurnStatus::Done
-                    | crate::agent::types::UserTurnStatus::Recorded
-            ) {
+            // A Done turn, or one holding a settled User Shell Call, is settled: its lines never
+            // change and it is not restored.
+            if user.status() != crate::agent::types::UserTurnStatus::Done
+                && !user.holds_settled_user_shell_call()
+            {
                 stable_prefix_open = false;
             }
             let blocks = project_user_blocks(user, live_shell_output);
@@ -596,14 +595,11 @@ fn draft_turn(
                 turn_started |= !out.lines.is_empty();
             }
 
+            // An open turn can still grow above anything after it, so nothing after it is stable.
             if matches!(
                 assistant.status(),
                 TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
-            ) && assistant
-                .items()
-                .iter()
-                .any(|item| matches!(&**item, Item::Response(response) if response.is_empty()))
-            {
+            ) {
                 stable_prefix_open = false;
             }
         }

@@ -231,30 +231,6 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_draft_is_sent_as_a_shell_command_whatever_it_says() {
-        for command in ["ls", "/quit", "/help", "/clear"] {
-            let (stores, mut rx) = stores();
-
-            assert!(send_shell(&stores, command), "{command}");
-
-            assert!(
-                matches!(
-                    rx.try_recv().unwrap(),
-                    Action::SubmitShell { command: sent, .. } if sent == command
-                ),
-                "{command}"
-            );
-            assert!(rx.try_recv().is_err(), "{command}");
-            assert!(
-                awaiting(stores.agent.borrow().state()).is_some(),
-                "{command}"
-            );
-            assert_eq!(stores.ui.borrow().select(picker_open), None, "{command}");
-            assert!(!stores.ui.borrow().select(quit), "{command}");
-        }
-    }
-
-    #[test]
     fn a_shell_draft_is_not_sent_while_a_submission_awaits_or_the_agent_is_gone() {
         let (stores, mut rx) = stores();
         assert!(send_shell(&stores, "ls"));

@@ -16,7 +16,7 @@ The user wants to run shell commands from the Composer by typing `!`, the way Cl
 15. **Order:** while a User Shell Call runs, no fresh Provider call starts; a prompt typed meanwhile waits and goes in the same call after the shell output, in typed order. A Recorded turn interrupts an Assistant Turn at a tool boundary the way Ready Steering does. (Added in planning.)
 7. **Cancel:** Esc/Ctrl-C while a User Shell Call runs kills it; the Tool Item settles with its partial output (`Interrupted` once started, `Cancelled` before) and the turn becomes Recorded (not restored to the Composer). Shutdown, `/clear` and daemon restart settle a running User Shell Call the same way.
 8. **Projection:** user message `!cmd`, then a synthetic native `shell` function_call/output pair, reusing the File Reference synthetic-history path (there is no prose fallback; see decisions.md).
-9. **History:** stored in Composer History as `!cmd`; recalling it reopens a Shell Draft with `cmd`.
+9. **History:** stored in Composer History with its kind; recalling it reopens a Shell Draft with `cmd`.
 10. **Literal text:** no pickers in a Shell Draft; no File References or Slash Commands parsed.
 11. **Mode Line:** shows `! shell command (esc to exit)` in the accent colour while a Shell Draft is open; Shift+Tab still cycles the Mode.
 12. **Protocol:** typed. New `Action::SubmitShell { submission_id, command }` beside `Action::SubmitComposer` (`src/agent/protocol.rs:143`); the Agent never parses `!`.
@@ -32,7 +32,7 @@ The user wants to run shell commands from the Composer by typing `!`, the way Cl
 Per `miso-development` routing; deliver as a Spec-backed Plan (`docs/specs/2026-12-14-user-shell-calls/`).
 - **Agent:** `Action::SubmitShell` → User Turn with a User Shell Call run by `src/agent/agent_loop/user_shell.rs` (not the materialization coordinator), executing through `src/agent/tools/shell.rs` without the approval gate; Ungated clearance; cancel settles Cancelled with partial output.
 - **Projection:** `src/agent/projection.rs` emits the synthetic `shell` pair like File Reference reads.
-- **UI:** Composer Store gains the Shell Draft state (`src/ui/store/`), Composer handles entry/exit keys (`src/ui/realm/components/composer.rs`, interrupt precedence in `src/ui/realm/interrupt/`), Mode Line hint, theme accent, history encoding.
+- **UI:** Composer Store gains the Shell Draft state (`src/ui/store/`), Composer handles entry/exit keys (`src/ui/realm/components/composer.rs`, interrupt precedence in `src/ui/realm/interrupt/`), Mode Line hint, theme accent, history entry kind.
 - **Daemon:** protocol serde for the new Action (both `daemon` feature builds).
 
 ## Verification

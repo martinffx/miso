@@ -405,7 +405,7 @@ fn closing_a_shell_draft_keeps_its_text_as_a_prompt_draft() {
 }
 
 #[test]
-fn settling_a_shell_draft_returns_to_a_prompt_and_records_the_command_with_its_bang() {
+fn settling_a_shell_draft_returns_to_a_prompt_and_records_it_as_a_shell_entry() {
     let mut store = store();
     shell_draft(&mut store, "ls -la");
 
@@ -417,7 +417,7 @@ fn settling_a_shell_draft_returns_to_a_prompt_and_records_the_command_with_its_b
     assert_eq!(
         store.draft_kind(),
         DraftKind::Shell,
-        "history holds `!ls -la`"
+        "history holds a Shell Draft entry"
     );
     assert_eq!(&**store.draft(), "ls -la");
 }
@@ -525,4 +525,34 @@ fn restoring_nothing_leaves_a_shell_draft_open_and_a_bang_in_restored_text_is_te
     empty.restore("!important");
     assert_eq!(empty.draft_kind(), DraftKind::Prompt);
     assert_eq!(&**empty.draft(), "!important");
+}
+
+#[test]
+fn a_prompt_that_starts_with_a_bang_is_recalled_as_a_prompt() {
+    let mut store = store();
+    typed(&mut store, "abc");
+    store.edit("!abc", 1);
+    assert_eq!(store.draft_kind(), DraftKind::Prompt);
+    assert!(store.settle("!abc", DraftKind::Prompt));
+
+    assert!(store.older());
+
+    assert_eq!(store.draft_kind(), DraftKind::Prompt);
+    assert_eq!(&**store.draft(), "!abc");
+}
+
+#[test]
+fn browsing_away_from_a_prompt_that_starts_with_a_bang_and_back_restores_it() {
+    let mut store = store();
+    accept(&mut store, "older");
+    typed(&mut store, "a");
+    typed(&mut store, "!hello");
+    assert_eq!(store.draft_kind(), DraftKind::Prompt);
+
+    assert!(store.older());
+    assert_eq!(&**store.draft(), "older");
+    assert!(store.newer());
+
+    assert_eq!(store.draft_kind(), DraftKind::Prompt);
+    assert_eq!(&**store.draft(), "!hello");
 }

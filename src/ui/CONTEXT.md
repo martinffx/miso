@@ -114,7 +114,7 @@ A Composer draft whose text runs as a User Shell Call instead of being sent to t
 _Avoid_: Shell mode, Bash mode.
 
 **Composer History**:
-The accepted or unsaved (`Failed`) Composer submissions of the current Miso run, oldest to newest, which Up and Down recall into the Composer. It survives `/clear` and is lost on exit. It is UI input, not a Session Turn or Session Log content, and it holds the text the Agent accepted or left unsaved (`Failed`) and the pure-UI built-ins typed into the Composer, which the Client resolves itself: not refused (`Rejected`) submissions or built-ins run from the Command Picker. A Shell Draft's submission is kept as `!command`, and recalling it reopens the Shell Draft. Recalling replaces the draft; the draft is kept aside only while browsing and is dropped once the recalled entry is edited.
+The accepted or unsaved (`Failed`) Composer submissions of the current Miso run, oldest to newest, which Up and Down recall into the Composer. It survives `/clear` and is lost on exit. It is UI input, not a Session Turn or Session Log content, and it holds the text the Agent accepted or left unsaved (`Failed`) and the pure-UI built-ins typed into the Composer, which the Client resolves itself: not refused (`Rejected`) submissions or built-ins run from the Command Picker. A Shell Draft's submission is kept as a Shell Draft, and recalling it reopens the Shell Draft with its command. Recalling replaces the draft; the draft is kept aside only while browsing and is dropped once the recalled entry is edited.
 _Avoid_: Session history, transcript, command log.
 
 **Chord**:

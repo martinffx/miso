@@ -25,6 +25,13 @@ impl UserTurn {
         self.status == UserTurnStatus::Materializing && self.shell_item().is_none()
     }
 
+    /// Whether this turn holds a settled User Shell Call: Recorded, then Submitting and Done once a
+    /// call takes it. Its lines never change and it is never restored.
+    pub fn holds_settled_user_shell_call(&self) -> bool {
+        self.shell_item()
+            .is_some_and(|tool| !tool.status().is_open())
+    }
+
     /// The status a Submitting turn returns to when its send never completed: Recorded for a
     /// User Shell Call, Ready for a prompt. Derived from the content, never stored.
     pub(in crate::agent::types) fn returned_status(&self) -> UserTurnStatus {
