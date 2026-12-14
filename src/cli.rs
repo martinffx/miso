@@ -6,9 +6,17 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    Run,
-    Continue,
-    Resume(Uuid),
+    /// Start a new Session. `yolo` turns Yolo Mode on once attached.
+    Run {
+        yolo: bool,
+    },
+    Continue {
+        yolo: bool,
+    },
+    Resume {
+        id: Uuid,
+        yolo: bool,
+    },
     AuthOpenAi,
     AuthOpenRouter,
     AuthLogout(ProviderKind),
@@ -34,6 +42,9 @@ struct Cli {
         value_parser = parse_resume_session_id
     )]
     resume_session: Option<Uuid>,
+    /// Turn Yolo Mode on for the Session: shell commands run without asking.
+    #[arg(long)]
+    yolo: bool,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -93,9 +104,9 @@ where
 {
     let cli = Cli::try_parse_from(args)?;
     Ok(match cli.command {
-        None if let Some(session_id) = cli.resume_session => Command::Resume(session_id),
-        None if cli.continue_session => Command::Continue,
-        None => Command::Run,
+        None if let Some(id) = cli.resume_session => Command::Resume { id, yolo: cli.yolo },
+        None if cli.continue_session => Command::Continue { yolo: cli.yolo },
+        None => Command::Run { yolo: cli.yolo },
         Some(Commands::Auth {
             command: AuthCommands::Openai,
         }) => Command::AuthOpenAi,
@@ -195,33 +206,45 @@ mod tests {
     #[test]
     fn no_subcommand_runs_normal_startup() {
         let command = parse_from(["miso"]).unwrap();
-        assert_eq!(command, Command::Run);
+        assert_eq!(command, Command::Run { yolo: false });
     }
 
     #[test]
     fn continue_flag_parses_for_short_form() {
         let command = parse_from(["miso", "-c"]).unwrap();
-        assert_eq!(command, Command::Continue);
+        assert_eq!(command, Command::Continue { yolo: false });
     }
 
     #[test]
     fn continue_flag_parses_for_long_form() {
         let command = parse_from(["miso", "--continue"]).unwrap();
-        assert_eq!(command, Command::Continue);
+        assert_eq!(command, Command::Continue { yolo: false });
     }
 
     #[test]
     fn resume_flag_parses_for_short_form() {
         let session_id = Uuid::new_v4();
         let command = parse_from(["miso", "-r", &session_id.to_string()]).unwrap();
-        assert_eq!(command, Command::Resume(session_id));
+        assert_eq!(
+            command,
+            Command::Resume {
+                id: session_id,
+                yolo: false
+            }
+        );
     }
 
     #[test]
     fn resume_flag_parses_for_long_form() {
         let session_id = Uuid::new_v4();
         let command = parse_from(["miso", "--resume", &session_id.to_string()]).unwrap();
-        assert_eq!(command, Command::Resume(session_id));
+        assert_eq!(
+            command,
+            Command::Resume {
+                id: session_id,
+                yolo: false
+            }
+        );
     }
 
     #[test]
@@ -245,8 +268,39 @@ mod tests {
 
         assert_eq!(
             command,
-            Command::Resume(Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap())
+            Command::Resume {
+                id: Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap(),
+                yolo: false
+            }
         );
+    }
+
+    #[test]
+    fn yolo_flag_parses_alone_and_with_continue_or_resume() {
+        let id = Uuid::new_v4();
+        assert_eq!(
+            parse_from(["miso", "--yolo"]).unwrap(),
+            Command::Run { yolo: true }
+        );
+        assert_eq!(
+            parse_from(["miso", "--yolo", "-c"]).unwrap(),
+            Command::Continue { yolo: true }
+        );
+        assert_eq!(
+            parse_from(["miso", "--yolo", "-r", &id.to_string()]).unwrap(),
+            Command::Resume { id, yolo: true }
+        );
+    }
+
+    #[test]
+    fn yolo_flag_is_rejected_with_subcommands() {
+        for args in [
+            &["miso", "daemon", "--yolo"][..],
+            &["miso", "--yolo", "daemon"],
+            &["miso", "auth", "openai", "--yolo"],
+        ] {
+            assert!(parse_from(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

@@ -110,6 +110,8 @@ pub(super) struct Remote {
     files: Files,
     /// The latest git probe.
     git: Git,
+    /// The latest request to turn Yolo Mode on: when the Daemon refuses it, the error line says so.
+    yolo_asked: Option<RequestId>,
     /// The restorations this store shows and acknowledges.
     entitled: HashSet<TurnId>,
     /// The restorations the latest committed lines that added any added, which a file-reference
@@ -143,6 +145,7 @@ impl Remote {
             recovery: Recovery::Following,
             files: Files::Idle,
             git: Git::Idle,
+            yolo_asked: None,
             entitled: HashSet::new(),
             appeared: Vec::new(),
             submissions: HashSet::new(),
@@ -188,6 +191,9 @@ impl Remote {
         }
         if let Action::SubmitComposer { submission_id, .. } = &action {
             self.submissions.insert(*submission_id);
+        }
+        if action == Action::SetYolo(true) {
+            self.yolo_asked = Some(request_id);
         }
         let call = ClientCall::Request(RequestParams { session_id, action });
         // A write that fails keeps its sender: the drop is drained next and its reconnect fails
@@ -390,6 +396,9 @@ impl Remote {
         let Some(sender) = self.replies.remove(&id) else {
             return;
         };
+        if matches!(reply, Reply::Rejected { .. }) {
+            self.yolo_refused(id);
+        }
         if let Reply::Accepted {
             outcome: Some(outcome),
             ..
@@ -414,6 +423,13 @@ impl Remote {
         sender.send(reply);
     }
 
+    /// Shows that Yolo Mode stayed off when `id` was the request to turn it on.
+    fn yolo_refused(&mut self, id: RequestId) {
+        if self.yolo_asked.take_if(|asked| *asked == id).is_some() {
+            self.show_error("yolo is off: the daemon refused it");
+        }
+    }
+
     /// The Daemon refused call `id`. A request changed nothing; a refused reopen is the end of
     /// the Session for this Client.
     fn refused(&mut self, id: RequestId, error: &RpcError) {
@@ -427,6 +443,7 @@ impl Remote {
             self.files = Files::Found(Vec::new());
         } else if let Some(sender) = self.replies.remove(&id) {
             tracing::warn!(%error, "the daemon refused a request");
+            self.yolo_refused(id);
             sender.send(Reply::Rejected {
                 reason: Rejection::UnknownSession,
             });

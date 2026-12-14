@@ -36,6 +36,8 @@ pub struct ClientInputs<'a> {
     pub config: &'a Config,
     /// New, Continue or Resume, as the command line chose.
     pub start: StartupSessionMode,
+    /// Turn Yolo Mode on for the Session once it is open (`--yolo`).
+    pub yolo: bool,
     /// The directory `miso` was launched from, canonical.
     pub cwd: PathBuf,
     pub env: ClientEnv,
@@ -66,6 +68,7 @@ impl ClientApp {
             theme,
             config,
             start,
+            yolo,
             cwd,
             env,
         } = inputs;
@@ -82,10 +85,15 @@ impl ClientApp {
         } = Client::open_session(&target, &open).map_err(io::Error::other)?;
         if let Standing::Other(version) = standing {
             // A notice, shown where the Agent's other one-line errors are.
+            let off = if yolo {
+                "; yolo may be off until then"
+            } else {
+                ""
+            };
             snapshot
                 .live
                 .push(LiveChange::Error(Some(AgentError::Other(format!(
-                    "the daemon is from another miso ({version}); /restart to update"
+                    "the daemon is from another miso ({version}); /restart to update{off}"
                 )))));
         }
 
@@ -119,13 +127,18 @@ impl ClientApp {
             target,
             ended: ended.clone(),
         };
+        let mut store = AgentStore::remote(Box::new(link), open, *snapshot);
+        if yolo {
+            // A refusal shows as an error line in the store, as the Daemon's reply arrives.
+            store.set_yolo(true);
+        }
         Ok(Self {
             ui: MisoUi {
                 theme,
                 catalog: Arc::new(agents),
                 selection_metadata: metadata,
             },
-            store: AgentStore::remote(Box::new(link), open, *snapshot),
+            store,
             ended,
         })
     }
