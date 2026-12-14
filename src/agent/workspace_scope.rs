@@ -99,8 +99,9 @@ impl WorkspaceScope {
     }
 
     /// True when any argument of any segment is a path outside the scope. The program word is
-    /// exempt: rules already match it literally. With `reading_only`, paths inside a read-only
-    /// root count as inside too; the caller passes it only for commands that cannot write.
+    /// exempt: rules already match it literally (Yolo Mode consults no rule; see
+    /// `leaves_workspace_or_program`). With `reading_only`, paths inside a read-only root count as
+    /// inside too; the caller passes it only for commands that cannot write.
     pub(crate) fn leaves_workspace(&self, segments: &[Segment], reading_only: bool) -> bool {
         segments
             .iter()
@@ -108,7 +109,21 @@ impl WorkspaceScope {
             .any(|word| self.is_outside(word, reading_only))
     }
 
-    // review-decision: flag values (`--x=/etc/y`, `-f/etc/y`) are not inspected as paths — the Defaults only read, and this is a convenience filter, not a sandbox (ADR-0005). Reconsider if a Default gains a flag that writes or executes, or the guard is treated as a security boundary.
+    /// Like `leaves_workspace`, but each segment's program word is checked too, with the same
+    /// rule and never as a read-only root path. For Yolo Mode, where no rule vets the program.
+    pub(crate) fn leaves_workspace_or_program(
+        &self,
+        segments: &[Segment],
+        reading_only: bool,
+    ) -> bool {
+        self.leaves_workspace(segments, reading_only)
+            || segments
+                .iter()
+                .filter_map(|segment| segment.words.first())
+                .any(|word| self.is_outside(word, false))
+    }
+
+    // review-decision: flag values (`--x=/etc/y`, `-f/etc/y`) and interpreter scripts (`sh -c '…'`) are not inspected as paths — this is a lexical filter, not a sandbox (ADR-0005). Under Yolo Mode they run unprompted; the user accepted this and ADR-0016 records it as a limitation. Reconsider if Yolo Mode is meant to be a security boundary.
     fn is_outside(&self, word: &str, reading_only: bool) -> bool {
         if !(word.contains('/') || word == "..") {
             return false;
@@ -190,6 +205,16 @@ mod tests {
         ] {
             assert!(!leaves(words), "{words:?} should stay inside");
         }
+    }
+
+    #[test]
+    fn the_program_word_is_checked_only_on_request() {
+        let scope = WorkspaceScope::for_tests();
+        let outside = [seg(&["/usr/bin/git", "status"])];
+        assert!(!scope.leaves_workspace(&outside, false));
+        assert!(scope.leaves_workspace_or_program(&outside, false));
+        assert!(scope.leaves_workspace_or_program(&[seg(&["../x/run"])], false));
+        assert!(!scope.leaves_workspace_or_program(&[seg(&["./a.sh"]), seg(&["cargo"])], false));
     }
 
     #[test]

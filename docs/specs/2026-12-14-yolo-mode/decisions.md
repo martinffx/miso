@@ -11,3 +11,15 @@
 - **Answer:** When `--yolo` is set and the daemon is another build (`Standing::Other`), the notice ends "yolo may be off until then". A daemon that actually refuses `SetYolo(true)` replaces that with "yolo is off: the daemon refused it".
 - **Why:** A daemon from another build can still accept `SetYolo`, so stating "is off" would be false. The plan's goal is that the user is never silently left without yolo, and the refusal error covers that case exactly (`src/ui/store/agent/remote.rs`, `yolo_refused`).
 - **Source:** Loop batch 2
+
+## Review round 1: the guard checks the program word under yolo; its other lexical limits are documented
+
+- **Answer:** Under Yolo Mode the workspace guard also checks the program word, so `../other/deploy.sh` and `/usr/bin/git` are refused. The outside-workspace refusal tells the model not to work around it and to tell the user. ADR-0016, `docs/usage.md` and the glossary state that flag values, `sh -c '…'` scripts, a bare `cd` and symlinks are still not seen and run unprompted.
+- **Why:** Review found that the refusal text invited rewrites the lexical guard cannot see, and that the docs promised more than the guard enforces. Closing every shape would need a denylist (rejected by ADR-0004/0005) or a sandbox.
+- **Source:** Final review, decided by the user
+
+## Review round 1: `miso --yolo` on a new Session loses the another-build notice
+
+- **Answer:** Leave it. Against a daemon from another build, `SetYolo(true)` on a root with no turns restarts its followers; the Client re-attaches and the Snapshot replaces the Client-local "/restart to update" notice.
+- **Why:** Re-showing the notice after a re-attach would need a new handling path for a Low-impact case.
+- **Source:** Final review, decided by the user

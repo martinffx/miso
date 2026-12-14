@@ -127,8 +127,9 @@
 - Protocol: `Action::SetYolo(bool)`, idempotent under its Request Id like other Actions. The reply
   is the usual acceptance; a request addressed to a child Session is rejected (`ChildNotWaiting`).
 - Tool failure contract: code `yolo_refused`; message
-  `"Yolo Mode refused this command: <it could not be read | it reaches outside the workspace>.
-  Rewrite it as plain commands inside the workspace."`
+  `"Yolo Mode refused this command: it could not be read. Rewrite it as plain commands, without
+  reaching outside the workspace."` or `"Yolo Mode refused this command: it reaches outside the
+  workspace. Do not work around this; if the task needs it, tell the user."`
 - CLI: `miso --yolo [-c | -r <id>]`.
 - Slash: `/yolo` takes no arguments (`BuiltinTakesNoArguments` otherwise).
 

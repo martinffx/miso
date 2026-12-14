@@ -19,11 +19,14 @@ prompt.
 1. **Yolo Mode refuses instead of prompting.** With it on, `ShellPermissions::evaluate` returns
    `Verdict::Refused(RefusalReason)` for a command it cannot read or that leaves the workspace, and
    `Permitted` for everything else. A refusal creates no approval item: the model gets a
-   `yolo_refused` tool failure naming the reason and asking it to rewrite the command as plain
-   commands inside the workspace.
+   `yolo_refused` tool failure naming the reason. For an outside-workspace refusal the model is
+   told not to work around it and to tell the user; for an unreadable command it is told to
+   rewrite it as plain commands without reaching outside the workspace.
 
 2. **The guard and the lexer stay.** The ADR-0005 workspace-boundary guard still runs first, and
-   anything the lexer cannot read still fails closed, which under Yolo Mode means a refusal. Yolo
+   anything the lexer cannot read still fails closed, which under Yolo Mode means a refusal. Under
+   Yolo Mode no rule vets the program word, so the guard also checks it with the same rule as
+   arguments (`/usr/bin/git`, `../other/deploy.sh` are refused). Yolo
    Mode trusts an aligned model to write plain commands (ADR-0005's stance); it is not a sandbox
    and permitted calls run unsandboxed with full authority (ADR-0001).
 
@@ -44,6 +47,12 @@ prompt.
    `SessionPermissions` value. A waiting call rechecked as `Permitted` starts; one rechecked as
    `Refused` or `Prompt` stays as a prompt. There is no retroactive denial.
 
+## Considered Options
+
+Rejected: yolo as a Session rule `*` (it cannot refuse without prompting and hides an authority
+mode in the rule list); a second watch channel (duplicates the rule recheck); prompting on
+unreadable commands under yolo (stalls unattended runs).
+
 ## Consequences
 
 An unattended run never stalls on a shell prompt, and the command the model must rewrite is
@@ -58,6 +67,7 @@ Limitation: the `question` tool still pauses an unattended run until the user an
 that habitually write `$(…)`, subshells or heredocs see refusals until they rewrite; widening the
 lexer is a separate change.
 
-Rejected: yolo as a Session rule `*` (it cannot refuse without prompting and hides an authority
-mode in the rule list); a second watch channel (duplicates the rule recheck); prompting on
-unreadable commands under yolo (stalls unattended runs).
+Limitation: the guard is lexical and still does not see flag values (`--out=/x`, `-C/x`,
+`of=/x`), code inside interpreter arguments (`sh -c '…'`), a bare `cd` (moves to `$HOME`) or
+symlinks. These run unprompted under Yolo Mode. Yolo Mode relies on an aligned model; a
+container or VM is the real isolation.
