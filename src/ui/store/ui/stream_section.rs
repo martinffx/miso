@@ -215,6 +215,86 @@ mod tests {
         assert!(commit(&mut store, &session).is_empty(), "already flushed");
     }
 
+    #[test]
+    fn a_recorded_user_shell_call_and_the_turn_after_it_are_committed() {
+        use crate::agent::types::{
+            ToolItem, ToolItemOrigin, ToolItemStatus, Turn, UserTurn, UserTurnStatus,
+            fixture_tool_result,
+        };
+        let mut store = UiStore::default();
+        store.dispatch(UiAction::Resized(60, 24));
+        let tool = ToolItem::fixture(
+            "shell",
+            r#"{"command":"ls"}"#,
+            ToolItemStatus::Completed,
+            Some(fixture_tool_result(ToolItemStatus::Completed, "OUT".into())),
+        )
+        .with_origin(ToolItemOrigin::user_context("user-shell"));
+        let mut session = crate::agent::types::Session::default();
+        session.turns_mut_for_test().push(Turn::User(
+            UserTurn::for_test(
+                Uuid::new_v4(),
+                chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+                &["!ls"],
+                UserTurnStatus::Recorded,
+            )
+            .with_tool_item(tool),
+        ));
+        let session = with_read_and_answer(session, "BODY", "ANSWER");
+
+        let inserted = commit(&mut store, &session);
+
+        assert_eq!(count(&inserted, "!ls"), 1, "{inserted:?}");
+        assert_eq!(count(&inserted, "shell(ls)"), 1, "{inserted:?}");
+        assert_eq!(count(&inserted, "ANSWER"), 1, "{inserted:?}");
+        assert_eq!(store.live_line_count(), 0, "everything is committed");
+    }
+
+    #[test]
+    fn a_recorded_turn_that_is_submitted_then_done_is_not_committed_again() {
+        use crate::agent::types::{
+            ToolItem, ToolItemOrigin, ToolItemStatus, Turn, UserTurn, UserTurnStatus,
+            fixture_tool_result,
+        };
+        let mut store = UiStore::default();
+        store.dispatch(UiAction::Resized(60, 24));
+        let tool = ToolItem::fixture(
+            "shell",
+            r#"{"command":"ls"}"#,
+            ToolItemStatus::Completed,
+            Some(fixture_tool_result(ToolItemStatus::Completed, "OUT".into())),
+        )
+        .with_origin(ToolItemOrigin::user_context("user-shell"));
+        let mut session = crate::agent::types::Session::default();
+        session.turns_mut_for_test().push(Turn::User(
+            UserTurn::for_test(
+                Uuid::new_v4(),
+                chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+                &["!ls"],
+                UserTurnStatus::Recorded,
+            )
+            .with_tool_item(tool),
+        ));
+        let recorded = commit(&mut store, &session);
+        assert_eq!(count(&recorded, "!ls"), 1, "{recorded:?}");
+
+        let set_status = |session: &mut crate::agent::types::Session, status| {
+            let Turn::User(user) = &mut session.turns_mut_for_test()[0] else {
+                unreachable!()
+            };
+            user.set_status_for_test(status);
+        };
+        set_status(&mut session, UserTurnStatus::Submitting);
+        assert!(commit(&mut store, &session).is_empty(), "submitting");
+
+        set_status(&mut session, UserTurnStatus::Done);
+        let session = with_read_and_answer(session, "BODY", "ANSWER");
+        let done = commit(&mut store, &session);
+        assert_eq!(count(&done, "!ls"), 0, "{done:?}");
+        assert_eq!(count(&done, "shell(ls)"), 0, "{done:?}");
+        assert_eq!(count(&done, "ANSWER"), 1, "{done:?}");
+    }
+
     fn with_read_and_answer(
         mut session: crate::agent::types::Session,
         body: &str,

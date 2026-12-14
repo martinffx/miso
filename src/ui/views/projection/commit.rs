@@ -253,9 +253,16 @@ fn turn_reads_shell_output(
     live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
 ) -> bool {
     !live_shell_output.is_empty()
-        && matches!(turn, Turn::Assistant(assistant) if assistant.items().iter().any(
-            |item| matches!(&**item, Item::Tool(tool) if live_shell_output.contains_key(&tool.id()))
-        ))
+        && match turn {
+            Turn::Assistant(assistant) => assistant.items().iter().any(
+                |item| matches!(&**item, Item::Tool(tool) if live_shell_output.contains_key(&tool.id())),
+            ),
+            Turn::User(user) => user
+                .tool_items()
+                .iter()
+                .any(|tool| live_shell_output.contains_key(&tool.id())),
+            Turn::DelegatedResult(_) | Turn::Summary(_) => false,
+        }
 }
 
 /// Renders the session, stopping as soon as the stable prefix reaches `stop`.
@@ -414,10 +421,15 @@ fn draft_turn(
     };
     match turn {
         Turn::User(user) => {
-            if user.status() != crate::agent::types::UserTurnStatus::Done {
+            // A Recorded turn is settled: its lines never change and it is not restored.
+            if !matches!(
+                user.status(),
+                crate::agent::types::UserTurnStatus::Done
+                    | crate::agent::types::UserTurnStatus::Recorded
+            ) {
                 stable_prefix_open = false;
             }
-            let blocks = project_user_blocks(user);
+            let blocks = project_user_blocks(user, live_shell_output);
             if !blocks.is_empty() {
                 let lines =
                     render_blocks_to_lines(&RenderedBlocks { blocks }, theme, width, verbosity);
