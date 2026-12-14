@@ -241,7 +241,7 @@ mod tests {
             .with_tool_item(tool),
         ));
         let recorded = commit(&mut store, &session);
-        assert_eq!(count(&recorded, "⏺ !ls"), 1, "{recorded:?}");
+        assert_eq!(count(&recorded, "shell(ls)"), 1, "{recorded:?}");
         assert_eq!(count(&recorded, "> !ls"), 0, "{recorded:?}");
 
         let set_status = |session: &mut crate::agent::types::Session, status| {
@@ -261,7 +261,6 @@ mod tests {
         let session = with_read_and_answer(session, "BODY", "ANSWER");
         let done = commit(&mut store, &session);
         assert_eq!(count(&done, "!ls"), 0, "{done:?}");
-        assert_eq!(count(&done, "⏺ !ls"), 0, "{done:?}");
         assert_eq!(count(&done, "shell(ls)"), 0, "{done:?}");
         assert_eq!(count(&done, "ANSWER"), 1, "{done:?}");
     }

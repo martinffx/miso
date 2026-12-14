@@ -44,8 +44,8 @@ fn project_turn_blocks(turn: &Turn, thinking_tick: usize) -> Vec<RenderBlock> {
 }
 
 /// A User Turn's text, then its Skill receipts and User Shell Calls. Its other user-requested
-/// context, such as File Reference reads, stays hidden. A User Shell Call is one card titled
-/// `!command`, so its turn shows no separate text.
+/// context, such as File Reference reads, stays hidden. A User Shell Call is the standard shell
+/// card, so its turn shows no separate text.
 pub(super) fn project_user_blocks(
     user: &UserTurn,
     live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
@@ -62,27 +62,14 @@ pub(super) fn project_user_blocks(
     for tool in user.tool_items() {
         match tool.kind() {
             ToolKind::Skill => blocks.push(RenderBlock::ItemCard(skill_receipt(tool))),
-            ToolKind::Shell => blocks.extend(user_shell_card(tool, live_shell_output)),
+            ToolKind::Shell => blocks.extend(
+                tool_card_block(tool, AssistantProjectionState::default(), live_shell_output)
+                    .map(|projected| projected.block),
+            ),
             _ => {}
         }
     }
     blocks
-}
-
-/// The shell card of a User Shell Call, titled `!command` with no summary.
-fn user_shell_card(
-    tool: &crate::agent::types::ToolItem,
-    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
-) -> Option<RenderBlock> {
-    let projected = tool_card_block(tool, AssistantProjectionState::default(), live_shell_output)?;
-    let RenderBlock::ItemCard(mut card) = projected.block else {
-        return Some(projected.block);
-    };
-    if let Ok(input) = parse_shell_input(&tool.input) {
-        card.title = format!("!{}", input.command);
-        card.summary = None;
-    }
-    Some(RenderBlock::ItemCard(card))
 }
 
 fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
