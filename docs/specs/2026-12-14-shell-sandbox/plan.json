@@ -1,0 +1,243 @@
+{
+  "feature": "shell-sandbox",
+  "spec": "docs/specs/2026-12-14-shell-sandbox/design.md",
+  "goal": "Run Shell Calls in an OS-native sandbox (Seatbelt on macOS, bubblewrap on Linux) with on/prompt/off modes and a user-only Unsandboxed Request",
+  "preserved_behavior": [
+    "mode = off, or no backend: gating and running exactly as today, including Auto Approval and rule recheck",
+    "ShellPermissions::evaluate and WorkspaceScope are unchanged",
+    "Shell process lifecycle unchanged: process group, KillOnDrop, timeout, cancellation, output streaming",
+    "Existing Session Logs and v4/v5 fixtures load; ShellApproval.justification is serde-default",
+    "read/write/edit tools unchanged; workspace_tools (test builders) runs with the sandbox off"
+  ],
+  "phases": [
+    {
+      "id": "P0",
+      "name": "Base",
+      "tasks": [
+        {
+          "id": "T0",
+          "name": "Rebase onto feat/automode and spike the deny-default Seatbelt profile",
+          "depends_on": [],
+          "inputs": ["design.md Context and Architecture (seatbelt)", "feat/automode branch"],
+          "description": "Rebase feat/sandbox onto feat/automode (or main once merged); make test green. Then by hand, write a (deny default) SBPL profile with the design's write roots, /dev allows, loopback-only network and secret denies, and run make test and git commit in a worktree under sandbox-exec -p. Find the minimal allow-list (process-exec, process-fork, sysctl-read, mach-lookup global names, file-read*). Record it in design.md Context. No product code.",
+          "files": {"reuse": [], "create": [], "modify": ["docs/specs/2026-12-14-shell-sandbox/design.md"], "delete": []},
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": ["make test green after rebase", "make test and git commit succeed under the spike profile", "curl https://example.com and open -a TextEdit are denied under it"],
+            "acceptance": ["Allow-list recorded in design.md Context"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P1",
+      "name": "Pure core",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Sandbox Policy and env scrub",
+          "depends_on": ["T0"],
+          "inputs": ["design.md US-3, Architecture policy.rs", "ClientEnv (src/project.rs:239)", "Root.auth_path (src/daemon/host.rs:47)"],
+          "description": "Create the sandbox module root and policy. SandboxPolicy is built from the per-Session ClientEnv (HOME, TMPDIR, XDG_RUNTIME_DIR from the env, not the process), the Workspace Root, the git common dir (Option) and the auth path. Write roots: root, /private/tmp or /tmp, TMPDIR, git common dir, ~/.cache, ~/Library/Caches, ~/.cargo/registry, ~/.cargo/git. Secrets: ~/.ssh ~/.aws ~/.gnupg ~/.netrc ~/.config/gh ~/.kube ~/.docker + auth path, each tagged File or Dir via symlink_metadata; missing ones dropped. All paths canonical. scrub_env drops *_KEY *_TOKEN *_SECRET *PASSWORD* AWS_* SSH_AUTH_SOCK (case-insensitive).",
+          "files": {
+            "reuse": ["src/project.rs"],
+            "create": ["src/agent/tools/sandbox.rs", "src/agent/tools/sandbox/policy.rs"],
+            "modify": ["src/agent/tools.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {"name": "SandboxPolicy", "requirement": "US-3 write roots and secret masks", "consumers": ["seatbelt.rs", "bwrap.rs", "probe.rs"]},
+            {"name": "scrub_env", "requirement": "US-3 credential env removal", "consumers": ["Run::command"]}
+          ],
+          "grown_modules": [{"module": "src/agent/tools.rs", "gains": "mod sandbox declaration", "why_here": "agent tool modules are declared there"}],
+          "validation": {
+            "tests": ["policy lists expected write roots from a fake env", "worktree adds git common dir; plain repo does not duplicate the root", "secret file vs dir tagging; missing secrets dropped", "/tmp canonicalizes to /private/tmp on macOS", "scrub table: drops OPENAI_API_KEY, GH_TOKEN, AWS_REGION, SSH_AUTH_SOCK; keeps PATH, HOME, CARGO_HOME"],
+            "acceptance": ["cargo test --locked --lib agent::tools::sandbox passes"]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Seatbelt and bubblewrap argv",
+          "depends_on": ["T1"],
+          "inputs": ["T0 allow-list", "design.md Architecture seatbelt.rs and bwrap.rs"],
+          "description": "Pure (policy, shell, cmd) -> (program, args) per backend. Seatbelt: (deny default) + allow-list, write-root and /dev allows, loopback-only network rules (never allow network* with local ip), secret read+write denies last, SBPL string escaping. bwrap: --ro-bind / /, --dev /dev, --proc /proc, --bind per write root, then masks (--tmpfs dir secrets, --ro-bind /dev/null file secrets, --tmpfs XDG_RUNTIME_DIR), --unshare-net --unshare-pid --die-with-parent --chdir root -- shell -c cmd.",
+          "files": {"reuse": [], "create": ["src/agent/tools/sandbox/seatbelt.rs", "src/agent/tools/sandbox/bwrap.rs"], "modify": ["src/agent/tools/sandbox.rs"], "delete": []},
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": ["golden Seatbelt profile", "golden bwrap argv", "file secret uses /dev/null bind, dir secret uses tmpfs", "masks come after binds", "paths with quotes and spaces are escaped"],
+            "acceptance": ["No IO in either module"]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "[sandbox] mode config",
+          "depends_on": ["T0"],
+          "inputs": ["design.md Data Model", ".agent/skills/miso-development/references/session-store-and-config.md"],
+          "description": "SandboxMode { On, Prompt, Off }, default On; unknown value warns and gives On; serde derives under the daemon feature like Setting. Wire into Config/RawConfig, SavedDefaults and from_file, SettingKey/Setting with applies_on_restart = true, and the /config prompt. Add a docs/usage.md line.",
+          "files": {
+            "reuse": [],
+            "create": ["src/config/sandbox.rs"],
+            "modify": ["src/config.rs", "src/config/settings.rs", "src/config/edit.rs", "src/ui/realm/components/config_prompt.rs", "src/config/tests.rs", "docs/usage.md"],
+            "delete": []
+          },
+          "new_abstractions": [{"name": "SandboxMode", "requirement": "mode setting", "consumers": ["plan_call", "SandboxStatus", "/config"]}],
+          "grown_modules": [
+            {"module": "src/config.rs", "gains": "one field and TryFrom line", "why_here": "Config is the parsed config; logic lives in config/sandbox.rs"},
+            {"module": "src/config/settings.rs", "gains": "one SettingKey/Setting and SavedDefaults field", "why_here": "the /config settings table"},
+            {"module": "src/ui/realm/components/config_prompt.rs", "gains": "match arms for the new setting", "why_here": "the /config UI enumerates settings"}
+          ],
+          "validation": {
+            "tests": ["default is On", "each value parses", "unknown value warns and gives On", "/config save round trip", "config_prompt shows and edits the setting"],
+            "acceptance": ["cargo test --locked --lib config passes"]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Containment, user-only approval and the call plan",
+          "depends_on": ["T1", "T3"],
+          "inputs": ["design.md US-1, US-2, US-4, Architecture plan.rs, API Design", "RawShellInput (src/agent/shell.rs)", "ShellApproval (src/tool/context.rs:81)"],
+          "description": "Add optional unsandboxed to RawShellInput (deny_unknown_fields; the UI projection shares the parser) parsed into Containment { Sandboxed | Unsandboxed(Justification) }; Justification deserializes via parse (trim, non-empty, <=500 chars). shell_tool_definition_with_limits takes sandbox_active and advertises unsandboxed plus the limits text only when true. ShellApproval gains justification (serde default, skip if none) and user_only(); update every literal (auto_approval.rs, auto_approval/reviews.rs, child_tests.rs, rule_tests.rs, context.rs). plan.rs: Availability and plan_call(mode, &Availability, &Containment, verdict) -> Result<CallPlan, InputError>, with Unsandboxed while inactive an Err.",
+          "files": {
+            "reuse": ["src/agent/shell_permissions.rs (Verdict)"],
+            "create": ["src/agent/tools/sandbox/plan.rs"],
+            "modify": ["src/agent/shell.rs", "src/tool/context.rs", "src/agent/agent_loop/tests/auto_approval.rs", "src/agent/auto_approval/reviews.rs", "src/agent/agent_loop/child_tests.rs", "src/agent/agent_loop/rule_tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {"name": "Containment / Justification", "requirement": "US-4 Unsandboxed Request", "consumers": ["ShellTool", "ShellApproval", "permission prompt"]},
+            {"name": "ShellApproval::user_only", "requirement": "US-4 never auto-approved", "consumers": ["prompt_decisions::recheck", "begin_reviews"]},
+            {"name": "plan_call / CallPlan / Availability", "requirement": "US-1, US-2, US-4, US-5", "consumers": ["ShellTool"]}
+          ],
+          "grown_modules": [
+            {"module": "src/agent/shell.rs", "gains": "unsandboxed input field and sandbox_active definition flag", "why_here": "the shell input parser and tool definition live there and are shared with the UI projection"},
+            {"module": "src/tool/context.rs", "gains": "justification field and user_only predicate", "why_here": "belongs with ShellApproval"}
+          ],
+          "validation": {
+            "tests": ["plan_call truth table: 3 modes x 3 availabilities x 2 containments", "input parse: absent, valid, empty, whitespace, >500 chars", "UI projection still shows the command when unsandboxed is present", "Session Log round trip with justification; old line without it loads", "definition advertises unsandboxed only when sandbox_active"],
+            "acceptance": ["make test passes; no behaviour change yet (ShellTool not wired)"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Wiring",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "ShellTool runs through the sandbox",
+          "depends_on": ["T2", "T4"],
+          "inputs": ["design.md Architecture probe.rs, Run::command, ShellSandbox placement", "start_root and Root (src/daemon/host.rs)", "spawn path (src/agent/tools/shell.rs:393-605)"],
+          "description": "First move the live-output block (tools/shell.rs ~141-320) into tools/shell/output.rs, re-exported, with no behaviour change. probe.rs: availability(policy) runs the backend's real argv with true, cached in a OnceLock; git_common_dir(root) with the git timeout; MISO_REQUIRE_SANDBOX=1 makes Unavailable a startup error. Build ShellSandbox { mode, availability, policy } in start_root (already spawn_blocking), store on Root next to shell_permissions, pass via Root::tool_registry -> runtime_tools -> ShellTool::with_sandbox. Keep with_permissions (sandbox off); workspace_tools passes off. Run::command(shell, env, cmd) owns argv and scrubbed env; spawn_shell keeps only process-group and pipe wiring; approval_for uses plan_call.",
+          "files": {
+            "reuse": ["src/agent/shell_permissions.rs", "src/tool/catalog.rs (for_child)"],
+            "create": ["src/agent/tools/shell/output.rs", "src/agent/tools/sandbox/probe.rs"],
+            "modify": ["src/agent/tools/shell.rs", "src/agent/tools.rs", "src/daemon/host.rs", "src/tool/scheduler/registered_tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {"name": "ShellSandbox", "requirement": "US-1..3 per-Session sandbox", "consumers": ["ShellTool"]},
+            {"name": "Run::command", "requirement": "US-3 sandboxed spawn", "consumers": ["spawn_shell"]}
+          ],
+          "grown_modules": [
+            {"module": "src/agent/tools/shell.rs", "gains": "sandbox field, plan_call in approval_for, Run in spawn path", "why_here": "the only shell gate and spawn site; output.rs move keeps it under 1000 lines"},
+            {"module": "src/daemon/host.rs", "gains": "build and hold ShellSandbox", "why_here": "Root is where the Session's tools are built, start_root already runs blocking IO"}
+          ],
+          "validation": {
+            "tests": [
+              "ShellTool via scheduler with injected Availability: on = no gate, prompt = rule verdict, Unsandboxed = gate with no offer, Unsandboxed while off = input error",
+              "for_child registry runs shell calls sandboxed",
+              "OS integration (cfg target_os, skipped unless MISO_REQUIRE_SANDBOX=1): write outside fails, write inside succeeds; external connect fails, loopback bind/connect succeeds; fake ~/.netrc and ~/.ssh unreadable; env has no FOO_TOKEN; test -S $XDG_RUNTIME_DIR/bus fails (Linux); open/launchctl submit denied (macOS); git commit in a temp worktree succeeds"
+            ],
+            "acceptance": ["tools/shell.rs under 1000 lines", "make test passes with and without MISO_REQUIRE_SANDBOX=1 on macOS"]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Unsandboxed Request is user-only end to end",
+          "depends_on": ["T5"],
+          "inputs": ["design.md US-4, API Design", "prompt_decisions::recheck (src/agent/agent_loop/prompt_decisions.rs:124)", "begin_reviews (src/agent/agent_loop/review_outcomes.rs:265)"],
+          "description": "recheck and begin_reviews skip calls whose ShellApproval::user_only() is true. Permission prompt: a shell approval with a justification shows 'Run unsandboxed' and the reason above the command, and never offers AlwaysAllow. Bump MIN_SUPPORTED in src/protocol.rs.",
+          "files": {
+            "reuse": ["ShellApproval::user_only"],
+            "create": [],
+            "modify": ["src/agent/agent_loop/prompt_decisions.rs", "src/agent/agent_loop/review_outcomes.rs", "src/ui/realm/components/permission_prompt.rs", "src/protocol.rs", "src/agent/agent_loop/tests/auto_approval.rs", "src/agent/agent_loop/rule_tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {"module": "prompt_decisions.rs / review_outcomes.rs", "gains": "one user_only filter each", "why_here": "the two places that clear a waiting call without the user"},
+            {"module": "permission_prompt.rs", "gains": "unsandboxed label and reason", "why_here": "the prompt renders ShellApproval"}
+          ],
+          "validation": {
+            "tests": ["unsandboxed 'cat Cargo.toml' stays AwaitingApproval despite the cat * default", "'don't ask again' on another call does not clear it", "with Auto Approval on it is never reviewed while a normal gated call is", "prompt component shows reason, no AlwaysAllow, draw twice same buffer"],
+            "acceptance": ["US-4 holds in both builds"]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Sandbox state in the banner",
+          "depends_on": ["T5"],
+          "inputs": ["design.md US-5, API Design SandboxStatus", "protocol::Catalogs (src/protocol/message.rs:228)", "Host::catalogs (src/daemon/host.rs:82)", "selection_metadata (src/app.rs:126)", "StartupSelectionMetadata (src/ui/realm/run/startup.rs:18)"],
+          "description": "SandboxStatus { Active(Backend) | Unavailable(reason) | Off } in Catalogs, filled by the daemon; in-process build fills it through selection_metadata. banner::lines shows 'sandbox: seatbelt (on)' or the unavailable warning, or the existing unsandboxed warning when off. UI never probes.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": ["src/protocol/message.rs", "src/daemon/host.rs", "src/app.rs", "src/ui/realm/run/startup.rs", "src/ui/realm/run.rs", "src/ui/views/banner.rs"],
+            "delete": []
+          },
+          "new_abstractions": [{"name": "SandboxStatus", "requirement": "US-5 banner warning", "consumers": ["banner::lines"]}],
+          "grown_modules": [
+            {"module": "src/protocol/message.rs", "gains": "one Catalogs field", "why_here": "Catalogs carries daemon facts the Client shows at startup"},
+            {"module": "src/ui/views/banner.rs", "gains": "sandbox line", "why_here": "the banner already shows the unsandboxed warning"}
+          ],
+          "validation": {
+            "tests": ["banner text for Active, Unavailable, Off", "Catalogs serialization round trip", "old Catalogs without the field deserializes"],
+            "acceptance": ["UI imports nothing from agent::tools::sandbox"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "CI and docs",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "CI runs the sandbox tests",
+          "depends_on": ["T5"],
+          "inputs": [".github/workflows/rust.yml", "Ubuntu 24.04 AppArmor userns restriction"],
+          "description": "Linux job: install bubblewrap, sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0, set MISO_REQUIRE_SANDBOX=1 for the test step. Add a macos-latest job running cargo test --locked sandbox with MISO_REQUIRE_SANDBOX=1.",
+          "files": {"reuse": [], "create": [], "modify": [".github/workflows/rust.yml"], "delete": []},
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": ["CI Linux job runs OS sandbox tests (not skipped)", "CI macOS job passes"],
+            "acceptance": ["A deliberately broken profile fails CI"]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "ADR-0017, glossary and user docs",
+          "depends_on": ["T6", "T7"],
+          "inputs": ["design.md Trade-offs and Terminology", "ADR-0001, 0004, 0005, 0016"],
+          "description": "Write docs/adr/0017-os-native-shell-sandbox.md (amends 0001, 0004, 0005; records deny-default, loopback, caches, user-only; names the limits: reachable local services, cache poisoning, launchd/runtime-dir masking). Update Status lines of 0001/0004/0005. Add Sandbox, Sandbox Mode, Unsandboxed Request, Justification to src/agent/CONTEXT.md (Avoid: escalation). Update docs/usage.md, README.md, the startup banner mention, and the ADR index in AGENTS.md.",
+          "files": {
+            "reuse": [],
+            "create": ["docs/adr/0017-os-native-shell-sandbox.md"],
+            "modify": ["docs/adr/0001-approved-unsandboxed-shell-execution.md", "docs/adr/0004-shell-permission-rules.md", "docs/adr/0005-workspace-boundary-guard.md", "src/agent/CONTEXT.md", "docs/usage.md", "README.md", "AGENTS.md"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": ["make lint", "make test"],
+            "acceptance": ["Each new term defined once in src/agent/CONTEXT.md", "ADR index lists 0017"]
+          }
+        }
+      ]
+    }
+  ]
+}
