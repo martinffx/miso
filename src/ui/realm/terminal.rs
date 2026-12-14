@@ -1,5 +1,7 @@
 use std::io;
 
+use super::herdr_status::{self, ProgramStatus};
+
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::crossterm::cursor::{MoveTo, position as cursor_position};
@@ -141,6 +143,11 @@ pub trait MisoTerminal {
         Ok(())
     }
 
+    /// Reports the Program Status to the hosting terminal; a terminal with no host to tell does nothing.
+    fn report_status(&mut self, _status: ProgramStatus) -> io::Result<()> {
+        Ok(())
+    }
+
     fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()>;
 
     fn restore(&mut self) -> io::Result<()>;
@@ -150,6 +157,8 @@ pub trait MisoTerminal {
 pub struct RealmTerminal {
     terminal: Terminal<CrosstermBackend<io::Stdout>>,
     kbd_enhanced: bool,
+    /// Whether the pane is a herdr pane, which takes the Program Status.
+    reports_status: bool,
     restored: bool,
     last_height: u16,
     viewport_area: Rect,
@@ -185,6 +194,7 @@ impl RealmTerminal {
         Ok(Self {
             terminal,
             kbd_enhanced,
+            reports_status: herdr_status::in_herdr(),
             restored: false,
             last_height: MIN_INLINE_VIEWPORT_HEIGHT,
             viewport_area,
@@ -425,6 +435,15 @@ impl MisoTerminal for RealmTerminal {
         }
 
         Ok(())
+    }
+
+    fn report_status(&mut self, status: ProgramStatus) -> io::Result<()> {
+        if !self.reports_status {
+            return Ok(());
+        }
+        let backend = self.terminal.backend_mut();
+        io::Write::write_all(backend, herdr_status::sequence(status).as_bytes())?;
+        Backend::flush(backend)
     }
 
     fn restore(&mut self) -> io::Result<()> {

@@ -156,6 +156,7 @@ impl<T: MisoTerminal> Runtime<T> {
             #[cfg(test)]
             publisher: parts.publisher,
             observed: None,
+            reported: None,
             composer_store,
             session_turn,
             animation_start: (opts.clock)(),

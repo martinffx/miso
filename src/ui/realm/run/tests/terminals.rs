@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::realm::herdr_status::ProgramStatus;
 
 pub(super) struct FakeTerminal {
     pub(super) inserted: Vec<Vec<Line<'static>>>,
@@ -9,6 +10,7 @@ pub(super) struct FakeTerminal {
     pub(super) fail_insert: bool,
     pub(super) fail_inspection: bool,
     pub(super) restored: bool,
+    pub(super) statuses: Vec<ProgramStatus>,
     pub(super) width: u16,
     pub(super) last_height: u16,
     pub(super) screen_height: Option<u16>,
@@ -28,6 +30,7 @@ impl Default for FakeTerminal {
             fail_insert: false,
             fail_inspection: false,
             restored: false,
+            statuses: Vec::new(),
             width: 80,
             last_height: 0,
             screen_height: None,
@@ -92,6 +95,11 @@ impl MisoTerminal for FakeTerminal {
             return Err(io::Error::other("insert failed"));
         }
         self.inserted.push(lines);
+        Ok(())
+    }
+
+    fn report_status(&mut self, status: ProgramStatus) -> io::Result<()> {
+        self.statuses.push(status);
         Ok(())
     }
 
