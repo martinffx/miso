@@ -129,20 +129,18 @@ fn render_includes_stream_status_and_composer_areas() {
     let buffer = &terminal.terminal.backend().buffer();
     let area = buffer.area();
 
-    // Verify layout: stream at top, one blank spacer row, then the Activity Row (a blank
-    // row above its text), then the separator Composer, then plain status.
+    // Verify layout: stream at top, then the Activity Row (one blank row above its text),
+    // then the separator Composer, then plain status.
     assert_eq!(area.width, 80);
     assert_eq!(area.height, 24);
 
-    let spacer_row = buffer_row_string(buffer, 1);
-    let activity_blank_row = buffer_row_string(buffer, 2);
-    let activity_row = buffer_row_string(buffer, 3);
-    let composer_top_separator_row = buffer_row_string(buffer, 4);
+    let activity_blank_row = buffer_row_string(buffer, 1);
+    let activity_row = buffer_row_string(buffer, 2);
+    let composer_top_separator_row = buffer_row_string(buffer, 3);
 
-    assert!(spacer_row.trim().is_empty(), "spacer row should be blank");
     assert!(
         activity_blank_row.trim().is_empty(),
-        "the row above the activity text should be blank"
+        "one blank row stands the activity text off the stream"
     );
     assert!(activity_row.contains("working..."));
     assert!(
