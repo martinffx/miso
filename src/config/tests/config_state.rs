@@ -98,6 +98,19 @@ fn saved_defaults_without_a_file_value_are_the_defaults() {
 }
 
 #[test]
+fn saved_defaults_from_a_daemon_without_auto_approval_still_read() {
+    let saved = load_state("", &[]).unwrap().saved;
+    let mut wire = serde_json::to_value(&saved).unwrap();
+    let fields = wire.as_object_mut().unwrap();
+    fields.remove("auto_approval");
+    fields.remove("decision_model");
+
+    let read: SavedDefaults = serde_json::from_value(wire).unwrap();
+
+    assert_eq!(read, saved);
+}
+
+#[test]
 fn log_level_filter_strings_still_load() {
     let loaded = load_state("log_level = \"miso=debug,info\"", &[]).unwrap();
     assert_eq!(loaded.config.log_level, "miso=debug,info");

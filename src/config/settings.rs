@@ -176,6 +176,8 @@ pub struct SavedDefaults {
     pub shell_rules: Vec<String>,
     pub read_roots: Vec<String>,
     pub decision_model: Option<ModelId>,
+    /// Missing means `false`, so a Client still reads the Snapshot of a Daemon built before it.
+    #[serde(default)]
     pub auto_approval: bool,
 }
 
