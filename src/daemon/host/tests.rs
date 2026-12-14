@@ -121,6 +121,7 @@ fn saved_as(config: &Config, path: &Path) -> ConfigState {
         tool_limits: config.tools.limits.clone(),
         read_roots: config.permissions.read_roots.clone(),
         shell_rules: config.permissions.shell.clone(),
+        sandbox_mode: config.sandbox,
         ..(*state.saved).clone()
     });
     state
@@ -701,4 +702,53 @@ async fn a_root_starts_in_the_configured_mode() {
 
     commands.send(Command::Shutdown).unwrap();
     task.await.unwrap().unwrap();
+}
+
+#[test]
+fn catalogs_report_the_sandbox_the_saved_mode_asks_for() {
+    let f = Fixture::new();
+    let context = f.startup(&f.launch("work"), sh()).into_parts().2;
+    let status_for = |mode: SandboxMode| {
+        let config = Config {
+            sandbox: mode,
+            ..Config::default()
+        };
+        f.host(&config).0.catalogs(&context).sandbox
+    };
+
+    assert_eq!(status_for(SandboxMode::Off), SandboxStatus::Off);
+    // Whether a backend works depends on the machine; either way the Client is told.
+    for mode in [SandboxMode::On, SandboxMode::Prompt] {
+        assert_ne!(status_for(mode), SandboxStatus::Off);
+    }
+}
+
+#[test]
+fn the_status_names_the_backend_and_mode_while_a_sandbox_is_active() {
+    assert_eq!(
+        sandbox_status(SandboxMode::On, || Availability::Seatbelt),
+        SandboxStatus::On(SandboxBackend::Seatbelt)
+    );
+    assert_eq!(
+        sandbox_status(SandboxMode::Prompt, || Availability::Bubblewrap(
+            "/usr/bin/bwrap".into()
+        )),
+        SandboxStatus::Prompt(SandboxBackend::Bubblewrap)
+    );
+}
+
+#[test]
+fn the_status_carries_why_no_backend_works() {
+    for mode in [SandboxMode::On, SandboxMode::Prompt] {
+        assert_eq!(
+            sandbox_status(mode, || Availability::Unavailable("no bwrap".into())),
+            SandboxStatus::Unavailable("no bwrap".into())
+        );
+    }
+}
+
+#[test]
+fn the_status_is_off_without_probing_when_the_mode_is_off() {
+    let never = || -> Availability { panic!("off probes nothing") };
+    assert_eq!(sandbox_status(SandboxMode::Off, never), SandboxStatus::Off);
 }

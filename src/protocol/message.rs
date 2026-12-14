@@ -235,6 +235,31 @@ pub struct Catalogs {
     pub permissions: PermissionsOverview,
     /// The Model a Session starts with when it stores none; its provider is the Provider Profile.
     pub model: ModelId,
+    /// Whether Shell Calls are sandboxed, for the banner. A daemon that predates it sends none.
+    #[serde(default)]
+    pub sandbox: SandboxStatus,
+}
+
+/// The OS backend that sandboxes Shell Calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SandboxBackend {
+    Seatbelt,
+    Bubblewrap,
+}
+
+/// Whether the Daemon sandboxes Shell Calls, and under which Sandbox Mode. The mode is in the
+/// variant, so a Sandbox that is active is never "off".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SandboxStatus {
+    /// Mode `on`: sandboxed without a prompt.
+    On(SandboxBackend),
+    /// Mode `prompt`: gated as without a sandbox, then sandboxed.
+    Prompt(SandboxBackend),
+    /// The mode asks for a Sandbox but no backend works; calls run unsandboxed. Carries why.
+    Unavailable(String),
+    /// Mode `off`.
+    #[default]
+    Off,
 }
 
 #[cfg(test)]
@@ -247,6 +272,7 @@ impl Default for Catalogs {
             mode_diagnostics: Vec::new(),
             permissions: PermissionsOverview::default(),
             model: crate::config::Config::default().model,
+            sandbox: SandboxStatus::default(),
         }
     }
 }

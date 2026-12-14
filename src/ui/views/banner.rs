@@ -1,6 +1,7 @@
-//! The startup banner: the Miso logo beside the selection details, the unsandboxed warning
+//! The startup banner: the Miso logo beside the selection details, the sandbox state or warning
 //! and any skipped Skill, Mode prompt or agent definition, as lines for terminal history.
 
+use crate::protocol::{SandboxBackend, SandboxStatus};
 use crate::skills::SkillCatalog;
 use crate::ui::realm::LoadWarning;
 use crate::ui::views::text::SafeText;
@@ -9,6 +10,30 @@ use ratatui::text::Line;
 /// Shown once in the startup banner: approved shell commands are not sandboxed (ADR-0001).
 const UNSANDBOXED_WARNING: &str = "Approved commands run unsandboxed with full OS authority.";
 
+/// What the banner says about Shell Calls: the Sandbox, or that they are not sandboxed.
+fn sandbox_line(sandbox: &SandboxStatus) -> Line<'static> {
+    let (backend, mode) = match sandbox {
+        SandboxStatus::On(backend) => (backend, "on"),
+        SandboxStatus::Prompt(backend) => (backend, "prompt"),
+        SandboxStatus::Unavailable(reason) => {
+            // The reason comes from the daemon's probe, which prints a command's stderr.
+            return Line::from(
+                SafeText::from_raw(&format!(
+                    "Sandbox unavailable ({reason}): shell commands run unsandboxed with full OS authority."
+                ))
+                .as_str()
+                .to_string(),
+            );
+        }
+        SandboxStatus::Off => return Line::from(UNSANDBOXED_WARNING),
+    };
+    let backend = match backend {
+        SandboxBackend::Seatbelt => "seatbelt",
+        SandboxBackend::Bubblewrap => "bubblewrap",
+    };
+    Line::from(format!("sandbox: {backend} ({mode})"))
+}
+
 pub(crate) fn lines(
     provider: &str,
     model: &str,
@@ -16,6 +41,7 @@ pub(crate) fn lines(
     theme: &str,
     skills: &SkillCatalog,
     load_warnings: &[LoadWarning],
+    sandbox: &SandboxStatus,
 ) -> Vec<Line<'static>> {
     const BANNER_ART: [&str; 6] = [
         "███╗   ███╗██╗███████╗ ██████╗",
@@ -46,7 +72,7 @@ pub(crate) fn lines(
             Line::from(text)
         })
         .collect::<Vec<_>>();
-    lines.push(Line::from(UNSANDBOXED_WARNING));
+    lines.push(sandbox_line(sandbox));
     lines.extend(skills.diagnostics().iter().map(|diagnostic| {
         Line::from(
             SafeText::from_raw(&format!(
@@ -87,15 +113,23 @@ mod tests {
             &[("broken", "name: wrong\n")],
         );
 
-        let text: Vec<String> = lines("openai", "gpt", ".", "default", &skills, &[])
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect()
-            })
-            .collect();
+        let text: Vec<String> = lines(
+            "openai",
+            "gpt",
+            ".",
+            "default",
+            &skills,
+            &[],
+            &SandboxStatus::Off,
+        )
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        })
+        .collect();
 
         assert!(
             text.iter()
@@ -126,6 +160,7 @@ mod tests {
             "default",
             &SkillCatalog::default(),
             &warnings,
+            &SandboxStatus::Off,
         )
         .iter()
         .map(|line| {
@@ -144,6 +179,74 @@ mod tests {
         assert!(
             text.iter()
                 .any(|line| line.starts_with("Agent agents/bad.md: unknown field")),
+            "{text:?}"
+        );
+    }
+
+    fn banner_text(sandbox: &SandboxStatus) -> Vec<String> {
+        lines(
+            "openai",
+            "gpt",
+            ".",
+            "default",
+            &SkillCatalog::default(),
+            &[],
+            sandbox,
+        )
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        })
+        .collect()
+    }
+
+    #[test]
+    fn an_active_sandbox_is_named_with_its_backend_and_mode() {
+        let on = banner_text(&SandboxStatus::On(SandboxBackend::Seatbelt));
+        assert!(
+            on.iter().any(|line| line == "sandbox: seatbelt (on)"),
+            "{on:?}"
+        );
+        let prompt = banner_text(&SandboxStatus::Prompt(SandboxBackend::Bubblewrap));
+        assert!(
+            prompt
+                .iter()
+                .any(|line| line == "sandbox: bubblewrap (prompt)"),
+            "{prompt:?}"
+        );
+        // Shell Calls are contained, so the unsandboxed warning would be false.
+        assert!(
+            !on.iter().any(|line| line.contains("unsandboxed")),
+            "{on:?}"
+        );
+    }
+
+    #[test]
+    fn an_unavailable_sandbox_warns_with_the_reason_and_that_commands_run_unsandboxed() {
+        let text = banner_text(&SandboxStatus::Unavailable(
+            "bwrap was not found on PATH".into(),
+        ));
+        assert!(
+            text.iter().any(|line| line.contains("unavailable")
+                && line.contains("bwrap was not found on PATH")
+                && line.contains("unsandboxed")),
+            "{text:?}"
+        );
+        assert!(
+            !text.iter().any(|line| line.starts_with("sandbox:")),
+            "{text:?}"
+        );
+    }
+
+    #[test]
+    fn with_the_sandbox_off_the_unsandboxed_warning_stays() {
+        let text = banner_text(&SandboxStatus::Off);
+        assert!(
+            text.iter()
+                .any(|line| line == "Approved commands run unsandboxed with full OS authority."),
             "{text:?}"
         );
     }

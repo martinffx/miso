@@ -21,13 +21,15 @@ use crate::agent::live_session::{LiveSession, StartupSession};
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::tools::sandbox::launch::ShellSandbox;
+use crate::agent::tools::sandbox::plan::Availability;
 use crate::agent::tools::sandbox::probe;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
-use crate::config::{Config, ConfigState, ToolLimits};
+use crate::config::{Config, ConfigState, SandboxMode, ToolLimits};
 use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;
 use crate::prompt::PromptModeRegistry;
+use crate::protocol::{SandboxBackend, SandboxStatus};
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::startup::{Startup, map_live_session_error};
 
@@ -42,6 +44,23 @@ pub(crate) struct HostInputs<'a> {
     pub provider: Arc<ActiveProvider>,
     /// The Model Catalog every root's Agent loops read.
     pub models: ModelCatalog,
+}
+
+/// What a Client is told about the Sandbox of a daemon running `mode`. `availability` is the
+/// probe, run only when the mode asks for a Sandbox.
+fn sandbox_status(mode: SandboxMode, availability: impl FnOnce() -> Availability) -> SandboxStatus {
+    if mode == SandboxMode::Off {
+        return SandboxStatus::Off;
+    }
+    let backend = match availability() {
+        Availability::Seatbelt => SandboxBackend::Seatbelt,
+        Availability::Bubblewrap(_) => SandboxBackend::Bubblewrap,
+        Availability::Unavailable(reason) => return SandboxStatus::Unavailable(reason),
+    };
+    match mode {
+        SandboxMode::Prompt => SandboxStatus::Prompt(backend),
+        SandboxMode::On | SandboxMode::Off => SandboxStatus::On(backend),
+    }
 }
 
 /// The process-wide state every root shares.
@@ -101,6 +120,7 @@ impl Host {
                 read_roots,
             ),
             model: state.effective_model(),
+            sandbox: sandbox_status(state.saved.sandbox_mode, probe::availability),
         }
     }
 
