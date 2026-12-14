@@ -57,7 +57,21 @@ fn profile_for(policy: &SandboxPolicy) -> Result<String, NonUtf8Path> {
     out.push_str(
         r#"(literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/zero")
   (regex #"^/dev/fd/"))
-(allow network-bind network-inbound (local ip "localhost:*"))
+"#,
+    );
+    // Protected Paths come after the write allow so they win: no create, rename or write.
+    let protected = policy.protected();
+    let regexes = protected
+        .present()
+        .iter()
+        .chain(protected.absent_dirs())
+        .map(|path| protected_regex(path))
+        .collect::<Result<Vec<_>, NonUtf8Path>>()?;
+    if !regexes.is_empty() {
+        let _ = writeln!(out, "(deny file-write*\n  {})", regexes.join(" "));
+    }
+    out.push_str(
+        r#"(allow network-bind network-inbound (local ip "localhost:*"))
 (allow network-outbound (remote ip "localhost:*"))
 "#,
     );
@@ -110,6 +124,27 @@ fn filters(kind: &str, paths: &[PathBuf]) -> Result<Vec<String>, NonUtf8Path> {
         .iter()
         .map(|path| Ok(format!("({kind} {})", quoted(path)?)))
         .collect()
+}
+
+/// An SBPL regex filter matching `path` and everything under it. The path is regex-escaped, so
+/// metacharacters in it (`.`, `+`) match themselves; inside `#"..."` only `"` needs a backslash.
+fn protected_regex(path: &Path) -> Result<String, NonUtf8Path> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| NonUtf8Path(path.to_path_buf()))?;
+    let mut out = String::with_capacity(text.len() + 16);
+    for ch in text.chars() {
+        match ch {
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            other => out.push(other),
+        }
+    }
+    Ok(format!(r#"(regex #"^{out}(/.*)?$")"#))
 }
 
 /// A path as an SBPL double-quoted string.

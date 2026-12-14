@@ -344,7 +344,7 @@ pub fn shell_tool_definition(resolved_shell: &str) -> Value {
 }
 
 /// What the model is told about the Sandbox, appended to the description only while one is active.
-const SANDBOX_LIMITS: &str = " Commands run in a sandbox: they can write only in the workspace, temp dirs, the git common dir and user caches; they have no network except localhost; credential files and credential env vars are hidden. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked. Signed git commits need `unsandboxed`; never bypass signing with `--no-gpg-sign` or `-c commit.gpgsign=false`.";
+const SANDBOX_LIMITS: &str = " Commands run in a sandbox: they can write only in the workspace, temp dirs and user caches, but not `.git`, the git common dir or `.miso/` (read-only); they have no network except localhost; credential files and credential env vars are hidden. Git writes (commit, add, checkout, stash, fetch) need `unsandboxed`. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
 
 /// `sandbox_active` advertises `unsandboxed` and the Sandbox limits; without it the definition is
 /// what it was before the Sandbox.
@@ -550,14 +550,13 @@ mod tests {
         assert_eq!(active["parameters"]["required"], json!(["command"]));
         let description = active["description"].as_str().unwrap();
         for needle in [
-            "write only in the workspace, temp dirs, the git common dir and user caches",
+            "write only in the workspace, temp dirs and user caches",
+            "not `.git`, the git common dir or `.miso/` (read-only)",
+            "Git writes (commit, add, checkout, stash, fetch) need `unsandboxed`",
             "no network except localhost",
             "credential files and credential env vars are hidden",
             "retry it with `unsandboxed` set to a short reason",
             "the user is always asked",
-            "Signed git commits need `unsandboxed`",
-            "--no-gpg-sign",
-            "-c commit.gpgsign=false",
         ] {
             assert!(
                 description.contains(needle),

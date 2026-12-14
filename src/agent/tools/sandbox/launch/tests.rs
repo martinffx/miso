@@ -21,7 +21,7 @@ fn active(availability: Availability) -> ShellSandbox {
     ShellSandbox::Active {
         mode: ActiveMode::On,
         availability,
-        policy: policy(),
+        policy: Box::new(policy()),
     }
 }
 
@@ -97,8 +97,10 @@ fn a_non_utf8_path_fails_the_seatbelt_call_instead_of_running_it_unsandboxed() {
     let sandbox = ShellSandbox::Active {
         mode: ActiveMode::On,
         availability: Availability::Seatbelt,
-        policy: SandboxPolicy::for_test("/work", &["/work"], &[], &[], &[], None)
-            .with_write_root_for_test(bad),
+        policy: Box::new(
+            SandboxPolicy::for_test("/work", &["/work"], &[], &[], &[], None)
+                .with_write_root_for_test(bad),
+        ),
     };
     let error = Run::Sandboxed
         .command(&sandbox, Path::new("/bin/sh"), &env(), "true")

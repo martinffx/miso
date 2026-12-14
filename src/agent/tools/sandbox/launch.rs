@@ -22,7 +22,7 @@ pub(crate) enum ShellSandbox {
     Active {
         mode: ActiveMode,
         availability: Availability,
-        policy: SandboxPolicy,
+        policy: Box<SandboxPolicy>,
     },
 }
 
@@ -43,7 +43,7 @@ impl ShellSandbox {
             availability => Ok(Self::Active {
                 mode,
                 availability,
-                policy: policy()?,
+                policy: Box::new(policy()?),
             }),
         }
     }

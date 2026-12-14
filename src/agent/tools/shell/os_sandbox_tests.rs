@@ -16,6 +16,12 @@ fn enabled() -> bool {
 
 use crate::agent::tools::sandbox::target_dir;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Run {
+    Sandboxed,
+    Unsandboxed,
+}
+
 struct Rig {
     _home_dir: tempfile::TempDir,
     /// The fake Daemon runtime dir, short so a socket path fits `sun_path`.
@@ -71,8 +77,13 @@ impl Rig {
         }
     }
 
-    /// Runs `command` through the tool and returns `(exit_code, stdout, stderr)`.
+    /// Runs `command` sandboxed and returns `(exit_code, stdout, stderr)`.
     async fn run(&self, command: &str) -> (i64, String, String) {
+        self.run_as(command, Run::Sandboxed).await
+    }
+
+    /// Runs `command` through the tool, as a Sandboxed call or an Unsandboxed Request.
+    async fn run_as(&self, command: &str, run: Run) -> (i64, String, String) {
         let (context, mut runtime) = crate::tool::ToolContext::channel(uuid::Uuid::new_v4());
         let tool = ShellTool::with_sandbox(
             self.root.clone(),
@@ -82,10 +93,14 @@ impl Rig {
             ShellPermissions::prompt_always(),
             Arc::clone(&self.sandbox),
         );
-        let arguments = json!({"command": command, "timeout_ms": 60000});
+        let mut arguments = json!({"command": command, "timeout_ms": 60000});
+        if run == Run::Unsandboxed {
+            arguments["unsandboxed"] = json!("test needs to write git metadata");
+        }
         let task = tokio::spawn(async move { tool.execute(arguments, context).await });
         let gate = runtime.requests.recv().await.unwrap();
-        assert!(gate.request.approval.is_none(), "On mode has no gate");
+        // On mode gates only an Unsandboxed Request, and always asks the user for it.
+        assert_eq!(gate.request.approval.is_some(), run == Run::Unsandboxed);
         gate.decision.send(Ok(())).unwrap();
         let output = task.await.unwrap().expect("the call completes");
         let data = *output.data.unwrap();
@@ -209,8 +224,89 @@ async fn launchd_is_out_of_reach() {
     assert_ne!(submit, 0, "launchctl submit escaped the sandbox");
 }
 
+const COMMIT: &str = "git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false \
+    commit -q -m";
+
+/// A Rig over a fresh git repo with one commit, whose checkout (`base/repo`) is the root.
+fn repo_rig(extra_dirs: &[&str]) -> (tempfile::TempDir, Rig) {
+    let base = target_dir();
+    let repo = base.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    test_git::git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("marker.txt"), "marker").unwrap();
+    test_git::git(&repo, &["add", "."]);
+    test_git::git(&repo, &["commit", "-q", "-m", "init"]);
+    for dir in extra_dirs {
+        std::fs::create_dir_all(repo.join(dir)).unwrap();
+    }
+    (base, Rig::new(Some(repo), &[]))
+}
+
 #[tokio::test]
-async fn git_commit_works_in_a_worktree_whose_repo_is_outside_the_roots() {
+async fn the_git_dir_is_read_only_and_a_normal_write_works() {
+    if !enabled() {
+        return;
+    }
+    let (_base, rig) = repo_rig(&[]);
+    let (code, _, _) = rig.run("touch .git/hooks/x").await;
+    assert_ne!(code, 0);
+    assert!(!rig.root.join(".git/hooks/x").exists());
+    let (code, _, _) = rig.run("echo x > .git/config").await;
+    assert_ne!(code, 0);
+    let (code, _, _) = rig.run("mv .git .git-moved").await;
+    assert_ne!(code, 0);
+    assert!(rig.root.join(".git").is_dir());
+    let (code, _, err) = rig.run("echo x > normal.txt").await;
+    assert_eq!(code, 0, "{err}");
+}
+
+#[tokio::test]
+async fn a_git_commit_fails_sandboxed_and_works_with_an_unsandboxed_request() {
+    if !enabled() {
+        return;
+    }
+    let (_base, rig) = repo_rig(&[]);
+    let (code, _, _) = rig
+        .run(&format!("echo y > f && git add f && {COMMIT} sandboxed"))
+        .await;
+    assert_ne!(code, 0);
+    let (code, _, err) = rig
+        .run_as(
+            &format!("git add f && {COMMIT} unsandboxed"),
+            Run::Unsandboxed,
+        )
+        .await;
+    assert_eq!(code, 0, "{err}");
+}
+
+#[tokio::test]
+async fn a_missing_miso_dir_cannot_be_created() {
+    if !enabled() {
+        return;
+    }
+    let (_base, rig) = repo_rig(&[]);
+    let (code, _, _) = rig
+        .run("mkdir -p .miso/agents && echo x > .miso/agents/x.md")
+        .await;
+    assert_ne!(code, 0);
+    assert!(!rig.root.join(".miso/agents/x.md").exists());
+}
+
+#[tokio::test]
+async fn an_existing_miso_dir_is_read_only() {
+    if !enabled() {
+        return;
+    }
+    let (_base, rig) = repo_rig(&[".miso/agents"]);
+    let (code, _, _) = rig.run("echo x > .miso/agents/x.md").await;
+    assert_ne!(code, 0);
+    let (code, _, _) = rig.run("echo x > .miso/y.md").await;
+    assert_ne!(code, 0);
+    assert!(!rig.root.join(".miso/y.md").exists());
+}
+
+#[tokio::test]
+async fn a_worktrees_git_metadata_is_read_only() {
     if !enabled() {
         return;
     }
@@ -235,14 +331,44 @@ async fn git_commit_works_in_a_worktree_whose_repo_is_outside_the_roots() {
         ],
     );
     let rig = Rig::new(Some(other.clone()), &[]);
-    let commit = "echo y > f && git add f && git -c user.name=t -c user.email=t@example.com \
-        -c commit.gpgsign=false commit -q -m sandboxed";
-    let (code, _, err) = rig.run(commit).await;
+    let (code, _, _) = rig
+        .run(&format!("echo y > f && git add f && {COMMIT} sandboxed"))
+        .await;
+    assert_ne!(code, 0);
+    let (code, _, _) = rig.run("echo x > .git").await;
+    assert_ne!(code, 0, "the .git file is read-only");
+    let (code, _, err) = rig
+        .run_as(
+            &format!("git add f && {COMMIT} unsandboxed"),
+            Run::Unsandboxed,
+        )
+        .await;
     assert_eq!(code, 0, "{err}");
     let log = std::process::Command::new("git")
         .args(["log", "other", "--format=%s"])
         .current_dir(&repo)
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&log.stdout).contains("sandboxed"));
+    let log = String::from_utf8_lossy(&log.stdout);
+    assert!(log.lines().any(|line| line == "unsandboxed"), "{log}");
+    assert!(!log.lines().any(|line| line == "sandboxed"), "{log}");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_root_with_regex_metacharacters_still_protects_its_git_dir() {
+    if !enabled() {
+        return;
+    }
+    let base = target_dir();
+    let base_path = base.path().canonicalize().unwrap();
+    // An unescaped `r.o+t` does not match its own literal path.
+    let root = base_path.join("r.o+t");
+    std::fs::create_dir(&root).unwrap();
+    test_git::git(&root, &["init", "-q"]);
+    let rig = Rig::new(Some(root.clone()), &[]);
+    let (code, _, _) = rig.run("touch .git/hooks/x").await;
+    assert_ne!(code, 0);
+    let (code, _, err) = rig.run("echo x > normal.txt").await;
+    assert_eq!(code, 0, "{err}");
 }

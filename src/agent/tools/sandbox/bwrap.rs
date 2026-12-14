@@ -20,6 +20,23 @@ pub(crate) fn argv(policy: &SandboxPolicy, program: &Path, shell: &OsStr, cmd: &
         push(&["--bind-try".as_ref(), path.as_os_str(), path.as_os_str()]);
     }
 
+    // Protected Paths are read-only over the binds above. A missing one gets an empty read-only
+    // directory, so creating it fails.
+    let protected = policy.protected();
+    for path in protected.present() {
+        push(&["--ro-bind".as_ref(), path.as_os_str(), path.as_os_str()]);
+    }
+    for path in protected.absent_dirs() {
+        push(&[
+            "--perms".as_ref(),
+            "555".as_ref(),
+            "--tmpfs".as_ref(),
+            path.as_os_str(),
+            "--remount-ro".as_ref(),
+            path.as_os_str(),
+        ]);
+    }
+
     // Masks come after every bind so they win.
     for secret in policy.secrets() {
         match secret.kind {

@@ -1,4 +1,5 @@
-use crate::tool::ToolFailure;
+use crate::agent::tools::sandbox::policy::ProtectedPaths;
+use crate::tool::{ToolError, ToolFailure};
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
@@ -62,6 +63,25 @@ impl WorkspaceResolver {
 
     pub(crate) fn resolve(&self, path: impl AsRef<Path>) -> Result<ResolvedPath, ToolFailure> {
         self.resolve_path(path.as_ref(), false)
+    }
+
+    /// Like `resolve`, for a path a tool is about to write: a Protected Path (the workspace's
+    /// `.git`, its gitdir target and common dir, `.miso`) is refused, whatever the Sandbox Mode.
+    pub(crate) fn resolve_for_mutation(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<ResolvedPath, ToolError> {
+        let resolved = self.resolve(path)?;
+        if ProtectedPaths::of(&self.root).contains(resolved.execution_path()) {
+            return Err(ToolError::failure(
+                "protected_path",
+                format!(
+                    "{} is a Protected Path; use the shell with `unsandboxed` and a reason",
+                    resolved.relative_path().display()
+                ),
+            ));
+        }
+        Ok(resolved)
     }
 
     pub(crate) fn resolve_read(&self, path: impl AsRef<Path>) -> Result<ResolvedPath, ToolFailure> {
