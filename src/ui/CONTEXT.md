@@ -79,6 +79,10 @@ _Avoid_: Scrollback, transcript.
 The bordered interface drawn inside the Viewport.
 _Avoid_: Window when the Viewport distinction matters.
 
+**Program Status**:
+The idle, working or blocked state Miso reports to the hosting terminal, derived each Frame from the turn summary and whether the Agent waits on the user.
+_Avoid_: Activity, which is the Activity Row's text.
+
 **User Block**:
 The full-width rendered session block used to present a User Turn inside the Stream Section.
 _Avoid_: Bubble when the terminal rendering is not box-shaped.

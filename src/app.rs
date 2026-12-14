@@ -114,6 +114,7 @@ const HARD_EXIT_RESTORE_TIMEOUT: std::time::Duration = std::time::Duration::from
 fn hard_exit() {
     hard_exit_with(
         || {
+            crate::ui::realm::clear_if_herdr();
             let _ = crate::ui::realm::restore_terminal_modes(true, true);
         },
         HARD_EXIT_RESTORE_TIMEOUT,

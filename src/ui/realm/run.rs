@@ -19,8 +19,10 @@ use crate::ui::realm::components::activity::activity_props;
 use crate::ui::realm::components::picker::Picker;
 use crate::ui::realm::components::prompt::{Clock, WallClock};
 use crate::ui::realm::git_probe::ProbeSchedule;
+use crate::ui::realm::herdr_status::{self, ProgramStatus};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, RealmApp, UiMsg};
+use crate::ui::store::agent::waits_on_user;
 use crate::ui::store::screen::{Base, Keys, Screen};
 use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn};
 #[cfg(test)]
@@ -50,6 +52,8 @@ pub struct Runtime<T: MisoTerminal = RealmTerminal> {
     /// The root the last `observe_session` applied: what each named step compares the new root
     /// with (`steps`). It is the only step memory the Runtime keeps; the rest is in the UI Store.
     observed: Option<Session>,
+    /// The last Program Status sent to the terminal, so only a change is reported.
+    reported: Option<ProgramStatus>,
     /// The draft, its cursor and Composer History; the Composer edits it and the frame steps write
     /// it for restorations and the pickers.
     composer_store: Shared<ComposerStore>,
@@ -213,7 +217,28 @@ impl<T: MisoTerminal> Runtime<T> {
     fn draw_frame(&mut self) -> io::Result<()> {
         self.begin_frame();
         self.prepare_frame();
+        self.report_status();
         self.view()
+    }
+
+    /// Tells the hosting terminal the Program Status when it changed.
+    fn report_status(&mut self) {
+        let waits = waits_on_user(self.agent.borrow().state());
+        let status = herdr_status::derive(waits, self.shown_turn().summary.is_active());
+        self.send_status(status);
+    }
+
+    fn send_status(&mut self, status: ProgramStatus) {
+        if self.reported == Some(status) {
+            return;
+        }
+        let Some(terminal) = self.terminal.as_mut() else {
+            return;
+        };
+        if let Err(error) = terminal.report_status(status) {
+            tracing::warn!(%error, "failed to report program status");
+        }
+        self.reported = Some(status);
     }
 
     /// Plans the Stream Section and commits newly stable lines to scrollback. Each frame runs it
@@ -392,6 +417,9 @@ impl<T: MisoTerminal> Runtime<T> {
             None => Ok(()),
         };
         self.flush_stable_uncommitted_lines();
+        if self.reported.is_some() {
+            self.send_status(ProgramStatus::Clear);
+        }
         let restored = match self.terminal.as_mut() {
             Some(terminal) => terminal.restore(),
             None => Ok(()),
