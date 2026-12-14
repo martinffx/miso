@@ -472,9 +472,16 @@ impl Component for Composer {
         let theme = self.editor.theme().clone();
         let argument_hint = self.store.borrow().argument_hint().to_string();
 
+        // A Shell Draft draws its border and prompt glyph in the accent colour.
+        let shell = self.in_shell_draft();
+        let border = if shell {
+            Style::default().fg(theme.accent)
+        } else {
+            theme.secondary
+        };
         let separator = "─".repeat(usize::from(area.width));
         frame.render_widget(
-            Paragraph::new(separator.as_str()).style(theme.secondary),
+            Paragraph::new(separator.as_str()).style(border),
             Rect::new(area.x, area.y, area.width, 1),
         );
 
@@ -487,7 +494,7 @@ impl Component for Composer {
                 } else {
                     format!("─ {argument_hint} ")
                 })
-                .style(theme.secondary),
+                .style(border),
                 Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
             );
         }
@@ -497,12 +504,15 @@ impl Component for Composer {
             return;
         }
 
-        let gutter_lines = std::iter::once(Line::styled("> ", theme.accent_bold))
-            .chain(std::iter::repeat_n(
-                Line::styled("  ", Style::default()),
-                usize::from(content_height.saturating_sub(1)),
-            ))
-            .collect::<Vec<_>>();
+        let gutter_lines = std::iter::once(Line::styled(
+            if shell { "! " } else { "> " },
+            theme.accent_bold,
+        ))
+        .chain(std::iter::repeat_n(
+            Line::styled("  ", Style::default()),
+            usize::from(content_height.saturating_sub(1)),
+        ))
+        .collect::<Vec<_>>();
         frame.render_widget(
             Paragraph::new(Text::from(gutter_lines)),
             Rect::new(area.x, area.y + 1, area.width.min(2), content_height),

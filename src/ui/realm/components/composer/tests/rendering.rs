@@ -195,3 +195,37 @@ fn every_line_of_the_draft_is_drawn_in_one_style() {
     // Row 1 is "> one", row 2 is "  two" with the cursor after it.
     assert_eq!(buffer[(2, 1)].style(), buffer[(2, 2)].style());
 }
+
+#[test]
+fn a_shell_draft_shows_a_bang_glyph_and_an_accent_border() {
+    let accent = ActiveTheme::named("default").theme.accent;
+    let mut composer = Composer::detached();
+
+    let prompt = render_composer_buffer(&mut composer, 12, 3);
+    assert_eq!(buffer_row_string(&prompt, 1), ">           ");
+    assert_ne!(prompt[(0, 0)].fg, accent);
+
+    composer.on(&key(Key::Char('!')));
+    composer.on(&key(Key::Char('l')));
+    let shell = render_composer_buffer(&mut composer, 12, 3);
+
+    assert_eq!(buffer_row_string(&shell, 0), "────────────");
+    assert_eq!(buffer_row_string(&shell, 1), "! l         ");
+    assert_eq!(buffer_row_string(&shell, 2), "────────────");
+    assert_eq!(shell[(0, 0)].fg, accent);
+    assert_eq!(shell[(0, 2)].fg, accent);
+    assert_eq!(shell[(0, 1)].fg, accent);
+}
+
+#[test]
+fn closing_a_shell_draft_restores_the_prompt_glyph_and_border() {
+    let accent = ActiveTheme::named("default").theme.accent;
+    let mut composer = Composer::detached();
+    composer.on(&key(Key::Char('!')));
+    composer.on(&key(Key::Backspace));
+
+    let buffer = render_composer_buffer(&mut composer, 12, 3);
+
+    assert_eq!(buffer_row_string(&buffer, 1), ">           ");
+    assert_ne!(buffer[(0, 0)].fg, accent);
+}
