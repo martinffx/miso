@@ -1,6 +1,6 @@
 //! The Sandbox a Session's Shell Tool runs under, and how a call's `Run` becomes a command.
 
-use super::plan::{Availability, CallPlan, Run, plan_call};
+use super::plan::{ActiveMode, Availability, CallPlan, Run, plan_call};
 use super::policy::{SandboxPolicy, scrub_env};
 use super::seatbelt::NonUtf8Path;
 use super::{bwrap, seatbelt};
@@ -20,7 +20,7 @@ pub(crate) enum ShellSandbox {
     /// The mode asks for a Sandbox but no backend works; calls run as in `off`.
     Unavailable(String),
     Active {
-        mode: SandboxMode,
+        mode: ActiveMode,
         availability: Availability,
         policy: SandboxPolicy,
     },
@@ -33,10 +33,14 @@ impl ShellSandbox {
         availability: Availability,
         policy: impl FnOnce() -> io::Result<SandboxPolicy>,
     ) -> io::Result<Self> {
-        match (mode, availability) {
-            (SandboxMode::Off, _) => Ok(Self::Off),
-            (_, Availability::Unavailable(reason)) => Ok(Self::Unavailable(reason)),
-            (mode, availability) => Ok(Self::Active {
+        let mode = match mode {
+            SandboxMode::Off => return Ok(Self::Off),
+            SandboxMode::On => ActiveMode::On,
+            SandboxMode::Prompt => ActiveMode::Prompt,
+        };
+        match availability {
+            Availability::Unavailable(reason) => Ok(Self::Unavailable(reason)),
+            availability => Ok(Self::Active {
                 mode,
                 availability,
                 policy: policy()?,
@@ -45,7 +49,7 @@ impl ShellSandbox {
     }
 
     /// The mode while a Sandbox is active.
-    pub(crate) fn active_mode(&self) -> Option<SandboxMode> {
+    pub(crate) fn active_mode(&self) -> Option<ActiveMode> {
         match self {
             Self::Active { mode, .. } => Some(*mode),
             Self::Off | Self::Unavailable(_) => None,
@@ -58,24 +62,7 @@ impl ShellSandbox {
         containment: &Containment,
         verdict: Verdict,
     ) -> Result<CallPlan, ShellParseError> {
-        // Without a backend the mode is irrelevant: `plan_call` treats it as not active.
-        match self {
-            Self::Off => plan_call(
-                SandboxMode::Off,
-                &Availability::Unavailable(String::new()),
-                containment,
-                verdict,
-            ),
-            Self::Unavailable(reason) => plan_call(
-                SandboxMode::On,
-                &Availability::Unavailable(reason.clone()),
-                containment,
-                verdict,
-            ),
-            Self::Active {
-                mode, availability, ..
-            } => plan_call(*mode, availability, containment, verdict),
-        }
+        plan_call(self.active_mode(), containment, verdict)
     }
 }
 

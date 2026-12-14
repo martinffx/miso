@@ -73,3 +73,9 @@ Tracker: beads epic `miso-jrn2`; T0..T9 are `miso-jrn2.1`..`miso-jrn2.10`.
 - **Answer:** `SandboxStatus { On(SandboxBackend) | Prompt(SandboxBackend) | Unavailable(String) | Off }` with `Off` as the serde default, in place of the design's `Active(Backend)`. The daemon derives it in `src/daemon/host.rs` from the saved mode and the cached probe; Off never probes. There is no in-process path, so `selection_metadata` fills it from `Catalogs` only.
 - **Why:** the banner shows "(on)"/"(prompt)", and the mode in the variant leaves no Active+Off state; `src/agent` doesn't import protocol types. Minor limit: a mode saved mid-run shows in a later Client's banner before a live root restarts.
 - **Source:** Loop batch 2
+
+## Batch 2 review: probe deadline, ActiveMode and the catalogs status
+
+- **Answer:** The probe has a 5s deadline and is killed on timeout (`Unavailable("probe timed out")`). `ShellSandbox::Active` holds `ActiveMode { On, Prompt }` and `plan_call` takes `Option<ActiveMode>`, so there are no placeholder arguments. `Host::catalogs` reads only an already-cached probe (`cached_availability`) and reports `Off` until a sandboxed root has probed, so it never probes on an async thread. Linux-run tests create their dirs under `target/`, not `/tmp` (a write root). The CI sysctl tolerates a missing key.
+- **Why:** the batch 2 review found the Linux job red and an `Active{Off}` state (ADR-0003). Probing from catalogs under `spawn_blocking` would need daemon server files; follow-up `miso-jrn2.12` reads the live root's sandbox instead.
+- **Source:** Loop batch 2 gate

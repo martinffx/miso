@@ -1,5 +1,8 @@
 use super::*;
 use crate::agent::shell_permissions::PermissionRule;
+use crate::agent::tools::sandbox::launch::ShellSandbox;
+use crate::agent::tools::sandbox::policy::SandboxPolicy;
+use crate::config::SandboxMode;
 
 fn justification() -> Justification {
     "needs network".to_owned().try_into().unwrap()
@@ -17,7 +20,23 @@ fn available(availability: &Availability) -> bool {
     !matches!(availability, Availability::Unavailable(_))
 }
 
-/// All 3 modes x 3 availabilities x 2 containments, each under both verdicts.
+fn sandbox(mode: SandboxMode, availability: Availability) -> ShellSandbox {
+    ShellSandbox::new(mode, availability, || {
+        Ok(SandboxPolicy::for_test(
+            "/work",
+            &["/work"],
+            &[],
+            &[],
+            &[],
+            None,
+        ))
+    })
+    .unwrap()
+}
+
+/// All 3 modes x 3 availabilities x 2 containments, each under both verdicts, through the
+/// Sandbox a mode and an availability make.
+
 #[test]
 fn plan_call_truth_table() {
     let availabilities = [
@@ -36,7 +55,8 @@ fn plan_call_truth_table() {
                 for verdict in verdicts() {
                     cases += 1;
                     let active = mode != SandboxMode::Off && available(availability);
-                    let got = plan_call(mode, availability, containment, verdict.clone());
+                    let got =
+                        sandbox(mode, availability.clone()).plan(containment, verdict.clone());
                     let expected = match (containment, active) {
                         (Containment::Unsandboxed(reason), true) => Ok(CallPlan {
                             gate: Gate::UserOnly(reason.clone()),
@@ -72,12 +92,33 @@ fn plan_call_truth_table() {
 fn an_unsandboxed_request_gets_no_offer_whatever_the_verdict() {
     for verdict in verdicts() {
         let plan = plan_call(
-            SandboxMode::On,
-            &Availability::Seatbelt,
+            Some(ActiveMode::Prompt),
             &Containment::Unsandboxed(justification()),
             verdict,
         )
         .unwrap();
         assert_eq!(plan.gate, Gate::UserOnly(justification()));
+    }
+}
+
+#[test]
+fn plan_call_over_the_active_mode() {
+    for verdict in verdicts() {
+        let sandboxed = |active| plan_call(active, &Containment::Sandboxed, verdict.clone());
+        let plan = |gate, run| Ok(CallPlan { gate, run });
+        assert_eq!(
+            sandboxed(Some(ActiveMode::On)),
+            plan(Gate::Open, Run::Sandboxed)
+        );
+        assert_eq!(
+            sandboxed(Some(ActiveMode::Prompt)),
+            plan(Gate::Rules(verdict.clone()), Run::Sandboxed)
+        );
+        assert_eq!(
+            sandboxed(None),
+            plan(Gate::Rules(verdict.clone()), Run::Unsandboxed)
+        );
+        let request = Containment::Unsandboxed(justification());
+        assert!(plan_call(None, &request, verdict.clone()).is_err());
     }
 }

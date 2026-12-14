@@ -10,7 +10,7 @@ fn sh(script: &str) -> Argv {
 
 #[test]
 fn a_failing_probe_reports_its_stderr() {
-    let reason = run_probe(&sh("echo userns denied >&2; exit 3")).unwrap_err();
+    let reason = run_probe(&sh("echo userns denied >&2; exit 3"), PROBE_TIMEOUT).unwrap_err();
     assert!(reason.contains("userns denied"), "{reason}");
 }
 
@@ -20,12 +20,24 @@ fn a_missing_program_is_a_reason_not_a_panic() {
         program: "/nonexistent/bwrap".into(),
         args: vec![],
     };
-    assert!(run_probe(&argv).unwrap_err().contains("/nonexistent/bwrap"));
+    assert!(
+        run_probe(&argv, PROBE_TIMEOUT)
+            .unwrap_err()
+            .contains("/nonexistent/bwrap")
+    );
+}
+
+#[test]
+fn a_hanging_probe_is_killed_at_the_deadline() {
+    let started = std::time::Instant::now();
+    let reason = run_probe(&sh("sleep 30"), Duration::from_millis(200)).unwrap_err();
+    assert_eq!(reason, "probe timed out");
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[test]
 fn a_passing_probe_is_ok() {
-    assert_eq!(run_probe(&sh("true")), Ok(()));
+    assert_eq!(run_probe(&sh("true"), PROBE_TIMEOUT), Ok(()));
 }
 
 #[test]

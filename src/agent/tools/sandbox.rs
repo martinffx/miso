@@ -18,3 +18,12 @@ pub(crate) struct Argv {
     pub(crate) program: OsString,
     pub(crate) args: Vec<OsString>,
 }
+
+/// A temp dir under `target/`, outside every system temp dir (`/tmp` is itself a write root,
+/// so a test dir there would be pruned into it).
+#[cfg(test)]
+pub(crate) fn target_dir() -> tempfile::TempDir {
+    let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    tempfile::tempdir_in(target).unwrap()
+}

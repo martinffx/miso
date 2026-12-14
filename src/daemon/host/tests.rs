@@ -704,16 +704,29 @@ async fn a_root_starts_in_the_configured_mode() {
     task.await.unwrap().unwrap();
 }
 
+/// Starts a root of a host saved with `mode`, as a Client's open does before it reads catalogs.
+fn root_with_sandbox(f: &Fixture, mode: SandboxMode) -> (Host, Root) {
+    let config = Config {
+        sandbox: mode,
+        ..Config::default()
+    };
+    let (host, provider) = f.host(&config);
+    let root = host
+        .start_root(
+            f.startup(&f.launch("work"), sh()),
+            CallSettings::default(),
+            provider,
+        )
+        .unwrap();
+    (host, root)
+}
+
 #[test]
 fn catalogs_report_the_sandbox_the_saved_mode_asks_for() {
     let f = Fixture::new();
-    let context = f.startup(&f.launch("work"), sh()).into_parts().2;
     let status_for = |mode: SandboxMode| {
-        let config = Config {
-            sandbox: mode,
-            ..Config::default()
-        };
-        f.host(&config).0.catalogs(&context).sandbox
+        let (host, root) = root_with_sandbox(&f, mode);
+        host.catalogs(&root.context).sandbox
     };
 
     assert_eq!(status_for(SandboxMode::Off), SandboxStatus::Off);
@@ -724,15 +737,31 @@ fn catalogs_report_the_sandbox_the_saved_mode_asks_for() {
 }
 
 #[test]
+fn a_roots_shell_tool_advertises_unsandboxed_only_while_a_sandbox_is_active() {
+    let f = Fixture::new();
+    let advertises = |mode: SandboxMode| {
+        let (_host, root) = root_with_sandbox(&f, mode);
+        let registry = root.tool_registry().unwrap();
+        let shell = registry.definitions().find(|d| d.name == "shell").unwrap();
+        shell.parameters["properties"]["unsandboxed"].is_object()
+    };
+
+    assert!(!advertises(SandboxMode::Off));
+    // Whether a backend works depends on the machine.
+    let works = !matches!(probe::availability(), Availability::Unavailable(_));
+    assert_eq!(advertises(SandboxMode::On), works);
+}
+
+#[test]
 fn the_status_names_the_backend_and_mode_while_a_sandbox_is_active() {
     assert_eq!(
-        sandbox_status(SandboxMode::On, || Availability::Seatbelt),
+        sandbox_status(SandboxMode::On, || Some(Availability::Seatbelt)),
         SandboxStatus::On(SandboxBackend::Seatbelt)
     );
     assert_eq!(
-        sandbox_status(SandboxMode::Prompt, || Availability::Bubblewrap(
+        sandbox_status(SandboxMode::Prompt, || Some(Availability::Bubblewrap(
             "/usr/bin/bwrap".into()
-        )),
+        ))),
         SandboxStatus::Prompt(SandboxBackend::Bubblewrap)
     );
 }
@@ -741,7 +770,7 @@ fn the_status_names_the_backend_and_mode_while_a_sandbox_is_active() {
 fn the_status_carries_why_no_backend_works() {
     for mode in [SandboxMode::On, SandboxMode::Prompt] {
         assert_eq!(
-            sandbox_status(mode, || Availability::Unavailable("no bwrap".into())),
+            sandbox_status(mode, || Some(Availability::Unavailable("no bwrap".into()))),
             SandboxStatus::Unavailable("no bwrap".into())
         );
     }
@@ -749,6 +778,13 @@ fn the_status_carries_why_no_backend_works() {
 
 #[test]
 fn the_status_is_off_without_probing_when_the_mode_is_off() {
-    let never = || -> Availability { panic!("off probes nothing") };
+    let never = || -> Option<Availability> { panic!("off reads no probe") };
     assert_eq!(sandbox_status(SandboxMode::Off, never), SandboxStatus::Off);
+}
+
+#[test]
+fn the_status_is_off_while_no_root_has_probed() {
+    for mode in [SandboxMode::On, SandboxMode::Prompt] {
+        assert_eq!(sandbox_status(mode, || None), SandboxStatus::Off);
+    }
 }
