@@ -226,8 +226,7 @@ fn areas_stack_the_bands_in_order() {
 
     assert_eq!(areas.todos.y, areas.stream.bottom() + 1);
     assert_eq!(areas.activity.y, areas.todos.bottom());
-    assert_eq!(areas.agents.y, areas.activity.bottom());
-    assert_eq!(areas.composer.y, areas.agents.bottom());
+    assert_eq!(areas.composer.y, areas.activity.bottom());
     assert_eq!(areas.status.y, areas.composer.bottom());
     assert_eq!(areas.mode_line.bottom(), layout.viewport_height);
 }

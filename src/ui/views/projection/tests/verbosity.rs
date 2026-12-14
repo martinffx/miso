@@ -159,36 +159,25 @@ fn session_with_child_result(outcome: RunOutcome) -> Session {
 }
 
 #[test]
-fn quiet_delegated_result_is_its_header_and_verbose_adds_the_response_tail() {
+fn a_delegated_result_is_one_line_in_both_modes() {
     let root = session_with_child_result(RunOutcome::Completed {
         response: "the child findings".into(),
     });
     let quiet = texts(&root, Verbosity::Quiet);
-    let verbose = texts(&root, Verbosity::Verbose);
     assert_eq!(quiet.len(), 1, "{quiet:?}");
     assert!(quiet[0].contains("general"));
-    assert_eq!(verbose[0], quiet[0]);
-    assert!(verbose.iter().any(|l| l.contains("the child findings")));
+    assert_eq!(texts(&root, Verbosity::Verbose), quiet);
 }
 
 #[test]
-fn quiet_failed_delegated_result_is_its_header_and_verbose_adds_the_error_tail() {
+fn a_failed_delegated_result_is_one_line_in_both_modes() {
     let root = session_with_child_result(RunOutcome::Failed {
         error: "network down".into(),
         incomplete_response: "partial findings".into(),
     });
     let quiet = texts(&root, Verbosity::Quiet);
-    let verbose = texts(&root, Verbosity::Verbose);
     assert_eq!(quiet.len(), 1, "{quiet:?}");
-    assert_eq!(verbose[0], quiet[0]);
-    assert!(
-        verbose.iter().any(|l| l.contains("network down")),
-        "{verbose:?}"
-    );
-    assert!(
-        !quiet.iter().any(|l| l.contains("network down")),
-        "{quiet:?}"
-    );
+    assert_eq!(texts(&root, Verbosity::Verbose), quiet);
 }
 
 #[test]
