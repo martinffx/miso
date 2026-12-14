@@ -5,14 +5,11 @@
 
 use std::ffi::OsString;
 
-// The backends that consume the policy land in later tasks.
-#[allow(dead_code)]
 pub(crate) mod bwrap;
-#[allow(dead_code)]
+pub(crate) mod launch;
 pub(crate) mod plan;
-#[allow(dead_code)]
 pub(crate) mod policy;
-#[allow(dead_code)]
+pub(crate) mod probe;
 pub(crate) mod seatbelt;
 
 /// A program and its arguments, ready to spawn.

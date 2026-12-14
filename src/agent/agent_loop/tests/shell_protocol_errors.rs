@@ -276,7 +276,10 @@ async fn configured_shell_rules_reach_runtime_tools() {
         &ToolLimits::default(),
         Arc::default(),
         &[],
-        permissions,
+        crate::agent::tools::ShellGate {
+            permissions,
+            sandbox: Arc::new(crate::agent::tools::sandbox::launch::ShellSandbox::Off),
+        },
     )
     .unwrap();
     let lookup = |command: &str| {
@@ -347,7 +350,10 @@ async fn configured_read_roots_reach_the_read_tool() {
         &ToolLimits::default(),
         Arc::default(),
         std::slice::from_ref(&root),
-        ShellPermissions::prompt_always(),
+        crate::agent::tools::ShellGate {
+            permissions: ShellPermissions::prompt_always(),
+            sandbox: Arc::new(crate::agent::tools::sandbox::launch::ShellSandbox::Off),
+        },
     )
     .unwrap();
     let path = other.path().join("notes.txt").display().to_string();

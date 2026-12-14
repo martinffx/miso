@@ -3,9 +3,11 @@
 use super::Argv;
 use super::policy::{SandboxPolicy, SecretKind};
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
-/// `bwrap` with the policy's binds, masks and namespaces around `shell -c cmd`.
-pub(crate) fn argv(policy: &SandboxPolicy, shell: &OsStr, cmd: &OsStr) -> Argv {
+/// `program` (the `bwrap` the probe resolved) with the policy's binds, masks and namespaces around
+/// `shell -c cmd`.
+pub(crate) fn argv(policy: &SandboxPolicy, program: &Path, shell: &OsStr, cmd: &OsStr) -> Argv {
     let mut args: Vec<OsString> = Vec::new();
     let mut push = |parts: &[&OsStr]| args.extend(parts.iter().map(|part| (*part).to_owned()));
 
@@ -47,7 +49,7 @@ pub(crate) fn argv(policy: &SandboxPolicy, shell: &OsStr, cmd: &OsStr) -> Argv {
     ]);
 
     Argv {
-        program: "bwrap".into(),
+        program: program.into(),
         args,
     }
 }

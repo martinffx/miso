@@ -22,7 +22,7 @@ fn available(availability: &Availability) -> bool {
 fn plan_call_truth_table() {
     let availabilities = [
         Availability::Seatbelt,
-        Availability::Bubblewrap,
+        Availability::Bubblewrap("/usr/bin/bwrap".into()),
         Availability::Unavailable("no bwrap".into()),
     ];
     let containments = [

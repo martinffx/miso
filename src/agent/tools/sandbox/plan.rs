@@ -5,12 +5,15 @@
 use crate::agent::shell::{Containment, Justification, ShellErrorCode, ShellParseError};
 use crate::agent::shell_permissions::Verdict;
 use crate::config::SandboxMode;
+use std::path::PathBuf;
 
 /// Which backend can sandbox a call here, found once by probing it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Availability {
     Seatbelt,
-    Bubblewrap,
+    /// The absolute path of the `bwrap` the probe ran; the spawn runs the same one.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Bubblewrap(PathBuf),
     Unavailable(String),
 }
 
