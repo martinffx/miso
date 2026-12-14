@@ -79,7 +79,8 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
   Markdown definitions you control
 - [File references](docs/usage.md#file-references): `@path` with ranked fuzzy search
 - [Yolo Mode](docs/usage.md#yolo-mode): `miso --yolo` or `/yolo` runs readable,
-  in-workspace shell calls without a prompt and refuses the rest
+  in-workspace shell calls without a prompt and refuses the rest; a new Session
+  (`/clear`) starts with it off
 - [Shell permission rules](docs/usage.md#shell-permission-rules) and
   [approval prompts](docs/usage.md#approval-prompts): approve once, allow patterns,
   optional `/auto` review, never a sandbox

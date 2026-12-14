@@ -248,10 +248,10 @@ can show that tool as cancelled even though the file changed.
 
 Every shell call shows the full command, timeout, Workspace Root, and resolved
 interpreter for approval unless a [permission rule](#shell-permission-rules)
-matches or [Yolo Mode](#yolo-mode) is on. Commands run **unsandboxed** from the Workspace Root with Miso's full
-environment and your OS permissions. The interpreter is `$SHELL`, or `/bin/sh` if
-it is unset or empty; Miso does not fall back to another if it cannot start. Miso
-supports Unix only.
+matches or [Yolo Mode](#yolo-mode) is on. Commands run **unsandboxed** from the
+Workspace Root with Miso's full environment and your OS permissions. The
+interpreter is `$SHELL`, or `/bin/sh` if it is unset or empty; Miso does not fall
+back to another if it cannot start. Miso supports Unix only.
 
 Running commands show a bounded live output tail. On completion, timeout, or
 cancellation Miso tries to terminate the command's process group. Detached
@@ -806,7 +806,7 @@ or `~/...`). Rules or roots that no longer parse or exist are skipped with a
 warning in the log.
 
 A command that cannot be fully read, or that names a path outside the workspace,
-always prompts (with Auto Approval on, the call goes to the Decision Model instead). Git can run hooks from a repository's own config, which the write
+always prompts (with [Yolo Mode](#yolo-mode) on it is refused instead; otherwise, with Auto Approval on, the call goes to the Decision Model). Git can run hooks from a repository's own config, which the write
 and edit tools can change; `git status` is still a Default (see ADR-0005). This is
 a convenience filter, not a sandbox. Details:
 [ADR-0004](adr/0004-shell-permission-rules.md) and
@@ -823,7 +823,7 @@ With Yolo Mode on, a shell call either runs or is refused; it never prompts:
 - **Runs:** commands Miso can fully read that stay inside the workspace, whether or not a
   rule matches (`cargo test`, `rm build/old.txt`). They run unsandboxed, like any approved call.
 - **Refused:** commands Miso cannot fully read (`echo $(date)`, subshells, heredocs) and
-  commands with a path outside the workspace (`cat /etc/hosts`). The model gets a
+  commands with a path outside the workspace and its read-only roots (`cat /etc/hosts`). The model gets a
   `yolo_refused` failure and is asked to rewrite the command as plain commands inside the
   workspace. The workspace guard still applies; Yolo Mode does not bypass it.
 
