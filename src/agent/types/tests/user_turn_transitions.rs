@@ -3,10 +3,11 @@
 use super::*;
 use crate::identity::Same;
 
-const ALL: [UserTurnStatus; 5] = [
+const ALL: [UserTurnStatus; 6] = [
     UserTurnStatus::Pending,
     UserTurnStatus::Materializing,
     UserTurnStatus::Ready,
+    UserTurnStatus::Recorded,
     UserTurnStatus::Submitting,
     UserTurnStatus::Done,
 ];
@@ -136,11 +137,11 @@ fn submission_batches_finish_or_revert_only_submitting_turns() {
 }
 
 #[test]
-fn select_ready_submits_only_ready_turns_and_is_a_no_op_without_one() {
+fn select_ready_submits_only_ready_and_recorded_turns_and_is_a_no_op_without_one() {
     let accepted = accepted_from(|session, _| {
         !apply_certain_decider(session, |s| s.select_ready_user_turns()).is_empty()
     });
-    assert_eq!(accepted, [UserTurnStatus::Ready]);
+    assert_eq!(accepted, [UserTurnStatus::Ready, UserTurnStatus::Recorded]);
 }
 
 #[test]

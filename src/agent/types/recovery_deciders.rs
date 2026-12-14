@@ -12,14 +12,15 @@ use super::{
 };
 
 impl Session {
-    /// Returns every Submitting user turn to Ready: its send never completed.
+    /// Returns every Submitting user turn to Ready, or to Recorded when it holds a User Shell
+    /// Call: its send never completed.
     pub(crate) fn recover_submitting_user_turns(&self) -> Decided<()> {
         let events = self
             .turns
             .iter()
             .filter_map(|turn| turn.as_user())
             .filter(|user| user.status == UserTurnStatus::Submitting)
-            .map(|user| user_header(self, user.with_status(UserTurnStatus::Ready)))
+            .map(|user| user_header(self, user.with_status(user.returned_status())))
             .collect();
         let mut accumulation = self.intake.accumulation;
         accumulation.close();
