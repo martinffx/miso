@@ -1,0 +1,27 @@
+# Unattended Decisions: shell sandbox
+
+Tracker: beads epic `miso-jrn2`; T0..T9 are `miso-jrn2.1`..`miso-jrn2.10`.
+
+## T0: rebase target
+
+- **Answer:** `feat/sandbox` held an older copy of `feat/automode` plus the spec commit. Only the spec commit was replayed onto `feat/automode` (`git rebase --onto feat/automode 40ce0181`), then force-pushed with lease once, as authorized at Start.
+- **Why:** every other commit was an older copy of an automode commit; the tree differed from `feat/automode` by 6 files.
+- **Source:** Start
+
+## T0/US-6: signed commits fail sandboxed
+
+- **Answer:** US-6 holds for unsigned commits. A signed commit (`commit.gpgsign`, any `gpg.format`) needs `~/.gnupg` or the ssh agent, both masked by US-3, so it needs an Unsandboxed Request; `off` mode is unchanged. The T5 OS test commits with `-c commit.gpgsign=false` (existing fixture pinning) and keeps the main repo outside every temp write root so the git common dir rule is exercised. The tool description's sandbox limits say signing needs `unsandboxed` and must never be bypassed with `--no-gpg-sign` or `-c commit.gpgsign=false`. ADR-0017 and docs/usage.md list the limit.
+- **Why:** US-3 is a must and US-6 a should; carving out the gpg agent would let any sandboxed command sign or decrypt. Fixture pinning follows src/project.rs `test_git`.
+- **Source:** Loop batch 1 (Resolver)
+
+## T0: extra launchd ssh-agent socket deny
+
+- **Answer:** Keep the fixed last rule `(deny network-outbound (remote unix-socket (regex #"^/private/tmp/com\.apple\.launchd\.")))`. seatbelt.rs emits it after the secret denies (not from the policy); the T2 golden asserts it is last. No OS test (no macOS 26 path matches). design.md Context notes that macOS 26 keeps the listener under `/private/var/run`, already denied by default.
+- **Why:** It only tightens the profile, and it offsets the spike's `/private/tmp` socket allow on older macOS.
+- **Source:** Loop batch 1 (Resolver)
+
+## T0: unix sockets under /tmp and TMPDIR stay reachable
+
+- **Answer:** Keep the spike's socket roots (daemon tests need them). ADR-0017 (T9) lists the exposure next to "loopback reaches local services"; follow-up `miso-jrn2.11`.
+- **Why:** Narrowing socket roots changes the design; the user decides.
+- **Source:** Loop batch 1 (Resolver)
