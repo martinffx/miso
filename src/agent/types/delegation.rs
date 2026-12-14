@@ -62,7 +62,7 @@ pub(crate) enum SessionKind {
         model: Option<ModelId>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         auto_approval: bool,
-        /// Yolo mode: the Session runs shell commands without asking. Only a root carries it: a
+        /// Yolo Mode: the Session runs shell commands without asking. Only a root carries it: a
         /// Delegated Session follows its Delegating Session's.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         yolo: bool,
@@ -70,7 +70,7 @@ pub(crate) enum SessionKind {
     Delegated(Arc<DelegationMetadata>),
 }
 
-/// Roots are the same when their rules, stored Model ID, auto-approval and yolo are equal; a
+/// Roots are the same when their rules, stored Model ID, auto-approval and Yolo Mode are equal; a
 /// Delegated Session when it shares its metadata.
 impl Same for SessionKind {
     fn same(&self, other: &Self) -> bool {

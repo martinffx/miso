@@ -4,7 +4,10 @@ use crate::agent::types::ToolItemStatus;
 
 // --- T24: rules shared between a root and its children ----------------------------------------------
 
-fn real_shell(workspace: &std::path::Path, permissions: &ShellPermissions) -> Arc<dyn Tool> {
+pub(super) fn real_shell(
+    workspace: &std::path::Path,
+    permissions: &ShellPermissions,
+) -> Arc<dyn Tool> {
     Arc::new(crate::agent::tools::shell::ShellTool::with_permissions(
         workspace.to_path_buf(),
         "/bin/sh".into(),
@@ -16,7 +19,7 @@ fn real_shell(workspace: &std::path::Path, permissions: &ShellPermissions) -> Ar
 
 /// A child loop reading `permissions`, running the production shell tool in `workspace`, and the
 /// handle to drive its model response.
-async fn child_with_real_shell(
+pub(super) async fn child_with_real_shell(
     workspace: &std::path::Path,
     permissions: &ShellPermissions,
 ) -> (LoopHarness, StreamHandle) {

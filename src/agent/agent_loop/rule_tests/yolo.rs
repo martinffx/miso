@@ -1,3 +1,4 @@
+use super::shared_rules::{child_with_real_shell, real_shell};
 use super::*;
 use crate::agent::protocol::{Outcome, Reply};
 use crate::agent::types::ToolItemStatus;
@@ -20,18 +21,11 @@ fn yolo_loop() -> YoloLoop {
         ShellRules::default(),
         crate::agent::workspace_scope::WorkspaceScope::for_tests(),
     );
-    let shell = crate::agent::tools::shell::ShellTool::with_permissions(
-        workspace.path().to_path_buf(),
-        "/bin/sh".into(),
-        crate::project::ClientEnv::capture(),
-        &ToolLimits::default(),
-        permissions.clone(),
-    );
     let (provider, streams) = inert();
     let harness = LoopHarness::root_with_rules(
         provider,
         Arc::new(inert().0),
-        vec![Arc::new(shell) as Arc<dyn Tool>],
+        vec![real_shell(workspace.path(), &permissions)],
         LoopRules::Root {
             reader: permissions,
             writer,
@@ -82,36 +76,9 @@ async fn accepted(receiver: tokio::sync::oneshot::Receiver<Reply>) -> Reply {
     reply
 }
 
-/// A child loop reading `permissions` and running the production shell tool in `workspace`.
-async fn child_with_real_shell(
-    workspace: &std::path::Path,
-    permissions: &ShellPermissions,
-) -> (LoopHarness, StreamHandle) {
-    let shell = crate::agent::tools::shell::ShellTool::with_permissions(
-        workspace.to_path_buf(),
-        "/bin/sh".into(),
-        crate::project::ClientEnv::capture(),
-        &ToolLimits::default(),
-        permissions.clone(),
-    );
-    let (provider, mut streams) = inert();
-    let child = LoopHarness::child_with_rules(
-        "inspect",
-        provider,
-        vec![Arc::new(shell) as Arc<dyn Tool>],
-        ToolLimits::default(),
-        permissions.clone(),
-    );
-    let stream = tokio::time::timeout(std::time::Duration::from_secs(3), streams.recv())
-        .await
-        .expect("the child's provider call starts")
-        .expect("stream handle");
-    (child, stream)
-}
-
 /// The shell call for `command` by its raw input: a call refused before its gate has no
 /// canonical arguments.
-fn refused_call(session: &Session, command: &str) -> Option<crate::agent::types::ToolItem> {
+fn shell_call_by_input(session: &Session, command: &str) -> Option<crate::agent::types::ToolItem> {
     session
         .turns()
         .iter()
@@ -128,7 +95,7 @@ fn refused_call(session: &Session, command: &str) -> Option<crate::agent::types:
 }
 
 fn failed_with_yolo_refused(session: &Session, command: &str) -> bool {
-    refused_call(session, command).is_some_and(|tool| {
+    shell_call_by_input(session, command).is_some_and(|tool| {
         tool.status() == ToolItemStatus::Failed
             && tool.result().and_then(|result| result.code()) == Some("yolo_refused")
     })
@@ -151,7 +118,7 @@ async fn yolo_refuses_a_new_unreadable_call_without_an_approval() {
             failed_with_yolo_refused(session, UNREADABLE)
         })
         .await;
-    let tool = refused_call(&session, UNREADABLE).unwrap();
+    let tool = shell_call_by_input(&session, UNREADABLE).unwrap();
     assert!(tool.approval().is_none(), "no approval item was created");
     assert!(!prompted);
 }
@@ -173,6 +140,69 @@ async fn setting_yolo_starts_a_waiting_readable_call() {
         })
         .await;
     assert!(yolo.workspace.path().join("started_by_yolo").exists());
+}
+
+#[tokio::test]
+async fn turning_yolo_on_leaves_a_waiting_unreadable_call_awaiting_approval() {
+    let mut yolo = yolo_loop();
+    let _stream = yolo.issue(&[UNREADABLE]).await;
+    yolo.harness
+        .session_until(|session| offered(session).is_some())
+        .await;
+
+    yolo.set_yolo(true).await;
+    let session = yolo.harness.session();
+    assert_eq!(
+        shell_status(&session, UNREADABLE),
+        Some(ToolItemStatus::AwaitingApproval)
+    );
+    assert!(!failed_with_yolo_refused(&session, UNREADABLE));
+}
+
+#[tokio::test]
+async fn a_loop_started_from_a_yolo_session_refuses_before_any_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(
+        dir.path().into(),
+        crate::project::Project::from_cwd(dir.path()).unwrap(),
+    );
+    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut stored = runtime.session().clone();
+    crate::agent::types::apply_decider(&mut stored, |s| s.set_yolo(true)).unwrap();
+    seed(&store, &stored);
+    let id = stored.id();
+
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
+    );
+    let (provider, _streams) = inert();
+    let mut harness = LoopHarness::root_resumed_with_rules(
+        dir,
+        store,
+        id,
+        provider,
+        Arc::new(inert().0),
+        Vec::new(),
+        LoopRules::Root {
+            reader: permissions.clone(),
+            writer,
+        },
+    );
+    // Any command that produces a snapshot proves the loop is running past activation.
+    harness.send(Action::SetModel("openai/probe".parse().unwrap()));
+    harness
+        .session_until(|session| {
+            crate::agent::agent_loop::harness::shown_model(session)
+                .is_some_and(|model| model.model() == "probe")
+        })
+        .await;
+    assert!(harness.session().yolo());
+    assert_eq!(
+        permissions.evaluate(UNREADABLE),
+        Verdict::Refused(crate::agent::shell_permissions::RefusalReason::Unreadable)
+    );
 }
 
 #[tokio::test]
