@@ -152,17 +152,6 @@ mod tests {
         /// Plays the Agent recording one call of `input` and `output` tokens, billed `micro_usd`
         /// with a 1,000 token window, then has the store pin the published Session. The provider
         /// types are reached through a default `SessionUsage`, never imported.
-        /// Plays the Agent turning Yolo Mode `on`, then has the store pin the published Session.
-        fn set_yolo(&mut self, on: bool) {
-            let mut session = self._fixture.live.session().clone();
-            crate::agent::types::apply_decider(&mut session, |session| session.set_yolo(on))
-                .unwrap();
-            self._fixture.publish(&session);
-            let mut store = self.store.borrow_mut();
-            store.drain_inbound();
-            store.pin_root();
-        }
-
         fn record_call(&mut self, input: u64, output: u64, micro_usd: u64) {
             let mut call = CallUsage {
                 tokens: SessionUsage::default().tokens,
@@ -180,6 +169,17 @@ mod tests {
             call.cost = CallCost::Billed(billed);
             let mut session = self._fixture.live.session().clone();
             apply_certain_decider(&mut session, |session| session.record_usage(call));
+            self._fixture.publish(&session);
+            let mut store = self.store.borrow_mut();
+            store.drain_inbound();
+            store.pin_root();
+        }
+
+        /// Plays the Agent turning Yolo Mode `on`, then has the store pin the published Session.
+        fn set_yolo(&mut self, on: bool) {
+            let mut session = self._fixture.live.session().clone();
+            crate::agent::types::apply_decider(&mut session, |session| session.set_yolo(on))
+                .unwrap();
             self._fixture.publish(&session);
             let mut store = self.store.borrow_mut();
             store.drain_inbound();

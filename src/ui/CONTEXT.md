@@ -178,7 +178,7 @@ The viewport-only line above the Composer that shows generic in-flight assistant
 _Avoid_: Thought content, status metadata.
 
 **Status Bar**:
-The one-line footer under the Composer that shows the active Model ID, the Git branch and the diff stat, then the Session Usage and Context Fill (see the Agent glossary), for example `Model: openai/gpt-5   ⎇ main  (+3,-1)  ↑12.3k ↓4.1k ⟳8.0k $0.42 37%`. Those read input, output and cached tokens, the cost (`+` after it when some of it is unknown) and the Context Fill. It leaves out the usage when the Session has none, the cost when nothing is known, and the Context Fill when the model's limit is unknown. It carries no interruption or error state. A picker replaces it while open.
+The one-line footer under the Composer that shows the active Model ID, a yolo badge while Yolo Mode is on, the Git branch and the diff stat, then the Session Usage and Context Fill (see the Agent glossary), for example `Model: openai/gpt-5   ⎇ main  (+3,-1)  ↑12.3k ↓4.1k ⟳8.0k $0.42 37%`. Those read input, output and cached tokens, the cost (`+` after it when some of it is unknown) and the Context Fill. It leaves out the usage when the Session has none, the cost when nothing is known, and the Context Fill when the model's limit is unknown. It carries no interruption or error state. A picker replaces it while open.
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:
@@ -218,7 +218,7 @@ The UI projection-only content block rendered inside an ItemCard or AnswerBlock,
 _Avoid_: Agent Content Block when the UI-derived form matters.
 
 **Slash Command**:
-Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, `/auto`, a bare `/`, `/restart`, which stops the Daemon so the Client starts one from its own build, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/provider`, `/clear`, `/config`, `/quit`, a Skill). A built-in creates no User Turn.
+Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, `/auto`, `/yolo`, a bare `/`, `/restart`, which stops the Daemon so the Client starts one from its own build, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/provider`, `/clear`, `/config`, `/quit`, a Skill). A built-in creates no User Turn.
 _Avoid_: UI control, session history, prompt text.
 
 **Command Registry**:

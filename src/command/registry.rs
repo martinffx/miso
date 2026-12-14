@@ -65,7 +65,7 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         id: SlashCommandId::Yolo,
         name: "yolo",
         aliases: &[],
-        description: "Toggle Yolo: shell runs without prompts; unreadable or outside-workspace commands are refused",
+        description: "Toggle Yolo: shell never prompts",
     },
     SlashCommand {
         id: SlashCommandId::Config,

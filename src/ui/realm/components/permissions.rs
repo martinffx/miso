@@ -249,20 +249,26 @@ mod tests {
     }
 
     fn panel(session: &[&str]) -> Fixture {
+        let wire = crate::ui::store::agent::remote::fake::FakeConnection::default();
+        let agent = crate::ui::store::test_support::detached_over(&wire);
+        panel_over(agent, wire, session)
+    }
+
+    /// A panel over `agent`, whose commands go out on `wire`.
+    fn panel_over(
+        agent: crate::ui::store::agent::AgentStore,
+        wire: crate::ui::store::agent::remote::fake::FakeConnection,
+        session: &[&str],
+    ) -> Fixture {
         let sources = Arc::new(PermissionsSources {
             defaults: vec![rule("ls *"), rule("pwd")],
             config: vec![rule("cargo test *")],
             config_path: "/home/u/.config/miso/miso.toml".into(),
             read_roots: vec!["/home/u/code/other-repo".into()],
         });
-        let wire = crate::ui::store::agent::remote::fake::FakeConnection::default();
         let ui = Shared::<UiStore>::default();
         let mut fixture = Fixture {
-            panel: PermissionsPanel::new(
-                Shared::new(crate::ui::store::test_support::detached_over(&wire)),
-                sources,
-                ui.clone(),
-            ),
+            panel: PermissionsPanel::new(Shared::new(agent), sources, ui.clone()),
             session: ShellRules::default(),
             ui,
             commands: crate::ui::store::test_support::ActionReceiver::over(wire),
@@ -273,17 +279,16 @@ mod tests {
 
     #[test]
     fn the_yolo_line_shows_only_while_yolo_is_on() {
-        let mut panel = panel(&["make *"]);
-        assert!(!rendered(&mut panel).contains("Yolo Mode on"));
+        assert!(!rendered(&mut panel(&["make *"])).contains("Yolo Mode on"));
 
         let mut fixture = crate::ui::store::test_support::LiveFixture::new();
-        let _commands = fixture.receiver();
         let mut session = fixture.live.session().clone();
         crate::agent::types::apply_decider(&mut session, |session| session.set_yolo(true)).unwrap();
         fixture.publish(&session);
         let mut store = fixture.store();
         store.pin_root();
-        panel.panel.agent = Shared::new(store);
+        let wire = crate::ui::store::agent::remote::fake::FakeConnection::default();
+        let mut panel = panel_over(store, wire, &["make *"]);
         let text = rendered(&mut panel);
         assert!(
             text.contains(
