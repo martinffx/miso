@@ -171,7 +171,8 @@ impl AgentStore {
         let to_root = self.select(Session::id).unwrap_or_default() == session_id;
         let moves_counter = to_root && outcome_bearing(&action);
         let watched = match &action {
-            Action::SubmitComposer { submission_id, .. } => Watched::Submission(*submission_id),
+            Action::SubmitComposer { submission_id, .. }
+            | Action::SubmitShell { submission_id, .. } => Watched::Submission(*submission_id),
             Action::Cancel { .. } if to_root => Watched::Cancel,
             Action::ToolApproval { tool_item_id, .. } => Watched::Decision(*tool_item_id),
             Action::QuestionResponse(response) => Watched::Answer(response.id),

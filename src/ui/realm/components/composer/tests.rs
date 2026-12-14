@@ -196,5 +196,6 @@ mod key_mapping;
 mod line_editing;
 mod pickers;
 mod rendering;
+mod shell_draft;
 mod slash_edit;
 mod submission;

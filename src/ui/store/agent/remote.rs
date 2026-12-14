@@ -189,7 +189,9 @@ impl Remote {
         if self.lost {
             return false;
         }
-        if let Action::SubmitComposer { submission_id, .. } = &action {
+        if let Action::SubmitComposer { submission_id, .. }
+        | Action::SubmitShell { submission_id, .. } = &action
+        {
             self.submissions.insert(*submission_id);
         }
         if matches!(action, Action::SetYolo(true)) {

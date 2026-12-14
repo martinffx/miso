@@ -7,6 +7,7 @@ use crate::agent::types::apply_start_assistant_turn;
 use crate::ui::store::Shared;
 use crate::ui::store::agent::prompt_head;
 use crate::ui::store::agent::{ApprovalCall, SubmissionSource};
+use crate::ui::store::composer::DraftKind;
 use crate::ui::store::test_support::{self, LiveFixture};
 use crate::ui::store::turn::{TurnSummary, write_turn};
 use crate::ui::store::ui::{UiAction, exit_armed, quit};
@@ -532,4 +533,78 @@ fn a_ready_turn_kept_after_a_provider_error_does_not_block_the_exit() {
     let scene = Scene::over(failed_over(None));
 
     assert_eq!(scene.press(CtrlC, false), ArmExit);
+}
+
+/// A Scene whose Composer holds an open Shell Draft with `command` typed.
+fn shell_drafting(scene: Scene, command: &str) -> Scene {
+    let typed = format!("!{command}");
+    scene.composer.borrow_mut().edit(&typed, typed.len());
+    assert_eq!(scene.composer.borrow().draft_kind(), DraftKind::Shell);
+    scene
+}
+
+#[test]
+fn the_first_esc_or_ctrl_c_closes_a_shell_draft_before_any_other_interrupt() {
+    for source in [Esc, CtrlC] {
+        for (name, scene) in [
+            ("streaming work", Scene::over(streaming())),
+            ("an idle Session", Scene::over(settled())),
+            ("an armed exit", Scene::over(settled()).armed()),
+        ] {
+            let scene = shell_drafting(scene, "ls");
+
+            assert_eq!(scene.press(source, false), CloseShellDraft, "{name}");
+        }
+    }
+}
+
+#[test]
+fn closing_a_shell_draft_keeps_its_text_and_the_next_press_is_the_usual_interrupt() {
+    let scene = shell_drafting(Scene::over(streaming()), "ls");
+
+    scene.interrupter().press(Esc, false);
+
+    assert_eq!(scene.composer.borrow().draft_kind(), DraftKind::Prompt);
+    assert_eq!(scene.composer.borrow().draft().to_string(), "ls");
+    assert_eq!(scene.press(Esc, false), CancelWork);
+}
+
+#[test]
+fn ctrl_c_on_an_empty_shell_draft_closes_it_without_arming_the_exit_and_the_next_one_arms_it() {
+    let scene = shell_drafting(Scene::over(settled()), "");
+
+    assert_eq!(scene.press(CtrlC, false), CloseShellDraft);
+    scene.interrupter().press(CtrlC, false);
+
+    assert_eq!(scene.composer.borrow().draft_kind(), DraftKind::Prompt);
+    assert!(!scene.ui.borrow().select(|state| exit_armed(
+        state,
+        scene.now + Duration::from_millis(20),
+        scene.composer.borrow().draft()
+    )));
+    assert_eq!(scene.press(CtrlC, false), ArmExit);
+}
+
+#[test]
+fn closing_a_shell_draft_ends_an_exit_confirmation_that_was_open() {
+    let scene = shell_drafting(Scene::over(settled()).armed(), "");
+
+    scene.interrupter().press(Esc, false);
+
+    assert_eq!(scene.press(CtrlC, false), ArmExit, "not Exit");
+}
+
+#[test]
+fn a_prompt_on_screen_is_interrupted_before_the_shell_draft_closes() {
+    let scene = shell_drafting(Scene::over(approving()), "ls");
+
+    assert_eq!(scene.press(Esc, true), CancelTurn(scene.root_id()));
+}
+
+#[test]
+fn a_shell_draft_awaiting_its_submission_is_not_closed_but_cancels_the_work() {
+    let scene = shell_drafting(Scene::over(settled()).awaiting(), "ls");
+
+    assert_eq!(scene.press(Esc, false), CancelWork);
+    assert_eq!(scene.press(CtrlC, false), CancelWork);
 }
