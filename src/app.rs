@@ -7,6 +7,7 @@ use tokio::task::JoinHandle;
 use crate::agent::definitions::AgentCatalog;
 use crate::config::Config;
 use crate::prompt::ModeCatalogEntry;
+use crate::protocol::SandboxStatus;
 use crate::skills::SkillCatalog;
 use crate::ui::realm::{LoadWarning, PermissionsOverview, Runtime, StartupSelectionMetadata};
 use crate::ui::store::AgentStore;
@@ -29,6 +30,7 @@ fn selection_metadata(
     workspace_root: &Path,
     permissions: PermissionsOverview,
     load_warnings: Vec<LoadWarning>,
+    sandbox: SandboxStatus,
 ) -> StartupSelectionMetadata {
     let current_theme = if config.theme.trim().is_empty() {
         "default".to_string()
@@ -45,6 +47,7 @@ fn selection_metadata(
         current_mode: config.mode.clone(),
         permissions,
         load_warnings,
+        sandbox,
         spinner_verbs: config.spinner_verbs.clone(),
         keymap: Arc::new(config.keymap.clone()),
     }

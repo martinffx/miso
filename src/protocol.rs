@@ -42,8 +42,8 @@ pub(crate) use encode::{Unfollowable, progress};
 pub use error::{Fault, RpcError, ServerError};
 pub use message::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, FilesParams, GitParams,
-    HelloParams, HelloResult, OpenParams, OpenStart, Opened, RequestParams, ServerMessage,
-    ServerResult, ShutdownParams, Snapshot, Update,
+    HelloParams, HelloResult, OpenParams, OpenStart, Opened, RequestParams, SandboxBackend,
+    SandboxStatus, ServerMessage, ServerResult, ShutdownParams, Snapshot, Update,
 };
 
 #[cfg(test)]

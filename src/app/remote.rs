@@ -105,6 +105,7 @@ impl ClientApp {
             mode_diagnostics,
             permissions,
             model,
+            sandbox,
         } = *opened.catalogs;
         let config = overlay_session_model(
             Config {
@@ -120,6 +121,7 @@ impl ClientApp {
             opened.origin.workspace_root(),
             permissions,
             LoadWarning::collect(&mode_diagnostics, &agents),
+            sandbox,
         );
         let ended = Ended::default();
         let link = Link {

@@ -67,3 +67,9 @@ Tracker: beads epic `miso-jrn2`; T0..T9 are `miso-jrn2.1`..`miso-jrn2.10`.
 - **Answer:** `MIN_SUPPORTED` and the crate version stay `0.1.0`; the first release sets `MIN_SUPPORTED` to its own version and must cover `ShellApproval::justification` (noted on `miso-f39`). The comment on `MIN_SUPPORTED` says what an older Client shows. **Condition:** before merge, run `git ls-remote --tags origin`; if a `vX.Y.Z` tag exists, this decision no longer holds and goes back to the human.
 - **Why:** release-plz sets versions (ADR-0006) and ADR-0015 ties `MIN_SUPPORTED` to releases; a value above `0.1.0` makes every dev build refuse its own daemon. An older Client ignores `justification` but sees an empty offer, so it shows no always-allow, and the Daemon refuses a Remember: the gap is display only. Same call as provider-cloudflare T11.
 - **Source:** Loop batch 2 (Resolver)
+
+## T7: SandboxStatus carries the mode
+
+- **Answer:** `SandboxStatus { On(SandboxBackend) | Prompt(SandboxBackend) | Unavailable(String) | Off }` with `Off` as the serde default, in place of the design's `Active(Backend)`. The daemon derives it in `src/daemon/host.rs` from the saved mode and the cached probe; Off never probes. There is no in-process path, so `selection_metadata` fills it from `Catalogs` only.
+- **Why:** the banner shows "(on)"/"(prompt)", and the mode in the variant leaves no Active+Off state; `src/agent` doesn't import protocol types. Minor limit: a mode saved mid-run shows in a later Client's banner before a live root restarts.
+- **Source:** Loop batch 2

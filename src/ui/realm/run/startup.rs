@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 pub use crate::agent::shell_permissions::PermissionsOverview;
 use crate::prompt::ModeCatalogEntry;
+use crate::protocol::SandboxStatus;
 
 #[derive(Debug, Clone)]
 pub struct StartupSelectionMetadata {
@@ -17,6 +18,8 @@ pub struct StartupSelectionMetadata {
     pub permissions: PermissionsOverview,
     /// Prompt files and agent definitions skipped at startup, shown in the banner.
     pub load_warnings: Vec<LoadWarning>,
+    /// Whether Shell Calls are sandboxed, as the banner tells it.
+    pub sandbox: SandboxStatus,
     /// What the Activity Row says for a working turn.
     pub spinner_verbs: crate::config::SpinnerVerbs,
     /// The user's key bindings.
@@ -67,6 +70,7 @@ impl Default for StartupSelectionMetadata {
             current_mode: "code".to_string(),
             permissions: PermissionsOverview::default(),
             load_warnings: Vec::new(),
+            sandbox: SandboxStatus::Off,
             // Only config defaults to verbs on, so a bare startup says `working...`.
             spinner_verbs: crate::config::SpinnerVerbs::Off,
             keymap: Arc::new(crate::keymap::Keymap::default()),

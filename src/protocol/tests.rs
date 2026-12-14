@@ -581,6 +581,39 @@ fn opened_catalogs_with_skills_agents_and_rules_round_trip() {
 }
 
 #[test]
+fn catalogs_carry_the_sandbox_status_over_the_wire() {
+    for sandbox in [
+        SandboxStatus::On(SandboxBackend::Seatbelt),
+        SandboxStatus::Prompt(SandboxBackend::Bubblewrap),
+        SandboxStatus::Unavailable("bwrap was not found on PATH".into()),
+        SandboxStatus::Off,
+    ] {
+        let catalogs = Catalogs {
+            sandbox,
+            ..Catalogs::default()
+        };
+
+        let wire = serde_json::to_string(&catalogs).unwrap();
+
+        assert_eq!(serde_json::from_str::<Catalogs>(&wire).unwrap(), catalogs);
+    }
+}
+
+#[test]
+fn catalogs_from_an_older_daemon_without_a_sandbox_status_read_as_off() {
+    let mut wire = serde_json::to_value(Catalogs {
+        sandbox: SandboxStatus::On(SandboxBackend::Seatbelt),
+        ..Catalogs::default()
+    })
+    .unwrap();
+    wire.as_object_mut().unwrap().remove("sandbox").unwrap();
+
+    let catalogs: Catalogs = serde_json::from_value(wire).unwrap();
+
+    assert_eq!(catalogs.sandbox, SandboxStatus::Off);
+}
+
+#[test]
 fn this_build_is_at_or_above_its_own_minimum_supported() {
     let ours = HelloParams::ours();
 
