@@ -1,0 +1,318 @@
+{
+  "feature": "user-shell-calls",
+  "spec": "docs/specs/2026-12-14-user-shell-calls/design.md",
+  "goal": "Typing !cmd in the Composer runs an ungated shell command, recorded as a User Shell Call in a Recorded User Turn that the model sees on its next fresh Provider call.",
+  "preserved_behavior": [
+    "SubmitComposer prompt, Skill and File Reference flow is unchanged",
+    "The model's Shell Tool calls keep approval and Permission Rules",
+    "An idle Ready User Turn still starts a Provider call; Cancel and idle never start one for a Recorded turn",
+    "Existing Session Logs still load",
+    "Esc and Ctrl-C behave as today outside a Shell Draft",
+    "Child Sessions reject SubmitShell (child_action_allowed)"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Agent: record and run User Shell Calls",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Recorded User Turn in the Session model",
+          "depends_on": [],
+          "inputs": [
+            "design.md decisions 1, 7, 14, 15",
+            "Recorded User Turn and User Shell Call in src/agent/CONTEXT.md",
+            "is_user_context_result (src/agent/types/user_turn.rs:85) and its use in src/agent/types/durable.rs ~195-220",
+            "select_ready_user_turns (user_turn.rs:402) and decide_submitting_batch revert (user_turn.rs:433-438)",
+            "recover_submitting_user_turns (src/agent/types/recovery_deciders.rs:16-31)"
+          ],
+          "description": "Add UserTurnStatus::Recorded. Add two deciders in a new user_turn/shell.rs: begin_user_shell_call creates a User Turn directly as Materializing (user text `!cmd`) holding a Running UserContext `shell` Tool Item with Ungated clearance and closes the Steering accumulation; it must work even when a Pending turn exists (create_pending_user_turn refuses then). settle_user_shell_call settles the item with any result and marks the turn Recorded. select_ready_user_turns takes Recorded with Ready in Session order; add has_recorded_user_turn; has_ready_user_turn stays Ready-only. Reverting Submitting turns (runtime revert and startup recovery) returns a turn holding a `shell` item to Recorded, derived from content, never a stored flag. Durable validation accepts a settled `shell` UserContext item in any state, and a Running one only inside a Materializing turn.",
+          "files": {
+            "reuse": ["src/agent/types/user_turn/intake.rs", "src/agent/types/tool_item.rs (ToolItemOrigin::user_context, Clearance::Ungated)"],
+            "create": ["src/agent/types/user_turn/shell.rs"],
+            "modify": ["src/agent/types/user_turn.rs", "src/agent/types/durable.rs", "src/agent/types/recovery_deciders.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "UserTurnStatus::Recorded",
+              "requirement": "A settled User Shell Call turn must reach the model without starting a Provider call (decisions 1, 14)",
+              "consumers": ["select_ready_user_turns", "can_start_provider_call", "settle_turn", "Prompt Projection", "UI commit and stream section"]
+            },
+            {
+              "name": "begin_user_shell_call / settle_user_shell_call",
+              "requirement": "A User Shell Call lives in the Session while it runs (Live Output) and settles its turn to Recorded",
+              "consumers": ["src/agent/agent_loop/user_shell.rs", "stop and recovery paths (T4)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/types/user_turn.rs",
+              "gains": "Recorded in selection and revert rules only; shell deciders live in user_turn/shell.rs",
+              "why_here": "Selection and revert are User Turn status transitions this module owns"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "begin creates a Materializing turn with a Running shell item and closes accumulation, also with a Pending turn present",
+              "settle with Completed, nonzero exit, Failed and Interrupted results marks the turn Recorded",
+              "select_ready_user_turns takes Ready and Recorded in Session order",
+              "has_ready_user_turn is false for a lone Recorded turn",
+              "revert and startup recovery return a Submitting shell turn to Recorded and a prompt turn to Ready",
+              "validation rejects a Running shell item outside a Materializing turn and accepts every settled shell item",
+              "Session Log round-trip of a Recorded turn"
+            ],
+            "acceptance": ["cargo test --locked --lib agent::types passes", "No bool or stored previous-status field added"]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "SubmitShell runs the command ungated with Live Output",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md decisions 2, 12",
+            "Action enum and its tests (src/agent/protocol.rs:139, ~312, ~352, ~503-545)",
+            "Action dispatch at src/agent/agent_loop.rs:793 (file is 980 lines)",
+            "scheduler admission with ADR-0001 priority (src/tool/scheduler.rs:300, :611-630)",
+            "ShellTool approval_for and mode filter (src/agent/tools/shell.rs:51, :65, :100), catalog lookup (src/tool/catalog.rs:104), ToolOrigin::User branch precedent (src/tool/skill.rs:79)",
+            "progress handling at agent_loop/work.rs ~438 and tool_item_status (src/agent/types.rs:360-370)"
+          ],
+          "description": "Add Action::SubmitShell { submission_id, command }. agent_loop.rs gains a one-line arm delegating to a new agent_loop/user_shell.rs, which calls begin_user_shell_call, tracks running calls in its own ItemId -> TurnId map (not the materialization coordinator) and admits the registered ShellTool through the scheduler with user-work priority. The tool is looked up regardless of Mode and skips approval_for when the origin is ToolOrigin::User. tool_item_status and progress handling reach User Turn items so Live Output is published. On result, settle_user_shell_call. Acknowledge the submission right after the commit, like SubmitComposer.",
+          "files": {
+            "reuse": ["src/agent/tools/shell.rs (ShellTool::execute, ShellOutputSink)", "src/tool/scheduler.rs", "src/agent/agent_loop/tests/integration/"],
+            "create": ["src/agent/agent_loop/user_shell.rs"],
+            "modify": ["src/agent/protocol.rs", "src/agent/agent_loop.rs", "src/agent/agent_loop/work.rs", "src/agent/tools/shell.rs", "src/tool/catalog.rs", "src/agent/types.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Action::SubmitShell",
+              "requirement": "Typed Protocol boundary; the Agent never parses `!` (decision 12)",
+              "consumers": ["UI AgentStore::submit_shell (T7)", "agent_loop/user_shell.rs"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/agent_loop.rs",
+              "gains": "One dispatch arm",
+              "why_here": "All Actions dispatch here; logic lives in user_shell.rs to stay under the 1000-line limit"
+            },
+            {
+              "module": "src/agent/tools/shell.rs",
+              "gains": "Skip approval_for for ToolOrigin::User",
+              "why_here": "The gate decision belongs to the tool's approval, as skill.rs already does"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "SubmitShell round-trips through serde and appears in the variant-list tests",
+              "idle SubmitShell yields a Recorded turn with a settled shell item and the fake provider is never called",
+              "runs in plan Mode",
+              "no approval request is published",
+              "Live Output appears in the published Session while it runs",
+              "a child Session rejects SubmitShell"
+            ],
+            "acceptance": ["agent_loop.rs stays under 1000 lines", "Model Shell Tool calls still request approval (existing tests pass)"]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "The model sees it on the next fresh call, in order",
+          "depends_on": ["T2"],
+          "inputs": [
+            "design.md decisions 1, 6, 8, 14, 15",
+            "can_start_provider_call and latch openers (src/agent/agent_loop/work.rs:60, Work::new, resync ~186, after_interrupt)",
+            "settle_turn (src/agent/agent_loop.rs:918)",
+            "projection skip list (src/agent/projection.rs:148-153) and prompt_tool_item_call_and_result (:331)",
+            "synthetic call history test (src/provider/responses_client.rs ~110-140)"
+          ],
+          "description": "can_start_provider_call counts Recorded turns; the openers (Work::new, resync, after_interrupt) stay Ready-only so Recorded never starts a call from idle. settle_turn interrupts an Assistant Turn at a tool boundary when a Recorded turn waits, as for Ready Steering. No fresh Provider call starts while a User Shell Call runs; continuations still do. Add Recorded to the projection skip list (matches! won't flag it). A Recorded turn projects as user message `!cmd` then a synthetic `shell` function_call and function_call_output.",
+          "files": {
+            "reuse": ["src/agent/projection.rs UserContext call/output path"],
+            "create": [],
+            "modify": ["src/agent/agent_loop/work.rs", "src/agent/agent_loop.rs", "src/agent/projection.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/agent_loop/work.rs",
+              "gains": "Recorded in the start rule and the hold-while-running rule",
+              "why_here": "It owns when a Provider call may start"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a following prompt sends one call carrying the shell turn then the prompt",
+              "`!sleep 1` then a prompt: the prompt waits and one call carries both in typed order",
+              "`!cmd` during an Assistant Turn with a tool call reaches the model at the tool boundary",
+              "a continuation call does not include a Recorded turn",
+              "projection emits user message, synthetic shell call, output in exact order, including Interrupted output"
+            ],
+            "acceptance": ["Existing steering and File Reference tests pass unchanged"]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Stop and recovery keep the record",
+          "depends_on": ["T2"],
+          "inputs": [
+            "design.md decision 7",
+            "stop paths in src/agent/agent_loop/work.rs ~560-621 (Cancel, Shutdown, NewSession, drain)",
+            "recover_materializing_user_turns (src/agent/types/recovery_deciders.rs:35-70, called from src/agent/live_session.rs:931)",
+            "Interrupted { output } result (src/agent/protocol.rs:176-180, scheduler.rs:637)"
+          ],
+          "description": "Every StopPoint (Cancel, Shutdown, /clear) settles a running User Shell Call with its partial output (Interrupted once started) and marks its turn Recorded; nothing is restored to the Composer. Cancel when idle drains while a User Shell Call runs. On restart, a new decider run before recover_materializing_user_turns settles a leftover Running shell item as Failed ('interrupted by restart') and marks the turn Recorded.",
+          "files": {
+            "reuse": ["settle_user_shell_call (T1)"],
+            "create": [],
+            "modify": ["src/agent/agent_loop/work.rs", "src/agent/agent_loop/user_shell.rs", "src/agent/types/recovery_deciders.rs", "src/agent/live_session.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/types/recovery_deciders.rs",
+              "gains": "Settle leftover Running User Shell Calls on startup",
+              "why_here": "Startup recovery deciders live here"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Cancel with only a User Shell Call running kills it, keeps partial output, turn Recorded, no Pending Restoration",
+              "Cancel while a call carrying a Recorded turn is Starting reverts it to Recorded and starts no call",
+              "/clear and Shutdown leave no Running item in the Session Log",
+              "restart recovery settles a Running shell item as Failed and the turn Recorded"
+            ],
+            "acceptance": ["File Reference cancel still restores text (existing tests pass)"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "UI: Shell Draft and transcript",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Transcript shows User Shell Calls and commits Recorded turns",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md decision 13",
+            "project_user_blocks (src/ui/views/projection/item.rs:45-58, live output :96-100)",
+            "stable prefix rule (src/ui/views/projection/commit.rs:417)",
+            "src/ui/store/ui/stream_section.rs:111, src/ui/store/turn/current_run.rs"
+          ],
+          "description": "A User Turn's `shell` item renders as the existing shell ItemCard with Live Output. A Recorded turn counts as settled for commit to scrollback, the stream section and the current run.",
+          "files": {
+            "reuse": ["existing shell ItemCard"],
+            "create": [],
+            "modify": ["src/ui/views/projection/item.rs", "src/ui/views/projection/commit.rs", "src/ui/store/ui/stream_section.rs", "src/ui/store/turn/current_run.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "a running User Shell Call renders a shell card with Live Output",
+              "a Recorded turn and the content after it commit to scrollback"
+            ],
+            "acceptance": ["Tests beside src/ui/views/projection/tests/stable_prefix_and_commit_plan.rs pass"]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Shell Draft in the Composer Store",
+          "depends_on": [],
+          "inputs": [
+            "design.md decisions 3, 4, 5, 9",
+            "Shell Draft in src/ui/CONTEXT.md",
+            "ComposerStore settle/restore (src/ui/store/composer.rs:107-129), history reconcile (src/ui/store/composer/history.rs:86-92), SubmissionSource (src/ui/store/agent/submission.rs:23)"
+          ],
+          "description": "The draft carries its kind as a type (Prompt or Shell). `!` typed or pasted first into an empty draft opens a Shell Draft; closing keeps the text as a prompt draft; settling returns to Prompt. One store function encodes a Shell Draft as `!cmd` for settle, record and reconcile; SubmissionSource carries the kind. History recall of `!cmd` reopens a Shell Draft; restoring refused prompt text closes a Shell Draft first.",
+          "files": {
+            "reuse": ["src/ui/store/composer/history.rs"],
+            "create": [],
+            "modify": ["src/ui/store/composer.rs", "src/ui/store/composer/history.rs", "src/ui/store/agent/submission.rs", "src/ui/store/composer/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Draft kind (Prompt | Shell)",
+              "requirement": "The Composer must know whether a draft runs as a command (decision 3)",
+              "consumers": ["Composer keys and submit (T7)", "Mode Line and Composer draw (T8)", "Composer History"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "`!` first opens a Shell Draft; typed or pasted",
+              "closing keeps the text as a prompt draft",
+              "settle returns to Prompt and records `!cmd` in history",
+              "recall of `!cmd` reopens a Shell Draft with `cmd` and stays browsing",
+              "restore closes an open Shell Draft"
+            ],
+            "acceptance": ["cargo test --locked --lib ui::store passes"]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Composer keys and SubmitShell from the Client",
+          "depends_on": ["T2", "T6"],
+          "inputs": [
+            "design.md decisions 4, 5, 10",
+            "interrupt_action (src/ui/realm/interrupt.rs ~79-112)",
+            "composer key handling (src/ui/realm/components/composer.rs:521-626)",
+            "send path (src/ui/realm/submit.rs:76, :94), AgentStore::submit (src/ui/store/agent/submission.rs ~47)",
+            "SubmitComposer match arms: src/ui/store/agent/replies.rs:72, :159; src/ui/store/agent/remote.rs:189; src/ui/store/test_support.rs:548"
+          ],
+          "description": "interrupt_action gains one CloseShellDraft branch right after the prompt check, so the first Esc or Ctrl-C closes the Shell Draft before Interrupt, Cancel or Exit Confirmation. Backspace on an empty Shell Draft closes it; no pickers open in a Shell Draft; Enter on an empty one does nothing. AgentStore::submit_shell sends SubmitShell and bypasses the local built-in and quit checks. Add SubmitShell to every SubmitComposer match site.",
+          "files": {
+            "reuse": ["src/ui/realm/run/tests/harness.rs"],
+            "create": [],
+            "modify": ["src/ui/realm/components/composer.rs", "src/ui/realm/interrupt.rs", "src/ui/realm/submit.rs", "src/ui/store/agent/submission.rs", "src/ui/store/agent/replies.rs", "src/ui/store/agent/remote.rs", "src/ui/store/test_support.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/components/composer.rs",
+              "gains": "Backspace-on-empty close and picker suppression",
+              "why_here": "The Composer owns its key handling; precedence stays in interrupt.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "first Esc and first Ctrl-C close the Shell Draft without interrupting a running turn; the next press interrupts",
+              "Ctrl-C on an empty Shell Draft does not arm Exit Confirmation",
+              "Backspace on an empty Shell Draft closes it",
+              "`@` and `/` open no picker in a Shell Draft",
+              "Enter on an empty Shell Draft sends nothing",
+              "Enter sends SubmitShell with the command and unlocks on acknowledgment (run harness end to end)"
+            ],
+            "acceptance": ["Interrupt tests outside a Shell Draft pass unchanged"]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Mode Line hint, glyph, border and README",
+          "depends_on": ["T6"],
+          "inputs": ["design.md decisions 3, 11", "src/ui/realm/components/mode_line.rs (mode_line_props :27)", "src/ui/theme.rs"],
+          "description": "While a Shell Draft is open, the Mode Line shows `! shell command (esc to exit)` in the accent colour, read from the Composer Store; the Composer shows `!` as its glyph and an accent border. README.md documents `!`.",
+          "files": {
+            "reuse": ["src/ui/theme.rs accent"],
+            "create": [],
+            "modify": ["src/ui/realm/components/mode_line.rs", "src/ui/realm/components/composer.rs", "README.md"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": ["Mode Line props show the shell hint while a Shell Draft is open and the Mode otherwise", "Composer render shows the `!` glyph and accent border"],
+            "acceptance": ["make lint and make test pass"]
+          }
+        }
+      ]
+    }
+  ]
+}

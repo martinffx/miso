@@ -109,8 +109,12 @@ _Avoid_: Event card, tool output.
 The interactive area where the user writes the next instruction.
 _Avoid_: Prompt box, editor.
 
+**Shell Draft**:
+A Composer draft whose text runs as a User Shell Call instead of being sent to the model. Typing or pasting `!` as the first character of an empty draft opens it: the `!` becomes the prompt glyph, the border takes the accent colour, and no picker opens, so File References and Slash Commands are not parsed. Esc, Ctrl-C or Backspace on an empty draft closes it and keeps any text as an ordinary draft; while it is open, the first Esc or Ctrl-C only closes it. Submitting closes it; Enter on an empty Shell Draft does nothing.
+_Avoid_: Shell mode, Bash mode.
+
 **Composer History**:
-The accepted or unsaved (`Failed`) Composer submissions of the current Miso run, oldest to newest, which Up and Down recall into the Composer. It survives `/clear` and is lost on exit. It is UI input, not a Session Turn or Session Log content, and it holds the text the Agent accepted or left unsaved (`Failed`) and the pure-UI built-ins typed into the Composer, which the Client resolves itself: not refused (`Rejected`) submissions or built-ins run from the Command Picker. Recalling replaces the draft; the draft is kept aside only while browsing and is dropped once the recalled entry is edited.
+The accepted or unsaved (`Failed`) Composer submissions of the current Miso run, oldest to newest, which Up and Down recall into the Composer. It survives `/clear` and is lost on exit. It is UI input, not a Session Turn or Session Log content, and it holds the text the Agent accepted or left unsaved (`Failed`) and the pure-UI built-ins typed into the Composer, which the Client resolves itself: not refused (`Rejected`) submissions or built-ins run from the Command Picker. A Shell Draft's submission is kept as `!command`, and recalling it reopens the Shell Draft. Recalling replaces the draft; the draft is kept aside only while browsing and is dropped once the recalled entry is edited.
 _Avoid_: Session history, transcript, command log.
 
 **Chord**:
@@ -182,7 +186,7 @@ The one-line footer under the Composer that shows the active model's own name (i
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:
-The row below the Status Bar, above any Agent Rows. It shows the active Mode by id with the hint naming the key bound to cycling the Mode (Shift+Tab by default), for example `⏵⏵ plan mode (shift+tab to cycle)`, the hint being omitted when that action is unbound, a `yolo` badge while Yolo Mode is on and an `auto` badge while Auto Approval is on, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
+The row below the Status Bar, above any Agent Rows. It shows the active Mode by id with the hint naming the key bound to cycling the Mode (Shift+Tab by default), for example `⏵⏵ plan mode (shift+tab to cycle)`, the hint being omitted when that action is unbound, a `yolo` badge while Yolo Mode is on and an `auto` badge while Auto Approval is on, or the Exit Confirmation prompt while that window is open. While a Shell Draft is open it reads `! shell command (esc to exit)` in the accent colour instead of the Mode. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
 _Avoid_: Status Bar, mode label.
 
 **Git Snapshot**:
@@ -190,7 +194,7 @@ The branch and diff stat read by one background probe, refreshed at startup and 
 _Avoid_: Git status, live git state.
 
 **Exit Confirmation**:
-The 1.5 second window after a first press of the cancel key on an idle turn with an empty Composer, during which the Mode Line reads `Press ctrl+c again to exit`, naming the key bound to cancel (Ctrl-C by default; with it unbound the window shows no prompt), and a second press of that key quits. Only the cancel key opens or confirms it, never Esc, and it does not open while a prompt is on screen. Editing the Composer or submitting closes it; the key bound to cycling the Mode does not.
+The 1.5 second window after a first press of the cancel key on an idle turn with an empty Composer, during which the Mode Line reads `Press ctrl+c again to exit`, naming the key bound to cancel (Ctrl-C by default; with it unbound the window shows no prompt), and a second press of that key quits. Only the cancel key opens or confirms it, never Esc, and it does not open while a prompt is on screen or a Shell Draft is open. Editing the Composer or submitting closes it; the key bound to cycling the Mode does not.
 _Avoid_: Double-press timer.
 
 **Stream Section**:

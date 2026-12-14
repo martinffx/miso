@@ -104,6 +104,10 @@ _Avoid_: Draft, Composer buffer, raw message queue.
 A User Turn whose user-requested context is being prepared before it can be sent to the Provider.
 _Avoid_: Submitting User Turn, model-requested tool work.
 
+**Recorded User Turn**:
+A prepared User Turn holding only a User Shell Call. It starts no Provider call from idle; the next fresh Provider call takes it with any Ready User Turns, in Session order, and during an Assistant Turn it ends the turn at a tool boundary like Steering.
+_Avoid_: Ready User Turn, silent turn.
+
 **Ready User Turn**:
 A durably prepared User Turn eligible for inclusion in the next Provider call.
 _Avoid_: Pending User Turn, Submitting User Turn.
@@ -143,9 +147,13 @@ _Avoid_: Raw chain-of-thought, hidden chain-of-thought, raw reasoning tokens, or
 
 **Tool Item**:
 A durable record of one tool interaction, including request, status, and result,
-owned by the Turn that requested it. User-requested File Reference reads and Skill Invocations belong
-to their User Turn; provider-requested tools belong to their Assistant Turn.
+owned by the Turn that requested it. User-requested File Reference reads, Skill Invocations and User
+Shell Calls belong to their User Turn; provider-requested tools belong to their Assistant Turn.
 _Avoid_: Tool call event, tool result event as separate durable units, Assistant-only item.
+
+**User Shell Call**:
+A Shell Call the user ran from a Shell Draft, recorded as a Tool Item in its own User Turn, which becomes a Recorded User Turn once the call settles. It needs no approval and no Permission Rule, runs in every Mode, and starts no Provider call; the model sees its output on its next Provider call. Submitted during an Assistant Turn it closes the Steering accumulation and reaches the model at the same boundary. No fresh Provider call starts while it runs, so a prompt typed meanwhile follows its output. Cancelling it kills the command and keeps the User Turn with the partial output.
+_Avoid_: Bash command, bang command, user-approved shell call.
 
 **Approval Note**:
 Optional text the user attaches to an approval decision: trimmed, non-empty and within the input limit, parsed once at the UI boundary. The model reads it as `denied by user: <note>` when the call is denied, or as `User note: <note>` after the output of an approved call.
