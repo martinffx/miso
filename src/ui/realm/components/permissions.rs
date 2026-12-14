@@ -9,6 +9,7 @@
 
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::ui::realm::types::UiMsg;
+use crate::ui::store::agent::yolo;
 use crate::ui::store::ui::{UiAction, permissions_opens, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::{PermissionsData, PermissionsProps, PermissionsSources, PermissionsView};
@@ -89,6 +90,7 @@ impl PermissionsPanel {
             selected: self.selected,
             adding: self.adding.clone(),
             error: self.error.clone(),
+            yolo: yolo(&self.agent.borrow()),
             data: PermissionsData {
                 sources: Arc::clone(&self.sources),
                 session,
@@ -267,6 +269,28 @@ mod tests {
         };
         fixture.set_session(session);
         fixture
+    }
+
+    #[test]
+    fn the_yolo_line_shows_only_while_yolo_is_on() {
+        let mut panel = panel(&["make *"]);
+        assert!(!rendered(&mut panel).contains("Yolo Mode on"));
+
+        let mut fixture = crate::ui::store::test_support::LiveFixture::new();
+        let _commands = fixture.receiver();
+        let mut session = fixture.live.session().clone();
+        crate::agent::types::apply_decider(&mut session, |session| session.set_yolo(true)).unwrap();
+        fixture.publish(&session);
+        let mut store = fixture.store();
+        store.pin_root();
+        panel.panel.agent = Shared::new(store);
+        let text = rendered(&mut panel);
+        assert!(
+            text.contains(
+                "Yolo Mode on: shell never prompts; unreadable or outside-workspace commands are refused"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

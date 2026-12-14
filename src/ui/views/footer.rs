@@ -45,14 +45,16 @@ impl ExitConfirmation {
 /// The Status Bar for a row `width` cells wide: the model and git on the left, the usage
 /// right-aligned. When both don't fit, the least useful parts go first (diff stat, cached
 /// tokens, cost, totals, branch), then the model is shortened with `…`; the Context Fill stays.
+/// The `yolo` badge follows the model and is never dropped.
 pub fn status_bar_line(
     model: &str,
     git: Option<&GitSnapshot>,
     usage: &SessionUsage,
+    yolo: bool,
     theme: &UiTheme,
     width: u16,
 ) -> Line<'static> {
-    let mut parts = StatusParts::new(model, git, usage, theme);
+    let mut parts = StatusParts::new(model, git, usage, yolo, theme);
     parts.fit(usize::from(width));
     parts.into_line(usize::from(width), theme)
 }
@@ -65,6 +67,7 @@ const SEPARATOR: &str = " · ";
 /// The Status Bar's parts; each optional one can be dropped to fit a narrow row.
 struct StatusParts {
     model: String,
+    yolo: Option<Span<'static>>,
     branch: Option<Span<'static>>,
     diff: Option<Vec<Span<'static>>>,
     context: Option<Span<'static>>,
@@ -74,7 +77,13 @@ struct StatusParts {
 }
 
 impl StatusParts {
-    fn new(model: &str, git: Option<&GitSnapshot>, usage: &SessionUsage, theme: &UiTheme) -> Self {
+    fn new(
+        model: &str,
+        git: Option<&GitSnapshot>,
+        usage: &SessionUsage,
+        yolo: bool,
+        theme: &UiTheme,
+    ) -> Self {
         let (branch, diff) = match git {
             Some(GitSnapshot::Branch { name, diff }) => (
                 Some(Span::styled(
@@ -97,6 +106,7 @@ impl StatusParts {
         let tokens = usage.tokens;
         Self {
             model: safe(model),
+            yolo: yolo.then(|| Span::styled("  yolo", theme.badge_warn)),
             branch,
             diff,
             context: has_usage.then(|| context_span(usage, theme)).flatten(),
@@ -132,6 +142,7 @@ impl StatusParts {
     fn left_width(&self) -> usize {
         INDENT.len()
             + Span::raw(self.model.as_str()).width()
+            + self.yolo.as_ref().map_or(0, Span::width)
             + self.branch.as_ref().map_or(0, Span::width)
             + self.diff.iter().flatten().map(Span::width).sum::<usize>()
     }
@@ -188,6 +199,7 @@ impl StatusParts {
             Span::raw(INDENT),
             Span::styled(self.model.clone(), theme.accent_bold),
         ];
+        spans.extend(self.yolo.clone());
         spans.extend(self.branch.clone());
         spans.extend(self.diff.clone().into_iter().flatten());
         let right: Vec<_> = self.right().cloned().collect();
@@ -375,10 +387,32 @@ mod tests {
             "gpt-5",
             None,
             &SessionUsage::default(),
+            false,
             &UiTheme::default(),
             80,
         );
         assert_eq!(text(&line), "  gpt-5");
+    }
+
+    #[test]
+    fn status_bar_shows_a_yolo_badge_after_the_model_and_keeps_it_on_a_narrow_row() {
+        let git = GitSnapshot::Branch {
+            name: "main".into(),
+            diff: None,
+        };
+        let theme = UiTheme::default();
+        let usage = SessionUsage::default();
+        let on = status_bar_line("gpt-5", Some(&git), &usage, true, &theme, 80);
+        assert_eq!(text(&on), "  gpt-5  yolo   ⎇ main");
+        assert!(
+            on.spans
+                .iter()
+                .any(|s| s.content.contains("yolo") && s.style == theme.badge_warn)
+        );
+        let narrow = status_bar_line("gpt-5", Some(&git), &usage, true, &theme, 12);
+        assert!(text(&narrow).contains("yolo"), "{}", text(&narrow));
+        let off = status_bar_line("gpt-5", Some(&git), &usage, false, &theme, 80);
+        assert!(!text(&off).contains("yolo"));
     }
 
     #[test]
@@ -388,6 +422,7 @@ mod tests {
             "gpt-5",
             Some(&git),
             &SessionUsage::default(),
+            false,
             &UiTheme::default(),
             80,
         );
@@ -401,6 +436,7 @@ mod tests {
             "gpt-5",
             Some(&git),
             &SessionUsage::default(),
+            false,
             &UiTheme::default(),
             80,
         );
@@ -414,6 +450,7 @@ mod tests {
             "gpt-5",
             Some(&git),
             &SessionUsage::default(),
+            false,
             &UiTheme::default(),
             80,
         );
@@ -427,6 +464,7 @@ mod tests {
             "gpt-5",
             Some(&git),
             &SessionUsage::default(),
+            false,
             &UiTheme::default(),
             80,
         );
@@ -440,6 +478,7 @@ mod tests {
             "gp\u{1b}[0mt",
             Some(&git),
             &SessionUsage::default(),
+            false,
             &UiTheme::default(),
             80,
         );
@@ -450,7 +489,14 @@ mod tests {
     fn status_bar_styles_land_on_the_expected_spans() {
         let theme = UiTheme::default();
         let git = GitSnapshot::branch("main", Some((3, 1)));
-        let line = status_bar_line("gpt-5", Some(&git), &SessionUsage::default(), &theme, 80);
+        let line = status_bar_line(
+            "gpt-5",
+            Some(&git),
+            &SessionUsage::default(),
+            false,
+            &theme,
+            80,
+        );
         let style_of = |needle: &str| {
             line.spans
                 .iter()
@@ -486,6 +532,7 @@ mod tests {
             "gpt-5",
             Some(&git),
             usage,
+            false,
             &UiTheme::default(),
             width,
         ))
@@ -535,6 +582,7 @@ mod tests {
             "gpt-5",
             None,
             &usage,
+            false,
             &UiTheme::default(),
             30,
         ));
@@ -549,6 +597,7 @@ mod tests {
                 model,
                 Some(&git),
                 &full(),
+                false,
                 &UiTheme::default(),
                 width,
             ))
@@ -601,7 +650,7 @@ mod tests {
         let theme = UiTheme::default();
         let style_at = |used| {
             let usage = with_window(usage(1, 0, 1, 0), used, Some(100));
-            let line = status_bar_line("gpt-5", None, &usage, &theme, 80);
+            let line = status_bar_line("gpt-5", None, &usage, false, &theme, 80);
             line.spans
                 .iter()
                 .find(|s| s.content.contains('%'))
@@ -617,7 +666,7 @@ mod tests {
     #[test]
     fn usage_styles_land_on_the_expected_spans() {
         let theme = UiTheme::default();
-        let line = status_bar_line("gpt-5", None, &full(), &theme, 80);
+        let line = status_bar_line("gpt-5", None, &full(), false, &theme, 80);
         let style_of = |needle: &str| {
             line.spans
                 .iter()
