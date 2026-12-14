@@ -299,3 +299,40 @@ fn a_recorded_turn_replays_from_its_logged_events() {
         ToolItemStatus::Completed
     );
 }
+
+#[test]
+fn recovery_settles_a_running_shell_call_as_failed_and_records_its_turn() {
+    let mut session = Session::default();
+    let (turn_id, _) = begin(&mut session, "make");
+
+    apply_certain_decider(&mut session, |s| s.recover_running_user_shell_calls());
+
+    let user = session.user_turn(turn_id).unwrap();
+    assert_eq!(user.status(), UserTurnStatus::Recorded);
+    assert_eq!(user.tool_items()[0].status(), ToolItemStatus::Failed);
+    assert!(format!("{:?}", user.tool_items()[0].result()).contains("interrupted by restart"));
+    // Nothing was removed, so nothing is restored to the Composer.
+    assert!(
+        apply_certain_decider(&mut session, |s| s.recover_materializing_user_turns()).is_empty()
+    );
+    assert!(session.pending_restorations().is_empty());
+    session.assert_round_trips_for_test();
+}
+
+#[test]
+fn recovery_leaves_settled_shell_calls_and_other_turns_alone() {
+    let mut session = Session::default();
+    let (done, _) = begin(&mut session, "ls");
+    settle(&mut session, done, completed("a"));
+    let pending = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("hi"))
+    })
+    .unwrap();
+    let before = session.clone();
+
+    apply_certain_decider(&mut session, |s| s.recover_running_user_shell_calls());
+
+    assert!(session.same(&before));
+    assert_eq!(status_of(&session, done), UserTurnStatus::Recorded);
+    assert_eq!(status_of(&session, pending), UserTurnStatus::Pending);
+}

@@ -48,7 +48,8 @@ impl TurnActivity {
 
 /// Where a loop stops its work, and so which recovery follows the drain.
 pub(super) enum StopPoint {
-    /// Cancel in `stage`. The idle stage drains only if a turn or read is in flight.
+    /// Cancel in `stage`. The idle stage drains only if a turn, a read or a User Shell Call is in
+    /// flight.
     Cancel(CallStage),
     /// The loop is ending. Durable Materializing text is kept for activation recovery.
     Shutdown,
@@ -600,7 +601,10 @@ impl Work {
             StopPoint::Cancel(CallStage::Idle) => {
                 let had_materialization =
                     restore_cancelled_materialization(live, &mut self.materialization)?;
-                if live.session().has_active_assistant_turn() || had_materialization {
+                if live.session().has_active_assistant_turn()
+                    || had_materialization
+                    || self.user_shells.is_running()
+                {
                     self.drain(live).await?;
                     live.change(assistant_turns::interrupt);
                     self.after_interrupt(live.session());

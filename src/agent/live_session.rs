@@ -937,6 +937,7 @@ fn recover_startup_session(draft: &mut SessionDraft) {
     draft.apply_certain_decider(|s| s.revert_child_results());
     draft.apply_certain_decider(|s| s.recover_submitting_user_turns());
     draft.apply_certain_decider(|s| s.recover_open_tool_response_turns());
+    draft.apply_certain_decider(|s| s.recover_running_user_shell_calls());
     draft.apply_certain_decider(|s| s.recover_materializing_user_turns());
 }
 
