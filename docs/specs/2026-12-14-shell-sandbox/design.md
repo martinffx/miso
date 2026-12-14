@@ -61,7 +61,46 @@
   - under `(deny network*)`, binding to 127.0.0.1 fails, which breaks this repo's wiremock and daemon tests
   - `/dev/stderr` writes need an explicit allow
   - `(allow network* (local ip …))` let a connect to 1.1.1.1 through
-- The minimal deny-default allow-list (process-exec, sysctl-read, mach-lookup, file-read*) is fixed by the T0 spike and recorded here.
+- T0 spike (macOS 26, `sandbox-exec -p`). The profile below passes `make test` (a fresh `cargo build --all-targets` too), a `git commit` in a worktree, loopback HTTP, and `echo x >&2`/`> /dev/stderr`. It blocks `curl https://example.com`, a connect to 1.1.1.1, `open -g -a TextEdit`, `launchctl submit`, reading `~/.netrc`/`~/.ssh`/auth, and writing `$HOME/x`:
+  - base allow-list: `process-exec process-fork`, `signal (target same-sandbox)`, `sysctl-read`, `file-read*`
+  - mach-lookup: only `com.apple.system.opendirectoryd.libinfo`. Without it, getpwuid fails, so `whoami` prints 501, `~user` and Python `pwd` break. make, cargo, rustc, cc, ld and git all work without any mach-lookup; their other denied lookups (notification_center, logd, configd, dirhelper, diskarbitrationd, coreservicesd, analyticsd) are harmless. No lsd/launchservicesd, so `open` and `launchctl` fail.
+  - DNS goes through mDNSResponder (mach), so external names don't resolve. `localhost` still resolves through /etc/hosts.
+  - cargo also writes the lock files `~/.cargo/.package-cache`, `.package-cache-mutate`, `.global-cache` and `.global-cache-journal`. They are `literal` write rules next to the cache roots.
+  - Unix sockets need separate rules from `ip`. Daemon tests bind in `$TMPDIR` and `/private/tmp` (short `sun_path`). Each path needs its own `(local unix-socket …)`/`(remote unix-socket …)`: two subpaths in one `unix-socket` filter only honoured the first. A fixed last rule denies `/private/tmp/com.apple.launchd.*` sockets (the ssh-agent listener on older macOS); on macOS 26 the listener is under `/private/var/run/com.apple.launchd.*`, outside every socket root, so `(deny default)` already blocks it. The Miso daemon socket (`~/.local/state/miso`) is outside every socket root.
+  - `/dev`: the literals plus `(regex #"^/dev/fd/")` are enough. `file-ioctl` wasn't needed, but every check ran without a tty, as Shell Calls do (piped).
+  - unexpected: a signed commit (`commit.gpgsign`) fails, because `~/.gnupg` is a secret (`~/.ssh` for `gpg.format=ssh`). US-6 holds only for unsigned commits; signing needs an Unsandboxed Request. Setuid binaries (`ps`, `pkill`) can't exec. zsh prints `nice(5) failed` for `cmd &` (harmless). Background children outlive the sandboxed shell unless the process group is killed.
+  - template (`<H>` = canonical HOME, `<TMP>` = canonical TMPDIR, `<ROOT>`, `<GIT>` = canonical git common dir; secrets that don't exist are dropped):
+
+    ```scheme
+    (version 1)
+    (deny default)
+    (allow process-exec process-fork)
+    (allow signal (target same-sandbox))
+    (allow sysctl-read)
+    (allow file-read*)
+    (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
+    (allow file-write*
+      (subpath "<ROOT>") (subpath "/private/tmp") (subpath "<TMP>") (subpath "<GIT>")
+      (subpath "<H>/.cache") (subpath "<H>/Library/Caches")
+      (subpath "<H>/.cargo/registry") (subpath "<H>/.cargo/git")
+      (literal "<H>/.cargo/.package-cache") (literal "<H>/.cargo/.package-cache-mutate")
+      (literal "<H>/.cargo/.global-cache") (literal "<H>/.cargo/.global-cache-journal")
+      (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr")
+      (literal "/dev/tty") (literal "/dev/zero")
+      (regex #"^/dev/fd/"))
+    (allow network-bind network-inbound (local ip "localhost:*"))
+    (allow network-outbound (remote ip "localhost:*"))
+    (allow network-bind
+      (local unix-socket (subpath "<TMP>")) (local unix-socket (subpath "/private/tmp")))
+    (allow network-outbound
+      (remote unix-socket (subpath "<TMP>")) (remote unix-socket (subpath "/private/tmp")))
+    (deny file-read* file-write*
+      (subpath "<H>/.ssh") (subpath "<H>/.aws") (subpath "<H>/.gnupg") (literal "<H>/.netrc")
+      (subpath "<H>/.config/gh") (subpath "<H>/.kube") (subpath "<H>/.docker")
+      (literal "<H>/Library/Application Support/miso/auth.json"))
+    (deny network-outbound (remote unix-socket (regex #"^/private/tmp/com\.apple\.launchd\.")))
+    ```
+  - Miso's auth file on macOS is `dirs::data_local_dir()/miso/auth.json` = `~/Library/Application Support/miso/auth.json`, not `~/.config`.
 
 ### Research
 | Concern | Existing solution | Decision | Current requirement |
