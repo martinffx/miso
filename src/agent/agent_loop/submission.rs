@@ -9,6 +9,7 @@ use crate::agent::definitions::AgentCatalog;
 use crate::agent::file_reference::parse_file_references_with_catalog;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{AgentError, Builtin, Outcome, SubmissionId};
+use crate::agent::todo::TodoStatus;
 use crate::agent::types::event::{Rejection, SessionDraft};
 use crate::agent::types::{LiveChange, TurnId, UserItem, UserMessage, UserTurnStatus};
 
@@ -129,6 +130,12 @@ async fn accept_user_message(
     }
     let mut draft = live.draft();
     let turn_id = append_pending_user_turn(catalog, &mut draft, message)?;
+    let todos = draft.session().todos();
+    if !todos.is_empty() && todos.iter().all(|item| item.status == TodoStatus::Done) {
+        draft
+            .apply_decider(|s| s.replace_todos(Vec::new()))
+            .map_err(|err| AgentError::Other(err.to_string()))?;
+    }
     live.commit_or_report(draft);
     live.record_outcome(Outcome::UserTurn);
     // The request ends here, so the Pending User Turn is written and replied first: a rejection
