@@ -54,7 +54,7 @@ fn opening_and_closing_the_inspector_keeps_the_agent_rows_projection() {
 #[test]
 fn agent_row_badges_and_completion_follow_events_without_runtime_commands() {
     use crate::agent::types::RunOutcome;
-    use ratatui::style::{Color, Modifier};
+    use ratatui::style::Color;
     use tuirealm::event::Key;
     let clock = FakeClock::new();
     let mut model = Runtime::new_test(
@@ -81,38 +81,35 @@ fn agent_row_badges_and_completion_follow_events_without_runtime_commands() {
     model.publish_child(child.clone());
     model.draw();
     let screen = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
-    let dot = screen
-        .content()
-        .iter()
-        .find(|cell| cell.symbol() == "⏺" && cell.fg == Color::Magenta)
-        .unwrap();
-    assert_eq!(dot.fg, Color::Magenta);
-    assert!(dot.modifier.contains(Modifier::BOLD));
-    let badge = screen
+    // The list's hollow dot takes the identity colour; the name has no filled badge.
+    assert!(
+        screen
+            .content()
+            .iter()
+            .any(|cell| cell.symbol() == "○" && cell.fg == Color::Magenta)
+    );
+    assert!(
+        screen
+            .content()
+            .iter()
+            .all(|cell| cell.bg != Color::Magenta)
+    );
+    clock.advance(Duration::from_millis(500));
+    open_picker(&mut model, PickerKind::Agents);
+    model.draw();
+    // The picker keeps the filled badge.
+    let badge = model
+        .terminal
+        .as_ref()
+        .unwrap()
+        .buffer
+        .as_ref()
+        .unwrap()
         .content()
         .iter()
         .find(|cell| cell.bg == Color::Magenta)
         .unwrap()
         .style();
-    clock.advance(Duration::from_millis(500));
-    model.draw();
-    assert!(
-        model
-            .terminal
-            .as_ref()
-            .unwrap()
-            .buffer
-            .as_ref()
-            .unwrap()
-            .content()
-            .iter()
-            .find(|cell| cell.symbol() == "⏺" && cell.fg == Color::Magenta)
-            .unwrap()
-            .modifier
-            .contains(Modifier::DIM)
-    );
-    open_picker(&mut model, PickerKind::Agents);
-    model.draw();
     assert!(
         model
             .terminal
@@ -125,7 +122,7 @@ fn agent_row_badges_and_completion_follow_events_without_runtime_commands() {
             .iter()
             .filter(|cell| cell.bg == Color::Magenta)
             .count()
-            >= 2 * " Reviewer ".len()
+            >= " Reviewer ".len()
     );
     for ch in "Reviewer".chars() {
         send_focused_key(&mut model, Key::Char(ch));
@@ -151,7 +148,8 @@ fn agent_row_badges_and_completion_follow_events_without_runtime_commands() {
         spaced.iter().all(|row| !row.contains("hidden")),
         "{spaced:?}"
     );
-    assert_eq!(agent_viewport_lines(&mut model, 80, 10).len(), 1);
+    // `main` and the Reviewer.
+    assert_eq!(agent_viewport_lines(&mut model, 80, 10).len(), 2);
     send_focused_key(&mut model, Key::Enter);
     model.draw();
     assert!(
@@ -263,13 +261,13 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
         );
         // The Viewed Agent keeps one readable row, however narrow the terminal.
         let rows = agent_viewport_lines(&mut model, width, 10);
-        assert_eq!(rows.len(), 1, "viewport width {width}");
+        assert_eq!(rows.len(), 2, "viewport width {width}");
         assert!(
-            rows[0].to_string().contains("completed"),
+            rows[1].to_string().contains("completed"),
             "viewport width {width}"
         );
         assert!(
-            rows[0].width() <= usize::from(width),
+            rows.iter().all(|row| row.width() <= usize::from(width)),
             "viewport width {width}"
         );
         send_focused_key(&mut model, Key::Esc);
@@ -326,11 +324,13 @@ fn two_running_children_give_two_rows_below_the_mode_line_and_nothing_above_the_
             .collect()
     };
 
-    assert_eq!(areas.agents.height, 2);
+    // `main` leads the two children.
+    assert_eq!(areas.agents.height, 3);
     assert_eq!(areas.agents.y, areas.mode_line.bottom() + 1);
     let below = rows_of(areas.agents.y, areas.agents.bottom());
-    assert!(below[0].contains("Reviewer"), "{below:?}");
-    assert!(below[1].contains("Planner"), "{below:?}");
+    assert!(below[0].contains("main"), "{below:?}");
+    assert!(below[1].contains("Reviewer"), "{below:?}");
+    assert!(below[2].contains("Planner"), "{below:?}");
     let above = rows_of(0, areas.composer.y);
     assert!(
         above

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn running_agent_is_visible_and_pulses_while_root_idle() {
+fn running_agent_is_visible_while_root_idle() {
     let clock = FakeClock::new();
     let mut model = Runtime::new_test(
         RuntimeOpts::test(UiTheme::default())
@@ -47,13 +47,14 @@ fn running_agent_is_visible_and_pulses_while_root_idle() {
     model.draw();
     assert_eq!(model.phase(), before + 2);
     assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
-    let automatic = agent_viewport_lines(&mut model, 80, 10)[0].spans[1]
+    // `main` leads the list; the child's name carries its identity colour.
+    let automatic = agent_viewport_lines(&mut model, 80, 10)[1].spans[1]
         .style
-        .bg;
+        .fg;
     model.apply_theme("catppuccin");
-    let themed = agent_viewport_lines(&mut model, 80, 10)[0].spans[1]
+    let themed = agent_viewport_lines(&mut model, 80, 10)[1].spans[1]
         .style
-        .bg;
+        .fg;
     assert_ne!(automatic, themed);
     // A fresh model renders the same definition with the same theme color.
     let mut restarted = Runtime::new_test(
@@ -64,9 +65,9 @@ fn running_agent_is_visible_and_pulses_while_root_idle() {
     restarted.publish(root.clone());
     restarted.publish_child(child);
     assert_eq!(
-        agent_viewport_lines(&mut restarted, 80, 10)[0].spans[1]
+        agent_viewport_lines(&mut restarted, 80, 10)[1].spans[1]
             .style
-            .bg,
+            .fg,
         themed
     );
 }

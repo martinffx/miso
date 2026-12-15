@@ -103,9 +103,7 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     let status = rows
         .iter()
         .position(|row| row.contains("deepseek-v4.1-flash"));
-    let agent_row = rows
-        .iter()
-        .rposition(|row| row.contains("Recovered child · "));
+    let agent_row = rows.iter().rposition(|row| row.starts_with("● general"));
     let mode_line = rows.iter().position(|row| row.contains("code mode"));
     assert!(
         status.is_some() && status < mode_line && mode_line < agent_row,
@@ -161,7 +159,7 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     harness.model.terminal.as_mut().unwrap().screen_height = Some(24);
     let roomy = harness.frame();
     assert!(
-        roomy.lines().last().unwrap().contains("Completed child"),
+        roomy.lines().last().unwrap().starts_with("● general"),
         "{roomy}"
     );
     harness.model.terminal.as_mut().unwrap().screen_height = Some(8);
@@ -191,7 +189,7 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
             .lines()
             .last()
             .unwrap()
-            .contains("Completed child"),
+            .starts_with("● general"),
         "the row returns:\n{after_approval}"
     );
 

@@ -63,8 +63,12 @@ _Avoid_: Page, mode.
 The root or child whose Session Projection the UI currently displays. Highlighting an Agent Row, or choosing a child in `/agents`, views it without changing runtime ownership or execution.
 _Avoid_: Active Session, resumed child.
 
+**Agent List**:
+The rows under the Mode Line: an Agent Row for `main`, then one for each running Subagent and for the Viewed Agent once it has finished. With no Subagent rows nothing is drawn, `main` included. Its columns are the name, the latest activity, then the elapsed time and output tokens of the agent's Current Run, right-aligned; the activity is cut first.
+_Avoid_: Agent Block, task list.
+
 **Agent Row**:
-One line under the Mode Line for a running Subagent, or for the Viewed Agent once it has finished: status dot, colored name badge, assignment and latest activity.
+One line of the Agent List: `●` when the agent is the Viewed Agent, else `○`, then the name in the agent's identity color and the columns. A finished Subagent's row says how it ended in place of its activity.
 _Avoid_: Agent Block, Foreground Agent, task list.
 
 **Agent Reference**:
@@ -277,7 +281,7 @@ _Avoid_: Persistent settings screen, Agent control.
 
 - Once the Agent has disconnected nothing can answer a submission, so `/quit` exits locally. While it is connected, `/quit` exits the UI as soon as the Agent acknowledges it; the parent process then shuts the Agent down.
 
-- Agent Rows sit under the Mode Line, after a blank row, one per running Subagent; rows that do not fit collapse into "+N more" and stay reachable. Identity colors remain consistent across rows, picker, Viewed Agent and scrollback.
+- The Agent List sits under the Mode Line, after a blank row: `main` first, then one Agent Row per running Subagent; rows that do not fit collapse into "+N more" and keep the Viewed Agent's row shown. Identity colors remain consistent across rows, picker, Viewed Agent and scrollback.
 - Plain Down from an empty unlocked Composer enters the Agent Rows, and highlighting a row views that child. With the Composer empty, Up and Down move between rows, and Up from the first row or Esc returns to the root. Composer History is root-only. `/agents` reaches finished children. Ctrl-C targets the Viewed Agent.
 - No Composer while viewing a child.
 - A Viewed Agent that is a child opens at its latest output and follows it. PgUp or Home holds the view; End, or scrolling down to the bottom, follows again. Switching to another child follows too.

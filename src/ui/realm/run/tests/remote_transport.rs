@@ -151,7 +151,7 @@ fn agent_rows_and_the_inspector_render_from_the_child_feed() {
     runtime.draw();
 
     let blocks = screen(&runtime);
-    assert!(blocks.contains("general label"), "{blocks}");
+    assert!(blocks.contains("general"), "{blocks}");
     assert!(blocks.contains("combing the repository"), "{blocks}");
 
     // The inspector shows the child's own transcript and what its feed said.

@@ -1,23 +1,28 @@
-//! The Agent Rows: one line per child still running, plus the Viewed Agent whatever its state,
-//! within the rows the layout can spare.
+//! The agent list: a `main` row, then one line per child still running and the Viewed Agent
+//! whatever its state, within the rows the layout can spare. With no child rows nothing shows,
+//! `main` included. [`columns`] lines the rows up.
 //!
 //! [`AgentRowsProps`] carries the rows [`agent_rows`](crate::ui::realm::agents::agent_rows) chose;
 //! [`AgentRowsView`] projects each child's transcript at most once per change and keeps only its
 //! last activity line.
 
+mod columns;
+
 use crate::agent::types::Session;
 use crate::identity::{Same, same_vec_by};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::agent_header::{
-    OutcomeKind, header_for, last_non_blank_lines, session_needs_tick_reprojection,
+    OutcomeKind, identity_color, last_non_blank_lines, session_needs_tick_reprojection,
 };
 use crate::ui::views::projection::{
     RenderContext, RenderedSession, TurnRenderCache, Verbosity, render_session_cached,
-    truncate_to_display_width,
 };
+use crate::ui::views::thinking_indicator::TurnProgress;
+use columns::{Activity, Entry, fit, one_line, outcome_label};
 use ratatui::{
     Frame,
     layout::Rect,
+    style::Style,
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -31,6 +36,8 @@ pub(crate) struct AgentRow {
     pub id: Uuid,
     pub session: Session,
     pub outcome: Option<OutcomeKind>,
+    /// How long its Current Run has gone on and what it has written, whole seconds, if it has one.
+    pub progress: Option<TurnProgress>,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +46,8 @@ pub(crate) struct AgentRowsProps {
     pub rows: imbl::Vector<AgentRow>,
     /// The Viewed Agent: its row is highlighted.
     pub viewed: Option<Uuid>,
+    /// The figures of main's Current Run, if it has one.
+    pub main: Option<TurnProgress>,
     pub width: u16,
     /// Zero unless some child is still running, so idle ticks change nothing.
     pub tick: usize,
@@ -50,6 +59,7 @@ impl AgentRowsProps {
     pub(crate) fn new(
         rows: imbl::Vector<AgentRow>,
         viewed: Option<Uuid>,
+        main: Option<TurnProgress>,
         tick: usize,
         width: u16,
         theme: &UiTheme,
@@ -58,6 +68,7 @@ impl AgentRowsProps {
         Self {
             rows,
             viewed,
+            main,
             width,
             tick: if running { tick } else { 0 },
             theme: theme.clone(),
@@ -68,8 +79,12 @@ impl AgentRowsProps {
 impl Same for AgentRowsProps {
     fn same(&self, other: &Self) -> bool {
         same_vec_by(&self.rows, &other.rows, |a, b| {
-            a.id == b.id && a.outcome == b.outcome && a.session.same(&b.session)
+            a.id == b.id
+                && a.outcome == b.outcome
+                && a.progress == b.progress
+                && a.session.same(&b.session)
         }) && self.viewed == other.viewed
+            && self.main == other.main
             && self.width == other.width
             && self.tick == other.tick
             && self.theme == other.theme
@@ -208,35 +223,74 @@ impl AgentRowsView {
         self.width = props.width;
         let known: HashSet<Uuid> = props.rows.iter().map(|row| row.id).collect();
         self.caches.retain(|id, _| known.contains(id));
-        let mut lines = Vec::new();
+        let mut entries = Vec::new();
         let mut highlighted = None;
         for row in &props.rows {
             // A row is for a delegated session.
             let Some(delegation) = row.session.delegation() else {
                 continue;
             };
-            let activity = self.activity(row.id, &row.session, props.width.max(1), props.tick);
-            let mut line = header_for(
+            let name = one_line(&delegation.definition);
+            let identity = Style::default().fg(identity_color(
                 &delegation.definition,
                 delegation.color,
-                &delegation.label,
-                row.outcome,
                 &props.theme,
-                props.tick,
-                props.width,
-            );
-            let room = usize::from(props.width).saturating_sub(line.width() + 3);
-            if room > 0 && !activity.is_empty() {
-                line.spans.push(Span::styled(
-                    format!(" · {}", truncate_to_display_width(&activity, room)),
-                    props.theme.muted,
-                ));
-            }
+            ));
+            let (marker_style, activity) = match row.outcome {
+                None => {
+                    let latest =
+                        self.activity(row.id, &row.session, props.width.max(1), props.tick);
+                    // Until it has said anything, the row says what it was asked.
+                    let latest = if latest.is_empty() {
+                        delegation.label.clone()
+                    } else {
+                        latest
+                    };
+                    (identity, Activity::Latest(one_line(&latest)))
+                }
+                Some(outcome) => {
+                    let style = match outcome {
+                        OutcomeKind::Completed => props.theme.badge_ok,
+                        OutcomeKind::Failed => props.theme.badge_bad,
+                        OutcomeKind::Cancelled | OutcomeKind::Interrupted => props.theme.muted,
+                    };
+                    (style, Activity::Ended(outcome_label(outcome)))
+                }
+            };
             if props.viewed == Some(row.id) {
-                highlighted = Some(lines.len());
-                line = line.patch_style(props.theme.accent_reversed);
+                // `main` leads the list, so this row is one further down.
+                highlighted = Some(entries.len() + 1);
             }
-            lines.push(line);
+            entries.push(Entry {
+                viewed: props.viewed == Some(row.id),
+                marker_style,
+                name,
+                name_style: identity,
+                activity,
+                progress: row.progress,
+            });
+        }
+        // The list is drawn only with Subagents in it: `main` joins them.
+        if !entries.is_empty() {
+            let viewed = props.viewed.is_none();
+            if viewed {
+                highlighted = Some(0);
+            }
+            entries.insert(
+                0,
+                Entry {
+                    viewed,
+                    marker_style: Style::default(),
+                    name: "main".to_string(),
+                    name_style: Style::default(),
+                    activity: Activity::Latest(String::new()),
+                    progress: props.main,
+                },
+            );
+        }
+        let mut lines = fit(&entries, usize::from(props.width), &props.theme);
+        if let Some(at) = highlighted {
+            lines[at] = std::mem::take(&mut lines[at]).patch_style(props.theme.accent_reversed);
         }
         self.lines = lines;
         self.highlighted = highlighted;
@@ -292,9 +346,11 @@ mod tests {
                         .delegation()
                         .and_then(|d| d.outcome())
                         .map(OutcomeKind::from),
+                    progress: None,
                 })
                 .collect(),
             viewed,
+            main: None,
             width: 60,
             tick: 0,
             theme: UiTheme::default(),
@@ -306,34 +362,60 @@ mod tests {
     }
 
     #[test]
-    fn a_row_is_one_line_with_dot_badge_label_and_the_latest_activity() {
+    fn a_list_is_main_then_a_row_per_child_with_the_latest_activity() {
         let working = saying("alpha", "first\nlatest words");
         let mut view = AgentRowsView::default();
         let p = props(std::slice::from_ref(&working), None);
-        assert_eq!(view.desired_height(&p, 10), 1);
-        let rows = view.lines(10);
-        assert_eq!(rows.len(), 1);
-        let row = rows[0].to_string();
-        assert!(row.starts_with("⏺  alpha "), "{row}");
+        assert_eq!(view.desired_height(&p, 10), 2);
+        let rows = text(view.lines(10));
+        assert!(rows[0].starts_with("● main"), "{rows:?}");
         assert!(
-            row.contains("alpha label") && row.ends_with("latest words"),
-            "{row}"
+            rows[1].starts_with("○ alpha ") && rows[1].ends_with("latest words"),
+            "{rows:?}"
         );
         assert_eq!(view.desired_height(&p, 0), 0);
+    }
+
+    #[test]
+    fn a_child_that_has_said_nothing_shows_its_assignment_label() {
+        let mut view = AgentRowsView::default();
+        view.sync(&props(&[child("alpha", None)], None));
+        assert!(text(view.lines(10))[1].ends_with("alpha label"));
+    }
+
+    #[test]
+    fn no_child_rows_draw_nothing_not_even_main() {
+        let mut view = AgentRowsView::default();
+        let p = props(&[], None);
+        assert_eq!(view.desired_height(&p, 10), 0);
+        assert!(view.lines(10).is_empty());
+    }
+
+    #[test]
+    fn the_viewed_agent_is_the_filled_dot_and_main_is_when_nothing_is_viewed() {
+        let (a, b) = (child("alpha", None), child("beta", None));
+        let mut view = AgentRowsView::default();
+        view.sync(&props(&[a.clone(), b.clone()], Some(b.id())));
+        let rows = text(view.lines(10));
+        assert!(rows[0].starts_with("○ main"), "{rows:?}");
+        assert!(rows[1].starts_with("○ alpha"), "{rows:?}");
+        assert!(rows[2].starts_with("● beta"), "{rows:?}");
+        view.sync(&props(&[a, b], None));
+        assert!(text(view.lines(10))[0].starts_with("● main"));
     }
 
     #[test]
     fn a_row_truncates_to_the_width() {
         let long = saying("alpha", &"word ".repeat(40));
         let mut view = AgentRowsView::default();
-        for width in [60, 30, 12, 5] {
+        for width in [60, 30, 12, 5, 3, 2, 1] {
             let mut p = props(std::slice::from_ref(&long), None);
             p.width = width;
             view.sync(&p);
             let rows = view.lines(10);
-            assert_eq!(rows.len(), 1, "width {width}");
+            assert_eq!(rows.len(), 2, "width {width}");
             assert!(
-                rows[0].width() <= usize::from(width),
+                rows.iter().all(|row| row.width() <= usize::from(width)),
                 "width {width}: {rows:?}"
             );
         }
@@ -346,8 +428,8 @@ mod tests {
         view.sync(&props(&[a.clone(), b.clone()], Some(b.id())));
         let rows = view.lines(10);
         let reversed = UiTheme::default().accent_reversed;
-        assert_ne!(rows[0].style, reversed);
-        assert_eq!(rows[1].style, reversed);
+        assert_ne!(rows[1].style, reversed);
+        assert_eq!(rows[2].style, reversed);
     }
 
     #[test]
@@ -358,14 +440,14 @@ mod tests {
         view.sync(&props(&children, None));
         let rows = text(view.lines(3));
         assert_eq!(rows.len(), 3);
-        assert!(rows[0].contains("agent0") && rows[1].contains("agent1"));
-        assert_eq!(rows[2], "+3 more");
+        assert!(rows[0].contains("main") && rows[1].contains("agent0"));
+        assert_eq!(rows[2], "+4 more");
 
         view.sync(&props(&children, Some(children[4].id())));
         let rows = text(view.lines(3));
         assert_eq!(rows.len(), 3);
         assert!(rows[1].contains("agent4"), "{rows:?}");
-        assert_eq!(rows[2], "+3 more");
+        assert_eq!(rows[2], "+4 more");
         let highlighted = view.lines(3);
         assert_eq!(highlighted[1].style, UiTheme::default().accent_reversed);
 
@@ -434,8 +516,8 @@ mod tests {
             let mut view = AgentRowsView::default();
             view.sync(&props(&[child("worker", Some(outcome))], None));
             let lines = view.lines(10);
-            assert!(lines[0].to_string().contains(label), "{label}: {lines:?}");
-            assert_eq!(lines[0].spans[0].style.fg, colour, "{label}");
+            assert!(lines[1].to_string().contains(label), "{label}: {lines:?}");
+            assert_eq!(lines[1].spans[0].style.fg, colour, "{label}");
         }
     }
 

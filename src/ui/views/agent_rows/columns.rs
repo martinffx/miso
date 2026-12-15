@@ -1,0 +1,276 @@
+//! The agent list's columns: a marker, the name, the latest activity, then the elapsed time and
+//! output tokens, right-aligned. Every row in a list shares its column widths, so they line up.
+//!
+//! The activity gives way first. Under pressure the tokens go, then the elapsed time, and the
+//! name is cut last, to a third of the width. Text is cut by display width, never by chars.
+
+use crate::ui::theme::UiTheme;
+use crate::ui::views::agent_header::OutcomeKind;
+use crate::ui::views::footer::format_tokens;
+use crate::ui::views::projection::truncate_to_display_width;
+use crate::ui::views::text::sanitize_terminal_text;
+use crate::ui::views::thinking_indicator::{TurnProgress, format_duration};
+use ratatui::{
+    style::Style,
+    text::{Line, Span},
+};
+
+/// The marker and its space.
+const MARKER_WIDTH: usize = 2;
+/// The space between columns.
+const GAP: usize = 2;
+/// The name cells the right-hand columns leave before they are dropped.
+const NAME_MIN: usize = 4;
+
+/// The activity column: what the agent is doing, or how a stopped Subagent ended.
+pub(super) enum Activity {
+    Latest(String),
+    Ended(&'static str),
+}
+
+impl Activity {
+    fn text(&self) -> &str {
+        match self {
+            Self::Latest(text) => text,
+            Self::Ended(outcome) => outcome,
+        }
+    }
+}
+
+/// What one row says, before it is fitted to a width.
+pub(super) struct Entry {
+    /// Whether this agent is the Viewed Agent: `●`, else `○`.
+    pub viewed: bool,
+    pub marker_style: Style,
+    pub name: String,
+    pub name_style: Style,
+    /// An outcome is kept over the name when the row is narrow.
+    pub activity: Activity,
+    pub progress: Option<TurnProgress>,
+}
+
+/// `text` as one safe line: no escapes, controls or line breaks.
+pub(super) fn one_line(text: &str) -> String {
+    sanitize_terminal_text(text).replace(['\n', '\r', '\t'], " ")
+}
+
+/// How a stopped Subagent's row says it ended.
+pub(super) fn outcome_label(outcome: OutcomeKind) -> &'static str {
+    match outcome {
+        OutcomeKind::Completed => "completed",
+        OutcomeKind::Failed => "failed",
+        OutcomeKind::Cancelled => "canceled",
+        OutcomeKind::Interrupted => "interrupted",
+    }
+}
+
+fn width_of(text: &str) -> usize {
+    Span::raw(text).width()
+}
+
+/// `text` cut to `width` cells and padded with spaces to exactly that many.
+fn padded(text: &str, width: usize) -> String {
+    let text = truncate_to_display_width(text, width);
+    let pad = width.saturating_sub(width_of(&text));
+    format!("{text}{}", " ".repeat(pad))
+}
+
+fn elapsed_cell(progress: Option<TurnProgress>) -> String {
+    progress.map_or_else(String::new, |p| format_duration(p.elapsed_secs))
+}
+
+fn tokens_cell(progress: Option<TurnProgress>) -> String {
+    progress
+        .filter(|p| p.output_tokens > 0)
+        .map_or_else(String::new, |p| {
+            format!("\u{2193} {}", format_tokens(p.output_tokens))
+        })
+}
+
+/// The width of the right-hand columns: elapsed time and tokens, with a space between.
+fn right_width(elapsed: usize, tokens: usize) -> usize {
+    elapsed + tokens + usize::from(elapsed > 0 && tokens > 0)
+}
+
+/// One line per entry, each exactly `width` cells wide or less.
+pub(super) fn fit(entries: &[Entry], width: usize, theme: &UiTheme) -> Vec<Line<'static>> {
+    let longest = |cell: fn(Option<TurnProgress>) -> String| {
+        entries
+            .iter()
+            .map(|entry| width_of(&cell(entry.progress)))
+            .max()
+            .unwrap_or(0)
+    };
+    let (mut elapsed_w, mut tokens_w) = (longest(elapsed_cell), longest(tokens_cell));
+    // The name keeps a few cells: the tokens go first, then the elapsed time.
+    while elapsed_w + tokens_w > 0
+        && MARKER_WIDTH + NAME_MIN + GAP + right_width(elapsed_w, tokens_w) > width
+    {
+        if tokens_w > 0 {
+            tokens_w = 0;
+        } else {
+            elapsed_w = 0;
+        }
+    }
+    let right_w = right_width(elapsed_w, tokens_w);
+    let right_gap = if right_w > 0 { GAP } else { 0 };
+    let room = width.saturating_sub(MARKER_WIDTH + right_w + right_gap);
+    let outcome_w = entries
+        .iter()
+        .filter_map(|entry| match entry.activity {
+            Activity::Ended(outcome) => Some(width_of(outcome)),
+            Activity::Latest(_) => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let name_w = entries
+        .iter()
+        .map(|entry| width_of(&entry.name))
+        .max()
+        .unwrap_or(0)
+        .min((width / 3).max(1))
+        .min(
+            room.saturating_sub(if outcome_w > 0 { GAP + outcome_w } else { 0 })
+                .max(1),
+        )
+        .min(room);
+    let activity_w = room.saturating_sub(name_w + GAP);
+    entries
+        .iter()
+        .map(|entry| {
+            let marker = format!("{} ", if entry.viewed { "●" } else { "○" });
+            // A stopped row too narrow for a name beside its outcome keeps the outcome alone.
+            if let Activity::Ended(outcome) = entry.activity
+                && width < MARKER_WIDTH + 1 + GAP + width_of(outcome)
+            {
+                let outcome = truncate_to_display_width(outcome, width);
+                return Line::from(Span::styled(outcome, theme.muted));
+            }
+            if room == 0 {
+                return Line::from(Span::styled(
+                    truncate_to_display_width(&marker, width),
+                    entry.marker_style,
+                ));
+            }
+            let mut spans = vec![
+                Span::styled(marker, entry.marker_style),
+                Span::styled(padded(&entry.name, name_w), entry.name_style),
+            ];
+            let mut rest = String::new();
+            if activity_w > 0 && !entry.activity.text().is_empty() {
+                rest.push_str(&" ".repeat(GAP));
+                rest.push_str(&truncate_to_display_width(
+                    entry.activity.text(),
+                    activity_w,
+                ));
+            }
+            if right_w > 0 {
+                let used = MARKER_WIDTH + name_w + width_of(&rest);
+                rest.push_str(&" ".repeat(width.saturating_sub(used + right_w)));
+                let (elapsed, tokens) = (elapsed_cell(entry.progress), tokens_cell(entry.progress));
+                let right = match (elapsed_w > 0, tokens_w > 0) {
+                    (true, true) => {
+                        format!("{elapsed:>elapsed_w$} {tokens:>tokens_w$}")
+                    }
+                    (true, false) => format!("{elapsed:>elapsed_w$}"),
+                    _ => format!("{tokens:>tokens_w$}"),
+                };
+                rest.push_str(&right);
+            }
+            // Nothing follows the name, so it carries no trailing padding.
+            if rest.is_empty()
+                && let Some(name) = spans.pop()
+            {
+                spans.push(Span::styled(
+                    name.content.trim_end().to_string(),
+                    name.style,
+                ));
+            } else {
+                spans.push(Span::styled(rest, theme.muted));
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, activity: &str, progress: Option<(u64, u64)>) -> Entry {
+        Entry {
+            viewed: false,
+            marker_style: Style::default(),
+            name: name.to_string(),
+            name_style: Style::default(),
+            activity: Activity::Latest(activity.to_string()),
+            progress: progress.map(|(elapsed_secs, output_tokens)| TurnProgress {
+                elapsed_secs,
+                output_tokens,
+            }),
+        }
+    }
+
+    fn lines(entries: &[Entry], width: usize) -> Vec<String> {
+        fit(entries, width, &UiTheme::default())
+            .iter()
+            .map(|line| line.to_string())
+            .collect()
+    }
+
+    fn list() -> Vec<Entry> {
+        vec![
+            entry("main", "", Some((5, 40))),
+            entry(
+                "explorer",
+                &"reading the files ".repeat(10),
+                Some((65, 1_200)),
+            ),
+            entry("検証", "short", Some((3_700, 3))),
+        ]
+    }
+
+    #[test]
+    fn columns_line_up_at_any_width_with_time_and_tokens_intact() {
+        for width in [40, 80, 120] {
+            let rows = lines(&list(), width);
+            for row in &rows {
+                assert_eq!(Span::raw(row.as_str()).width(), width, "{row:?}");
+            }
+            assert!(rows[0].ends_with("5s   \u{2193} 40"), "{rows:?}");
+            assert!(rows[1].ends_with("1m 05s \u{2193} 1.2k"), "{rows:?}");
+            assert!(rows[2].ends_with("1h 01m    \u{2193} 3"), "{rows:?}");
+            // The names share one column, so the activity starts at one place.
+            assert!(rows[1].starts_with("○ explorer  reading"), "{rows:?}");
+            assert!(rows[2].starts_with("○ 検証      short"), "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn the_activity_is_cut_before_the_name_and_the_figures() {
+        let rows = lines(&list(), 30);
+        assert!(rows[1].starts_with("○ explorer  "), "{rows:?}");
+        assert!(rows[1].ends_with("1m 05s \u{2193} 1.2k"), "{rows:?}");
+        assert!(
+            rows[1].contains("rea") && !rows[1].contains("reading"),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_narrow_list_drops_tokens_then_time_and_never_overflows() {
+        for width in 0..30 {
+            for row in lines(&list(), width) {
+                assert!(Span::raw(row.as_str()).width() <= width, "{width}: {row:?}");
+            }
+        }
+        let rows = lines(&list(), 18);
+        assert!(rows[1].ends_with("1m 05s"), "{rows:?}");
+        assert!(!rows[1].contains('\u{2193}'), "{rows:?}");
+    }
+
+    #[test]
+    fn untrusted_text_is_one_safe_line() {
+        assert_eq!(one_line("a\x1b[31mb\nc\td"), "ab c   d");
+    }
+}
