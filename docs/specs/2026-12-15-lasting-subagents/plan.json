@@ -1,0 +1,663 @@
+{
+  "feature": "lasting-subagents",
+  "spec": "docs/specs/2026-12-15-lasting-subagents/design.md",
+  "goal": "Make Subagents lasting child Sessions that main and the user can message, shown in a Claude Code-style agent list and a view that follows live output",
+  "preserved_behavior": [
+    "Existing Session Logs open without a migration, and saved spawn_agent and stop_agent calls still render",
+    "Shell approvals, Session Rules and tool admission for Subagents are unchanged, and Subagents cannot start Subagents",
+    "Ctrl-C on main stops every running Subagent, and queued results wait for explicit user input",
+    "A retried request gets its original reply and acts once",
+    "Main's transcript commits to Native Scrollback once, including output that arrived while viewing a Subagent; main's Composer, draft and history behave as now",
+    "agent_loop.rs, live_session.rs, session_store/log.rs, subagents.rs and types/event.rs take no net growth beyond forced match arms; split before growing"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "The view and the list (PR 1, UI only)",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "A Subagent's view opens at its latest output and follows it",
+          "depends_on": [],
+          "inputs": [
+            "design.md US-6 and Architecture > UI",
+            "Scroll and InspectorState in src/ui/realm/agents.rs: the view starts at Scroll::Top(0) and never follows",
+            "working() in src/ui/realm/components/activity.rs builds main's working line from the Current Run and turn_output"
+          ],
+          "description": "Replace Scroll::{Top, End} with following or held at a row. The view opens following. PgUp and Home hold; End, or scrolling down to the bottom, follows again. Switching to another Subagent starts following. Show main's working line above the footer, fed with the viewed Session. Keep the title and hint rows until T14. The prompt stays the first message of the transcript.",
+          "files": {
+            "reuse": ["src/ui/store/turn/current_run.rs", "src/ui/store/turn.rs", "src/ui/views/activity.rs"],
+            "create": [],
+            "modify": [
+              "src/ui/realm/agents.rs",
+              "src/ui/realm/agents/tests.rs",
+              "src/ui/realm/components/inspector.rs",
+              "src/ui/realm/components/inspector/tests.rs",
+              "src/ui/realm/components/activity.rs",
+              "src/ui/views/inspector.rs",
+              "src/ui/realm/app.rs",
+              "src/ui/realm/layout.rs",
+              "src/ui/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/layout.rs",
+              "gains": "A working-line row in the Subagent view",
+              "why_here": "It is the one place that shares rows between bands"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "A prompt longer than the screen opens on the newest line",
+              "New output moves a following view and leaves a held view in place",
+              "PgUp holds; reaching the bottom or End follows again",
+              "A resize keeps a held view's position",
+              "The working line shows the viewed Subagent's elapsed time and tokens"
+            ],
+            "acceptance": [
+              "a_transcript_scrolled_to_the_end_does_not_follow_the_child_as_it_grows is replaced by a test of following",
+              "Drawing twice with equal props gives the same buffer and reprojects nothing"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Prompts and the list share short terminals correctly",
+          "depends_on": ["T1"],
+          "inputs": [
+            "Issues miso-etl3, miso-bcxj and miso-d6r2",
+            "measure, footer_rows, inspector_footer and inspector_areas in src/ui/realm/layout.rs"
+          ],
+          "description": "Size the footer knowing that a prompt hides the Composer, not only a picker (miso-etl3). In the Subagent view, size the prompt before the agent list, as the root layout does (miso-bcxj). Both views take the list's height cap from one helper (miso-d6r2).",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": ["src/ui/realm/layout.rs", "src/ui/realm/layout/tests.rs", "src/ui/realm/app.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "24 rows with a 14-row prompt and 6 list rows keeps the Status Bar and Mode Line in main's view",
+              "The same sizes in a Subagent's view give the prompt its rows before the list"
+            ],
+            "acceptance": ["The height cap is written once", "Existing layout tests pass"]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "The list reads as aligned columns with a main row",
+          "depends_on": ["T2"],
+          "inputs": [
+            "design.md US-3",
+            "agent_rows in src/ui/realm/agents.rs already keeps the viewed Subagent's row when it has stopped",
+            "src/ui/views/agent_rows.rs is at 450 lines, so columns go in a new file"
+          ],
+          "description": "Draw main first, then the agent_rows; draw nothing when there are no Subagent rows. Mark the viewed agent with a filled dot and the others with a hollow one. Columns are name, latest activity, then right-aligned elapsed time and output tokens. Truncate activity first. Rows that do not fit collapse to a 'N more' line that keeps the viewed row visible. Elapsed is a whole-second prop, so rows rebuild at most once a second for it. Replace the filled name badges in the list only.",
+          "files": {
+            "reuse": [
+              "src/ui/store/turn/current_run.rs",
+              "src/ui/views/footer.rs",
+              "src/ui/realm/agents.rs"
+            ],
+            "create": ["src/ui/views/agent_rows/columns.rs"],
+            "modify": [
+              "src/ui/views/agent_rows.rs",
+              "src/ui/realm/components/agent_rows.rs",
+              "src/ui/views/thinking_indicator.rs",
+              "src/ui/realm/run/tests/agent_rows.rs",
+              "src/ui/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "agent list columns",
+              "requirement": "Columns line up at any width with activity truncated first (US-3)",
+              "consumers": ["AgentRowsView"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Columns line up at 40, 80 and 120 columns, with time and tokens intact",
+              "No Subagent rows draws no list and no main row",
+              "A stopped Subagent keeps its row only while viewed",
+              "Equal props, and ticks within one second, rebuild nothing"
+            ],
+            "acceptance": ["Figures come from CurrentRun::of and live().turn_output()", "make lint and make test pass for PR 1"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Main messages Subagents (PR 2)",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "A Subagent returns one result per Assignment",
+          "depends_on": [],
+          "inputs": [
+            "design.md Terminology and Data Model",
+            "DelegationMetadata::settle is forward-only: src/agent/types/delegation.rs",
+            "import_child_result dedupes by child id and absorbs the child's whole usage: src/agent/types/session_deciders.rs",
+            "ADR-0003 and ADR-0011"
+          ],
+          "description": "Replace the delegation's optional outcome with an enum: open (number, usage at its start) or settled (number, outcome). Parse it once from the stored shape, so old logs become Assignment 0 with a zero baseline. Add a Session Event that opens the next Assignment, refused while one is open. Delegated Results carry the Assignment number. Importing dedupes on Subagent and number, and absorbs only usage since that Assignment began. In the UI, a delivered outcome must not override a newer open Assignment. Write the ADR: Subagents are lasting Sessions with one loop per Assignment.",
+          "files": {
+            "reuse": ["src/agent/types/usage.rs", "src/agent/types/durable.rs"],
+            "create": ["docs/adr/0016-lasting-subagents.md"],
+            "modify": [
+              "src/agent/types/delegation.rs",
+              "src/agent/types/delegation_tests.rs",
+              "src/agent/types/session_deciders.rs",
+              "src/agent/types/event.rs",
+              "src/ui/store/agent/children.rs",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Assignment state",
+              "requirement": "A Subagent returns many results, each counted once (US-1)",
+              "consumers": ["ChildRun settlement", "import_child_result", "recovery", "ChildView"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/types/event.rs",
+              "gains": "One event and its fold arm",
+              "why_here": "SessionEvent is one exhaustive enum; the rule itself lives in delegation.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Two Assignments give two Delegated Results with usage counted once",
+              "Importing the same Assignment twice does nothing",
+              "Opening an Assignment while one is open is refused",
+              "A log saved before this change opens as Assignment 0"
+            ],
+            "acceptance": ["An open Assignment with an outcome cannot be built", "Golden session fixtures still load"]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "A Subagent can be reopened and is seen running again",
+          "depends_on": ["T4"],
+          "inputs": [
+            "start_child, recover_children_in, write_child_settlements and ensure_root in src/agent/live_session.rs (948 lines)",
+            "Session settings are not saved: src/agent/types.rs",
+            "announce_child sends ChildStarted only for an unlisted child: src/agent/agent_loop/root_subagents.rs",
+            "The daemon and the UI follow a child only after ChildStarted: src/daemon/server/follow.rs, src/ui/store/agent/remote/children.rs"
+          ],
+          "description": "Save model and reasoning effort in the delegation as optional fields; absent means main's current ones. Move child start and recovery out of live_session.rs, then add reopening there: open the child's log, take its lock and restore its request replies. Roots and children still cannot be opened as each other. Announce ChildStarted again when the Assignment is newer than the listed copy's, so the daemon and Clients follow a restarted Subagent. A Client's existing copy must fold the new lines correctly.",
+          "files": {
+            "reuse": ["src/session_store/log.rs", "src/session_store/lookup.rs"],
+            "create": ["src/agent/live_session/children.rs"],
+            "modify": [
+              "src/agent/live_session.rs",
+              "src/agent/live_session/tests/child_recovery.rs",
+              "src/agent/types/delegation.rs",
+              "src/agent/subagents.rs",
+              "src/agent/agent_loop/root_subagents.rs",
+              "src/daemon/server/follow.rs",
+              "src/daemon/server/tests/following.rs",
+              "src/ui/store/agent/remote/children.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "reopening a child Live Session",
+              "requirement": "Message an idle Subagent before and after a restart (US-1, US-4)",
+              "consumers": ["Subagent launch"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Reopening keeps earlier turns, model and reasoning effort",
+              "Reopening a locked or missing log is an error",
+              "A child opened as a root, and a root opened as a child, are refused",
+              "A Client following the root sees both Assignments of one Subagent"
+            ],
+            "acceptance": ["live_session.rs is smaller than before"]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "The Subagent loop runs, ends and stops a later Assignment correctly",
+          "depends_on": ["T5"],
+          "inputs": [
+            "fresh_child_assignment has four callers: child_run.rs, work.rs (two) and provider_call.rs; the last starts an Assistant Turn",
+            "ChildRun::settle reads the last Assistant Turn of the whole Session: src/agent/agent_loop/child_run.rs",
+            "after_interrupt reopens the start latch for a queued User Turn: src/agent/agent_loop/work.rs"
+          ],
+          "description": "Leave fresh_child_assignment alone. Relax only the entry guard in child_run.rs, to also accept an open Assignment with a queued User Turn. Settle and recover using only turns since the Assignment began. Completed requires every User Turn in the Assignment to be answered, so an earlier answer is never returned as new. A stop ends the Assignment even when User Turns are queued; they stay in the Session and go with the next Assignment.",
+          "files": {
+            "reuse": ["src/agent/agent_loop/provider_call.rs", "src/agent/agent_loop/assistant_turns.rs"],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop/child_run.rs",
+              "src/agent/agent_loop/work.rs",
+              "src/agent/agent_loop/child_tests.rs",
+              "src/agent/live_session/children.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A second Assignment opens exactly one Assistant Turn per provider call",
+              "A stop before the first provider event settles as cancelled with no earlier text",
+              "Steering and then stopping ends the Assignment",
+              "A message whose @file fails to load does not return the previous answer",
+              "Recovery of an interrupted second Assignment carries only its own text"
+            ],
+            "acceptance": ["recovered_child_cannot_restart is replaced by the new entry rule's test"]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "One type holds a Subagent's state",
+          "depends_on": ["T6"],
+          "inputs": [
+            "active, terminal and servicing in src/agent/subagents.rs (832 lines)",
+            "The loop clears servicing before it closes and drains its queue: src/agent/agent_loop.rs"
+          ],
+          "description": "Behaviour-preserving refactor. Move launch and ChildFollower out of subagents.rs. Replace the active and terminal maps with one map to an enum: running, ending (result not yet in main's log) or idle. Running keeps the loop's stopped-reading signal, which tells the coordinator the loop no longer reads its queue before the task is joined.",
+          "files": {
+            "reuse": [],
+            "create": ["src/agent/subagents/launch.rs", "src/agent/subagents/state.rs"],
+            "modify": ["src/agent/subagents.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Subagent state enum",
+              "requirement": "Delivery decides on one state and not on two maps and a flag (US-1, ADR-0003)",
+              "consumers": ["the coordinator's command, stop and drain paths", "delivery (T8)"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": ["src/agent/subagents/tests.rs passes unchanged"],
+            "acceptance": ["subagents.rs is under 500 lines or close to it", "No behaviour change"]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "One module delivers messages to Subagents",
+          "depends_on": ["T7"],
+          "inputs": [
+            "design.md Architecture > Agent",
+            "answer_drained refuses queued commands and indexes the refusal: src/agent/agent_loop/root_subagents.rs",
+            "RootSubagents::drain clears the launch context and refresh_if_stale does not restore it",
+            "is_settling in src/session_store/log.rs does not sync a Delegated Result",
+            "The limit of 4 is in AgentsConfig, default_config_toml and docs/usage.md"
+          ],
+          "description": "deliver(Subagent, message) returns at once: steered, started, held or refused. A held message settles later through a Child Event, so main's loop never waits for a confirmation that it sends itself. The child receives a delivery as an internal command and never holds the Client's reply. An ending loop hands unaccepted messages back and indexes no refusal for them. Main confirms every finish: imported, after flushing its log, opens the next Assignment with the held message; failed refuses it. The coordinator keeps the latest launch context across a drain. A drain refuses held messages. Starting an idle Subagent resolves its current Agent Definition. Refusals are unknown Subagent, limit reached and definition missing. Running and ending Subagents use a slot. Set the default limit to 128 in the code, the generated config file and the docs.",
+          "files": {
+            "reuse": ["src/agent/definitions.rs", "src/agent/live_session/children.rs", "src/agent/live_session/requests.rs"],
+            "create": ["src/agent/subagents/delivery.rs"],
+            "modify": [
+              "src/agent/subagents.rs",
+              "src/agent/subagents/launch.rs",
+              "src/agent/subagents/state.rs",
+              "src/agent/subagents/tests.rs",
+              "src/agent/agent_loop/root_subagents.rs",
+              "src/agent/agent_loop/child_run.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/protocol.rs",
+              "src/agent/types/rejection.rs",
+              "src/config.rs",
+              "src/config/tests/config_state.rs",
+              "docs/usage.md",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "deliver",
+              "requirement": "Callers message a Subagent without knowing whether it is running, ending or idle (US-1, US-2)",
+              "consumers": ["subagent tool (T9)", "Delegated Messages (T11)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/agent_loop/root_subagents.rs",
+              "gains": "Confirming a finish and forwarding a held message's outcome",
+              "why_here": "It already imports results and turns Child Events into Session changes"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "A message to a running Subagent steers it",
+              "A message to an idle Subagent starts an Assignment with its earlier context",
+              "A message sent after the loop stops reading but before it is joined starts the next Assignment, once",
+              "A failed finish refuses the held message and nothing hangs",
+              "Over the limit and a missing definition are refused with their reasons",
+              "After Ctrl-C on main, a message to an idle Subagent still works",
+              "A newly generated config file has a limit of 128"
+            ],
+            "acceptance": [
+              "A Subagent never opens an Assignment before its previous result is flushed to main's log",
+              "agent_loop.rs does not grow"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "The subagent tool",
+          "depends_on": ["T8"],
+          "inputs": ["design.md API Design", "delegation_tools in src/agent/tools/subagent.rs", "Tool headers in src/ui/views/projection/tool_input.rs"],
+          "description": "One root-only tool with the actions start, message and stop, parsed once into an enum, replacing spawn_agent and stop_agent. Inputs that belong to another action are refused. message returns steered or started, waiting in its own task when the message is held. stop returns stopping or idle. Main's text is plain text, so /clear in it is not a command. Calls under the old names still render. Update the tool's documentation and the miso-development references.",
+          "files": {
+            "reuse": ["src/agent/subagents/delivery.rs"],
+            "create": [],
+            "modify": [
+              "src/agent/tools/subagent.rs",
+              "src/tool/catalog.rs",
+              "src/ui/views/projection/tool_input.rs",
+              "src/ui/views/projection/tests/header_key_arguments.rs",
+              "src/daemon/test_support.rs",
+              "src/daemon/host/tests.rs",
+              "src/daemon/sessions/tests.rs",
+              "src/agent/agent_loop/root_subagent_tests.rs",
+              "docs/usage.md",
+              "docs/adr/0007-minimal-terminal-only-scope.md",
+              ".agent/skills/miso-development/references/agent.md",
+              ".agent/skills/miso-development/references/tools-and-permissions.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Each action returns the result in design.md",
+              "Inputs from another action are refused",
+              "A Subagent is never offered the tool",
+              "Saved spawn_agent and stop_agent calls render as before"
+            ],
+            "acceptance": ["spawn_agent and stop_agent are no longer offered to the model", "make lint and make test pass for PR 2"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "The user messages Subagents (PR 3)",
+      "tasks": [
+        {
+          "id": "T10",
+          "name": "Main's transcript records Delegated Messages",
+          "depends_on": ["T4"],
+          "inputs": [
+            "design.md Architecture > Delegated Message",
+            "How a Delegated Result is projected and committed: src/agent/projection.rs, src/ui/views/projection/commit.rs",
+            "names_active_work treats a later Delegated Result as finished work: src/agent/agent_loop/root_subagents.rs"
+          ],
+          "description": "Add a Turn kind for a message with text, or a stop, that the user sent to a Subagent. Its state is sending, delivered or not delivered. The UI shows it as a subagent call marked as the user's; Prompt Projection sends it as a note. It never steers, starts a provider call, ends a Current Run or turns a Cancel into 'turn moved'. The prompt omits it while an Assistant Turn is open. It commits to Native Scrollback only once it has settled.",
+          "files": {
+            "reuse": ["src/agent/types/delegation.rs"],
+            "create": ["src/agent/types/delegated_message.rs"],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/types/turn_header.rs",
+              "src/agent/types/event.rs",
+              "src/agent/types/durable.rs",
+              "src/agent/types/executing.rs",
+              "src/agent/projection.rs",
+              "src/agent/agent_loop/root_subagents.rs",
+              "src/ui/views/agent_header.rs",
+              "src/ui/views/projection/item.rs",
+              "src/ui/views/projection/commit.rs",
+              "src/ui/store/turn/current_run.rs",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Delegated Message",
+              "requirement": "Main's transcript records what the user sent a Subagent without steering main (US-2)",
+              "consumers": ["Prompt Projection", "Native Scrollback", "delivery (T11)", "recovery (T12)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/types/event.rs",
+              "gains": "Forced match arms",
+              "why_here": "The Turn match is exhaustive; the rules live in delegated_message.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Recording one while main streams or runs tools changes nothing else",
+              "The prompt never places it between a tool call and its continuation",
+              "Scrollback commits it once, in its settled state",
+              "A Cancel after one was recorded still stops main's work",
+              "It round-trips through the Session Log"
+            ],
+            "acceptance": ["It is not a User Turn and never opens the start latch"]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Text and stops addressed to a Subagent reach it",
+          "depends_on": ["T8", "T10"],
+          "inputs": [
+            "design.md US-2 and Architecture > Delivery and crashes",
+            "route_command in src/agent/agent_loop/root_subagents.rs",
+            "suspend_request and resume_request in src/agent/live_session/requests.rs; begin_fresh_session shows their use",
+            "An open request holds its events until it finishes",
+            "Subagents get an empty skills list today: src/agent/agent_loop/child_run.rs"
+          ],
+          "description": "For text addressed to a Subagent: put the request aside, commit the Delegated Message as sending, flush, deliver through T8, then mark it delivered or not delivered and reply. The Client then learns the real outcome, and the record is on disk before delivery. The Request ID is the message ID. A stop is recorded the same way and does not wake main. Give Subagents the skills list and agent catalog so skills and @file references resolve. Put this in its own file, not in root_subagents.rs.",
+          "files": {
+            "reuse": ["src/agent/subagents/delivery.rs", "src/agent/live_session/requests.rs", "src/agent/agent_loop/submission.rs"],
+            "create": ["src/agent/agent_loop/delegated_messages.rs"],
+            "modify": [
+              "src/agent/agent_loop/root_subagents.rs",
+              "src/agent/agent_loop/child_run.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/tests/child_requests.rs",
+              "src/agent/agent_loop/tests/refusals.rs",
+              "src/agent/subagents.rs",
+              "src/agent/subagents/launch.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "delegated_messages",
+              "requirement": "Record, deliver and settle a user's message in one place (US-2)",
+              "consumers": ["route_command"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "The Subagent gets the exact text with no main provider call",
+              "A retry with the same Request ID acts once and gets the same reply",
+              "A refusal marks the message not delivered and replies with the reason",
+              "Main's stream is not interrupted, and the Subagent's result wakes an idle main",
+              "A stop is recorded and does not wake main",
+              "A skill and an @file reference load in the Subagent"
+            ],
+            "acceptance": ["Main's loop keeps serving while a message is held", "agent_loop.rs does not grow"]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "A crash while sending is settled on reopening",
+          "depends_on": ["T11"],
+          "inputs": ["design.md US-4", "request_replies in src/session_store/log.rs", "Recovery in src/agent/live_session/children.rs"],
+          "description": "When a root is reopened, settle each Delegated Message that is still sending. It is delivered if the Subagent's log holds an Accepted reply for its Request ID, and not delivered otherwise: a refusal also carries that ID. Resend nothing.",
+          "files": {
+            "reuse": ["src/session_store/log.rs"],
+            "create": [],
+            "modify": ["src/agent/live_session/children.rs", "src/session_store/lookup.rs", "src/agent/live_session/tests/child_recovery.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A crash after main records sending, before delivery, gives not delivered with its text visible",
+              "A crash after the Subagent accepts gives delivered",
+              "A message the Subagent refused is not counted as delivered",
+              "The interrupted Subagent can be messaged afterwards"
+            ],
+            "acceptance": ["Reopening twice changes nothing the second time"]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Each agent has its own draft",
+          "depends_on": [],
+          "inputs": [
+            "design.md US-2",
+            "ComposerStore in src/ui/store/composer.rs holds one draft",
+            "The daemon handles /clear only when it is addressed to the root: src/daemon/server.rs"
+          ],
+          "description": "Keep draft, cursor and argument hint per Session in ComposerStore. Sending, settling and refusal use the Session the text was written for, even after the view changes. Composer History and restored text stay with main. Session-wide commands are always sent to main, so /clear keeps its normal path through the daemon and does not detach Clients.",
+          "files": {
+            "reuse": ["src/command/registry.rs"],
+            "create": [],
+            "modify": [
+              "src/ui/store/composer.rs",
+              "src/ui/realm/submit.rs",
+              "src/ui/store/agent/submission.rs",
+              "src/ui/store/agent.rs",
+              "src/ui/realm/components/composer.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/ui/store/composer.rs",
+              "gains": "Drafts keyed by Session",
+              "why_here": "Every writer of the draft already goes through it"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Switching agents keeps both drafts and cursors",
+              "A late acceptance clears the draft it belongs to and no other",
+              "Restored text goes to main's draft",
+              "/clear sent from a Subagent's view resets the Session and follows the new one"
+            ],
+            "acceptance": ["Main's Composer behaves as before"]
+          }
+        },
+        {
+          "id": "T14",
+          "name": "The Composer appears in a Subagent's view",
+          "depends_on": ["T2", "T11", "T13"],
+          "inputs": ["design.md US-2 and US-6", "view_inspector in src/ui/realm/app.rs draws no Composer", "Screen in src/ui/store/screen.rs"],
+          "description": "Draw the existing Composer in a Subagent's view with the placeholder 'Message @name…' and the Subagent's label in its border. Remove the title and hint rows. Sending follows the latest output. PgUp and PgDn scroll the transcript. Ctrl-C stops the viewed Subagent. A prompt replaces the Composer. A refused message keeps its text and shows the reason. The list still steps with Up and Down from an empty Composer until T15.",
+          "files": {
+            "reuse": ["src/ui/realm/components/text_editor.rs"],
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/inspector.rs",
+              "src/ui/realm/app.rs",
+              "src/ui/realm/layout.rs",
+              "src/ui/realm/run.rs",
+              "src/ui/store/screen.rs",
+              "src/ui/views/inspector.rs",
+              "src/ui/realm/run/tests/child_inspector.rs",
+              "src/ui/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/layout.rs",
+              "gains": "A Composer band in the Subagent view",
+              "why_here": "It is the one place that shares rows between bands"
+            },
+            {
+              "module": "src/ui/realm/components/composer.rs",
+              "gains": "A placeholder and border label chosen from the viewed agent",
+              "why_here": "They are part of the Composer's own draw; keep the file at or below its current 647 lines"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Frames of a running, an idle and a prompting Subagent",
+              "Enter sends to the viewed Subagent and follows the latest output",
+              "A refused message keeps its text and shows the reason",
+              "Esc restores main with its draft",
+              "Ctrl-C stops only the viewed Subagent"
+            ],
+            "acceptance": ["The view fills the terminal", "The Runtime gains no UI state"]
+          }
+        },
+        {
+          "id": "T15",
+          "name": "The list takes the keys",
+          "depends_on": ["T3", "T14"],
+          "inputs": ["design.md US-3", "Keys and Base in src/ui/store/screen.rs", "recall in src/ui/realm/components/composer.rs", "Issue miso-c03t"],
+          "description": "Make list focus part of the Screen, possible only while the list shows. Down from an empty Composer with nothing newer to recall enters the list at the viewed agent, with a cursor mark and the hint to select with Up and Down. Up and Down switch the view. Enter, or typing, moves to that agent's Composer and keeps the typed character. Esc returns to main. A prompt keeps priority over the list.",
+          "files": {
+            "reuse": ["src/ui/realm/agents.rs"],
+            "create": [],
+            "modify": [
+              "src/ui/store/screen.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/realm/components/agent_rows.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/inspector.rs",
+              "src/ui/realm/components/mode_line.rs",
+              "src/ui/realm/run.rs",
+              "docs/usage.md",
+              "src/ui/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "list focus",
+              "requirement": "View a Subagent while typing to it, or while moving in the list (US-3)",
+              "consumers": ["Screen", "AgentRows", "Composer", "Mode Line"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/ui/store/ui.rs",
+              "gains": "The list-focus fact and its action",
+              "why_here": "The Screen and several components read it"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Down, Up, Enter, typing and Esc follow design.md US-3",
+              "A typed character is kept when leaving the list",
+              "The list disappearing while focused returns the keys to the Composer",
+              "A prompt that appears takes the keys"
+            ],
+            "acceptance": [
+              "The list cannot have the keys while it is hidden",
+              "make lint and make test pass for PR 3",
+              "Manual check: start two Subagents, steer one, message one after it finishes, stop one, quit, resume and message it again; totals and transcript are right"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
