@@ -257,3 +257,16 @@ fn key_hints_follow_the_keymap_and_are_none_when_unbound() {
     assert_eq!(hints.checklist_toggle, None);
     assert_eq!(hints.exit.as_deref(), Some("ctrl+c"));
 }
+
+#[test]
+fn the_trust_prompt_counts_an_opening_from_closed() {
+    let mut store = UiStore::default();
+    store.dispatch(UiAction::OpenTrust);
+    store.dispatch(UiAction::OpenTrust);
+    assert!(store.select(trust_open));
+    assert_eq!(store.select(trust_opens), 1);
+    store.dispatch(UiAction::CloseTrust);
+    assert!(!store.select(trust_open));
+    store.dispatch(UiAction::OpenTrust);
+    assert_eq!(store.select(trust_opens), 2);
+}

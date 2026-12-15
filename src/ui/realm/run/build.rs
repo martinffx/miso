@@ -21,6 +21,7 @@ use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::components::todos::Checklist;
 use crate::ui::realm::components::which_key::WhichKey;
+use crate::ui::realm::components::trust_prompt::{self, TrustPrompt};
 use crate::ui::realm::components::{Composer, GlobalEvents};
 use crate::ui::realm::git_probe::ProbeSchedule;
 use crate::ui::realm::interrupt::Interrupter;
@@ -142,12 +143,31 @@ impl<T: MisoTerminal> Runtime<T> {
         );
         let question_prompt =
             QuestionPrompt::new(agent.clone(), ui.clone(), opts.clock.clone(), interrupter);
+        let trust_prompt = TrustPrompt::new(
+            agent.clone(),
+            ui.clone(),
+            opts.selection_metadata.workspace_root.clone(),
+            opts.selection_metadata.home.clone(),
+            &opts.selection_metadata.sandbox,
+            opts.clock.clone(),
+        );
         let mut app = Self::app_with_composer(composer, parts.listener_cfg)?;
-        // The approval, question and Config prompts: each is the prompt on screen while it is
+        // The approval, question, Config and Trust prompts: each is the prompt on screen while it is
         // shown, drawing itself, taking its keys and answering the layout's `Measure`.
         app.mount(Id::Approval, Box::new(permission_prompt), Vec::new())?;
         app.mount(Id::Question, Box::new(question_prompt), Vec::new())?;
         app.mount(Id::Config, Box::new(config_prompt), Vec::new())?;
+        app.mount(Id::Trust, Box::new(trust_prompt), Vec::new())?;
+        // A folder nobody has decided on is asked about before the first turn.
+        let metadata = &opts.selection_metadata;
+        let standing = trust_prompt::standing(
+            &agent.borrow(),
+            &metadata.workspace_root,
+            metadata.home.as_deref(),
+        );
+        if trust_prompt::asks_at_startup(&standing, &metadata.sandbox) {
+            ui.borrow_mut().dispatch(UiAction::OpenTrust);
+        }
         let mut runtime = Self {
             app,
             terminal: opts.terminal,

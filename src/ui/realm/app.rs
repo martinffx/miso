@@ -19,6 +19,7 @@ use super::components::question_prompt::QuestionPrompt;
 use super::components::stream_section::Stream;
 use super::components::todos::Checklist;
 use super::components::which_key::WhichKey;
+use super::components::trust_prompt::TrustPrompt;
 use super::layout::{self, Layout, LayoutInputs, Measure, PickerFooter};
 use super::terminal::MisoTerminal;
 use super::types::{Id, RealmApp};
@@ -41,6 +42,7 @@ pub(super) fn prompt_id(kind: PromptKind) -> Id {
         PromptKind::Question => Id::Question,
         PromptKind::Approval => Id::Approval,
         PromptKind::Config => Id::Config,
+        PromptKind::Trust => Id::Trust,
     }
 }
 
@@ -73,6 +75,7 @@ pub(super) fn prompt_rows(
         PromptKind::Approval => rows_of::<PermissionPrompt>(app, Id::Approval, width),
         PromptKind::Question => rows_of::<QuestionPrompt>(app, Id::Question, width),
         PromptKind::Config => rows_of::<ConfigPrompt>(app, Id::Config, width),
+        PromptKind::Trust => rows_of::<TrustPrompt>(app, Id::Trust, width),
     })
 }
 

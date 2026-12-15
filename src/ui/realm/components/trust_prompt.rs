@@ -1,0 +1,267 @@
+//! The Trust Prompt: asks whether the Workspace Root is trusted with a writable Sandbox, drawn by
+//! the shared [`PromptPanel`].
+//!
+//! It derives the folder's [`TrustStanding`] from the root and HOME it was given and the Saved
+//! Defaults the Session publishes, so the key it saves is the one the Daemon reads. Enter sends
+//! `Setting::ProjectTrust`; Esc closes without saving. An answer in a Session with no turns starts
+//! a fresh Session, as `/clear` does, so it applies at once.
+
+use std::path::{Path, PathBuf};
+
+use super::prompt::{
+    BodyLine, Clock, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState,
+};
+use crate::config::{DirectoryTrust, Projects, Setting, TrustStanding};
+use crate::protocol::SandboxStatus;
+use crate::ui::realm::layout::Measure;
+use crate::ui::realm::types::UiMsg;
+use crate::ui::store::agent::{SubmissionSource, composer_free};
+use crate::ui::store::ui::{UiAction, active_theme, trust_opens};
+use crate::ui::store::{AgentStore, Shared, UiStore};
+use crate::ui::views::banner::UNTRUSTABLE_NOTE;
+use ratatui::{Frame, layout::Rect};
+use tuirealm::command::{Cmd, CmdResult};
+use tuirealm::component::{AppComponent, Component};
+use tuirealm::event::{Event, KeyEvent, NoUserEvent};
+use tuirealm::props::{AttrValue, Attribute, QueryResult};
+use tuirealm::state::State;
+
+const FOOTER_CHOOSE: &str = "↑/↓ choose · Enter save · Esc close";
+const FOOTER_CLOSE: &str = "Esc close";
+const NO_SANDBOX: &str = "No sandbox is active, so this has no effect yet.";
+const SAVED: &str = "Saved. It applies from the next Session (/clear or restart).";
+
+/// Whether a Sandbox contains Shell Calls, so Directory Trust has an effect.
+pub(crate) fn sandbox_active(sandbox: &SandboxStatus) -> bool {
+    matches!(sandbox, SandboxStatus::On(_) | SandboxStatus::Prompt(_))
+}
+
+/// The standing of `root` under the Saved Defaults the Agent Store's Session publishes.
+pub(crate) fn standing(agent: &AgentStore, root: &Path, home: Option<&Path>) -> TrustStanding {
+    let config = agent
+        .select(|session| session.live().config().cloned())
+        .flatten();
+    match config {
+        Some(config) => TrustStanding::of(root, home, &config.saved.projects),
+        None => TrustStanding::of(root, home, &Projects::new()),
+    }
+}
+
+/// Whether Miso asks at startup: the folder has no decision and a Sandbox is active.
+pub(crate) fn asks_at_startup(standing: &TrustStanding, sandbox: &SandboxStatus) -> bool {
+    matches!(standing, TrustStanding::Undecided(_)) && sandbox_active(sandbox)
+}
+
+pub(crate) struct TrustPrompt {
+    panel: PromptPanel<()>,
+    agent: Shared<AgentStore>,
+    ui: Shared<UiStore>,
+    /// The canonical Workspace Root and HOME, as the Daemon derives its own standing from them.
+    root: PathBuf,
+    home: Option<PathBuf>,
+    sandbox_active: bool,
+    /// How many openings from closed it has started afresh for.
+    opens_seen: u64,
+    /// The answer was saved while the Session has turns, so it applies from the next Session.
+    saved: bool,
+    /// What the tab was last built from, so an unchanged standing rebuilds nothing.
+    shown: Option<(TrustStanding, bool)>,
+}
+
+impl TrustPrompt {
+    /// The prompt, closed: it is mounted once and starts afresh each time the UI Store opens it.
+    pub(crate) fn new(
+        agent: Shared<AgentStore>,
+        ui: Shared<UiStore>,
+        root: PathBuf,
+        home: Option<PathBuf>,
+        sandbox: &SandboxStatus,
+        clock: Clock,
+    ) -> Self {
+        let theme = ui.borrow().select(active_theme);
+        Self {
+            panel: PromptPanel::new(theme, clock).staying_on_commit(),
+            agent,
+            ui,
+            root,
+            home,
+            sandbox_active: sandbox_active(sandbox),
+            opens_seen: 0,
+            saved: false,
+            shown: None,
+        }
+    }
+
+    fn standing(&self) -> TrustStanding {
+        standing(&self.agent.borrow(), &self.root, self.home.as_deref())
+    }
+
+    /// Follows the stores: the theme, a new opening, and the standing the tab shows.
+    fn sync(&mut self) {
+        let active = self.ui.borrow().select(active_theme);
+        self.panel.follow_theme(active);
+        let opens = self.ui.borrow().select(trust_opens);
+        if opens != self.opens_seen {
+            self.opens_seen = opens;
+            self.saved = false;
+            self.shown = None;
+            self.panel.clear();
+        }
+        let standing = self.standing();
+        let view = (standing, self.saved);
+        if self.shown.as_ref() != Some(&view) {
+            self.rebuild(&view.0);
+            self.shown = Some(view);
+        }
+    }
+
+    fn rebuild(&mut self, standing: &TrustStanding) {
+        let path = self.root.display().to_string();
+        let (mut body, required_lines, options, footer) = match standing {
+            TrustStanding::Untrustable => (
+                vec![BodyLine::strong(UNTRUSTABLE_NOTE), BodyLine::muted(path)],
+                0,
+                Vec::new(),
+                FOOTER_CLOSE,
+            ),
+            TrustStanding::Undecided(_) | TrustStanding::Decided(..) => {
+                let mut body = vec![
+                    BodyLine::strong("Trust this folder?"),
+                    BodyLine::strong(path),
+                    BodyLine::muted(
+                        "This decides whether sandboxed shell commands may write here. \
+                         A change applies from the next Session (/clear or restart).",
+                    ),
+                ];
+                if let TrustStanding::Decided(_, trust) = standing {
+                    body.push(BodyLine::muted(match trust {
+                        DirectoryTrust::Trusted => "Currently: trusted.",
+                        DirectoryTrust::Untrusted => "Currently: not trusted.",
+                    }));
+                }
+                let options = ["Trust", "Don't trust"]
+                    .map(|label| PromptOption {
+                        label: label.into(),
+                        description: None,
+                    })
+                    .to_vec();
+                (body, 2, options, FOOTER_CHOOSE)
+            }
+        };
+        if !self.sandbox_active {
+            body.push(BodyLine::muted(NO_SANDBOX));
+        }
+        let tab = PromptTab {
+            key: (),
+            label: "Folder".into(),
+            banner: self.saved.then(|| SAVED.to_owned()),
+            body,
+            required_lines,
+            options,
+            state: TabState::Open,
+        };
+        self.panel.set_footer(footer);
+        self.panel.set_tabs("Trust", vec![tab]);
+        if let TrustStanding::Decided(_, trust) = standing {
+            let highlight = usize::from(*trust == DirectoryTrust::Untrusted);
+            self.panel.set_draft((), highlight, String::new());
+        }
+    }
+
+    pub(crate) fn on_key(&mut self, key: &KeyEvent) {
+        self.sync();
+        match self.panel.on_key(key) {
+            Some(PanelOutcome::Commit { option, .. }) => self.answer(option),
+            Some(PanelOutcome::Interrupt) => self.ui.borrow_mut().dispatch(UiAction::CloseTrust),
+            None => {}
+        }
+    }
+
+    /// Saves the choice. With no turns yet the Session starts afresh, so the answer applies at
+    /// once; otherwise the prompt stays to say it applies from the next Session.
+    fn answer(&mut self, option: usize) {
+        let Some(key) = self.standing().key().cloned() else {
+            return;
+        };
+        let trust = if option == 0 {
+            DirectoryTrust::Trusted
+        } else {
+            DirectoryTrust::Untrusted
+        };
+        if !self
+            .agent
+            .borrow_mut()
+            .set_setting(Setting::ProjectTrust(key, trust))
+        {
+            return;
+        }
+        let fresh = {
+            let agent = self.agent.borrow();
+            composer_free(agent.state())
+                && agent
+                    .select(|session| session.turns().is_empty())
+                    .unwrap_or(false)
+        };
+        if fresh {
+            self.ui.borrow_mut().dispatch(UiAction::CloseTrust);
+            self.agent
+                .borrow_mut()
+                .submit("/clear".to_owned(), SubmissionSource::Picker);
+        } else {
+            self.saved = true;
+            self.sync();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_dwell(&mut self, dwell: std::time::Duration) {
+        self.panel.set_dwell(dwell);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without_dwell(mut self) -> Self {
+        self.set_dwell(std::time::Duration::ZERO);
+        self
+    }
+}
+
+impl Measure for TrustPrompt {
+    /// A prompt opened since the last call is rebuilt first, so the frame it opens in measures
+    /// the fresh panel.
+    fn desired_height(&mut self, width: u16) -> u16 {
+        self.sync();
+        self.panel.desired_height(width)
+    }
+}
+
+impl Component for TrustPrompt {
+    fn view(&mut self, frame: &mut Frame, area: Rect) {
+        self.sync();
+        self.panel.view(frame, area);
+    }
+
+    fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
+        None
+    }
+
+    fn attr(&mut self, _attr: Attribute, _value: AttrValue) {}
+
+    fn state(&self) -> State {
+        State::None
+    }
+
+    fn perform(&mut self, cmd: Cmd) -> CmdResult {
+        CmdResult::Invalid(cmd)
+    }
+}
+
+impl AppComponent<UiMsg, NoUserEvent> for TrustPrompt {
+    fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
+        let key = event.as_keyboard()?;
+        self.on_key(key);
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests;

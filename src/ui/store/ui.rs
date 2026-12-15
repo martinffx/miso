@@ -135,6 +135,10 @@ pub(crate) struct UiState {
     pub permissions_open: bool,
     /// How many times the panel was opened from closed.
     pub permissions_opens: u64,
+    /// The Trust Prompt is open.
+    pub trust_open: bool,
+    /// How many times the Trust Prompt was opened from closed: the prompt resets when this moves.
+    pub trust_opens: u64,
     /// What was asked of the pickers.
     pub picker: PickerRequests,
     /// The user's key bindings, set once at startup.
@@ -165,6 +169,8 @@ impl Default for UiState {
             config_opens: 0,
             permissions_open: false,
             permissions_opens: 0,
+            trust_open: false,
+            trust_opens: 0,
             picker: PickerRequests::default(),
             keymap: Arc::new(Keymap::default()),
             key_hints: KeyHints::default(),
@@ -218,6 +224,10 @@ pub(crate) enum UiAction {
     OpenPermissions,
     /// The panel closed.
     ClosePermissions,
+    /// `/trust` or the startup question: the Trust Prompt opens.
+    OpenTrust,
+    /// The Trust Prompt closed.
+    CloseTrust,
     /// A picker is asked for.
     OpenPicker(PickerRequest),
     /// The picker is closed, or no picker is wanted.
@@ -266,6 +276,15 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
         },
         UiAction::ClosePermissions => UiState {
             permissions_open: false,
+            ..state
+        },
+        UiAction::OpenTrust => UiState {
+            trust_opens: state.trust_opens + u64::from(!state.trust_open),
+            trust_open: true,
+            ..state
+        },
+        UiAction::CloseTrust => UiState {
+            trust_open: false,
             ..state
         },
         UiAction::OpenPicker(request) => UiState {
@@ -435,6 +454,16 @@ pub(crate) fn permissions_open(state: &UiState) -> bool {
 /// Selector: how many times the panel was opened from closed.
 pub(crate) fn permissions_opens(state: &UiState) -> u64 {
     state.permissions_opens
+}
+
+/// Selector: whether the Trust Prompt is open.
+pub(crate) fn trust_open(state: &UiState) -> bool {
+    state.trust_open
+}
+
+/// Selector: how many times the Trust Prompt was opened from closed.
+pub(crate) fn trust_opens(state: &UiState) -> u64 {
+    state.trust_opens
 }
 
 /// The reducer state, and the Stream Section beside it: it renders at the state's

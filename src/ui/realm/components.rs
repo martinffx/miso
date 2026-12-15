@@ -10,6 +10,7 @@ pub mod stream_section;
 pub(crate) mod text_editor;
 pub mod todos;
 pub mod which_key;
+pub mod trust_prompt;
 
 pub use composer::Composer;
 pub use global_events::GlobalEvents;

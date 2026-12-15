@@ -401,7 +401,10 @@ impl<T: MisoTerminal> Runtime<T> {
             &metadata.current_theme,
             &metadata.skills,
             &metadata.load_warnings,
-            &metadata.sandbox,
+            &banner::SandboxBanner {
+                status: &metadata.sandbox,
+                untrustable: metadata.root_is_untrustable(),
+            },
         );
         if let Err(err) = terminal.insert_history(lines) {
             tracing::warn!(error = %err, "failed to insert startup banner into terminal history");

@@ -10,6 +10,18 @@ use ratatui::text::Line;
 /// Shown once in the startup banner: approved shell commands are not sandboxed (ADR-0001).
 const UNSANDBOXED_WARNING: &str = "Approved commands run unsandboxed with full OS authority.";
 
+/// Said when the Workspace Root is HOME or one of its parents: they are never trusted.
+pub(crate) const UNTRUSTABLE_NOTE: &str =
+    "Home directory (and its parents) is never trusted: shell calls run read-only.";
+
+/// What the banner tells about the Sandbox.
+pub(crate) struct SandboxBanner<'a> {
+    pub status: &'a SandboxStatus,
+    /// The Workspace Root can never be trusted, and a Sandbox is active, so Shell Calls run
+    /// read-only.
+    pub untrustable: bool,
+}
+
 /// What the banner says about Shell Calls: the Sandbox, or that they are not sandboxed.
 fn sandbox_line(sandbox: &SandboxStatus) -> Line<'static> {
     let (backend, mode) = match sandbox {
@@ -41,7 +53,7 @@ pub(crate) fn lines(
     theme: &str,
     skills: &SkillCatalog,
     load_warnings: &[LoadWarning],
-    sandbox: &SandboxStatus,
+    sandbox: &SandboxBanner<'_>,
 ) -> Vec<Line<'static>> {
     const BANNER_ART: [&str; 6] = [
         "███╗   ███╗██╗███████╗ ██████╗",
@@ -72,7 +84,10 @@ pub(crate) fn lines(
             Line::from(text)
         })
         .collect::<Vec<_>>();
-    lines.push(sandbox_line(sandbox));
+    lines.push(sandbox_line(sandbox.status));
+    if sandbox.untrustable {
+        lines.push(Line::from(UNTRUSTABLE_NOTE));
+    }
     lines.extend(skills.diagnostics().iter().map(|diagnostic| {
         Line::from(
             SafeText::from_raw(&format!(
@@ -120,7 +135,10 @@ mod tests {
             "default",
             &skills,
             &[],
-            &SandboxStatus::Off,
+            &SandboxBanner {
+                status: &SandboxStatus::Off,
+                untrustable: false,
+            },
         )
         .iter()
         .map(|line| {
@@ -160,7 +178,10 @@ mod tests {
             "default",
             &SkillCatalog::default(),
             &warnings,
-            &SandboxStatus::Off,
+            &SandboxBanner {
+                status: &SandboxStatus::Off,
+                untrustable: false,
+            },
         )
         .iter()
         .map(|line| {
@@ -184,6 +205,10 @@ mod tests {
     }
 
     fn banner_text(sandbox: &SandboxStatus) -> Vec<String> {
+        banner_text_for(sandbox, false)
+    }
+
+    fn banner_text_for(sandbox: &SandboxStatus, untrustable: bool) -> Vec<String> {
         lines(
             "openai",
             "gpt",
@@ -191,7 +216,10 @@ mod tests {
             "default",
             &SkillCatalog::default(),
             &[],
-            sandbox,
+            &SandboxBanner {
+                status: sandbox,
+                untrustable,
+            },
         )
         .iter()
         .map(|line| {
@@ -247,6 +275,22 @@ mod tests {
         assert!(
             text.iter()
                 .any(|line| line == "Approved commands run unsandboxed with full OS authority."),
+            "{text:?}"
+        );
+    }
+
+    #[test]
+    fn an_untrustable_root_is_explained_in_one_line() {
+        let sandbox = SandboxStatus::On(SandboxBackend::Seatbelt);
+        let text = banner_text_for(&sandbox, true);
+        assert_eq!(
+            text.iter().filter(|line| *line == UNTRUSTABLE_NOTE).count(),
+            1,
+            "{text:?}"
+        );
+        let text = banner_text_for(&sandbox, false);
+        assert!(
+            !text.iter().any(|line| line == UNTRUSTABLE_NOTE),
             "{text:?}"
         );
     }

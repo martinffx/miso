@@ -24,6 +24,21 @@ pub struct StartupSelectionMetadata {
     pub spinner_verbs: crate::config::SpinnerVerbs,
     /// The user's key bindings.
     pub keymap: Arc<crate::keymap::Keymap>,
+    /// The canonical Workspace Root, the key Directory Trust is saved under.
+    pub workspace_root: std::path::PathBuf,
+    /// The canonical HOME, which is never trusted along with its parents.
+    pub home: Option<std::path::PathBuf>,
+}
+
+impl StartupSelectionMetadata {
+    /// The Workspace Root is HOME or a parent of it, and a Sandbox is active, so Shell Calls run
+    /// read-only whatever the user would say.
+    pub(crate) fn root_is_untrustable(&self) -> bool {
+        use crate::config::{Projects, TrustStanding};
+        crate::ui::realm::components::trust_prompt::sandbox_active(&self.sandbox)
+            && TrustStanding::of(&self.workspace_root, self.home.as_deref(), &Projects::new())
+                == TrustStanding::Untrustable
+    }
 }
 
 /// A prompt file or agent definition that was skipped at startup, and why.
@@ -74,6 +89,8 @@ impl Default for StartupSelectionMetadata {
             // Only config defaults to verbs on, so a bare startup says `working...`.
             spinner_verbs: crate::config::SpinnerVerbs::Off,
             keymap: Arc::new(crate::keymap::Keymap::default()),
+            workspace_root: std::path::PathBuf::from("/"),
+            home: None,
         }
     }
 }
