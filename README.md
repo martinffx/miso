@@ -55,9 +55,12 @@ model = "openai/gpt-6.2-sol"   # or e.g. openrouter/moonshotai/kimi-k3
 theme = "catppuccin"
 # decision_model = "openai/gpt-6-luna"  # optional Model ID for automated approval review
 # auto_approval = false                 # default for new sessions; requires decision_model
+
+# [projects."/path/to/repo"]            # written by the trust prompt and /trust
+# trust = "trusted"                     # trusted | untrusted; untrusted folders get a read-only shell sandbox
 ```
 
-Type `/` for commands (including `/auto` to toggle automated approval review), `@` to
+Type `/` for commands (including `/auto` to toggle automated approval review and `/trust` to trust or distrust the folder for the shell sandbox), `@` to
 attach a file, and `?` for help.
 
 Type `!` first in an empty Composer to run a shell command yourself, such as
