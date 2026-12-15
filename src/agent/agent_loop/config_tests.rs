@@ -61,6 +61,29 @@ async fn each_save_only_setting_is_written_and_published() {
 }
 
 #[tokio::test]
+async fn a_directory_trust_decision_is_written_and_published() {
+    use crate::config::{DirectoryTrust, TrustKey};
+    let mut harness = root(BTreeMap::new());
+    let key = TrustKey::new(std::path::Path::new("/work/app")).unwrap();
+
+    harness.send(Action::SetSetting(Setting::ProjectTrust(
+        key.clone(),
+        DirectoryTrust::Trusted,
+    )));
+    let session = harness
+        .session_until(|s| saved(s).projects.contains_key(&key))
+        .await;
+
+    assert_eq!(saved(&session).projects[&key], DirectoryTrust::Trusted);
+    let file = std::fs::read_to_string(harness.config_path()).unwrap();
+    assert!(
+        file.contains("[projects.\"/work/app\"]\ntrust = \"trusted\""),
+        "{file}"
+    );
+    assert!(session.live().error().is_none());
+}
+
+#[tokio::test]
 async fn the_new_restart_only_keys_are_written_and_published() {
     use crate::config::ToolLimit;
     let mut harness = root(BTreeMap::new());

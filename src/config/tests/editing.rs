@@ -46,6 +46,13 @@ fn all_settings() -> Vec<(Setting, &'static str)> {
             Setting::SandboxMode(SandboxMode::Prompt),
             "[sandbox]\nmode = \"prompt\"",
         ),
+        (
+            Setting::ProjectTrust(
+                TrustKey::new(Path::new("/work/app")).unwrap(),
+                DirectoryTrust::Trusted,
+            ),
+            "[projects.\"/work/app\"]\ntrust = \"trusted\"",
+        ),
     ]
 }
 
@@ -152,6 +159,7 @@ fn config_file_save_round_trips_every_setting_through_load() {
             Setting::DecisionModel(v) => assert_eq!(saved.decision_model, v),
             Setting::AutoApproval(v) => assert_eq!(saved.auto_approval, v),
             Setting::SandboxMode(v) => assert_eq!(saved.sandbox_mode, v),
+            Setting::ProjectTrust(key, trust) => assert_eq!(saved.projects[&key], trust),
         }
     }
 }

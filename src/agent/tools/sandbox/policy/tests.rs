@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::DirectoryTrust;
 use tempfile::TempDir;
 
 /// A canonical dir outside the system temp dirs, so expected paths match the policy's output.
@@ -13,7 +14,14 @@ fn env(vars: &[(&str, &Path)]) -> ClientEnv {
 }
 
 fn policy(root: &Path, env: &ClientEnv, auth: &Path) -> SandboxPolicy {
-    SandboxPolicy::new(root, env, auth, &root.join("daemon-run")).unwrap()
+    SandboxPolicy::new(
+        root,
+        env,
+        auth,
+        &root.join("daemon-run"),
+        DirectoryTrust::Trusted,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -294,6 +302,7 @@ fn the_daemon_runtime_dir_is_a_dir_secret_even_under_a_write_root() {
         &ClientEnv::default(),
         &base.join("auth.json"),
         &daemon,
+        DirectoryTrust::Trusted,
     )
     .unwrap();
     let missing = SandboxPolicy::new(
@@ -301,6 +310,7 @@ fn the_daemon_runtime_dir_is_a_dir_secret_even_under_a_write_root() {
         &ClientEnv::default(),
         &base.join("auth.json"),
         &base.join("gone"),
+        DirectoryTrust::Trusted,
     )
     .unwrap();
 
@@ -353,4 +363,52 @@ fn scrub_env_drops_credentials_and_keeps_the_rest() {
     for name in kept {
         assert!(scrubbed.get(name).is_some(), "{name} should be kept");
     }
+}
+
+#[test]
+fn an_untrusted_root_gets_a_read_only_policy_that_keeps_its_masks() {
+    let (_guard, base) = canonical_dir();
+    let (root, home, tmp, run) = (
+        base.join("repo"),
+        base.join("home"),
+        base.join("tmp"),
+        base.join("run"),
+    );
+    for dir in [&root, &home, &tmp, &run, &home.join(".ssh")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let env = env(&[("HOME", &home), ("TMPDIR", &tmp), ("XDG_RUNTIME_DIR", &run)]);
+    let build = |trust| {
+        SandboxPolicy::new(
+            &root,
+            &env,
+            &base.join("auth.json"),
+            &base.join("daemon"),
+            trust,
+        )
+        .unwrap()
+    };
+
+    let untrusted = build(DirectoryTrust::Untrusted);
+    let trusted = build(DirectoryTrust::Trusted);
+
+    assert_eq!(untrusted.trust(), DirectoryTrust::Untrusted);
+    assert!(untrusted.write_roots().is_empty());
+    assert!(untrusted.write_files().is_empty());
+    assert!(untrusted.socket_roots().is_empty());
+    assert_eq!(*untrusted.protected(), ProtectedPaths::default());
+    assert_eq!(untrusted.root(), root);
+    assert_eq!(untrusted.secrets(), trusted.secrets());
+    assert_eq!(
+        untrusted.secrets(),
+        [Secret {
+            path: home.join(".ssh"),
+            kind: SecretKind::Dir
+        }]
+    );
+    assert_eq!(untrusted.runtime_dir(), Some(run.as_path()));
+    assert!(trusted.write_roots().contains(&root));
+    assert!(
+        !trusted.protected().present().is_empty() || !trusted.protected().absent_dirs().is_empty()
+    );
 }

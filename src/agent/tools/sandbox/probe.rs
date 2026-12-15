@@ -5,7 +5,7 @@ use super::Argv;
 use super::launch::ShellSandbox;
 use super::plan::Availability;
 use super::policy::SandboxPolicy;
-use crate::config::SandboxMode;
+use crate::config::{DirectoryTrust, SandboxMode};
 use crate::project::ClientEnv;
 use std::ffi::OsStr;
 use std::io;
@@ -71,6 +71,7 @@ fn probe_with(build: impl FnOnce(&SandboxPolicy) -> Result<Argv, String>) -> Res
         &ClientEnv::default(),
         &root.path().join("auth.json"),
         &root.path().join("run"),
+        DirectoryTrust::Trusted,
     )
     .map_err(|error| format!("policy: {error}"))?;
     run_probe(&build(&policy)?, PROBE_TIMEOUT)
@@ -148,13 +149,14 @@ pub(crate) fn require_available(
 }
 
 /// The Sandbox for a Session: `off` probes nothing, and the policy is built only when a backend
-/// works.
+/// works. `trust` is the Workspace Root's Directory Trust.
 pub(crate) fn shell_sandbox(
     mode: SandboxMode,
     workspace_root: &Path,
     env: &ClientEnv,
     auth_path: &Path,
     daemon_dir: &Path,
+    trust: DirectoryTrust,
 ) -> io::Result<ShellSandbox> {
     if mode == SandboxMode::Off {
         return Ok(ShellSandbox::Off);
@@ -163,7 +165,7 @@ pub(crate) fn shell_sandbox(
     let require = std::env::var_os(REQUIRE_SANDBOX_VAR).is_some_and(|v| v == "1");
     require_available(mode, &availability, require)?;
     ShellSandbox::new(mode, availability, || {
-        SandboxPolicy::new(workspace_root, env, auth_path, daemon_dir)
+        SandboxPolicy::new(workspace_root, env, auth_path, daemon_dir, trust)
     })
 }
 

@@ -191,6 +191,10 @@ _Avoid_: Mode (which selects a Mode Prompt), Auto Approval.
 The workspace `.git`, its git directory, the git common dir and `.miso/`: read-only to a Sandboxed Shell Call and refused by the write and edit tools, so changing them takes an Unsandboxed Request.
 _Avoid_: Blocked path, deny list.
 
+**Directory Trust**:
+The user's decision, saved per Workspace Root, on whether its Sandbox may write. A Trusted root gets the workspace-write Sandbox; an Untrusted or undecided one gets a read-only Sandbox, so any write takes an Unsandboxed Request. HOME and its ancestors are never trusted. It governs only the Sandbox, not which project config loads.
+_Avoid_: Permission, workspace trust, allow-list.
+
 **Unsandboxed Request**:
 A Shell Call that asks, with a Justification, to run outside the Sandbox. Only the user can approve it: no Permission Rule clears it and the Decision Model never reviews it.
 _Avoid_: Escalation (Auto Approval's term), sandbox escape, override.

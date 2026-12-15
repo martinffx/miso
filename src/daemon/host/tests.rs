@@ -96,6 +96,11 @@ impl Fixture {
     }
 
     fn host(&self, config: &Config) -> (Host, Arc<ActiveProvider>) {
+        self.host_trusting(config, Projects::new())
+    }
+
+    /// A host whose Saved Defaults hold the Directory Trust decisions `projects`.
+    fn host_trusting(&self, config: &Config, projects: Projects) -> (Host, Arc<ActiveProvider>) {
         let provider = Arc::new(ActiveProvider::OpenAi(
             OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
         ));
@@ -103,7 +108,7 @@ impl Fixture {
             config,
             prompt_modes: PromptModeRegistry::built_in(),
             auth_path: self.tmp.path().join("auth.json"),
-            config_state: saved_as(config, &self.config_path()),
+            config_state: saved_with(config, &self.config_path(), projects),
             provider: provider.clone(),
             models: ModelCatalog::empty(),
         });
@@ -111,10 +116,14 @@ impl Fixture {
     }
 }
 
-use crate::config::{SavedDefaults, ToolLimits};
+use crate::config::{DirectoryTrust, Projects, SavedDefaults, ToolLimits, TrustKey};
 
 /// A config state whose Saved Defaults hold `config`'s mode, limits, read roots and shell rules.
 fn saved_as(config: &Config, path: &Path) -> ConfigState {
+    saved_with(config, path, Projects::new())
+}
+
+fn saved_with(config: &Config, path: &Path, projects: Projects) -> ConfigState {
     let mut state = ConfigState::for_test(Default::default(), path);
     state.saved = Arc::new(SavedDefaults {
         mode: config.mode.clone(),
@@ -122,6 +131,7 @@ fn saved_as(config: &Config, path: &Path) -> ConfigState {
         read_roots: config.permissions.read_roots.clone(),
         shell_rules: config.permissions.shell.clone(),
         sandbox_mode: config.sandbox,
+        projects,
         ..(*state.saved).clone()
     });
     state
@@ -787,4 +797,90 @@ fn the_status_is_off_while_no_root_has_probed() {
     for mode in [SandboxMode::On, SandboxMode::Prompt] {
         assert_eq!(sandbox_status(mode, || None), SandboxStatus::Off);
     }
+}
+
+/// What the root's Shell Tool tells the model, when a Sandbox is active for `launch`.
+fn shell_description(f: &Fixture, launch: &Path, env: ClientEnv, projects: Projects) -> String {
+    let (host, provider) = f.host_trusting(&Config::default(), projects);
+    let root = host
+        .start_root(f.startup(launch, env), CallSettings::default(), provider)
+        .unwrap();
+    let registry = root.tool_registry().unwrap();
+    let shell = registry.definitions().find(|d| d.name == "shell").unwrap();
+    shell.description.clone()
+}
+
+fn trust_key(path: &Path) -> TrustKey {
+    TrustKey::new(path).unwrap()
+}
+
+const UNTRUSTED_TEXT: &str = "this folder is untrusted";
+const TRUSTED_TEXT: &str = "write only in the workspace";
+
+/// Whether a backend works here; without one no description mentions a Sandbox.
+fn has_backend() -> bool {
+    !matches!(probe::availability(), Availability::Unavailable(_))
+}
+
+#[test]
+fn a_root_with_no_saved_decision_gets_a_read_only_sandbox() {
+    if !has_backend() {
+        return;
+    }
+    let f = Fixture::new();
+    let text = shell_description(&f, &f.launch("work"), sh(), Projects::new());
+    assert!(text.contains(UNTRUSTED_TEXT), "{text}");
+    assert!(!text.contains(TRUSTED_TEXT), "{text}");
+}
+
+#[test]
+fn a_trusted_root_gets_the_workspace_write_sandbox() {
+    if !has_backend() {
+        return;
+    }
+    let f = Fixture::new();
+    let launch = f.launch("work");
+    let projects = Projects::from([(trust_key(&launch), DirectoryTrust::Trusted)]);
+    let text = shell_description(&f, &launch, sh(), projects);
+    assert!(text.contains(TRUSTED_TEXT), "{text}");
+    assert!(!text.contains(UNTRUSTED_TEXT), "{text}");
+}
+
+#[test]
+fn an_untrusted_decision_gets_the_read_only_sandbox() {
+    if !has_backend() {
+        return;
+    }
+    let f = Fixture::new();
+    let launch = f.launch("work");
+    let projects = Projects::from([(trust_key(&launch), DirectoryTrust::Untrusted)]);
+    let text = shell_description(&f, &launch, sh(), projects);
+    assert!(text.contains(UNTRUSTED_TEXT), "{text}");
+}
+
+#[test]
+fn a_hand_edited_trusted_for_home_stays_untrusted() {
+    if !has_backend() {
+        return;
+    }
+    let f = Fixture::new();
+    let home = f.launch("work");
+    let env = ClientEnv::from_vars([("SHELL", "/bin/sh"), ("HOME", home.to_str().unwrap())]);
+    let projects = Projects::from([(trust_key(&home), DirectoryTrust::Trusted)]);
+    let text = shell_description(&f, &home, env, projects);
+    assert!(text.contains(UNTRUSTED_TEXT), "{text}");
+}
+
+#[test]
+fn a_trusted_child_of_home_is_trusted() {
+    if !has_backend() {
+        return;
+    }
+    let f = Fixture::new();
+    let home = f.tmp.path().canonicalize().unwrap();
+    let child = f.launch("work");
+    let env = ClientEnv::from_vars([("SHELL", "/bin/sh"), ("HOME", home.to_str().unwrap())]);
+    let projects = Projects::from([(trust_key(&child), DirectoryTrust::Trusted)]);
+    let text = shell_description(&f, &child, env, projects);
+    assert!(text.contains(TRUSTED_TEXT), "{text}");
 }

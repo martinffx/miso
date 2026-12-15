@@ -1,4 +1,4 @@
-use crate::config::ToolLimits;
+use crate::config::{DirectoryTrust, ToolLimits};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -340,18 +340,21 @@ fn encode_hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 pub fn shell_tool_definition(resolved_shell: &str) -> Value {
-    shell_tool_definition_with_limits(resolved_shell, &ToolLimits::default(), false)
+    shell_tool_definition_with_limits(resolved_shell, &ToolLimits::default(), None)
 }
 
 /// What the model is told about the Sandbox, appended to the description only while one is active.
 const SANDBOX_LIMITS: &str = " Commands run in a sandbox: they can write only in the workspace, temp dirs and user caches, but not `.git`, the git common dir or `.miso/` (read-only); they have no network except localhost; credential files and credential env vars are hidden. Git writes (commit, add, checkout, stash, fetch) need `unsandboxed`. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
 
-/// `sandbox_active` advertises `unsandboxed` and the Sandbox limits; without it the definition is
-/// what it was before the Sandbox.
+/// What the model is told in an untrusted folder, where the Sandbox is read-only.
+const UNTRUSTED_LIMITS: &str = " Commands run in a read-only sandbox: this folder is untrusted: nothing is writable; set `unsandboxed` with a reason for any write. They have no network except localhost; credential files and credential env vars are hidden. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
+
+/// `sandbox_trust` is the Directory Trust of the active Sandbox: `Some` advertises `unsandboxed`
+/// and the Sandbox limits for it; `None` is what the definition was before the Sandbox.
 pub fn shell_tool_definition_with_limits(
     resolved_shell: &str,
     limits: &ToolLimits,
-    sandbox_active: bool,
+    sandbox_trust: Option<DirectoryTrust>,
 ) -> Value {
     let mut description = format!(
         "Execute a non-interactive command with {resolved_shell} -c from the Workspace Root. Commands not covered by a permission rule require user approval."
@@ -360,8 +363,11 @@ pub fn shell_tool_definition_with_limits(
         "command": { "type": "string", "description": format!("At most {} UTF-8 bytes after control-character normalization.", limits.shell_command_bytes) },
         "timeout_ms": { "type": "integer", "minimum": 1, "maximum": limits.shell_max_timeout_ms, "default": limits.shell_default_timeout_ms }
     });
-    if sandbox_active {
-        description.push_str(SANDBOX_LIMITS);
+    if let Some(trust) = sandbox_trust {
+        description.push_str(match trust {
+            DirectoryTrust::Trusted => SANDBOX_LIMITS,
+            DirectoryTrust::Untrusted => UNTRUSTED_LIMITS,
+        });
         properties["unsandboxed"] = json!({
             "type": "string",
             "description": format!("Why this command must run outside the sandbox: 1 to {JUSTIFICATION_MAX_CHARS} characters. The user is always asked to approve it.")
@@ -533,7 +539,7 @@ mod tests {
 
     #[test]
     fn the_definition_hides_the_sandbox_until_one_is_active() {
-        let inactive = shell_tool_definition_with_limits("/bin/zsh", &ToolLimits::default(), false);
+        let inactive = shell_tool_definition_with_limits("/bin/zsh", &ToolLimits::default(), None);
         assert!(inactive["parameters"]["properties"]["unsandboxed"].is_null());
         let description = inactive["description"].as_str().unwrap();
         assert!(!description.contains("sandbox"), "{description}");
@@ -541,8 +547,39 @@ mod tests {
     }
 
     #[test]
+    fn an_untrusted_definition_says_nothing_is_writable() {
+        let untrusted = shell_tool_definition_with_limits(
+            "/bin/zsh",
+            &ToolLimits::default(),
+            Some(DirectoryTrust::Untrusted),
+        );
+        assert_eq!(
+            untrusted["parameters"]["properties"]["unsandboxed"]["type"],
+            "string"
+        );
+        let description = untrusted["description"].as_str().unwrap();
+        for needle in [
+            "this folder is untrusted: nothing is writable; set `unsandboxed` with a reason for any write",
+            "no network except localhost",
+        ] {
+            assert!(
+                description.contains(needle),
+                "missing {needle:?}: {description}"
+            );
+        }
+        assert!(
+            !description.contains("write only in the workspace"),
+            "{description}"
+        );
+    }
+
+    #[test]
     fn the_definition_advertises_unsandboxed_and_the_limits_when_a_sandbox_is_active() {
-        let active = shell_tool_definition_with_limits("/bin/zsh", &ToolLimits::default(), true);
+        let active = shell_tool_definition_with_limits(
+            "/bin/zsh",
+            &ToolLimits::default(),
+            Some(DirectoryTrust::Trusted),
+        );
         assert_eq!(
             active["parameters"]["properties"]["unsandboxed"]["type"],
             "string"

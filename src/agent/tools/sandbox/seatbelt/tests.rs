@@ -276,3 +276,38 @@ fn a_non_utf8_path_is_a_typed_error() {
         Err(NonUtf8Path(bad))
     );
 }
+
+#[test]
+fn an_untrusted_profile_has_no_write_rules_but_the_fixed_devices_and_the_secret_masks() {
+    let policy = SandboxPolicy::for_test(
+        "/work/repo",
+        &[],
+        &[],
+        &[],
+        &[("/h/.ssh", SecretKind::Dir)],
+        None,
+    );
+
+    let expected = r#"(version 1)
+(deny default)
+(allow process-exec process-fork)
+(allow signal (target same-sandbox))
+(allow sysctl-read)
+(allow file-read*)
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
+(allow file-write*
+  
+  (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/zero")
+  (regex #"^/dev/fd/"))
+(deny file-write-unlink (require-all (literal "/work/repo") (vnode-type DIRECTORY)))
+(deny file-write-unlink (require-all (literal "/h") (vnode-type DIRECTORY)))
+(allow network-bind network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))
+(deny file-read* file-write*
+  (subpath "/h/.ssh"))
+(deny network-bind (local unix-socket (subpath "/h/.ssh")))
+(deny network-outbound (remote unix-socket (subpath "/h/.ssh")))
+(deny network-outbound (remote unix-socket (regex #"^/private/tmp/com\.apple\.launchd\.")))
+"#;
+    assert_eq!(profile(&policy), expected);
+}

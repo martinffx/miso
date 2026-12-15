@@ -5,7 +5,7 @@ use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::agent::tools::sandbox::launch::ShellSandbox;
 use crate::agent::tools::sandbox::plan::Availability;
 use crate::agent::tools::sandbox::policy::SandboxPolicy;
-use crate::config::SandboxMode;
+use crate::config::{DirectoryTrust, SandboxMode};
 use crate::tool::ToolContext;
 use crate::tool::ToolRegistry;
 use serde_json::json;
@@ -15,7 +15,13 @@ fn sandbox(mode: SandboxMode, availability: Availability, root: &Path) -> Arc<Sh
     let env = crate::project::ClientEnv::capture();
     Arc::new(
         ShellSandbox::new(mode, availability, || {
-            SandboxPolicy::new(root, &env, &root.join("auth.json"), &root.join("run"))
+            SandboxPolicy::new(
+                root,
+                &env,
+                &root.join("auth.json"),
+                &root.join("run"),
+                DirectoryTrust::Trusted,
+            )
         })
         .unwrap(),
     )

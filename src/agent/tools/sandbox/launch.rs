@@ -6,7 +6,7 @@ use super::seatbelt::NonUtf8Path;
 use super::{bwrap, seatbelt};
 use crate::agent::shell::{Containment, ShellParseError};
 use crate::agent::shell_permissions::Verdict;
-use crate::config::SandboxMode;
+use crate::config::{DirectoryTrust, SandboxMode};
 use crate::project::ClientEnv;
 use std::io;
 use std::path::Path;
@@ -52,6 +52,14 @@ impl ShellSandbox {
     pub(crate) fn active_mode(&self) -> Option<ActiveMode> {
         match self {
             Self::Active { mode, .. } => Some(*mode),
+            Self::Off | Self::Unavailable(_) => None,
+        }
+    }
+
+    /// The Directory Trust the policy was built with, while a Sandbox is active.
+    pub(crate) fn active_trust(&self) -> Option<DirectoryTrust> {
+        match self {
+            Self::Active { policy, .. } => Some(policy.trust()),
             Self::Off | Self::Unavailable(_) => None,
         }
     }

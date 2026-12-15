@@ -83,6 +83,7 @@ fn saved_defaults_ignore_env_overrides() {
             decision_model: None,
             auto_approval: false,
             sandbox_mode: SandboxMode::On,
+            projects: Projects::new(),
         }
     );
 }
