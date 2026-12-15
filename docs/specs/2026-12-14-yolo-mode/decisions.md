@@ -38,6 +38,6 @@
 
 ## After the final review: the yolo badge moves to the Mode Line
 
-- **Answer:** The Mode Line shows `· yolo` beside `· auto`; the Status Bar no longer carries the badge. The Status Bar shows the model's own name without its provider path at every width, and drops the diff, input/output tokens, cached tokens, cost and branch in that order when narrow. This replaces the status bar badge in `design.md`.
+- **Answer:** The Mode Line shows `· yolo` beside `· auto`; the Status Bar no longer carries the badge. The Status Bar shows the model's own name without its provider path at every width, and drops the input/output tokens, diff, cached tokens, cost and branch in that order when narrow. This replaces the status bar badge in `design.md`.
 - **Why:** The badge and the full Model ID pushed the usage off the Status Bar. The bar no longer names the provider; `/model` does.
 - **Source:** Decided by the user

@@ -44,7 +44,7 @@ impl ExitConfirmation {
 
 /// The Status Bar for a row `width` cells wide: the model's own name (the Model ID's last `/`
 /// segment) and git on the left, the usage right-aligned. When both don't fit, the least useful
-/// parts go first (diff stat, input/output totals, cached tokens, cost, branch), then the model
+/// parts go first (input/output totals, diff stat, cached tokens, cost, branch), then the model
 /// is shortened with `…`; the Context Fill stays.
 pub fn status_bar_line(
     model: &str,
@@ -154,8 +154,8 @@ impl StatusParts {
     /// Drops parts in order until the row fits, then cuts the model name.
     fn fit(&mut self, width: usize) {
         let steps: [fn(&mut Self); 5] = [
-            |parts| parts.diff = None,
             |parts| parts.totals = None,
+            |parts| parts.diff = None,
             |parts| parts.cached = None,
             |parts| parts.cost = None,
             |parts| parts.branch = None,
@@ -564,12 +564,12 @@ mod tests {
             (
                 ergo,
                 70,
-                "  ergo-1.0   ⎇ main        72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42 ",
+                "  ergo-1.0   ⎇ main  (+3,-1)              72.4k (18%) · ⟳8.0k · $0.42 ",
             ),
             (
                 ergo,
-                60,
-                "  ergo-1.0   ⎇ main             72.4k (18%) · ⟳8.0k · $0.42 ",
+                55,
+                "  ergo-1.0   ⎇ main        72.4k (18%) · ⟳8.0k · $0.42 ",
             ),
             (ergo, 45, "  ergo-1.0   ⎇ main      72.4k (18%) · $0.42 "),
             (ergo, 35, "  ergo-1.0   ⎇ main    72.4k (18%) "),
@@ -580,7 +580,7 @@ mod tests {
             (
                 "gpt-5",
                 60,
-                "  gpt-5   ⎇ main                72.4k (18%) · ⟳8.0k · $0.42 ",
+                "  gpt-5   ⎇ main  (+3,-1)       72.4k (18%) · ⟳8.0k · $0.42 ",
             ),
         ];
         for (model, width, expected) in cases {

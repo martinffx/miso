@@ -179,7 +179,7 @@ cost: `72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42`. That is how many to
 prompt used and how full that is against the model's input limit (or its context window
 when no input limit is known), coloured green, yellow from 50% and red from 80%; then input
 and output tokens, cached tokens and the cost. In a narrow terminal parts drop out
-in this order: diff counts, input and output tokens, cached tokens, cost, branch. Last the
+in this order: input and output tokens, diff counts, cached tokens, cost, branch. Last the
 model name is cut; the context fill stays. Subagent usage counts
 toward the parent Session. OpenRouter reports its own cost. Other costs are
 estimated from [models.dev](https://models.dev) prices, which Miso caches at
