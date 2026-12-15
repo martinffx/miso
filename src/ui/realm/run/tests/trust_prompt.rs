@@ -204,6 +204,63 @@ fn an_answer_in_a_session_with_no_turns_starts_the_fresh_session_once_the_save_i
     assert!(harness.commands().is_empty());
 }
 
+/// The Session as published after a failed save of `key`.
+fn publish_save_error(harness: &mut UiHarness, key: crate::config::SettingKey, message: &str) {
+    let mut config = ConfigState::for_test_on(
+        crate::config::Config::on_openai().model,
+        Default::default(),
+        Path::new("/cfg/miso.toml"),
+    );
+    config.save_error = Some(Arc::new((key, message.into())));
+    let config = Arc::new(config);
+    harness
+        .model
+        .update_published(|root| root.live_mut().set_config(config));
+}
+
+#[test]
+fn a_failed_save_says_not_saved_while_awaiting_the_publish_and_keeps_the_prompt() {
+    let mut harness = harness(seatbelt());
+    harness.frame();
+    harness.key(tuirealm::event::Key::Enter);
+    harness.commands();
+
+    publish_save_error(
+        &mut harness,
+        crate::config::SettingKey::ProjectTrust,
+        "Permission denied",
+    );
+    let frame = harness.frame();
+
+    assert!(frame.contains("Not saved: Permission denied"), "{frame}");
+    assert!(harness.commands().is_empty(), "no /clear after a failure");
+    assert_eq!(harness.model.screen().prompt, Some(PromptKind::Trust));
+}
+
+#[test]
+fn a_failed_save_replaces_the_saved_line_in_a_session_with_turns() {
+    let mut harness = harness(seatbelt());
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("done", TurnStatus::Finalized));
+    harness.root(session);
+    harness.frame();
+    harness.key(tuirealm::event::Key::Enter);
+    harness.commands();
+    assert!(harness.frame().contains("Saved. It applies"));
+
+    publish_save_error(
+        &mut harness,
+        crate::config::SettingKey::ProjectTrust,
+        "Disk full",
+    );
+    let frame = harness.frame();
+
+    assert!(frame.contains("Not saved: Disk full"), "{frame}");
+    assert!(!frame.contains("Saved. It applies"), "{frame}");
+}
+
 #[test]
 fn closing_the_prompt_while_the_save_is_unpublished_cancels_the_fresh_session() {
     let mut harness = harness(seatbelt());
