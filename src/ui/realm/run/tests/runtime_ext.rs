@@ -178,6 +178,11 @@ impl<T: MisoTerminal> Runtime<T> {
         {
             prompt.set_dwell(dwell);
         }
+        if let Some(prompt) =
+            self.component_mut::<crate::ui::realm::components::trust_prompt::TrustPrompt>(Id::Trust)
+        {
+            prompt.set_dwell(dwell);
+        }
     }
 
     pub(super) fn validation_app() -> ApplicationResult<RealmApp> {

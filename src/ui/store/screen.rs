@@ -6,7 +6,9 @@
 use crate::agent::types::Session;
 use crate::ui::store::AgentStore;
 use crate::ui::store::agent::{WaitingKind, waiting_kind};
-use crate::ui::store::ui::{UiState, config_open, inspected, modal_picker_open, permissions_open};
+use crate::ui::store::ui::{
+    UiState, config_open, inspected, modal_picker_open, permissions_open, trust_open,
+};
 
 /// Which prompt is on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +16,7 @@ pub(crate) enum PromptKind {
     Approval,
     Question,
     Config,
+    Trust,
 }
 
 impl From<WaitingKind> for PromptKind {
@@ -67,11 +70,17 @@ impl Screen {
 }
 
 /// Selector: the prompt shown over the base. What the Agent waits on comes first (the head
-/// session's approvals, then its question), then the Config Prompt when it is open.
-pub(crate) fn shown_prompt(waiting: Option<WaitingKind>, config_open: bool) -> Option<PromptKind> {
+/// session's approvals, then its question), then the Config Prompt when it is open, then the
+/// Trust Prompt.
+pub(crate) fn shown_prompt(
+    waiting: Option<WaitingKind>,
+    config_open: bool,
+    trust_open: bool,
+) -> Option<PromptKind> {
     waiting
         .map(PromptKind::from)
         .or(config_open.then_some(PromptKind::Config))
+        .or(trust_open.then_some(PromptKind::Trust))
 }
 
 /// Selector: the Screen for the published Session (`None` before the first publish), the child
@@ -106,7 +115,7 @@ pub(crate) fn screen(
 
 /// Selector: the Screen the Agent Store's pinned Session and the UI Store's facts make.
 pub(crate) fn current(agent: &AgentStore, ui: &UiState) -> Screen {
-    let prompt = shown_prompt(waiting_kind(agent.state()), config_open(ui));
+    let prompt = shown_prompt(waiting_kind(agent.state()), config_open(ui), trust_open(ui));
     screen(
         agent.root(),
         inspected(ui),
@@ -127,30 +136,42 @@ mod tests {
     #[test]
     fn the_shown_prompt_is_what_waits_then_config() {
         let table = [
-            (None, false, None),
-            (None, true, Some(PromptKind::Config)),
+            (None, false, false, None),
+            (None, true, false, Some(PromptKind::Config)),
+            (None, false, true, Some(PromptKind::Trust)),
+            // Config outranks the Trust Prompt.
+            (None, true, true, Some(PromptKind::Config)),
             (
                 Some(WaitingKind::Approval),
                 false,
+                false,
                 Some(PromptKind::Approval),
             ),
-            // An approval arriving while Config is open takes the band.
+            // An approval arriving while Config or the Trust Prompt is open takes the band.
             (
                 Some(WaitingKind::Approval),
+                true,
+                false,
+                Some(PromptKind::Approval),
+            ),
+            (
+                Some(WaitingKind::Approval),
+                false,
                 true,
                 Some(PromptKind::Approval),
             ),
             (
                 Some(WaitingKind::Question),
                 true,
+                true,
                 Some(PromptKind::Question),
             ),
         ];
-        for (waiting, config_open, expected) in table {
+        for (waiting, config_open, trust_open, expected) in table {
             assert_eq!(
-                shown_prompt(waiting, config_open),
+                shown_prompt(waiting, config_open, trust_open),
                 expected,
-                "{waiting:?} config_open={config_open}"
+                "{waiting:?} config_open={config_open} trust_open={trust_open}"
             );
         }
     }

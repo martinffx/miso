@@ -50,6 +50,11 @@ fn selection_metadata(
         sandbox,
         spinner_verbs: config.spinner_verbs.clone(),
         keymap: Arc::new(config.keymap.clone()),
+        // The key the Daemon saves Directory Trust under; the caller sets `home`.
+        workspace_root: workspace_root
+            .canonicalize()
+            .unwrap_or_else(|_| workspace_root.to_path_buf()),
+        home: None,
     }
 }
 

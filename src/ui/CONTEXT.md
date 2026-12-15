@@ -32,7 +32,7 @@ The Store of the draft the user is writing: its text and cursor, the hint for a 
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, and whether the permissions panel is open. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, whether the Trust Prompt is open, and whether the permissions panel is open. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -56,7 +56,7 @@ The pure function that lays out the Components for the Screen and draws them: it
 _Avoid_: Layout manager, root component.
 
 **Screen**:
-What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), else the Config Prompt when it is open.
+What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), then the Config Prompt when it is open, then the Trust Prompt.
 _Avoid_: Page, mode.
 
 **Viewed Agent**:
@@ -260,6 +260,10 @@ _Avoid_: Config editor, credential manager.
 **Config Prompt**:
 The prompt in the prompt band opened by `/config`, on the shared Prompt Panel like a question or permission prompt. Its Tabs (General, Model, Permissions, Tools) are forms of `field: value` rows over `miso.toml`. It replaces the Composer and has the keys while shown; Esc goes back a step, then closes it, and the draft returns untouched.
 _Avoid_: Config Panel, overlay, page, preferences, settings screen.
+
+**Trust Prompt**:
+The prompt in the prompt band that asks whether the Workspace Root is trusted (Directory Trust), on the shared Prompt Panel. It opens at startup for a root with no decision when a Sandbox is active, and again with `/trust`. It offers Trust and Don't trust; for HOME and its ancestors, which are never trusted, it only explains. It replaces the Composer and has the keys while shown; Esc closes it without saving. An answer given before the first turn starts a fresh Session so it applies at once; otherwise it applies from the next Session.
+_Avoid_: Trust dialog, onboarding screen.
 
 **Tab**:
 One form of the Config Prompt. It is not a Screen and not a Modal.

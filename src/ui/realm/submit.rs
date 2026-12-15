@@ -14,6 +14,7 @@ use crate::ui::views::Activity;
 enum LocalBuiltin {
     Picker(PickerRequest),
     Permissions,
+    Trust,
     Auto,
     /// Flips Yolo Mode on the root Session.
     Yolo,
@@ -37,6 +38,7 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
                 SlashCommandId::Mode => Some(Picker(PickerRequest::Modes)),
                 SlashCommandId::Agents => Some(Picker(PickerRequest::Agents)),
                 SlashCommandId::Permissions => Some(Permissions),
+                SlashCommandId::Trust => Some(LocalBuiltin::Trust),
                 SlashCommandId::Auto => Some(LocalBuiltin::Auto),
                 SlashCommandId::Yolo => Some(Yolo),
                 SlashCommandId::Restart => Some(LocalBuiltin::Restart),
@@ -143,6 +145,10 @@ fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuil
                 ui.borrow_mut().dispatch(UiAction::ClosePicker);
                 ui.borrow_mut().dispatch(UiAction::OpenPermissions);
             }
+        }
+        LocalBuiltin::Trust => {
+            ui.borrow_mut().dispatch(UiAction::ClosePicker);
+            ui.borrow_mut().dispatch(UiAction::OpenTrust);
         }
         LocalBuiltin::Auto => {
             let next = !auto_approval(&agent.borrow());
@@ -321,6 +327,25 @@ mod tests {
                 "{text}: the draft settled"
             );
         }
+    }
+
+    #[test]
+    fn trust_opens_the_trust_prompt_closes_any_picker_and_sends_nothing() {
+        use crate::ui::store::ui::trust_open;
+        let (stores, mut rx) = stores();
+        stores
+            .ui
+            .borrow_mut()
+            .dispatch(UiAction::OpenPicker(PickerRequest::Commands));
+        stores.composer.borrow_mut().edit("/trust", 6);
+
+        assert!(send(&stores, "/trust"));
+
+        assert!(rx.try_recv().is_err(), "no request is sent");
+        assert!(stores.ui.borrow().select(trust_open));
+        assert_eq!(stores.ui.borrow().select(picker_open), None);
+        assert!(awaiting(stores.agent.borrow().state()).is_none());
+        assert_eq!(stores.composer.borrow().draft().to_string(), "");
     }
 
     #[test]

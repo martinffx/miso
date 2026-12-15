@@ -65,6 +65,7 @@ mod status_bar;
 mod stream_projection;
 mod stream_replanning;
 mod todo_checklist;
+mod trust_prompt;
 mod turn_progress;
 mod verbose_mode;
 mod view_render;

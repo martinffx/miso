@@ -21,7 +21,7 @@ use crate::agent::protocol::AgentError;
 use crate::agent::types::LiveChange;
 use crate::client::hello::{Standing, Target};
 use crate::client::{Client, DetachedDaemon, Inbound, Seated};
-use crate::config::Config;
+use crate::config::{Config, home_of};
 use crate::project::ClientEnv;
 use crate::protocol::{Catalogs, ClientMessage, OpenParams, OpenStart, Snapshot};
 use crate::ui::realm::LoadWarning;
@@ -114,7 +114,7 @@ impl ClientApp {
             },
             stored_model(&snapshot.session),
         );
-        let metadata = selection_metadata(
+        let mut metadata = selection_metadata(
             &config,
             modes,
             Arc::new(skills),
@@ -123,6 +123,8 @@ impl ClientApp {
             LoadWarning::collect(&mode_diagnostics, &agents),
             sandbox,
         );
+        // The Daemon reads Directory Trust under the canonical root and this HOME.
+        metadata.home = home_of(&env);
         let ended = Ended::default();
         let link = Link {
             client: Mutex::new(client),

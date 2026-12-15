@@ -15,6 +15,7 @@ pub enum Id {
     Question,
     Permissions,
     Config,
+    Trust,
     GlobalEvents,
     AgentInspector,
 }

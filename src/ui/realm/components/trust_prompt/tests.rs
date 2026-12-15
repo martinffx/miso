@@ -1,0 +1,293 @@
+use super::*;
+use crate::agent::protocol::Action;
+use crate::config::{ConfigState, TrustKey};
+use crate::protocol::SandboxBackend;
+use crate::ui::realm::components::prompt::{system_clock, test_support};
+use crate::ui::store::test_support::{ActionReceiver, LiveFixture, running_tool_turn};
+use crate::ui::store::ui::trust_open;
+use std::collections::BTreeMap;
+use tuirealm::event::{Key, KeyModifiers};
+
+const ROOT: &str = "/work/proj";
+const HOME: &str = "/home/me";
+
+struct Rig {
+    _fixture: LiveFixture,
+    prompt: TrustPrompt,
+    ui: Shared<UiStore>,
+    rx: ActionReceiver,
+}
+
+struct Setup {
+    root: &'static str,
+    sandbox: SandboxStatus,
+    projects: Vec<(&'static str, DirectoryTrust)>,
+    turns: bool,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            root: ROOT,
+            sandbox: SandboxStatus::On(SandboxBackend::Seatbelt),
+            projects: Vec::new(),
+            turns: false,
+        }
+    }
+}
+
+fn rig(setup: Setup) -> Rig {
+    let mut fixture = LiveFixture::new();
+    if setup.turns {
+        fixture.edit(|session| {
+            session
+                .turns_mut_for_test()
+                .push(running_tool_turn(uuid::Uuid::new_v4()));
+        });
+    }
+    let mut config = ConfigState::for_test_on(
+        crate::config::Config::on_openai().model,
+        BTreeMap::new(),
+        Path::new("/cfg/miso.toml"),
+    );
+    let mut saved = (*config.saved).clone();
+    for (root, trust) in &setup.projects {
+        saved
+            .projects
+            .insert(TrustKey::new(Path::new(root)).unwrap(), *trust);
+    }
+    config.saved = std::sync::Arc::new(saved);
+    fixture
+        .live
+        .change(|draft| draft.live_mut().set_config(std::sync::Arc::new(config)));
+    let rx = fixture.receiver();
+    let mut store = fixture.store();
+    store.pin_root();
+    let ui = Shared::<UiStore>::default();
+    ui.borrow_mut().dispatch(UiAction::OpenTrust);
+    let prompt = TrustPrompt::new(
+        Shared::new(store),
+        ui.clone(),
+        PathBuf::from(setup.root),
+        Some(PathBuf::from(HOME)),
+        &setup.sandbox,
+        system_clock(),
+    )
+    .without_dwell();
+    let mut rig = Rig {
+        prompt,
+        _fixture: fixture,
+        ui,
+        rx,
+    };
+    rig.draw();
+    rig
+}
+
+impl Rig {
+    fn draw(&mut self) -> Vec<String> {
+        test_support::rows(80, 20, |frame| self.prompt.view(frame, frame.area()))
+    }
+
+    /// A key, then a frame so the panel is armed for the next Enter.
+    fn tap(&mut self, code: Key) {
+        self.prompt.on_key(&KeyEvent {
+            code,
+            modifiers: KeyModifiers::NONE,
+        });
+        self.draw();
+    }
+
+    fn sent(&mut self) -> Vec<Action> {
+        std::iter::from_fn(|| self.rx.try_recv().ok()).collect()
+    }
+}
+
+fn shows(screen: &[String], text: &str) -> bool {
+    test_support::shows(screen, text)
+}
+
+fn setting(trust: DirectoryTrust) -> Action {
+    Action::SetSetting(Setting::ProjectTrust(
+        TrustKey::new(Path::new(ROOT)).unwrap(),
+        trust,
+    ))
+}
+
+#[test]
+fn an_undecided_folder_asks_with_its_path_and_two_options() {
+    let mut rig = rig(Setup::default());
+    let screen = rig.draw();
+    for text in [
+        "Trust this folder?",
+        ROOT,
+        "1. Trust",
+        "2. Don't trust",
+        "whether sandboxed shell commands may write here",
+        "applies from the next Session",
+    ] {
+        assert!(shows(&screen, text), "{text}: {screen:#?}");
+    }
+    assert!(!shows(&screen, "No sandbox is active"), "{screen:#?}");
+}
+
+#[test]
+fn enter_saves_trust_and_a_session_with_no_turns_starts_afresh() {
+    let mut rig = rig(Setup::default());
+
+    rig.tap(Key::Enter);
+
+    let sent = rig.sent();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [saved, Action::SubmitComposer { text, .. }]
+                if format!("{saved:?}") == format!("{:?}", setting(DirectoryTrust::Trusted))
+                    && text == "/clear"
+        ),
+        "{sent:?}"
+    );
+    assert!(!rig.ui.borrow().select(trust_open));
+}
+
+#[test]
+fn the_second_option_saves_untrusted() {
+    let mut rig = rig(Setup::default());
+
+    rig.tap(Key::Down);
+    rig.tap(Key::Enter);
+
+    let sent = rig.sent();
+    assert_eq!(
+        format!("{:?}", sent[0]),
+        format!("{:?}", setting(DirectoryTrust::Untrusted))
+    );
+}
+
+#[test]
+fn a_session_with_turns_keeps_going_and_says_the_change_applies_next_session() {
+    let mut rig = rig(Setup {
+        turns: true,
+        ..Setup::default()
+    });
+
+    rig.tap(Key::Enter);
+
+    let sent = rig.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        format!("{:?}", sent[0]),
+        format!("{:?}", setting(DirectoryTrust::Trusted))
+    );
+    assert!(rig.ui.borrow().select(trust_open), "stays open");
+    let screen = rig.draw();
+    assert!(
+        shows(&screen, "Saved. It applies from the next Session"),
+        "{screen:#?}"
+    );
+}
+
+#[test]
+fn escape_closes_without_saving() {
+    let mut rig = rig(Setup::default());
+
+    rig.tap(Key::Esc);
+
+    assert!(rig.sent().is_empty());
+    assert!(!rig.ui.borrow().select(trust_open));
+}
+
+#[test]
+fn a_decided_folder_shows_and_highlights_its_decision() {
+    let mut rig = rig(Setup {
+        projects: vec![(ROOT, DirectoryTrust::Untrusted)],
+        ..Setup::default()
+    });
+    let screen = rig.draw();
+    assert!(shows(&screen, "Currently: not trusted."), "{screen:#?}");
+
+    rig.tap(Key::Enter);
+
+    let sent = rig.sent();
+    assert_eq!(
+        format!("{:?}", sent[0]),
+        format!("{:?}", setting(DirectoryTrust::Untrusted))
+    );
+}
+
+#[test]
+fn home_and_its_parents_get_an_explanation_and_no_options() {
+    for root in [HOME, "/home", "/"] {
+        let mut rig = rig(Setup {
+            root,
+            ..Setup::default()
+        });
+        let screen = rig.draw();
+        assert!(shows(&screen, "never trusted"), "{root}: {screen:#?}");
+        assert!(!shows(&screen, "Trust this folder?"), "{root}");
+        assert!(!shows(&screen, "Don't trust"), "{root}");
+
+        rig.tap(Key::Enter);
+        assert!(rig.sent().is_empty(), "{root}: nothing to save");
+        rig.tap(Key::Esc);
+        assert!(!rig.ui.borrow().select(trust_open), "{root}");
+    }
+}
+
+#[test]
+fn without_an_active_sandbox_it_says_the_answer_has_no_effect_yet() {
+    for sandbox in [
+        SandboxStatus::Off,
+        SandboxStatus::Unavailable("no bwrap".into()),
+    ] {
+        let mut rig = rig(Setup {
+            sandbox,
+            ..Setup::default()
+        });
+        let screen = rig.draw();
+        assert!(
+            shows(&screen, "No sandbox is active, so this has no effect yet."),
+            "{screen:#?}"
+        );
+        assert!(shows(&screen, "Trust this folder?"), "{screen:#?}");
+    }
+}
+
+#[test]
+fn drawing_twice_gives_the_same_frame_and_a_closed_prompt_reopens_afresh() {
+    let mut rig = rig(Setup {
+        turns: true,
+        ..Setup::default()
+    });
+    assert_eq!(rig.draw(), rig.draw());
+
+    rig.tap(Key::Enter);
+    assert!(shows(&rig.draw(), "Saved."));
+    rig.ui.borrow_mut().dispatch(UiAction::CloseTrust);
+    rig.ui.borrow_mut().dispatch(UiAction::OpenTrust);
+
+    assert!(!shows(&rig.draw(), "Saved."));
+}
+
+#[test]
+fn it_asks_at_startup_only_for_an_undecided_folder_with_an_active_sandbox() {
+    let key = TrustKey::new(Path::new(ROOT)).unwrap();
+    let on = SandboxStatus::On(SandboxBackend::Seatbelt);
+    let prompt = SandboxStatus::Prompt(SandboxBackend::Bubblewrap);
+    let undecided = TrustStanding::Undecided(key.clone());
+    let decided = TrustStanding::Decided(key, DirectoryTrust::Trusted);
+    for (standing, sandbox, asks) in [
+        (&undecided, &on, true),
+        (&undecided, &prompt, true),
+        (&undecided, &SandboxStatus::Off, false),
+        (&undecided, &SandboxStatus::Unavailable("x".into()), false),
+        (&decided, &on, false),
+        (&TrustStanding::Untrustable, &on, false),
+    ] {
+        assert_eq!(
+            asks_at_startup(standing, sandbox),
+            asks,
+            "{standing:?} {sandbox:?}"
+        );
+    }
+}

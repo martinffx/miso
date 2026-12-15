@@ -1,0 +1,248 @@
+//! The Trust Prompt in the running UI: when it opens, what an answer does, and how it shares
+//! the band with an approval.
+
+use super::*;
+use crate::config::{ConfigState, DirectoryTrust, TrustKey};
+use crate::protocol::{OpenParams, OpenStart, SandboxBackend, SandboxStatus, Snapshot};
+use crate::ui::store::agent::AgentStore;
+use crate::ui::store::agent::remote::fake::FakeConnection;
+use crate::ui::store::screen::PromptKind;
+use std::path::Path;
+
+const ROOT: &str = "/work";
+const HOME: &str = "/home/me";
+
+fn seatbelt() -> SandboxStatus {
+    SandboxStatus::On(SandboxBackend::Seatbelt)
+}
+
+/// A Runtime whose Session carries a config with `projects`, started in `root` with `sandbox`.
+fn started(
+    root: &str,
+    sandbox: SandboxStatus,
+    projects: &[(&str, DirectoryTrust)],
+) -> Runtime<FakeTerminal> {
+    let mut config = ConfigState::for_test_on(
+        crate::config::Config::on_openai().model,
+        Default::default(),
+        Path::new("/cfg/miso.toml"),
+    );
+    let mut saved = (*config.saved).clone();
+    for (key, trust) in projects {
+        saved
+            .projects
+            .insert(TrustKey::new(Path::new(key)).unwrap(), *trust);
+    }
+    config.saved = Arc::new(saved);
+    let mut session = Session::default();
+    session.live_mut().set_config(Arc::new(config));
+    let open = OpenParams {
+        start: OpenStart::New,
+        cwd: PathBuf::from(root),
+        env: Default::default(),
+    };
+    let snapshot = Snapshot {
+        seq: 0,
+        session,
+        live: Vec::new(),
+        children: Vec::new(),
+    };
+    let mut opts = RuntimeOpts::test(UiTheme::default()).with_terminal(FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    });
+    opts.agent = AgentStore::remote(Box::new(FakeConnection::default()), open, snapshot);
+    opts.selection_metadata.sandbox = sandbox;
+    opts.selection_metadata.workspace_root = PathBuf::from(root);
+    opts.selection_metadata.home = Some(PathBuf::from(HOME));
+    Runtime::new_test_over(opts).unwrap()
+}
+
+/// A harness whose folder is `ROOT`, with `sandbox`, and the Trust Prompt in front when it asks.
+fn harness(sandbox: SandboxStatus) -> UiHarness {
+    let mut harness = UiHarness::build_with(
+        FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        },
+        frozen_clock(),
+        |mut opts| {
+            opts.selection_metadata.sandbox = sandbox;
+            opts.selection_metadata.workspace_root = PathBuf::from(ROOT);
+            opts.selection_metadata.home = Some(PathBuf::from(HOME));
+            opts
+        },
+    );
+    harness.model.focus_keys(false);
+    harness
+}
+
+#[test]
+fn it_opens_at_startup_only_for_an_undecided_folder_with_an_active_sandbox() {
+    let prompt = SandboxStatus::Prompt(SandboxBackend::Bubblewrap);
+    let unavailable = SandboxStatus::Unavailable("no bwrap".into());
+    let table = [
+        (ROOT, seatbelt(), vec![], true),
+        (ROOT, prompt, vec![], true),
+        (ROOT, SandboxStatus::Off, vec![], false),
+        (ROOT, unavailable, vec![], false),
+        (
+            ROOT,
+            seatbelt(),
+            vec![(ROOT, DirectoryTrust::Trusted)],
+            false,
+        ),
+        (
+            ROOT,
+            seatbelt(),
+            vec![(ROOT, DirectoryTrust::Untrusted)],
+            false,
+        ),
+        (HOME, seatbelt(), vec![], false),
+        ("/home", seatbelt(), vec![], false),
+        ("/", seatbelt(), vec![], false),
+        // A hand-edited `trusted` for HOME is ignored.
+        (
+            HOME,
+            seatbelt(),
+            vec![(HOME, DirectoryTrust::Trusted)],
+            false,
+        ),
+    ];
+    for (root, sandbox, projects, opens) in table {
+        let runtime = started(root, sandbox.clone(), &projects);
+        let expected = opens.then_some(PromptKind::Trust);
+        assert_eq!(
+            runtime.screen().prompt,
+            expected,
+            "{root} {sandbox:?} {projects:?}"
+        );
+    }
+}
+
+#[test]
+fn the_banner_explains_an_untrustable_root_only_while_a_sandbox_is_active() {
+    for (root, sandbox, says) in [
+        (HOME, seatbelt(), true),
+        ("/", seatbelt(), true),
+        (HOME, SandboxStatus::Off, false),
+        (ROOT, seatbelt(), false),
+    ] {
+        let mut runtime = started(root, sandbox.clone(), &[]);
+        runtime.insert_startup_banner_once();
+        let inserted = &runtime.terminal.as_ref().unwrap().inserted;
+        let text: Vec<String> = inserted
+            .iter()
+            .flat_map(|lines| line_texts(lines))
+            .collect();
+        let note = "Home directory (and its parents) is never trusted";
+        assert_eq!(
+            text.iter().any(|line| line.contains(note)),
+            says,
+            "{root} {sandbox:?}"
+        );
+    }
+}
+
+#[test]
+fn an_answer_in_a_session_with_no_turns_saves_it_and_starts_a_fresh_session() {
+    let mut harness = harness(seatbelt());
+    assert_eq!(harness.focus(), Some(Id::Trust));
+    let frame = harness.frame();
+    assert!(frame.contains("Trust this folder?"), "{frame}");
+    assert!(frame.contains(ROOT), "{frame}");
+
+    harness.key(tuirealm::event::Key::Enter);
+
+    let sent = harness.commands();
+    let [
+        Action::SetSetting(setting),
+        Action::SubmitComposer { text, .. },
+    ] = sent.as_slice()
+    else {
+        panic!("expected the Setting then /clear, got {sent:?}");
+    };
+    assert_eq!(
+        *setting,
+        crate::config::Setting::ProjectTrust(
+            TrustKey::new(Path::new(ROOT)).unwrap(),
+            DirectoryTrust::Trusted
+        )
+    );
+    assert_eq!(text, "/clear");
+    assert_eq!(harness.model.screen().prompt, None);
+    assert_eq!(harness.focus(), Some(Id::Composer));
+}
+
+#[test]
+fn an_answer_in_a_session_with_turns_saves_it_and_says_it_applies_next_session() {
+    let mut harness = harness(seatbelt());
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("done", TurnStatus::Finalized));
+    harness.root(session);
+    harness.frame();
+
+    harness.key(tuirealm::event::Key::Enter);
+
+    let sent = harness.commands();
+    assert!(
+        matches!(sent.as_slice(), [Action::SetSetting(_)]),
+        "no new Session: {sent:?}"
+    );
+    let frame = harness.frame();
+    assert!(
+        frame.contains("Saved. It applies from the next Session"),
+        "{frame}"
+    );
+    assert_eq!(harness.model.screen().prompt, Some(PromptKind::Trust));
+}
+
+#[test]
+fn escape_closes_the_prompt_and_saves_nothing() {
+    let mut harness = harness(seatbelt());
+    harness.frame();
+
+    harness.key(tuirealm::event::Key::Esc);
+
+    assert!(harness.commands().is_empty());
+    assert_eq!(harness.model.screen().prompt, None);
+    assert_eq!(harness.focus(), Some(Id::Composer));
+}
+
+#[test]
+fn slash_trust_opens_the_prompt_and_sends_nothing() {
+    let mut harness = UiHarness::new();
+
+    harness.model.submit_composer("/trust".into());
+
+    assert!(harness.commands().is_empty());
+    assert_eq!(harness.model.screen().prompt, Some(PromptKind::Trust));
+    let frame = harness.frame();
+    assert!(frame.contains("Trust this folder?"), "{frame}");
+    // The default startup has no Sandbox.
+    assert!(
+        frame.contains("No sandbox is active, so this has no effect yet."),
+        "{frame}"
+    );
+}
+
+#[test]
+fn a_waiting_approval_takes_the_band_and_the_trust_prompt_returns_after_it() {
+    let mut harness = harness(seatbelt());
+    harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Trust));
+
+    let root = harness.root(Session::default());
+    harness.waiting(root, vec![simple_call(uuid::Uuid::new_v4(), "a call")]);
+    harness.frame();
+
+    assert_eq!(harness.model.screen().prompt, Some(PromptKind::Approval));
+    assert_eq!(harness.focus(), Some(Id::Approval));
+
+    harness.clear_waiting(root);
+    harness.frame();
+    assert_eq!(harness.model.screen().prompt, Some(PromptKind::Trust));
+    assert_eq!(harness.focus(), Some(Id::Trust));
+}

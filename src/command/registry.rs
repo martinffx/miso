@@ -74,6 +74,12 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         description: "Open the config panel",
     },
     SlashCommand {
+        id: SlashCommandId::Trust,
+        name: "trust",
+        aliases: &[],
+        description: "Trust or distrust this folder",
+    },
+    SlashCommand {
         id: SlashCommandId::Restart,
         name: "restart",
         aliases: &[],
@@ -101,6 +107,8 @@ pub enum SlashCommandId {
     Auto,
     Yolo,
     Config,
+    /// Opens the Trust Prompt for the Workspace Root.
+    Trust,
     /// Daemon build only: the Client stops the Daemon and starts one from its own binary.
     Restart,
     /// Daemon build only: the Client quits and stops the Daemon.
@@ -250,6 +258,7 @@ mod tests {
                 "auto",
                 "yolo",
                 "config",
+                "trust",
                 "restart",
                 "exit",
             ]

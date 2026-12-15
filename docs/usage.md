@@ -48,6 +48,7 @@ Enter runs it. Esc restores your draft.
 | `/theme` | Choose the theme for this run |
 | `/mode` | Choose the prompt Mode |
 | `/config` | Open the Config Prompt: view and save settings |
+| `/trust` | Trust or distrust this folder for the shell Sandbox (applies from the next Session) |
 | `/agents` | View child agents |
 | `/permissions` | View and edit shell permission rules |
 | `/auto` | Toggle automated approval review for this Session |
