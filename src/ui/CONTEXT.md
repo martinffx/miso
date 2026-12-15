@@ -178,11 +178,11 @@ The viewport-only line above the Composer that shows generic in-flight assistant
 _Avoid_: Thought content, status metadata.
 
 **Status Bar**:
-The one-line footer under the Composer that shows the active Model ID, a yolo badge while Yolo Mode is on, the Git branch and the diff stat, then the Session Usage and Context Fill (see the Agent glossary), for example `Model: openai/gpt-5   ⎇ main  (+3,-1)  ↑12.3k ↓4.1k ⟳8.0k $0.42 37%`. Those read input, output and cached tokens, the cost (`+` after it when some of it is unknown) and the Context Fill. It leaves out the usage when the Session has none, the cost when nothing is known, and the Context Fill when the model's limit is unknown. It carries no interruption or error state. A picker replaces it while open.
+The one-line footer under the Composer that shows the active model's own name (its Model ID without the provider path), the Git branch and the diff stat, then the Session Usage and Context Fill (see the Agent glossary), for example `gpt-5   ⎇ main  (+3,-1)   72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42`. Those read the Context Fill, input, output and cached tokens, and the cost (`+` after it when some of it is unknown). In a narrow terminal the Context Fill is the part that always stays. It leaves out the usage when the Session has none, the cost when nothing is known, and the Context Fill's percentage when the model's limit is unknown. It carries no interruption or error state. A picker replaces it while open.
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:
-The row below the Status Bar, above any Agent Rows. It shows the active Mode by id with the hint naming the key bound to cycling the Mode (Shift+Tab by default), for example `⏵⏵ plan mode (shift+tab to cycle)`, the hint being omitted when that action is unbound, an `auto` badge while Auto Approval is on, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
+The row below the Status Bar, above any Agent Rows. It shows the active Mode by id with the hint naming the key bound to cycling the Mode (Shift+Tab by default), for example `⏵⏵ plan mode (shift+tab to cycle)`, the hint being omitted when that action is unbound, a `yolo` badge while Yolo Mode is on and an `auto` badge while Auto Approval is on, or the Exit Confirmation prompt while that window is open. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
 _Avoid_: Status Bar, mode label.
 
 **Git Snapshot**:
@@ -246,7 +246,7 @@ The Modal that presents shortcut and command help. `?` and `/help` open the same
 _Avoid_: External documentation, session output.
 
 **Model Picker**:
-The Modal that lists the models of one Provider Profile, the current one for `/model` or the one just chosen in the Provider Picker, and sends the chosen Model ID to the Agent. The Status Bar shows the full Model ID.
+The Modal that lists the models of one Provider Profile, the current one for `/model` or the one just chosen in the Provider Picker, and sends the chosen Model ID to the Agent. The Status Bar shows only the model's own name.
 _Avoid_: Config editor, provider discovery.
 
 **Provider Picker**:

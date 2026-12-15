@@ -35,3 +35,9 @@
 - **Answer:** ADR-0017 decision 7 applies to calls evaluated while Yolo Mode is on. A call already waiting when Yolo Mode is turned on is rechecked (decision 6) and, if it still waits, is reviewed by the Decision Model like any other waiting call. No retroactive refusal; no code change.
 - **Why:** Decision 6 (no retroactive denial) was already approved. Refusing waiting calls on toggle would add a new path in the review loop for an edge case no worse than Auto Approval without yolo.
 - **Source:** Final review round 2 (Resolver, recommended option)
+
+## After the final review: the yolo badge moves to the Mode Line
+
+- **Answer:** The Mode Line shows `· yolo` beside `· auto`; the Status Bar no longer carries the badge. The Status Bar shows the model's own name without its provider path at every width, and drops the diff, input/output tokens, cached tokens, cost and branch in that order when narrow. This replaces the status bar badge in `design.md`.
+- **Why:** The badge and the full Model ID pushed the usage off the Status Bar. The bar no longer names the provider; `/model` does.
+- **Source:** Decided by the user

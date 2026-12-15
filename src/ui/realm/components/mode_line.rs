@@ -3,7 +3,7 @@
 use crate::ui::component::Memo;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::agent::{auto_approval, mode};
+use crate::ui::store::agent::{auto_approval, mode, yolo};
 use crate::ui::store::ui::{exit_armed, key_hints, theme};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
@@ -32,8 +32,9 @@ pub(crate) fn mode_line_props(
     now: Instant,
     theme: &UiTheme,
 ) -> ModeLineProps {
+    let agent = agent.borrow();
     ModeLineProps {
-        mode: mode(&agent.borrow(), startup_mode),
+        mode: mode(&agent, startup_mode),
         exit_armed: {
             let draft = composer.borrow().draft().clone();
             ui.borrow().select(|ui| exit_armed(ui, now, &draft))
@@ -45,14 +46,15 @@ pub(crate) fn mode_line_props(
                 cycle: hints.cycle,
             }
         },
-        auto_approval: auto_approval(&agent.borrow()),
+        yolo: yolo(&agent),
+        auto_approval: auto_approval(&agent),
         theme: theme.clone(),
     }
 }
 
 /// The Mode Line: selects its props from the stores in its draw and keeps its line in a `Memo`,
-/// so it is rebuilt only when the mode, the Exit Confirmation, `auto_approval` or the theme
-/// changes.
+/// so it is rebuilt only when the mode, the Exit Confirmation, Yolo Mode, `auto_approval` or the
+/// theme changes.
 pub(crate) struct ModeLine {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
@@ -319,5 +321,50 @@ mod tests {
         agent.borrow_mut().drain_inbound();
         agent.borrow_mut().pin_root();
         assert!(!drawn(&mut line).contains("auto"));
+    }
+
+    #[test]
+    fn yolo_badge_follows_the_root_sessions_yolo_flag() {
+        let mut fixture = crate::ui::store::test_support::LiveFixture::new();
+        let agent = Shared::new(fixture.store());
+        let ui = Shared::new(UiStore::default());
+        let mut line = ModeLine::new(agent.clone(), ui, composer(), "code".into(), system_clock());
+
+        let before = line.current_line();
+        assert!(!drawn(&mut line).contains("yolo"));
+
+        fixture.edit(|session| {
+            crate::agent::types::apply_decider(session, |s| s.set_yolo(true)).unwrap();
+        });
+        agent.borrow_mut().drain_inbound();
+        agent.borrow_mut().pin_root();
+
+        let after_on = line.current_line();
+        assert!(!Arc::ptr_eq(&after_on, &before));
+        assert!(Arc::ptr_eq(&line.current_line(), &after_on));
+        assert_eq!(
+            drawn(&mut line),
+            "  ⏵⏵ code mode (shift+tab to cycle) · yolo"
+        );
+
+        fixture.edit(|session| {
+            crate::agent::types::apply_decider(session, |s| s.set_auto_approval(true)).unwrap();
+        });
+        agent.borrow_mut().drain_inbound();
+        agent.borrow_mut().pin_root();
+        assert_eq!(
+            drawn(&mut line),
+            "  ⏵⏵ code mode (shift+tab to cycle) · yolo · auto"
+        );
+
+        fixture.edit(|session| {
+            crate::agent::types::apply_decider(session, |s| s.set_yolo(false)).unwrap();
+        });
+        agent.borrow_mut().drain_inbound();
+        agent.borrow_mut().pin_root();
+        assert_eq!(
+            drawn(&mut line),
+            "  ⏵⏵ code mode (shift+tab to cycle) · auto"
+        );
     }
 }
