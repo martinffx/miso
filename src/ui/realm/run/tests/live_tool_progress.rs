@@ -22,6 +22,7 @@ fn live_shell_output_renders_while_the_tool_is_running_and_disappears_when_it_se
         session.live_mut().set_tool_progress(
             tool_id,
             crate::tool::context::ToolProgress {
+                started_at: None,
                 text: "live-output-marker".into(),
                 data: None,
             },
@@ -33,6 +34,7 @@ fn live_shell_output_renders_while_the_tool_is_running_and_disappears_when_it_se
         session.live_mut().set_tool_progress(
             tool_id,
             crate::tool::context::ToolProgress {
+                started_at: None,
                 text: "second-marker".into(),
                 data: None,
             },

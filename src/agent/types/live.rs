@@ -202,6 +202,19 @@ impl LiveState {
         }
     }
 
+    /// Drops the progress of every tool `keep` does not name.
+    pub(crate) fn retain_tool_progress(&mut self, keep: impl Fn(ItemId) -> bool) {
+        let dropped: Vec<ItemId> = self
+            .tool_progress
+            .keys()
+            .copied()
+            .filter(|id| !keep(*id))
+            .collect();
+        for id in dropped {
+            self.tool_progress.remove(&id);
+        }
+    }
+
     pub(crate) fn clear_tool_progress(&mut self) {
         if !self.tool_progress.is_empty() {
             self.tool_progress.clear();
@@ -568,6 +581,7 @@ mod tests {
         let mut live = LiveState::default();
         let (a, b) = (ItemId::new_v4(), ItemId::new_v4());
         let progress = |text: &str| ToolProgress {
+            started_at: None,
             text: text.into(),
             data: None,
         };

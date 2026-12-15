@@ -33,6 +33,7 @@ async fn tool_progress_from_the_scheduler_is_published_to_followers() {
         Some(crate::tool::SchedulerEvent::Progress {
             item_id: id,
             progress: ToolProgress {
+                started_at: None,
                 text: "50%".into(),
                 data: None,
             },

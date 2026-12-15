@@ -285,13 +285,17 @@ async fn attaching_during_a_running_tool_shows_its_progress_before_any_update() 
     assert_eq!(from, id);
     let Update::Delta {
         after_seq,
-        delta: crate::agent::types::event::LiveDelta::ToolProgress { item_id, .. },
+        delta: crate::agent::types::event::LiveDelta::ToolProgress { item_id, progress },
     } = update
     else {
         panic!("expected the tool's progress first, got {update:?}");
     };
     assert_eq!(after_seq, snapshot.seq);
     assert_eq!(item_id, tool_item_id);
+    assert!(
+        progress.started_at.is_some(),
+        "the start time crosses the wire"
+    );
     // Let the command end, so the root can stop.
     std::fs::write(f.launch().join("release"), "").unwrap();
     until_session(&probe, |session| answered(session, "done")).await;

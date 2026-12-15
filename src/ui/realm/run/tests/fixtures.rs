@@ -391,6 +391,7 @@ pub(super) fn publish_unrelated_change<T: MisoTerminal>(model: &mut Runtime<T>) 
         session.live_mut().set_tool_progress(
             uuid::Uuid::new_v4(),
             crate::tool::context::ToolProgress {
+                started_at: None,
                 text: String::new(),
                 data: None,
             },

@@ -105,6 +105,56 @@ impl ShellResult {
             stderr: stderr.into(),
         }
     }
+
+    /// The structured result a shell Tool Item stored in its output payload, if it has one.
+    pub fn parse(result: &crate::tool::ToolResult) -> Option<Self> {
+        result
+            .output()
+            .and_then(|output| output.data.as_ref())
+            .and_then(|data| serde_json::from_value::<Self>((**data).clone()).ok())
+    }
+
+    /// The result as the model reads it: how it ended, then each non-empty stream.
+    pub fn model_text(&self) -> String {
+        let mut parts = Vec::new();
+        match self {
+            Self::Completed {
+                stdout,
+                stderr,
+                exit_code,
+                signal,
+                timed_out,
+                stdout_truncated,
+                stderr_truncated,
+            } => {
+                if *timed_out {
+                    parts.push("timed out".to_string());
+                }
+                if let Some(code) = exit_code {
+                    parts.push(format!("exit code: {code}"));
+                }
+                if let Some(signal) = signal {
+                    parts.push(format!("signal: {signal}"));
+                }
+                push_stream(&mut parts, "stdout", *stdout_truncated, stdout);
+                push_stream(&mut parts, "stderr", *stderr_truncated, stderr);
+            }
+            Self::Interrupted { stdout, stderr } => {
+                parts.push("interrupted".to_string());
+                push_stream(&mut parts, "stdout", false, stdout);
+                push_stream(&mut parts, "stderr", false, stderr);
+            }
+            Self::Error { code, message } => parts.push(format!("error [{code}]: {message}")),
+        }
+        parts.join("\n")
+    }
+}
+
+fn push_stream(parts: &mut Vec<String>, name: &str, truncated: bool, text: &str) {
+    if !text.is_empty() {
+        let note = if truncated { " (truncated)" } else { "" };
+        parts.push(format!("{name}{note}:\n{}", text.trim_end_matches('\n')));
+    }
 }
 
 /// The only failure mode of `parse_shell_input[_with_limits]`: malformed or
@@ -242,6 +292,57 @@ pub fn shell_tool_definition_with_limits(resolved_shell: &str, limits: &ToolLimi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn completed(stdout: &str, stderr: &str, exit_code: Option<i32>) -> ShellResult {
+        ShellResult::completed(stdout, stderr, exit_code, None, false, false, false)
+    }
+
+    #[test]
+    fn model_text_of_a_success_names_the_exit_code_and_stdout_only() {
+        assert_eq!(
+            completed("a\nb\n", "", Some(0)).model_text(),
+            "exit code: 0\nstdout:\na\nb"
+        );
+    }
+
+    #[test]
+    fn model_text_of_a_failure_shows_both_streams_and_the_exit_code() {
+        assert_eq!(
+            completed("out", "boom\n", Some(2)).model_text(),
+            "exit code: 2\nstdout:\nout\nstderr:\nboom"
+        );
+    }
+
+    #[test]
+    fn model_text_marks_a_truncated_stream() {
+        let result = ShellResult::completed("head", "", Some(0), None, false, true, false);
+        assert_eq!(
+            result.model_text(),
+            "exit code: 0\nstdout (truncated):\nhead"
+        );
+    }
+
+    #[test]
+    fn model_text_of_a_timeout_or_signal_says_so() {
+        let result = ShellResult::completed("", "", None, Some(9), true, false, false);
+        assert_eq!(result.model_text(), "timed out\nsignal: 9");
+    }
+
+    #[test]
+    fn model_text_of_an_interrupted_call_keeps_its_partial_output() {
+        assert_eq!(
+            ShellResult::interrupted("part", "").model_text(),
+            "interrupted\nstdout:\npart"
+        );
+    }
+
+    #[test]
+    fn model_text_of_an_error_names_its_code() {
+        assert_eq!(
+            ShellResult::error(ShellErrorCode::SpawnFailed, "no shell").model_text(),
+            "error [spawn_failed]: no shell"
+        );
+    }
 
     #[cfg(unix)]
     #[test]

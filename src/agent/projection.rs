@@ -155,8 +155,15 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
                     continue;
                 }
 
+                // A User Shell Call reaches the model as its call and output alone: the `!cmd`
+                // text would read as a request to run it.
                 let content = user.text();
-                if !content.is_empty() {
+                if !content.is_empty()
+                    && !user
+                        .tool_items()
+                        .iter()
+                        .any(|tool| tool.kind() == ToolKind::Shell)
+                {
                     prompt.push(PromptTurn::User { content });
                 }
                 for tool in user.tool_items() {

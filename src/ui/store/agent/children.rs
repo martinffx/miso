@@ -327,6 +327,7 @@ mod tests {
 
     fn progress(text: &str) -> crate::tool::context::ToolProgress {
         crate::tool::context::ToolProgress {
+            started_at: None,
             text: text.into(),
             data: None,
         }

@@ -43,3 +43,15 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Answer:** A User Shell Call that runs to its end (`Completed` or `Failed`) opens the start latch, so an idle `!cmd` starts a Provider call carrying the command and its output. A cancelled or interrupted one starts none. The shell turn renders as the standard shell card (`shell(cmd)`), with no `> !cmd` line.
 - **Why:** The human tried the feature and wants `!cmd` sent to the model as the prompt when nothing else is pending. This reverses design decisions 1 and 14 ("never starts a Provider call itself"). Rendering both a prompt line and a `shell(cmd)` card showed the command twice.
 - **Source:** user feedback on PR #116
+
+## The model gets only the call and its output, as readable text
+
+- **Answer:** A User Turn holding a shell call projects to the synthetic `shell` call and its output and nothing else: the `!cmd` text is not sent, also when it opens the Session. Every shell result, the model's own included, projects as text (`exit code: N`, then non-empty `stdout` and `stderr`, with a note for a truncated stream, a timeout, a signal or an interruption). The stored result is unchanged, so old Sessions benefit too.
+- **Why:** In a live test the model ran `bd ready` again after the user's `!bd ready`. The message read as a request to run it, and the output reached the model as an escaped JSON blob with `"stdout_truncated":true`. If a provider rejects a Session that opens with a call and no message, the user sees that error.
+- **Source:** user feedback on PR #116
+
+## A running shell call publishes when it started
+
+- **Answer:** `ToolProgress` gains `started_at`. The loop publishes it when the scheduler starts a shell call (the model's or the user's), with no output, so a silent command still has a timer. Output updates carry it over, and the Session's fold of the settled item removes the progress here and in every Replica. The shell also counts every line it writes, because the capped Live Output cannot say how many were dropped. A provider error clears only the model's progress, so a running `!cmd` keeps its output and timer (miso-v778.14).
+- **Why:** The UI shows the last 3 lines, a count of the earlier ones and a ticking timer while a shell runs.
+- **Source:** user feedback on PR #116

@@ -27,6 +27,11 @@ impl UserShells {
         }
     }
 
+    /// Whether `item_id` is a running User Shell Call.
+    pub(super) fn runs(&self, item_id: ItemId) -> bool {
+        self.running.contains_key(&item_id)
+    }
+
     /// Whether a User Shell Call is still running.
     pub(super) fn is_running(&self) -> bool {
         !self.running.is_empty()
@@ -73,6 +78,7 @@ impl UserShells {
     ) -> Result<bool, AgentError> {
         match event {
             SchedulerEvent::Started { item_id, .. } => {
+                super::work::publish_start_time(live, item_id)?;
                 if scheduler.acknowledge_started(item_id) {
                     Ok(false)
                 } else {

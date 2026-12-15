@@ -361,6 +361,59 @@ async fn a_follower_receives_tool_progress_as_a_delta_and_can_apply_it() {
     );
 }
 
+#[tokio::test]
+async fn a_follower_keeps_a_tool_start_time_through_output_and_loses_it_when_the_tool_settles() {
+    let (_dir, mut live) = new_live();
+    commit_turn(&mut live, "one");
+    let item_id = start_running_tool(&mut live);
+    let mut attached = live.attach(None).await.unwrap();
+    let mut client = replica_of(&attached);
+    let started_at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+
+    live.stream(LiveDelta::ToolProgress {
+        item_id,
+        progress: crate::tool::context::ToolProgress {
+            started_at: Some(started_at),
+            text: String::new(),
+            data: None,
+        },
+    })
+    .unwrap();
+    apply_updates(&mut client, &mut attached).await;
+    assert_eq!(
+        client
+            .session()
+            .live()
+            .tool_progress()
+            .get(&item_id)
+            .and_then(|progress| progress.started_at),
+        Some(started_at)
+    );
+
+    // The settling is the only thing that tells the follower: no delta removes progress.
+    live.change(|draft| {
+        draft.apply_decider(|s| {
+            s.settle_provider_tool(
+                item_id,
+                crate::tool::ToolResult::Completed {
+                    output: crate::tool::ToolOutput::from("done"),
+                },
+            )
+        })
+    })
+    .unwrap();
+    apply_updates(&mut client, &mut attached).await;
+
+    assert!(
+        client
+            .session()
+            .live()
+            .tool_progress()
+            .get(&item_id)
+            .is_none()
+    );
+}
+
 /// Moves `live` into a task that never polls it again, as a loop does while it awaits something
 /// else (a provider switch resolving). Dropping the returned task ends it.
 fn park(live: LiveSession) -> tokio::task::JoinHandle<()> {

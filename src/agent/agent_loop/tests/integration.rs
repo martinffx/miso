@@ -7,6 +7,7 @@ mod new_session;
 mod persistence;
 mod questions;
 mod settings;
+mod shell_progress;
 mod steering;
 mod submitting_gap;
 mod todo;

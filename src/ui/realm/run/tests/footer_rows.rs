@@ -47,6 +47,7 @@ fn a_tool_progress_publish_leaves_the_status_and_mode_rows_unchanged() {
         session.live_mut().set_tool_progress(
             tool_id,
             crate::tool::context::ToolProgress {
+                started_at: None,
                 text: "progress".into(),
                 data: None,
             },

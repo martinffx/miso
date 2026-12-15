@@ -18,7 +18,10 @@ use crate::agent::live_session::LiveSession;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::protocol::{AgentError, SubmissionId};
 use crate::agent::types::event::{LiveDelta, SessionDraft};
-use crate::agent::types::{ItemId, LiveChange, Session, ToolItemStatus, TurnId, UserTurnStatus};
+use crate::agent::types::{
+    ItemId, LiveChange, Session, ToolItemStatus, ToolKind, TurnId, UserTurnStatus,
+};
+use crate::tool::context::ToolProgress;
 use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry};
 
 /// Whether a turn is in progress, as the calling stage knows it. Background
@@ -420,6 +423,13 @@ impl Work {
                     return Ok(());
                 }
                 live.change(|draft| draft.apply_decider(|s| s.start_provider_tool_item(item_id)))?;
+                if live
+                    .session()
+                    .provider_tool_item(item_id)
+                    .is_some_and(|tool| tool.kind() == ToolKind::Shell)
+                {
+                    publish_start_time(live, item_id)?;
+                }
                 if !self.scheduler.acknowledge_started(item_id) {
                     return Err(AgentError::Other(
                         "scheduler could not acknowledge a started tool".to_string(),
@@ -476,9 +486,20 @@ impl Work {
                 }
                 Ok(())
             }
-            Some(SchedulerEvent::Progress { item_id, progress }) => {
+            Some(SchedulerEvent::Progress {
+                item_id,
+                mut progress,
+            }) => {
                 // Progress is a Live Delta, so followers receive it; only a running tool has any.
                 if live.session().tool_item_status(item_id) == Some(ToolItemStatus::Running) {
+                    // Output replaces the progress, so the start time is carried over.
+                    progress.started_at = progress.started_at.or_else(|| {
+                        live.session()
+                            .live()
+                            .tool_progress()
+                            .get(&item_id)
+                            .and_then(|previous| previous.started_at)
+                    });
                     live.stream(LiveDelta::ToolProgress { item_id, progress })
                         .map_err(|error| AgentError::Other(error.to_string()))?;
                 }
@@ -692,10 +713,31 @@ impl Work {
             let event = self.scheduler.next_event().await;
             self.reduce(live, event)?;
         }
+        // A running User Shell Call is not provider work: its output and timer stay.
+        let user_shells = &self.user_shells;
         live.change(|draft| {
             draft.apply_certain_decider(|s| s.cancel_running_tool_items());
-            draft.live_mut().clear_tool_progress();
+            draft
+                .live_mut()
+                .retain_tool_progress(|item_id| user_shells.runs(item_id));
         });
         Ok(())
     }
+}
+
+/// Publishes that the shell call `item_id` started now, with no output yet, so a silent command
+/// still shows a timer. Its output later replaces this progress and carries the time over.
+pub(super) fn publish_start_time(
+    live: &mut LiveSession,
+    item_id: ItemId,
+) -> Result<(), AgentError> {
+    live.stream(LiveDelta::ToolProgress {
+        item_id,
+        progress: ToolProgress {
+            text: String::new(),
+            data: None,
+            started_at: Some(chrono::Utc::now()),
+        },
+    })
+    .map_err(|error| AgentError::Other(error.to_string()))
 }
