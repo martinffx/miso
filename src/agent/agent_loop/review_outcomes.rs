@@ -13,7 +13,7 @@ use super::provider_call::{CallStage, ProviderCall};
 use super::work::Work;
 use super::{LoopEnv, send_error};
 use crate::agent::auto_approval::{
-    ResolveProviderFuture, ReviewResolver, ReviewTicket, Reviews, Ruling as AutoRuling,
+    ResolveProviderFuture, ReviewResolver, ReviewTicket, Reviews, Ruling,
 };
 use crate::agent::config_owner::ConfigOwner;
 use crate::agent::live_session::LiveSession;
@@ -41,12 +41,16 @@ fn resolve_initial_auto_approval(
     saved: &SavedDefaults,
     credential_status: impl FnOnce(ProviderKind) -> CredentialStatus,
 ) -> (bool, Option<AgentError>) {
-    let Some(model) = saved
-        .decision_model
-        .as_ref()
-        .filter(|_| saved.auto_approval)
-    else {
+    if !saved.auto_approval {
         return (false, None);
+    }
+    let Some(model) = saved.decision_model.as_ref() else {
+        return (
+            false,
+            Some(AgentError::Config(
+                "auto_approval disabled: set decision_model".into(),
+            )),
+        );
     };
     match credential_status(model.provider()) {
         CredentialStatus::Available => (true, None),
@@ -78,8 +82,7 @@ pub(crate) struct AutoApproval<P> {
     enabled: watch::Receiver<bool>,
     resolve: Arc<dyn Fn(ProviderKind) -> ResolveProviderFuture<P> + Send + Sync>,
     credential_status: Arc<dyn Fn(ProviderKind) -> CredentialStatus + Send + Sync>,
-    config: Option<ConfigOwner>,
-    fallback_decision_model: Option<ModelId>,
+    config: watch::Receiver<Arc<ConfigState>>,
 }
 
 /// Non-generic receiver-side handle passed from the root to child coordinators without exposing
@@ -88,8 +91,7 @@ pub(crate) struct AutoApproval<P> {
 pub(crate) struct ChildAutoApproval {
     enabled: watch::Receiver<bool>,
     credential_status: Arc<dyn Fn(ProviderKind) -> CredentialStatus + Send + Sync>,
-    config: Option<ConfigOwner>,
-    fallback_decision_model: Option<ModelId>,
+    config: watch::Receiver<Arc<ConfigState>>,
 }
 
 impl ChildAutoApproval {
@@ -103,7 +105,6 @@ impl ChildAutoApproval {
             resolve: Arc::new(resolve),
             credential_status: self.credential_status,
             config: self.config,
-            fallback_decision_model: self.fallback_decision_model,
         }
     }
 }
@@ -115,7 +116,6 @@ impl<P> Clone for AutoApproval<P> {
             resolve: Arc::clone(&self.resolve),
             credential_status: Arc::clone(&self.credential_status),
             config: self.config.clone(),
-            fallback_decision_model: self.fallback_decision_model.clone(),
         }
     }
 }
@@ -125,7 +125,7 @@ impl AutoApproval<Arc<ActiveProvider>> {
     pub(crate) fn from_pool(
         providers: ProviderPool,
         auth_path: PathBuf,
-        config: Option<ConfigOwner>,
+        config: &ConfigOwner,
     ) -> (Self, watch::Sender<bool>) {
         let cred_auth_path = auth_path;
         let (toggle_tx, toggle_rx) = watch::channel(false);
@@ -144,20 +144,17 @@ impl AutoApproval<Arc<ActiveProvider>> {
             credential_status: Arc::new(move |kind| {
                 provider_credential_status(&cred_auth_path, kind)
             }),
-            config,
-            fallback_decision_model: None,
+            config: config.watch(),
         };
         (handle, toggle_tx)
     }
 }
 
 impl<P> AutoApproval<P> {
-    /// Constructs a handle with custom provider-resolution and credential-check closures, falling
-    /// back to `decision_model` when no `ConfigOwner` is attached.
+    /// Constructs a handle with custom provider-resolution and credential-check closures.
     #[cfg(test)]
     pub(crate) fn new(
-        decision_model: Option<ModelId>,
-        config: Option<ConfigOwner>,
+        config: &ConfigOwner,
         resolve: impl Fn(ProviderKind) -> ResolveProviderFuture<P> + Send + Sync + 'static,
         has_credentials: impl Fn(ProviderKind) -> bool + Send + Sync + 'static,
     ) -> (Self, watch::Sender<bool>) {
@@ -172,8 +169,7 @@ impl<P> AutoApproval<P> {
                     missing_credential_status(kind)
                 }
             }),
-            config,
-            fallback_decision_model: decision_model,
+            config: config.watch(),
         };
         (handle, toggle_tx)
     }
@@ -183,7 +179,6 @@ impl<P> AutoApproval<P> {
             enabled: self.enabled.clone(),
             credential_status: Arc::clone(&self.credential_status),
             config: self.config.clone(),
-            fallback_decision_model: self.fallback_decision_model.clone(),
         }
     }
 
@@ -195,24 +190,14 @@ impl<P> AutoApproval<P> {
         (self.credential_status)(kind)
     }
 
-    /// Computes initial `(auto_approval, error)` for `/clear` from live `ConfigOwner` or the
-    /// Session's published config.
-    pub(super) fn initial_for_live(&self, live: &LiveSession) -> (bool, Option<AgentError>) {
-        let config = self
-            .config
-            .as_ref()
-            .map(|owner| owner.follow().current())
-            .or_else(|| live.session().live().config().cloned());
-        config.map_or((false, None), |state| {
-            resolve_initial_auto_approval(&state.saved, |kind| self.credential_status(kind))
-        })
+    /// Computes initial `(auto_approval, error)` for `/clear` from the live config.
+    pub(super) fn initial_for_live(&self) -> (bool, Option<AgentError>) {
+        let state = self.config.borrow().clone();
+        resolve_initial_auto_approval(&state.saved, |kind| self.credential_status(kind))
     }
 
     fn current_decision_model(&self) -> Option<ModelId> {
-        match &self.config {
-            Some(owner) => owner.follow().current().saved.decision_model.clone(),
-            None => self.fallback_decision_model.clone(),
-        }
+        self.config.borrow().saved.decision_model.clone()
     }
 }
 
@@ -293,7 +278,7 @@ pub(super) fn apply<P>(
     reviews: &Reviews,
     item_id: ItemId,
     ticket: ReviewTicket,
-    ruling: AutoRuling,
+    ruling: Ruling,
 ) -> Option<Applied> {
     let auto = auto_approval?;
     if !auto.is_enabled() {
@@ -316,19 +301,19 @@ pub(super) fn apply<P>(
         return None;
     }
     match ruling {
-        AutoRuling::Approve => prompt_decisions::decide_with(
+        Ruling::Approve => prompt_decisions::decide_with(
             live,
             &[item_id],
-            &prompt_decisions::Ruling::Approve(Approver::Model),
+            &prompt_decisions::Settlement::Approve(Approver::Model),
             rules,
         ),
-        AutoRuling::Deny(reason) => prompt_decisions::decide_with(
+        Ruling::Deny(reason) => prompt_decisions::decide_with(
             live,
             &[item_id],
-            &prompt_decisions::Ruling::Deny(Denial::Model(reason)),
+            &prompt_decisions::Settlement::Deny(Denial::Model(reason)),
             rules,
         ),
-        AutoRuling::Escalate(reason) => {
+        Ruling::Escalate(reason) => {
             let mut draft = live.draft();
             match draft.apply_decider(|s| s.escalate_review(item_id, reason)) {
                 Ok(()) => live.commit_or_report(draft),

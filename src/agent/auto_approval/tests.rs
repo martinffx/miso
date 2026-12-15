@@ -75,7 +75,7 @@ fn from_session_extracts_fields_steering_and_recent_assistant_text_without_tool_
         &["Older user request should not win"],
         UserTurnStatus::Done,
     ))];
-    for idx in 0..(RECENT_CONTEXT_TURNS - 6) {
+    for idx in 0..(RECENT_CONTEXT_TURNS - 5) {
         turns.push(Turn::User(UserTurn::for_test(
             Uuid::new_v4(),
             now,
@@ -143,14 +143,14 @@ fn from_session_extracts_fields_steering_and_recent_assistant_text_without_tool_
     assert_eq!(request.interpreter, "/bin/zsh");
     assert_eq!(request.workspace_root, "/repo/work");
     assert_eq!(request.session_permissions, "");
+    assert_eq!(request.user_request, "Run the unit test suite");
     assert_eq!(
         request.recent_conversation,
-        (0..(RECENT_CONTEXT_TURNS - 6))
+        (0..(RECENT_CONTEXT_TURNS - 5))
             .map(|idx| format!("User: Spacer turn {idx}"))
             .chain(
                 [
                     "Assistant: OLDER_ASSISTANT_TEXT",
-                    "User: Run the unit test suite",
                     "Assistant: Checking workspace first. Now running tests.",
                     "User [steering]: Focus on agent tests",
                     "User [steering]: Preparing context",
@@ -262,10 +262,10 @@ fn from_session_includes_prior_manual_overrides_and_excludes_model_rulings() {
         .apply_decider(|s| s.approve_provider_tool(model_approved_id, Approver::Model))
         .unwrap();
     let request = ReviewRequest::from_session(draft.session(), waiting_id).unwrap();
+    assert_eq!(request.user_request, "Fix threshold and verify");
     assert_eq!(
         request.recent_conversation,
         [
-            "User: Fix threshold and verify",
             "User [approved]: cargo test && make lint",
             "User [approved]: make fmt (note: looks good)",
             "User [denied]: rm -rf build (note: keep build dir)",
@@ -333,7 +333,8 @@ fn from_session_prefers_canonical_shell_command_and_falls_back_to_details() {
     assert_eq!(fallback_req.command, "ls -la");
     assert_eq!(fallback_req.interpreter, "/bin/sh");
     assert_eq!(fallback_req.workspace_root, "/tmp/ws");
-    assert_eq!(fallback_req.recent_conversation, "User: List files");
+    assert_eq!(fallback_req.user_request, "List files");
+    assert_eq!(fallback_req.recent_conversation, "");
 
     let canonical_req = ReviewRequest::from_session(&session, canonical_id).unwrap();
     assert_eq!(canonical_req.command, "canonical_cmd");
@@ -409,10 +410,10 @@ fn from_session_uses_delegation_assignment_for_subagent_run() {
     assert_eq!(request.command, "cargo test --locked");
     assert_eq!(request.interpreter, "/bin/zsh");
     assert_eq!(request.workspace_root, "/repo/work");
+    assert_eq!(request.user_request, "Inspect src/agent and run cargo test");
     assert_eq!(
         request.recent_conversation,
         [
-            "User: Inspect src/agent and run cargo test",
             "Assistant: Checked Cargo.toml.",
             "Assistant: Running the test suite now.",
         ]
@@ -463,6 +464,7 @@ fn from_session_ignores_whitespace_delegation_assignment_and_bounds_long_assignm
             vec![Item::Tool(gated_ws)],
         )));
     let ws_req = ReviewRequest::from_session(&ws_session, gated_ws_id).unwrap();
+    assert_eq!(ws_req.user_request, "");
     assert_eq!(ws_req.recent_conversation, "");
 
     let gated_long = awaiting_shell_tool("pwd", "/bin/zsh", "/repo");
@@ -490,17 +492,15 @@ fn from_session_ignores_whitespace_delegation_assignment_and_bounds_long_assignm
             vec![Item::Tool(gated_long)],
         )));
     let long_req = ReviewRequest::from_session(&long_session, gated_long_id).unwrap();
-    assert_eq!(
-        long_req.recent_conversation.chars().count(),
-        "User: ".len() + MAX_TEXT_CHARS
-    );
-    assert!(long_req.recent_conversation.starts_with("User: é"));
+    assert_eq!(long_req.user_request.chars().count(), MAX_TEXT_CHARS);
+    assert!(long_req.user_request.starts_with('é'));
+    assert_eq!(long_req.recent_conversation, "");
 }
 
 #[test]
 fn from_session_bounds_long_utf8_fields_on_char_boundaries() {
     let now = Utc::now();
-    let long_cmd = "😀".repeat(MAX_COMMAND_CHARS + 50);
+    let long_cmd = "😀".repeat(5_000);
     let long_user = "é".repeat(MAX_TEXT_CHARS + 50);
     let long_assistant = "中".repeat(MAX_TEXT_CHARS + 50);
 
@@ -525,9 +525,9 @@ fn from_session_bounds_long_utf8_fields_on_char_boundaries() {
     ]);
 
     let request = ReviewRequest::from_session(&session, gated_id).unwrap();
-    assert_eq!(request.command.chars().count(), MAX_COMMAND_CHARS);
+    assert_eq!(request.command, long_cmd);
+    assert_eq!(request.user_request.chars().count(), MAX_TEXT_CHARS);
     assert!(request.recent_conversation.chars().count() <= MAX_CONVERSATION_CHARS);
-    assert!(request.command.starts_with('😀'));
     assert!(request.recent_conversation.contains("Assistant: 中"));
 }
 
@@ -734,7 +734,8 @@ fn review_projection_uses_rubric_one_user_message_with_sections_and_no_tools() {
         interpreter: "/bin/zsh".into(),
         workspace_root: "/repo/work".into(),
         session_permissions: "cargo test *\nmake".into(),
-        recent_conversation: "User: Run tests\n\nAssistant: I will run the tests now.".into(),
+        user_request: "Run tests".into(),
+        recent_conversation: "Assistant: I will run the tests now.".into(),
     };
 
     let projection = review_projection(&request);
@@ -762,8 +763,9 @@ fn review_projection_uses_rubric_one_user_message_with_sections_and_no_tools() {
                 "Session permissions",
                 "cargo test *",
                 "make",
+                "User request",
+                "Run tests",
                 "Recent conversation",
-                "User: Run tests",
                 "Assistant: I will run the tests now.",
             ] {
                 assert!(
@@ -774,4 +776,92 @@ fn review_projection_uses_rubric_one_user_message_with_sections_and_no_tools() {
         }
         other => panic!("expected one PromptTurn::User, got {other:?}"),
     }
+}
+
+#[test]
+fn root_user_request_survives_many_later_entries_and_a_full_budget() {
+    let now = Utc::now();
+    let gated = awaiting_shell_tool("cargo test", "/bin/zsh", "/repo");
+    let gated_id = gated.id();
+    let mut turns = vec![Turn::User(UserTurn::for_test(
+        Uuid::new_v4(),
+        now,
+        &["Original root request"],
+        UserTurnStatus::Done,
+    ))];
+    for idx in 0..(RECENT_CONTEXT_TURNS + 5) {
+        turns.push(Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::Finalized,
+            now,
+            vec![Item::Response(ResponseItem::for_test(&format!(
+                "{idx}{}",
+                "x".repeat(MAX_TEXT_CHARS)
+            )))],
+        )));
+    }
+    turns.push(Turn::Assistant(AssistantTurn::for_test(
+        TurnStatus::AwaitingToolResponse,
+        now,
+        vec![Item::Tool(gated)],
+    )));
+    let session = Session::with_turns_for_test(turns);
+
+    let request = ReviewRequest::from_session(&session, gated_id).unwrap();
+
+    assert_eq!(request.user_request, "Original root request");
+    assert!(
+        !request
+            .recent_conversation
+            .contains("Original root request")
+    );
+    assert!(request.recent_conversation.chars().count() <= MAX_CONVERSATION_CHARS);
+    assert!(
+        review_decision_request(&request)
+            .state
+            .contains("Original root request")
+    );
+}
+
+#[test]
+fn subagent_assignment_survives_long_assistant_turns() {
+    let now = Utc::now();
+    let gated = awaiting_shell_tool("cargo test", "/bin/zsh", "/repo");
+    let gated_id = gated.id();
+    let mut session = Session::delegated(
+        CallSettings::default(),
+        DelegationMetadata::new(
+            Uuid::new_v4(),
+            "spawn-2".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Assigned work".into(),
+            },
+            "Work".into(),
+        ),
+    );
+    for _ in 0..4 {
+        session
+            .turns_mut_for_test()
+            .push(Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::Finalized,
+                now,
+                vec![Item::Response(ResponseItem::for_test(
+                    &"y".repeat(MAX_TEXT_CHARS),
+                ))],
+            )));
+    }
+    session
+        .turns_mut_for_test()
+        .push(Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::AwaitingToolResponse,
+            now,
+            vec![Item::Tool(gated)],
+        )));
+
+    let request = ReviewRequest::from_session(&session, gated_id).unwrap();
+
+    assert_eq!(request.user_request, "Assigned work");
+    assert!(!request.recent_conversation.contains("Assigned work"));
 }

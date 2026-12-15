@@ -573,6 +573,44 @@ async fn the_root_publishes_the_loaded_config_on_its_first_session() {
 }
 
 #[test]
+fn saved_auto_approval_without_a_decision_model_starts_off_with_an_error() {
+    let f = Fixture::new();
+    let config = Config::default();
+    let mut state = saved_as(&config, &f.config_path());
+    state.saved = Arc::new(SavedDefaults {
+        auto_approval: true,
+        decision_model: None,
+        ..(*state.saved).clone()
+    });
+    let provider = Arc::new(ActiveProvider::OpenAi(
+        OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
+    ));
+    let host = Host::new(HostInputs {
+        config: &config,
+        prompt_modes: PromptModeRegistry::built_in(),
+        auth_path: f.tmp.path().join("auth.json"),
+        config_state: state,
+        provider: provider.clone(),
+        models: ModelCatalog::empty(),
+    });
+
+    let agent = host
+        .start_root(
+            f.startup(&f.launch("work"), sh()),
+            CallSettings::default(),
+            provider,
+        )
+        .unwrap();
+
+    let session = agent.live_session.session();
+    assert!(!session.auto_approval());
+    assert_eq!(
+        session.live().error().map(|error| error.to_string()),
+        Some("Config error: auto_approval disabled: set decision_model".to_owned())
+    );
+}
+
+#[test]
 fn a_nested_git_launch_scopes_tools_to_the_whole_worktree() {
     let f = Fixture::new();
     let root = f.launch("work");

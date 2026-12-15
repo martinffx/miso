@@ -6,6 +6,7 @@
 use super::provider_call::ProviderCall;
 use super::send_error;
 use super::work::Work;
+use crate::agent::auto_approval::DENIED_BY_USER;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{Action, AgentError, Decision, QuestionResponse};
 use crate::agent::shell_permissions::{LoopRules, Verdict};
@@ -40,19 +41,19 @@ pub(super) enum Denial {
 }
 
 /// How `decide` settles the calls it is given.
-pub(super) enum Ruling {
+pub(super) enum Settlement {
     Approve(Approver),
     Deny(Denial),
     /// Approve manually and add the call's own offered rules.
     Remember(Option<ApprovalNote>),
 }
 
-impl Ruling {
+impl Settlement {
     /// What the model reads when a call is denied.
     fn denial_message(denial: &Denial) -> String {
         match denial {
-            Denial::User(Some(note)) => format!("denied by user: {}", note.as_str()),
-            Denial::User(None) => "denied by user".to_owned(),
+            Denial::User(Some(note)) => format!("{DENIED_BY_USER}: {}", note.as_str()),
+            Denial::User(None) => DENIED_BY_USER.to_owned(),
             Denial::Model(reason) => format!("denied by decision model: {}", reason.as_str()),
         }
     }
@@ -69,7 +70,7 @@ impl Ruling {
     }
 }
 
-impl From<Decision> for Ruling {
+impl From<Decision> for Settlement {
     fn from(decision: Decision) -> Self {
         match decision {
             Decision::Approve { note } => Self::Approve(Approver::Manual { note }),
@@ -140,7 +141,7 @@ pub(super) fn recheck(live: &mut LiveSession, rules: &LoopRules) -> Option<Appli
     decide_with(
         live,
         &now_permitted,
-        &Ruling::Approve(Approver::Auto),
+        &Settlement::Approve(Approver::Auto),
         rules,
     )
 }
@@ -152,14 +153,14 @@ pub(super) fn recheck(live: &mut LiveSession, rules: &LoopRules) -> Option<Appli
 pub(super) fn decide_with(
     live: &mut LiveSession,
     ids: &[ItemId],
-    ruling: &Ruling,
+    settlement: &Settlement,
     rules: &LoopRules,
 ) -> Option<Applied> {
     let mut waiting = Vec::new();
     for &id in ids {
         match live.session().tool_item_status(id) {
             Some(ToolItemStatus::AwaitingApproval) => waiting.push(id),
-            _ if !ruling.is_user_decision() => {}
+            _ if !settlement.is_user_decision() => {}
             None => live.record_rejection(Rejection::NotWaiting),
             Some(_) => live.record_rejection(Rejection::AlreadyDecided),
         }
@@ -170,22 +171,22 @@ pub(super) fn decide_with(
     let mut draft = live.draft();
     let mut remembered = Vec::new();
     for &tool_item_id in &waiting {
-        let result = match ruling {
-            Ruling::Approve(by) => {
+        let result = match settlement {
+            Settlement::Approve(by) => {
                 draft.apply_decider(|s| s.approve_provider_tool(tool_item_id, by.clone()))
             }
-            Ruling::Deny(denial) => draft.apply_decider(|s| {
+            Settlement::Deny(denial) => draft.apply_decider(|s| {
                 s.settle_provider_tool(
                     tool_item_id,
                     crate::tool::ToolResult::from_execution(
-                        Err(crate::tool::ToolError::denied(Ruling::denial_message(
+                        Err(crate::tool::ToolError::denied(Settlement::denial_message(
                             denial,
                         ))),
                         false,
                     ),
                 )
             }),
-            Ruling::Remember(note) => {
+            Settlement::Remember(note) => {
                 // The rules are the call's own offer, so they cannot name a different command
                 // than the one the user is looking at. Only the root stores rules: a child asks
                 // it to, once its own approval is applied.
@@ -214,7 +215,7 @@ pub(super) fn decide_with(
             }
         };
         if let Err(err) = result {
-            if ruling.is_user_decision() {
+            if settlement.is_user_decision() {
                 live.record_rejection(Rejection::NotWaiting);
             } else {
                 send_error(live, AgentError::from(err));
@@ -223,7 +224,7 @@ pub(super) fn decide_with(
         }
     }
     live.commit_or_report(draft);
-    if matches!(ruling, Ruling::Remember(_))
+    if matches!(settlement, Settlement::Remember(_))
         && let Some(writer) = rules.writer()
     {
         writer.replace(live.session().shell_rules().clone());
@@ -234,9 +235,9 @@ pub(super) fn decide_with(
         // The coordinator is gone only when this child is being torn down.
         let _ = sink.send(remembered);
     }
-    let approved = match ruling {
-        Ruling::Approve(_) | Ruling::Remember(_) => true,
-        Ruling::Deny(_) => false,
+    let approved = match settlement {
+        Settlement::Approve(_) | Settlement::Remember(_) => true,
+        Settlement::Deny(_) => false,
     };
     Some(Applied {
         released: waiting,
@@ -287,16 +288,16 @@ mod tests {
     fn a_denial_tells_the_model_the_users_note_when_there_is_one() {
         let note = ApprovalNote::parse("too risky").unwrap();
         assert_eq!(
-            Ruling::denial_message(&Denial::User(Some(note))),
+            Settlement::denial_message(&Denial::User(Some(note))),
             "denied by user: too risky"
         );
         assert_eq!(
-            Ruling::denial_message(&Denial::User(None)),
+            Settlement::denial_message(&Denial::User(None)),
             "denied by user"
         );
         let reason = ReviewReason::parse("deletes user files").unwrap();
         assert_eq!(
-            Ruling::denial_message(&Denial::Model(reason)),
+            Settlement::denial_message(&Denial::Model(reason)),
             "denied by decision model: deletes user files"
         );
     }

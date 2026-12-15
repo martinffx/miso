@@ -29,7 +29,7 @@ async fn review_one(provider: &FakeProvider, command: &str) -> Ruling {
     );
     let mut reviews = Reviews::new();
     let (session, _) = reviewing_session(&[command]);
-    reviews.sync(&session, &resolver);
+    reviews.sync_with_permissions(&session, None, &resolver);
     tokio::time::timeout(TEST_TIMEOUT, reviews.next())
         .await
         .expect("review settles")

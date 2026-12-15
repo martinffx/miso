@@ -198,7 +198,7 @@ pub(crate) struct CoordinatorConfig {
     pub shell_rules: ShellPermissions,
     /// The Model Catalog every child loop prices its usage with.
     pub models: crate::model_catalog::ModelCatalog,
-    /// Read-only Auto Approval handle handed to every child loop.
+    /// Read-only Auto Approval handle handed to every child loop; none when the root has no config.
     pub auto_approval: Option<ChildAutoApproval>,
 }
 

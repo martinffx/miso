@@ -33,14 +33,15 @@ impl ReviewReason {
         Ok(Self(trimmed.to_owned()))
     }
 
-    /// Lenient constructor for model-authored text: trims, defaults whitespace-only input to
-    /// `"no reason given"`, and truncates to 500 Unicode scalar values.
+    /// Lenient constructor for model-authored text: collapses whitespace runs to single spaces,
+    /// defaults whitespace-only input to `"no reason given"`, and truncates to 500 Unicode scalar
+    /// values.
     pub fn from_model_text(text: &str) -> Self {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
+        let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.is_empty() {
             return Self(DEFAULT_MODEL_REASON.to_owned());
         }
-        let truncated: String = trimmed.chars().take(MAX_REVIEW_REASON_CHARS).collect();
+        let truncated: String = collapsed.chars().take(MAX_REVIEW_REASON_CHARS).collect();
         Self(truncated.trim_end().to_owned())
     }
 

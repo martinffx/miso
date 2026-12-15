@@ -346,7 +346,7 @@ mod tests {
         follow.watch(attachment);
 
         // Moving the Live Session to a new Session closes the feed of the one the Client follows.
-        live.begin_new_session(CallSettings::default()).await;
+        live.begin_new_session(CallSettings::default(), false).await;
 
         let message = follow.next().await;
         assert!(

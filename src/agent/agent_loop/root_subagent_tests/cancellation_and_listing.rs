@@ -158,7 +158,7 @@ async fn a_late_child_version_from_a_root_the_loop_has_left_is_not_listed() {
     forward_child_event(current, &mut live, &LoopRules::None).unwrap();
     assert_eq!(live.session().live().children().len(), 1);
 
-    live.begin_new_session(CallSettings::default()).await;
+    live.begin_new_session(CallSettings::default(), false).await;
     assert!(live.session().live().children().is_empty());
     forward_child_event(late, &mut live, &LoopRules::None).unwrap();
 

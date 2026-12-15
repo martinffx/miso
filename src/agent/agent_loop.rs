@@ -163,12 +163,16 @@ pub(crate) async fn agent_task_with_subagents(
     let child_admission = admission.clone();
     let child_providers = providers.clone();
     let child_models = config.wiring.models.clone();
-    let (auto_approval, auto_approval_toggle) = AutoApproval::from_pool(
-        providers.clone(),
-        auth_path.clone(),
-        config.wiring.config.as_ref().map(ConfigFollow::owner),
-    );
-    let child_auto_approval = auto_approval.for_children();
+    // Without a config there is no Decision Model, so the root has no Auto Approval to toggle.
+    let (auto_approval, auto_approval_toggle) = match config.wiring.config.as_ref() {
+        Some(follow) => {
+            let (auto, toggle) =
+                AutoApproval::from_pool(providers.clone(), auth_path.clone(), &follow.owner());
+            (Some(auto), Some(toggle))
+        }
+        None => (None, None),
+    };
+    let child_auto_approval = auto_approval.as_ref().map(AutoApproval::for_children);
     let factory = Box::new(move |delegating_session_id| {
         SubagentCoordinator::new(
             CoordinatorConfig {
@@ -180,7 +184,7 @@ pub(crate) async fn agent_task_with_subagents(
                 max_concurrent: max_children,
                 shell_rules: child_shell_rules.clone(),
                 models: child_models.clone(),
-                auto_approval: Some(child_auto_approval.clone()),
+                auto_approval: child_auto_approval.clone(),
             },
             child_providers.clone(),
             child_feeds.clone(),
@@ -204,8 +208,8 @@ pub(crate) async fn agent_task_with_subagents(
             },
             provider_switch: Some(switch),
             handoff: None,
-            auto_approval: Some(auto_approval),
-            auto_approval_toggle: Some(auto_approval_toggle),
+            auto_approval,
+            auto_approval_toggle,
             ..config.wiring
         },
         // The root builds its own wiring above, keeping the caller's config and close.
@@ -709,8 +713,8 @@ async fn begin_fresh_session<P>(
     // Beginning the new Session settles the request, so its outcome is recorded first.
     live.record_outcome(Outcome::NewSession { session_id: None });
     let (initial_auto, auto_error) =
-        auto_approval.map_or((false, None), |auto| auto.initial_for_live(live));
-    live.begin_new(settings.clone(), initial_auto).await;
+        auto_approval.map_or((false, None), AutoApproval::initial_for_live);
+    live.begin_new_session(settings.clone(), initial_auto).await;
     if let Some(error) = auto_error {
         send_error(live, error);
     }

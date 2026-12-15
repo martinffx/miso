@@ -113,11 +113,11 @@ The permission a Tool awaits after local validation and resolution. It opens onl
 _Avoid_: Preparation method, execution slot while waiting for approval.
 
 **Shell Tool**:
-The model-facing tool that requests a one-shot Shell Call from the Workspace Root using the canonical command and resolved interpreter shown to the user. A call needs user approval unless every segment of its command matches a Permission Rule.
+The model-facing tool that requests a one-shot Shell Call from the Workspace Root using the canonical command and resolved interpreter shown to the user. A call needs user approval unless every segment of its command matches a Permission Rule; with Auto Approval on, a call needing approval goes to the Decision Model first.
 _Avoid_: Bash mode, interactive shell.
 
 **Auto Approval**:
-The per-root-Session toggle that sends calls awaiting approval to the Decision Model for Review instead of presenting them at the Prompt from the start; every Subagent Run of that Delegating Session follows the toggle live. It is not a security boundary.
+The per-root-Session toggle that sends calls awaiting approval to the Decision Model for Review instead of presenting them at the Prompt from the start; every Subagent of that Delegating Session follows the toggle live. It is not a security boundary.
 _Avoid_: Auto mode, Mode, permission policy, sandbox.
 
 **Decision Model**:

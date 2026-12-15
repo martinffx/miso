@@ -17,7 +17,8 @@ use crate::instructions::InstructionSet;
 use crate::prompt::SystemContext;
 use crate::tool::ApprovalRequest;
 
-pub(crate) const MAX_COMMAND_CHARS: usize = 4_000;
+/// The start of the text a user's denial gives the model, which the review reads back.
+pub(crate) const DENIED_BY_USER: &str = "denied by user";
 
 pub(crate) const MAX_TEXT_CHARS: usize = 4_000;
 
@@ -46,6 +47,8 @@ pub(crate) struct ReviewRequest {
     pub(crate) interpreter: String,
     pub(crate) workspace_root: String,
     pub(crate) session_permissions: String,
+    /// The request the call serves: the latest submitted User Turn, else the delegation assignment.
+    pub(crate) user_request: String,
     pub(crate) recent_conversation: String,
 }
 
@@ -95,35 +98,55 @@ impl ReviewRequest {
                 .join("\n"),
         };
 
+        let (request_turn, user_request) = user_request(session);
+
         Some(Self {
-            command: bound_chars(raw_command, MAX_COMMAND_CHARS),
+            command: raw_command.to_owned(),
             interpreter: bound_chars(raw_interpreter, MAX_TEXT_CHARS),
             workspace_root: bound_chars(raw_workspace_root, MAX_TEXT_CHARS),
             session_permissions: bound_chars(&raw_permissions, MAX_TEXT_CHARS),
-            recent_conversation: extract_recent_conversation(session),
+            user_request: bound_chars(&user_request, MAX_TEXT_CHARS),
+            recent_conversation: extract_recent_conversation(session, request_turn),
         })
     }
 }
 
-fn extract_recent_conversation(session: &Session) -> String {
-    let turns = session.turns();
-    let has_submitted_user = turns.iter().any(|turn| {
-        matches!(
-            &**turn,
-            Turn::User(user)
-                if matches!(user.status(), UserTurnStatus::Done | UserTurnStatus::Submitting)
-        )
-    });
+/// The latest submitted User Turn with text (its index and text), else the delegation assignment.
+fn user_request(session: &Session) -> (Option<usize>, String) {
+    let submitted =
+        session
+            .turns()
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, turn)| match &**turn {
+                Turn::User(user)
+                    if matches!(
+                        user.status(),
+                        UserTurnStatus::Done | UserTurnStatus::Submitting
+                    ) && !user.text().trim().is_empty() =>
+                {
+                    Some((Some(idx), user.text()))
+                }
+                _ => None,
+            });
+    submitted.unwrap_or_else(|| {
+        let assignment = session
+            .delegation()
+            .map(|delegation| delegation.assignment.text.as_str())
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_default();
+        (None, assignment.to_owned())
+    })
+}
 
-    let delegation_entry = (!has_submitted_user)
-        .then(|| session.delegation())
-        .flatten()
-        .map(|delegation| delegation.assignment.text.as_str())
-        .filter(|text| !text.trim().is_empty())
-        .map(|text| format!("User: {}", bound_chars(text, MAX_TEXT_CHARS)));
-
+/// Recent entries, leaving out the turn at `request_turn` (shown as the user request).
+fn extract_recent_conversation(session: &Session, request_turn: Option<usize>) -> String {
     let mut entries = Vec::new();
-    for turn in turns {
+    for (idx, turn) in session.turns().iter().enumerate() {
+        if Some(idx) == request_turn {
+            continue;
+        }
         match &**turn {
             Turn::User(user)
                 if matches!(
@@ -168,18 +191,8 @@ fn extract_recent_conversation(session: &Session) -> String {
         }
     }
 
-    let tail_limit = if delegation_entry.is_some() {
-        RECENT_CONTEXT_TURNS.saturating_sub(1)
-    } else {
-        RECENT_CONTEXT_TURNS
-    };
-    let start = entries.len().saturating_sub(tail_limit);
-    let mut window =
-        Vec::with_capacity(entries.len() - start + usize::from(delegation_entry.is_some()));
-    if let Some(entry) = delegation_entry {
-        window.push(entry);
-    }
-    window.extend(entries.into_iter().skip(start));
+    let start = entries.len().saturating_sub(RECENT_CONTEXT_TURNS);
+    let window = entries.split_off(start);
 
     let mut kept = Vec::new();
     let mut used_chars = 0usize;
@@ -213,7 +226,7 @@ fn manual_override_entry(tool: &ToolItem) -> Option<String> {
     if command.trim().is_empty() {
         return None;
     }
-    let command = bound_chars(command, MAX_COMMAND_CHARS);
+    let command = bound_chars(command, MAX_TEXT_CHARS);
     if let Some(Approver::Manual { note }) = tool.approver() {
         return Some(match note {
             Some(note) => format!(
@@ -226,14 +239,17 @@ fn manual_override_entry(tool: &ToolItem) -> Option<String> {
     if tool.status() == ToolItemStatus::Denied
         && let Some(message) = tool.result().and_then(|result| result.message())
     {
-        if let Some(note) = message.strip_prefix("denied by user: ") {
-            return Some(format!(
-                "User [denied]: {command} (note: {})",
-                bound_chars(note, MAX_TEXT_CHARS)
-            ));
-        }
-        if message == "denied by user" {
-            return Some(format!("User [denied]: {command}"));
+        match message.strip_prefix(DENIED_BY_USER) {
+            Some("") => return Some(format!("User [denied]: {command}")),
+            Some(rest) => {
+                if let Some(note) = rest.strip_prefix(": ") {
+                    return Some(format!(
+                        "User [denied]: {command} (note: {})",
+                        bound_chars(note, MAX_TEXT_CHARS)
+                    ));
+                }
+            }
+            None => {}
         }
     }
     None
@@ -310,11 +326,12 @@ pub(crate) fn review_projection(request: &ReviewRequest) -> PromptProjection {
 
 fn render_review_prompt(request: &ReviewRequest) -> String {
     format!(
-        "Command:\n{}\n\nInterpreter:\n{}\n\nWorkspace Root:\n{}\n\nSession permissions:\n{}\n\nRecent conversation:\n{}",
+        "Command:\n{}\n\nInterpreter:\n{}\n\nWorkspace Root:\n{}\n\nSession permissions:\n{}\n\nUser request:\n{}\n\nRecent conversation:\n{}",
         display_or_none(&request.command),
         display_or_none(&request.interpreter),
         display_or_none(&request.workspace_root),
         display_or_none(&request.session_permissions),
+        display_or_none(&request.user_request),
         display_or_none(&request.recent_conversation),
     )
 }

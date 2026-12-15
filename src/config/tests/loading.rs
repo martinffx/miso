@@ -191,26 +191,21 @@ fn load_from_missing_file_creates_default_config() {
         )
     );
     assert_eq!(config.mode, "code");
-    assert_eq!(config.decision_model, None);
-    assert!(!config.auto_approval);
     assert!(!contents.contains("decision_model"));
     assert!(!contents.contains("auto_approval"));
 }
 
 #[test]
 fn decision_model_parses_provider_and_arbitrary_model_segments() {
-    let config: Config = toml::from_str(r#"decision_model = "openai/gpt-6-luna""#).unwrap();
-    assert_eq!(
-        config.decision_model,
-        Some("openai/gpt-6-luna".parse().unwrap())
-    );
-
-    let config: Config =
-        toml::from_str(r#"decision_model = "openrouter/anthropic/claude-opus-5.5""#).unwrap();
-    assert_eq!(
-        config.decision_model,
-        Some("openrouter/anthropic/claude-opus-5.5".parse().unwrap())
-    );
+    for raw in ["openai/gpt-6-luna", "openrouter/anthropic/claude-opus-5.5"] {
+        let toml_str = format!(r#"decision_model = "{raw}""#);
+        toml::from_str::<Config>(&toml_str).unwrap();
+        let table: toml::Table = toml::from_str(&toml_str).unwrap();
+        assert_eq!(
+            SavedDefaults::from_file(&table).decision_model,
+            Some(raw.parse().unwrap())
+        );
+    }
 }
 
 #[test]
@@ -234,64 +229,20 @@ fn decision_model_rejects_empty_invalid_and_unqualified_values() {
 }
 
 #[test]
-fn auto_approval_with_decision_model_stays_enabled() {
-    let config: Config = toml::from_str(
-        r#"
-decision_model = "openai/gpt-6-luna"
-auto_approval = true
-"#,
-    )
-    .unwrap();
-    assert!(config.auto_approval);
-    assert_eq!(
-        config.decision_model,
-        Some("openai/gpt-6-luna".parse().unwrap())
-    );
-}
-
-#[test]
-fn auto_approval_without_decision_model_disables_with_warning_and_keeps_saved_default() {
-    use std::sync::{Arc, Mutex};
-
-    #[derive(Clone)]
-    struct LogWriter(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for LogWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let logs = LogWriter(Arc::new(Mutex::new(Vec::new())));
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_max_level(tracing::Level::WARN)
-        .with_writer(move || writer.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-
+fn auto_approval_without_decision_model_loads_and_is_kept_in_saved_defaults() {
     let tempdir = tempfile::tempdir().unwrap();
     let path = tempdir.path().join("miso.toml");
     std::fs::write(&path, "auto_approval = true\n").unwrap();
 
     let loaded = Config::load_with_state_from(&path).unwrap();
-    assert!(!loaded.config.auto_approval);
-    assert_eq!(loaded.config.decision_model, None);
-    assert!(loaded.saved.auto_approval);
 
-    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    let warn_lines: Vec<_> = output
-        .lines()
-        .filter(|line| line.contains("WARN"))
-        .collect();
-    assert_eq!(warn_lines.len(), 1, "{output}");
-    assert!(warn_lines[0].contains("auto_approval"), "{output}");
-    assert!(warn_lines[0].contains("decision_model"), "{output}");
+    assert!(loaded.saved.auto_approval);
+    assert_eq!(loaded.saved.decision_model, None);
+}
+
+#[test]
+fn auto_approval_must_be_a_boolean() {
+    assert!(toml::from_str::<Config>(r#"auto_approval = "yes""#).is_err());
 }
 
 fn spinner_verbs_of(toml_str: &str) -> SpinnerVerbs {

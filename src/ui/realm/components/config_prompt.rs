@@ -420,9 +420,9 @@ impl ConfigPrompt {
                 ));
                 (
                     rows,
-                    vec![BodyLine::muted(format!(
-                        "Rules saved in miso.toml. Session rules live in /permissions. {RESTART}"
-                    ))],
+                    vec![BodyLine::muted(
+                        "Rules saved in miso.toml. Session rules live in /permissions. Shell rules and read roots apply on restart; the decision model applies at once.",
+                    )],
                 )
             }
             TabKey::Tools => (

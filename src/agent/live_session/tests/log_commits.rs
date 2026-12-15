@@ -228,7 +228,10 @@ async fn new_session_releases_the_old_logs_lock_and_starts_a_new_log() {
     live.change(|draft| add_finished_user_turn(draft, "last words"));
 
     let fresh = live
-        .begin_new_session(CallSettings::with_model("openai/c/d".parse().unwrap()))
+        .begin_new_session(
+            CallSettings::with_model("openai/c/d".parse().unwrap()),
+            false,
+        )
         .await;
 
     // The old log is synced and its lock released, so another writer can take it.
@@ -529,7 +532,7 @@ async fn a_request_that_starts_a_new_session_is_answered_accepted_once_the_fresh
     assert!(live.begin_request(request_id, reply));
     live.change(|draft| add_finished_user_turn(draft, "held"));
 
-    live.begin_new_session(CallSettings::default()).await;
+    live.begin_new_session(CallSettings::default(), false).await;
 
     let answered = receiver.await.unwrap();
     assert!(

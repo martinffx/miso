@@ -497,8 +497,8 @@ Environment variables override scalar settings: `MISO_PROVIDER`, `MISO_MODEL`,
 `decision_model` sets an optional `<provider>/<model>` Model ID used for
 automated approval review. `auto_approval` (default `false`) enables automated
 approval review as the default for new sessions; if `auto_approval = true` is
-set without `decision_model`, Miso logs a warning and leaves `auto_approval`
-disabled.
+set without `decision_model`, new sessions start with Auto Approval off and show
+the error "auto_approval disabled: set decision_model".
 
 ### Warnings and logs
 
@@ -804,7 +804,7 @@ or `~/...`). Rules or roots that no longer parse or exist are skipped with a
 warning in the log.
 
 A command that cannot be fully read, or that names a path outside the workspace,
-always prompts. Git can run hooks from a repository's own config, which the write
+always prompts (with Auto Approval on, the call goes to the Decision Model instead). Git can run hooks from a repository's own config, which the write
 and edit tools can change; `git status` is still a Default (see ADR-0005). This is
 a convenience filter, not a sandbox. Details:
 [ADR-0004](adr/0004-shell-permission-rules.md) and

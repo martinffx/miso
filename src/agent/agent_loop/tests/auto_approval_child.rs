@@ -1,3 +1,4 @@
+use super::auto_approval::config_owner_with;
 use super::harness::follower::Follower;
 use super::harness::{ChannelProvider, HoldTool, RootCommands, root_channel};
 use super::*;
@@ -142,8 +143,7 @@ impl AutoChild {
         let ((calls_tx, calls), (rev_tx, rev_calls)) =
             (mpsc::unbounded_channel(), mpsc::unbounded_channel());
         let (auto, toggle) = AutoApproval::new(
-            Some("openai/gpt-5.5".parse().unwrap()),
-            None,
+            &config_owner_with(Some("openai/gpt-5.5".parse().unwrap())),
             move |_| {
                 let p = Arc::new(ChannelProvider(rev_tx.clone()));
                 Box::pin(async move { Ok(p) })
@@ -209,8 +209,9 @@ impl AutoChild {
 async fn child_coordinator_approves_gated_call_via_distinct_decision_provider_without_prompt() {
     let (_dir, store, ..) = start_test_child();
     let (root_auto, toggle_tx) = AutoApproval::new(
-        Some("openrouter/anthropic/claude-sonnet-4".parse().unwrap()),
-        None,
+        &config_owner_with(Some(
+            "openrouter/anthropic/claude-sonnet-4".parse().unwrap(),
+        )),
         |_| Box::pin(async { Err::<Arc<ChannelProvider>, _>(AgentError::Other("unused".into())) }),
         |_| true,
     );
