@@ -5,9 +5,11 @@
   "preserved_behavior": [
     "Existing Session Logs open without a migration, and saved spawn_agent and stop_agent calls still render",
     "Shell approvals, Session Rules and tool admission for Subagents are unchanged, and Subagents cannot start Subagents",
+    "Auto Approval (ADR-0016) and Yolo Mode (ADR-0017) stay settings of the root Session that Subagents read live and never save",
     "Ctrl-C on main stops every running Subagent, and queued results wait for explicit user input",
     "A retried request gets its original reply and acts once",
     "Main's transcript commits to Native Scrollback once, including output that arrived while viewing a Subagent; main's Composer, draft and history behave as now",
+    "!cmd in main's Composer runs in main as it does now",
     "agent_loop.rs, live_session.rs, session_store/log.rs, subagents.rs and types/event.rs take no net growth beyond forced match arms; split before growing"
   ],
   "phases": [
@@ -148,17 +150,18 @@
             "import_child_result dedupes by child id and absorbs the child's whole usage: src/agent/types/session_deciders.rs",
             "ADR-0003 and ADR-0011"
           ],
-          "description": "Replace the delegation's optional outcome with an enum: open (number, usage at its start) or settled (number, outcome). Parse it once from the stored shape, so old logs become Assignment 0 with a zero baseline. Add a Session Event that opens the next Assignment, refused while one is open. Delegated Results carry the Assignment number. Importing dedupes on Subagent and number, and absorbs only usage since that Assignment began. In the UI, a delivered outcome must not override a newer open Assignment. Write the ADR: Subagents are lasting Sessions with one loop per Assignment.",
+          "description": "Replace the delegation's optional outcome with an enum: open (number, usage at its start) or settled (number, outcome). Parse it once from the stored shape, so old logs become Assignment 0 with a zero baseline. Add a Session Event that opens the next Assignment, refused while one is open. Delegated Results carry the Assignment number. Importing dedupes on Subagent and number, and absorbs only usage since that Assignment began. In the UI, a delivered outcome must not override a newer open Assignment. Write ADR-0018: Subagents are lasting Sessions with one loop per Assignment. Add it to the ADR list in AGENTS.md.",
           "files": {
             "reuse": ["src/agent/types/usage.rs", "src/agent/types/durable.rs"],
-            "create": ["docs/adr/0016-lasting-subagents.md"],
+            "create": ["docs/adr/0018-lasting-subagents.md"],
             "modify": [
               "src/agent/types/delegation.rs",
               "src/agent/types/delegation_tests.rs",
               "src/agent/types/session_deciders.rs",
               "src/agent/types/event.rs",
               "src/ui/store/agent/children.rs",
-              "src/agent/CONTEXT.md"
+              "src/agent/CONTEXT.md",
+              "AGENTS.md"
             ],
             "delete": []
           },
@@ -191,7 +194,7 @@
           "name": "A Subagent can be reopened and is seen running again",
           "depends_on": ["T4"],
           "inputs": [
-            "start_child, recover_children_in, write_child_settlements and ensure_root in src/agent/live_session.rs (948 lines)",
+            "start_child, recover_children_in, write_child_settlements and ensure_root in src/agent/live_session.rs (958 lines)",
             "Session settings are not saved: src/agent/types.rs",
             "announce_child sends ChildStarted only for an unlisted child: src/agent/agent_loop/root_subagents.rs",
             "The daemon and the UI follow a child only after ChildStarted: src/daemon/server/follow.rs, src/ui/store/agent/remote/children.rs"
@@ -235,11 +238,13 @@
           "name": "The Subagent loop runs, ends and stops a later Assignment correctly",
           "depends_on": ["T5"],
           "inputs": [
-            "fresh_child_assignment has four callers: child_run.rs, work.rs (two) and provider_call.rs; the last starts an Assistant Turn",
+            "fresh_child_assignment (src/agent/agent_loop/turn_settle.rs) has four callers: child_run.rs, work.rs (two) and provider_call.rs; the last starts an Assistant Turn",
+            "user_request in src/agent/auto_approval.rs gives a review the latest User Turn, and the assignment only when there is none",
+            "ADR-0016, Subagent context gap",
             "ChildRun::settle reads the last Assistant Turn of the whole Session: src/agent/agent_loop/child_run.rs",
             "after_interrupt reopens the start latch for a queued User Turn: src/agent/agent_loop/work.rs"
           ],
-          "description": "Leave fresh_child_assignment alone. Relax only the entry guard in child_run.rs, to also accept an open Assignment with a queued User Turn. Settle and recover using only turns since the Assignment began. Completed requires every User Turn in the Assignment to be answered, so an earlier answer is never returned as new. A stop ends the Assignment even when User Turns are queued; they stay in the Session and go with the next Assignment.",
+          "description": "Leave fresh_child_assignment alone. Relax only the entry guard in child_run.rs, to also accept an open Assignment with a queued User Turn. Settle and recover using only turns since the Assignment began. Completed requires every User Turn in the Assignment to be answered, so an earlier answer is never returned as new. A stop ends the Assignment even when User Turns are queued; they stay in the Session and go with the next Assignment. A Decision Model review of a Subagent's call keeps the original assignment in its context once a User Turn has replaced it as the request; amend the Subagent context gap in ADR-0016.",
           "files": {
             "reuse": ["src/agent/agent_loop/provider_call.rs", "src/agent/agent_loop/assistant_turns.rs"],
             "create": [],
@@ -247,7 +252,10 @@
               "src/agent/agent_loop/child_run.rs",
               "src/agent/agent_loop/work.rs",
               "src/agent/agent_loop/child_tests.rs",
-              "src/agent/live_session/children.rs"
+              "src/agent/live_session/children.rs",
+              "src/agent/auto_approval.rs",
+              "src/agent/auto_approval/tests.rs",
+              "docs/adr/0016-auto-approval-by-a-decision-model.md"
             ],
             "delete": []
           },
@@ -259,7 +267,9 @@
               "A stop before the first provider event settles as cancelled with no earlier text",
               "Steering and then stopping ends the Assignment",
               "A message whose @file fails to load does not return the previous answer",
-              "Recovery of an interrupted second Assignment carries only its own text"
+              "Recovery of an interrupted second Assignment carries only its own text",
+              "A review after a follow-up message sees both the message and the original assignment",
+              "A stop while a call is under review settles the Assignment and drops the late ruling"
             ],
             "acceptance": ["recovered_child_cannot_restart is replaced by the new entry rule's test"]
           }
@@ -269,7 +279,7 @@
           "name": "One type holds a Subagent's state",
           "depends_on": ["T6"],
           "inputs": [
-            "active, terminal and servicing in src/agent/subagents.rs (832 lines)",
+            "active, terminal and servicing in src/agent/subagents.rs (845 lines)",
             "The loop clears servicing before it closes and drains its queue: src/agent/agent_loop.rs"
           ],
           "description": "Behaviour-preserving refactor. Move launch and ChildFollower out of subagents.rs. Replace the active and terminal maps with one map to an enum: running, ending (result not yet in main's log) or idle. Running keeps the loop's stopped-reading signal, which tells the coordinator the loop no longer reads its queue before the task is joined.",
@@ -303,7 +313,7 @@
             "is_settling in src/session_store/log.rs does not sync a Delegated Result",
             "The limit of 4 is in AgentsConfig, default_config_toml and docs/usage.md"
           ],
-          "description": "deliver(Subagent, message) returns at once: steered, started, held or refused. A held message settles later through a Child Event, so main's loop never waits for a confirmation that it sends itself. The child receives a delivery as an internal command and never holds the Client's reply. An ending loop hands unaccepted messages back and indexes no refusal for them. Main confirms every finish: imported, after flushing its log, opens the next Assignment with the held message; failed refuses it. The coordinator keeps the latest launch context across a drain. A drain refuses held messages. Starting an idle Subagent resolves its current Agent Definition. Refusals are unknown Subagent, limit reached and definition missing. Running and ending Subagents use a slot. Set the default limit to 128 in the code, the generated config file and the docs.",
+          "description": "deliver(Subagent, message) returns at once: steered, started, held or refused. A held message settles later through a Child Event, so main's loop never waits for a confirmation that it sends itself. The child receives a delivery as an internal command and never holds the Client's reply. An ending loop hands unaccepted messages back and indexes no refusal for them. Main confirms every finish: imported, after flushing its log, opens the next Assignment with the held message; failed refuses it. The coordinator keeps the latest launch context across a drain. A drain refuses held messages. Starting an idle Subagent resolves its current Agent Definition and passes it main's live shell rules, Yolo Mode and Auto Approval handles, as a first launch does. Refusals are unknown Subagent, limit reached and definition missing. Running and ending Subagents use a slot. Set the default limit to 128 in the code, the generated config file and the docs.",
           "files": {
             "reuse": ["src/agent/definitions.rs", "src/agent/live_session/children.rs", "src/agent/live_session/requests.rs"],
             "create": ["src/agent/subagents/delivery.rs"],
@@ -346,6 +356,7 @@
               "A failed finish refuses the held message and nothing hangs",
               "Over the limit and a missing definition are refused with their reasons",
               "After Ctrl-C on main, a message to an idle Subagent still works",
+              "Turning Yolo Mode or Auto Approval on or off while a Subagent is idle applies to its next Assignment",
               "A newly generated config file has a limit of 128"
             ],
             "acceptance": [
@@ -373,7 +384,12 @@
               "src/daemon/sessions/tests.rs",
               "src/agent/agent_loop/root_subagent_tests.rs",
               "docs/usage.md",
+              "src/agent/agent_loop/root_subagent_tests/new_session_and_launch.rs",
+              "src/agent/agent_loop/root_subagent_tests/root_runtime_lifecycle.rs",
+              "src/agent/agent_loop/provider_switch_tests.rs",
+              "src/agent/agent_loop/submission_tests.rs",
               "docs/adr/0007-minimal-terminal-only-scope.md",
+              "docs/adr/0016-auto-approval-by-a-decision-model.md",
               ".agent/skills/miso-development/references/agent.md",
               ".agent/skills/miso-development/references/tools-and-permissions.md"
             ],
@@ -527,10 +543,10 @@
           "depends_on": [],
           "inputs": [
             "design.md US-2",
-            "ComposerStore in src/ui/store/composer.rs holds one draft",
+            "ComposerStore in src/ui/store/composer.rs holds one draft and its DraftKind, prompt or shell",
             "The daemon handles /clear only when it is addressed to the root: src/daemon/server.rs"
           ],
-          "description": "Keep draft, cursor and argument hint per Session in ComposerStore. Sending, settling and refusal use the Session the text was written for, even after the view changes. Composer History and restored text stay with main. Session-wide commands are always sent to main, so /clear keeps its normal path through the daemon and does not detach Clients.",
+          "description": "Keep draft, cursor, kind (prompt or shell) and argument hint per Session in ComposerStore. Sending, settling and refusal use the Session the text was written for, even after the view changes. Composer History and restored text stay with main. Session-wide commands, including /auto and /yolo, are always sent to main, so /clear keeps its normal path through the daemon and does not detach Clients.",
           "files": {
             "reuse": ["src/command/registry.rs"],
             "create": [],
@@ -553,10 +569,11 @@
           ],
           "validation": {
             "tests": [
-              "Switching agents keeps both drafts and cursors",
+              "Switching agents keeps both drafts, their cursors and their kinds",
               "A late acceptance clears the draft it belongs to and no other",
               "Restored text goes to main's draft",
-              "/clear sent from a Subagent's view resets the Session and follows the new one"
+              "/clear sent from a Subagent's view resets the Session and follows the new one",
+              "/auto and /yolo sent from a Subagent's view change the root Session"
             ],
             "acceptance": ["Main's Composer behaves as before"]
           }
@@ -566,7 +583,7 @@
           "name": "The Composer appears in a Subagent's view",
           "depends_on": ["T2", "T11", "T13"],
           "inputs": ["design.md US-2 and US-6", "view_inspector in src/ui/realm/app.rs draws no Composer", "Screen in src/ui/store/screen.rs"],
-          "description": "Draw the existing Composer in a Subagent's view with the placeholder 'Message @name…' and the Subagent's label in its border. Remove the title and hint rows. Sending follows the latest output. PgUp and PgDn scroll the transcript. Ctrl-C stops the viewed Subagent. A prompt replaces the Composer. A refused message keeps its text and shows the reason. The list still steps with Up and Down from an empty Composer until T15.",
+          "description": "Draw the existing Composer in a Subagent's view with the placeholder 'Message @name…' and the Subagent's label in its border. Remove the title and hint rows. Sending follows the latest output. PgUp and PgDn scroll the transcript. Ctrl-C stops the viewed Subagent. With a Shell Draft open, Esc and Ctrl-C first close it and keep its text. Until T16 the Agent refuses a Shell Draft sent to a Subagent, and its text is kept. A prompt replaces the Composer. A refused message keeps its text and shows the reason. The list still steps with Up and Down from an empty Composer until T15.",
           "files": {
             "reuse": ["src/ui/realm/components/text_editor.rs"],
             "create": [],
@@ -576,6 +593,8 @@
               "src/ui/realm/app.rs",
               "src/ui/realm/layout.rs",
               "src/ui/realm/run.rs",
+              "src/ui/realm/interrupt.rs",
+              "src/ui/realm/interrupt/tests.rs",
               "src/ui/store/screen.rs",
               "src/ui/views/inspector.rs",
               "src/ui/realm/run/tests/child_inspector.rs",
@@ -593,7 +612,7 @@
             {
               "module": "src/ui/realm/components/composer.rs",
               "gains": "A placeholder and border label chosen from the viewed agent",
-              "why_here": "They are part of the Composer's own draw; keep the file at or below its current 647 lines"
+              "why_here": "They are part of the Composer's own draw; keep the file at or below its current 687 lines"
             }
           ],
           "validation": {
@@ -602,7 +621,8 @@
               "Enter sends to the viewed Subagent and follows the latest output",
               "A refused message keeps its text and shows the reason",
               "Esc restores main with its draft",
-              "Ctrl-C stops only the viewed Subagent"
+              "Ctrl-C stops only the viewed Subagent",
+              "Esc and Ctrl-C close an open Shell Draft first and keep its text"
             ],
             "acceptance": ["The view fills the terminal", "The Runtime gains no UI state"]
           }
@@ -653,7 +673,69 @@
             "acceptance": [
               "The list cannot have the keys while it is hidden",
               "make lint and make test pass for PR 3",
-              "Manual check: start two Subagents, steer one, message one after it finishes, stop one, quit, resume and message it again; totals and transcript are right"
+              "Manual check, done by the human on the draft PR after T16 and not by the run: start two Subagents, steer one, message one after it finishes, run !cmd in a running and an idle one, stop one, quit, resume and message it again; totals and transcript are right"
+            ]
+          }
+        },
+        {
+          "id": "T16",
+          "name": "A !cmd reaches the viewed Subagent",
+          "depends_on": ["T11", "T12", "T13", "T14"],
+          "inputs": [
+            "design.md US-2 and Architecture > User Shell Calls",
+            "docs/specs/2026-12-14-user-shell-calls/design.md and decisions.md",
+            "child_action_allowed in src/agent/agent_loop.rs refuses SubmitShell for a Subagent",
+            "A Recorded User Turn does not open the start latch; a User Shell Call that ran to its end does: src/agent/agent_loop/work.rs",
+            "recover_running_user_shell_calls in src/agent/types/recovery_deciders.rs settles a call a crash left running"
+          ],
+          "description": "Deliver SubmitShell addressed to a Subagent as a message is delivered: record the Delegated Message with its command, flush, deliver, settle and reply. It joins a running Subagent's Assignment, is held by an ending one, and opens an Assignment on an idle one. A Subagent restarted for a command has no queued User Turn, so its loop must not exit before the command starts. An Assignment does not end while a command is running or its output is unanswered, unless stopped or failed. Nothing needs approval. The subagent tool gains no shell action. In the UI, a Shell Draft goes to the Viewed Agent, and main's transcript shows the command without its output.",
+          "files": {
+            "reuse": [
+              "src/agent/agent_loop/user_shell.rs",
+              "src/agent/agent_loop/work.rs",
+              "src/agent/types/user_turn/shell.rs",
+              "src/agent/types/recovery_deciders.rs"
+            ],
+            "create": ["src/agent/agent_loop/tests/child_user_shell.rs"],
+            "modify": [
+              "src/agent/types/delegated_message.rs",
+              "src/agent/subagents/delivery.rs",
+              "src/agent/subagents/launch.rs",
+              "src/agent/agent_loop/delegated_messages.rs",
+              "src/agent/agent_loop/root_subagents.rs",
+              "src/agent/agent_loop/child_run.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/projection.rs",
+              "src/agent/live_session/tests/child_recovery.rs",
+              "src/ui/realm/submit.rs",
+              "src/ui/store/agent/submission.rs",
+              "src/ui/views/projection/item.rs",
+              "src/ui/realm/run/tests/child_inspector.rs",
+              "docs/usage.md",
+              "src/agent/CONTEXT.md",
+              "src/ui/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A command to an idle Subagent opens an Assignment, the Subagent answers its output, and the result wakes main",
+              "A command to a running Subagent runs at once and reaches its model at the next safe point",
+              "A command sent as the loop ends starts the next Assignment, once",
+              "An Assignment does not end while a command runs or before its output is answered",
+              "A stop while a command runs keeps the partial output, settles as cancelled and does not wake main",
+              "A crash while a command runs records it as failed, does not rerun it, and sends it with the next message",
+              "A command runs without approval in plan Mode",
+              "Main's transcript shows the command and not its output",
+              "Over the limit, the command is refused and the Shell Draft keeps its text",
+              "A retry with the same Request ID runs the command once"
+            ],
+            "acceptance": [
+              "agent_loop.rs does not grow",
+              "!cmd in main's Composer behaves as before",
+              "make lint and make test pass for PR 3"
             ]
           }
         }

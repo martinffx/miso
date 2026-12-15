@@ -17,7 +17,8 @@ This is the second spec promised by `docs/specs/2026-12-12-agent-rows/design.md`
 
 - **In scope:** messaging running and idle Subagents, by main and by the user; several results per
   Subagent; messaging after a restart of Miso; one `subagent` tool; the aligned agent list; a Composer
-  and live-following transcript in a Subagent's view; a default limit of 128.
+  and live-following transcript in a Subagent's view; User Shell Calls (`!cmd`) in a Subagent's view; a
+  default limit of 128.
 - **Out of scope:** Subagents that start Subagents, agent swarms, a queue at the limit, and automatic
   resending after a crash.
 
@@ -25,12 +26,12 @@ This is the second spec promised by `docs/specs/2026-12-12-agent-rows/design.md`
 
 - **Subagent** (changed): a lasting child Session of a Delegating Session. It is running or idle, and
   works through Assignments one at a time.
-- **Assignment** (new): one piece of a Subagent's work, opened by a start or by a message to an idle
-  Subagent, and ending in one Delegated Result. A message to a running Subagent joins the open
-  Assignment.
+- **Assignment** (new): one piece of a Subagent's work, opened by a start, or by a message or
+  User Shell Call to an idle Subagent, and ending in one Delegated Result. A message or User Shell Call
+  to a running Subagent joins the open Assignment.
 - **Delegated Result** (changed): the outcome of one Assignment, so a Subagent can return many.
-- **Delegated Message** (new): the record in main's transcript of a message or stop the user sent to a
-  Subagent directly.
+- **Delegated Message** (new): the record in main's transcript of a message, User Shell Call or stop the
+  user sent to a Subagent directly.
 - "Subagent Run" stays an avoided term. "main" below means the root Session's agent.
 
 ## User Stories
@@ -60,6 +61,15 @@ I can correct it without going through main.
 - Each agent keeps its own unsent draft when I switch views.
 - `@file` references and skills work. Session-wide commands such as `/model` and `/clear` act on the
   whole Session, not the Subagent.
+- Given an idle Subagent, when I submit `!cmd`, the command runs in it without approval, it responds to
+  the output, and its result wakes main.
+- Given a running Subagent, when I submit `!cmd`, the command runs at once and the Subagent sees the
+  output at its next safe point.
+- When I stop a Subagent while a `!cmd` runs, the command is killed, its partial output is kept, and main
+  is not woken.
+- Main's transcript shows the `!cmd` I sent, marked as mine, but not its output.
+- Given a refused `!cmd`, the Shell Draft keeps its text and the reason is shown.
+- Given an open Shell Draft, Esc or Ctrl-C closes it first and keeps its text, as in main.
 
 **US-3: the agent list.** As a user, I want a compact list of agents, so that I can see and reach the
 work in progress.
@@ -96,26 +106,30 @@ Subagents.
 
 - The UI, Agent and Provider split (ADR-0008), provider calls rebuilt from the Session (ADR-0010), and
   Sessions changed only by events (ADR-0011) all hold.
-- Files stay under 1000 lines, aiming for 500 (ADR-0003). `src/agent/agent_loop.rs` is at 980 and must
+- Files stay under 1000 lines, aiming for 500 (ADR-0003). `src/agent/agent_loop.rs` is at 990 and must
   not grow.
 - Existing Session Logs must open without a migration.
+- Auto Approval (ADR-0016) and Yolo Mode (ADR-0017) belong to the root Session. A Subagent reads both live
+  and saves neither, in its first Assignment and in later ones.
 
 ## Context
 
 | Concern | Existing solution | Decision | Current requirement |
 |---|---|---|---|
-| Steering a running Subagent | Ready User Turns work for any role; `child_action_allowed` (`src/agent/agent_loop.rs:595`) refuses them | modify | US-1, US-2 |
+| Steering a running Subagent | Ready User Turns work for any role; `child_action_allowed` (`src/agent/agent_loop.rs:625`) refuses them | modify | US-1, US-2 |
+| User Shell Calls in a Subagent | `Action::SubmitShell` runs through `Work::submit_shell` (`src/agent/agent_loop/work.rs`) and `UserShells` (`src/agent/agent_loop/user_shell.rs`); `child_action_allowed` refuses it | modify | US-2 |
 | Ending work | One permanent outcome: `DelegationMetadata::settle` (`src/agent/types/delegation.rs`), `ChildRun::finish` (`src/agent/agent_loop/child_run.rs`) | modify | One outcome per Assignment |
 | Returning a result | `import_child_result` (`src/agent/types/session_deciders.rs`) accepts one per child and absorbs the child's whole usage | modify | Many results, usage counted once |
-| Restarting | Refused by `fresh_child_assignment` (`agent_loop.rs`) and `ensure_root` (`src/agent/live_session.rs`) | new | US-1, US-4 |
+| Restarting | Refused by `fresh_child_assignment` (`agent_loop/turn_settle.rs`) and `ensure_root` (`src/agent/live_session.rs`) | new | US-1, US-4 |
 | Launch settings | Resolved at launch by `AgentDefinition::resolve` (`src/agent/definitions.rs`); `Session.settings` is not saved | modify | US-4 |
 | Recovery | `recover_children_in` (`live_session.rs`) settles unfinished children as interrupted and imports results | modify | US-4 |
 | User's message in main | User-owned Tool Items allow only completed `read` and `skill` results, and a Ready User Turn steers | new | US-2 |
 | Tools | `spawn_agent`, `stop_agent` (`src/agent/tools/subagent.rs`) | modify | One tool |
 | Request routing | `route_command` (`src/agent/agent_loop/root_subagents.rs`) passes requests to a running child and keeps retries idempotent | reuse | US-2 |
-| Limit | `agents.max_concurrent`, default 4 (`src/config.rs:295`), checked at launch (`src/agent/subagents.rs:509`) | modify | US-5 |
+| Reviewing a Subagent's shell calls | `ReviewRequest` (`src/agent/auto_approval.rs`) shows the latest User Turn, or the assignment when there is none | modify | US-1: the assignment stays visible after a message |
+| Limit | `agents.max_concurrent`, default 4 (`src/config.rs:295`), checked at launch (`src/agent/subagents.rs:512`) | modify | US-5 |
 | Elapsed time and tokens | `CurrentRun::of` and `live().turn_output()` work for any Session | reuse | US-3 |
-| Composer | `ComposerStore` (`src/ui/store/composer.rs`) holds one draft; submission targets the root | modify | US-2 |
+| Composer | `ComposerStore` (`src/ui/store/composer.rs`) holds one draft and its kind, prompt or shell; submission targets the root | modify | US-2 |
 | Highlight and view | One state, `inspected` (`src/ui/store/ui.rs`) | modify | Typing while viewing |
 | Subagent transcript | Same renderer as main, but `Scroll` (`src/ui/realm/agents.rs`) starts at the top and never follows | modify | US-6 |
 
@@ -147,21 +161,32 @@ Session. Messaging is then the same before and after a restart, and an idle Suba
   marked as the user's. Prompt Projection sends it as a note, because providers expect tool calls to
   come from the model. It is not a User Turn, so it never steers main or starts a provider call.
 - **Delivery and crashes.** Main logs the Delegated Message as sending, under a message ID that the
-  Subagent's User Turn also stores, then delivers it and marks it delivered. Recovery looks for the ID
-  of each sending message in the Subagent's log: found means delivered, missing means not delivered.
+  Subagent's log also stores, then delivers it and marks it delivered. The message ID is the Request ID
+  that each Session Log line already carries. Recovery looks for the ID of each sending message in the
+  Subagent's log: an accepted request means delivered, and a refused or missing one means not delivered.
   Nothing is resent.
 - **A refused user message.** When a message is refused before anything reaches the Subagent, its
   Delegated Message is marked not delivered.
 - **Restarting.** Model and reasoning effort come from the Subagent's log. Prompt and tools come from
   the current Agent Definition, and Mode and instructions from main's current ones. If the definition
-  no longer exists, the message is refused.
+  no longer exists, the message is refused. Session Rules, Auto Approval and Yolo Mode are main's live
+  values, so a change made while the Subagent was idle applies when it restarts.
+- **Reviews by the Decision Model.** A message is a User Turn, so it becomes the request that a review
+  judges a shell call against, whether main or the user sent it. The original assignment is kept in the
+  review's context, so a short follow-up is not judged alone.
+- **User Shell Calls.** A `!cmd` uses the same delivery as a message: it joins a running Subagent's
+  Assignment, is held by an ending one, and opens an Assignment on an idle one. It needs no approval in
+  any Mode, as in main. An Assignment does not end while a `!cmd` is running or its output is unanswered,
+  unless it is stopped or fails. A stop kills the command and keeps its partial output. A crash records
+  it as failed; it is never rerun, and goes to the model with the next message. Only the user can send
+  one: the `subagent` tool cannot.
 
 ### UI
 
 - **List focus** is separate from the Viewed Agent, and typed so that the list cannot have the keys
   while it is hidden. The Screen derives who has the keys from it.
-- **Composer.** The existing component is reused. `ComposerStore` keeps a draft per Session, and
-  submission goes to the Viewed Agent. Composer History stays with main.
+- **Composer.** The existing component is reused. `ComposerStore` keeps a draft and its kind, prompt or
+  shell, per Session, and submission goes to the Viewed Agent. Composer History stays with main.
 - **View.** The scroll is either following or held at a row. The working line is main's Activity Row
   fed with the Subagent's Session.
 - **Layout.** A prompt is sized before the agent list, and replaces the Composer in a Subagent's view as
@@ -171,11 +196,11 @@ Session. Messaging is then the same before and after a restart, and an idle Suba
 
 | Module | Lines now | Gains |
 |---|---|---|
-| `src/agent/subagents.rs` | 832 | Nothing net: launch moves out, restarting is a new module |
-| `src/agent/agent_loop.rs` | 980 | Nothing net: the refusal check changes |
+| `src/agent/subagents.rs` | 845 | Nothing net: launch moves out, restarting is a new module |
+| `src/agent/agent_loop.rs` | 990 | Nothing net: the refusal check changes |
 | `src/agent/agent_loop/root_subagents.rs` | 584 | Delivery and restart after import |
 | `src/agent/types/delegation.rs`, `session_deciders.rs` | – | Assignments, Delegated Message |
-| `src/ui/store/composer.rs` | 174 | Drafts per Session |
+| `src/ui/store/composer.rs` | 226 | Drafts per Session |
 | `src/ui/store/screen.rs` | 218 | List focus |
 | `src/ui/views/agent_rows.rs` | 450 | Nothing net: columns go in a new file |
 | `src/ui/realm/layout.rs` | 396 | Composer and working line in a Subagent's view |
@@ -206,9 +231,11 @@ to the action are refused.
 
 ### From the UI
 
-No new request. The Composer sends `SubmitComposer` addressed to the Subagent's Session. A Session-wide
-command sent this way is applied to main. New Rejections: the limit is reached, and the Agent
-Definition is missing.
+No new request. The Composer sends `SubmitComposer`, or `SubmitShell` for a Shell Draft, addressed to the
+Subagent's Session. The UI sends
+Session-wide commands, such as `/clear`, `/model`, `/auto` and `/yolo`, to main even when they are typed
+in a Subagent's view; the Agent does not redirect them. New Rejections: the limit is reached, and the
+Agent Definition is missing.
 
 ### Config
 
@@ -217,11 +244,12 @@ Definition is missing.
 ## Data Model
 
 - **Subagent log:** optional model and reasoning effort, the Assignment number (default 0), usage when
-  the Assignment began, and an event that opens an Assignment. A User Turn can carry a message ID.
+  the Assignment began, and an event that opens an Assignment.
 - **Delegated Result:** the Assignment number (default 0). Import dedupes on Subagent and number, and
   absorbs only the usage since that Assignment began.
-- **Delegated Message:** ID, Subagent, name, color, label, whether it is a message (with text) or a
-  stop, and its delivery state: sending, delivered or not delivered.
+- **Delegated Message:** ID (the Request ID), Subagent, name, color, label, whether it is a message (with
+  text), a User Shell Call (with its command) or a stop, and its delivery state: sending, delivered or
+  not delivered.
 - **Compatibility:** no migration. A Subagent saved before this change has no model, so it uses main's
   current one.
 
@@ -236,13 +264,16 @@ Definition is missing.
 - An older Miso cannot open a Session that contains the new entries.
 - Every completed or failed result costs a main model call, even in a long exchange between the user
   and a Subagent. Chosen so that main always reacts.
+- A `!cmd` to an idle Subagent costs a Subagent model call and a main model call. Chosen so that everything
+  the user sends follows one rule.
 - 128 Subagents can hit provider rate limits, raise cost quickly, or edit the same files at once. The
   setting is the only guard.
 
 ## Documents to Update with the Code
 
-- A new ADR: Subagents are lasting Sessions with one loop per Assignment.
-- `src/agent/CONTEXT.md`, `src/ui/CONTEXT.md`, `docs/usage.md`, the tool list in ADR-0007, and the
+- ADR-0018: Subagents are lasting Sessions with one loop per Assignment. It amends ADR-0016's note on what
+  a review of a Subagent's call sees.
+- `src/agent/CONTEXT.md`, `src/ui/CONTEXT.md`, `docs/usage.md`, the tool lists in ADR-0007 and ADR-0016, and the
   miso-development skill references.
 
 ## Open Questions
