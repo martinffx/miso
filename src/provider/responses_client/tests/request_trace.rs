@@ -60,6 +60,10 @@ async fn logged_at(level: Level) -> String {
         .with_writer(move || writer.clone())
         .finish();
     let _subscriber = tracing::subscriber::set_default(subscriber);
+    // With a single dispatcher, tracing caches a new callsite's interest from whichever thread hits
+    // it first, so a parallel test without a subscriber would turn this one's logs off. A second
+    // live dispatcher makes it ask every dispatcher instead.
+    let _second_dispatcher = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
     let client = reqwest_middleware::ClientBuilder::new(reqwest::Client::new()).build();
     send_request(&client, policy, Uuid::new_v4(), &request)
