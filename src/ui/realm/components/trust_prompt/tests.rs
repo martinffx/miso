@@ -4,7 +4,7 @@ use crate::config::{ConfigState, TrustKey};
 use crate::protocol::SandboxBackend;
 use crate::ui::realm::components::prompt::{system_clock, test_support};
 use crate::ui::store::test_support::{ActionReceiver, LiveFixture, running_tool_turn};
-use crate::ui::store::ui::trust_open;
+use crate::ui::store::ui::{trust_awaited, trust_open};
 use std::collections::BTreeMap;
 use tuirealm::event::{Key, KeyModifiers};
 
@@ -132,7 +132,7 @@ fn an_undecided_folder_asks_with_its_path_and_two_options() {
 }
 
 #[test]
-fn enter_saves_trust_and_a_session_with_no_turns_starts_afresh() {
+fn enter_saves_trust_and_a_session_with_no_turns_waits_for_the_published_config() {
     let mut rig = rig(Setup::default());
 
     rig.tap(Key::Enter);
@@ -141,13 +141,15 @@ fn enter_saves_trust_and_a_session_with_no_turns_starts_afresh() {
     assert!(
         matches!(
             sent.as_slice(),
-            [saved, Action::SubmitComposer { text, .. }]
-                if format!("{saved:?}") == format!("{:?}", setting(DirectoryTrust::Trusted))
-                    && text == "/clear"
+            [saved] if format!("{saved:?}") == format!("{:?}", setting(DirectoryTrust::Trusted))
         ),
-        "{sent:?}"
+        "no /clear before the save is published: {sent:?}"
     );
-    assert!(!rig.ui.borrow().select(trust_open));
+    let key = TrustKey::new(Path::new(ROOT)).unwrap();
+    assert_eq!(
+        rig.ui.borrow().select(trust_awaited),
+        Some((key, DirectoryTrust::Trusted))
+    );
 }
 
 #[test]

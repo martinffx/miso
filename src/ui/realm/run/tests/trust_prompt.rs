@@ -144,8 +144,26 @@ fn the_banner_explains_an_untrustable_root_only_while_a_sandbox_is_active() {
     }
 }
 
+/// The root Session as the Agent publishes it once the save finished: its config holds `projects`.
+fn publish_trust(harness: &mut UiHarness, trust: DirectoryTrust) {
+    let mut config = ConfigState::for_test_on(
+        crate::config::Config::on_openai().model,
+        Default::default(),
+        Path::new("/cfg/miso.toml"),
+    );
+    let mut saved = (*config.saved).clone();
+    saved
+        .projects
+        .insert(TrustKey::new(Path::new(ROOT)).unwrap(), trust);
+    config.saved = Arc::new(saved);
+    let config = Arc::new(config);
+    harness
+        .model
+        .update_published(|root| root.live_mut().set_config(config));
+}
+
 #[test]
-fn an_answer_in_a_session_with_no_turns_saves_it_and_starts_a_fresh_session() {
+fn an_answer_in_a_session_with_no_turns_starts_the_fresh_session_once_the_save_is_published() {
     let mut harness = harness(seatbelt());
     assert_eq!(harness.focus(), Some(Id::Trust));
     let frame = harness.frame();
@@ -155,12 +173,8 @@ fn an_answer_in_a_session_with_no_turns_saves_it_and_starts_a_fresh_session() {
     harness.key(tuirealm::event::Key::Enter);
 
     let sent = harness.commands();
-    let [
-        Action::SetSetting(setting),
-        Action::SubmitComposer { text, .. },
-    ] = sent.as_slice()
-    else {
-        panic!("expected the Setting then /clear, got {sent:?}");
+    let [Action::SetSetting(setting)] = sent.as_slice() else {
+        panic!("expected only the Setting, got {sent:?}");
     };
     assert_eq!(
         *setting,
@@ -169,9 +183,39 @@ fn an_answer_in_a_session_with_no_turns_saves_it_and_starts_a_fresh_session() {
             DirectoryTrust::Trusted
         )
     );
+    // The save is not published yet: a fresh root now would read the old config.
+    harness.frame();
+    assert!(harness.commands().is_empty(), "/clear waits for the save");
+    assert_eq!(harness.model.screen().prompt, Some(PromptKind::Trust));
+
+    publish_trust(&mut harness, DirectoryTrust::Trusted);
+    harness.frame();
+
+    let sent = harness.commands();
+    let [Action::SubmitComposer { text, .. }] = sent.as_slice() else {
+        panic!("expected /clear, got {sent:?}");
+    };
     assert_eq!(text, "/clear");
     assert_eq!(harness.model.screen().prompt, None);
     assert_eq!(harness.focus(), Some(Id::Composer));
+
+    // Idempotent: a later frame does not clear again.
+    harness.frame();
+    assert!(harness.commands().is_empty());
+}
+
+#[test]
+fn closing_the_prompt_while_the_save_is_unpublished_cancels_the_fresh_session() {
+    let mut harness = harness(seatbelt());
+    harness.frame();
+    harness.key(tuirealm::event::Key::Enter);
+    harness.commands();
+
+    harness.key(tuirealm::event::Key::Esc);
+    publish_trust(&mut harness, DirectoryTrust::Trusted);
+    harness.frame();
+
+    assert!(harness.commands().is_empty());
 }
 
 #[test]

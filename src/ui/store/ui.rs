@@ -4,7 +4,7 @@
 //! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
 use crate::agent::protocol::ProviderStatus;
-use crate::config::SpinnerVerbs;
+use crate::config::{DirectoryTrust, SpinnerVerbs, TrustKey};
 use crate::keymap::{Chord, KeyAction, Keymap};
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
@@ -139,6 +139,9 @@ pub(crate) struct UiState {
     pub trust_open: bool,
     /// How many times the Trust Prompt was opened from closed: the prompt resets when this moves.
     pub trust_opens: u64,
+    /// An answer sent from a Session with no turns, whose fresh Session waits until the published
+    /// config shows it, so the new root reads the decision.
+    pub trust_awaited: Option<(TrustKey, DirectoryTrust)>,
     /// What was asked of the pickers.
     pub picker: PickerRequests,
     /// The user's key bindings, set once at startup.
@@ -171,6 +174,7 @@ impl Default for UiState {
             permissions_opens: 0,
             trust_open: false,
             trust_opens: 0,
+            trust_awaited: None,
             picker: PickerRequests::default(),
             keymap: Arc::new(Keymap::default()),
             key_hints: KeyHints::default(),
@@ -228,6 +232,9 @@ pub(crate) enum UiAction {
     OpenTrust,
     /// The Trust Prompt closed.
     CloseTrust,
+    /// A Trust Prompt answer was sent from a Session with no turns: a fresh Session follows once
+    /// the published config shows it.
+    AwaitTrust(TrustKey, DirectoryTrust),
     /// A picker is asked for.
     OpenPicker(PickerRequest),
     /// The picker is closed, or no picker is wanted.
@@ -281,10 +288,16 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
         UiAction::OpenTrust => UiState {
             trust_opens: state.trust_opens + u64::from(!state.trust_open),
             trust_open: true,
+            trust_awaited: None,
             ..state
         },
         UiAction::CloseTrust => UiState {
             trust_open: false,
+            trust_awaited: None,
+            ..state
+        },
+        UiAction::AwaitTrust(key, trust) => UiState {
+            trust_awaited: Some((key, trust)),
             ..state
         },
         UiAction::OpenPicker(request) => UiState {
@@ -459,6 +472,11 @@ pub(crate) fn permissions_opens(state: &UiState) -> u64 {
 /// Selector: whether the Trust Prompt is open.
 pub(crate) fn trust_open(state: &UiState) -> bool {
     state.trust_open
+}
+
+/// Selector: the Trust Prompt answer whose fresh Session awaits the published config.
+pub(crate) fn trust_awaited(state: &UiState) -> Option<(TrustKey, DirectoryTrust)> {
+    state.trust_awaited.clone()
 }
 
 /// Selector: how many times the Trust Prompt was opened from closed.
