@@ -7,11 +7,12 @@
 //! a fresh Session, as `/clear` does, once the save is published, so it applies at once.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::prompt::{
     BodyLine, Clock, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState,
 };
-use crate::config::{DirectoryTrust, Projects, Setting, TrustStanding};
+use crate::config::{DirectoryTrust, Projects, Setting, SettingKey, TrustStanding};
 use crate::protocol::SandboxStatus;
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
@@ -52,6 +53,9 @@ pub(crate) fn asks_at_startup(standing: &TrustStanding, sandbox: &SandboxStatus)
     matches!(standing, TrustStanding::Undecided(_)) && sandbox_active(sandbox)
 }
 
+/// A failed save, as the Session publishes it.
+type SaveError = Arc<(SettingKey, String)>;
+
 pub(crate) struct TrustPrompt {
     panel: PromptPanel<()>,
     agent: Shared<AgentStore>,
@@ -64,8 +68,10 @@ pub(crate) struct TrustPrompt {
     opens_seen: u64,
     /// The answer was saved while the Session has turns, so it applies from the next Session.
     saved: bool,
-    /// What the tab was last built from, so an unchanged standing rebuilds nothing.
-    shown: Option<(TrustStanding, bool)>,
+    /// The save error published when the answer was sent; only a different one is this save's.
+    answered_over: Option<Option<SaveError>>,
+    /// What the tab was last built from, so an unchanged view rebuilds nothing.
+    shown: Option<(TrustStanding, bool, Option<String>)>,
 }
 
 impl TrustPrompt {
@@ -88,8 +94,25 @@ impl TrustPrompt {
             sandbox_active: sandbox_active(sandbox),
             opens_seen: 0,
             saved: false,
+            answered_over: None,
             shown: None,
         }
+    }
+
+    fn save_error(&self) -> Option<SaveError> {
+        self.agent
+            .borrow()
+            .select(|session| session.live().config().cloned())
+            .flatten()
+            .and_then(|config| config.save_error.clone())
+    }
+
+    /// The message of a failed save of this prompt's key, published since the answer was sent.
+    fn failure(&self) -> Option<String> {
+        let before = self.answered_over.as_ref()?;
+        let error = self.save_error()?;
+        let fresh = before.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &error));
+        (fresh && error.0 == SettingKey::ProjectTrust).then(|| error.1.clone())
     }
 
     fn standing(&self) -> TrustStanding {
@@ -104,18 +127,19 @@ impl TrustPrompt {
         if opens != self.opens_seen {
             self.opens_seen = opens;
             self.saved = false;
+            self.answered_over = None;
             self.shown = None;
             self.panel.clear();
         }
         let standing = self.standing();
-        let view = (standing, self.saved);
+        let view = (standing, self.saved, self.failure());
         if self.shown.as_ref() != Some(&view) {
-            self.rebuild(&view.0);
+            self.rebuild(&view.0, view.2.as_deref());
             self.shown = Some(view);
         }
     }
 
-    fn rebuild(&mut self, standing: &TrustStanding) {
+    fn rebuild(&mut self, standing: &TrustStanding, failure: Option<&str>) {
         let path = self.root.display().to_string();
         let (mut body, required_lines, options, footer) = match standing {
             TrustStanding::Untrustable => (
@@ -154,7 +178,10 @@ impl TrustPrompt {
         let tab = PromptTab {
             key: (),
             label: "Folder".into(),
-            banner: self.saved.then(|| SAVED.to_owned()),
+            banner: match failure {
+                Some(message) => Some(format!("Not saved: {message}")),
+                None => self.saved.then(|| SAVED.to_owned()),
+            },
             body,
             required_lines,
             options,
@@ -188,6 +215,7 @@ impl TrustPrompt {
         } else {
             DirectoryTrust::Untrusted
         };
+        let before = self.save_error();
         if !self
             .agent
             .borrow_mut()
@@ -195,6 +223,7 @@ impl TrustPrompt {
         {
             return;
         }
+        self.answered_over = Some(before);
         let fresh = {
             let agent = self.agent.borrow();
             composer_free(agent.state())

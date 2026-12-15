@@ -192,7 +192,7 @@ The workspace `.git`, its git directory, the git common dir and `.miso/`: read-o
 _Avoid_: Blocked path, deny list.
 
 **Directory Trust**:
-The user's decision, saved per Workspace Root, on whether its Sandbox may write. A Trusted root gets the workspace-write Sandbox; an Untrusted or undecided one gets a read-only Sandbox, so any write takes an Unsandboxed Request. HOME and its ancestors are never trusted. It governs only the Sandbox, not which project config loads.
+The user's saved decision, per Workspace Root, on whether its Sandbox may write. A Trusted root gets the workspace-write Sandbox; an Untrusted or undecided one gets a read-only Sandbox.
 _Avoid_: Permission, workspace trust, allow-list.
 
 **Unsandboxed Request**:

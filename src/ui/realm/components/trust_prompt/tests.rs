@@ -1,11 +1,12 @@
 use super::*;
 use crate::agent::protocol::Action;
-use crate::config::{ConfigState, TrustKey};
+use crate::config::{ConfigState, SettingKey, TrustKey};
 use crate::protocol::SandboxBackend;
 use crate::ui::realm::components::prompt::{system_clock, test_support};
 use crate::ui::store::test_support::{ActionReceiver, LiveFixture, running_tool_turn};
 use crate::ui::store::ui::{trust_awaited, trust_open};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use tuirealm::event::{Key, KeyModifiers};
 
 const ROOT: &str = "/work/proj";
@@ -96,6 +97,24 @@ impl Rig {
             modifiers: KeyModifiers::NONE,
         });
         self.draw();
+    }
+
+    /// The Session publishes a config whose last save failed for `key`.
+    fn publish_save_error(&mut self, key: SettingKey, message: &str) {
+        let mut config = (*self
+            .prompt
+            .agent
+            .borrow()
+            .select(|session| session.live().config().cloned())
+            .flatten()
+            .unwrap())
+        .clone();
+        config.save_error = Some(Arc::new((key, message.into())));
+        self._fixture
+            .live_change(crate::agent::types::LiveChange::Config(Arc::new(config)));
+        let mut agent = self.prompt.agent.borrow_mut();
+        agent.drain_inbound();
+        agent.pin_root();
     }
 
     fn sent(&mut self) -> Vec<Action> {
@@ -292,4 +311,40 @@ fn it_asks_at_startup_only_for_an_undecided_folder_with_an_active_sandbox() {
             "{standing:?} {sandbox:?}"
         );
     }
+}
+
+#[test]
+fn a_failed_save_replaces_the_saved_line_in_a_session_with_turns() {
+    let mut rig = rig(Setup {
+        turns: true,
+        ..Setup::default()
+    });
+    // An error from before the answer is not this save's.
+    rig.publish_save_error(SettingKey::ProjectTrust, "old failure");
+    rig.tap(Key::Enter);
+    let screen = rig.draw();
+    assert!(shows(&screen, "Saved. It applies"), "{screen:#?}");
+    assert!(!shows(&screen, "old failure"), "{screen:#?}");
+
+    rig.publish_save_error(SettingKey::Theme, "other key");
+    assert!(!shows(&rig.draw(), "Not saved"));
+
+    rig.publish_save_error(SettingKey::ProjectTrust, "Permission denied");
+    let screen = rig.draw();
+    assert!(
+        shows(&screen, "Not saved: Permission denied"),
+        "{screen:#?}"
+    );
+    assert!(!shows(&screen, "Saved. It applies"), "{screen:#?}");
+}
+
+#[test]
+fn a_failed_save_shows_while_a_session_with_no_turns_awaits_the_publish() {
+    let mut rig = rig(Setup::default());
+    rig.publish_save_error(SettingKey::ProjectTrust, "old failure");
+    rig.tap(Key::Enter);
+    assert!(!shows(&rig.draw(), "old failure"));
+
+    rig.publish_save_error(SettingKey::ProjectTrust, "Disk full");
+    assert!(shows(&rig.draw(), "Not saved: Disk full"));
 }
