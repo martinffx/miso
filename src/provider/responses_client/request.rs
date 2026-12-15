@@ -267,6 +267,13 @@ pub(crate) async fn send_request(
     request: &ResponsesRequest,
 ) -> Result<Response, ProviderError> {
     let backend_headers = (policy.request_headers)(session_id)?;
+    // The body only, built only when asked for: the headers hold the credentials.
+    if tracing::enabled!(tracing::Level::TRACE) {
+        tracing::trace!(
+            body = %serde_json::to_string(request).unwrap_or_default(),
+            "provider request"
+        );
+    }
     let mut request_builder = client
         .post(policy.responses_url)
         .header(ACCEPT, "text/event-stream")

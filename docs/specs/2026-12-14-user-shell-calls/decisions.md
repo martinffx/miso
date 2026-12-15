@@ -55,3 +55,9 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Answer:** `ToolProgress` gains `started_at`. The loop publishes it when the scheduler starts a shell call (the model's or the user's), with no output, so a silent command still has a timer. Output updates carry it over, and the Session's fold of the settled item removes the progress here and in every Replica. The shell also counts every line it writes, because the capped Live Output cannot say how many were dropped. A provider error clears only the model's progress, so a running `!cmd` keeps its output and timer (miso-v778.14).
 - **Why:** The UI shows the last 3 lines, a count of the earlier ones and a ticking timer while a shell runs.
 - **Source:** user feedback on PR #116
+
+## The provider request body is logged at trace level
+
+- **Answer:** `send_request` logs the serialized Responses request body with `tracing::trace!`, built only when trace is enabled. It never logs headers, because they hold the credentials.
+- **Why:** After the `!bd ready` test the model's input could not be seen, so we could not tell whether it got the output. The body holds the conversation, and goes only to the local Miso log file.
+- **Source:** user feedback on PR #116
