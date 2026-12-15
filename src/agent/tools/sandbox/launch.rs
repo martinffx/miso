@@ -74,22 +74,39 @@ impl ShellSandbox {
     }
 }
 
+/// A call's private temp dir (macOS, untrusted root): held until the child exits, then removed.
+pub(crate) type Scratch = Option<tempfile::TempDir>;
+
+/// A fresh 0700 dir under the canonical system temp dir, so its path is canonical too.
+fn private_temp_dir() -> io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::Builder::new()
+        .prefix("miso-tmp")
+        .tempdir_in(std::env::temp_dir().canonicalize()?)?;
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+    Ok(dir)
+}
+
 impl Run {
     /// The command for `cmd` under `shell`. Unsandboxed keeps the full Client Environment
     /// (ADR-0001); Sandboxed goes through the backend with credentials scrubbed. A Sandboxed run
     /// that cannot be built is an error, never an unsandboxed command.
+    ///
+    /// In an untrusted root a Sandboxed call writes only a private temp dir, and TMPDIR names it:
+    /// a fresh 0700 dir under the system temp dir, bound or allowed by the backend, and returned
+    /// as the `Scratch` that the caller keeps until the child has exited; dropping it removes it. (TMPPREFIX points zsh's here-documents at it too.)
     pub(crate) fn command(
         self,
         sandbox: &ShellSandbox,
         shell: &Path,
         env: &ClientEnv,
         cmd: &str,
-    ) -> io::Result<Command> {
+    ) -> io::Result<(Command, Scratch)> {
         match self {
             Self::Unsandboxed => {
                 let mut command = Command::new(shell);
                 command.arg("-c").arg(cmd).env_clear().envs(env.iter());
-                Ok(command)
+                Ok((command, None))
             }
             Self::Sandboxed => {
                 let ShellSandbox::Active {
@@ -101,9 +118,16 @@ impl Run {
                     return Err(io::Error::other("no sandbox is active"));
                 };
                 let (shell, cmd) = (shell.as_os_str(), cmd.as_ref());
+                if matches!(availability, Availability::Unavailable(_)) {
+                    return Err(io::Error::other("the sandbox backend is unavailable"));
+                }
+                let scratch = (policy.trust() == DirectoryTrust::Untrusted)
+                    .then(private_temp_dir)
+                    .transpose()?;
+                let tmpdir = scratch.as_ref().map(tempfile::TempDir::path);
                 let argv = match availability {
-                    Availability::Seatbelt => {
-                        seatbelt::argv(policy, shell, cmd).map_err(|NonUtf8Path(path)| {
+                    Availability::Seatbelt => seatbelt::argv(policy, tmpdir, shell, cmd).map_err(
+                        |NonUtf8Path(path)| {
                             io::Error::new(
                                 io::ErrorKind::InvalidInput,
                                 format!(
@@ -111,19 +135,25 @@ impl Run {
                                     path.display()
                                 ),
                             )
-                        })?
+                        },
+                    )?,
+                    Availability::Bubblewrap(program) => {
+                        bwrap::argv(policy, tmpdir, program, shell, cmd)
                     }
-                    Availability::Bubblewrap(program) => bwrap::argv(policy, program, shell, cmd),
-                    Availability::Unavailable(_) => {
-                        return Err(io::Error::other("the sandbox backend is unavailable"));
-                    }
+                    Availability::Unavailable(_) => unreachable!("rejected above"),
                 };
                 let mut command = Command::new(argv.program);
                 command
                     .args(argv.args)
                     .env_clear()
                     .envs(scrub_env(env).iter());
-                Ok(command)
+                if let Some(tmpdir) = tmpdir {
+                    // zsh makes here-document files under TMPPREFIX, not TMPDIR, so it needs
+                    // the private dir too. (macOS's bash 3.2 always uses /tmp and cannot.)
+                    command.env("TMPPREFIX", tmpdir.join("zsh"));
+                    command.env("TMPDIR", tmpdir);
+                }
+                Ok((command, scratch))
             }
         }
     }

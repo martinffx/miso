@@ -515,7 +515,7 @@ async fn an_untrusted_root_is_read_only_everywhere() {
         ("echo x > inside".to_owned(), rig.root.join("inside")),
         (format!("echo x > {tmp_file}"), PathBuf::from(&tmp_file)),
         (
-            "echo x > \"$TMPDIR/file\"".to_owned(),
+            "echo x > \"$HOME/tmpdir/file\"".to_owned(),
             rig.home.join("tmpdir/file"),
         ),
         (
@@ -557,4 +557,113 @@ async fn an_untrusted_git_root_needs_no_protected_path_mounts() {
     let (code, _, err) = rig.run("true").await;
     assert_eq!(code, 0, "{err}");
     assert!(!rig.root.join(".git").exists() && !rig.root.join(".miso").exists());
+}
+
+/// A shell whose here-documents honour the private temp dir: macOS's bash 3.2 (`/bin/sh`)
+/// always writes them under /tmp, zsh follows TMPPREFIX, which the launcher sets.
+const HEREDOC_SHELL: &str = if cfg!(target_os = "macos") {
+    "/bin/zsh"
+} else {
+    "/bin/sh"
+};
+
+#[tokio::test]
+async fn an_untrusted_call_writes_only_its_private_temp_dir() {
+    if !enabled() {
+        return;
+    }
+    let rig = Rig::with_trust(
+        None,
+        &[("TMPDIR", "$HOME/tmpdir")],
+        DirectoryTrust::Untrusted,
+    );
+    std::fs::create_dir(rig.home.join("tmpdir")).unwrap();
+    let (code, out, err) = rig
+        .run(&format!(
+            "{HEREDOC_SHELL} -c 'cat <<EOF > \"$TMPDIR/x\"\nhello\nEOF\ncat \"$TMPDIR/x\"; echo \"$TMPDIR\"'"
+        ))
+        .await;
+    assert_eq!(code, 0, "{err}");
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("hello"), "{out:?}");
+    let tmpdir = PathBuf::from(lines.next().unwrap());
+    assert!(!tmpdir.starts_with(&rig.home), "{}", tmpdir.display());
+    assert!(!rig.home.join("tmpdir/x").exists());
+    // The shared /tmp and the root stay read-only.
+    let shared = format!("/tmp/miso-private-{}", std::process::id());
+    for write in [format!("echo x > {shared}"), "echo x > inside".to_owned()] {
+        let (code, _, _) = rig.run(&write).await;
+        assert_ne!(code, 0, "{write}");
+    }
+    assert!(!std::path::Path::new(&shared).exists() && !rig.root.join("inside").exists());
+    // On macOS the dir is removed once the call ends.
+    if cfg!(target_os = "macos") {
+        assert!(!tmpdir.exists(), "{} was left behind", tmpdir.display());
+    }
+}
+
+#[tokio::test]
+async fn two_untrusted_calls_do_not_share_a_temp_dir() {
+    if !enabled() {
+        return;
+    }
+    let rig = Rig::with_trust(None, &[], DirectoryTrust::Untrusted);
+    let (code, out, err) = rig.run("echo x > \"$TMPDIR/x\"; echo \"$TMPDIR\"").await;
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = rig
+        .run(&format!(
+            "test ! -e {}/x && test ! -e \"$TMPDIR/x\"",
+            out.trim()
+        ))
+        .await;
+    assert_eq!(code, 0, "the first call's file was still there: {err}");
+}
+
+#[tokio::test]
+async fn an_untrusted_call_has_no_network_even_to_localhost() {
+    if !enabled() {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let rig = Rig::with_trust(None, &[], DirectoryTrust::Untrusted);
+    let connect = format!(
+        "python3 -c \"import socket; socket.create_connection(('127.0.0.1', {port}), timeout=3)\""
+    );
+    let (code, _, _) = rig.run(&connect).await;
+    assert_ne!(code, 0);
+}
+
+#[tokio::test]
+async fn git_init_in_an_ancestor_under_a_write_root_fails_sandboxed() {
+    if !enabled() {
+        return;
+    }
+    let holder = tempfile::Builder::new()
+        .prefix("mg")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let ancestor = holder.path().canonicalize().unwrap().join("a");
+    let root = ancestor.join("b");
+    std::fs::create_dir_all(&root).unwrap();
+    let rig = Rig::new(Some(root), &[]);
+    let (code, _, _) = rig
+        .run(&format!("git init -q {}", ancestor.display()))
+        .await;
+    assert_ne!(code, 0);
+    assert!(
+        !ancestor.join(".git/HEAD").exists(),
+        "a repository was created"
+    );
+    let (code, _, _) = rig
+        .run(&format!(
+            "mkdir -p {0}/.git/hooks && echo h > {0}/.git/hooks/h",
+            ancestor.display()
+        ))
+        .await;
+    assert_ne!(code, 0);
+    assert!(!ancestor.join(".git/hooks/h").exists());
+    // Whatever mount point is left behind is an empty dir, which no git lookup treats as a repo.
+    let (code, _, err) = rig.run("echo x > inside").await;
+    assert_eq!(code, 0, "{err}");
 }

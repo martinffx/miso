@@ -5,9 +5,16 @@ use super::policy::{SandboxPolicy, SecretKind};
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-/// `program` (the `bwrap` the probe resolved) with the policy's binds, masks and namespaces around
+/// `scratch` is an untrusted call's private temp dir (canonical, made by the caller): its one
+/// write bind. `program` (the `bwrap` the probe resolved) with the policy's binds, masks and namespaces around
 /// `shell -c cmd`.
-pub(crate) fn argv(policy: &SandboxPolicy, program: &Path, shell: &OsStr, cmd: &OsStr) -> Argv {
+pub(crate) fn argv(
+    policy: &SandboxPolicy,
+    scratch: Option<&Path>,
+    program: &Path,
+    shell: &OsStr,
+    cmd: &OsStr,
+) -> Argv {
     let mut args: Vec<OsString> = Vec::new();
     let mut push = |parts: &[&OsStr]| args.extend(parts.iter().map(|part| (*part).to_owned()));
 
@@ -18,6 +25,11 @@ pub(crate) fn argv(policy: &SandboxPolicy, program: &Path, shell: &OsStr, cmd: &
     // Roots and files may not exist yet, so `--bind-try`.
     for path in policy.write_roots().iter().chain(policy.write_files()) {
         push(&["--bind-try".as_ref(), path.as_os_str(), path.as_os_str()]);
+    }
+
+    // An untrusted call writes only its private temp dir; the caller sets TMPDIR to it.
+    if let Some(dir) = scratch {
+        push(&["--bind".as_ref(), dir.as_os_str(), dir.as_os_str()]);
     }
 
     // The root and every ancestor of it or of a Protected Path under a write root become mount

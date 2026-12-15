@@ -59,7 +59,8 @@ impl SandboxPolicy {
     /// tag paths, and the Workspace Root's `.git` to find its Protected Paths; never the process
     /// environment. An Untrusted root gets a read-only policy: no write roots, write files,
     /// socket roots or Protected Paths (with nothing writable there is nothing to protect), but
-    /// the secrets and the runtime dir stay masked.
+    /// the secrets and the runtime dir stay masked. Each backend adds a private temp dir per call
+    /// and drops the network (see `Run::command`).
     pub(crate) fn new(
         workspace_root: &Path,
         env: &ClientEnv,
@@ -104,12 +105,10 @@ impl SandboxPolicy {
 
         let runtime_dir = env_path(env, "XDG_RUNTIME_DIR").and_then(|dir| dir.canonicalize().ok());
         let (write_roots, write_files, socket_roots, protected) = match trust {
-            DirectoryTrust::Trusted => (
-                write_roots,
-                write_files,
-                socket_roots,
-                ProtectedPaths::of(&root),
-            ),
+            DirectoryTrust::Trusted => {
+                let protected = ProtectedPaths::of(&root, &write_roots);
+                (write_roots, write_files, socket_roots, protected)
+            }
             DirectoryTrust::Untrusted => Default::default(),
         };
 
@@ -152,6 +151,13 @@ impl SandboxPolicy {
             runtime_dir: runtime_dir.map(PathBuf::from),
             protected: ProtectedPaths::default(),
         }
+    }
+
+    /// `self` as an Untrusted policy (the fields are whatever `for_test` was given).
+    #[cfg(test)]
+    pub(crate) fn untrusted_for_test(mut self) -> Self {
+        self.trust = DirectoryTrust::Untrusted;
+        self
     }
 
     /// `self` with explicit Protected Paths.
@@ -211,7 +217,9 @@ impl SandboxPolicy {
 
 /// The paths a sandboxed call and the file tools must not write under a Workspace Root: its
 /// `.git` (and, for a worktree or submodule, the `gitdir:` target and the git common dir) and
-/// `.miso`.
+/// `.miso`, plus a missing `.git` in each ancestor of the root that lies under a write root, so
+/// a sandboxed `git init <ancestor>` can't plant a `core.fsmonitor` that Miso's own git probe
+/// would run from the root.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ProtectedPaths {
     present: Vec<PathBuf>,
@@ -220,9 +228,19 @@ pub(crate) struct ProtectedPaths {
 
 impl ProtectedPaths {
     /// The Protected Paths of the canonical Workspace Root `root`, read from the filesystem
-    /// now. A `.git` or `.miso` that does not exist is an absent dir.
-    pub(crate) fn of(root: &Path) -> Self {
+    /// now. A `.git` or `.miso` that does not exist is an absent dir. `write_roots` are the
+    /// policy's: an ancestor of `root` strictly under one, with no `.git`, gets an absent `.git`.
+    pub(crate) fn of(root: &Path, write_roots: &[PathBuf]) -> Self {
         let mut paths = Self::default();
+        for ancestor in root.ancestors().skip(1) {
+            let writable = write_roots
+                .iter()
+                .any(|write_root| ancestor != write_root && ancestor.starts_with(write_root));
+            let git = ancestor.join(".git");
+            if writable && std::fs::symlink_metadata(&git).is_err() {
+                paths.absent_dirs.push(git);
+            }
+        }
         let git = root.join(".git");
         if std::fs::symlink_metadata(&git).is_err() {
             paths.absent_dirs.push(git);

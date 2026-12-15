@@ -110,3 +110,12 @@ _Superseded by the user's Protected Paths decision below: every git write needs 
 - **Why:** each was reproduced or reasoned in review round 1; B3 and B4 needed the user.
 - **Source:** Finish review round 1 (user for B3, B4)
 - **Note:** on Linux the empty read-only `.git/` that B4 leaves behind must not count as a repo, so `has_git_ancestor` ignores an empty `.git` dir.
+
+## Finish review round 2: user decisions
+
+- **Answer:**
+  - An untrusted root gets a private, empty temp dir per Shell Call as its only write root (TMPDIR points at it, removed after the call); shared `/tmp` stays read-only, so here-docs work.
+  - An untrusted root gets no network on macOS, localhost included, matching Linux.
+  - The Trust Prompt keeps "Trust" as its default, as Codex does.
+  - A missing `.git` in each ancestor of the root that lies under a write root is protected too, so a sandboxed `git init /tmp` can't plant `core.fsmonitor` for Miso's git probe.
+- **Source:** user, Finish review round 2

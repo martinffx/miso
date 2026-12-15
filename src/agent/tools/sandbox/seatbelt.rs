@@ -5,6 +5,7 @@
 
 use super::Argv;
 use super::policy::{SandboxPolicy, SecretKind};
+use crate::config::DirectoryTrust;
 use std::ffi::OsStr;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -15,9 +16,11 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NonUtf8Path(pub(crate) PathBuf);
 
-/// `sandbox-exec -p <profile> shell -c cmd`.
+/// `sandbox-exec -p <profile> shell -c cmd`. `scratch` is the call's private temp dir, the one
+/// write root of an untrusted policy (canonical, made by the caller).
 pub(crate) fn argv(
     policy: &SandboxPolicy,
+    scratch: Option<&Path>,
     shell: &OsStr,
     cmd: &OsStr,
 ) -> Result<Argv, NonUtf8Path> {
@@ -25,7 +28,7 @@ pub(crate) fn argv(
         program: SANDBOX_EXEC.into(),
         args: vec![
             "-p".into(),
-            profile_for(policy)?.into(),
+            profile_for(policy, scratch)?.into(),
             shell.to_owned(),
             "-c".into(),
             cmd.to_owned(),
@@ -34,7 +37,7 @@ pub(crate) fn argv(
 }
 
 /// The SBPL profile for `policy`.
-fn profile_for(policy: &SandboxPolicy) -> Result<String, NonUtf8Path> {
+fn profile_for(policy: &SandboxPolicy, scratch: Option<&Path>) -> Result<String, NonUtf8Path> {
     let mut out = String::from(
         r#"(version 1)
 (deny default)
@@ -46,7 +49,8 @@ fn profile_for(policy: &SandboxPolicy) -> Result<String, NonUtf8Path> {
 (allow file-write*
   "#,
     );
-    let subpaths = filters("subpath", policy.write_roots())?;
+    let scratch: Vec<PathBuf> = scratch.map(Path::to_path_buf).into_iter().collect();
+    let subpaths = filters("subpath", &[policy.write_roots(), &scratch].concat())?;
     let literals = filters("literal", policy.write_files())?;
     out.push_str(&subpaths.join(" "));
     out.push_str("\n  ");
@@ -86,11 +90,14 @@ fn profile_for(policy: &SandboxPolicy) -> Result<String, NonUtf8Path> {
             quoted(&path)?
         );
     }
-    out.push_str(
-        r#"(allow network-bind network-inbound (local ip "localhost:*"))
+    // An untrusted root gets no network at all, localhost included, as on Linux.
+    if policy.trust() == DirectoryTrust::Trusted {
+        out.push_str(
+            r#"(allow network-bind network-inbound (local ip "localhost:*"))
 (allow network-outbound (remote ip "localhost:*"))
 "#,
-    );
+        );
+    }
 
     // One unix-socket filter per path: two subpaths in one filter only honour the first.
     for (rule, side) in [("network-bind", "local"), ("network-outbound", "remote")] {
