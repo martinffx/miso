@@ -293,6 +293,22 @@ such as `git add` or `git commit`) fails with its own error. The model then retr
 `unsandboxed` reason, which always stops on a prompt reading **Run unsandboxed** with
 that reason and never offers always allow. No rule or `/auto` approves it.
 
+#### Folder trust
+
+The write roots above apply only to a trusted folder. A folder with no saved decision
+is untrusted, and Miso asks "Trust this folder?" at startup when a sandbox is active.
+In an untrusted folder the sandbox is read-only for shell calls: nothing is writable,
+not the folder, `/tmp` or `TMPDIR`, and a write needs an `unsandboxed` request. Secrets
+stay hidden. This covers shell calls only: the `write` and `edit` tools prompt as before,
+and `.miso/` config still loads. Your home directory and its parents are never trusted:
+Miso does not ask, ignores a `trusted` entry for them, and the banner says so.
+
+Run `/trust` to see the question again. A change applies from the next Session (`/clear`
+or a restart); if the Session has no turns yet, Miso starts a fresh one so the answer
+applies at once. The decision is saved per folder in `miso.toml` (see
+[`[projects]`](#misotoml)). A linked worktree or a moved folder is a different path, so
+it asks again.
+
 Linux needs `bwrap` on PATH and unprivileged user namespaces; Ubuntu 24.04
 restricts them through AppArmor, so you may need to allow `bwrap` there. If the
 backend is missing or fails its check, shell calls run unsandboxed and the startup
@@ -508,12 +524,23 @@ leader = "ctrl+x"               # see Keybindings
 [sandbox]
 mode = "on"                     # on | prompt | off; applies on restart
 
+[projects."/home/me/code/app"]
+trust = "trusted"               # trusted | untrusted; written by the trust prompt and /trust
+
 [agents]
 max_concurrent = 4
 
 [tools.limits]
 read_output_bytes = 51200        # every limit is optional; see below
 ```
+
+**Projects.** `[projects."<absolute path>"] trust` records the Directory Trust decision
+for one folder (the canonical path of the Workspace Root). `trusted` gives the shell
+sandbox its write roots; `untrusted`, or no entry, makes it read-only (see
+[Folder trust](#folder-trust)). A hand-edited `trusted` for your home directory or a
+parent of it is ignored, and entries with a relative path or an unknown value are
+skipped. The Daemon reads the file when it starts a root, so hand edits apply after a
+Daemon restart (`/exit`, then start Miso again) and the next Session.
 
 **Removed keys.** `api_key`, `endpoint`, and `modes` are rejected with a message
 saying what replaced them. Miso rewrites your config file only when you save a

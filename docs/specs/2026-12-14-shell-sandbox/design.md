@@ -69,7 +69,7 @@
   - Unix sockets need separate rules from `ip`. Daemon tests bind in `$TMPDIR` and `/private/tmp` (short `sun_path`). Each path needs its own `(local unix-socket …)`/`(remote unix-socket …)`: two subpaths in one `unix-socket` filter only honoured the first. A fixed last rule denies `/private/tmp/com.apple.launchd.*` sockets (the ssh-agent listener on older macOS); on macOS 26 the listener is under `/private/var/run/com.apple.launchd.*`, outside every socket root, so `(deny default)` already blocks it. The Miso daemon socket (`~/.local/state/miso`) is outside every socket root.
   - `/dev`: the literals plus `(regex #"^/dev/fd/")` are enough. `file-ioctl` wasn't needed, but every check ran without a tty, as Shell Calls do (piped).
   - unexpected: setuid binaries (`ps`, `pkill`) can't exec. zsh prints `nice(5) failed` for `cmd &` (harmless). Background children outlive the sandboxed shell unless the process group is killed.
-  - template (`<H>` = canonical HOME, `<TMP>` = canonical TMPDIR, `<ROOT>`, `<PROT>` = a Protected Path (`<ROOT>/.git`, its gitdir target, the common dir, `<ROOT>/.miso`); secrets that don't exist are dropped):
+  - template (`<H>` = canonical HOME, `<TMP>` = canonical TMPDIR, `<ROOT>`, `<PROT>` = a Protected Path (`<ROOT>/.git`, its gitdir target, the common dir, `<ROOT>/.miso`); secrets that don't exist are dropped; `<A>` = an anchor: `<ROOT>` and every ancestor directory of a Protected Path or a secret; an untrusted policy has no write roots, no `<PROT>` and no write-file literals, so the `file-write*` allow keeps only the `/dev` entries):
 
     ```scheme
     (version 1)
@@ -90,6 +90,7 @@
       (regex #"^/dev/fd/"))
     (deny file-write*
       (regex #"^<PROT>(/.*)?$"))   ; one regex per Protected Path, regex-escaped
+    (deny file-write-unlink (require-all (literal "<A>") (vnode-type DIRECTORY))) ; one per anchor A
     (allow network-bind network-inbound (local ip "localhost:*"))
     (allow network-outbound (remote ip "localhost:*"))
     (allow network-bind
@@ -100,6 +101,8 @@
       (subpath "<H>/.ssh") (subpath "<H>/.aws") (subpath "<H>/.gnupg") (literal "<H>/.netrc")
       (subpath "<H>/.config/gh") (subpath "<H>/.kube") (subpath "<H>/.docker")
       (literal "<H>/Library/Application Support/miso/auth.json"))
+    (deny network-bind (local unix-socket (subpath "<S>")))      ; one pair per secret S
+    (deny network-outbound (remote unix-socket (subpath "<S>"))) ; (literal for a file)
     (deny network-outbound (remote unix-socket (regex #"^/private/tmp/com\.apple\.launchd\.")))
     ```
   - Miso's auth file on macOS is `dirs::data_local_dir()/miso/auth.json` = `~/Library/Application Support/miso/auth.json`, not `~/.config`.
@@ -134,14 +137,14 @@ New module `src/agent/tools/sandbox/`. It is a functional core plus one probe.
   - `(deny default)`, plus the spike's allow-list
   - `(allow file-write* (subpath …))` for the write roots, `/dev/null|stdout|stderr|tty|zero` and `/dev/fd/*`
   - `(deny file-write* (regex …))` after it, one regex-escaped `^path(/.*)?$` per Protected Path, so create, rename and write under them fail
-  - `(deny file-write-unlink (require-all (literal …) (vnode-type DIRECTORY)))` for the Workspace Root and each ancestor of a Protected Path, so the root can't be renamed away
+  - `(deny file-write-unlink (require-all (literal …) (vnode-type DIRECTORY)))` for the Workspace Root and each ancestor of a Protected Path or a secret, so neither the root nor `~/.config` can be renamed away
   - loopback only: `(allow network-bind network-inbound (local ip "localhost:*"))` and `(allow network-outbound (remote ip "localhost:*"))`
-  - `(deny file-read* file-write* …)` for the secrets, placed last
+  - `(deny file-read* file-write* …)` for the secrets, then a `network-bind` and `network-outbound` unix-socket deny per secret, then a fixed deny of `/private/tmp/com.apple.launchd.*` sockets
 
   Argv: `sandbox-exec -p <profile> $SHELL -c cmd`.
 - `bwrap.rs` (pure). Policy → `bwrap`:
   - `--ro-bind / / --dev /dev --proc /proc`
-  - `--bind r r` for each write root
+  - `--bind-try r r` for each write root and write file (they may not exist yet), then `--bind-try` on each anchor directory (the root and every ancestor of a Protected Path under a write root) so it can't be renamed
   - after the binds and before the masks: `--ro-bind-try p p` for each present Protected Path, and `--perms 555 --tmpfs p --remount-ro p` for a missing `.miso`
   - masks placed after the binds: `--tmpfs` for a secret dir, `--ro-bind /dev/null <file>` for a secret file, and `--tmpfs $XDG_RUNTIME_DIR`
   - `--new-session --unshare-net --unshare-pid --die-with-parent --chdir <root> -- $SHELL -c cmd`; loopback stays up
@@ -192,13 +195,16 @@ ADR-0017 during implementation: OS-native shell sandbox. It amends:
 - ADR-0004: rules apply only to gated calls, and never approve an Unsandboxed Request
 - ADR-0005: the guard is skipped for sandboxed calls in `on` mode
 
+## Directory Trust
+Added in review round 1 (B3). A Workspace Root with no saved decision, or an untrusted one, gets a read-only Sandbox; HOME and its ancestors are never trusted. The decision is saved as `[projects."<root>"] trust` and a change applies from the next Session. Design: [directory-trust.md](directory-trust.md).
+
 ## API Design
 - Shell tool input: optional `unsandboxed: string` (trimmed, non-empty, ≤500 chars), advertised only when a sandbox is active. The tool description lists the sandbox limits and says to retry with `unsandboxed` and a reason when blocked. A value that fails to parse, or one sent while no sandbox is active, is a tool input error.
 - Sandbox denials surface as the command's own stderr and exit code. Miso does not reinterpret them.
 - Daemon Protocol:
   - `justification` on `ShellApproval`
-  - `SandboxStatus { Active(Backend) | Unavailable(reason) | Off }` in `Catalogs`
-  - `MIN_SUPPORTED` bumped, so an old Client can't show an Unsandboxed Request as an ordinary prompt
+  - `SandboxStatus { On(Backend) | Prompt(Backend) | Unavailable(reason) | Off }` in `Catalogs`, with `Off` the serde default (the mode is in the variant)
+  - `MIN_SUPPORTED` stays `0.1.0` until the first release, which must cover `justification` and Directory Trust (decisions.md, T6). An old Client ignores `justification` but sees an empty offer, so it shows no always-allow and the Daemon refuses a Remember.
 
 ## Data Model
 - `miso.toml`: `[sandbox] mode = "on"|"prompt"|"off"`, default `on`. An unknown value warns and uses `on`. Editable in /config; the change applies on restart.

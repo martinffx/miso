@@ -156,7 +156,7 @@ A Shell Call the user ran from a Shell Draft, recorded as a Tool Item in its own
 _Avoid_: Bash command, bang command, user-approved shell call.
 
 **Approval Note**:
-Optional text the user attaches to an approval decision: trimmed, non-empty and at most 500 characters, parsed once at the UI boundary. The model reads it as `denied by user: <note>` when the call is denied, or as `User note: <note>` after the output of an approved call.
+Optional text the user attaches to an approval decision: trimmed, non-empty and within the user input limit (32,000 characters), parsed once at the UI boundary. The model reads it as `denied by user: <note>` when the call is denied, or as `User note: <note>` after the output of an approved call.
 _Avoid_: Comment, reason, feedback.
 
 **Approver**:
@@ -200,7 +200,7 @@ A Shell Call that asks, with a Justification, to run outside the Sandbox. Only t
 _Avoid_: Escalation (Auto Approval's term), sandbox escape, override.
 
 **Justification**:
-The model's reason for an Unsandboxed Request: one trimmed, non-empty line within the input limit, shown to the user at the Permission Prompt.
+The model's reason for an Unsandboxed Request: one trimmed, non-empty line of at most 500 characters, shown to the user at the Permission Prompt.
 _Avoid_: Approval Note (the user's), Review reason.
 
 **Prompt**:
