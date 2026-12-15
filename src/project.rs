@@ -319,9 +319,13 @@ fn git_output(cwd: &Path, args: &[&str]) -> Result<String, ProjectError> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// An empty `.git` dir is not a repo: the Linux sandbox leaves one behind as a read-only mount
+/// point in a root without git.
 fn has_git_ancestor(path: &Path) -> bool {
-    path.ancestors()
-        .any(|ancestor| ancestor.join(".git").exists())
+    path.ancestors().any(|ancestor| {
+        let git = ancestor.join(".git");
+        git.is_file() || std::fs::read_dir(&git).is_ok_and(|mut entries| entries.next().is_some())
+    })
 }
 
 fn project_key(name_source: &Path, identity_source: &Path) -> String {
@@ -532,8 +536,10 @@ mod tests {
         std::fs::create_dir_all(&plain).unwrap();
         std::fs::create_dir_all(repo.join("nested")).unwrap();
         std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(plain.join(".git")).unwrap();
 
-        assert!(!has_git_ancestor(&plain));
+        assert!(!has_git_ancestor(&plain), "an empty .git dir is not a repo");
         assert!(has_git_ancestor(&repo.join("nested")));
     }
 

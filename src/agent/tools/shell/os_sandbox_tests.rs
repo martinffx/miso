@@ -41,6 +41,8 @@ impl Rig {
         std::fs::create_dir(home.join(".ssh")).unwrap();
         std::fs::write(home.join(".ssh/id"), "key").unwrap();
         std::fs::write(home.join("plain.txt"), "plain text").unwrap();
+        std::fs::create_dir_all(home.join(".config/gh")).unwrap();
+        std::fs::write(home.join(".config/gh/hosts.yml"), "oauth_token: gh-secret").unwrap();
         let root = root.unwrap_or_else(|| {
             let root = home.join("work");
             std::fs::create_dir(&root).unwrap();
@@ -52,7 +54,11 @@ impl Rig {
             ("FOO_TOKEN".into(), "s3cret".into()),
             ("KEEP_ME".into(), "kept".into()),
         ];
-        vars.extend(extra.iter().map(|(k, v)| ((*k).into(), (*v).into())));
+        // `$HOME` in a value stands for the fake HOME, which only exists once built.
+        vars.extend(extra.iter().map(|(k, v)| {
+            let value = v.replace("$HOME", &home.display().to_string());
+            ((*k).into(), value)
+        }));
         let env = ClientEnv::from_vars(vars);
         let daemon_dir = tempfile::Builder::new()
             .prefix("mr")
@@ -403,13 +409,12 @@ async fn the_workspace_root_cannot_be_renamed_to_expose_its_git_dir() {
         moved.display()
     );
     let (_, _, _) = rig.run(&command).await;
-    // On Linux the root is a mount point, so `mv` falls back to a copy and the real `.git` stays
-    // read-only; Seatbelt refuses the rename itself.
+    // Seatbelt refuses the rename. On Linux the root is a mount point of its own, so the rename
+    // fails with EBUSY and `mv` falls back to a copy: `moved` is then a copy, and the real
+    // `.git` stays read-only.
+    assert!(rig.root.join(".git").is_dir(), "the root was renamed");
     #[cfg(target_os = "macos")]
-    {
-        assert!(rig.root.join(".git").is_dir(), "the root was renamed");
-        assert!(!moved.exists(), "the root escaped to {}", moved.display());
-    }
+    assert!(!moved.exists(), "the root escaped to {}", moved.display());
     assert!(!rig.root.join(".git/hooks/h").exists());
 }
 
@@ -420,22 +425,70 @@ async fn a_parent_of_the_workspace_root_cannot_be_renamed_to_expose_its_git_dir(
     }
     let (holder, rig) = repo_under_tmp_rig();
     let holder = holder.path().canonicalize().unwrap();
+    // After the rename, recreate the repo at its original path with a hook in it.
     let command = format!(
-        "mv '{0}/ws' '{0}/ws2'; echo h > '{0}/ws2/repo/.git/hooks/h'",
+        "mv '{0}/ws' '{0}/ws2'; mkdir -p '{0}/ws/repo/.git/hooks'; echo h > '{0}/ws/repo/.git/hooks/h'",
         holder.display()
     );
     let (_, _, _) = rig.run(&command).await;
-    #[cfg(target_os = "macos")]
-    {
-        assert!(
-            holder.join("ws/repo/.git").is_dir(),
-            "the parent was renamed"
-        );
-        assert!(!holder.join("ws2").exists());
-    }
-    assert!(!holder.join("ws/repo/.git/hooks/h").exists());
     assert!(
-        !holder.join("ws2/repo/.git/hooks/h").exists(),
-        "a hook was planted"
+        holder.join("ws/repo/.git").is_dir(),
+        "the parent was renamed"
     );
+    assert!(!holder.join("ws2").exists());
+    assert!(
+        !holder.join("ws/repo/.git/hooks/h").exists(),
+        "a hook was planted at the original path"
+    );
+    assert!(!holder.join("ws2/repo/.git/hooks/h").exists());
+}
+
+#[tokio::test]
+async fn a_root_under_a_write_root_cannot_be_moved_and_copied_back_over_its_git_dir() {
+    if !enabled() {
+        return;
+    }
+    let (holder, rig) = repo_under_tmp_rig();
+    let repo = holder.path().canonicalize().unwrap().join("ws/repo");
+    let command = format!(
+        "mv '{0}' '{0}0' && cp -a '{0}0' '{0}' && echo h > '{0}/.git/hooks/h'",
+        repo.display()
+    );
+    let (_, _, _) = rig.run(&command).await;
+    assert!(repo.join(".git").is_dir());
+    assert!(!repo.join(".git/hooks/h").exists(), "a hook was planted");
+}
+
+#[tokio::test]
+async fn renaming_a_secrets_parent_does_not_expose_the_secret() {
+    if !enabled() {
+        return;
+    }
+    // TMPDIR is HOME, so `~/.config` (the parent of the `gh` secret) is inside a write root.
+    let rig = Rig::new(None, &[("TMPDIR", "$HOME")]);
+    let (_, out, _) = rig
+        .run("mv \"$HOME/.config\" \"$HOME/.c2\"; cat \"$HOME/.c2/gh/hosts.yml\"")
+        .await;
+    // Seatbelt refuses the rename; on Linux it may succeed, but the mask moves with the
+    // directory. Either way the content is not printed.
+    assert!(!out.contains("gh-secret"), "{out}");
+}
+
+#[tokio::test]
+async fn git_init_fails_sandboxed_in_a_root_without_a_git_dir() {
+    if !enabled() {
+        return;
+    }
+    let rig = Rig::new(None, &[]);
+    let (code, _, _) = rig.run("git init -q").await;
+    assert_ne!(code, 0);
+    assert!(
+        !rig.root.join(".git/HEAD").exists(),
+        "a repository was created"
+    );
+    let (code, _, _) = rig
+        .run("mkdir -p .git/hooks && echo h > .git/hooks/h")
+        .await;
+    assert_ne!(code, 0);
+    assert!(!rig.root.join(".git/hooks/h").exists());
 }
