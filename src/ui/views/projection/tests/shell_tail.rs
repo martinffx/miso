@@ -351,3 +351,19 @@ fn a_finished_model_shell_call_keeps_its_card() {
         "{verbose:?}"
     );
 }
+
+#[test]
+fn a_blank_output_line_keeps_its_row_and_the_bracket() {
+    let id = Uuid::new_v4();
+    let session = user_shell(id, ToolItemStatus::Running, None);
+
+    assert_eq!(
+        render(
+            &session,
+            id,
+            output("\nfirst\n", 2, Some(14)),
+            Verbosity::Quiet
+        ),
+        ["> shell(bd ready)", "  ⎿", "     first  (14s)"],
+    );
+}

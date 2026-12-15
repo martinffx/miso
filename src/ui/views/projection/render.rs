@@ -200,6 +200,9 @@ fn render_shell_tail(tail: &ShellTail, theme: &UiTheme, width: u16) -> Vec<Rende
     let room = content_width(usize::from(width), display_width(FIRST));
     let mut lines = Vec::with_capacity(rows.len().max(1));
     if rows.is_empty() {
+        if timer.is_none() {
+            return Vec::new();
+        }
         rows.push((String::new(), theme.muted));
     }
     let last = rows.len() - 1;
@@ -219,7 +222,6 @@ fn render_shell_tail(tail: &ShellTail, theme: &UiTheme, width: u16) -> Vec<Rende
                 spans.push(Span::styled(text, style));
                 spans.push(Span::styled(suffix, theme.muted));
             }
-            _ if text.is_empty() => continue,
             _ => spans.push(Span::styled(truncate_to_display_width(&text, room), style)),
         }
         let mut line = Line::from(spans);
