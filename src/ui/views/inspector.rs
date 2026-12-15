@@ -145,7 +145,7 @@ impl InspectorView {
                     thinking_tick: tick,
                     verbosity: props.verbosity,
                 },
-                &tool_progress_output(child),
+                &tool_progress_output(child, None),
                 true,
                 &mut self.turns,
             )));

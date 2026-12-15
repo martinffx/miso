@@ -61,9 +61,11 @@ Type `/` for commands (including `/auto` to toggle automated approval review), `
 attach a file, and `?` for help.
 
 Type `!` first in an empty Composer to run a shell command yourself, such as
-`!git status`. It runs without approval, in any Mode, and the output shows in the
-transcript. When it finishes, the model answers the output, unless you cancelled it
-or a prompt is already waiting. Esc, Ctrl-C or Backspace on an empty draft leaves
+`!git status`. It runs without approval, in any Mode. While it runs, the transcript
+shows its last three lines, a count of the earlier ones and a timer; once it
+finishes it collapses to one line, `> shell(git status)`. The model is sent the
+command and its output, not the text you typed, and answers it, unless you cancelled
+it or a prompt is already waiting. Esc, Ctrl-C or Backspace on an empty draft leaves
 the shell command and keeps what you typed.
 
 ## Features

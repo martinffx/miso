@@ -240,6 +240,8 @@ fn thinking_items_produce_thinking_item_cards() {
     assert_eq!(
         projected.blocks,
         vec![RenderBlock::ItemCard(ItemCard {
+            marker: CardMarker::Item,
+            tail: None,
             kind: ItemKind::Thinking,
             title: "+ Thought: inspect the scrollback model".to_string(),
             summary: None,
@@ -266,6 +268,8 @@ fn running_thinking_items_use_spinner_prefix() {
     assert_eq!(
         projected.blocks,
         vec![RenderBlock::ItemCard(ItemCard {
+            marker: CardMarker::Item,
+            tail: None,
             kind: ItemKind::Thinking,
             title: "⏺ Thought: inspect the live turn".to_string(),
             summary: None,
@@ -289,6 +293,8 @@ fn running_empty_thinking_items_use_status_placeholder() {
     assert_eq!(
         projected.blocks,
         vec![RenderBlock::ItemCard(ItemCard {
+            marker: CardMarker::Item,
+            tail: None,
             kind: ItemKind::Thinking,
             title: "⏺ thinking...".to_string(),
             summary: None,
@@ -333,6 +339,8 @@ fn tool_items_produce_item_cards_with_input_and_output_content() {
     assert_eq!(
         projected.blocks,
         vec![RenderBlock::ItemCard(ItemCard {
+            marker: CardMarker::Item,
+            tail: None,
             kind: ItemKind::Shell,
             title: "shell".to_string(),
             summary: Some("cargo test".to_string()),
@@ -395,10 +403,14 @@ fn multiple_assistant_items_retain_original_order() {
         projected.blocks.as_slice(),
         [
             RenderBlock::ItemCard(ItemCard {
+                marker: CardMarker::Item,
+                tail: None,
                 kind: ItemKind::Thinking,
                 ..
             }),
             RenderBlock::ItemCard(ItemCard {
+                marker: CardMarker::Item,
+                tail: None,
                 kind: ItemKind::Read,
                 ..
             }),

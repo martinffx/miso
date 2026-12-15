@@ -1,3 +1,4 @@
+use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::ToolItemStatus;
 use ratatui::text::Line;
 use std::ops::Range;
@@ -131,12 +132,53 @@ pub(crate) struct UserBlock {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ItemCard {
+    pub(crate) marker: CardMarker,
     pub(crate) kind: ItemKind,
     pub(crate) title: String,
     pub(crate) summary: Option<String>,
     pub(crate) badge: Option<BadgeRender>,
     pub(crate) body: Vec<RenderedContentBlock>,
+    /// The output of a running shell call, drawn under its header in both Verbosity modes.
+    pub(crate) tail: Option<ShellTail>,
     pub(crate) repeat: Repeat,
+}
+
+/// The glyph that opens a card's header line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CardMarker {
+    /// `⏺`: a tool call of the model.
+    #[default]
+    Item,
+    /// `>`: a call the user made.
+    User,
+}
+
+/// The running shell call's last lines, how many came before them, and how long it has run.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct ShellTail {
+    pub(crate) lines: Vec<String>,
+    pub(crate) earlier_lines: usize,
+    /// Whole seconds since the command started; `None` when there is no clock to count from.
+    pub(crate) elapsed_secs: Option<u64>,
+}
+
+/// What a running tool has shown so far: its capped output chunks, and for a shell call how many
+/// lines it wrote in all and how long it has run.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct LiveOutput {
+    pub(crate) chunks: Vec<ShellOutputChunk>,
+    /// Every line the command wrote, including the ones the cap dropped from `chunks`.
+    pub(crate) total_lines: Option<usize>,
+    pub(crate) elapsed_secs: Option<u64>,
+}
+
+impl From<Vec<ShellOutputChunk>> for LiveOutput {
+    fn from(chunks: Vec<ShellOutputChunk>) -> Self {
+        Self {
+            chunks,
+            ..Self::default()
+        }
+    }
 }
 
 /// Where a card sits in a run of identical consecutive calls. Quiet Mode draws the run as one

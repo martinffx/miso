@@ -20,7 +20,7 @@ The user wants to run shell commands from the Composer by typing `!`, the way Cl
 10. **Literal text:** no pickers in a Shell Draft; no File References or Slash Commands parsed.
 11. **Mode Line:** shows `! shell command (esc to exit)` in the accent colour while a Shell Draft is open; Shift+Tab still cycles the Mode.
 12. **Protocol:** typed. New `Action::SubmitShell { submission_id, command }` beside `Action::SubmitComposer` (`src/agent/protocol.rs:143`); the Agent never parses `!`.
-13. **Transcript:** rendered with the existing shell ItemCard (`shell(cmd)`) and Live Output; no separate `!cmd` prompt line.
+13. **Transcript:** rendered as a shell ItemCard titled `shell(cmd)` with a `>` marker instead of `⏺`, and no separate `!cmd` prompt line. While it runs, in Quiet and Verbose Mode, it shows the last 3 lines of Live Output under `⎿`, a count of the earlier lines that keeps climbing past the Live Output cap, and a timer that ticks once a second (`⎿  (14s)` while there is no output yet). Once it ends, however it ended, it is that one header line, its `>` coloured by the outcome. The model's own shell call shows the same tail under `⏺` while it runs and is unchanged once finished.
 
 ## Domain docs to update (same change)
 - `src/ui/CONTEXT.md`: add **Shell Draft** (avoid: shell mode, Bash mode); update Composer, Composer History, Mode Line, Exit Confirmation (Ctrl-C first closes a Shell Draft).

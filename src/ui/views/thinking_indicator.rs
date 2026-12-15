@@ -58,7 +58,7 @@ pub(crate) fn live_activity_status(tick: usize, working: Option<&Working>) -> St
 }
 
 /// Whole seconds as `16s`, `1m 05s` or `1h 02m`.
-fn format_duration(secs: u64) -> String {
+pub(crate) fn format_duration(secs: u64) -> String {
     match secs {
         0..60 => format!("{secs}s"),
         60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),

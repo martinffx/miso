@@ -88,7 +88,7 @@ The full-width rendered session block used to present a User Turn inside the Str
 _Avoid_: Bubble when the terminal rendering is not box-shaped.
 
 **ItemCard**:
-The rendered session grouping for one durable assistant Item, shown as header plus optional indented body lines.
+The rendered session grouping for one durable assistant Item, shown as header plus optional indented body lines. A running shell call's card also shows the last three lines of its output, the count of the earlier lines and a timer, in both Verbosity modes; a User Shell Call's card opens with `>` instead of `⏺` and is one header line once it ends, however it ended.
 _Avoid_: Event card, because Event refers to a live runtime signal.
 
 **ItemKind**:

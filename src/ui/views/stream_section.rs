@@ -38,6 +38,9 @@ pub(crate) struct SyncInputs<'a> {
     /// The animation tick, or 0 when nothing on screen animates.
     pub thinking_tick: usize,
     pub verbosity: Verbosity,
+    /// The clock in whole Unix seconds, for a running shell's timer; `None` while no shell runs,
+    /// so the section replans for the clock only then.
+    pub clock_secs: Option<i64>,
 }
 
 /// The inputs of the last plan: the Session slices that shape the rendered lines, by identity, and
@@ -50,6 +53,7 @@ struct Memo {
     width: u16,
     thinking_tick: usize,
     verbosity: Verbosity,
+    clock_secs: Option<i64>,
 }
 
 impl Memo {
@@ -62,6 +66,7 @@ impl Memo {
             width: inputs.width,
             thinking_tick: inputs.thinking_tick,
             verbosity: inputs.verbosity,
+            clock_secs: inputs.clock_secs,
         }
     }
 
@@ -70,6 +75,7 @@ impl Memo {
         self.width == inputs.width
             && self.thinking_tick == inputs.thinking_tick
             && self.verbosity == inputs.verbosity
+            && self.clock_secs == inputs.clock_secs
             && &self.theme == inputs.theme
             && same_vec_by(&self.turns, session.turns(), |a, b| a.same(b))
             && same_map(&self.tool_progress, session.live().tool_progress())
@@ -131,6 +137,7 @@ impl StreamSection {
             width,
             thinking_tick,
             verbosity,
+            clock_secs,
         } = *inputs;
         let measure = Measure { width, verbosity };
         let rendered = Arc::new(render_session_cached(
@@ -141,7 +148,7 @@ impl StreamSection {
                 thinking_tick,
                 verbosity,
             },
-            &tool_progress_output(session),
+            &tool_progress_output(session, clock_secs),
             true,
             &mut self.cache,
         ));
@@ -327,6 +334,7 @@ mod tests {
             width,
             thinking_tick,
             verbosity: Verbosity::Verbose,
+            clock_secs: None,
         }
     }
 
@@ -380,5 +388,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod clock_tests;
 #[cfg(test)]
 mod toggle_tests;

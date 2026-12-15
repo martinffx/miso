@@ -1,9 +1,9 @@
 #[cfg(test)]
 use super::block::RenderedBlocks;
 use super::block::{
-    AnswerBlock, AssistantBlockStreaming, BadgeRender, ItemCard, ItemKind, ParagraphBlock,
-    PreBlock, ProjectedAssistantBlock, RenderBlock, RenderedContentBlock, RenderedPreLine,
-    RenderedPreLineKind, Repeat, UserBlock,
+    AnswerBlock, AssistantBlockStreaming, BadgeRender, CardMarker, ItemCard, ItemKind, LiveOutput,
+    ParagraphBlock, PreBlock, ProjectedAssistantBlock, RenderBlock, RenderedContentBlock,
+    RenderedPreLine, RenderedPreLineKind, Repeat, ShellTail, UserBlock,
 };
 use super::render::summarize_tool_input;
 use super::runs::{SKILL_TITLE_PREFIX, mark_runs};
@@ -48,7 +48,7 @@ fn project_turn_blocks(turn: &Turn, thinking_tick: usize) -> Vec<RenderBlock> {
 /// card, so its turn shows no separate text.
 pub(super) fn project_user_blocks(
     user: &UserTurn,
-    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
 ) -> Vec<RenderBlock> {
     let mut blocks = Vec::new();
     let text = user_turn_text(user);
@@ -63,8 +63,13 @@ pub(super) fn project_user_blocks(
         match tool.kind() {
             ToolKind::Skill => blocks.push(RenderBlock::ItemCard(skill_receipt(tool))),
             ToolKind::Shell => blocks.extend(
-                tool_card_block(tool, AssistantProjectionState::default(), live_shell_output)
-                    .map(|projected| projected.block),
+                tool_card_block(
+                    tool,
+                    CardMarker::User,
+                    AssistantProjectionState::default(),
+                    live_shell_output,
+                )
+                .map(|projected| projected.block),
             ),
             _ => {}
         }
@@ -85,6 +90,7 @@ fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
         }
     }
     ItemCard {
+        marker: CardMarker::Item,
         kind: ItemKind::Docs,
         title: format!("{SKILL_TITLE_PREFIX}{}", fields.name),
         summary: Some(fields.arguments),
@@ -97,6 +103,7 @@ fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
                 false,
             ))]
         },
+        tail: None,
         repeat: Repeat::Single,
     }
 }
@@ -112,7 +119,7 @@ fn project_assistant_blocks(
 pub(super) fn project_assistant_blocks_with_live_shell_output(
     items: &imbl::Vector<std::sync::Arc<Item>>,
     thinking_tick: usize,
-    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
 ) -> Vec<ProjectedAssistantBlock> {
     let mut blocks = Vec::new();
     let mut response_buffer = String::new();
@@ -165,7 +172,7 @@ fn project_assistant_item_block(
     item: &Item,
     state: AssistantProjectionState,
     thinking_tick: usize,
-    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
 ) -> Option<ProjectedAssistantBlock> {
     match item {
         Item::Response(_) => None,
@@ -195,11 +202,13 @@ fn project_assistant_item_block(
             };
             Some(ProjectedAssistantBlock {
                 block: RenderBlock::ItemCard(ItemCard {
+                    marker: CardMarker::Item,
                     kind: ItemKind::Thinking,
                     title,
                     summary: None,
                     badge: None,
                     body: Vec::new(),
+                    tail: None,
                     repeat: Repeat::Single,
                 }),
                 streaming: AssistantBlockStreaming::ItemCard {
@@ -208,14 +217,15 @@ fn project_assistant_item_block(
                 },
             })
         }
-        Item::Tool(tool) => tool_card_block(tool, state, live_shell_output),
+        Item::Tool(tool) => tool_card_block(tool, CardMarker::Item, state, live_shell_output),
     }
 }
 
 fn tool_card_block(
     tool: &crate::agent::types::ToolItem,
+    marker: CardMarker,
     state: AssistantProjectionState,
-    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
 ) -> Option<ProjectedAssistantBlock> {
     let tool_kind = tool.kind();
     if tool_kind == ToolKind::Skill {
@@ -255,7 +265,10 @@ fn tool_card_block(
     if let Some(question) = question {
         body = question;
     } else if tool_kind == ToolKind::Shell {
-        body = shell_body(tool, live_shell_output.get(&tool.id()));
+        // A running call shows its tail instead, and a call the user made is one line once done.
+        if marker == CardMarker::Item {
+            body = shell_body(tool);
+        }
     } else if tool_kind != ToolKind::Todo && !tool.input.is_empty() {
         body.push(RenderedContentBlock::Pre(pre_block(
             &tool.input,
@@ -269,6 +282,7 @@ fn tool_card_block(
         && let Some(chunks) = live_shell_output.get(&tool.id())
     {
         let text = chunks
+            .chunks
             .iter()
             .map(|chunk| match chunk {
                 ShellOutputChunk::Stdout(text) | ShellOutputChunk::Stderr(text) => text.as_str(),
@@ -288,8 +302,13 @@ fn tool_card_block(
         )));
     }
 
+    let tail = (tool_kind == ToolKind::Shell && tool.status() == ToolItemStatus::Running)
+        .then(|| live_shell_output.get(&tool.id()).map(shell_tail))
+        .flatten();
+
     Some(ProjectedAssistantBlock {
         block: RenderBlock::ItemCard(ItemCard {
+            marker,
             kind,
             title: header
                 .as_ref()
@@ -317,6 +336,7 @@ fn tool_card_block(
             },
             badge: Some(BadgeRender::from_tool(tool)),
             body,
+            tail,
             repeat: Repeat::Single,
         }),
         streaming: AssistantBlockStreaming::ItemCard {
@@ -367,23 +387,9 @@ pub(super) fn question_body(
     })])
 }
 
-fn shell_body(
-    tool: &crate::agent::types::ToolItem,
-    live_output: Option<&Vec<ShellOutputChunk>>,
-) -> Vec<RenderedContentBlock> {
-    let mut body =
-        live_output
-            .filter(|output| !output.is_empty())
-            .map_or_else(Vec::new, |output| {
-                let text = output
-                    .iter()
-                    .map(|chunk| match chunk {
-                        ShellOutputChunk::Stdout(text) => format!("stdout: {text}\n"),
-                        ShellOutputChunk::Stderr(text) => format!("stderr: {text}\n"),
-                    })
-                    .collect::<String>();
-                vec![RenderedContentBlock::Pre(pre_block(&text, false))]
-            });
+/// What a finished model shell call shows under its header: why it ended, when not plainly.
+fn shell_body(tool: &crate::agent::types::ToolItem) -> Vec<RenderedContentBlock> {
+    let mut body = Vec::new();
     if tool.status() == ToolItemStatus::Running {
         return body;
     }
@@ -464,4 +470,50 @@ fn pre_block(text: &str, classify_diff_lines: bool) -> PreBlock {
 
 fn user_turn_text(user: &UserTurn) -> String {
     user.text()
+}
+
+/// The most lines of a running shell call that show.
+const TAIL_LINES: usize = 3;
+
+/// A running shell call's last lines and the count of the ones before them. The output is capped
+/// at the source, which counts every line it wrote, so the count keeps climbing.
+fn shell_tail(output: &LiveOutput) -> ShellTail {
+    let text = joined_output(&output.chunks);
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if lines.last() == Some(&"") {
+        lines.pop();
+    }
+    let shown = lines.len().min(TAIL_LINES);
+    let total = output.total_lines.unwrap_or(0).max(lines.len());
+    ShellTail {
+        lines: lines[lines.len() - shown..]
+            .iter()
+            .map(|line| sanitize_terminal_text(line))
+            .collect(),
+        earlier_lines: total - shown,
+        elapsed_secs: output.elapsed_secs,
+    }
+}
+
+/// The chunks in the order they arrived. When the stream changes in the middle of a line, the
+/// line is ended, so one stream's text never continues the other's.
+fn joined_output(chunks: &[ShellOutputChunk]) -> String {
+    let mut text = String::new();
+    let mut previous: Option<&ShellOutputChunk> = None;
+    for chunk in chunks {
+        if let Some(previous) = previous
+            && std::mem::discriminant(previous) != std::mem::discriminant(chunk)
+            && !text.is_empty()
+            && !text.ends_with('\n')
+        {
+            text.push('\n');
+        }
+        match chunk {
+            ShellOutputChunk::Stdout(chunk_text) | ShellOutputChunk::Stderr(chunk_text) => {
+                text.push_str(chunk_text)
+            }
+        }
+        previous = Some(chunk);
+    }
+    text
 }

@@ -492,7 +492,7 @@ fn a_running_user_shell_call_renders_a_shell_card_with_live_output() {
         },
         &HashMap::from([(
             tool_id,
-            vec![ShellOutputChunk::Stdout("compiling".to_string())],
+            vec![ShellOutputChunk::Stdout("compiling".to_string())].into(),
         )]),
     );
 

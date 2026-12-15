@@ -61,3 +61,9 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Answer:** `send_request` logs the serialized Responses request body with `tracing::trace!`, built only when trace is enabled. It never logs headers, because they hold the credentials.
 - **Why:** After the `!bd ready` test the model's input could not be seen, so we could not tell whether it got the output. The body holds the conversation, and goes only to the local Miso log file.
 - **Source:** user feedback on PR #116
+
+## A running shell shows its last lines and a timer, and a finished `!cmd` is one line
+
+- **Answer:** A running shell call (the user's with `>`, the model's with `⏺`) draws up to 3 lines of its output under `⎿`, then the timer after the last line, in both Verbosity modes. A row `... N earlier lines` comes first when more were written; the Agent counts every line at the source, so the count keeps climbing after the capped Live Output stops growing. The Stream Section gets the clock in whole seconds only while a Tool Progress carries a start time, so it redraws once a second for the timer and not at all otherwise. The Stream Section never commits a running shell's lines, so the one line left when it ends is committed once. A finished `!cmd` has no body in either mode; its `>` is coloured as the `⏺` is. A running child's Agent Row still shows only its latest header.
+- **Why:** The user wanted to see the command work, as in Claude Code, and the transcript should hold one line per `!cmd` afterwards. The model reads the output, so the transcript need not repeat it.
+- **Source:** user feedback on PR #116
