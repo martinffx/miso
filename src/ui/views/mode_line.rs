@@ -1,7 +1,7 @@
 //! The Mode Line: the active mode, or the Exit Confirmation prompt while it is armed.
 //!
-//! [`ModeLineProps`] carries the mode, Exit Confirmation state, `auto_approval`, and `theme`,
-//! and builds the line; the Mode Line Component selects the props and caches the line.
+//! [`ModeLineProps`] carries the mode, Exit Confirmation state, `yolo`, `auto_approval`, and
+//! `theme`, and builds the line; the Mode Line Component selects the props and caches the line.
 
 use crate::identity::same_by_eq;
 use crate::ui::theme::UiTheme;
@@ -15,6 +15,8 @@ pub(crate) struct ModeLineProps {
     pub exit_armed: bool,
     /// The keys the line names.
     pub keys: ModeLineKeys,
+    /// Yolo Mode is on for the root Session: the line carries a `yolo` badge.
+    pub yolo: bool,
     pub auto_approval: bool,
     pub theme: UiTheme,
 }
@@ -27,6 +29,7 @@ impl ModeLineProps {
             &self.mode,
             self.exit_armed,
             &self.keys,
+            self.yolo,
             self.auto_approval,
             &self.theme,
         )
@@ -46,6 +49,7 @@ mod tests {
                 exit: None,
                 cycle: None,
             },
+            yolo: false,
             auto_approval,
             theme: UiTheme::default(),
         }
@@ -58,6 +62,9 @@ mod tests {
         assert!(!base.same(&props("plan", false, false)));
         assert!(!base.same(&props("code", true, false)));
         assert!(!base.same(&props("code", false, true)));
+        let mut yolo = base.clone();
+        yolo.yolo = true;
+        assert!(!base.same(&yolo));
         let mut rebound = base.clone();
         rebound.keys.cycle = Some("ctrl+y".into());
         assert!(!base.same(&rebound));

@@ -3,7 +3,7 @@
 use crate::config::ModelId;
 use crate::ui::component::Memo;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::agent::{model_name, yolo};
+use crate::ui::store::agent::model_name;
 use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
@@ -34,14 +34,13 @@ pub(crate) fn status_bar_props(
         model: model_name(&agent, startup_model, ModelId::to_string),
         git,
         usage: agent.select(|session| *session.usage()).unwrap_or_default(),
-        yolo: yolo(&agent),
         theme: theme.clone(),
     }
 }
 
 /// The Status Bar: selects its props from the stores in its draw and keeps its line in a `Memo`,
-/// so it is rebuilt only when the Model ID, the Git Snapshot, the Session usage, Yolo Mode or the
-/// theme changes.
+/// so it is rebuilt only when the Model ID, the Git Snapshot, the Session usage or the theme
+/// changes.
 pub(crate) struct StatusBar {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
@@ -174,17 +173,6 @@ mod tests {
             store.drain_inbound();
             store.pin_root();
         }
-
-        /// Plays the Agent turning Yolo Mode `on`, then has the store pin the published Session.
-        fn set_yolo(&mut self, on: bool) {
-            let mut session = self._fixture.live.session().clone();
-            crate::agent::types::apply_decider(&mut session, |session| session.set_yolo(on))
-                .unwrap();
-            self._fixture.publish(&session);
-            let mut store = self.store.borrow_mut();
-            store.drain_inbound();
-            store.pin_root();
-        }
     }
 
     fn set_footer(agent: &Agent, ui: &Shared<UiStore>, model: &str, git: Option<GitSnapshot>) {
@@ -226,16 +214,16 @@ mod tests {
         let agent = agent();
         let mut bar = StatusBar::new(agent.store.clone(), ui.clone(), "startup".into());
         set_footer(&agent, &ui, "gpt-5", None);
-        assert_eq!(drawn(&mut bar), "  openai/gpt-5");
+        assert_eq!(drawn(&mut bar), "  gpt-5");
         let first = bar.current_line(40);
-        assert_eq!(drawn(&mut bar), "  openai/gpt-5");
+        assert_eq!(drawn(&mut bar), "  gpt-5");
         assert!(
             Arc::ptr_eq(&bar.current_line(40), &first),
             "an unchanged frame reuses the line"
         );
 
         set_footer(&agent, &ui, "gpt-6", None);
-        assert_eq!(drawn(&mut bar), "  openai/gpt-6");
+        assert_eq!(drawn(&mut bar), "  gpt-6");
         let after_model = bar.current_line(40);
         assert!(
             !Arc::ptr_eq(&after_model, &first),
@@ -243,7 +231,7 @@ mod tests {
         );
 
         set_footer(&agent, &ui, "gpt-6", Some(branch(Some((3, 1)))));
-        assert_eq!(drawn(&mut bar), "  openai/gpt-6   ⎇ main  (+3,-1)");
+        assert_eq!(drawn(&mut bar), "  gpt-6   ⎇ main  (+3,-1)");
         let after_git = bar.current_line(40);
         assert!(
             !Arc::ptr_eq(&after_git, &after_model),
@@ -252,7 +240,7 @@ mod tests {
 
         ui.borrow_mut()
             .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("dracula"))));
-        assert_eq!(drawn(&mut bar), "  openai/gpt-6   ⎇ main  (+3,-1)");
+        assert_eq!(drawn(&mut bar), "  gpt-6   ⎇ main  (+3,-1)");
         assert!(
             !Arc::ptr_eq(&bar.current_line(40), &after_git),
             "a new theme rebuilds the line"
@@ -265,16 +253,13 @@ mod tests {
         let mut agent = agent();
         set_footer(&agent, &ui, "gpt-5", None);
         let mut bar = StatusBar::new(agent.store.clone(), ui, "startup".into());
-        assert_eq!(wide(&mut bar), "  openai/gpt-5");
+        assert_eq!(wide(&mut bar), "  gpt-5");
 
         agent.record_call(500, 20, 420_000);
 
         assert_eq!(
             wide(&mut bar),
-            format!(
-                "  openai/gpt-5{}520 (52%) · ↑500 ↓20 · ⟳0 · $0.42",
-                " ".repeat(32)
-            ),
+            format!("  gpt-5{}520 (52%) · ↑500 ↓20 · ⟳0 · $0.42", " ".repeat(39)),
             "the usage ends one cell from the right edge"
         );
         assert_eq!(wide(&mut bar), wide(&mut bar), "a second draw is the same");
@@ -301,26 +286,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_row_shows_yolo_only_while_yolo_is_on_and_flipping_it_rebuilds_the_line() {
-        let ui = Shared::new(UiStore::default());
-        let mut agent = agent();
-        set_footer(&agent, &ui, "gpt-5", None);
-        let mut bar = StatusBar::new(agent.store.clone(), ui, "startup".into());
-        assert_eq!(wide(&mut bar), "  openai/gpt-5");
-        let off = bar.current_line(80);
-
-        agent.set_yolo(true);
-        assert_eq!(wide(&mut bar), "  openai/gpt-5  yolo");
-        let on = bar.current_line(80);
-        assert!(!Arc::ptr_eq(&on, &off), "turning yolo on rebuilds the line");
-        assert!(Arc::ptr_eq(&bar.current_line(80), &on));
-
-        agent.set_yolo(false);
-        assert_eq!(wide(&mut bar), "  openai/gpt-5");
-        assert!(!Arc::ptr_eq(&bar.current_line(80), &on));
-    }
-
     /// The row the Status Bar draws on a wide terminal.
     fn wide(bar: &mut StatusBar) -> String {
         let mut terminal =
@@ -339,14 +304,14 @@ mod tests {
     #[test]
     fn the_row_shows_the_model_and_git() {
         let cases = [
-            (row("gpt-5", None), "  openai/gpt-5"),
-            (row("gpt-5", Some(GitSnapshot::NoBranch)), "  openai/gpt-5"),
-            (row("gpt-5", Some(branch(None))), "  openai/gpt-5   ⎇ main"),
+            (row("gpt-5", None), "  gpt-5"),
+            (row("gpt-5", Some(GitSnapshot::NoBranch)), "  gpt-5"),
+            (row("gpt-5", Some(branch(None))), "  gpt-5   ⎇ main"),
             (
                 row("gpt-5", Some(branch(Some((3, 1))))),
-                "  openai/gpt-5   ⎇ main  (+3,-1)",
+                "  gpt-5   ⎇ main  (+3,-1)",
             ),
-            (row("bad\u{1b}[31mred", None), "  openai/badred"),
+            (row("bad\u{1b}[31mred", None), "  badred"),
         ];
         for (drawn, text) in cases {
             assert_eq!(drawn, text);
@@ -368,6 +333,6 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         let text: String = (0..40).map(|x| buffer[(x, 0)].symbol()).collect();
-        assert_eq!(text.trim_end(), "  openai/current");
+        assert_eq!(text.trim_end(), "  current");
     }
 }

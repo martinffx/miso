@@ -62,7 +62,7 @@ fn a_tool_progress_publish_leaves_the_status_and_mode_rows_unchanged() {
         footer_kept(&content, &footer_content(&mut model)),
         (true, true, true)
     );
-    assert_eq!(status_text(&model), "  openai/gpt-6.1-sol");
+    assert_eq!(status_text(&model), "  gpt-6.1-sol");
     assert_eq!(
         mode_line_text(&model),
         "  ⏵⏵ code mode (shift+tab to cycle)"

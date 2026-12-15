@@ -42,19 +42,18 @@ impl ExitConfirmation {
     }
 }
 
-/// The Status Bar for a row `width` cells wide: the model and git on the left, the usage
-/// right-aligned. When both don't fit, the least useful parts go first (diff stat, cached
-/// tokens, cost, totals, branch), then the model is shortened with `…`; the Context Fill stays.
-/// The `yolo` badge follows the model and is never dropped.
+/// The Status Bar for a row `width` cells wide: the model's own name (the Model ID's last `/`
+/// segment) and git on the left, the usage right-aligned. When both don't fit, the least useful
+/// parts go first (diff stat, input/output totals, cached tokens, cost, branch), then the model
+/// is shortened with `…`; the Context Fill stays.
 pub fn status_bar_line(
     model: &str,
     git: Option<&GitSnapshot>,
     usage: &SessionUsage,
-    yolo: bool,
     theme: &UiTheme,
     width: u16,
 ) -> Line<'static> {
-    let mut parts = StatusParts::new(model, git, usage, yolo, theme);
+    let mut parts = StatusParts::new(model, git, usage, theme);
     parts.fit(usize::from(width));
     parts.into_line(usize::from(width), theme)
 }
@@ -67,7 +66,6 @@ const SEPARATOR: &str = " · ";
 /// The Status Bar's parts; each optional one can be dropped to fit a narrow row.
 struct StatusParts {
     model: String,
-    yolo: Option<Span<'static>>,
     branch: Option<Span<'static>>,
     diff: Option<Vec<Span<'static>>>,
     context: Option<Span<'static>>,
@@ -77,13 +75,7 @@ struct StatusParts {
 }
 
 impl StatusParts {
-    fn new(
-        model: &str,
-        git: Option<&GitSnapshot>,
-        usage: &SessionUsage,
-        yolo: bool,
-        theme: &UiTheme,
-    ) -> Self {
+    fn new(model: &str, git: Option<&GitSnapshot>, usage: &SessionUsage, theme: &UiTheme) -> Self {
         let (branch, diff) = match git {
             Some(GitSnapshot::Branch { name, diff }) => (
                 Some(Span::styled(
@@ -105,8 +97,7 @@ impl StatusParts {
         let has_usage = !usage.is_empty();
         let tokens = usage.tokens;
         Self {
-            model: safe(model),
-            yolo: yolo.then(|| Span::styled("  yolo", theme.badge_warn)),
+            model: safe(model.rsplit('/').next().unwrap_or(model)),
             branch,
             diff,
             context: has_usage.then(|| context_span(usage, theme)).flatten(),
@@ -142,7 +133,6 @@ impl StatusParts {
     fn left_width(&self) -> usize {
         INDENT.len()
             + Span::raw(self.model.as_str()).width()
-            + self.yolo.as_ref().map_or(0, Span::width)
             + self.branch.as_ref().map_or(0, Span::width)
             + self.diff.iter().flatten().map(Span::width).sum::<usize>()
     }
@@ -163,34 +153,21 @@ impl StatusParts {
 
     /// Drops parts in order until the row fits, then cuts the model name.
     fn fit(&mut self, width: usize) {
-        let steps: [fn(&mut Self) -> bool; 6] = [
-            |parts| parts.diff.take().is_some(),
-            |parts| parts.cached.take().is_some(),
-            Self::drop_model_prefix,
-            |parts| parts.cost.take().is_some(),
-            |parts| parts.totals.take().is_some(),
-            |parts| parts.branch.take().is_some(),
+        let steps: [fn(&mut Self); 5] = [
+            |parts| parts.diff = None,
+            |parts| parts.totals = None,
+            |parts| parts.cached = None,
+            |parts| parts.cost = None,
+            |parts| parts.branch = None,
         ];
         for step in steps {
-            // A step that shortens the model repeats while it still shortens it.
-            while !self.fits(width) && step(self) {}
+            if !self.fits(width) {
+                step(self);
+            }
         }
         if !self.fits(width) {
-            let badge = self.yolo.as_ref().map_or(0, Span::width);
-            let room = width.saturating_sub(INDENT.len() + badge + self.right_width());
+            let room = width.saturating_sub(INDENT.len() + self.right_width());
             self.model = shorten(&self.model, room);
-        }
-    }
-
-    /// Drops the Model ID's first `/` segment: `openrouter/amazon/ergo-1.0` becomes
-    /// `amazon/ergo-1.0`. False when only the model's own name is left.
-    fn drop_model_prefix(&mut self) -> bool {
-        match self.model.split_once('/') {
-            Some((_, rest)) if !rest.is_empty() => {
-                self.model = rest.to_string();
-                true
-            }
-            _ => false,
         }
     }
 
@@ -200,7 +177,6 @@ impl StatusParts {
             Span::raw(INDENT),
             Span::styled(self.model.clone(), theme.accent_bold),
         ];
-        spans.extend(self.yolo.clone());
         spans.extend(self.branch.clone());
         spans.extend(self.diff.clone().into_iter().flatten());
         let right: Vec<_> = self.right().cloned().collect();
@@ -302,6 +278,7 @@ pub fn mode_line_armed(
     mode_id: &str,
     armed: bool,
     keys: &ModeLineKeys,
+    yolo: bool,
     auto_approval: bool,
     theme: &UiTheme,
 ) -> Line<'static> {
@@ -320,6 +297,10 @@ pub fn mode_line_armed(
             format!(" ({cycle} to cycle)"),
             theme.secondary,
         ));
+    }
+    if yolo {
+        spans.push(Span::styled(" · ", theme.secondary));
+        spans.push(Span::styled("yolo", theme.badge_warn));
     }
     if auto_approval {
         spans.push(Span::styled(" · ", theme.secondary));
@@ -340,7 +321,14 @@ mod tests {
         draft: &Arc<str>,
         theme: &UiTheme,
     ) -> Line<'static> {
-        mode_line_armed(mode_id, exit.is_armed_on(now, draft), &keys(), false, theme)
+        mode_line_armed(
+            mode_id,
+            exit.is_armed_on(now, draft),
+            &keys(),
+            false,
+            false,
+            theme,
+        )
     }
 
     /// The default keys.
@@ -388,43 +376,10 @@ mod tests {
             "gpt-5",
             None,
             &SessionUsage::default(),
-            false,
             &UiTheme::default(),
             80,
         );
         assert_eq!(text(&line), "  gpt-5");
-    }
-
-    #[test]
-    fn status_bar_shows_a_yolo_badge_after_the_model_and_keeps_it_on_a_narrow_row() {
-        let git = GitSnapshot::Branch {
-            name: "main".into(),
-            diff: None,
-        };
-        let theme = UiTheme::default();
-        let usage = SessionUsage::default();
-        let on = status_bar_line("gpt-5", Some(&git), &usage, true, &theme, 80);
-        assert_eq!(text(&on), "  gpt-5  yolo   ⎇ main");
-        assert!(
-            on.spans
-                .iter()
-                .any(|s| s.content.contains("yolo") && s.style == theme.badge_warn)
-        );
-        let narrow = status_bar_line("gpt-5", Some(&git), &usage, true, &theme, 12);
-        assert!(text(&narrow).contains("yolo"), "{}", text(&narrow));
-        assert!(narrow.width() <= 12, "{}", text(&narrow));
-        let long = status_bar_line(
-            "a-very-long-model-name",
-            Some(&git),
-            &usage,
-            true,
-            &theme,
-            16,
-        );
-        assert!(text(&long).contains("yolo"), "{}", text(&long));
-        assert!(long.width() <= 16, "{}", text(&long));
-        let off = status_bar_line("gpt-5", Some(&git), &usage, false, &theme, 80);
-        assert!(!text(&off).contains("yolo"));
     }
 
     #[test]
@@ -434,7 +389,6 @@ mod tests {
             "gpt-5",
             Some(&git),
             &SessionUsage::default(),
-            false,
             &UiTheme::default(),
             80,
         );
@@ -448,7 +402,6 @@ mod tests {
             "gpt-5",
             Some(&git),
             &SessionUsage::default(),
-            false,
             &UiTheme::default(),
             80,
         );
@@ -462,7 +415,6 @@ mod tests {
             "gpt-5",
             Some(&git),
             &SessionUsage::default(),
-            false,
             &UiTheme::default(),
             80,
         );
@@ -476,7 +428,6 @@ mod tests {
             "gpt-5",
             Some(&git),
             &SessionUsage::default(),
-            false,
             &UiTheme::default(),
             80,
         );
@@ -490,7 +441,6 @@ mod tests {
             "gp\u{1b}[0mt",
             Some(&git),
             &SessionUsage::default(),
-            false,
             &UiTheme::default(),
             80,
         );
@@ -501,14 +451,7 @@ mod tests {
     fn status_bar_styles_land_on_the_expected_spans() {
         let theme = UiTheme::default();
         let git = GitSnapshot::branch("main", Some((3, 1)));
-        let line = status_bar_line(
-            "gpt-5",
-            Some(&git),
-            &SessionUsage::default(),
-            false,
-            &theme,
-            80,
-        );
+        let line = status_bar_line("gpt-5", Some(&git), &SessionUsage::default(), &theme, 80);
         let style_of = |needle: &str| {
             line.spans
                 .iter()
@@ -544,7 +487,6 @@ mod tests {
             "gpt-5",
             Some(&git),
             usage,
-            false,
             &UiTheme::default(),
             width,
         ))
@@ -594,7 +536,6 @@ mod tests {
             "gpt-5",
             None,
             &usage,
-            false,
             &UiTheme::default(),
             30,
         ));
@@ -609,7 +550,6 @@ mod tests {
                 model,
                 Some(&git),
                 &full(),
-                false,
                 &UiTheme::default(),
                 width,
             ))
@@ -618,38 +558,29 @@ mod tests {
         let cases = [
             (
                 ergo,
-                90,
-                "  openrouter/amazon/ergo-1.0   ⎇ main          72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42 ",
-            ),
-            (
-                ergo,
-                75,
-                "  openrouter/amazon/ergo-1.0   ⎇ main   72.4k (18%) · ↑12.3k ↓4.1k · $0.42 ",
+                80,
+                "  ergo-1.0   ⎇ main  (+3,-1)         72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42 ",
             ),
             (
                 ergo,
                 70,
-                "  amazon/ergo-1.0   ⎇ main         72.4k (18%) · ↑12.3k ↓4.1k · $0.42 ",
+                "  ergo-1.0   ⎇ main        72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42 ",
             ),
             (
                 ergo,
                 60,
-                "  ergo-1.0   ⎇ main      72.4k (18%) · ↑12.3k ↓4.1k · $0.42 ",
+                "  ergo-1.0   ⎇ main             72.4k (18%) · ⟳8.0k · $0.42 ",
             ),
-            (
-                ergo,
-                55,
-                "  ergo-1.0   ⎇ main         72.4k (18%) · ↑12.3k ↓4.1k ",
-            ),
-            (ergo, 40, "  ergo-1.0   ⎇ main         72.4k (18%) "),
+            (ergo, 45, "  ergo-1.0   ⎇ main      72.4k (18%) · $0.42 "),
+            (ergo, 35, "  ergo-1.0   ⎇ main    72.4k (18%) "),
             (ergo, 30, "  ergo-1.0        72.4k (18%) "),
             (ergo, 20, "  erg…  72.4k (18%) "),
             (ergo, 5, "    72.4k (18%) "),
-            // A Model ID with no provider path has nothing to drop before the cost.
+            // A Model ID with no provider path shows whole.
             (
                 "gpt-5",
                 60,
-                "  gpt-5   ⎇ main         72.4k (18%) · ↑12.3k ↓4.1k · $0.42 ",
+                "  gpt-5   ⎇ main                72.4k (18%) · ⟳8.0k · $0.42 ",
             ),
         ];
         for (model, width, expected) in cases {
@@ -662,7 +593,7 @@ mod tests {
         let theme = UiTheme::default();
         let style_at = |used| {
             let usage = with_window(usage(1, 0, 1, 0), used, Some(100));
-            let line = status_bar_line("gpt-5", None, &usage, false, &theme, 80);
+            let line = status_bar_line("gpt-5", None, &usage, &theme, 80);
             line.spans
                 .iter()
                 .find(|s| s.content.contains('%'))
@@ -678,7 +609,7 @@ mod tests {
     #[test]
     fn usage_styles_land_on_the_expected_spans() {
         let theme = UiTheme::default();
-        let line = status_bar_line("gpt-5", None, &full(), false, &theme, 80);
+        let line = status_bar_line("gpt-5", None, &full(), &theme, 80);
         let style_of = |needle: &str| {
             line.spans
                 .iter()
@@ -749,11 +680,11 @@ mod tests {
         };
         let theme = UiTheme::default();
         assert_eq!(
-            text(&mode_line_armed("code", false, &keys, false, &theme)),
+            text(&mode_line_armed("code", false, &keys, false, false, &theme)),
             "  ⏵⏵ code mode (ctrl+y to cycle)"
         );
         assert_eq!(
-            text(&mode_line_armed("code", true, &keys, false, &theme)),
+            text(&mode_line_armed("code", true, &keys, false, false, &theme)),
             "  Press ctrl+q again to exit"
         );
     }
@@ -766,7 +697,9 @@ mod tests {
             ..keys()
         };
         assert_eq!(
-            text(&mode_line_armed("code", false, &no_cycle, false, &theme)),
+            text(&mode_line_armed(
+                "code", false, &no_cycle, false, false, &theme
+            )),
             "  ⏵⏵ code mode"
         );
         let no_exit = ModeLineKeys {
@@ -774,7 +707,9 @@ mod tests {
             ..keys()
         };
         assert_eq!(
-            text(&mode_line_armed("code", true, &no_exit, false, &theme)),
+            text(&mode_line_armed(
+                "code", true, &no_exit, false, false, &theme
+            )),
             "  ⏵⏵ code mode (shift+tab to cycle)"
         );
     }
@@ -812,16 +747,42 @@ mod tests {
     }
 
     #[test]
-    fn mode_line_shows_auto_badge_only_when_enabled_and_disarmed() {
+    fn mode_line_shows_yolo_and_auto_badges_only_when_enabled_and_disarmed() {
         let theme = UiTheme::default();
-        let off = mode_line_armed("code", false, &keys(), false, &theme);
-        assert!(!text(&off).contains("auto"));
+        let off = mode_line_armed("code", false, &keys(), false, false, &theme);
+        assert_eq!(text(&off), "  ⏵⏵ code mode (shift+tab to cycle)");
 
-        let on = mode_line_armed("code", false, &keys(), true, &theme);
-        assert!(text(&on).contains("auto"), "{:?}", text(&on));
+        let yolo_only = mode_line_armed("code", false, &keys(), true, false, &theme);
+        assert_eq!(
+            text(&yolo_only),
+            "  ⏵⏵ code mode (shift+tab to cycle) · yolo"
+        );
+        assert!(
+            yolo_only
+                .spans
+                .iter()
+                .any(|s| s.content == "yolo" && s.style == theme.badge_warn)
+        );
 
-        let armed = mode_line_armed("code", true, &keys(), true, &theme);
+        let auto_only = mode_line_armed("code", false, &keys(), false, true, &theme);
+        assert_eq!(
+            text(&auto_only),
+            "  ⏵⏵ code mode (shift+tab to cycle) · auto"
+        );
+        assert!(
+            auto_only
+                .spans
+                .iter()
+                .any(|s| s.content == "auto" && s.style == theme.badge_info)
+        );
+
+        let both = mode_line_armed("code", false, &keys(), true, true, &theme);
+        assert_eq!(
+            text(&both),
+            "  ⏵⏵ code mode (shift+tab to cycle) · yolo · auto"
+        );
+
+        let armed = mode_line_armed("code", true, &keys(), true, true, &theme);
         assert_eq!(text(&armed), "  Press ctrl+c again to exit");
-        assert!(!text(&armed).contains("auto"));
     }
 }

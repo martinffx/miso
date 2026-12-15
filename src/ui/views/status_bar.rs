@@ -1,4 +1,4 @@
-//! The Status Bar: the Model ID in force, the git branch and its diff.
+//! The Status Bar: the model in force, the git branch and its diff.
 //!
 //! [`StatusBarProps`] carries the model, git state and Session usage and builds the line; the Status Bar
 //! Component selects the props and caches the line.
@@ -15,8 +15,6 @@ pub(crate) struct StatusBarProps {
     pub model: String,
     pub git: Option<GitSnapshot>,
     pub usage: SessionUsage,
-    /// Yolo Mode is on for the root Session: the line carries a `yolo` badge.
-    pub yolo: bool,
     pub theme: UiTheme,
 }
 
@@ -29,7 +27,6 @@ impl StatusBarProps {
             &self.model,
             self.git.as_ref(),
             &self.usage,
-            self.yolo,
             &self.theme,
             width,
         )
@@ -47,7 +44,6 @@ mod tests {
             model: model.into(),
             git,
             usage: SessionUsage::default(),
-            yolo: false,
             theme: UiTheme::default(),
         }
     }
@@ -69,9 +65,6 @@ mod tests {
         let mut used = base.clone();
         used.usage.tokens.input = 1;
         assert!(!base.same(&used));
-        let mut yolo = base.clone();
-        yolo.yolo = true;
-        assert!(!base.same(&yolo));
         let mut themed = base.clone();
         themed.theme = crate::ui::theme::resolve("dracula");
         assert!(!base.same(&themed));
