@@ -212,12 +212,12 @@ fn view_inspector<T: MisoTerminal>(
 ) -> io::Result<()> {
     let wanted = prompt_rows(app, prompt, width).unwrap_or(0);
     let activity_visible = rows_of::<ActivityRow>(app, Id::ActivityRow, width) > 0;
-    let footer = layout::inspector_footer(height, activity_visible, |cap| {
+    let footer = layout::inspector_footer(height, activity_visible, wanted, |cap| {
         component_mut::<AgentRows>(app, Id::AgentRows)
             .map_or(0, |rows| rows.height_within(width, cap))
     });
     terminal.draw_with_height(height, |frame| {
-        let areas = layout::inspector_areas(frame.area(), footer, wanted);
+        let areas = layout::inspector_areas(frame.area(), footer);
         app.view(&Id::AgentInspector, frame, areas.transcript);
         app.view(&Id::ActivityRow, frame, areas.activity);
         if let Some(kind) = prompt {
