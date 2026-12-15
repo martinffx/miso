@@ -633,37 +633,3 @@ async fn an_untrusted_call_has_no_network_even_to_localhost() {
     let (code, _, _) = rig.run(&connect).await;
     assert_ne!(code, 0);
 }
-
-#[tokio::test]
-async fn git_init_in_an_ancestor_under_a_write_root_fails_sandboxed() {
-    if !enabled() {
-        return;
-    }
-    let holder = tempfile::Builder::new()
-        .prefix("mg")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let ancestor = holder.path().canonicalize().unwrap().join("a");
-    let root = ancestor.join("b");
-    std::fs::create_dir_all(&root).unwrap();
-    let rig = Rig::new(Some(root), &[]);
-    let (code, _, _) = rig
-        .run(&format!("git init -q {}", ancestor.display()))
-        .await;
-    assert_ne!(code, 0);
-    assert!(
-        !ancestor.join(".git/HEAD").exists(),
-        "a repository was created"
-    );
-    let (code, _, _) = rig
-        .run(&format!(
-            "mkdir -p {0}/.git/hooks && echo h > {0}/.git/hooks/h",
-            ancestor.display()
-        ))
-        .await;
-    assert_ne!(code, 0);
-    assert!(!ancestor.join(".git/hooks/h").exists());
-    // Whatever mount point is left behind is an empty dir, which no git lookup treats as a repo.
-    let (code, _, err) = rig.run("echo x > inside").await;
-    assert_eq!(code, 0, "{err}");
-}

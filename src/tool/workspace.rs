@@ -73,7 +73,7 @@ impl WorkspaceResolver {
     ) -> Result<ResolvedPath, ToolError> {
         let resolved = self.resolve(path)?;
         if ProtectedPaths::names_protected_dir(resolved.relative_path())
-            || ProtectedPaths::of(&self.root, &[]).contains(resolved.execution_path())
+            || ProtectedPaths::of(&self.root).contains(resolved.execution_path())
         {
             return Err(ToolError::failure(
                 "protected_path",

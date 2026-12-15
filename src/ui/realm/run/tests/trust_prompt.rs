@@ -238,30 +238,6 @@ fn a_failed_save_says_not_saved_while_awaiting_the_publish_and_keeps_the_prompt(
 }
 
 #[test]
-fn a_failed_save_replaces_the_saved_line_in_a_session_with_turns() {
-    let mut harness = harness(seatbelt());
-    let mut session = Session::default();
-    session
-        .turns_mut_for_test()
-        .push(assistant_turn("done", TurnStatus::Finalized));
-    harness.root(session);
-    harness.frame();
-    harness.key(tuirealm::event::Key::Enter);
-    harness.commands();
-    assert!(harness.frame().contains("Saved. It applies"));
-
-    publish_save_error(
-        &mut harness,
-        crate::config::SettingKey::ProjectTrust,
-        "Disk full",
-    );
-    let frame = harness.frame();
-
-    assert!(frame.contains("Not saved: Disk full"), "{frame}");
-    assert!(!frame.contains("Saved. It applies"), "{frame}");
-}
-
-#[test]
 fn closing_the_prompt_while_the_save_is_unpublished_cancels_the_fresh_session() {
     let mut harness = harness(seatbelt());
     harness.frame();

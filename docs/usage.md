@@ -275,9 +275,10 @@ reversible `unix-bytes:` hex values in approval text.
 Inside the sandbox a command can write only in the Workspace Root, `/tmp`, `TMPDIR`,
 `~/.cache`,
 `~/Library/Caches` and cargo's registry, git checkouts and lock files. Inside the workspace, `.git` (and for a worktree its `gitdir:` target and
-the git common dir) and `.miso/` are read-only, and a missing `.git/` or `.miso/` cannot be created, and neither can a missing `.git/` in a parent of the root that lies under a writable root such as `/tmp`, so `git init` needs an
+the git common dir) and `.miso/` are read-only, and a missing `.git/` or `.miso/` cannot be created, so `git init` needs an
 unsandboxed request (on Linux an empty `.git/` or `.miso/` may appear, and it hides a real one created later until the root
-restarts). The root and its parent directories under a writable root such as `/tmp` cannot be renamed. The `write` and `edit` tools refuse those paths in every mode
+restarts). The root and its parent directories under a writable root such as `/tmp` cannot be renamed.
+Miso's own git calls (branch, diff, file search) never look above the root, so a repo planted in a parent folder cannot run code through them; a git command you run yourself in a parent folder is not covered. The `write` and `edit` tools refuse those paths in every mode
 (`.git` and `.miso` in any letter case); use the shell tool, with `unsandboxed` when a sandbox is active. It has no
 network except localhost in a trusted folder (on macOS the host's loopback, so local services are
 reachable; on Linux a private one, so they are not). It can read the whole filesystem
