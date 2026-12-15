@@ -614,6 +614,40 @@ fn catalogs_from_an_older_daemon_without_a_sandbox_status_read_as_off() {
 }
 
 #[test]
+fn a_directory_trust_setting_is_pinned_on_the_wire() {
+    use crate::config::{DirectoryTrust, Setting, TrustKey};
+    let setting = Setting::ProjectTrust(
+        TrustKey::new(std::path::Path::new("/work/app")).unwrap(),
+        DirectoryTrust::Untrusted,
+    );
+
+    let wire = serde_json::to_value(&setting).unwrap();
+
+    assert_eq!(wire, json!({"ProjectTrust": ["/work/app", "untrusted"]}));
+    assert_eq!(serde_json::from_value::<Setting>(wire).unwrap(), setting);
+    assert!(
+        serde_json::from_value::<Setting>(json!({"ProjectTrust": ["app", "trusted"]})).is_err()
+    );
+}
+
+#[test]
+fn a_config_state_from_an_older_daemon_without_projects_still_decodes() {
+    use crate::config::{ConfigState, DirectoryTrust, TrustKey};
+    let mut state = ConfigState::for_test(Default::default(), std::path::Path::new("/m.toml"));
+    let key = TrustKey::new(std::path::Path::new("/work/app")).unwrap();
+    std::sync::Arc::make_mut(&mut state.saved)
+        .projects
+        .insert(key.clone(), DirectoryTrust::Trusted);
+
+    let mut wire = serde_json::to_value(&state).unwrap();
+    assert_eq!(wire["saved"]["projects"], json!({"/work/app": "trusted"}));
+    wire["saved"].as_object_mut().unwrap().remove("projects");
+
+    let decoded: ConfigState = serde_json::from_value(wire).unwrap();
+    assert!(decoded.saved.projects.is_empty());
+}
+
+#[test]
 fn this_build_is_at_or_above_its_own_minimum_supported() {
     let ours = HelloParams::ours();
 

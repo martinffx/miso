@@ -252,3 +252,49 @@ fn a_non_utf8_shell_path_passes_through() {
 
     assert!(argv.args.contains(&raw.to_owned()));
 }
+
+#[test]
+fn an_untrusted_policy_has_no_binds_and_keeps_the_masks() {
+    let policy = SandboxPolicy::for_test(
+        "/work/repo",
+        &[],
+        &[],
+        &[],
+        &[("/home/u/.ssh", SecretKind::Dir)],
+        Some("/run/user/1000"),
+    );
+
+    let argv = argv(
+        &policy,
+        "/usr/bin/bwrap".as_ref(),
+        "/bin/zsh".as_ref(),
+        "true".as_ref(),
+    );
+
+    assert_eq!(
+        strings(&argv),
+        [
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/home/u/.ssh",
+            "--tmpfs",
+            "/run/user/1000",
+            "--new-session",
+            "--unshare-net",
+            "--unshare-pid",
+            "--die-with-parent",
+            "--chdir",
+            "/work/repo",
+            "--",
+            "/bin/zsh",
+            "-c",
+            "true",
+        ]
+    );
+}

@@ -78,7 +78,8 @@ impl TabKey {
             | SettingKey::ReadRoots
             | SettingKey::DecisionModel
             | SettingKey::AutoApproval
-            | SettingKey::SandboxMode => Self::Permissions,
+            | SettingKey::SandboxMode
+            | SettingKey::ProjectTrust => Self::Permissions,
             SettingKey::ToolLimit(_) => Self::Tools,
         }
     }

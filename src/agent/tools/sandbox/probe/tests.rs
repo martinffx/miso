@@ -75,6 +75,7 @@ fn an_off_sandbox_needs_no_probe_or_policy() {
         &ClientEnv::default(),
         Path::new("/nonexistent/auth.json"),
         Path::new("/nonexistent/run"),
+        DirectoryTrust::Trusted,
     )
     .unwrap();
     assert_eq!(sandbox, ShellSandbox::Off);

@@ -11,10 +11,12 @@ mod edit;
 mod sandbox;
 mod settings;
 mod spinner_verbs;
+mod trust;
 pub use edit::save;
 pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
 pub use spinner_verbs::SpinnerVerbs;
+pub use trust::{DirectoryTrust, Projects, TrustKey, TrustStanding, home_of};
 
 pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
 pub const OPENAI_API_KEY_PROVIDER: &str = "openai_api_key";

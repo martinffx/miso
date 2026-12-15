@@ -1,5 +1,6 @@
 //! The sandbox policy: the paths a sandboxed Shell Call may write or must not touch.
 
+use crate::config::DirectoryTrust;
 use crate::project::ClientEnv;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -42,6 +43,7 @@ pub(crate) struct Secret {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SandboxPolicy {
     root: PathBuf,
+    trust: DirectoryTrust,
     write_roots: Vec<PathBuf>,
     write_files: Vec<PathBuf>,
     socket_roots: Vec<PathBuf>,
@@ -55,12 +57,15 @@ impl SandboxPolicy {
     /// XDG_RUNTIME_DIR, Miso's auth file and the Daemon's runtime dir (its socket and lock,
     /// masked like a secret; the caller resolves it). Reads the filesystem to canonicalize and
     /// tag paths, and the Workspace Root's `.git` to find its Protected Paths; never the process
-    /// environment.
+    /// environment. An Untrusted root gets a read-only policy: no write roots, write files,
+    /// socket roots or Protected Paths (with nothing writable there is nothing to protect), but
+    /// the secrets and the runtime dir stay masked.
     pub(crate) fn new(
         workspace_root: &Path,
         env: &ClientEnv,
         auth_path: &Path,
         daemon_dir: &Path,
+        trust: DirectoryTrust,
     ) -> io::Result<Self> {
         let root = workspace_root.canonicalize()?;
         let home = env_path(env, "HOME");
@@ -98,10 +103,19 @@ impl SandboxPolicy {
             .collect();
 
         let runtime_dir = env_path(env, "XDG_RUNTIME_DIR").and_then(|dir| dir.canonicalize().ok());
-        let protected = ProtectedPaths::of(&root);
+        let (write_roots, write_files, socket_roots, protected) = match trust {
+            DirectoryTrust::Trusted => (
+                write_roots,
+                write_files,
+                socket_roots,
+                ProtectedPaths::of(&root),
+            ),
+            DirectoryTrust::Untrusted => Default::default(),
+        };
 
         Ok(Self {
             root,
+            trust,
             write_roots,
             write_files,
             socket_roots,
@@ -124,6 +138,7 @@ impl SandboxPolicy {
         let paths = |paths: &[&str]| paths.iter().map(PathBuf::from).collect();
         Self {
             root: root.into(),
+            trust: DirectoryTrust::Trusted,
             write_roots: paths(write_roots),
             write_files: paths(write_files),
             socket_roots: paths(socket_roots),
@@ -156,6 +171,11 @@ impl SandboxPolicy {
     /// The canonical Workspace Root.
     pub(crate) fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Whether the root is trusted with a writable Sandbox.
+    pub(crate) fn trust(&self) -> DirectoryTrust {
+        self.trust
     }
 
     /// Directories (recursively) a call may write.

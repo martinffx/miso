@@ -71,7 +71,7 @@ impl ShellTool {
         let definition = shell_tool_definition_with_limits(
             &authority_path_display(&shell),
             limits,
-            mode.is_some(),
+            sandbox.active_trust(),
         );
         let description = definition["description"].as_str().unwrap();
         Self {

@@ -25,7 +25,7 @@ use crate::agent::tools::sandbox::plan::Availability;
 use crate::agent::tools::sandbox::probe;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
-use crate::config::{Config, ConfigState, SandboxMode, ToolLimits};
+use crate::config::{Config, ConfigState, SandboxMode, ToolLimits, TrustStanding, home_of};
 use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;
 use crate::prompt::PromptModeRegistry;
@@ -178,12 +178,23 @@ impl Host {
             WorkspaceScope::new(context.origin.workspace_root().to_path_buf())
                 .with_read_roots(&read_roots),
         );
+        let workspace_root = context.origin.workspace_root();
+        let root_path = workspace_root
+            .canonicalize()
+            .unwrap_or_else(|_| workspace_root.to_path_buf());
+        let trust = TrustStanding::of(
+            &root_path,
+            home_of(&context.env).as_deref(),
+            &saved.projects,
+        )
+        .effective();
         let shell_sandbox = Arc::new(probe::shell_sandbox(
             saved.sandbox_mode,
             context.origin.workspace_root(),
             &context.env,
             &self.auth_path,
             &crate::fs_private::runtime_dir(),
+            trust,
         )?);
         Ok(Root {
             provider,

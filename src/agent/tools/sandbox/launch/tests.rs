@@ -128,3 +128,13 @@ fn only_an_active_backend_builds_a_policy() {
         ShellSandbox::new(SandboxMode::Prompt, Availability::Seatbelt, || Ok(policy())).unwrap();
     assert_eq!(sandbox.active_mode(), Some(ActiveMode::Prompt));
 }
+
+#[test]
+fn an_active_sandbox_reports_its_trust_and_an_inactive_one_has_none() {
+    assert_eq!(
+        active(Availability::Seatbelt).active_trust(),
+        Some(crate::config::DirectoryTrust::Trusted)
+    );
+    assert_eq!(ShellSandbox::Off.active_trust(), None);
+    assert_eq!(ShellSandbox::Unavailable("x".into()).active_trust(), None);
+}

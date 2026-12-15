@@ -219,6 +219,15 @@ pub fn set(doc: &str, setting: &Setting) -> Result<String, ConfigError> {
         Setting::DecisionModel(None) => remove_keeping_comments(&mut parsed, "decision_model"),
         Setting::AutoApproval(enabled) => assign(root, "auto_approval", *enabled),
         Setting::SandboxMode(mode) => assign_in(root, &["sandbox"], "mode", mode.as_str())?,
+        Setting::ProjectTrust(key, trust) => {
+            // `projects` stays implicit so only `[projects."<root>"]` is written.
+            if root.get("projects").is_none() {
+                let mut projects = Table::new();
+                projects.set_implicit(true);
+                root.insert("projects", Item::Table(projects));
+            }
+            assign_in(root, &["projects", key.as_str()], "trust", trust.as_str())?;
+        }
     }
     Ok(parsed.to_string())
 }

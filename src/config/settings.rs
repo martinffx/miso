@@ -2,8 +2,8 @@
 //! environment overrides) and the Env Locks that record which overrides are in force.
 
 use super::{
-    AgentsConfig, ModelId, ProviderKind, SandboxMode, ToolLimits, default_log_level, default_mode,
-    effective_log_filter, resolve_model,
+    AgentsConfig, DirectoryTrust, ModelId, Projects, ProviderKind, SandboxMode, ToolLimits,
+    TrustKey, default_log_level, default_mode, effective_log_filter, resolve_model,
 };
 use crate::agent::types::Effort;
 use crate::identity::Same;
@@ -29,6 +29,7 @@ pub enum SettingKey {
     DecisionModel,
     AutoApproval,
     SandboxMode,
+    ProjectTrust,
 }
 
 /// One field of `ToolLimits`, in the order the Config Panel groups them.
@@ -106,6 +107,7 @@ impl std::fmt::Display for SettingKey {
             Self::DecisionModel => "decision_model",
             Self::AutoApproval => "auto_approval",
             Self::SandboxMode => "sandbox.mode",
+            Self::ProjectTrust => "projects",
         })
     }
 }
@@ -122,6 +124,7 @@ impl SettingKey {
                 | Self::ShellRules
                 | Self::ReadRoots
                 | Self::SandboxMode
+                | Self::ProjectTrust
         )
     }
 }
@@ -145,6 +148,8 @@ pub enum Setting {
     DecisionModel(Option<ModelId>),
     AutoApproval(bool),
     SandboxMode(SandboxMode),
+    /// `[projects."<root>"] trust`: the Directory Trust decision for one Workspace Root.
+    ProjectTrust(TrustKey, DirectoryTrust),
 }
 
 impl Setting {
@@ -163,6 +168,7 @@ impl Setting {
             Self::DecisionModel(_) => SettingKey::DecisionModel,
             Self::AutoApproval(_) => SettingKey::AutoApproval,
             Self::SandboxMode(_) => SettingKey::SandboxMode,
+            Self::ProjectTrust(..) => SettingKey::ProjectTrust,
         }
     }
 }
@@ -185,6 +191,9 @@ pub struct SavedDefaults {
     #[serde(default)]
     pub auto_approval: bool,
     pub sandbox_mode: SandboxMode,
+    /// The Directory Trust decisions; absent in an older Daemon's state.
+    #[serde(default)]
+    pub projects: Projects,
 }
 
 impl SavedDefaults {
@@ -253,6 +262,7 @@ impl SavedDefaults {
             decision_model,
             auto_approval,
             sandbox_mode,
+            projects: super::trust::projects_from_file(table),
         }
     }
 }
@@ -351,6 +361,7 @@ impl ConfigState {
             decision_model: None,
             auto_approval: false,
             sandbox_mode: SandboxMode::default(),
+            projects: Projects::new(),
         };
         Self::new(saved, env_locks, path)
     }
@@ -488,6 +499,10 @@ mod wire_tests {
             Setting::AutoApproval(true),
             Setting::AutoApproval(false),
             Setting::SandboxMode(SandboxMode::Prompt),
+            Setting::ProjectTrust(
+                TrustKey::new(Path::new("/work/app")).unwrap(),
+                DirectoryTrust::Trusted,
+            ),
         ] {
             round_trip(setting);
         }

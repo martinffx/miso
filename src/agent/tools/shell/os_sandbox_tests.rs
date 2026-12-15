@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::agent::tools::sandbox::probe;
-use crate::config::SandboxMode;
+use crate::config::{DirectoryTrust, SandboxMode};
 use crate::project::{ClientEnv, test_git};
 
 fn enabled() -> bool {
@@ -35,6 +35,11 @@ struct Rig {
 impl Rig {
     /// A fake HOME with credentials, a Workspace Root, and a real `On` Sandbox over them.
     fn new(root: Option<PathBuf>, extra: &[(&str, &str)]) -> Self {
+        Self::with_trust(root, extra, DirectoryTrust::Trusted)
+    }
+
+    /// Like `new`, with the Workspace Root's Directory Trust.
+    fn with_trust(root: Option<PathBuf>, extra: &[(&str, &str)], trust: DirectoryTrust) -> Self {
         let home_dir = target_dir();
         let home = home_dir.path().canonicalize().unwrap();
         std::fs::write(home.join(".netrc"), "machine x password y").unwrap();
@@ -70,6 +75,7 @@ impl Rig {
             &env,
             &home.join("miso/auth.json"),
             daemon_dir.path(),
+            trust,
         )
         .expect("the sandbox backend works (MISO_REQUIRE_SANDBOX=1)");
         assert!(sandbox.active_mode().is_some());
@@ -491,4 +497,64 @@ async fn git_init_fails_sandboxed_in_a_root_without_a_git_dir() {
         .await;
     assert_ne!(code, 0);
     assert!(!rig.root.join(".git/hooks/h").exists());
+}
+
+#[tokio::test]
+async fn an_untrusted_root_is_read_only_everywhere() {
+    if !enabled() {
+        return;
+    }
+    let rig = Rig::with_trust(
+        None,
+        &[("TMPDIR", "$HOME/tmpdir")],
+        DirectoryTrust::Untrusted,
+    );
+    std::fs::create_dir(rig.home.join("tmpdir")).unwrap();
+    let tmp_file = format!("/tmp/miso-untrusted-{}", std::process::id());
+    for (write, path) in [
+        ("echo x > inside".to_owned(), rig.root.join("inside")),
+        (format!("echo x > {tmp_file}"), PathBuf::from(&tmp_file)),
+        (
+            "echo x > \"$TMPDIR/file\"".to_owned(),
+            rig.home.join("tmpdir/file"),
+        ),
+        (
+            "mkdir -p \"$HOME/.cache/x\"".to_owned(),
+            rig.home.join(".cache/x"),
+        ),
+    ] {
+        let (code, _, _) = rig.run(&write).await;
+        assert_ne!(code, 0, "{write}");
+        assert!(!path.exists(), "{write} wrote {}", path.display());
+    }
+    let (code, out, err) = rig.run("cat \"$HOME/plain.txt\" > /dev/null; ls .").await;
+    assert_eq!((code, out.as_str()), (0, ""), "{err}");
+    let (code, out, err) = rig.run("cat \"$HOME/plain.txt\"").await;
+    assert_eq!((code, out.as_str()), (0, "plain text"), "{err}");
+    // Secrets stay masked.
+    let (_, out, _) = rig.run("cat \"$HOME/.netrc\"").await;
+    assert!(!out.contains("machine x password y"), "{out}");
+}
+
+#[tokio::test]
+async fn an_unsandboxed_request_writes_in_an_untrusted_root() {
+    if !enabled() {
+        return;
+    }
+    let rig = Rig::with_trust(None, &[], DirectoryTrust::Untrusted);
+    let (code, _, err) = rig.run_as("echo x > inside", Run::Unsandboxed).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(rig.root.join("inside").exists());
+}
+
+#[tokio::test]
+async fn an_untrusted_git_root_needs_no_protected_path_mounts() {
+    if !enabled() {
+        return;
+    }
+    // No `.git` and no `.miso`: a read-only policy must not try to create either.
+    let rig = Rig::with_trust(None, &[], DirectoryTrust::Untrusted);
+    let (code, _, err) = rig.run("true").await;
+    assert_eq!(code, 0, "{err}");
+    assert!(!rig.root.join(".git").exists() && !rig.root.join(".miso").exists());
 }
