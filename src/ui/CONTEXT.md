@@ -178,7 +178,7 @@ Full View while the Composer keeps focus.
 _Avoid_: Checklist navigation focus.
 
 **Activity Row**:
-The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`, the exceptional state of the last Turn (`interrupted` or an error or success notice such as `error: …` or `Reloaded`), with errors in the error colour. It hides again after the next submission.
+The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`, the exceptional state of the last Turn (`interrupted` or an error or success notice such as `error: …` or `Reloaded`), with errors in the error colour. It hides again after the next submission. Over a Viewed Agent that is a child, it shows that child's working line (elapsed time and output tokens) above the footer.
 _Avoid_: Thought content, status metadata.
 
 **Status Bar**:
@@ -280,6 +280,7 @@ _Avoid_: Persistent settings screen, Agent control.
 - Agent Rows sit under the Mode Line, after a blank row, one per running Subagent; rows that do not fit collapse into "+N more" and stay reachable. Identity colors remain consistent across rows, picker, Viewed Agent and scrollback.
 - Plain Down from an empty unlocked Composer enters the Agent Rows, and highlighting a row views that child. With the Composer empty, Up and Down move between rows, and Up from the first row or Esc returns to the root. Composer History is root-only. `/agents` reaches finished children. Ctrl-C targets the Viewed Agent.
 - No Composer while viewing a child.
+- A Viewed Agent that is a child opens at its latest output and follows it. PgUp or Home holds the view; End, or scrolling down to the bottom, follows again. Switching to another child follows too.
 - A Subagent that finishes while not viewed leaves the rows; Native Scrollback gets one line with its outcome.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
 - Prompts keep immutable Session ownership. A prompt replaces the Composer and has the keyboard while shown; the Composer keeps its draft and gets the keyboard back when the prompt goes. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. A key the prompt does not bind is dropped, never typed into the Composer.

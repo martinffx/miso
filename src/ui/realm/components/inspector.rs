@@ -17,8 +17,8 @@ const HINT: &str = "↑↓ agents · PgUp/PgDn scroll · Esc back · Ctrl-C stop
 
 /// The Agent Inspector Component: one child's transcript, scrolled by its own keys. It selects
 /// its props (the viewed child, its outcome, the width, the phase) in its draw and owns the
-/// scroll, which it clamps there and resets when the inspector opens (the Agents picker asks the
-/// UI Store for it) or the viewed child changes. Esc, Ctrl-C and the row keys act through the
+/// scroll, which it resolves there and sets to follow the latest output when the inspector opens
+/// (the Agents picker asks the UI Store for it) or the viewed child changes. Esc, Ctrl-C and the row keys act through the
 /// stores in `on`.
 pub(crate) struct AgentInspector {
     agent: Shared<AgentStore>,
@@ -40,7 +40,7 @@ impl AgentInspector {
         }
     }
 
-    /// Starts the scroll at the top when the viewed child is not the one it belongs to: the
+    /// Starts the scroll following when the viewed child is not the one it belongs to: the
     /// inspector was just opened, or another row is now viewed.
     fn follow_viewed(&mut self) {
         let viewed = self.ui.borrow().select(inspected);

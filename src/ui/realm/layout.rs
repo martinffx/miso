@@ -158,10 +158,11 @@ impl Layout {
     }
 }
 
-/// The footer under the Agent Inspector: heights of the Status Bar, the Mode Line and the Agent
-/// Rows.
+/// The footer under the Agent Inspector: heights of the working line, the Status Bar, the Mode
+/// Line and the Agent Rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct InspectorFooter {
+    pub activity: u16,
     pub status: u16,
     pub agents: u16,
     pub mode_line: u16,
@@ -171,29 +172,39 @@ pub(super) struct InspectorFooter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct InspectorAreas {
     pub transcript: Rect,
+    pub activity: Rect,
     pub prompt: Rect,
     pub status: Rect,
     pub agents: Rect,
     pub mode_line: Rect,
 }
 
-/// Sizes the footer under the inspector with the root's rules: the Status Bar and Mode Line give
-/// way in a short terminal, and the Agent Rows get `rows_for` a third of the terminal at most,
-/// never the transcript's minimum row. There is no Composer to keep a row for.
+/// Sizes the footer under the inspector with the root's rules: the working line, when it has
+/// something to say, keeps its rows only while the transcript keeps its minimum row; the Status
+/// Bar and Mode Line give way in a short terminal; and the Agent Rows get `rows_for` a third of
+/// the terminal at most, never the transcript's minimum row. There is no Composer to keep a row
+/// for.
 pub(super) fn inspector_footer(
     terminal_height: u16,
+    activity_visible: bool,
     rows_for: impl FnOnce(u16) -> u16,
 ) -> InspectorFooter {
-    let (status, mode_line) = footer_rows_in(terminal_height, MIN_STREAM_HEIGHT, None);
+    let activity = if activity_visible && terminal_height >= MIN_STREAM_HEIGHT + ACTIVITY_HEIGHT {
+        ACTIVITY_HEIGHT
+    } else {
+        0
+    };
+    let (status, mode_line) = footer_rows_in(terminal_height, MIN_STREAM_HEIGHT + activity, None);
     let agents = agents_band(
         (terminal_height / 3).min(
             terminal_height
-                .saturating_sub(status + mode_line)
+                .saturating_sub(activity + status + mode_line)
                 .saturating_sub(MIN_STREAM_HEIGHT),
         ),
         rows_for,
     );
     InspectorFooter {
+        activity,
         status,
         agents,
         mode_line,
@@ -201,7 +212,8 @@ pub(super) fn inspector_footer(
 }
 
 /// Splits `area` for the inspector: the footer first, then a prompt band of at most half of what
-/// remains, so the transcript keeps the rest and at least one row.
+/// remains, so the transcript keeps the rest and at least one row. The working line sits between
+/// the transcript and the prompt.
 pub(super) fn inspector_areas(
     area: Rect,
     footer: InspectorFooter,
@@ -209,12 +221,13 @@ pub(super) fn inspector_areas(
 ) -> InspectorAreas {
     let remainder = area
         .height
-        .saturating_sub(footer.status + footer.agents + footer.mode_line);
+        .saturating_sub(footer.activity + footer.status + footer.agents + footer.mode_line);
     let prompt = prompt_rows.min(remainder / 2);
     let chunks = ratatui::layout::Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(remainder - prompt),
+            Constraint::Length(footer.activity),
             Constraint::Length(prompt),
             Constraint::Length(footer.status),
             Constraint::Length(footer.mode_line),
@@ -223,10 +236,11 @@ pub(super) fn inspector_areas(
         .split(area);
     InspectorAreas {
         transcript: chunks[0],
-        prompt: chunks[1],
-        status: chunks[2],
-        mode_line: chunks[3],
-        agents: below_gap(chunks[4]),
+        activity: chunks[1],
+        prompt: chunks[2],
+        status: chunks[3],
+        mode_line: chunks[4],
+        agents: below_gap(chunks[5]),
     }
 }
 

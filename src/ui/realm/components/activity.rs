@@ -1,11 +1,13 @@
 //! The Activity Row Component: one line saying what the UI is busy with, or why it stopped.
 
+use crate::agent::types::Session;
 use crate::ui::component::Memo;
 use crate::ui::realm::layout::{ACTIVITY_HEIGHT, Measure};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::agent::{agent_error, agent_gone, awaiting, waits_on_user};
+use crate::ui::store::agent::{agent_error, agent_gone, awaiting, child, waits_on_user};
 use crate::ui::store::turn::{CurrentRun, TurnSummary};
 use crate::ui::store::turn::{SessionTurnMemo, selected_turn};
+use crate::ui::store::ui::inspected;
 use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::ActivityProps;
@@ -53,14 +55,44 @@ pub(crate) fn activity_props(
         prompting,
         tick,
     )
-    .with_working(working(agent, ui, shown.current))
+    .with_working(working(ui, agent.borrow().root(), shown.current))
 }
 
-/// The working row's figures for the Current Run: its Spinner Verb, and how long it has run and
-/// how many output tokens it has produced. `None` before the Agent has a turn for a submission.
-fn working(
+/// Selector: the Activity Row's props for the Viewed Agent `id`: the working line of its own
+/// Session, with the clock and the spinner of the UI Store. It has no override, hold or failure
+/// notice, which belong to main, and shows nothing for a Subagent the root does not list.
+fn viewed_activity_props(
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
+    memo: &mut SessionTurnMemo,
+    id: uuid::Uuid,
+) -> ActivityProps {
+    let tick = ui.borrow().select(|state| state.phase);
+    let agent = agent.borrow();
+    let state = agent.state();
+    let Some(view) = child(state, id) else {
+        return ActivityProps::new(TurnSummary::Idle, false, false, false, false, false, tick);
+    };
+    let session = view.session();
+    let own = memo.of(session);
+    ActivityProps::new(
+        own.summary,
+        false,
+        agent_gone(state),
+        own.materializing,
+        false,
+        waits_on_user(state),
+        tick,
+    )
+    .with_working(working(ui, Some(session), own.current))
+}
+
+/// The working row's figures for the Current Run of `session`: its Spinner Verb, and how long it
+/// has run and how many output tokens it has produced. `None` before the Agent has a turn for a
+/// submission.
+fn working(
+    ui: &Shared<UiStore>,
+    session: Option<&Session>,
     current: Option<CurrentRun>,
 ) -> Working {
     let (now, verb) = ui.borrow().select(|state| {
@@ -70,12 +102,7 @@ fn working(
     let progress = current.map(|run| {
         let output_tokens = run
             .assistant
-            .and_then(|assistant| {
-                agent
-                    .borrow()
-                    .root()
-                    .and_then(|root| root.live().turn_output().tokens_for(assistant))
-            })
+            .and_then(|assistant| session?.live().turn_output().tokens_for(assistant))
             .unwrap_or(0);
         TurnProgress {
             // A clock that ran backwards reads as no time yet.
@@ -93,6 +120,8 @@ pub(crate) struct ActivityRow {
     ui: Shared<UiStore>,
     session_turn: Shared<SessionTurnMemo>,
     text: Memo<ActivityProps, Arc<str>>,
+    /// The turn scan of the Viewed Agent, apart from main's so viewing does not thrash it.
+    viewed_turn: SessionTurnMemo,
 }
 
 impl ActivityRow {
@@ -106,13 +135,23 @@ impl ActivityRow {
             ui,
             session_turn,
             text: Memo::new(),
+            viewed_turn: SessionTurnMemo::default(),
+        }
+    }
+
+    /// The props for what is on screen: the Viewed Agent's, or main's.
+    fn props(&mut self) -> ActivityProps {
+        let viewed = self.ui.borrow().select(inspected);
+        match viewed {
+            Some(id) => viewed_activity_props(&self.agent, &self.ui, &mut self.viewed_turn, id),
+            None => activity_props(&self.agent, &self.ui, &self.session_turn),
         }
     }
 
     /// The text for the props the stores hold now, built only when they changed since the last
     /// call; an unchanged text is the same `Arc`.
     pub(crate) fn current_text(&mut self) -> Arc<str> {
-        let props = activity_props(&self.agent, &self.ui, &self.session_turn);
+        let props = self.props();
         Arc::clone(self.text.get(props, |props| {
             SafeText::from_raw(&props.text()).into_string().into()
         }))
@@ -122,7 +161,7 @@ impl ActivityRow {
 impl Measure for ActivityRow {
     /// One row while the row has something to say, else none.
     fn desired_height(&mut self, _width: u16) -> u16 {
-        if activity_props(&self.agent, &self.ui, &self.session_turn).visible() {
+        if self.props().visible() {
             ACTIVITY_HEIGHT
         } else {
             0
@@ -296,5 +335,66 @@ mod tests {
         let line = |y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>();
         assert_eq!(line(0).trim(), "");
         assert!(line(1).starts_with("⠋ working..."));
+    }
+
+    /// A row over a store whose root lists a child that has streamed 120 tokens for 65 seconds
+    /// of the `Phase` clock, plus the child's id.
+    fn over_a_working_child() -> (ActivityRow, Shared<UiStore>, uuid::Uuid) {
+        use crate::agent::types::{AssistantTurn, Turn, TurnStatus};
+        use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
+        let mut fixture = LiveFixture::new();
+        let mut store = fixture.store();
+        let mut child = child_with_outcome(fixture.live.session(), "general", None);
+        let turn =
+            AssistantTurn::for_test(TurnStatus::Streaming, chrono::DateTime::UNIX_EPOCH, vec![]);
+        let turn_id = Turn::Assistant(turn.clone()).id();
+        child.turns_mut_for_test().push(Turn::Assistant(turn));
+        child.live_mut().start_turn_output(turn_id);
+        child.live_mut().record_output(120);
+        let id = child.id();
+        publish_child(&mut fixture, &mut store, child);
+        let ui = Shared::new(UiStore::default());
+        ui.borrow_mut().dispatch(UiAction::Phase {
+            phase: 0,
+            now: chrono::DateTime::UNIX_EPOCH + chrono::Duration::seconds(65),
+        });
+        let row = ActivityRow::new(Shared::new(store), ui.clone(), Shared::default());
+        (row, ui, id)
+    }
+
+    #[test]
+    fn the_working_line_shows_the_viewed_subagents_elapsed_time_and_tokens() {
+        let (mut row, ui, id) = over_a_working_child();
+        assert_eq!(drawn(&mut row), "", "main is idle");
+
+        ui.borrow_mut().dispatch(UiAction::Inspect(Some(id)));
+
+        assert_eq!(drawn(&mut row), "⠋ working... (1m 05s · ↓ 120 tokens)");
+        assert_eq!(row.desired_height(40), ACTIVITY_HEIGHT);
+    }
+
+    #[test]
+    fn a_viewed_subagents_working_line_rebuilds_once_a_second_and_not_on_an_idle_frame() {
+        let (mut row, ui, id) = over_a_working_child();
+        ui.borrow_mut().dispatch(UiAction::Inspect(Some(id)));
+        let first = row.current_text();
+
+        assert!(
+            Arc::ptr_eq(&row.current_text(), &first),
+            "equal props reuse the text"
+        );
+        ui.borrow_mut().dispatch(UiAction::Phase {
+            phase: 0,
+            now: chrono::DateTime::UNIX_EPOCH + chrono::Duration::milliseconds(65_400),
+        });
+        assert!(
+            Arc::ptr_eq(&row.current_text(), &first),
+            "a clock move inside the same second changes nothing"
+        );
+        ui.borrow_mut().dispatch(UiAction::Phase {
+            phase: 0,
+            now: chrono::DateTime::UNIX_EPOCH + chrono::Duration::seconds(66),
+        });
+        assert!(!Arc::ptr_eq(&row.current_text(), &first));
     }
 }

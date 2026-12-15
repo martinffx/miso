@@ -13,15 +13,15 @@ use crate::ui::views::agent_header::{OutcomeKind, status};
 use crate::ui::views::{InspectorProps, Verbosity};
 use uuid::Uuid;
 
-/// Where the inspector's transcript starts. `End` counts rows up from the bottom and exists only
-/// until the first draw gives an extent to resolve it against; after that the scroll is a fixed
-/// row, so the inspector does not follow a transcript that keeps growing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where the inspector's transcript starts: at the latest output, moving with it, or held at a
+/// row the user scrolled to.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum Scroll {
-    /// This many rows below the top.
-    Top(usize),
-    /// This many rows above the bottom, of an extent not yet drawn.
-    End(usize),
+    /// The newest rows show, and new output moves the view.
+    #[default]
+    Following,
+    /// This many rows below the top; new output leaves it in place.
+    Held(usize),
 }
 
 /// The inspector's own state: the one owner of its scroll. The Inspector Component clamps it in
@@ -31,12 +31,6 @@ pub(crate) struct InspectorState {
     scroll: Scroll,
     /// The greatest first row that filled the body at the last draw; `None` until the first draw.
     drawn: Option<usize>,
-}
-
-impl Default for Scroll {
-    fn default() -> Self {
-        Self::Top(0)
-    }
 }
 
 /// What can happen to the inspector's scroll. The Inspector Component maps keys to these.
@@ -51,48 +45,51 @@ pub(crate) enum InspectorMsg {
 impl InspectorState {
     const PAGE: usize = 10;
 
-    /// Moves the scroll by `msg`, against the extent of the last draw once there is one.
+    /// Moves the scroll by `msg`, against the extent of the last draw once there is one. A page
+    /// up or Home holds the view; End, or a page down that reaches the bottom, follows again.
     pub(crate) fn update(&mut self, msg: InspectorMsg) {
         self.scroll = match (msg, self.scroll) {
-            (InspectorMsg::Home, _) => Scroll::Top(0),
-            (InspectorMsg::End, _) => match self.drawn {
-                Some(max) => Scroll::Top(max),
-                None => Scroll::End(0),
-            },
-            (InspectorMsg::PageUp, scroll) => self.toward_top(scroll, Self::PAGE),
-            (InspectorMsg::PageDown, scroll) => self.toward_end(scroll, Self::PAGE),
+            (InspectorMsg::Home, _) => Scroll::Held(0),
+            (InspectorMsg::End, _) => Scroll::Following,
+            // Before the first draw of a view there is no bottom to page up from.
+            (InspectorMsg::PageUp, Scroll::Following) if self.drawn.is_none() => Scroll::Following,
+            (InspectorMsg::PageUp, scroll) => {
+                Scroll::Held(self.row_of(scroll).saturating_sub(Self::PAGE))
+            }
+            (InspectorMsg::PageDown, Scroll::Following) => Scroll::Following,
+            (InspectorMsg::PageDown, Scroll::Held(at)) => {
+                let row = self.row_of(Scroll::Held(at)).saturating_add(Self::PAGE);
+                match self.drawn {
+                    Some(max) if row >= max => Scroll::Following,
+                    _ => Scroll::Held(row),
+                }
+            }
         };
     }
 
-    fn clamp_row(&self, row: usize) -> usize {
-        self.drawn.map_or(row, |max| row.min(max))
-    }
-
-    fn toward_top(&self, scroll: Scroll, rows: usize) -> Scroll {
+    /// The row `scroll` shows first, against the extent of the last draw.
+    fn row_of(&self, scroll: Scroll) -> usize {
+        let max = self.drawn;
         match scroll {
-            Scroll::Top(at) => Scroll::Top(self.clamp_row(at).saturating_sub(rows)),
-            Scroll::End(at) => Scroll::End(at.saturating_add(rows)),
+            Scroll::Following => max.unwrap_or(0),
+            Scroll::Held(at) => max.map_or(at, |max| at.min(max)),
         }
     }
 
-    fn toward_end(&self, scroll: Scroll, rows: usize) -> Scroll {
-        match scroll {
-            Scroll::Top(at) => Scroll::Top(self.clamp_row(self.clamp_row(at).saturating_add(rows))),
-            Scroll::End(at) => Scroll::End(at.saturating_sub(rows)),
-        }
-    }
-
-    /// A draw showed a transcript that scrolls at most `max_scroll` rows: resolve any pending
-    /// `End` against it, clamp to it, and keep it as the extent later keys clamp against.
-    /// Returns the first row to draw.
+    /// A draw showed a transcript that scrolls at most `max_scroll` rows: resolve the scroll
+    /// against it and keep it as the extent later keys clamp against. A held row at or past the
+    /// bottom follows again. Returns the first row to draw.
     pub(crate) fn drawn(&mut self, max_scroll: usize) -> usize {
-        let row = match self.scroll {
-            Scroll::Top(rows) => rows.min(max_scroll),
-            Scroll::End(rows) => max_scroll.saturating_sub(rows),
-        };
-        self.scroll = Scroll::Top(row);
+        if let Scroll::Held(row) = self.scroll
+            && row >= max_scroll
+        {
+            self.scroll = Scroll::Following;
+        }
         self.drawn = Some(max_scroll);
-        row
+        match self.scroll {
+            Scroll::Following => max_scroll,
+            Scroll::Held(row) => row,
+        }
     }
 }
 
