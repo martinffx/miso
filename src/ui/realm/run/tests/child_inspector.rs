@@ -157,6 +157,13 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     // The prompt takes the keyboard from the inspector.
     assert_eq!(harness.focus(), Some(Id::Approval));
     harness.model.terminal.as_mut().unwrap().width = 40;
+    // With room, the viewed child's Agent Row stays under the prompt.
+    harness.model.terminal.as_mut().unwrap().screen_height = Some(24);
+    let roomy = harness.frame();
+    assert!(
+        roomy.lines().last().unwrap().contains("Completed child"),
+        "{roomy}"
+    );
     harness.model.terminal.as_mut().unwrap().screen_height = Some(8);
     // At the smaller size the prompt takes a band above the footer, not the footer itself.
     let prompting = harness.frame();
@@ -169,10 +176,8 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
         prompt.is_some() && prompt < status,
         "the approval shows above the Status Bar:\n{prompting}"
     );
-    assert!(
-        rows.last().unwrap().contains("Completed child"),
-        "{prompting}"
-    );
+    // The Agent Rows give way to the prompt, which is sized before them.
+    assert!(rows.last().unwrap().contains("code mode"), "{prompting}");
 
     harness.clear_waiting(root_id);
     assert_eq!(harness.focus(), Some(Id::AgentInspector));
@@ -181,6 +186,14 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     // width 40 the label may wrap between words.)
     let after_approval = harness.frame();
     assert!(after_approval.contains("Completed"));
+    assert!(
+        after_approval
+            .lines()
+            .last()
+            .unwrap()
+            .contains("Completed child"),
+        "the row returns:\n{after_approval}"
+    );
 
     harness.key(Key::Char('x'));
     assert_eq!(harness.model.composer_text(), "draft stays");
