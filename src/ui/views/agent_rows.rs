@@ -5,7 +5,6 @@
 //! [`AgentRowsView`] projects each child's transcript at most once per change and keeps only its
 //! last activity line.
 
-use super::tool_progress::tool_progress_output;
 use crate::agent::types::Session;
 use crate::identity::{Same, same_vec_by};
 use crate::ui::theme::UiTheme;
@@ -147,10 +146,11 @@ impl AgentRowsView {
                     theme: &self.theme,
                     width,
                     thinking_tick: tick,
-                    // A running child's activity shows its latest call header, not its body.
+                    // A running child's activity shows its latest call header, not its body or
+                    // the output of a running shell.
                     verbosity: Verbosity::Quiet,
                 },
-                &tool_progress_output(session),
+                &std::collections::HashMap::new(),
                 false,
                 &mut cache.turns,
             );

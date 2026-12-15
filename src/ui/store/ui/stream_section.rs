@@ -33,9 +33,22 @@ impl UiStore {
                 width: self.state.size.0,
                 thinking_tick,
                 verbosity: self.state.verbosity,
+                clock_secs: self.shell_clock_secs(session),
             },
             insert,
         );
+    }
+
+    /// The frame's clock in whole seconds while a shell call of `session` runs, else `None`. Only a
+    /// running shell publishes a start time, and settling removes it, so a Session with none leaves
+    /// the Stream Section unplanned for the clock.
+    fn shell_clock_secs(&self, session: &Session) -> Option<i64> {
+        session
+            .live()
+            .tool_progress()
+            .values()
+            .any(|progress| progress.started_at.is_some())
+            .then(|| self.state.now.timestamp())
     }
 
     /// Commits every stable line of `session` not yet in scrollback, rendered as the live frame
@@ -52,6 +65,7 @@ impl UiStore {
             width: self.state.size.0,
             thinking_tick: self.state.phase,
             verbosity: self.state.verbosity,
+            clock_secs: None,
         };
         let rendered = render_session_lines_with_style_and_tick(
             session,
@@ -199,6 +213,97 @@ mod tests {
         });
         commit(&mut store, &thinking);
         assert!(!Arc::ptr_eq(&before, &store.live_tail().rendered));
+    }
+
+    /// A user's shell call that has run since `started_secs`, as the Agent publishes it.
+    fn running_shell_session(started_secs: i64) -> crate::agent::types::Session {
+        use crate::agent::types::{
+            ToolItem, ToolItemOrigin, ToolItemStatus, Turn, UserTurn, UserTurnStatus,
+        };
+        let id = Uuid::new_v4();
+        let tool = ToolItem::fixture(
+            "shell",
+            r#"{"command":"sleep 20"}"#,
+            ToolItemStatus::Running,
+            None,
+        )
+        .with_id(id)
+        .with_origin(ToolItemOrigin::user_context("user-shell"));
+        let mut session = crate::agent::types::Session::default();
+        session.turns_mut_for_test().push(Turn::User(
+            UserTurn::for_test(
+                Uuid::new_v4(),
+                chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+                &["!sleep 20"],
+                UserTurnStatus::Materializing,
+            )
+            .with_tool_item(tool),
+        ));
+        session.live_mut().set_tool_progress(
+            id,
+            crate::tool::context::ToolProgress {
+                text: String::new(),
+                data: None,
+                started_at: chrono::DateTime::from_timestamp(started_secs, 0),
+            },
+        );
+        session
+    }
+
+    fn frame_at(store: &mut UiStore, millis: i64) {
+        store.dispatch(UiAction::Phase {
+            phase: 0,
+            now: chrono::DateTime::from_timestamp_millis(millis).unwrap(),
+        });
+    }
+
+    fn live_rows(store: &UiStore) -> Vec<String> {
+        store
+            .live_tail()
+            .rendered
+            .to_vec()
+            .iter()
+            .map(|line| line.to_string().trim_end().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_running_shell_replans_once_a_second_for_its_timer_even_when_only_the_user_runs_it() {
+        let mut store = UiStore::default();
+        store.dispatch(UiAction::Resized(60, 24));
+        let session = running_shell_session(1_000);
+
+        frame_at(&mut store, 1_014_100);
+        commit(&mut store, &session);
+        let first = store.live_tail().rendered;
+        assert_eq!(live_rows(&store), ["> shell(sleep 20)", "  ⎿  (14s)"]);
+
+        // Frames within the second draw the same section.
+        frame_at(&mut store, 1_014_900);
+        commit(&mut store, &session);
+        assert!(Arc::ptr_eq(&first, &store.live_tail().rendered));
+
+        frame_at(&mut store, 1_015_000);
+        commit(&mut store, &session);
+        assert!(!Arc::ptr_eq(&first, &store.live_tail().rendered));
+        assert_eq!(live_rows(&store), ["> shell(sleep 20)", "  ⎿  (15s)"]);
+    }
+
+    #[test]
+    fn the_clock_replans_nothing_while_no_shell_runs() {
+        let mut store = UiStore::default();
+        store.dispatch(UiAction::Resized(60, 24));
+        let idle = user_session("hello");
+        frame_at(&mut store, 5_000);
+        commit(&mut store, &idle);
+        let before = store.live_tail().rendered;
+
+        for millis in [6_000, 7_000, 8_500] {
+            frame_at(&mut store, millis);
+            commit(&mut store, &idle);
+        }
+
+        assert!(Arc::ptr_eq(&before, &store.live_tail().rendered));
     }
 
     #[test]

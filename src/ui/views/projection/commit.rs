@@ -1,10 +1,9 @@
 use super::block::{
-    AssistantBlockStreaming, CommitBoundary, LineCommitPlan, ProjectedAssistantBlock, RenderBlock,
-    RenderedBlocks, RenderedLine, RenderedSession, Repeat, UserBlock, Verbosity,
+    AssistantBlockStreaming, CommitBoundary, LineCommitPlan, LiveOutput, ProjectedAssistantBlock,
+    RenderBlock, RenderedBlocks, RenderedLine, RenderedSession, Repeat, UserBlock, Verbosity,
 };
 use super::item::{project_assistant_blocks_with_live_shell_output, project_user_blocks};
 use super::render::{content_width, display_width, prepend_blank_lines, render_blocks_to_lines};
-use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{Item, ReasoningItemStatus, Session, Turn, TurnStatus};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::text::sanitize_terminal_text;
@@ -68,7 +67,7 @@ pub(crate) fn render_session_lines_with_style_and_tick(
 pub(crate) fn render_session_lines_with_live_shell_output(
     session: &Session,
     ctx: RenderContext<'_>,
-    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
 ) -> RenderedSession {
     render_session_content(session, ctx, live_shell_output, true)
 }
@@ -76,7 +75,7 @@ pub(crate) fn render_session_lines_with_live_shell_output(
 pub(crate) fn render_session_content(
     session: &Session,
     ctx: RenderContext<'_>,
-    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
     assignment_banner: bool,
 ) -> RenderedSession {
     render_session_until(
@@ -94,7 +93,7 @@ pub(crate) fn render_session_content(
 pub(crate) fn render_session_cached(
     session: &Session,
     ctx: RenderContext<'_>,
-    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
     assignment_banner: bool,
     cache: &mut TurnRenderCache,
 ) -> RenderedSession {
@@ -250,7 +249,7 @@ fn turn_tick(turn: &Turn, thinking_tick: usize) -> usize {
 /// Whether live shell output feeds this turn, which makes its lines depend on more than the turn.
 fn turn_reads_shell_output(
     turn: &Turn,
-    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
 ) -> bool {
     !live_shell_output.is_empty()
         && match turn {
@@ -269,7 +268,7 @@ fn turn_reads_shell_output(
 fn render_session_until(
     session: &Session,
     ctx: RenderContext<'_>,
-    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
     assignment_banner: bool,
     stop: Option<&CommitBoundary>,
     mut cache: Option<&mut TurnRenderCache>,
@@ -378,7 +377,7 @@ fn render_turn(
     prior_empty: bool,
     stable_prefix_open: bool,
     ctx: RenderContext<'_>,
-    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
     stop: Option<&CommitBoundary>,
 ) -> TurnRender {
     draft_turn(
@@ -399,7 +398,7 @@ fn draft_turn(
     prior_empty: bool,
     mut stable_prefix_open: bool,
     ctx: RenderContext<'_>,
-    live_shell_output: &HashMap<crate::agent::types::ItemId, Vec<ShellOutputChunk>>,
+    live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
     stop: Option<&CommitBoundary>,
 ) -> TurnDraft {
     let RenderContext {

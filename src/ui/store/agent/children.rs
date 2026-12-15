@@ -349,7 +349,7 @@ mod tests {
 
         let view = self::child(store.state(), id).unwrap();
         assert!(view.outcome().is_none());
-        assert!(tool_progress_output(view.session()).contains_key(&item_id));
+        assert!(tool_progress_output(view.session(), None).contains_key(&item_id));
     }
 
     #[test]
@@ -364,7 +364,7 @@ mod tests {
         publish_child(&mut fixture, &mut store, child);
 
         let view = self::child(store.state(), id).unwrap();
-        assert!(tool_progress_output(view.session()).is_empty());
+        assert!(tool_progress_output(view.session(), None).is_empty());
     }
 
     #[test]

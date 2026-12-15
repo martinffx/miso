@@ -1,6 +1,7 @@
 use super::block::{
-    AnswerBlock, BadgeTone, ItemCard, ItemKind, PreBlock, RenderBlock, RenderedBlocks,
-    RenderedContentBlock, RenderedLine, RenderedPreLineKind, Repeat, UserBlock, Verbosity,
+    AnswerBlock, BadgeTone, CardMarker, ItemCard, ItemKind, PreBlock, RenderBlock, RenderedBlocks,
+    RenderedContentBlock, RenderedLine, RenderedPreLineKind, Repeat, ShellTail, UserBlock,
+    Verbosity,
 };
 use crate::ui::theme::UiTheme;
 use crate::ui::views::text::{sanitize_terminal_text, wrap_words};
@@ -117,7 +118,11 @@ fn render_item_card(
     let marker_style = tone
         .map(|tone| badge_style(tone, theme))
         .unwrap_or(theme.item_card_prefix);
-    let mut header = vec![Span::styled("⏺", marker_style), Span::raw(" ")];
+    let glyph = match card.marker {
+        CardMarker::Item => "⏺",
+        CardMarker::User => ">",
+    };
+    let mut header = vec![Span::styled(glyph, marker_style), Span::raw(" ")];
     header.push(Span::styled(
         sanitize_terminal_text(&card.title),
         item_kind_style(card.kind, theme),
@@ -134,6 +139,10 @@ fn render_item_card(
     let mut header_line = Line::from(header);
     pad_line_to_width(&mut header_line, width, Style::default());
     lines.push(header_line);
+
+    if let Some(tail) = &card.tail {
+        lines.extend(render_shell_tail(tail, theme, width));
+    }
 
     if verbosity == Verbosity::Quiet {
         return lines;
@@ -154,6 +163,69 @@ fn render_item_card(
 
     lines.extend(body_lines);
 
+    lines
+}
+
+/// A running shell call's output under its header, in either Verbosity mode:
+///
+/// ```text
+///   ⎿  ... 97 earlier lines
+///      line 98
+///      line 100  (14s)
+/// ```
+///
+/// The timer follows the last row, which stands alone as `⎿  (14s)` while there is no output.
+fn render_shell_tail(tail: &ShellTail, theme: &UiTheme, width: u16) -> Vec<RenderedLine> {
+    const FIRST: &str = "  ⎿  ";
+    const REST: &str = "     ";
+    let timer = tail.elapsed_secs.map(|secs| {
+        format!(
+            "({})",
+            crate::ui::views::thinking_indicator::format_duration(secs)
+        )
+    });
+    let mut rows: Vec<(String, Style)> = Vec::new();
+    if tail.earlier_lines > 0 {
+        let plural = if tail.earlier_lines == 1 { "" } else { "s" };
+        rows.push((
+            format!("... {} earlier line{plural}", tail.earlier_lines),
+            theme.muted,
+        ));
+    }
+    rows.extend(
+        tail.lines
+            .iter()
+            .map(|line| (sanitize_terminal_text(line), theme.pre_text)),
+    );
+    let room = content_width(usize::from(width), display_width(FIRST));
+    let mut lines = Vec::with_capacity(rows.len().max(1));
+    if rows.is_empty() {
+        rows.push((String::new(), theme.muted));
+    }
+    let last = rows.len() - 1;
+    for (index, (text, style)) in rows.into_iter().enumerate() {
+        let prefix = if index == 0 { FIRST } else { REST };
+        let mut spans = vec![Span::styled(prefix, theme.item_card_body)];
+        match (&timer, index == last) {
+            (Some(timer), true) if text.is_empty() => {
+                spans.push(Span::styled(timer.clone(), theme.muted));
+            }
+            (Some(timer), true) => {
+                let suffix = format!("  {timer}");
+                let text = truncate_to_display_width(
+                    &text,
+                    room.saturating_sub(display_width(&suffix)).max(1),
+                );
+                spans.push(Span::styled(text, style));
+                spans.push(Span::styled(suffix, theme.muted));
+            }
+            _ if text.is_empty() => continue,
+            _ => spans.push(Span::styled(truncate_to_display_width(&text, room), style)),
+        }
+        let mut line = Line::from(spans);
+        pad_line_to_width(&mut line, width, Style::default());
+        lines.push(line);
+    }
     lines
 }
 
@@ -215,13 +287,7 @@ fn render_item_card_body(
     width: u16,
 ) -> (Vec<RenderedLine>, usize) {
     let mut lines = Vec::new();
-    let mut remaining_logical_lines = matches!(
-        card.body.first(),
-        Some(RenderedContentBlock::Pre(PreBlock { lines }))
-            if lines.first().is_some_and(|line| line.text.starts_with("stdout: ") || line.text.starts_with("stderr: "))
-    )
-    .then_some(10)
-    .unwrap_or(5);
+    let mut remaining_logical_lines = 5;
     if card.kind == ItemKind::Question {
         remaining_logical_lines = usize::MAX;
     }

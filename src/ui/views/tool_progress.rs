@@ -1,13 +1,18 @@
 //! The live output of running tools, read from the Tool Progress the Agent published.
 
+use super::projection::LiveOutput;
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::types::{Item, ItemId, Session, ToolItem, ToolItemStatus, ToolKind, Turn};
 use std::collections::HashMap;
 
-/// The Tool Progress of every running tool of `session`, as output chunks. A tool that is no longer
-/// running has none. Shell progress keeps its stdout/stderr chunks; every other tool shows its
-/// progress text.
-pub(crate) fn tool_progress_output(session: &Session) -> HashMap<ItemId, Vec<ShellOutputChunk>> {
+/// The Tool Progress of every running tool of `session`, as what it has shown so far. A tool that
+/// is no longer running has none. Shell progress keeps its stdout/stderr chunks, the count of
+/// lines written and how long it has run at `clock_secs` (Unix seconds; no timer without it);
+/// every other tool shows its progress text.
+pub(crate) fn tool_progress_output(
+    session: &Session,
+    clock_secs: Option<i64>,
+) -> HashMap<ItemId, LiveOutput> {
     let progress = session.live().tool_progress();
     if progress.is_empty() {
         return HashMap::new();
@@ -39,17 +44,30 @@ pub(crate) fn tool_progress_output(session: &Session) -> HashMap<ItemId, Vec<She
         .filter(|tool| tool.status() == ToolItemStatus::Running)
         .filter_map(|tool| {
             let progress = progress.get(&tool.id())?;
-            let chunks = (tool.name() == "shell")
-                .then(|| {
-                    progress
-                        .data
-                        .as_ref()
-                        .and_then(|data| data.get("chunks"))
-                        .and_then(|value| serde_json::from_value(value.clone()).ok())
-                })
-                .flatten()
+            if tool.name() != "shell" {
+                let chunks = vec![ShellOutputChunk::Stdout(progress.text.clone())];
+                return Some((tool.id(), LiveOutput::from(chunks)));
+            }
+            let data = progress.data.as_ref();
+            let chunks = data
+                .and_then(|data| data.get("chunks"))
+                .and_then(|value| serde_json::from_value(value.clone()).ok())
                 .unwrap_or_else(|| vec![ShellOutputChunk::Stdout(progress.text.clone())]);
-            Some((tool.id(), chunks))
+            let total_lines = data
+                .and_then(|data| data.get("lines"))
+                .and_then(serde_json::Value::as_u64)
+                .map(|lines| lines as usize);
+            let elapsed_secs = clock_secs.zip(progress.started_at).map(|(now, started)| {
+                u64::try_from(now.saturating_sub(started.timestamp())).unwrap_or(0)
+            });
+            Some((
+                tool.id(),
+                LiveOutput {
+                    chunks,
+                    total_lines,
+                    elapsed_secs,
+                },
+            ))
         })
         .collect()
 }
@@ -142,6 +160,7 @@ mod tests {
                 width: 60,
                 thinking_tick: 0,
                 verbosity: Verbosity::Verbose,
+                clock_secs: None,
             },
             |_| Ok(()),
         );
@@ -227,8 +246,8 @@ mod tests {
         // A running child's row is Quiet: it shows the call's header, not its output.
         assert!(!contains(&row_text(&child), "out line"));
         for rows in [root_text(&root), inspector_text(&child)] {
-            assert!(contains(&rows, "stdout: out line"), "{rows:?}");
-            assert!(contains(&rows, "stderr: err line"), "{rows:?}");
+            assert!(contains(&rows, "out line"), "{rows:?}");
+            assert!(contains(&rows, "err line"), "{rows:?}");
             assert!(!contains(&rows, "ignored"), "{rows:?}");
         }
     }
@@ -258,8 +277,84 @@ mod tests {
         session.live_mut().set_tool_progress(id, chunked("ignored"));
 
         let rows = root_text(&session);
-        assert!(contains(&rows, "stdout: out line"), "{rows:?}");
-        assert!(contains(&rows, "stderr: err line"), "{rows:?}");
+        assert!(contains(&rows, "out line"), "{rows:?}");
+        assert!(contains(&rows, "err line"), "{rows:?}");
+    }
+
+    /// Shell progress as the Agent publishes it: the capped last ten lines, how many were
+    /// written in all, and when the command started.
+    fn shell_progress(lines_written: u64, started_at: Option<i64>) -> ToolProgress {
+        let capped = (lines_written - 9..=lines_written)
+            .map(|n| format!("line {n}\n"))
+            .collect::<String>();
+        ToolProgress {
+            text: String::new(),
+            data: Some(Box::new(
+                serde_json::json!({ "chunks": [{ "stdout": capped }], "lines": lines_written }),
+            )),
+            started_at: started_at.and_then(|secs| chrono::DateTime::from_timestamp(secs, 0)),
+        }
+    }
+
+    fn root_text_at(session: &Session, clock_secs: Option<i64>) -> Vec<String> {
+        let mut section = StreamSection::default();
+        let theme = UiTheme::default();
+        section.sync(
+            &SyncInputs {
+                session,
+                theme: &theme,
+                width: 60,
+                thinking_tick: 0,
+                verbosity: Verbosity::Quiet,
+                clock_secs,
+            },
+            |_| Ok(()),
+        );
+        rendered_text(section.rendered())
+            .into_iter()
+            .map(|line| line.trim_end().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_earlier_line_count_keeps_climbing_after_the_live_output_cap() {
+        let mut session = with_tool(
+            Session::new(),
+            "shell",
+            ToolItemStatus::Running,
+            Some(shell_progress(100, Some(1_000))),
+        );
+        let id = *session.live().tool_progress().keys().next().unwrap();
+
+        let rows = root_text_at(&session, Some(1_014));
+        assert!(contains(&rows, "... 97 earlier lines"), "{rows:?}");
+        assert!(contains(&rows, "line 100  (14s)"), "{rows:?}");
+
+        // The cap keeps ten lines however many are written; the count follows the source.
+        session
+            .live_mut()
+            .set_tool_progress(id, shell_progress(250, Some(1_000)));
+        let rows = root_text_at(&session, Some(1_015));
+        assert!(contains(&rows, "... 247 earlier lines"), "{rows:?}");
+        assert!(contains(&rows, "line 250  (15s)"), "{rows:?}");
+    }
+
+    #[test]
+    fn a_silent_shell_shows_its_timer_from_the_start_time_alone() {
+        let started_only = ToolProgress {
+            text: String::new(),
+            data: None,
+            started_at: chrono::DateTime::from_timestamp(1_000, 0),
+        };
+        let session = with_tool(
+            Session::new(),
+            "shell",
+            ToolItemStatus::Running,
+            Some(started_only),
+        );
+
+        assert!(contains(&root_text_at(&session, Some(1_014)), "⎿  (14s)"));
+        assert!(!contains(&root_text_at(&session, None), "⎿"));
     }
 
     #[test]
@@ -274,10 +369,12 @@ mod tests {
                 data: None,
             }),
         );
-        let output = tool_progress_output(&session);
+        let output = tool_progress_output(&session, None);
         assert_eq!(
             output.into_values().collect::<Vec<_>>(),
-            [vec![ShellOutputChunk::Stdout("plain".into())]]
+            [LiveOutput::from(vec![ShellOutputChunk::Stdout(
+                "plain".into()
+            )])]
         );
     }
 
@@ -289,8 +386,8 @@ mod tests {
             ToolItemStatus::Pending,
             Some(chunked("x")),
         );
-        assert!(tool_progress_output(&settled).is_empty());
+        assert!(tool_progress_output(&settled, None).is_empty());
         let silent = with_tool(Session::new(), "shell", ToolItemStatus::Running, None);
-        assert!(tool_progress_output(&silent).is_empty());
+        assert!(tool_progress_output(&silent, None).is_empty());
     }
 }

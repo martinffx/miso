@@ -77,6 +77,7 @@ mod question_card_wrapping;
 mod question_history;
 mod repeated_calls;
 mod shell_output;
+mod shell_tail;
 mod skill_and_todo_receipts;
 mod stable_prefix_and_commit_plan;
 mod streaming_stability_and_card_rendering;

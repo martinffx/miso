@@ -54,7 +54,7 @@ fn pre_blocks_still_wrap_per_character() {
         TurnStatus::Streaming,
         vec![Item::Tool(
             ToolItem::fixture(
-                "shell",
+                "remote_lookup",
                 r#"{"command":"printf hello","timeout_ms":50}"#,
                 ToolItemStatus::Running,
                 None,
@@ -74,14 +74,18 @@ fn pre_blocks_still_wrap_per_character() {
             tool_id,
             vec![ShellOutputChunk::Stdout(
                 "alpha beta gamma delta epsilon".into(),
-            )],
+            )]
+            .into(),
         )]),
     );
     let lines = line_texts(&rendered.to_vec());
-    // Per-character wrapping splits "beta" across rows.
-    assert!(lines.iter().any(|l| l.contains("alpha b")), "{lines:?}");
+    // Per-character wrapping splits "gamma" across rows.
     assert!(
-        lines.iter().any(|l| l.trim_start().starts_with("eta")),
+        lines.iter().any(|l| l.contains("alpha beta gamm")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.trim_start().starts_with("a delta")),
         "{lines:?}"
     );
 }

@@ -30,7 +30,8 @@ fn live_shell_output_is_rendered_without_persisting_streams() {
             vec![
                 ShellOutputChunk::Stdout("stdout".to_string()),
                 ShellOutputChunk::Stderr("stderr".to_string()),
-            ],
+            ]
+            .into(),
         )]),
     );
 
@@ -76,7 +77,8 @@ fn runtime_tool_progress_uses_generic_fallback() {
             vec![
                 ShellOutputChunk::Stdout("stdout".to_string()),
                 ShellOutputChunk::Stderr("stderr".to_string()),
-            ],
+            ]
+            .into(),
         )]),
     );
 

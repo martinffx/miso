@@ -60,6 +60,8 @@ fn empty_streaming_response_placeholder_blocks_later_stable_cards() {
 fn item_card_headers_contain_kind_summary_and_badge_text() {
     let blocks = RenderedBlocks {
         blocks: vec![RenderBlock::ItemCard(ItemCard {
+            marker: CardMarker::Item,
+            tail: None,
             kind: ItemKind::Shell,
             title: "shell".to_string(),
             summary: Some("cargo test".to_string()),
@@ -82,6 +84,8 @@ fn item_card_headers_contain_kind_summary_and_badge_text() {
 fn item_card_bodies_are_indented() {
     let blocks = RenderedBlocks {
         blocks: vec![RenderBlock::ItemCard(ItemCard {
+            marker: CardMarker::Item,
+            tail: None,
             kind: ItemKind::Read,
             title: "read".to_string(),
             summary: Some("src/ui/theme.rs".to_string()),
@@ -109,6 +113,8 @@ fn item_card_bodies_are_indented() {
 fn multiline_tool_input_uses_first_line_header_preview() {
     let blocks = RenderedBlocks {
         blocks: vec![RenderBlock::ItemCard(ItemCard {
+            marker: CardMarker::Item,
+            tail: None,
             kind: ItemKind::Shell,
             title: "shell".to_string(),
             summary: Some("cargo test\n--all-features".to_string()),
@@ -151,6 +157,8 @@ fn answer_blocks_render_as_plain_prose() {
 fn pre_blocks_preserve_line_order() {
     let blocks = RenderedBlocks {
         blocks: vec![RenderBlock::ItemCard(ItemCard {
+            marker: CardMarker::Item,
+            tail: None,
             kind: ItemKind::Read,
             title: "read".to_string(),
             summary: None,
@@ -184,6 +192,8 @@ fn diff_add_and_delete_lines_receive_expected_styles() {
     let theme = default_theme();
     let blocks = RenderedBlocks {
         blocks: vec![RenderBlock::ItemCard(ItemCard {
+            marker: CardMarker::Item,
+            tail: None,
             kind: ItemKind::Edit,
             title: "edit".to_string(),
             summary: None,
@@ -233,6 +243,8 @@ fn rendered_output_strips_or_neutralizes_terminal_control_characters() {
 fn thinking_history_renders_plus_marker_and_title() {
     let blocks = RenderedBlocks {
         blocks: vec![RenderBlock::ItemCard(ItemCard {
+            marker: CardMarker::Item,
+            tail: None,
             kind: ItemKind::Thinking,
             title: "+ Thought: inspect the scrollback model".to_string(),
             summary: None,
@@ -254,6 +266,8 @@ fn thinking_history_renders_plus_marker_and_title() {
 fn tool_bodies_longer_than_five_lines_render_hidden_line_marker() {
     let blocks = RenderedBlocks {
         blocks: vec![RenderBlock::ItemCard(ItemCard {
+            marker: CardMarker::Item,
+            tail: None,
             kind: ItemKind::Shell,
             title: "shell".to_string(),
             summary: Some("cargo test".to_string()),
@@ -310,6 +324,8 @@ fn tool_bodies_longer_than_five_lines_render_hidden_line_marker() {
 fn thinking_history_wraps_long_title() {
     let blocks = RenderedBlocks {
         blocks: vec![RenderBlock::ItemCard(ItemCard {
+            marker: CardMarker::Item,
+            tail: None,
             kind: ItemKind::Thinking,
             title: "+ Thought: a very long thought summary that exceeds the line width".to_string(),
             summary: None,
