@@ -99,17 +99,10 @@ fn working(
         let verb = current.and_then(|run| state.spinner_verbs.verb_for(run.first));
         (state.now, verb.map(Arc::<str>::from))
     });
-    let progress = current.map(|run| {
-        let output_tokens = run
-            .assistant
-            .and_then(|assistant| session?.live().turn_output().tokens_for(assistant))
-            .unwrap_or(0);
-        TurnProgress {
-            // A clock that ran backwards reads as no time yet.
-            elapsed_secs: u64::try_from((now - run.started_at).num_seconds()).unwrap_or(0),
-            output_tokens,
-        }
-    });
+    // A Current Run is the Session's own, so there is one only with a Session.
+    let progress = current
+        .zip(session)
+        .map(|(run, session)| TurnProgress::of(now, session, run));
     Working { verb, progress }
 }
 

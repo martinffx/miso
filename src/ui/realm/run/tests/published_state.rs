@@ -240,7 +240,7 @@ fn a_root_compaction_keeps_the_prompt_order_and_the_delivered_outcomes() {
     assert!(frame.contains("child call"), "{frame}");
     assert!(!frame.contains("root call"), "{frame}");
     let live = agent_viewport_text(&mut harness.model);
-    assert!(live.contains("Reviewing Authentication"), "{live}");
+    assert!(live.contains("Reviewer"), "{live}");
     assert!(
         !live.contains("Finished"),
         "the delivered outcome outlives the turn that carried it:\n{live}"

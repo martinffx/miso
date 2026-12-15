@@ -1,4 +1,7 @@
 use super::footer::format_tokens;
+use crate::agent::types::Session;
+use crate::ui::store::turn::CurrentRun;
+use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -31,6 +34,22 @@ pub(crate) struct Working {
 pub(crate) struct TurnProgress {
     pub elapsed_secs: u64,
     pub output_tokens: u64,
+}
+
+impl TurnProgress {
+    /// How far `run`, the Current Run of `session`, has got at `now`: whole seconds since it
+    /// began (a clock that ran backwards reads as none yet) and the output tokens of its open
+    /// Assistant Turn.
+    pub(crate) fn of(now: DateTime<Utc>, session: &Session, run: CurrentRun) -> Self {
+        let output_tokens = run
+            .assistant
+            .and_then(|assistant| session.live().turn_output().tokens_for(assistant))
+            .unwrap_or(0);
+        Self {
+            elapsed_secs: u64::try_from((now - run.started_at).num_seconds()).unwrap_or(0),
+            output_tokens,
+        }
+    }
 }
 
 /// The working row: `⠋ Fermenting… (16s · ↓ 886 tokens)`, or `⠋ working... (16s)` without a verb.

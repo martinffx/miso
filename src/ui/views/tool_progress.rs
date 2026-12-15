@@ -175,8 +175,10 @@ mod tests {
                 id: child.id(),
                 session: child.clone(),
                 outcome: None,
+                progress: None,
             })
             .collect(),
+            None,
             None,
             0,
             60,
