@@ -262,7 +262,7 @@ The prompt in the prompt band opened by `/config`, on the shared Prompt Panel li
 _Avoid_: Config Panel, overlay, page, preferences, settings screen.
 
 **Trust Prompt**:
-The prompt in the prompt band that asks whether the Workspace Root is trusted (Directory Trust), on the shared Prompt Panel. It opens at startup for a root with no decision when a Sandbox is active, and again with `/trust`. It offers Trust and Don't trust; for HOME and its ancestors, which are never trusted, it only explains. It replaces the Composer and has the keys while shown; Esc closes it without saving. An answer given before the first turn starts a fresh Session so it applies at once; otherwise it applies from the next Session.
+The prompt in the prompt band that asks whether the Workspace Root is trusted (Directory Trust), on the shared Prompt Panel. It opens at startup for a root with no decision when a Sandbox is active, and again with `/trust`. It offers Trust and Don't trust; for HOME and its ancestors, which are never trusted, it only explains. It replaces the Composer and has the keys while shown; Esc closes it without saving. An answer given before the first turn starts a fresh Session, once the saved decision is published, so it applies at once; otherwise it applies from the next Session.
 _Avoid_: Trust dialog, onboarding screen.
 
 **Tab**:

@@ -4,7 +4,7 @@
 //! It derives the folder's [`TrustStanding`] from the root and HOME it was given and the Saved
 //! Defaults the Session publishes, so the key it saves is the one the Daemon reads. Enter sends
 //! `Setting::ProjectTrust`; Esc closes without saving. An answer in a Session with no turns starts
-//! a fresh Session, as `/clear` does, so it applies at once.
+//! a fresh Session, as `/clear` does, once the save is published, so it applies at once.
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +15,7 @@ use crate::config::{DirectoryTrust, Projects, Setting, TrustStanding};
 use crate::protocol::SandboxStatus;
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::agent::{SubmissionSource, composer_free};
+use crate::ui::store::agent::composer_free;
 use crate::ui::store::ui::{UiAction, active_theme, trust_opens};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::banner::UNTRUSTABLE_NOTE;
@@ -177,8 +177,8 @@ impl TrustPrompt {
         }
     }
 
-    /// Saves the choice. With no turns yet the Session starts afresh, so the answer applies at
-    /// once; otherwise the prompt stays to say it applies from the next Session.
+    /// Saves the choice. With no turns yet a fresh Session follows once the save is published
+    /// (`steps::trust_answered`), so the answer applies at once; otherwise the prompt stays to say it applies from the next Session.
     fn answer(&mut self, option: usize) {
         let Some(key) = self.standing().key().cloned() else {
             return;
@@ -191,7 +191,7 @@ impl TrustPrompt {
         if !self
             .agent
             .borrow_mut()
-            .set_setting(Setting::ProjectTrust(key, trust))
+            .set_setting(Setting::ProjectTrust(key.clone(), trust))
         {
             return;
         }
@@ -203,10 +203,11 @@ impl TrustPrompt {
                     .unwrap_or(false)
         };
         if fresh {
-            self.ui.borrow_mut().dispatch(UiAction::CloseTrust);
-            self.agent
+            // The save is asynchronous and a fresh root reads the config when it starts, so the
+            // frame step starts the Session once the published config shows the answer.
+            self.ui
                 .borrow_mut()
-                .submit("/clear".to_owned(), SubmissionSource::Picker);
+                .dispatch(UiAction::AwaitTrust(key, trust));
         } else {
             self.saved = true;
             self.sync();

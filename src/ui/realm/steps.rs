@@ -26,7 +26,7 @@ use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, TurnAction, TurnInputs, TurnState, TurnSummary, selected_turn,
     write_turn,
 };
-use crate::ui::store::ui::{PickerRequest, UiAction, config_open};
+use crate::ui::store::ui::{PickerRequest, UiAction, config_open, trust_awaited};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -269,6 +269,30 @@ pub(super) fn shown_prompt(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) -> 
         collapse_checklist(ui);
     }
     true
+}
+
+/// The Trust Prompt step: once the published config shows the answer awaited, closes the prompt
+/// and starts the fresh Session, so the new root reads the decision. Gated on its own state, since
+/// the save publishes with no other change; idempotent, because closing clears the wait.
+pub(super) fn trust_answered(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
+    let Some((key, trust)) = ui.borrow().select(trust_awaited) else {
+        return;
+    };
+    let shown = agent
+        .borrow()
+        .select(|session| {
+            session
+                .live()
+                .config()
+                .is_some_and(|config| config.saved.projects.get(&key) == Some(&trust))
+        })
+        .unwrap_or(false);
+    if shown {
+        ui.borrow_mut().dispatch(UiAction::CloseTrust);
+        agent
+            .borrow_mut()
+            .submit("/clear".to_owned(), SubmissionSource::Picker);
+    }
 }
 
 /// Puts the restored user turns in the Composer and acknowledges them. The Agent Store holds them

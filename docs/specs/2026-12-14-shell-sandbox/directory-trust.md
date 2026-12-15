@@ -15,7 +15,7 @@ The user decided this in review round 1 (B3), following Codex's trust prompt (`c
 - HOME and its ancestors, including `/`, are never trusted. They get no prompt, a hand-edited `trusted` for them is ignored, and the banner explains this in one line.
 - Trust governs only the Sandbox. `.miso/` config still loads. The write and edit tools are unchanged.
 - `/trust` re-shows the prompt. A change applies from the next Session (`/clear` or restart).
-- **First launch:** if the answered Session has no turns yet, the UI starts a fresh Session, as `/clear` does, so the answer applies at once.
+- **First launch:** if the answered Session has no turns yet, the UI starts a fresh Session, as `/clear` does, so the answer applies at once. The save is asynchronous and a fresh root reads the config when it starts, so the UI waits (`UiState.trust_awaited`, frame step `trust_answered`) until the published config shows the decision, then submits `/clear`.
 - When Sandbox Mode is `off` or no backend is available, nothing is prompted at startup. `/trust` still opens, with the note "No sandbox is active, so this has no effect yet."
 
 ## Types (`src/config/trust.rs`)
