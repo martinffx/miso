@@ -84,7 +84,7 @@ fn an_existing_miso_dir_is_present_not_absent() {
     let policy = policy(&root, &ClientEnv::default(), &base);
 
     assert_eq!(policy.protected().present(), [root.join(".miso")]);
-    assert!(policy.protected().absent_dirs().is_empty());
+    assert_eq!(policy.protected().absent_dirs(), [root.join(".git")]);
 }
 
 #[test]
@@ -107,13 +107,17 @@ fn a_worktree_protects_its_git_file_gitdir_target_and_common_dir() {
 }
 
 #[test]
-fn without_a_repo_only_miso_is_protected() {
+fn without_a_repo_a_missing_git_and_miso_are_both_protected() {
     let (_guard, root) = canonical_dir();
 
     let policy = policy(&root, &ClientEnv::default(), &root);
 
     assert!(policy.protected().present().is_empty());
-    assert_eq!(policy.protected().absent_dirs(), [root.join(".miso")]);
+    assert_eq!(
+        policy.protected().absent_dirs(),
+        [root.join(".git"), root.join(".miso")]
+    );
+    assert!(policy.protected().contains(&root.join(".git/config")));
 }
 
 #[test]

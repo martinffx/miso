@@ -200,11 +200,13 @@ pub(crate) struct ProtectedPaths {
 
 impl ProtectedPaths {
     /// The Protected Paths of the canonical Workspace Root `root`, read from the filesystem
-    /// now: `.git` only when it exists, `.miso` always.
+    /// now. A `.git` or `.miso` that does not exist is an absent dir.
     pub(crate) fn of(root: &Path) -> Self {
         let mut paths = Self::default();
         let git = root.join(".git");
-        if let Ok(meta) = std::fs::metadata(&git) {
+        if std::fs::symlink_metadata(&git).is_err() {
+            paths.absent_dirs.push(git);
+        } else if let Ok(meta) = std::fs::metadata(&git) {
             paths.add_present(git.clone());
             let gitdir = if meta.is_file() {
                 gitdir_target(&git, root)
@@ -217,6 +219,8 @@ impl ProtectedPaths {
                     paths.add_present(common);
                 }
             }
+        } else {
+            paths.add_present(git);
         }
         let miso = root.join(".miso");
         if std::fs::symlink_metadata(&miso).is_ok() {

@@ -48,6 +48,7 @@ fn builds_the_golden_profile() {
   (regex #"^/work/repo/\.git(/.*)?$") (regex #"^/work/repo/\.miso(/.*)?$"))
 (deny file-write-unlink (require-all (literal "/work/repo") (vnode-type DIRECTORY)))
 (deny file-write-unlink (require-all (literal "/work") (vnode-type DIRECTORY)))
+(deny file-write-unlink (require-all (literal "/h") (vnode-type DIRECTORY)))
 (allow network-bind network-inbound (local ip "localhost:*"))
 (allow network-outbound (remote ip "localhost:*"))
 (allow network-bind (local unix-socket (subpath "/private/tmp")))
@@ -117,11 +118,22 @@ fn a_protected_root_is_regex_escaped_and_string_escaped() {
 }
 
 #[test]
-fn the_root_and_each_protected_ancestor_are_denied_an_unlink_once() {
-    let policy =
-        SandboxPolicy::for_test("/a/b/r", &["/a"], &[], &[], &[], None).with_protected_for_test(
-            ProtectedPaths::for_test(&["/a/b/r/.git", "/a/c/main/.git"], &["/a/b/r/.miso"]),
-        );
+fn the_root_and_each_protected_and_secret_ancestor_are_denied_an_unlink_once() {
+    let policy = SandboxPolicy::for_test(
+        "/a/b/r",
+        &["/a"],
+        &[],
+        &[],
+        &[
+            ("/a/d/.config/gh", SecretKind::Dir),
+            ("/a/d/.netrc", SecretKind::File),
+        ],
+        None,
+    )
+    .with_protected_for_test(ProtectedPaths::for_test(
+        &["/a/b/r/.git", "/a/c/main/.git"],
+        &["/a/b/r/.miso"],
+    ));
 
     let profile = profile(&policy);
 
@@ -140,16 +152,46 @@ fn the_root_and_each_protected_ancestor_are_denied_an_unlink_once() {
             r#""/a/b""#,
             r#""/a""#,
             r#""/a/c/main""#,
-            r#""/a/c""#
+            r#""/a/c""#,
+            r#""/a/d/.config""#,
+            r#""/a/d""#
         ]
     );
 }
 
 #[test]
-fn the_protected_deny_is_omitted_without_protected_paths() {
-    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None);
+fn the_protected_deny_is_omitted_without_protected_paths_but_the_anchors_remain() {
+    let policy = SandboxPolicy::for_test(
+        "/r",
+        &["/r"],
+        &[],
+        &[],
+        &[("/h/.ssh", SecretKind::Dir)],
+        None,
+    );
 
-    assert!(!profile(&policy).contains("(deny file-write*"));
+    let profile = profile(&policy);
+
+    assert!(!profile.contains("(deny file-write*\n"));
+    assert!(profile.contains(
+        r#"(deny file-write-unlink (require-all (literal "/r") (vnode-type DIRECTORY)))"#
+    ));
+    assert!(profile.contains(
+        r#"(deny file-write-unlink (require-all (literal "/h") (vnode-type DIRECTORY)))"#
+    ));
+}
+
+#[test]
+fn a_missing_git_dir_is_denied_creation_like_a_missing_miso_dir() {
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None)
+        .with_protected_for_test(ProtectedPaths::for_test(&[], &["/r/.git", "/r/.miso"]));
+
+    let profile = profile(&policy);
+
+    assert!(profile.contains(
+        r#"(deny file-write*
+  (regex #"^/r/\.git(/.*)?$") (regex #"^/r/\.miso(/.*)?$"))"#
+    ));
 }
 
 #[test]

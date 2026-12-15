@@ -99,3 +99,14 @@ _Superseded by the user's Protected Paths decision below: every git write needs 
 - **Answer:** Seatbelt denies `file-write-unlink` on the Workspace Root and every ancestor of a Protected Path (as Codex's root anchor denies do), so renaming the root no longer escapes the protection. bwrap binds Protected Paths with `--ro-bind-try`. The file tools compare the first component under the root case-insensitively, so `.MISO` can't create `.miso` on a case-insensitive volume. The refusal says to use the shell tool, setting `unsandboxed` when a sandbox is active. ADR-0017 drops the false `.GIT` claim (Seatbelt matching is case-insensitive on APFS) and notes the empty `.miso` a missing one leaves on Linux, which hides a later real one until the root restarts.
 - **Why:** the T10 review reproduced a hook planted via `mv <root> x`; a missing `--ro-bind` source aborts every sandboxed call.
 - **Source:** T10 gate
+
+## Finish review round 1: blocking findings
+
+- **Answer:**
+  - B1: Seatbelt anchors the ancestors of every secret too, not just the root and the Protected Paths, so renaming `~/.config` can't expose `gh/hosts.yml`.
+  - B2: bwrap always binds the Workspace Root as its own mount, never pruned under another write root, and binds every anchor directory under a write root before the read-only binds, so on Linux the root and the Protected Path ancestors can't be renamed.
+  - B3 (user): a Directory Trust prompt, in this PR, like Codex's. Opening a Workspace Root with no saved decision asks "Trust this folder?". The decision is saved as `[projects."<path>"] trust` in miso.toml. An untrusted folder gets a read-only sandbox, with no write roots, so writes need an Unsandboxed Request; a trusted one gets the workspace-write sandbox. HOME and its ancestors are never trusted. Trust governs only the sandbox, and `.miso/` project config still loads. `/trust` re-shows the prompt, and a change takes effect from the next Session. Tracked as `miso-jrn2.16`.
+  - B4 (user): a missing `.git` is protected like a missing `.miso`, so `git init` needs an Unsandboxed Request and the Daemon's own `git` probe can't run a planted `core.fsmonitor`.
+- **Why:** each was reproduced or reasoned in review round 1; B3 and B4 needed the user.
+- **Source:** Finish review round 1 (user for B3, B4)
+- **Note:** on Linux the empty read-only `.git/` that B4 leaves behind must not count as a repo, so `has_git_ancestor` ignores an empty `.git` dir.

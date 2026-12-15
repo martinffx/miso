@@ -166,6 +166,65 @@ fn protected_paths_are_bound_read_only_after_every_bind_and_before_every_mask() 
 }
 
 #[test]
+fn the_root_and_its_ancestors_under_a_write_root_are_self_bound_before_the_read_only_binds() {
+    // The root sits under /tmp, so it is not a write root of its own; /main is outside every
+    // write root, and /tmp itself is already a mount.
+    let policy = SandboxPolicy::for_test("/tmp/h/ws/repo", &["/tmp"], &[], &[], &[], None)
+        .with_protected_for_test(ProtectedPaths::for_test(
+            &["/tmp/h/ws/repo/.git", "/main/.git"],
+            &["/tmp/h/ws/repo/.miso"],
+        ));
+
+    let args = strings(&argv(
+        &policy,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
+
+    let tmp = position(&args, &["--bind-try", "/tmp", "/tmp"]);
+    let holder = position(&args, &["--bind-try", "/tmp/h", "/tmp/h"]);
+    let parent = position(&args, &["--bind-try", "/tmp/h/ws", "/tmp/h/ws"]);
+    let root = position(&args, &["--bind-try", "/tmp/h/ws/repo", "/tmp/h/ws/repo"]);
+    let ro_git = position(
+        &args,
+        &[
+            "--ro-bind-try",
+            "/tmp/h/ws/repo/.git",
+            "/tmp/h/ws/repo/.git",
+        ],
+    );
+    assert!(tmp < holder && holder < parent && parent < root && root < ro_git);
+    assert_eq!(args.iter().filter(|arg| *arg == "/tmp").count(), 2);
+    assert!(!args.iter().any(|arg| arg == "/main"));
+}
+
+#[test]
+fn a_missing_git_dir_gets_an_empty_read_only_directory() {
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None)
+        .with_protected_for_test(ProtectedPaths::for_test(&[], &["/r/.git", "/r/.miso"]));
+
+    let args = strings(&argv(
+        &policy,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
+
+    position(
+        &args,
+        &[
+            "--perms",
+            "555",
+            "--tmpfs",
+            "/r/.git",
+            "--remount-ro",
+            "/r/.git",
+        ],
+    );
+}
+
+#[test]
 fn the_command_is_one_argument_after_the_separator() {
     let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None);
 

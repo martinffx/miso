@@ -69,19 +69,22 @@ fn profile_for(policy: &SandboxPolicy) -> Result<String, NonUtf8Path> {
         .collect::<Result<Vec<_>, NonUtf8Path>>()?;
     if !regexes.is_empty() {
         let _ = writeln!(out, "(deny file-write*\n  {})", regexes.join(" "));
-        // The Workspace Root and every ancestor of a Protected Path cannot be renamed away, or
-        // `mv root x` would put `x/.git` outside the regexes above. Ancestors outside a write
-        // root can't be renamed anyway, so denying them costs nothing.
-        for path in anchors(
-            policy.root(),
-            protected.present().iter().chain(protected.absent_dirs()),
-        ) {
-            let _ = writeln!(
-                out,
-                "(deny file-write-unlink (require-all (literal {}) (vnode-type DIRECTORY)))",
-                quoted(&path)?
-            );
-        }
+    }
+    // The Workspace Root and every ancestor of a Protected Path or a secret cannot be renamed
+    // away, or `mv root x` would put `x/.git` outside the regexes above, and `mv ~/.config
+    // ~/.c2` would put `gh/hosts.yml` outside the secret denies below. Ancestors outside a write
+    // root can't be renamed anyway, so denying them costs nothing.
+    let below = protected
+        .present()
+        .iter()
+        .chain(protected.absent_dirs())
+        .chain(policy.secrets().iter().map(|secret| &secret.path));
+    for path in anchors(policy.root(), below) {
+        let _ = writeln!(
+            out,
+            "(deny file-write-unlink (require-all (literal {}) (vnode-type DIRECTORY)))",
+            quoted(&path)?
+        );
     }
     out.push_str(
         r#"(allow network-bind network-inbound (local ip "localhost:*"))
@@ -132,10 +135,10 @@ fn profile_for(policy: &SandboxPolicy) -> Result<String, NonUtf8Path> {
     Ok(out)
 }
 
-/// The Workspace Root and every ancestor directory of every Protected Path, once each, `/` apart.
-fn anchors<'a>(root: &Path, protected: impl Iterator<Item = &'a PathBuf>) -> Vec<PathBuf> {
+/// The Workspace Root and every ancestor directory of every Protected Path and secret, once each, `/` apart.
+fn anchors<'a>(root: &Path, below: impl Iterator<Item = &'a PathBuf>) -> Vec<PathBuf> {
     let mut out = vec![root.to_path_buf()];
-    for path in protected {
+    for path in below {
         for ancestor in path.ancestors().skip(1) {
             if ancestor.parent().is_some() && !out.iter().any(|seen| seen == ancestor) {
                 out.push(ancestor.to_path_buf());

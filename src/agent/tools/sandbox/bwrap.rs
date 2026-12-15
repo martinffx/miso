@@ -20,6 +20,13 @@ pub(crate) fn argv(policy: &SandboxPolicy, program: &Path, shell: &OsStr, cmd: &
         push(&["--bind-try".as_ref(), path.as_os_str(), path.as_os_str()]);
     }
 
+    // The root and every ancestor of it or of a Protected Path under a write root become mount
+    // points of their own, outermost first, so `rename(2)` of one fails with `EBUSY`: otherwise
+    // `mv root x && cp -a x root` would leave a writable `.git` at the original path.
+    for path in anchors(policy) {
+        push(&["--bind-try".as_ref(), path.as_os_str(), path.as_os_str()]);
+    }
+
     // Protected Paths are read-only over the binds above. `-try`: one removed since the policy
     // was built must not abort every call. A missing one gets an empty read-only directory, so
     // creating it fails.
@@ -70,6 +77,29 @@ pub(crate) fn argv(policy: &SandboxPolicy, program: &Path, shell: &OsStr, cmd: &
         program: program.into(),
         args,
     }
+}
+
+/// The root and the ancestors of it and of every Protected Path that lie strictly under a write
+/// root (a write root is a mount already), outermost first and once each.
+fn anchors(policy: &SandboxPolicy) -> Vec<&Path> {
+    let protected = policy.protected();
+    let below = protected
+        .present()
+        .iter()
+        .chain(protected.absent_dirs())
+        .flat_map(|path| path.ancestors().skip(1));
+    let mut out: Vec<&Path> = Vec::new();
+    for path in policy.root().ancestors().chain(below) {
+        let under_write_root = policy
+            .write_roots()
+            .iter()
+            .any(|write_root| path != write_root && path.starts_with(write_root));
+        if under_write_root && !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out.sort_by_key(|path| path.components().count());
+    out
 }
 
 #[cfg(test)]
