@@ -188,10 +188,12 @@ impl Tool for ShellTool {
             gate.approval = approval;
         }
         context.permission(gate).await?;
-        let command = match run.command(&self.sandbox, &self.shell, &self.env, &input.command) {
-            Ok(command) => command,
-            Err(error) => return shell_execution_result(spawn_error(error)),
-        };
+        // `_scratch` outlives the child: it is dropped when `execute` returns.
+        let (command, _scratch) =
+            match run.command(&self.sandbox, &self.shell, &self.env, &input.command) {
+                Ok(launched) => launched,
+                Err(error) => return shell_execution_result(spawn_error(error)),
+            };
         let notify = Arc::new(Notify::new());
         let (output, monitor) = shell_output_state_with_limits(Arc::clone(&notify), &self.limits);
         let run = execute_shell_with_cancellation_and_output(
@@ -342,7 +344,7 @@ pub async fn execute_shell_with_cancellation(
     shell: &std::path::Path,
     cancellation: tokio_util::sync::CancellationToken,
 ) -> ShellResult {
-    let command = Run::Unsandboxed
+    let (command, _) = Run::Unsandboxed
         .command(
             &ShellSandbox::Off,
             shell,

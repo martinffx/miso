@@ -33,7 +33,7 @@ pub(crate) fn cached_availability() -> Option<Availability> {
 #[cfg(target_os = "macos")]
 fn detect() -> Availability {
     probe_with(|policy| {
-        super::seatbelt::argv(policy, OsStr::new("/bin/sh"), OsStr::new("true"))
+        super::seatbelt::argv(policy, None, OsStr::new("/bin/sh"), OsStr::new("true"))
             .map_err(|path| format!("path {} is not UTF-8", path.0.display()))
     })
     .map_or_else(Availability::Unavailable, |()| Availability::Seatbelt)
@@ -47,6 +47,7 @@ fn detect() -> Availability {
     probe_with(|policy| {
         Ok(super::bwrap::argv(
             policy,
+            None,
             &program,
             OsStr::new("/bin/sh"),
             OsStr::new("true"),

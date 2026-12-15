@@ -18,7 +18,7 @@ fn policy(secrets: &[(&str, SecretKind)], socket_roots: &[&str]) -> SandboxPolic
 
 /// The profile as `sandbox-exec` receives it.
 fn profile(policy: &SandboxPolicy) -> String {
-    let argv = argv(policy, "sh".as_ref(), "true".as_ref()).unwrap();
+    let argv = argv(policy, None, "sh".as_ref(), "true".as_ref()).unwrap();
     argv.args[1].to_str().unwrap().to_owned()
 }
 
@@ -70,7 +70,7 @@ fn builds_the_golden_profile() {
 fn the_argv_runs_the_shell_under_sandbox_exec() {
     let policy = policy(&[], &[]);
 
-    let argv = argv(&policy, "/bin/zsh".as_ref(), "echo hi".as_ref()).unwrap();
+    let argv = argv(&policy, None, "/bin/zsh".as_ref(), "echo hi".as_ref()).unwrap();
 
     assert_eq!(argv.program, "/usr/bin/sandbox-exec");
     assert_eq!(argv.args[0], "-p");
@@ -272,13 +272,13 @@ fn a_non_utf8_path_is_a_typed_error() {
     let policy = policy.with_write_root_for_test(bad.clone());
 
     assert_eq!(
-        argv(&policy, "sh".as_ref(), "true".as_ref()),
+        argv(&policy, None, "sh".as_ref(), "true".as_ref()),
         Err(NonUtf8Path(bad))
     );
 }
 
 #[test]
-fn an_untrusted_profile_has_no_write_rules_but_the_fixed_devices_and_the_secret_masks() {
+fn an_untrusted_profile_has_no_write_rules_no_network_but_the_fixed_devices_and_the_secret_masks() {
     let policy = SandboxPolicy::for_test(
         "/work/repo",
         &[],
@@ -286,7 +286,8 @@ fn an_untrusted_profile_has_no_write_rules_but_the_fixed_devices_and_the_secret_
         &[],
         &[("/h/.ssh", SecretKind::Dir)],
         None,
-    );
+    )
+    .untrusted_for_test();
 
     let expected = r#"(version 1)
 (deny default)
@@ -301,8 +302,6 @@ fn an_untrusted_profile_has_no_write_rules_but_the_fixed_devices_and_the_secret_
   (regex #"^/dev/fd/"))
 (deny file-write-unlink (require-all (literal "/work/repo") (vnode-type DIRECTORY)))
 (deny file-write-unlink (require-all (literal "/h") (vnode-type DIRECTORY)))
-(allow network-bind network-inbound (local ip "localhost:*"))
-(allow network-outbound (remote ip "localhost:*"))
 (deny file-read* file-write*
   (subpath "/h/.ssh"))
 (deny network-bind (local unix-socket (subpath "/h/.ssh")))
@@ -310,4 +309,49 @@ fn an_untrusted_profile_has_no_write_rules_but_the_fixed_devices_and_the_secret_
 (deny network-outbound (remote unix-socket (regex #"^/private/tmp/com\.apple\.launchd\.")))
 "#;
     assert_eq!(profile(&policy), expected);
+}
+
+#[test]
+fn an_untrusted_profile_allows_writes_only_in_the_scratch_dir_and_never_localhost() {
+    let policy =
+        SandboxPolicy::for_test("/work/repo", &[], &[], &[], &[], None).untrusted_for_test();
+
+    let argv = argv(
+        &policy,
+        Some(Path::new("/private/var/t/miso-tmpX")),
+        "sh".as_ref(),
+        "true".as_ref(),
+    )
+    .unwrap();
+    let profile = argv.args[1].to_str().unwrap();
+
+    assert!(profile.contains("(allow file-write*\n  (subpath \"/private/var/t/miso-tmpX\")\n"));
+    assert!(!profile.contains("localhost"));
+    assert!(!profile.contains("(allow network"));
+}
+
+#[test]
+fn a_trusted_profile_keeps_the_localhost_rules() {
+    let profile = profile(&policy(&[], &[]));
+
+    assert!(profile.contains(r#"(allow network-outbound (remote ip "localhost:*"))"#));
+}
+
+#[test]
+fn an_ancestor_git_dir_is_denied_creation() {
+    let policy = SandboxPolicy::for_test("/tmp/a/b", &["/tmp"], &[], &[], &[], None)
+        .with_protected_for_test(ProtectedPaths::for_test(
+            &[],
+            &["/tmp/a/.git", "/tmp/a/b/.git"],
+        ));
+
+    let profile = profile(&policy);
+
+    assert!(profile.contains(
+        r#"(deny file-write*
+  (regex #"^/tmp/a/\.git(/.*)?$") (regex #"^/tmp/a/b/\.git(/.*)?$"))"#
+    ));
+    assert!(profile.contains(
+        r#"(deny file-write-unlink (require-all (literal "/tmp/a") (vnode-type DIRECTORY)))"#
+    ));
 }

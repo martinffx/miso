@@ -36,18 +36,19 @@ fn vars(command: &Command) -> Vec<OsString> {
 
 #[test]
 fn an_unsandboxed_run_is_the_shell_with_the_full_environment() {
-    let command = Run::Unsandboxed
+    let (command, scratch) = Run::Unsandboxed
         .command(&ShellSandbox::Off, Path::new("/bin/zsh"), &env(), "echo hi")
         .unwrap();
     assert_eq!(command.as_std().get_program(), "/bin/zsh");
     let args: Vec<_> = command.as_std().get_args().collect();
     assert_eq!(args, ["-c", "echo hi"]);
     assert!(vars(&command).contains(&OsString::from("FOO_TOKEN")));
+    assert!(scratch.is_none());
 }
 
 #[test]
 fn a_sandboxed_run_goes_through_the_backend_without_credentials() {
-    let command = Run::Sandboxed
+    let (command, _) = Run::Sandboxed
         .command(
             &active(Availability::Bubblewrap("/usr/bin/bwrap".into())),
             Path::new("/bin/sh"),
@@ -63,7 +64,7 @@ fn a_sandboxed_run_goes_through_the_backend_without_credentials() {
 
 #[test]
 fn a_seatbelt_run_starts_sandbox_exec() {
-    let command = Run::Sandboxed
+    let (command, _) = Run::Sandboxed
         .command(
             &active(Availability::Seatbelt),
             Path::new("/bin/sh"),
@@ -137,4 +138,84 @@ fn an_active_sandbox_reports_its_trust_and_an_inactive_one_has_none() {
     );
     assert_eq!(ShellSandbox::Off.active_trust(), None);
     assert_eq!(ShellSandbox::Unavailable("x".into()).active_trust(), None);
+}
+
+fn untrusted(availability: Availability) -> ShellSandbox {
+    ShellSandbox::Active {
+        mode: ActiveMode::On,
+        availability,
+        policy: Box::new(policy().untrusted_for_test()),
+    }
+}
+
+fn tmpdir(command: &Command) -> Option<std::ffi::OsString> {
+    command
+        .as_std()
+        .get_envs()
+        .find(|(name, _)| *name == "TMPDIR")
+        .and_then(|(_, value)| value.map(ToOwned::to_owned))
+}
+
+#[test]
+fn a_trusted_run_keeps_the_clients_tmpdir_and_makes_no_scratch_dir() {
+    let env = ClientEnv::from_vars([("TMPDIR", "/client/tmp")]);
+    for availability in [
+        Availability::Seatbelt,
+        Availability::Bubblewrap("/usr/bin/bwrap".into()),
+    ] {
+        let (command, scratch) = Run::Sandboxed
+            .command(&active(availability), Path::new("/bin/sh"), &env, "true")
+            .unwrap();
+        assert_eq!(tmpdir(&command), Some("/client/tmp".into()));
+        assert!(scratch.is_none());
+    }
+}
+
+#[test]
+fn an_untrusted_run_gets_a_private_scratch_dir_until_it_is_dropped() {
+    for availability in [
+        Availability::Seatbelt,
+        Availability::Bubblewrap("/usr/bin/bwrap".into()),
+    ] {
+        untrusted_run_gets_a_scratch_dir(availability);
+    }
+}
+
+fn untrusted_run_gets_a_scratch_dir(availability: Availability) {
+    let env = ClientEnv::from_vars([("TMPDIR", "/client/tmp")]);
+    let (command, scratch) = Run::Sandboxed
+        .command(
+            &untrusted(availability.clone()),
+            Path::new("/bin/sh"),
+            &env,
+            "true",
+        )
+        .unwrap();
+    let scratch = scratch.expect("a scratch dir");
+    let dir = scratch.path().canonicalize().unwrap();
+    assert_eq!(tmpdir(&command), Some(dir.clone().into_os_string()));
+    let args: Vec<String> = command
+        .as_std()
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let shown = dir.display().to_string();
+    match availability {
+        // The profile allows writes in it; bwrap binds it writable.
+        Availability::Seatbelt => assert!(args[1].contains(&format!("(subpath \"{shown}\")"))),
+        _ => assert!(args.windows(3).any(|w| w == ["--bind", &shown, &shown])),
+    }
+    let prefix = command
+        .as_std()
+        .get_envs()
+        .find(|(name, _)| *name == "TMPPREFIX")
+        .and_then(|(_, value)| value.map(ToOwned::to_owned));
+    assert_eq!(prefix, Some(dir.join("zsh").into_os_string()));
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    drop(scratch);
+    assert!(!dir.exists());
 }

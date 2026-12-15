@@ -347,7 +347,7 @@ pub fn shell_tool_definition(resolved_shell: &str) -> Value {
 const SANDBOX_LIMITS: &str = " Commands run in a sandbox: they can write only in the workspace, temp dirs and user caches, but not `.git`, the git common dir or `.miso/` (read-only); they have no network except localhost; credential files and credential env vars are hidden. Git writes (commit, add, checkout, stash, fetch) need `unsandboxed`. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
 
 /// What the model is told in an untrusted folder, where the Sandbox is read-only.
-const UNTRUSTED_LIMITS: &str = " Commands run in a read-only sandbox: this folder is untrusted: nothing is writable; set `unsandboxed` with a reason for any write. They have no network except localhost; credential files and credential env vars are hidden. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
+const UNTRUSTED_LIMITS: &str = " Commands run in a read-only sandbox: this folder is untrusted: nothing is writable except a private temp dir (`$TMPDIR`, emptied after each call); set `unsandboxed` with a reason for any other write. They have no network; credential files and credential env vars are hidden. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
 
 /// `sandbox_trust` is the Directory Trust of the active Sandbox: `Some` advertises `unsandboxed`
 /// and the Sandbox limits for it; `None` is what the definition was before the Sandbox.
@@ -559,14 +559,15 @@ mod tests {
         );
         let description = untrusted["description"].as_str().unwrap();
         for needle in [
-            "this folder is untrusted: nothing is writable; set `unsandboxed` with a reason for any write",
-            "no network except localhost",
+            "this folder is untrusted: nothing is writable except a private temp dir (`$TMPDIR`, emptied after each call); set `unsandboxed` with a reason for any other write",
+            "They have no network;",
         ] {
             assert!(
                 description.contains(needle),
                 "missing {needle:?}: {description}"
             );
         }
+        assert!(!description.contains("except localhost"), "{description}");
         assert!(
             !description.contains("write only in the workspace"),
             "{description}"

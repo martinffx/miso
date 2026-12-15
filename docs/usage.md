@@ -275,11 +275,11 @@ reversible `unix-bytes:` hex values in approval text.
 Inside the sandbox a command can write only in the Workspace Root, `/tmp`, `TMPDIR`,
 `~/.cache`,
 `~/Library/Caches` and cargo's registry, git checkouts and lock files. Inside the workspace, `.git` (and for a worktree its `gitdir:` target and
-the git common dir) and `.miso/` are read-only, and a missing `.git/` or `.miso/` cannot be created, so `git init` needs an
+the git common dir) and `.miso/` are read-only, and a missing `.git/` or `.miso/` cannot be created, and neither can a missing `.git/` in a parent of the root that lies under a writable root such as `/tmp`, so `git init` needs an
 unsandboxed request (on Linux an empty `.git/` or `.miso/` may appear, and it hides a real one created later until the root
 restarts). The root and its parent directories under a writable root such as `/tmp` cannot be renamed. The `write` and `edit` tools refuse those paths in every mode
 (`.git` and `.miso` in any letter case); use the shell tool, with `unsandboxed` when a sandbox is active. It has no
-network except localhost (on macOS the host's loopback, so local services are
+network except localhost in a trusted folder (on macOS the host's loopback, so local services are
 reachable; on Linux a private one, so they are not). It can read the whole filesystem
 except `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.config/gh`, `~/.kube`,
 `~/.docker`, Miso's auth file and the Daemon's runtime directory, so files such as
@@ -298,7 +298,11 @@ that reason and never offers always allow. No rule or `/auto` approves it.
 The write roots above apply only to a trusted folder. A folder with no saved decision
 is untrusted, and Miso asks "Trust this folder?" at startup when a sandbox is active.
 In an untrusted folder the sandbox is read-only for shell calls: nothing is writable,
-not the folder, `/tmp` or `TMPDIR`, and a write needs an `unsandboxed` request. Secrets
+not the folder, the shared `/tmp` or your `TMPDIR`, and a write needs an `unsandboxed`
+request. The one exception is a private temp dir: each call gets a fresh, empty one,
+with `TMPDIR` pointing at it, removed when the call ends, so here-documents and scratch
+files work (on macOS under zsh; macOS's bash 3.2 writes here-documents under `/tmp`, so
+they fail there). There is no network at all, not even localhost. Secrets
 stay hidden. This covers shell calls only: the `write` and `edit` tools prompt as before,
 and `.miso/` config still loads. Your home directory and its parents are never trusted:
 Miso does not ask, ignores a `trusted` entry for them, and the banner says so.

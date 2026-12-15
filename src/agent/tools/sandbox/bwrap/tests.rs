@@ -34,6 +34,7 @@ fn builds_the_golden_argv() {
 
     let argv = argv(
         &policy,
+        None,
         "/usr/bin/bwrap".as_ref(),
         "/bin/zsh".as_ref(),
         "echo hi".as_ref(),
@@ -105,6 +106,7 @@ fn a_file_secret_is_bound_over_with_dev_null_and_a_dir_secret_gets_a_tmpfs() {
 
     let args = strings(&argv(
         &policy,
+        None,
         "/usr/bin/bwrap".as_ref(),
         "sh".as_ref(),
         "true".as_ref(),
@@ -128,6 +130,7 @@ fn masks_come_after_every_bind() {
 
     let args = strings(&argv(
         &policy,
+        None,
         "/usr/bin/bwrap".as_ref(),
         "sh".as_ref(),
         "true".as_ref(),
@@ -153,6 +156,7 @@ fn protected_paths_are_bound_read_only_after_every_bind_and_before_every_mask() 
 
     let args = strings(&argv(
         &policy,
+        None,
         "/usr/bin/bwrap".as_ref(),
         "sh".as_ref(),
         "true".as_ref(),
@@ -177,6 +181,7 @@ fn the_root_and_its_ancestors_under_a_write_root_are_self_bound_before_the_read_
 
     let args = strings(&argv(
         &policy,
+        None,
         "/usr/bin/bwrap".as_ref(),
         "sh".as_ref(),
         "true".as_ref(),
@@ -206,6 +211,7 @@ fn a_missing_git_dir_gets_an_empty_read_only_directory() {
 
     let args = strings(&argv(
         &policy,
+        None,
         "/usr/bin/bwrap".as_ref(),
         "sh".as_ref(),
         "true".as_ref(),
@@ -230,6 +236,7 @@ fn the_command_is_one_argument_after_the_separator() {
 
     let argv = argv(
         &policy,
+        None,
         "/usr/bin/bwrap".as_ref(),
         "sh".as_ref(),
         "echo 'a b'; ls".as_ref(),
@@ -248,13 +255,19 @@ fn a_non_utf8_shell_path_passes_through() {
     let raw = OsStr::from_bytes(b"/r/\xff");
     let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None);
 
-    let argv = argv(&policy, "/usr/bin/bwrap".as_ref(), raw, "true".as_ref());
+    let argv = argv(
+        &policy,
+        None,
+        "/usr/bin/bwrap".as_ref(),
+        raw,
+        "true".as_ref(),
+    );
 
     assert!(argv.args.contains(&raw.to_owned()));
 }
 
 #[test]
-fn an_untrusted_policy_has_no_binds_and_keeps_the_masks() {
+fn an_untrusted_policy_has_no_binds_but_a_private_temp_dir_bind_and_keeps_the_masks() {
     let policy = SandboxPolicy::for_test(
         "/work/repo",
         &[],
@@ -262,10 +275,12 @@ fn an_untrusted_policy_has_no_binds_and_keeps_the_masks() {
         &[],
         &[("/home/u/.ssh", SecretKind::Dir)],
         Some("/run/user/1000"),
-    );
+    )
+    .untrusted_for_test();
 
     let argv = argv(
         &policy,
+        Some(Path::new("/tmp/miso-tmpX")),
         "/usr/bin/bwrap".as_ref(),
         "/bin/zsh".as_ref(),
         "true".as_ref(),
@@ -281,6 +296,9 @@ fn an_untrusted_policy_has_no_binds_and_keeps_the_masks() {
             "/dev",
             "--proc",
             "/proc",
+            "--bind",
+            "/tmp/miso-tmpX",
+            "/tmp/miso-tmpX",
             "--tmpfs",
             "/home/u/.ssh",
             "--tmpfs",
@@ -297,4 +315,50 @@ fn an_untrusted_policy_has_no_binds_and_keeps_the_masks() {
             "true",
         ]
     );
+}
+
+#[test]
+fn a_call_without_a_scratch_dir_binds_nothing_but_the_policys_roots() {
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None);
+
+    let args = strings(&argv(
+        &policy,
+        None,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
+
+    assert_eq!(args.iter().filter(|arg| *arg == "--bind").count(), 0);
+}
+
+#[test]
+fn an_ancestor_git_dir_gets_an_empty_read_only_directory_inside_its_write_root() {
+    let policy = SandboxPolicy::for_test("/tmp/a/b", &["/tmp"], &[], &[], &[], None)
+        .with_protected_for_test(ProtectedPaths::for_test(
+            &[],
+            &["/tmp/a/.git", "/tmp/a/b/.git"],
+        ));
+
+    let args = strings(&argv(
+        &policy,
+        None,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
+
+    let bind = position(&args, &["--bind-try", "/tmp", "/tmp"]);
+    let mount = position(
+        &args,
+        &[
+            "--perms",
+            "555",
+            "--tmpfs",
+            "/tmp/a/.git",
+            "--remount-ro",
+            "/tmp/a/.git",
+        ],
+    );
+    assert!(bind < mount);
 }
