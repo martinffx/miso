@@ -308,7 +308,9 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
         work.drain(&mut runtime).await.unwrap();
         session = runtime.session().clone();
         if new_session {
-            session = runtime.begin_new_session(CallSettings::default()).await;
+            session = runtime
+                .begin_new_session(CallSettings::default(), false)
+                .await;
             assert!(session.todos().is_empty());
         } else {
             assert_eq!(serde_json::json!(session.todos()), expected["todos"]);

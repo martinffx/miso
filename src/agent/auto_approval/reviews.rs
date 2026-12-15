@@ -94,11 +94,6 @@ impl Reviews {
         ReviewTicket(self.next_ticket)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn sync<R: ReviewResolver>(&mut self, session: &Session, resolver: &R) {
-        self.sync_with_permissions(session, None, resolver);
-    }
-
     pub(crate) fn sync_with_permissions<R: ReviewResolver>(
         &mut self,
         session: &Session,
@@ -134,21 +129,14 @@ impl Reviews {
             };
             let projection = review_projection(&request);
             let ticket = self.allocate_ticket();
-            let decision_model = resolver.decision_model();
-            let resolve_provider = decision_model
-                .as_ref()
-                .map(|model| resolver.resolve_provider(model.provider()));
+            let decision = resolver.decision_model().map(|model| {
+                let resolve_provider = resolver.resolve_provider(model.provider());
+                (model, resolve_provider)
+            });
             let timeout = self.timeout;
             let abort_handle = self.tasks.spawn(async move {
-                let ruling = evaluate_review(
-                    session_id,
-                    request,
-                    projection,
-                    decision_model,
-                    resolve_provider,
-                    timeout,
-                )
-                .await;
+                let ruling =
+                    evaluate_review(session_id, request, projection, decision, timeout).await;
                 (id, ticket, ruling)
             });
             self.active.insert(
@@ -198,11 +186,10 @@ async fn evaluate_review<P: Provider + Send + Sync + 'static>(
     session_id: Uuid,
     request: ReviewRequest,
     projection: PromptProjection,
-    decision_model: Option<ModelId>,
-    resolve_provider: Option<ResolveProviderFuture<P>>,
+    decision: Option<(ModelId, ResolveProviderFuture<P>)>,
     timeout: Duration,
 ) -> Ruling {
-    let (Some(model), Some(resolve_provider)) = (decision_model, resolve_provider) else {
+    let Some((model, resolve_provider)) = decision else {
         return Ruling::Escalate(ReviewReason::from_model_text(
             "decision_model is not configured",
         ));

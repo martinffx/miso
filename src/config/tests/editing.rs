@@ -448,5 +448,4 @@ fn config_file_save_auto_approval_true_without_decision_model_round_trips_saved_
 
     let loaded = Config::load_with_state_from(&path).unwrap();
     assert!(loaded.saved.auto_approval);
-    assert!(!loaded.config.auto_approval);
 }

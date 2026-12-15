@@ -362,7 +362,9 @@ async fn todos_restore_on_continue_and_resume_without_history_replay() {
         serde_json::to_value(&resumed).unwrap()["todos"][0]["content"],
         "first"
     );
-    let new_session = runtime.begin_new_session(CallSettings::default()).await;
+    let new_session = runtime
+        .begin_new_session(CallSettings::default(), false)
+        .await;
     assert_eq!(
         serde_json::to_value(new_session).unwrap()["todos"],
         serde_json::json!([])

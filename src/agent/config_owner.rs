@@ -28,6 +28,11 @@ impl ConfigOwner {
         }
     }
 
+    /// A receiver of the state, for a reader that only needs its current value.
+    pub(crate) fn watch(&self) -> watch::Receiver<Arc<ConfigState>> {
+        self.state.subscribe()
+    }
+
     /// Runs `write` (a save that reads, edits and replaces the config file) under the save lock
     /// and publishes its outcome before releasing it, so the order the file changed in is the
     /// order every root sees: the new Saved Defaults with `save_error` cleared, or the failure as

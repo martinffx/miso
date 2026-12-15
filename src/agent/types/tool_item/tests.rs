@@ -212,6 +212,22 @@ fn review_reason_parse_trims_and_enforces_non_empty_and_500_char_limit() {
 }
 
 #[test]
+fn review_reason_from_model_text_collapses_whitespace_runs_before_truncating() {
+    assert_eq!(
+        ReviewReason::from_model_text("needs\n\n  confirmation\t now").as_str(),
+        "needs confirmation now"
+    );
+    let padded = "ab \n ".repeat(400);
+    let reason = ReviewReason::from_model_text(&padded);
+    assert!(!reason.as_str().contains("  "));
+    assert!(!reason.as_str().contains('\n'));
+    assert_eq!(
+        reason.as_str().chars().count(),
+        super::review::MAX_REVIEW_REASON_CHARS
+    );
+}
+
+#[test]
 fn review_reason_from_model_text_trims_defaults_empty_and_truncates_to_500_chars() {
     assert_eq!(
         ReviewReason::from_model_text("").as_str(),
@@ -233,7 +249,8 @@ fn review_reason_from_model_text_trims_defaults_empty_and_truncates_to_500_chars
 
     let spaced = format!("{}   tail", "a".repeat(498));
     let trimmed_truncated = ReviewReason::from_model_text(&spaced);
-    assert_eq!(trimmed_truncated.as_str(), "a".repeat(498));
+    // The whitespace run collapses to one space first, so one more character fits.
+    assert_eq!(trimmed_truncated.as_str(), format!("{} t", "a".repeat(498)));
 }
 
 #[test]

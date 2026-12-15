@@ -43,8 +43,8 @@
 - **US-2 (must)** As a user, I want to toggle Auto Approval per Session with `/auto`, defaulting
   from `auto_approval` in `miso.toml`, so I choose when to hand off.
   - Given no `decision_model`, when the user runs `/auto`, then it is refused with
-    "set decision_model to use auto approval"; and `auto_approval = true` in config is ignored
-    with a warning. Given a `decision_model` whose provider has no credentials, `/auto` is
+    "set decision_model to use auto approval"; and `auto_approval = true` in config starts
+    new Sessions off with the error "auto_approval disabled: set decision_model". Given a `decision_model` whose provider has no credentials, `/auto` is
     refused with that reason.
   - Given calls waiting on the user that were never reviewed, when Auto Approval turns on, then
     each (in the root and in Subagent Runs) starts a review. Escalated calls stay with the user.
@@ -314,8 +314,8 @@ auto_approval = true                           # default for new Sessions
 
 - `decision_model` parses as `Option<ModelId>` with the same rules as `model` (arbitrary
   `<provider>/<model>` accepted).
-- `auto_approval` parses as `bool`, default `false`. With no `decision_model` it is ignored with a
-  warning.
+- `auto_approval` parses as `bool`, default `false`. With no `decision_model`, new Sessions start off and show the error
+  "auto_approval disabled: set decision_model".
 - Both are `SettingKey` / `Setting` variants (and fields on `SavedDefaults`) so `/config` can save
   them (`applies_on_restart` is `false` for both). Saving `Setting::DecisionModel(None)` removes
   `decision_model` from `miso.toml`.

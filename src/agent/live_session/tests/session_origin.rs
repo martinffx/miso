@@ -200,7 +200,7 @@ async fn new_after_resuming_from_elsewhere_writes_with_the_live_sessions_origin(
     let live_store = store_for(tmp.path(), &origin);
     let mut live = LiveSession::start(live_store.clone(), target.session).unwrap();
 
-    let fresh = live.begin_new_session(CallSettings::default()).await;
+    let fresh = live.begin_new_session(CallSettings::default(), false).await;
     live.change(|draft| {
         draft
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("after new")))

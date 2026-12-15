@@ -198,7 +198,7 @@ async fn a_follower_of_a_log_left_by_a_new_session_sees_it_end_and_attaches_to_t
     let mut follower = live.attach(None).await.unwrap();
 
     let settings = live.session().settings().clone();
-    live.begin_new_session(settings).await;
+    live.begin_new_session(settings, false).await;
     assert!(
         follower.recv().await.unwrap().is_none(),
         "the channel closed"
@@ -234,7 +234,7 @@ async fn a_follower_that_re_attaches_as_a_new_session_begins_gets_the_fresh_sess
         });
 
         let settings = live.session().settings().clone();
-        live.begin_new_session(settings).await;
+        live.begin_new_session(settings, false).await;
 
         let next = reattached.await.unwrap();
         assert_eq!(
@@ -448,7 +448,7 @@ async fn a_feed_handle_follows_the_fresh_session_after_a_new_session() {
     let mut old = feed.attach(None).await.unwrap();
 
     let settings = live.session().settings().clone();
-    live.begin_new_session(settings).await;
+    live.begin_new_session(settings, false).await;
 
     assert!(old.recv().await.unwrap().is_none(), "the old feed ended");
     let next = feed.attach(None).await.unwrap();

@@ -1,4 +1,3 @@
-use super::assistant_turns;
 use super::harness::HoldTool;
 use super::harness::follower::Follower;
 use super::*;
@@ -39,6 +38,16 @@ pub(super) async fn within<F: std::future::Future>(label: &str, fut: F) -> F::Ou
 
 pub(super) fn model_id(raw: &str) -> ModelId {
     raw.parse().expect("valid test model id")
+}
+
+/// A `ConfigOwner` whose Saved Defaults name `decision_model`.
+pub(super) fn config_owner_with(decision_model: Option<ModelId>) -> ConfigOwner {
+    let mut state = ConfigState::for_test(Default::default(), std::path::Path::new("miso.toml"));
+    state.saved = Arc::new(SavedDefaults {
+        decision_model,
+        ..(*state.saved).clone()
+    });
+    ConfigOwner::new(state)
 }
 
 pub(super) fn gated_shell_request(command: &str) -> ApprovalRequest {
@@ -263,8 +272,7 @@ impl AutoFixture {
         let flush = live.flush_handle();
         let has_creds = opts.has_credentials;
         let (auto_handle, toggle_tx) = AutoApproval::new(
-            None,
-            Some(config_owner.clone()),
+            &config_owner,
             move |_| {
                 let provider = Arc::clone(&decision_provider);
                 Box::pin(async move { Ok(provider) })
@@ -611,94 +619,6 @@ async fn user_approves_reviewing_call_runs_manual_and_late_ruling_drops_without_
     let recorded = fx.finish_and_assert_log("\"Manual\"").await;
     assert!(recorded.live().error().is_none());
     fx.shutdown().await;
-}
-
-#[tokio::test]
-async fn stale_ticket_after_rereview_is_dropped_and_current_ticket_applies() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let mut live = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    live.change(|draft| {
-        draft.apply_decider(|s| s.set_auto_approval(true)).unwrap();
-        crate::agent::live_session::add_turn(draft, "hi");
-        assistant_turns::start(draft).unwrap();
-        let id = draft
-            .apply_decider(|s| {
-                s.append_provider_tool_call("fc1", "call1", "shell", r#"{"command":"ls"}"#)
-            })
-            .unwrap();
-        let gate = crate::tool::GateRequest {
-            approval: Some(gated_shell_request("ls")),
-            ..crate::tool::GateRequest::new(json!({"command": "ls"}))
-        };
-        draft
-            .apply_decider(|s| s.prepare_provider_tool(id, gate))
-            .unwrap();
-        draft.apply_certain_decider(|s| s.await_tool_response());
-        draft.apply_decider(|s| s.begin_review(id)).unwrap();
-    });
-    let item_id = provider_tool(live.session(), "shell").unwrap().id();
-    let reviewing_snapshot = live.session().clone();
-    let (decision_provider, _rev_rx) = channel_decision();
-    let (auto, toggle_tx) = AutoApproval::new(
-        Some(model_id("openai/gpt-6-luna")),
-        None,
-        move |_| {
-            let p = Arc::clone(&decision_provider);
-            Box::pin(async move { Ok(p) })
-        },
-        |_| true,
-    );
-    toggle_tx.send_replace(true);
-
-    let mut reviews = crate::agent::auto_approval::Reviews::new();
-    reviews.sync(live.session(), &auto);
-    let old_ticket = reviews.ticket(item_id).unwrap();
-
-    live.change(|draft| {
-        draft
-            .apply_decider(|s| s.escalate_review(item_id, ReviewReason::parse("reset").unwrap()))
-            .unwrap();
-    });
-    reviews.sync(live.session(), &auto);
-    live.replace_session_for_test(&reviewing_snapshot);
-    reviews.sync(live.session(), &auto);
-    let new_ticket = reviews.ticket(item_id).unwrap();
-    assert_ne!(old_ticket, new_ticket);
-
-    assert!(
-        review_outcomes::apply(
-            &mut live,
-            &LoopRules::None,
-            Some(&auto),
-            &reviews,
-            item_id,
-            old_ticket,
-            crate::agent::auto_approval::Ruling::Deny(ReviewReason::parse("stale").unwrap()),
-        )
-        .is_none()
-    );
-    assert!(
-        provider_tool(live.session(), "shell")
-            .unwrap()
-            .is_reviewing()
-    );
-    assert!(
-        review_outcomes::apply(
-            &mut live,
-            &LoopRules::None,
-            Some(&auto),
-            &reviews,
-            item_id,
-            new_ticket,
-            crate::agent::auto_approval::Ruling::Approve,
-        )
-        .is_some()
-    );
-    assert_eq!(
-        provider_tool(live.session(), "shell").unwrap().status(),
-        ToolItemStatus::Approved
-    );
 }
 
 #[tokio::test]

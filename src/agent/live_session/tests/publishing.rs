@@ -149,9 +149,10 @@ async fn begin_new_session_publishes_the_fresh_session() {
     let mut old = Follower::attach(&live).await;
     let old_id = live.session().id();
     let fresh = live
-        .begin_new_session(CallSettings::with_model(
-            "openai/custom/model".parse().unwrap(),
-        ))
+        .begin_new_session(
+            CallSettings::with_model("openai/custom/model".parse().unwrap()),
+            false,
+        )
         .await;
     // The followers of the Session left see their Feed end, and a Client that attaches again is
     // served the fresh Session.

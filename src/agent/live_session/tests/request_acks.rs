@@ -161,7 +161,7 @@ async fn a_request_settled_right_before_new_is_accepted() {
         drop(pause);
     });
 
-    live.begin_new_session(CallSettings::default()).await;
+    live.begin_new_session(CallSettings::default(), false).await;
 
     let reply = replied.await.unwrap();
     assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
@@ -250,7 +250,7 @@ async fn a_write_failure_in_the_new_session_after_new_is_reported_again() {
     live.change(|draft| add_finished_user_turn(draft, "three"));
     assert!(live.session().live().error().is_some());
 
-    live.begin_new_session(CallSettings::default()).await;
+    live.begin_new_session(CallSettings::default(), false).await;
     assert!(live.session().live().error().is_none());
     crate::session_store::log::fail_next_write_on_open_for_test();
     live.change(|draft| add_finished_user_turn(draft, "fresh"));

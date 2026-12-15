@@ -940,3 +940,7 @@ mod tests;
 #[cfg(test)]
 #[path = "log_usage_tests.rs"]
 mod usage_tests;
+
+#[cfg(test)]
+#[path = "log_review_tests.rs"]
+mod review_tests;

@@ -164,7 +164,7 @@ Automated judgment of a call awaiting approval, and the call's review state whil
 _Avoid_: Permission Rule, Approval Note.
 
 **Ruling**:
-The decision model's answer for a waiting call under Review: approve, deny with a reason, or escalate to the user with a reason. A ruling applies only while the call is still awaiting approval (first decision wins). It is read from the model's JSON reply, or from a Decisions Model's answer, where approve counts only above a probability threshold and a refusal escalates.
+The decision model's answer for a waiting call under Review: approve, deny with a reason, or escalate to the user with a reason. A ruling applies only while the call is still awaiting approval (first decision wins).
 _Avoid_: Approval Note, Decider.
 
 **Shell Call**:
@@ -188,7 +188,7 @@ The built-in, fixed Permission Rules for routine read-only commands that have no
 _Avoid_: Whitelist.
 
 **Workspace Guard**:
-The lexical check that a Shell Call naming a path outside the Workspace Root always prompts, whichever Permission Rule matches, and offers no "don't ask again". Not a sandbox: it does not follow symlinks or inspect flag values.
+The lexical check that a Shell Call naming a path outside the Workspace Root always prompts, whichever Permission Rule matches, and offers no "don't ask again"; with Auto Approval on, the call goes to the Decision Model instead of prompting. Not a sandbox: it does not follow symlinks or inspect flag values.
 
 **Read-only Workspace**:
 An extra directory from `[permissions] read_roots` in the config. The `read` tool may open files there, and a Shell Call may name paths there only when every segment is a file-reading Default Permission. Nothing there can be written or run without a prompt.

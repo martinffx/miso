@@ -7,7 +7,7 @@ async fn begin_new_session_and_drop_each_sync_the_latest_commit() {
     let id = live.session().id();
     let store = live.store().clone();
     live.change(|draft| add_finished_user_turn(draft, "last words"));
-    let fresh = live.begin_new_session(CallSettings::default()).await;
+    let fresh = live.begin_new_session(CallSettings::default(), false).await;
     assert_ne!(fresh.id(), id);
     assert_eq!(
         Follower::attach(&live).await.session().id(),
@@ -28,7 +28,7 @@ async fn the_log_stores_the_settings_model() {
     let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let model: crate::config::ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
     let fresh = runtime
-        .begin_new_session(CallSettings::with_model(model.clone()))
+        .begin_new_session(CallSettings::with_model(model.clone()), false)
         .await;
     runtime.change(|draft| add_finished_user_turn(draft, "hello"));
     runtime.flush().await.unwrap();

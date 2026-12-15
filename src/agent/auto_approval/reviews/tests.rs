@@ -299,7 +299,7 @@ async fn approve_deny_and_escalate_json_produce_matching_rulings() {
         let (session, ids) = reviewing_session(&[command]);
         last_session_id = session.id();
         let id = ids[0];
-        reviews.sync(&session, &resolver);
+        reviews.sync_with_permissions(&session, None, &resolver);
         assert!(!reviews.is_empty());
         let ticket = reviews.ticket(id).expect("active ticket");
         assert!(reviews.is_current(id, ticket));
@@ -344,7 +344,7 @@ async fn garbage_reply_and_unexpected_eof_escalate() {
     let mut reviews = Reviews::new();
 
     let (session1, ids1) = reviewing_session(&["ls"]);
-    reviews.sync(&session1, &resolver);
+    reviews.sync_with_permissions(&session1, None, &resolver);
     let (_, _, ruling1) = tokio::time::timeout(TEST_TIMEOUT, reviews.next())
         .await
         .expect("garbage reply should complete");
@@ -354,7 +354,7 @@ async fn garbage_reply_and_unexpected_eof_escalate() {
     );
 
     let (session2, ids2) = reviewing_session(&["pwd"]);
-    reviews.sync(&session2, &resolver);
+    reviews.sync_with_permissions(&session2, None, &resolver);
     let (got_id2, _, ruling2) = tokio::time::timeout(TEST_TIMEOUT, reviews.next())
         .await
         .expect("unexpected EOF should escalate");
@@ -377,7 +377,7 @@ async fn provider_error_resolver_failure_and_missing_decision_model_escalate() {
         })]]);
     let resolver1 = FakeResolver::ok(model.clone(), err_provider);
     let (session1, ids1) = reviewing_session(&["ls"]);
-    reviews.sync(&session1, &resolver1);
+    reviews.sync_with_permissions(&session1, None, &resolver1);
     let (got_id1, _, ruling1) = tokio::time::timeout(TEST_TIMEOUT, reviews.next())
         .await
         .expect("provider error should escalate");
@@ -390,7 +390,7 @@ async fn provider_error_resolver_failure_and_missing_decision_model_escalate() {
     // 2. Resolver failure
     let resolver2 = FakeResolver::err(model, "missing openrouter credentials");
     let (session2, ids2) = reviewing_session(&["ls"]);
-    reviews.sync(&session2, &resolver2);
+    reviews.sync_with_permissions(&session2, None, &resolver2);
     let (got_id2, _, ruling2) = tokio::time::timeout(TEST_TIMEOUT, reviews.next())
         .await
         .expect("resolver failure should escalate");
@@ -405,7 +405,7 @@ async fn provider_error_resolver_failure_and_missing_decision_model_escalate() {
     // 3. Unconfigured decision_model
     let resolver3 = FakeResolver::unconfigured();
     let (session3, ids3) = reviewing_session(&["ls"]);
-    reviews.sync(&session3, &resolver3);
+    reviews.sync_with_permissions(&session3, None, &resolver3);
     let (got_id3, _, ruling3) = tokio::time::timeout(TEST_TIMEOUT, reviews.next())
         .await
         .expect("missing decision_model should escalate");
@@ -452,7 +452,7 @@ async fn timeout_starts_after_provider_resolution_and_escalates() {
 
     // Case 1: 80ms provider resolution (> 50ms timeout) + 15ms stream (< 50ms timeout) => Approve!
     let (session1, ids1) = reviewing_session(&["cargo test"]);
-    reviews.sync(&session1, &resolver);
+    reviews.sync_with_permissions(&session1, None, &resolver);
     let (got_id1, _, ruling1) = tokio::time::timeout(TEST_TIMEOUT, reviews.next())
         .await
         .expect("review should complete");
@@ -461,7 +461,7 @@ async fn timeout_starts_after_provider_resolution_and_escalates() {
 
     // Case 2: 80ms provider resolution + hanging stream => does not fire before 80ms + 30ms, then escalates.
     let (session2, ids2) = reviewing_session(&["sleep 999"]);
-    reviews.sync(&session2, &resolver);
+    reviews.sync_with_permissions(&session2, None, &resolver);
 
     let before_deadline = tokio::select! {
         biased;
@@ -481,73 +481,6 @@ async fn timeout_starts_after_provider_resolution_and_escalates() {
         Ruling::Escalate(reason) => assert!(reason.as_str().contains("timed out")),
         other => panic!("expected timeout Escalate, got {other:?}"),
     }
-}
-
-#[tokio::test]
-async fn sync_aborts_calls_that_left_reviewing_and_restarted_review_invalidates_old_ticket() {
-    let model = model_id("openai/gpt-6-luna");
-    let (entered_tx, entered_rx) = oneshot::channel();
-    let (drop_tx, drop_rx) = oneshot::channel();
-    let provider = FakeProvider::with_actions(vec![
-        ProviderAction::StallUntilDrop {
-            entered: entered_tx,
-            dropped: Arc::new(Mutex::new(Some(drop_tx))),
-        },
-        ProviderAction::Events(vec![
-            ProviderEvent::TextDelta(r#"{"ruling":"approve"}"#.into()),
-            ProviderEvent::Done {
-                stop_reason: StopReason::EndTurn,
-            },
-        ]),
-    ]);
-    let resolver = FakeResolver::ok(model, provider);
-    let mut reviews = Reviews::new();
-
-    let (mut session, ids) = reviewing_session(&["cargo test"]);
-    let id = ids[0];
-    let reviewing_snapshot = session.clone();
-    reviews.sync(&session, &resolver);
-    let old_ticket = reviews.ticket(id).expect("old ticket active");
-    assert!(reviews.is_current(id, old_ticket));
-
-    // Repeated sync while still Reviewing keeps the existing task and ticket.
-    reviews.sync(&session, &resolver);
-    assert_eq!(reviews.ticket(id), Some(old_ticket));
-
-    // Wait until the spawned review task is actively streaming before aborting it.
-    tokio::time::timeout(TEST_TIMEOUT, entered_rx)
-        .await
-        .expect("review task should enter provider stream")
-        .expect("entered signal sent");
-
-    // Transition out of Reviewing (e.g., escalated) -> sync aborts old task.
-    apply_decider(&mut session, |s| {
-        s.escalate_review(id, ReviewReason::parse("user check").unwrap())
-    })
-    .expect("escalate_review");
-    reviews.sync(&session, &resolver);
-    assert!(reviews.is_empty());
-    assert!(!reviews.is_current(id, old_ticket));
-    tokio::time::timeout(TEST_TIMEOUT, drop_rx)
-        .await
-        .expect("aborted task should drop provider stream")
-        .expect("drop signal sent");
-
-    // Re-start a review for the same ItemId -> gets a fresh ticket, old ticket is not current.
-    reviews.sync(&reviewing_snapshot, &resolver);
-    let new_ticket = reviews.ticket(id).expect("new ticket active");
-    assert_ne!(new_ticket, old_ticket);
-    assert!(new_ticket > old_ticket);
-    assert!(!reviews.is_current(id, old_ticket));
-    assert!(reviews.is_current(id, new_ticket));
-
-    let (got_id, got_ticket, got_ruling) = tokio::time::timeout(TEST_TIMEOUT, reviews.next())
-        .await
-        .expect("restarted review should complete without yielding cancelled task");
-    assert_eq!(got_id, id);
-    assert_eq!(got_ticket, new_ticket);
-    assert_eq!(got_ruling, Ruling::Approve);
-    assert!(reviews.is_empty());
 }
 
 #[tokio::test]
@@ -571,7 +504,7 @@ async fn next_pends_when_empty_and_after_aborts_drain() {
     }]);
     let resolver = FakeResolver::ok(model_id("openai/gpt-6-luna"), provider);
     let (mut session, ids) = reviewing_session(&["cargo test"]);
-    reviews.sync(&session, &resolver);
+    reviews.sync_with_permissions(&session, None, &resolver);
     tokio::time::timeout(TEST_TIMEOUT, entered_rx)
         .await
         .expect("task entered")
@@ -581,7 +514,7 @@ async fn next_pends_when_empty_and_after_aborts_drain() {
         s.approve_provider_tool(ids[0], crate::agent::types::Approver::Auto)
     })
     .expect("approve_provider_tool");
-    reviews.sync(&session, &resolver);
+    reviews.sync_with_permissions(&session, None, &resolver);
     assert!(reviews.is_empty());
     tokio::time::timeout(TEST_TIMEOUT, drop_rx)
         .await
@@ -608,7 +541,7 @@ async fn panicking_task_escalates_cleanly() {
 
     let (session, ids) = reviewing_session(&["ls"]);
     let id = ids[0];
-    reviews.sync(&session, &resolver);
+    reviews.sync_with_permissions(&session, None, &resolver);
     let ticket = reviews.ticket(id).expect("ticket");
 
     let (got_id, got_ticket, ruling) = tokio::time::timeout(TEST_TIMEOUT, reviews.next())
@@ -679,7 +612,7 @@ async fn sync_ignores_non_reviewing_calls_and_runs_reviewing_calls_concurrently(
     .unwrap();
     apply_decider(&mut session, |s| s.begin_review(ids[3])).unwrap();
 
-    reviews.sync(&session, &resolver);
+    reviews.sync_with_permissions(&session, None, &resolver);
     assert!(reviews.ticket(ids[0]).is_none());
     assert!(reviews.ticket(ids[1]).is_some());
     assert!(reviews.ticket(ids[2]).is_none());

@@ -184,7 +184,9 @@ async fn restoration_acknowledgment_is_durable_idempotent_and_session_scoped() {
     seed(&store, &session);
     let original = session.id();
     store.read(original).unwrap();
-    let other = runtime.begin_new_session(CallSettings::default()).await;
+    let other = runtime
+        .begin_new_session(CallSettings::default(), false)
+        .await;
     // The UI acknowledges a batch of the earlier Session after /clear. It was a turnless
     // root, so nothing is left to resume once the restorations are acknowledged.
     runtime
@@ -240,7 +242,9 @@ async fn failed_restoration_acknowledgment_for_an_earlier_session_keeps_the_log_
     apply_decider(&mut session, |s| s.reject_user_turn(turn_id)).unwrap();
     seed(&store, &session);
     let id = session.id();
-    runtime.begin_new_session(CallSettings::default()).await;
+    runtime
+        .begin_new_session(CallSettings::default(), false)
+        .await;
     let original_path = store.log_path(id);
     // Preserve the log at a backup path and make the open fail.
     let backup = original_path.with_extension("backup");
@@ -394,9 +398,10 @@ async fn begin_new_session_resets_the_log_and_preserves_requested_settings() {
     let mut runtime = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
 
     let session = runtime
-        .begin_new_session(CallSettings::with_model(
-            "openrouter/custom/model".parse().unwrap(),
-        ))
+        .begin_new_session(
+            CallSettings::with_model("openrouter/custom/model".parse().unwrap()),
+            false,
+        )
         .await;
 
     assert_eq!(

@@ -617,11 +617,11 @@ impl LiveSession {
     /// Syncs and releases the old log (its lock with it), then starts a fresh Session whose log
     /// is created by its first durable commit. What the open request committed belongs to the
     /// Session being left; its reply is delivered once the fresh Session is replaced.
-    pub async fn begin_new_session(&mut self, settings: CallSettings) -> Session {
-        self.begin_new(settings, false).await
-    }
-
-    pub(crate) async fn begin_new(&mut self, settings: CallSettings, auto: bool) -> Session {
+    pub async fn begin_new_session(
+        &mut self,
+        settings: CallSettings,
+        auto_approval: bool,
+    ) -> Session {
         let delivery = self.settle_request();
         *lock(&self.flusher) = None;
         let log = self.take_log();
@@ -635,7 +635,7 @@ impl LiveSession {
         self.log_generation += 1;
         self.write_failure.send_replace(None);
         let mut fresh = Session::with_settings(settings);
-        if auto {
+        if auto_approval {
             let mut d = SessionDraft::new(fresh);
             let _ = d.apply_decider(|s| s.set_auto_approval(true));
             fresh = d.into_parts().0;

@@ -155,7 +155,8 @@ mod tests {
             interpreter: "/bin/zsh".to_string(),
             workspace_root: "/repo".to_string(),
             session_permissions: String::new(),
-            recent_conversation: "User: clean up".to_string(),
+            user_request: "clean up".to_string(),
+            recent_conversation: String::new(),
         };
         let decision = review_decision_request(&request);
 
