@@ -116,6 +116,7 @@ mod tests {
 
     fn chunked(text: &str) -> ToolProgress {
         ToolProgress {
+            started_at: None,
             text: text.into(),
             data: Some(Box::new(serde_json::json!({
                 "chunks": [{ "stdout": "out line" }, { "stderr": "err line" }]
@@ -268,6 +269,7 @@ mod tests {
             "shell",
             ToolItemStatus::Running,
             Some(ToolProgress {
+                started_at: None,
                 text: "plain".into(),
                 data: None,
             }),

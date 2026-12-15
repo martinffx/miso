@@ -123,8 +123,11 @@ impl Tool for ShellTool {
         let result = loop {
             tokio::select! {
                 result = &mut run => break result,
-                _ = notify.notified() => if let Some(chunks) = monitor.take_update() {
-                    context.report_progress_with_data(String::new(), Some(json!({"chunks": chunks})));
+                _ = notify.notified() => if let Some(update) = monitor.take_update() {
+                    context.report_progress_with_data(
+                        String::new(),
+                        Some(json!({"chunks": update.chunks, "lines": update.lines})),
+                    );
                 }
             }
         };
@@ -157,6 +160,9 @@ const MAX_LIVE_OUTPUT_BYTES: usize = 2 * 1024;
 #[derive(Default)]
 struct ShellOutputState {
     chunks: Vec<ShellOutputChunk>,
+    /// Every line break the command wrote, counted before the cap drops any, so the count
+    /// is right however the reads split a line.
+    newlines: u64,
     version: u64,
     emitted_version: u64,
 }
@@ -193,6 +199,7 @@ impl ShellOutputSink {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.newlines += chunk_text(&chunk).matches('\n').count() as u64;
         append_live_output_with_limits(&mut state.chunks, chunk, &self.limits);
         state.version = state.version.wrapping_add(1);
         drop(state);
@@ -200,8 +207,15 @@ impl ShellOutputSink {
     }
 }
 
+/// What the monitor hands out when output changed: the capped chunks, and how many lines the
+/// command has written in all, which the cap cannot lose.
+pub(crate) struct ShellOutputUpdate {
+    pub(crate) chunks: Vec<ShellOutputChunk>,
+    pub(crate) lines: u64,
+}
+
 impl ShellOutputMonitor {
-    pub(crate) fn take_update(&self) -> Option<Vec<ShellOutputChunk>> {
+    pub(crate) fn take_update(&self) -> Option<ShellOutputUpdate> {
         let mut state = self
             .state
             .lock()
@@ -210,7 +224,15 @@ impl ShellOutputMonitor {
             return None;
         }
         state.emitted_version = state.version;
-        Some(state.chunks.clone())
+        // A last line still being written counts as a line.
+        let unfinished = state
+            .chunks
+            .last()
+            .is_some_and(|chunk| !chunk_text(chunk).ends_with('\n'));
+        Some(ShellOutputUpdate {
+            chunks: state.chunks.clone(),
+            lines: state.newlines + u64::from(unfinished),
+        })
     }
 }
 

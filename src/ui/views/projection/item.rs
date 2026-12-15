@@ -367,15 +367,6 @@ pub(super) fn question_body(
     })])
 }
 
-/// The shell tool's structured result, parsed once from its output payload
-/// instead of inline at the point where the summary line is built.
-fn parsed_shell_result(result: &crate::tool::ToolResult) -> Option<ShellResult> {
-    result
-        .output()
-        .and_then(|output| output.data.as_ref())
-        .and_then(|data| serde_json::from_value::<ShellResult>((**data).clone()).ok())
-}
-
 fn shell_body(
     tool: &crate::agent::types::ToolItem,
     live_output: Option<&Vec<ShellOutputChunk>>,
@@ -400,7 +391,7 @@ fn shell_body(
     let Some(common) = tool.result() else {
         return body;
     };
-    let Some(result) = parsed_shell_result(common) else {
+    let Some(result) = ShellResult::parse(common) else {
         body.push(RenderedContentBlock::Pre(pre_block(
             &common.model_content(),
             false,

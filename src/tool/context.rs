@@ -105,6 +105,10 @@ impl GateRequest {
 pub struct ToolProgress {
     pub text: String,
     pub data: Option<Box<Value>>,
+    /// When the tool started running, for a timer. Live state: published with the progress and
+    /// never stored in a Session Log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Runtime side of the execution gate. Acknowledgement follows approval and checkpointing.
@@ -222,6 +226,7 @@ impl ToolContext {
         let _ = self.progress.try_send(ToolProgress {
             text,
             data: data.map(Box::new),
+            started_at: None,
         });
     }
 }
@@ -384,12 +389,19 @@ mod wire_tests {
     fn tool_progress_round_trips() {
         for progress in [
             ToolProgress {
+                started_at: None,
                 text: "running".into(),
                 data: None,
             },
             ToolProgress {
+                started_at: None,
                 text: "50%".into(),
                 data: Some(Box::new(serde_json::json!({"done": [1, 2]}))),
+            },
+            ToolProgress {
+                started_at: chrono::DateTime::from_timestamp(1_700_000_000, 0),
+                text: String::new(),
+                data: None,
             },
         ] {
             let wire = serde_json::to_string(&progress).unwrap();
@@ -398,6 +410,17 @@ mod wire_tests {
                 progress
             );
         }
+    }
+
+    #[test]
+    fn tool_progress_without_a_start_time_still_decodes() {
+        let progress = serde_json::from_str::<ToolProgress>(r#"{"text":"x","data":null}"#).unwrap();
+        assert_eq!(progress.started_at, None);
+        assert!(
+            !serde_json::to_string(&progress)
+                .unwrap()
+                .contains("started_at")
+        );
     }
 
     #[test]

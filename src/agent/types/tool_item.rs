@@ -652,7 +652,11 @@ impl ToolItem {
     /// The result as the model sees it. A call the user approved with a note carries
     /// `User note: <note>` after its output.
     pub fn model_output(&self) -> Option<String> {
-        let content = self.result()?.model_content();
+        let result = self.result()?;
+        let content = (self.kind() == ToolKind::Shell)
+            .then(|| crate::agent::shell::ShellResult::parse(result))
+            .flatten()
+            .map_or_else(|| result.model_content(), |shell| shell.model_text());
         Some(match self.lifecycle.approval_note() {
             Some(note) => format!("{content}\n\nUser note: {}", note.as_str()),
             None => content,

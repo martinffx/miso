@@ -127,7 +127,7 @@ fn configured_live_output_bounds_utf8_and_lines() {
     };
     let (sink, monitor) = shell_output_state_with_limits(Arc::new(Notify::new()), &limits);
     sink.append(ShellOutputChunk::Stdout("first\nééétail\n".into()));
-    let chunks = monitor.take_update().unwrap();
+    let chunks = monitor.take_update().unwrap().chunks;
     assert!(chunks.iter().map(chunk_line_count).sum::<usize>() <= 1);
     assert!(chunks.iter().map(chunk_text).map(str::len).sum::<usize>() <= 7);
     assert!(
@@ -136,6 +136,45 @@ fn configured_live_output_bounds_utf8_and_lines() {
             .map(chunk_text)
             .collect::<String>()
             .ends_with("tail\n")
+    );
+}
+
+fn lines_after(limits: &crate::config::ToolLimits, writes: &[&str]) -> u64 {
+    let (sink, monitor) = shell_output_state_with_limits(Arc::new(Notify::new()), limits);
+    for write in writes {
+        sink.append(ShellOutputChunk::Stdout((*write).into()));
+    }
+    monitor.take_update().unwrap().lines
+}
+
+#[test]
+fn live_output_counts_a_line_that_chunks_split_once() {
+    let limits = crate::config::ToolLimits::default();
+
+    assert_eq!(lines_after(&limits, &["a", "b\nc", "\n"]), 2);
+    assert_eq!(lines_after(&limits, &["a\nb"]), 2);
+    assert_eq!(lines_after(&limits, &["a\n", "b\n", "c"]), 3);
+}
+
+#[test]
+fn live_output_keeps_counting_lines_after_the_cap_drops_them() {
+    let limits = crate::config::ToolLimits {
+        shell_live_output_lines: NonZeroUsize::new(2).unwrap(),
+        ..Default::default()
+    };
+    let writes = (0..50).map(|n| format!("line {n}\n")).collect::<Vec<_>>();
+    let writes = writes.iter().map(String::as_str).collect::<Vec<_>>();
+
+    let (sink, monitor) = shell_output_state_with_limits(Arc::new(Notify::new()), &limits);
+    for write in &writes {
+        sink.append(ShellOutputChunk::Stdout((*write).into()));
+    }
+    let update = monitor.take_update().unwrap();
+
+    assert_eq!(update.lines, 50);
+    assert_eq!(
+        update.chunks,
+        vec![ShellOutputChunk::Stdout("line 48\nline 49\n".into())]
     );
 }
 

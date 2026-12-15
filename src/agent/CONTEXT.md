@@ -152,7 +152,7 @@ Shell Calls belong to their User Turn; provider-requested tools belong to their 
 _Avoid_: Tool call event, tool result event as separate durable units, Assistant-only item.
 
 **User Shell Call**:
-A Shell Call the user ran from a Shell Draft, recorded as a Tool Item in its own User Turn, which becomes a Recorded User Turn once the call settles. It needs no approval and no Permission Rule, runs in every Mode, and once it ends the model answers its output, unless the user cancelled it. Submitted during an Assistant Turn it closes the Steering accumulation and reaches the model at the same boundary. No fresh Provider call starts while it runs, so a prompt typed meanwhile follows its output. Cancelling it kills the command and keeps the User Turn with the partial output.
+A Shell Call the user ran from a Shell Draft, recorded as a Tool Item in its own User Turn, which becomes a Recorded User Turn once the call settles. It needs no approval and no Permission Rule, runs in every Mode, and once it ends the model answers its output, unless the user cancelled it. The model is sent only the call and its output as text, never the `!cmd` the user typed. Submitted during an Assistant Turn it closes the Steering accumulation and reaches the model at the same boundary. No fresh Provider call starts while it runs, so a prompt typed meanwhile follows its output. Cancelling it kills the command and keeps the User Turn with the partial output.
 _Avoid_: Bash command, bang command, user-approved shell call.
 
 **Approval Note**:

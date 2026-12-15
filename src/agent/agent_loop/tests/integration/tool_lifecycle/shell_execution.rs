@@ -303,5 +303,9 @@ async fn duplicate_shell_completions_keep_first_arguments_without_user_errors() 
             _ => None,
         })
         .unwrap();
-    assert_eq!(projected, &data.to_string());
+    // The model reads the result as text; the stored result is unchanged.
+    assert_eq!(
+        projected,
+        "exit code: 7\nstdout:\nshell-ok\nstderr:\nshell-error"
+    );
 }

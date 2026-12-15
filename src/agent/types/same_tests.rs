@@ -49,6 +49,7 @@ fn with_live_entries() -> Session {
     busy.live_mut().set_tool_progress(
         ItemId::new_v4(),
         ToolProgress {
+            started_at: None,
             text: "p".into(),
             data: None,
         },
@@ -172,6 +173,7 @@ fn changing_any_single_field_makes_the_pair_not_same() {
                 s.live_mut().set_tool_progress(
                     ItemId::new_v4(),
                     ToolProgress {
+                        started_at: None,
                         text: "p".into(),
                         data: None,
                     },

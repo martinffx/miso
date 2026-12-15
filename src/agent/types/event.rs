@@ -586,6 +586,12 @@ impl Session {
         if updated != *self.turns[index] {
             next.turns.set(index, std::sync::Arc::new(updated));
         }
+        // A tool that is no longer open has no live progress, here and in every follower.
+        if let Item::Tool(tool) = item
+            && !tool.status().is_open()
+        {
+            next.live.prune_tool_progress(tool.id());
+        }
         Ok(next)
     }
 
@@ -784,8 +790,17 @@ mod wire_tests {
         round_trip(LiveDelta::ToolProgress {
             item_id: Uuid::new_v4(),
             progress: ToolProgress {
+                started_at: None,
                 text: "50%".into(),
                 data: Some(Box::new(serde_json::json!({"done": 1}))),
+            },
+        });
+        round_trip(LiveDelta::ToolProgress {
+            item_id: Uuid::new_v4(),
+            progress: ToolProgress {
+                started_at: chrono::DateTime::from_timestamp(1_700_000_000, 0),
+                text: String::new(),
+                data: None,
             },
         });
     }

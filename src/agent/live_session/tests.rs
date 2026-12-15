@@ -171,6 +171,7 @@ fn new_live() -> (tempfile::TempDir, LiveSession) {
 
 fn progress() -> crate::tool::context::ToolProgress {
     crate::tool::context::ToolProgress {
+        started_at: None,
         text: "working".into(),
         data: None,
     }

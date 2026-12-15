@@ -311,6 +311,7 @@ fn render_cache_is_invalidated_by_a_new_session_version_and_by_tool_progress() {
     child.live_mut().set_tool_progress(
         item_id,
         crate::tool::context::ToolProgress {
+            started_at: None,
             text: "output".into(),
             data: None,
         },

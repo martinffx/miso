@@ -66,10 +66,7 @@ async fn an_idle_shell_submission_records_a_settled_turn_and_calls_the_model_wit
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let prompts = agent.observations.prompts.lock().unwrap().clone();
     assert_eq!(prompts.len(), 1);
-    assert_eq!(
-        outline(&prompts[0]),
-        ["user: !echo hello", "call: shell", "output: hello"]
-    );
+    assert_eq!(outline(&prompts[0]), ["call: shell", "output: hello"]);
     agent.shutdown().await;
 }
 
@@ -167,11 +164,11 @@ fn outline(prompt: &[PromptTurn]) -> Vec<String> {
             PromptTurn::Assistant { content } => format!("assistant: {content}"),
             PromptTurn::ToolCall { name, .. } => format!("call: {name}"),
             PromptTurn::ToolOutput { output, .. } => {
-                // A shell result is JSON; show just what the command printed.
-                let printed = serde_json::from_str::<serde_json::Value>(output)
-                    .ok()
-                    .and_then(|value| value["stdout"].as_str().map(str::to_string))
-                    .unwrap_or_else(|| output.clone());
+                // A shell result reads `exit code: N`, then `stdout:` and what the command
+                // printed; show just that.
+                let printed = output
+                    .split_once("stdout:\n")
+                    .map_or(output.as_str(), |(_, printed)| printed);
                 format!("output: {}", printed.trim())
             }
             PromptTurn::Reasoning { .. } => "reasoning".to_string(),
@@ -201,14 +198,10 @@ async fn a_prompt_after_a_settled_shell_call_follows_the_shells_own_call_in_orde
 
     let prompts = agent.observations.prompts.lock().unwrap().clone();
     assert_eq!(prompts.len(), 2);
-    assert_eq!(
-        outline(&prompts[0]),
-        ["user: !echo hello", "call: shell", "output: hello"]
-    );
+    assert_eq!(outline(&prompts[0]), ["call: shell", "output: hello"]);
     assert_eq!(
         outline(&prompts[1]),
         [
-            "user: !echo hello",
             "call: shell",
             "output: hello",
             "assistant: noted",
@@ -248,12 +241,7 @@ async fn a_prompt_typed_while_a_shell_call_runs_waits_and_follows_its_output() {
     assert_eq!(prompts.len(), 1);
     assert_eq!(
         outline(&prompts[0]),
-        [
-            "user: !sleep 1; echo finished",
-            "call: shell",
-            "output: finished",
-            "user: and now"
-        ]
+        ["call: shell", "output: finished", "user: and now"]
     );
     agent.shutdown().await;
 }
@@ -294,7 +282,6 @@ async fn a_shell_call_during_an_assistant_turn_reaches_the_model_at_the_tool_bou
             "user: go",
             "call: shell",
             "output: from-model",
-            "user: !echo from-user",
             "call: shell",
             "output: from-user"
         ]
@@ -350,7 +337,6 @@ async fn a_continuation_call_does_not_carry_a_running_shell_call_which_then_gets
             "call: shell",
             "output: from-model",
             "assistant: noted",
-            "user: !sleep 1; echo from-user",
             "call: shell",
             "output: from-user"
         ]
@@ -398,7 +384,6 @@ async fn a_shell_call_that_ends_while_a_turn_streams_makes_one_call_after_the_tu
         [
             "user: go",
             "assistant: thinking aloud",
-            "user: !echo from-user",
             "call: shell",
             "output: from-user"
         ]
@@ -471,12 +456,7 @@ async fn a_prompt_typed_after_a_cancelled_shell_call_is_sent_with_its_partial_ou
     let prompts = agent.observations.prompts.lock().unwrap().clone();
     assert_eq!(
         outline(&prompts[0]),
-        [
-            "user: !echo partial; sleep 30",
-            "call: shell",
-            "output: partial",
-            "user: and now"
-        ]
+        ["call: shell", "output: partial", "user: and now"]
     );
     agent.shutdown().await;
 }
