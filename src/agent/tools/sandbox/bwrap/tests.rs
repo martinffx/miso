@@ -331,34 +331,3 @@ fn a_call_without_a_scratch_dir_binds_nothing_but_the_policys_roots() {
 
     assert_eq!(args.iter().filter(|arg| *arg == "--bind").count(), 0);
 }
-
-#[test]
-fn an_ancestor_git_dir_gets_an_empty_read_only_directory_inside_its_write_root() {
-    let policy = SandboxPolicy::for_test("/tmp/a/b", &["/tmp"], &[], &[], &[], None)
-        .with_protected_for_test(ProtectedPaths::for_test(
-            &[],
-            &["/tmp/a/.git", "/tmp/a/b/.git"],
-        ));
-
-    let args = strings(&argv(
-        &policy,
-        None,
-        "/usr/bin/bwrap".as_ref(),
-        "sh".as_ref(),
-        "true".as_ref(),
-    ));
-
-    let bind = position(&args, &["--bind-try", "/tmp", "/tmp"]);
-    let mount = position(
-        &args,
-        &[
-            "--perms",
-            "555",
-            "--tmpfs",
-            "/tmp/a/.git",
-            "--remount-ro",
-            "/tmp/a/.git",
-        ],
-    );
-    assert!(bind < mount);
-}

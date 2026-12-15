@@ -74,7 +74,7 @@ impl ShellSandbox {
     }
 }
 
-/// A call's private temp dir (macOS, untrusted root): held until the child exits, then removed.
+/// A call's private temp dir (untrusted root): held until the child exits, then removed.
 pub(crate) type Scratch = Option<tempfile::TempDir>;
 
 /// A fresh 0700 dir under the canonical system temp dir, so its path is canonical too.

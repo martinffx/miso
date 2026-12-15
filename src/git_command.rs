@@ -6,7 +6,11 @@ use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// Run `git <args>` in `root`, killing it if it outlives `timeout`.
+/// Run `git <args>` in the Workspace Root `root`, killing it if it outlives `timeout`.
+///
+/// Only for a known Workspace Root: git may not look above it (`GIT_CEILING_DIRECTORIES` is
+/// its parent) and ignores implicit bare repositories, so a repo planted in a parent folder
+/// cannot run its `core.fsmonitor` here. Do not use it to find a repo from a launch directory.
 ///
 /// Returns the output whatever the exit status; `None` means git could not be
 /// spawned or timed out.
@@ -15,8 +19,14 @@ pub(crate) fn run_git_with_timeout(
     args: &[&str],
     timeout: Duration,
 ) -> Option<Output> {
-    let mut child = Command::new("git")
-        .args(args)
+    let mut command = Command::new("git");
+    command
+        .args(["-c", "safe.bareRepository=explicit"])
+        .args(args);
+    if let Some(parent) = root.parent() {
+        command.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+    let mut child = command
         .current_dir(root)
         // git's output is parsed, so pin its language; and never take the index lock
         // from a background poll, which could fail a git command the user runs.
@@ -135,5 +145,133 @@ mod tests {
         let output =
             run_git_with_timeout(dir.path(), &["not-a-git-command"], TIMEOUT).expect("git runs");
         assert!(!output.status.success());
+    }
+
+    /// A marker script git would run as `core.fsmonitor`, and the file it creates.
+    fn fsmonitor(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let marker = dir.join("marker");
+        let script = dir.join("fsmonitor.sh");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (script, marker)
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    /// Run Miso's snapshot and file-search git paths from `root`.
+    fn run_miso_git_paths(root: &Path) {
+        let _ = crate::git_snapshot::probe(root, TIMEOUT);
+        let _ = crate::file_search::discover_file_references(
+            root,
+            crate::file_search::FileReferenceSearchOptions::default(),
+            TIMEOUT,
+        );
+    }
+
+    fn non_git_root_under(parent: &Path) -> std::path::PathBuf {
+        let root = parent.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "x").unwrap();
+        root
+    }
+
+    #[test]
+    fn a_repo_planted_in_the_parent_of_a_non_git_root_is_not_run() {
+        let dir = TempDir::new().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let (script, marker) = fsmonitor(&parent);
+        let work = parent.join("work");
+        std::fs::create_dir(&work).unwrap();
+        git(&work, &["init", "-q"]);
+        std::fs::write(work.join("a.txt"), "x").unwrap();
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-q", "-m", "c"]);
+        git(
+            &work,
+            &["config", "core.fsmonitor", script.to_str().unwrap()],
+        );
+        let root = non_git_root_under(&work);
+
+        // Sanity: without the ceiling, plain git from the root does run the marker.
+        let _ = Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&root)
+            .output();
+        assert!(marker.exists(), "the plant must work when unguarded");
+        std::fs::remove_file(&marker).unwrap();
+
+        run_miso_git_paths(&root);
+
+        assert!(!marker.exists(), "git ran the planted core.fsmonitor");
+    }
+
+    #[test]
+    fn an_implicit_bare_repo_in_the_parent_of_a_non_git_root_is_not_run() {
+        let dir = TempDir::new().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let (script, marker) = fsmonitor(&parent);
+        let root = non_git_root_under(&parent);
+        git(&parent, &["init", "-q", "--bare"]);
+        std::fs::write(
+            parent.join("config"),
+            format!(
+                "[core]\n\trepositoryformatversion = 0\n\tworktree = {}\n\tfsmonitor = {}\n",
+                root.display(),
+                script.display()
+            ),
+        )
+        .unwrap();
+
+        run_miso_git_paths(&root);
+
+        assert!(!marker.exists(), "git ran the planted core.fsmonitor");
+    }
+
+    #[test]
+    fn a_repo_root_and_a_linked_worktree_still_give_branch_and_changes() {
+        let dir = TempDir::new().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let repo = base.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "c"]);
+        let linked = base.join("linked");
+        git(&repo, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+
+        for (root, branch) in [(&repo, "main"), (&linked, "linked")] {
+            std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+            assert_eq!(
+                crate::git_snapshot::probe(root, TIMEOUT),
+                Some(crate::git_snapshot::GitSnapshot::branch(
+                    branch,
+                    Some((1, 0))
+                ))
+            );
+            let files = crate::file_search::discover_file_references(
+                root,
+                crate::file_search::FileReferenceSearchOptions::default(),
+                TIMEOUT,
+            );
+            assert!(files.iter().any(|f| f.path == "a.txt" && f.git_changed));
+        }
     }
 }

@@ -56,6 +56,17 @@ pub(crate) fn asks_at_startup(standing: &TrustStanding, sandbox: &SandboxStatus)
 /// A failed save, as the Session publishes it.
 type SaveError = Arc<(SettingKey, String)>;
 
+/// Where the answer stands. `before` is the save error published when the answer was sent;
+/// only a different one is this save's.
+enum Answer {
+    /// Not answered since the prompt opened.
+    None,
+    /// Sent, and a fresh Session follows once the save is published.
+    Awaiting { before: Option<SaveError> },
+    /// Sent while the Session has turns, so it applies from the next Session.
+    Saved { before: Option<SaveError> },
+}
+
 pub(crate) struct TrustPrompt {
     panel: PromptPanel<()>,
     agent: Shared<AgentStore>,
@@ -66,10 +77,7 @@ pub(crate) struct TrustPrompt {
     sandbox_active: bool,
     /// How many openings from closed it has started afresh for.
     opens_seen: u64,
-    /// The answer was saved while the Session has turns, so it applies from the next Session.
-    saved: bool,
-    /// The save error published when the answer was sent; only a different one is this save's.
-    answered_over: Option<Option<SaveError>>,
+    answer: Answer,
     /// What the tab was last built from, so an unchanged view rebuilds nothing.
     shown: Option<(TrustStanding, bool, Option<String>)>,
 }
@@ -93,8 +101,7 @@ impl TrustPrompt {
             home,
             sandbox_active: sandbox_active(sandbox),
             opens_seen: 0,
-            saved: false,
-            answered_over: None,
+            answer: Answer::None,
             shown: None,
         }
     }
@@ -109,7 +116,9 @@ impl TrustPrompt {
 
     /// The message of a failed save of this prompt's key, published since the answer was sent.
     fn failure(&self) -> Option<String> {
-        let before = self.answered_over.as_ref()?;
+        let (Answer::Awaiting { before } | Answer::Saved { before }) = &self.answer else {
+            return None;
+        };
         let error = self.save_error()?;
         let fresh = before.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &error));
         (fresh && error.0 == SettingKey::ProjectTrust).then(|| error.1.clone())
@@ -126,13 +135,16 @@ impl TrustPrompt {
         let opens = self.ui.borrow().select(trust_opens);
         if opens != self.opens_seen {
             self.opens_seen = opens;
-            self.saved = false;
-            self.answered_over = None;
+            self.answer = Answer::None;
             self.shown = None;
             self.panel.clear();
         }
         let standing = self.standing();
-        let view = (standing, self.saved, self.failure());
+        let view = (
+            standing,
+            matches!(self.answer, Answer::Saved { .. }),
+            self.failure(),
+        );
         if self.shown.as_ref() != Some(&view) {
             self.rebuild(&view.0, view.2.as_deref());
             self.shown = Some(view);
@@ -180,7 +192,7 @@ impl TrustPrompt {
             label: "Folder".into(),
             banner: match failure {
                 Some(message) => Some(format!("Not saved: {message}")),
-                None => self.saved.then(|| SAVED.to_owned()),
+                None => matches!(self.answer, Answer::Saved { .. }).then(|| SAVED.to_owned()),
             },
             body,
             required_lines,
@@ -223,7 +235,6 @@ impl TrustPrompt {
         {
             return;
         }
-        self.answered_over = Some(before);
         let fresh = {
             let agent = self.agent.borrow();
             composer_free(agent.state())
@@ -234,11 +245,12 @@ impl TrustPrompt {
         if fresh {
             // The save is asynchronous and a fresh root reads the config when it starts, so the
             // frame step starts the Session once the published config shows the answer.
+            self.answer = Answer::Awaiting { before };
             self.ui
                 .borrow_mut()
                 .dispatch(UiAction::AwaitTrust(key, trust));
         } else {
-            self.saved = true;
+            self.answer = Answer::Saved { before };
             self.sync();
         }
     }

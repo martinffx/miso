@@ -336,22 +336,3 @@ fn a_trusted_profile_keeps_the_localhost_rules() {
 
     assert!(profile.contains(r#"(allow network-outbound (remote ip "localhost:*"))"#));
 }
-
-#[test]
-fn an_ancestor_git_dir_is_denied_creation() {
-    let policy = SandboxPolicy::for_test("/tmp/a/b", &["/tmp"], &[], &[], &[], None)
-        .with_protected_for_test(ProtectedPaths::for_test(
-            &[],
-            &["/tmp/a/.git", "/tmp/a/b/.git"],
-        ));
-
-    let profile = profile(&policy);
-
-    assert!(profile.contains(
-        r#"(deny file-write*
-  (regex #"^/tmp/a/\.git(/.*)?$") (regex #"^/tmp/a/b/\.git(/.*)?$"))"#
-    ));
-    assert!(profile.contains(
-        r#"(deny file-write-unlink (require-all (literal "/tmp/a") (vnode-type DIRECTORY)))"#
-    ));
-}

@@ -6,13 +6,12 @@ The user decided this in review round 1 (B3), following Codex's trust prompt (`c
 
 - A Workspace Root with no saved decision is untrusted. When the Sandbox is active (`On` or `Prompt`), the TUI asks "Trust this folder?" at startup.
 - The decision is saved in the user's miso.toml as `[projects."<canonical root>"] trust = "trusted" | "untrusted"`. Only the Daemon writes the file, through `Action::SetSetting`.
-- **Trusted:** today's workspace-write sandbox policy, plus the ancestor `.git` protection below.
+- **Trusted:** today's workspace-write sandbox policy.
 - **Untrusted:** a read-only sandbox.
   - No write roots, write files or socket roots, including the root, the shared `/tmp`, `$TMPDIR` and the caches.
   - Each Sandboxed Shell Call gets a fresh, empty, private temp dir as its only write root, with `TMPDIR` set to it and removed after the call, so here-documents work. One code path for both backends: a per-call 0700 dir under the Daemon's system temp dir, bound writable by bwrap (`--bind`) or allowed in the Seatbelt profile, and dropped when the child exits (`Run::command` returns it for `ShellTool::execute` to hold); `TMPPREFIX` names it for zsh.
   - No network at all, localhost included, on both backends.
   - No Protected Paths: with no write roots there is nothing to protect, and bwrap could not mount a missing `.git` or `.miso`.
-  - Trusted roots also protect a missing `.git` in each ancestor of the root that lies strictly under a write root, so a sandboxed `git init <ancestor>` fails.
   - Secrets stay masked. The fixed `/dev/null` and `/dev/stdout` literals stay writable.
   - Writes need an Unsandboxed Request.
 - HOME and its ancestors, including `/`, are never trusted. They get no prompt, a hand-edited `trusted` for them is ignored, and the banner explains this in one line.
@@ -82,7 +81,7 @@ pub enum TrustStanding {
 - **Config:** TOML round trips, and a table of `TrustStanding::of` cases: HOME, an ancestor, `/`, a child of HOME, decided, a hand-edited HOME, no HOME, non-UTF-8.
 - **Protocol:** a golden for the new `Setting`, and old `ConfigState` still decodes.
 - **Policy and backend goldens:** an untrusted policy has no write rules, keeps the secret masks, and produces a valid Seatbelt profile.
-- **OS tests:** in an untrusted root, writes to the root, the shared `/tmp` and the Client's `$TMPDIR` fail; reads and `> /dev/null` work; a here-document and a write to the private `$TMPDIR` succeed; two calls share no temp dir; a connect to a localhost listener fails. In a trusted root under `/tmp`, `git init` of an ancestor fails.
+- **OS tests:** in an untrusted root, writes to the root, the shared `/tmp` and the Client's `$TMPDIR` fail; reads and `> /dev/null` work; a here-document and a write to the private `$TMPDIR` succeed; two calls share no temp dir; a connect to a localhost listener fails. Miso's own git calls from a root ignore a repo planted in a parent folder (`src/git_command.rs` tests).
 - **Host:** none saved means read-only; trusted means today's policy; a hand-edited `trusted` for HOME stays untrusted; a trusted child of HOME is trusted.
 - **Agent loop:** `SetSetting(ProjectTrust)` saves and publishes.
 - **Component and UiHarness:** open, close, save, the fresh Session on first launch, `/trust`, and the approval taking the band.

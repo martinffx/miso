@@ -152,50 +152,11 @@ fn a_symlinked_git_dir_protects_the_link_and_its_target() {
 }
 
 #[test]
-fn an_ancestor_under_a_write_root_without_a_git_dir_gets_an_absent_one() {
-    let (_guard, base) = canonical_dir();
-    let (mid, root) = (base.join("a"), base.join("a/b"));
-    std::fs::create_dir_all(root.join(".git")).unwrap();
-
-    let protected = ProtectedPaths::of(&root, std::slice::from_ref(&base));
-
-    // `base` is the write root itself, not strictly under it; `a` is.
-    assert_eq!(
-        protected.absent_dirs(),
-        [mid.join(".git"), root.join(".miso")]
-    );
-    assert!(protected.contains(&mid.join(".git/hooks/x")));
-
-    // An ancestor that already has a `.git` is left alone, and so is one outside every write root.
-    std::fs::create_dir(mid.join(".git")).unwrap();
-    let protected = ProtectedPaths::of(&root, std::slice::from_ref(&base));
-    assert_eq!(protected.absent_dirs(), [root.join(".miso")]);
-    let protected = ProtectedPaths::of(&root, &[]);
-    assert_eq!(protected.absent_dirs(), [root.join(".miso")]);
-}
-
-#[test]
-fn a_trusted_policy_protects_a_missing_git_dir_in_ancestors_under_its_write_root() {
-    let (_guard, base) = canonical_dir();
-    let root = base.join("a/b");
-    std::fs::create_dir_all(&root).unwrap();
-    // The root is not under another write root here, so only a TMPDIR above it makes one.
-    let policy = policy(&root, &env(&[("TMPDIR", &base)]), &base);
-
-    assert!(
-        policy
-            .protected()
-            .absent_dirs()
-            .contains(&base.join("a/.git"))
-    );
-}
-
-#[test]
 fn protected_paths_contain_themselves_and_whatever_is_below_them() {
     let (_guard, base) = canonical_dir();
     let root = base.join("repo");
     std::fs::create_dir_all(root.join(".git")).unwrap();
-    let protected = ProtectedPaths::of(&root, &[]);
+    let protected = ProtectedPaths::of(&root);
 
     assert!(protected.contains(&root.join(".git")));
     assert!(protected.contains(&root.join(".git/hooks/pre-commit")));

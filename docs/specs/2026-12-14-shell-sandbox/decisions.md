@@ -119,3 +119,10 @@ _Superseded by the user's Protected Paths decision below: every git write needs 
   - The Trust Prompt keeps "Trust" as its default, as Codex does.
   - A missing `.git` in each ancestor of the root that lies under a write root is protected too, so a sandboxed `git init /tmp` can't plant `core.fsmonitor` for Miso's git probe.
 - **Source:** user, Finish review round 2
+
+## Finish review round 3: Miso's own git replaces the ancestor `.git` rule
+
+- **Answer:** Miso's own git calls from a Workspace Root are hardened instead: `GIT_CEILING_DIRECTORIES` is set to the root's parent and `-c safe.bareRepository=explicit` is passed, so git can't discover a repo planted in a parent folder, whether as `.git` or as an implicit bare repo. The ancestor `.git` rule from round 2, with its bwrap mounts and tests, is deleted. A missing `.git` at the root itself stays protected.
+- **Why:** review round 3 confirmed that the ancestor rule missed write roots that are themselves ancestors (macOS `$TMPDIR`), stopped working on Linux from the second Session, could break bwrap on unwritable ancestors, and was bypassed by an implicit bare repo. This supersedes the ancestor bullet of "Finish review round 2".
+- **Limit:** only Miso's own git calls are protected; a git command the user later runs in a parent folder could still find a planted repo.
+- **Source:** user, Finish review round 3
