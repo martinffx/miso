@@ -305,7 +305,7 @@ pub(crate) struct SessionTurnMemo {
 }
 
 impl SessionTurnMemo {
-    fn of(&mut self, session: &Session) -> SessionTurn {
+    pub(crate) fn of(&mut self, session: &Session) -> SessionTurn {
         let fresh = matches!(&self.cached,
             Some((turns, _)) if same_vec_by(turns, session.turns(), Arc::ptr_eq));
         if !fresh {

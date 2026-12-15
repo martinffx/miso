@@ -282,4 +282,21 @@ mod tests {
         assert_eq!(modifier_at_0, Modifier::BOLD);
         assert_eq!(modifier_at_2, Modifier::DIM);
     }
+
+    #[test]
+    fn drawing_twice_with_equal_props_gives_the_same_buffer_and_reprojects_nothing() {
+        let running = child();
+        let mut view = InspectorView::default();
+        assert!(view.apply_props(props(Some(running.clone()))));
+        let first_rows = rows(&mut view, 0, 6);
+        let first = view.rendered_for_test().unwrap();
+
+        assert!(
+            !view.apply_props(props(Some(running))),
+            "equal props are skipped"
+        );
+
+        assert_eq!(rows(&mut view, 0, 6), first_rows);
+        assert!(Arc::ptr_eq(&first, &view.rendered_for_test().unwrap()));
+    }
 }

@@ -443,6 +443,7 @@ fn rows_never_exceed_the_terminal_with_a_picker_open() {
 
 fn footer(status: u16, agents: u16, mode_line: u16) -> InspectorFooter {
     InspectorFooter {
+        activity: 0,
         status,
         agents,
         mode_line,
@@ -474,7 +475,7 @@ fn the_inspector_prompt_takes_at_most_half_of_what_the_footer_leaves() {
 #[test]
 fn the_inspector_transcript_keeps_a_row_with_the_tightest_footer() {
     for height in 3..=12 {
-        let footer = inspector_footer(height, |cap| cap);
+        let footer = inspector_footer(height, false, |cap| cap);
         let areas = inspector_areas(Rect::new(0, 0, 40, height), footer, 40);
 
         assert!(areas.transcript.height >= MIN_STREAM_HEIGHT, "{height}");
@@ -493,7 +494,7 @@ fn the_inspector_transcript_keeps_a_row_with_the_tightest_footer() {
 fn the_inspector_footer_gives_way_in_a_short_terminal_and_caps_the_rows() {
     // The band gets a third of the terminal, here 4: a blank row and 3 rows.
     let mut offered = None;
-    let tall = inspector_footer(12, |cap| {
+    let tall = inspector_footer(12, false, |cap| {
         offered = Some(cap);
         cap
     });
@@ -501,6 +502,40 @@ fn the_inspector_footer_gives_way_in_a_short_terminal_and_caps_the_rows() {
     assert_eq!(tall, footer(1, 4, 1));
 
     // Two rows keep the stream's row and the Status Bar; the Mode Line gives way first.
-    assert_eq!(inspector_footer(2, |cap| cap), footer(1, 0, 0));
-    assert_eq!(inspector_footer(1, |cap| cap), footer(0, 0, 0));
+    assert_eq!(inspector_footer(2, false, |cap| cap), footer(1, 0, 0));
+    assert_eq!(inspector_footer(1, false, |cap| cap), footer(0, 0, 0));
+}
+
+#[test]
+fn the_inspector_working_line_sits_between_the_transcript_and_the_footer() {
+    let footer = inspector_footer(30, true, |cap| cap.min(2));
+    assert_eq!(footer.activity, ACTIVITY_HEIGHT);
+
+    let areas = inspector_areas(Rect::new(0, 0, 40, 30), footer, 0);
+
+    assert_eq!(areas.activity.height, ACTIVITY_HEIGHT);
+    assert_eq!(areas.activity.bottom(), areas.status.y);
+    assert_eq!(areas.transcript.bottom(), areas.activity.y);
+}
+
+#[test]
+fn the_inspector_working_line_gives_way_before_the_transcript_loses_its_row() {
+    for height in 1..=12 {
+        let footer = inspector_footer(height, true, |cap| cap);
+        let areas = inspector_areas(Rect::new(0, 0, 40, height), footer, 40);
+
+        assert!(
+            areas.transcript.height >= MIN_STREAM_HEIGHT.min(height),
+            "{height}"
+        );
+        assert_eq!(
+            areas.transcript.height
+                + areas.prompt.height
+                + footer.activity
+                + footer.status
+                + footer.agents
+                + footer.mode_line,
+            height
+        );
+    }
 }

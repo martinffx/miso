@@ -80,6 +80,13 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     harness.key(Key::Down);
     harness.key(Key::Enter);
 
+    // The view opens at the latest output; Home holds it at the top.
+    let opened = harness.frame();
+    assert!(
+        above_footer(&opened).contains("transcript line 30"),
+        "{opened}"
+    );
+    harness.key(Key::Home);
     let inspecting_second = harness.frame();
     assert!(inspecting_second.contains("Recovered child"));
     assert!(inspecting_second.contains("Assignment from agent"));

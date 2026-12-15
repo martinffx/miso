@@ -24,8 +24,7 @@ fn open(inspector: &mut AgentInspector, child: uuid::Uuid) {
 #[test]
 fn scroll_keys_scroll_without_a_message() {
     let mut inspector = inspector();
-    assert_eq!(inspector.on(&key(Key::PageDown)), None);
-    assert_ne!(inspector.state, InspectorState::default());
+    assert_eq!(inspector.on(&key(Key::PageUp)), None);
 }
 
 #[test]
@@ -39,69 +38,47 @@ fn esc_closes_the_inspector_through_the_ui_store() {
 }
 
 #[test]
-fn a_row_key_and_opening_start_the_scroll_afresh() {
+fn a_row_key_and_opening_start_following_afresh() {
     let mut viewer = viewer();
     let first = viewer.list("transcript", 30).id();
     viewer.open(first);
     viewer.list("other", 60);
-    viewer.body(12);
+    let body = viewer.body(12);
+    assert!(
+        shows(&body, "transcript line 30"),
+        "opens at the latest: {body:?}"
+    );
 
-    // Scrolled, then a row key before the next draw: the next row shows from its top.
-    viewer.key(Key::PageDown);
-    viewer.key(Key::PageDown);
+    // Held, then a row key before the next draw: the next row follows its own end.
+    viewer.key(Key::PageUp);
+    viewer.key(Key::PageUp);
     viewer.key(Key::Down);
     let body = viewer.body(12);
-    assert!(shows(&body, "other line 1"), "{body:?}");
-    assert!(!shows(&body, "other line 20"), "{body:?}");
+    assert!(shows(&body, "other line 60"), "{body:?}");
 
-    // Scrolled in one child, then another is opened: it too starts at the top.
-    viewer.key(Key::PageDown);
+    // Held in one child, then another is opened: it too follows.
+    viewer.key(Key::PageUp);
     viewer.open(first);
     let body = viewer.body(12);
-    assert!(shows(&body, "transcript line 1"), "{body:?}");
+    assert!(shows(&body, "transcript line 30"), "{body:?}");
 }
 
 #[test]
-fn closing_and_opening_the_same_child_again_starts_the_scroll_afresh() {
-    use crate::agent::types::{AssistantTurn, Item, ResponseItem, Turn, TurnStatus};
-    use crate::ui::realm::components::prompt::test_support::rows;
-    use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
+fn closing_and_opening_the_same_child_again_follows_afresh() {
+    let mut viewer = viewer();
+    let id = viewer.list("transcript", 60).id();
+    viewer.open(id);
+    let following = viewer.body(12);
+    viewer.key(Key::PageUp);
+    let held = viewer.body(12);
+    assert_ne!(held, following, "a page up moves the transcript");
 
-    let mut fixture = LiveFixture::new();
-    let mut agent = fixture.store();
-    let mut child = child_with_outcome(fixture.live.session(), "general", None);
-    let text = (0..200)
-        .map(|n| format!("row-{n}"))
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    child
-        .turns_mut_for_test()
-        .push(Turn::Assistant(AssistantTurn::for_test(
-            TurnStatus::Finalized,
-            chrono::Utc::now(),
-            vec![Item::Response(ResponseItem::for_test(&text))],
-        )));
-    let id = child.id();
-    publish_child(&mut fixture, &mut agent, child);
-    let ui = Shared::<UiStore>::default();
-    ui.borrow_mut().dispatch(UiAction::Resized(40, 10));
-    let mut inspector = AgentInspector::new(Shared::new(agent), ui.clone());
-    let drawn = |inspector: &mut AgentInspector| {
-        rows(40, 10, |frame| inspector.view(frame, frame.area())).join("|")
-    };
+    viewer.key(Key::Esc);
+    viewer.open(id);
 
-    open(&mut inspector, id);
-    let top = drawn(&mut inspector);
-    inspector.on(&key(Key::PageDown));
-    let scrolled = drawn(&mut inspector);
-    assert_ne!(scrolled, top, "a page down moves the transcript");
-    inspector.on(&key(Key::PageDown));
-
-    inspector.on(&key(Key::Esc));
-    open(&mut inspector, id);
-    inspector.on(&key(Key::PageDown));
-
-    assert_eq!(drawn(&mut inspector), scrolled);
+    assert_eq!(viewer.body(12), following);
+    viewer.key(Key::PageUp);
+    assert_eq!(viewer.body(12), held);
 }
 
 /// An inspector over a fake Agent whose root lists two children, `first` launched before
@@ -270,13 +247,14 @@ impl Viewer {
     }
 
     /// The Agent publishes `child` again with one more line, `later line 1`.
-    fn grow(&mut self, mut child: crate::agent::types::Session) {
+    fn grow(&mut self, mut child: crate::agent::types::Session) -> crate::agent::types::Session {
         child.turns_mut_for_test().push(transcript("later", 1));
         crate::ui::store::test_support::publish_child(
             &mut self.fixture,
             &mut self.agent.borrow_mut(),
-            child,
+            child.clone(),
         );
+        child
     }
 
     /// Opens the child as the Agents picker does.
@@ -371,25 +349,27 @@ fn end_after_a_row_key_in_one_batch_reaches_the_next_rows_bottom() {
 }
 
 #[test]
-fn the_scroll_is_a_row_that_a_resize_keeps_consistent_with_the_drawn_frame() {
+fn a_resize_keeps_a_held_views_position_and_a_following_view_at_the_end() {
     let mut viewer = on_a_long_transcript();
     viewer.body(12);
-    viewer.key(Key::End);
-    let at_end = viewer.body(12);
-
-    // Shrinking keeps the first row on show, not the end.
-    let shrunk = viewer.body(8);
-    assert_eq!(shrunk[0], at_end[0], "the scroll is a row, not the end");
-
-    // Growing back past the content anchors at the end, and a page up moves a page from there.
-    viewer.body(12);
-    viewer.key(Key::End);
-    viewer.body(12);
-    let taller = viewer.body(20);
-    assert!(shows(&taller, "transcript line 30"), "{taller:?}");
     viewer.key(Key::PageUp);
-    let up_page = viewer.body(20);
-    assert_eq!(up_page[10..], taller[..taller.len() - 10]);
+    let held = viewer.body(12);
+
+    // Shrinking keeps the first row on show.
+    let shrunk = viewer.body(8);
+    assert_eq!(shrunk[0], held[0], "the held row stays");
+    assert!(!shows(&shrunk, "transcript line 30"), "{shrunk:?}");
+
+    // Growing until the held view reaches the bottom follows again.
+    let taller = viewer.body(40);
+    assert!(shows(&taller, "transcript line 30"), "{taller:?}");
+    viewer.body(12);
+    assert!(shows(&viewer.body(12), "transcript line 30"));
+
+    // A following view stays at the end through a resize.
+    viewer.key(Key::End);
+    assert!(shows(&viewer.body(8), "transcript line 30"));
+    assert!(shows(&viewer.body(20), "transcript line 30"));
 }
 
 #[test]
@@ -415,15 +395,107 @@ fn a_child_publish_updates_the_transcript_but_a_root_only_publish_does_not() {
 }
 
 #[test]
-fn a_transcript_scrolled_to_the_end_does_not_follow_the_child_as_it_grows() {
+fn new_output_moves_a_following_view_and_leaves_a_held_view_in_place() {
+    let mut viewer = viewer();
+    let child = viewer.list("transcript", 30);
+    viewer.open(child.id());
+    assert!(shows(&viewer.body(12), "transcript line 30"));
+
+    let child = viewer.grow(child);
+    let following = viewer.body(12);
+    assert!(shows(&following, "later line 1"), "{following:?}");
+
+    viewer.key(Key::PageUp);
+    let held = viewer.body(12);
+    assert!(!shows(&held, "later line 1"), "{held:?}");
+    viewer.grow(child);
+
+    assert_eq!(viewer.body(12), held);
+}
+
+#[test]
+fn a_page_down_to_the_bottom_or_end_follows_again() {
     let mut viewer = viewer();
     let child = viewer.list("transcript", 30);
     viewer.open(child.id());
     viewer.body(12);
+    viewer.key(Key::Home);
+    assert!(shows(&viewer.body(12), "transcript line 1"));
+
+    for _ in 0..3 {
+        viewer.key(Key::PageDown);
+    }
+    assert!(shows(&viewer.body(12), "transcript line 30"));
+    viewer.grow(child.clone());
+    assert!(
+        shows(&viewer.body(12), "later line 1"),
+        "reaching the bottom follows"
+    );
+
+    viewer.key(Key::Home);
+    viewer.body(12);
     viewer.key(Key::End);
-    let at_end = viewer.body(12);
-
     viewer.grow(child);
+    assert!(shows(&viewer.body(12), "later line 1"), "End follows");
+}
 
-    assert_eq!(viewer.body(12), at_end);
+#[test]
+fn a_prompt_longer_than_the_screen_opens_on_the_newest_line() {
+    use crate::agent::types::{
+        AssignmentProvenance, DelegatedAssignment, DelegationMetadata, Session,
+    };
+    let text = (1..=40)
+        .map(|n| format!("prompt line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let child = Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            uuid::Uuid::new_v4(),
+            "spawn".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text,
+            },
+            "general label".into(),
+        ),
+    );
+    let mut viewer = viewer();
+    crate::ui::store::test_support::publish_child(
+        &mut viewer.fixture,
+        &mut viewer.agent.borrow_mut(),
+        child.clone(),
+    );
+    viewer.open(child.id());
+
+    let body = viewer.body(12);
+    assert!(shows(&body, "prompt line 40"), "{body:?}");
+    assert!(!shows(&body, "prompt line 1 "), "{body:?}");
+    viewer.key(Key::Home);
+    let top = viewer.body(12);
+    assert!(
+        shows(&top, "prompt line 1"),
+        "the prompt is the first message: {top:?}"
+    );
+}
+
+#[test]
+fn a_page_up_before_the_first_draw_of_a_view_does_not_jump_to_the_top() {
+    let mut viewer = viewer();
+    let first = viewer.list("transcript", 60).id();
+    let second = viewer.list("other", 60).id();
+    viewer.open(first);
+
+    // In the same wake as opening, and as switching, there is no extent to page up from.
+    viewer.key(Key::PageUp);
+    let body = viewer.body(12);
+    assert!(shows(&body, "transcript line 60"), "{body:?}");
+
+    viewer.key(Key::PageUp);
+    viewer.open(second);
+    viewer.key(Key::PageUp);
+    let body = viewer.body(12);
+    assert!(shows(&body, "other line 60"), "{body:?}");
 }
