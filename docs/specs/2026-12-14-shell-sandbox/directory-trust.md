@@ -15,7 +15,8 @@ The user decided this in review round 1 (B3), following Codex's trust prompt (`c
   - Secrets stay masked. The fixed `/dev/null` and `/dev/stdout` literals stay writable.
   - Writes need an Unsandboxed Request.
 - HOME and its ancestors, including `/`, are never trusted. They get no prompt, a hand-edited `trusted` for them is ignored, and the banner explains this in one line.
-- Trust governs only the Sandbox. `.miso/` config still loads. The write and edit tools are unchanged.
+- While a Sandbox is active, Miso runs no git of its own (the git status probe, file search's changed paths) in an untrusted or undecided root: no git status, as for a non-git root. The Daemon decides when it starts the root, so the fresh Session after the answer gets git. With Sandbox Mode `off` or no backend nothing changes.
+- Trust governs the Sandbox and that git gate. `.miso/` config still loads. The write and edit tools are unchanged.
 - `/trust` re-shows the prompt. A change applies from the next Session (`/clear` or restart).
 - **First launch:** if the answered Session has no turns yet, the UI starts a fresh Session, as `/clear` does, so the answer applies at once. The save is asynchronous and a fresh root reads the config when it starts, so the UI waits (`UiState.trust_awaited`, frame step `trust_answered`) until the published config shows the decision, then submits `/clear`.
 - When Sandbox Mode is `off` or no backend is available, nothing is prompted at startup. `/trust` still opens, with the note "No sandbox is active, so this has no effect yet."
@@ -58,7 +59,7 @@ pub enum TrustStanding {
   - `Some(Untrusted)`: "this folder is untrusted: nothing is writable except a private temp dir (`$TMPDIR`); set `unsandboxed` with a reason for any other write"
 
 ### Daemon
-`Host::start_root` (`src/daemon/host.rs`) derives `TrustStanding::of(root, home_of(env), &saved.projects).effective()` and passes it to `probe::shell_sandbox`.
+`Host::start_root` (`src/daemon/host.rs`) gates Miso's own git on the sandbox's active trust (`Root::git_allowed`, kept on the live root; `Attached::git_timeout` is `None` when git is not allowed, for `git` and `files`). It derives `TrustStanding::of(root, home_of(env), &saved.projects).effective()` and passes it to `probe::shell_sandbox`.
 
 ### UI
 - **UI Store:** `trust_open`, `UiAction::OpenTrust` and `CloseTrust`.

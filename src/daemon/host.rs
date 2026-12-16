@@ -25,7 +25,9 @@ use crate::agent::tools::sandbox::plan::Availability;
 use crate::agent::tools::sandbox::probe;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
-use crate::config::{Config, ConfigState, SandboxMode, ToolLimits, TrustStanding, home_of};
+use crate::config::{
+    Config, ConfigState, DirectoryTrust, SandboxMode, ToolLimits, TrustStanding, home_of,
+};
 use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;
 use crate::prompt::PromptModeRegistry;
@@ -260,6 +262,15 @@ impl Root {
                 permissions: self.shell_permissions.clone(),
                 sandbox: Arc::clone(&self.shell_sandbox),
             },
+        )
+    }
+
+    /// Whether Miso may run its own `git` in this root: not while a Sandbox is active and the
+    /// Workspace Root is not trusted, as a repo planted there could run its own hooks.
+    pub(crate) fn git_allowed(&self) -> bool {
+        !matches!(
+            self.shell_sandbox.active_trust(),
+            Some(DirectoryTrust::Untrusted)
         )
     }
 

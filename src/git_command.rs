@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 /// its parent) and ignores implicit bare repositories, so a repo planted in a parent folder
 /// cannot run its `core.fsmonitor` here. Do not use it to find a repo from a launch directory.
 ///
+/// Limits: `GIT_CEILING_DIRECTORIES` is colon-separated, so a parent path containing ':' gets no
+/// ceiling; and `safe.bareRepository` needs git 2.38 or later, older git ignores it.
+///
 /// Returns the output whatever the exit status; `None` means git could not be
 /// spawned or timed out.
 pub(crate) fn run_git_with_timeout(
@@ -181,7 +184,7 @@ mod tests {
         let _ = crate::file_search::discover_file_references(
             root,
             crate::file_search::FileReferenceSearchOptions::default(),
-            TIMEOUT,
+            Some(TIMEOUT),
         );
     }
 
@@ -223,14 +226,14 @@ mod tests {
     }
 
     #[test]
-    fn an_implicit_bare_repo_in_the_parent_of_a_non_git_root_is_not_run() {
+    fn an_implicit_bare_repo_in_a_non_git_root_is_not_run() {
         let dir = TempDir::new().unwrap();
         let parent = dir.path().canonicalize().unwrap();
         let (script, marker) = fsmonitor(&parent);
         let root = non_git_root_under(&parent);
-        git(&parent, &["init", "-q", "--bare"]);
+        git(&root, &["init", "-q", "--bare"]);
         std::fs::write(
-            parent.join("config"),
+            root.join("config"),
             format!(
                 "[core]\n\trepositoryformatversion = 0\n\tworktree = {}\n\tfsmonitor = {}\n",
                 root.display(),
@@ -238,6 +241,14 @@ mod tests {
             ),
         )
         .unwrap();
+
+        // Sanity: plain git discovers the implicit bare repo in the root and runs the marker.
+        let _ = Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&root)
+            .output();
+        assert!(marker.exists(), "the plant must work when unguarded");
+        std::fs::remove_file(&marker).unwrap();
 
         run_miso_git_paths(&root);
 
@@ -269,7 +280,7 @@ mod tests {
             let files = crate::file_search::discover_file_references(
                 root,
                 crate::file_search::FileReferenceSearchOptions::default(),
-                TIMEOUT,
+                Some(TIMEOUT),
             );
             assert!(files.iter().any(|f| f.path == "a.txt" && f.git_changed));
         }

@@ -259,7 +259,26 @@ impl Fixture {
         script: Script,
         env_locks: BTreeMap<SettingKey, EnvLock>,
     ) -> Self {
-        Self::build(script, env_locks, None, false, false).await
+        Self::build(script, env_locks, None, false, false, None).await
+    }
+
+    /// A registry whose Sandbox Mode is `mode` and which saves `trust` for the Workspace Root
+    /// `root` (a path under the fixture's directory), if any: none saved is undecided.
+    pub(super) async fn with_sandbox(
+        script: Script,
+        mode: crate::config::SandboxMode,
+        root: &str,
+        trust: Option<crate::config::DirectoryTrust>,
+    ) -> Self {
+        Self::build(
+            script,
+            Default::default(),
+            None,
+            false,
+            false,
+            Some((mode, root, trust)),
+        )
+        .await
     }
 
     /// A registry seeded with saved `decision_model`, `auto_approval`, and optional local
@@ -276,6 +295,7 @@ impl Fixture {
             decision_model.map(|model| model.parse().unwrap()),
             auto_approval,
             with_credentials,
+            None,
         )
         .await
     }
@@ -286,6 +306,11 @@ impl Fixture {
         decision_model: Option<crate::config::ModelId>,
         auto_approval: bool,
         with_credentials: bool,
+        sandbox: Option<(
+            crate::config::SandboxMode,
+            &str,
+            Option<crate::config::DirectoryTrust>,
+        )>,
     ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let model = model(script).await;
@@ -313,6 +338,15 @@ impl Fixture {
             sandbox_mode: crate::config::SandboxMode::Off,
             ..(*config_state.saved).clone()
         });
+        if let Some((mode, root, trust)) = sandbox {
+            let key = crate::config::TrustKey::new(&tmp.path().canonicalize().unwrap().join(root))
+                .unwrap();
+            config_state.saved = Arc::new(crate::config::SavedDefaults {
+                sandbox_mode: mode,
+                projects: trust.map(|trust| (key, trust)).into_iter().collect(),
+                ..(*config_state.saved).clone()
+            });
+        }
         let provider = Arc::new(ActiveProvider::OpenAi(
             OpenAiProvider::for_api_key_at(SecretValue::from("sk-test"), model.uri()).unwrap(),
         ));

@@ -117,7 +117,7 @@ _Superseded by the user's Protected Paths decision below: every git write needs 
   - An untrusted root gets a private, empty temp dir per Shell Call as its only write root (TMPDIR points at it, removed after the call); shared `/tmp` stays read-only, so here-docs work.
   - An untrusted root gets no network on macOS, localhost included, matching Linux.
   - The Trust Prompt keeps "Trust" as its default, as Codex does.
-  - A missing `.git` in each ancestor of the root that lies under a write root is protected too, so a sandboxed `git init /tmp` can't plant `core.fsmonitor` for Miso's git probe.
+  - A missing `.git` in each ancestor of the root that lies under a write root is protected too, so a sandboxed `git init /tmp` can't plant `core.fsmonitor` for Miso's git probe. _Superseded by Finish review round 3 below._
 - **Source:** user, Finish review round 2
 
 ## Finish review round 3: Miso's own git replaces the ancestor `.git` rule
@@ -126,3 +126,9 @@ _Superseded by the user's Protected Paths decision below: every git write needs 
 - **Why:** review round 3 confirmed that the ancestor rule missed write roots that are themselves ancestors (macOS `$TMPDIR`), stopped working on Linux from the second Session, could break bwrap on unwritable ancestors, and was bypassed by an implicit bare repo. This supersedes the ancestor bullet of "Finish review round 2".
 - **Limit:** only Miso's own git calls are protected; a git command the user later runs in a parent folder could still find a planted repo.
 - **Source:** user, Finish review round 3
+
+## Finish review round 4: no Miso git until trusted
+
+- **Answer:** while a Sandbox is active (`on` or `prompt`), Miso runs its own git calls (the git status probe, file search's changed paths) only in a trusted Workspace Root. An untrusted or undecided root shows no git status until the user trusts it. With Sandbox Mode `off` or no backend, behaviour is unchanged.
+- **Why:** review round 4 reproduced that a repo planted in a parent folder becomes the Workspace Root on the next launch (launch discovery can't be hardened without breaking launches from a repo subdirectory), and Miso's startup git probe then ran its `core.fsmonitor`. The planted root is a new path, so it is undecided: the Trust Prompt names it before any git runs. This narrows the round 3 limit.
+- **Source:** user, Finish review round 4

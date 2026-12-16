@@ -618,3 +618,89 @@ async fn git_needs_hello_and_the_open_root() {
     assert!(matches!(own_session, Ok(ServerResult::Git(_))));
     client.hang_up().await;
 }
+
+/// A repository at `tmp/plant` whose `core.fsmonitor` creates the returned marker if git runs it,
+/// holding one untracked file: a repo planted where a Client then opens its Workspace Root.
+fn planted_repo(f: &Fixture) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = f.tmp.path().canonicalize().unwrap().join("plant");
+    init_repo(&root, "trunk");
+    std::fs::write(root.join("a.txt"), "x").unwrap();
+    let marker = f.tmp.path().join("marker");
+    let script = f.tmp.path().join("fsmonitor.sh");
+    std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = std::process::Command::new("git")
+        .args(["config", "core.fsmonitor", script.to_str().unwrap()])
+        .current_dir(&root)
+        .status()
+        .unwrap();
+    assert!(config.success());
+    (root, marker)
+}
+
+/// What the `git` and `files` calls answer for the planted repo opened as a root: its git
+/// status, whether `a.txt` shows as changed, and whether git ran the planted `core.fsmonitor`.
+async fn git_calls_in_planted_repo(
+    mode: crate::config::SandboxMode,
+    trust: Option<crate::config::DirectoryTrust>,
+) -> Option<(Option<GitSnapshot>, bool, bool)> {
+    if mode != crate::config::SandboxMode::Off
+        && matches!(
+            crate::agent::tools::sandbox::probe::availability(),
+            crate::agent::tools::sandbox::plan::Availability::Unavailable(_)
+        )
+    {
+        return None;
+    }
+    let f = Fixture::with_sandbox(instant("answer"), mode, "plant", trust).await;
+    let (root, marker) = planted_repo(&f);
+    let mut client = f.connect();
+    client.launch = root;
+    client.hello().await;
+    let id = client.open(OpenStart::New).await;
+    let git = match git_snapshot(&mut client, id).await {
+        Ok(ServerResult::Git(snapshot)) => snapshot,
+        other => panic!("expected a git answer: {other:?}"),
+    };
+    let changed = match file_paths(&mut client, id).await {
+        Ok(ServerResult::Files(files)) => files
+            .iter()
+            .any(|file| file.path == "a.txt" && file.git_changed),
+        other => panic!("expected files: {other:?}"),
+    };
+    client.hang_up().await;
+    Some((git, changed, marker.exists()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undecided_root_gets_no_git_while_a_sandbox_is_active() {
+    use crate::config::{DirectoryTrust::Untrusted, SandboxMode};
+    for mode in [SandboxMode::On, SandboxMode::Prompt] {
+        for trust in [None, Some(Untrusted)] {
+            if let Some(seen) = git_calls_in_planted_repo(mode, trust).await {
+                assert_eq!(seen, (None, false, false), "{mode:?} {trust:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trusted_root_gets_git_while_a_sandbox_is_active() {
+    use crate::config::{DirectoryTrust::Trusted, SandboxMode};
+    if let Some((git, changed, _)) = git_calls_in_planted_repo(SandboxMode::On, Some(Trusted)).await
+    {
+        assert_eq!(git, Some(GitSnapshot::branch("trunk", None)));
+        assert!(changed);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_gets_git_with_the_sandbox_off() {
+    use crate::config::SandboxMode;
+    let (git, changed, _) = git_calls_in_planted_repo(SandboxMode::Off, None)
+        .await
+        .unwrap();
+    assert_eq!(git, Some(GitSnapshot::branch("trunk", None)));
+    assert!(changed);
+}

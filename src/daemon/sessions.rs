@@ -244,6 +244,7 @@ impl SessionRegistry {
             commands,
             feed: root.live_session.feed_handle(),
             context: root.context.clone(),
+            git_allowed: root.git_allowed(),
             clients: watch::Sender::new(0),
             closing: Mutex::default(),
         });
@@ -286,6 +287,12 @@ impl Attached {
     /// The Workspace Root, Instruction Set, Skill Catalog and Agent Catalog the root runs in.
     pub(crate) fn context(&self) -> &Arc<ProjectContext> {
         &self.seat.0.context
+    }
+
+    /// How long `files` and `git` let a `git` call run in this root, or `None` when Miso may not
+    /// run `git` there: a root that is untrusted while a Sandbox is active.
+    pub(crate) fn git_timeout(&self) -> Option<Duration> {
+        self.seat.0.git_allowed.then(|| self.registry.git_timeout())
     }
 
     /// The catalogs of the root's own context, not of the Client that opened it.
@@ -362,6 +369,8 @@ struct LiveRoot {
     commands: mpsc::UnboundedSender<Command>,
     feed: FeedHandle,
     context: Arc<ProjectContext>,
+    /// Whether Miso may run its own `git` in the root (see `Root::git_allowed`).
+    git_allowed: bool,
     /// How many seats are held; changed only through `Seat`.
     clients: watch::Sender<usize>,
     /// The hold on this root's Closing slot, kept here until its loop has ended. Set, under the
