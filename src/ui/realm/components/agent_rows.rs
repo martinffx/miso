@@ -1,12 +1,12 @@
-//! The Agent Rows Component: the agent list under the Mode Line: `main`, one line per running
-//! child, and the Viewed Agent.
+//! The Agent Rows Component draws the Agent List under the Mode Line: `main`, one line per
+//! running child, and the Viewed Agent.
 
 use crate::ui::component::Memo;
 use crate::ui::realm::agents::agent_rows;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{AgentState, ChildrenSlice, child, children_slice};
 use crate::ui::store::turn::SessionTurnMemo;
-use crate::ui::store::ui::{inspected, phase, terminal_size, theme};
+use crate::ui::store::ui::{inspected, terminal_size, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::agent_header::OutcomeKind;
 use crate::ui::views::thinking_indicator::TurnProgress;
@@ -55,27 +55,32 @@ type RowsKey = ((Arc<ChildrenSlice>, Option<Uuid>), u64);
 
 /// The Agent Rows: selects its props from the stores in its draw and when measured. The row list
 /// is a `Memo` keyed on the children slice, the Viewed Agent and the clock in whole seconds, so a
-/// frame walks no children until one moves or a second passes. Each child's viewport cache lives in the view and is rebuilt only when the
-/// props are not `Same`.
+/// frame walks no children until one moves or a second passes. Each child's viewport cache lives
+/// in the view and is rebuilt only when the props are not `Same`.
 pub(crate) struct AgentRows {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
     view: AgentRowsView,
     rows: Memo<RowsKey, imbl::Vector<AgentRow>>,
-    /// Each listed child's turn scan, and main's, so figures cost a scan only when turns move.
+    /// Main's turn scan, shared with the Activity Row, so figures cost a scan only when turns move.
+    main_turn: Shared<SessionTurnMemo>,
+    /// Each listed child's turn scan.
     child_turns: HashMap<Uuid, SessionTurnMemo>,
-    main_turn: SessionTurnMemo,
 }
 
 impl AgentRows {
-    pub fn new(agent: Shared<AgentStore>, ui: Shared<UiStore>) -> Self {
+    pub fn new(
+        agent: Shared<AgentStore>,
+        ui: Shared<UiStore>,
+        main_turn: Shared<SessionTurnMemo>,
+    ) -> Self {
         Self {
             agent,
             ui,
             view: AgentRowsView::default(),
             rows: Memo::new(),
+            main_turn,
             child_turns: HashMap::new(),
-            main_turn: SessionTurnMemo::default(),
         }
     }
 
@@ -84,13 +89,12 @@ impl AgentRows {
         &self.view
     }
 
-    /// The props at `width`: the rows from the memo, the tick and theme from the UI Store.
+    /// The props at `width`: the rows from the memo, the theme from the UI Store.
     fn props(&mut self, width: u16) -> AgentRowsProps {
-        let (viewed, tick, theme, now) = {
+        let (viewed, theme, now) = {
             let ui = self.ui.borrow();
             (
                 ui.select(inspected),
-                ui.select(phase),
                 ui.select(theme),
                 ui.select(|state| state.now),
             )
@@ -107,12 +111,16 @@ impl AgentRows {
                 build_rows(state, viewed, now, child_turns)
             })
             .clone();
-        // Main's figures: its turn scan is memoized by its turns, so an idle frame rescans nothing.
-        let main = agent.root().and_then(|root| {
-            let run = self.main_turn.of(root).current?;
-            Some(TurnProgress::of(now, root, run))
-        });
-        AgentRowsProps::new(rows, viewed, main, tick, width, &theme)
+        // Main's figures, only where its row is drawn. Its turn scan is memoized by its turns.
+        let main = if rows.is_empty() {
+            None
+        } else {
+            agent.root().and_then(|root| {
+                let run = self.main_turn.borrow_mut().of(root).current?;
+                Some(TurnProgress::of(now, root, run))
+            })
+        };
+        AgentRowsProps::new(rows, viewed, main, width, &theme)
     }
 
     /// Rows taken at `width` within `cap`, the most the layout allows, 0 when there is nothing
@@ -155,8 +163,9 @@ impl AppComponent<UiMsg, NoUserEvent> for AgentRows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::types::{AssistantTurn, Item, ResponseItem, Turn, TurnStatus};
-    use crate::identity::Same;
+    use crate::agent::types::{
+        AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, ResponseItem, Turn, TurnStatus,
+    };
     use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
     use crate::ui::store::ui::UiAction;
     use crate::ui::theme::UiTheme;
@@ -166,6 +175,7 @@ mod tests {
         let mut rows = AgentRows::new(
             Shared::new(crate::ui::store::test_support::detached()),
             Shared::<UiStore>::default(),
+            Shared::default(),
         );
         assert_eq!(rows.height_within(80, 10), 0);
     }
@@ -180,7 +190,7 @@ mod tests {
         let id = child.id();
         assert!(publish_child(&mut fixture, &mut store, child.clone()));
         let ui = Shared::<UiStore>::default();
-        let mut rows = AgentRows::new(Shared::new(store), ui.clone());
+        let mut rows = AgentRows::new(Shared::new(store), ui.clone(), Shared::default());
         let drawn = |rows: &mut AgentRows| {
             // `main` leads the child's row.
             assert_eq!(rows.height_within(80, 10), 2);
@@ -189,7 +199,10 @@ mod tests {
 
         let first = drawn(&mut rows);
         assert!(!first.to_string().contains("latest words"));
-        assert_ne!(first.style, UiTheme::default().accent_reversed);
+        assert!(
+            first.to_string().starts_with("\u{25cb} explorer"),
+            "{first}"
+        );
 
         let mut saying = child;
         saying
@@ -205,22 +218,36 @@ mod tests {
         assert!(drawn(&mut rows).to_string().contains("latest words"));
 
         ui.borrow_mut().dispatch(UiAction::Inspect(Some(id)));
-        assert_eq!(drawn(&mut rows).style, UiTheme::default().accent_reversed);
+        // The filled dot marks the Viewed Agent; no row is reversed.
+        let viewed = drawn(&mut rows);
+        assert!(
+            viewed.to_string().starts_with("\u{25cf} explorer"),
+            "{viewed}"
+        );
+        assert_ne!(viewed.style, UiTheme::default().accent_reversed);
     }
 
     /// Rows over a store whose root lists a child that has streamed 120 tokens since the epoch,
-    /// with the UI clock `secs` seconds on.
-    fn over_a_working_child(secs: i64) -> (AgentRows, Shared<UiStore>) {
+    /// with the UI clock `secs` seconds on. The child is still thinking, so a thinking tick would
+    /// reproject its row.
+    fn over_a_working_child(secs: i64) -> (AgentRows, Shared<UiStore>, Uuid) {
         let mut fixture = LiveFixture::new();
         let mut store = fixture.store();
         store.pin_root();
         let mut child = child_with_outcome(fixture.live.session(), "general", None);
-        let turn =
-            AssistantTurn::for_test(TurnStatus::Streaming, chrono::DateTime::UNIX_EPOCH, vec![]);
+        let turn = AssistantTurn::for_test(
+            TurnStatus::Streaming,
+            chrono::DateTime::UNIX_EPOCH,
+            vec![Item::Reasoning(ReasoningItem::new(
+                "checking",
+                ReasoningItemStatus::Running,
+            ))],
+        );
         let turn_id = Turn::Assistant(turn.clone()).id();
         child.turns_mut_for_test().push(Turn::Assistant(turn));
         child.live_mut().start_turn_output(turn_id);
         child.live_mut().record_output(120);
+        let id = child.id();
         assert!(publish_child(&mut fixture, &mut store, child));
         let ui = Shared::<UiStore>::default();
         let at = |ms| UiAction::Phase {
@@ -228,12 +255,16 @@ mod tests {
             now: chrono::DateTime::UNIX_EPOCH + chrono::Duration::milliseconds(ms),
         };
         ui.borrow_mut().dispatch(at(secs * 1000));
-        (AgentRows::new(Shared::new(store), ui.clone()), ui)
+        (
+            AgentRows::new(Shared::new(store), ui.clone(), Shared::default()),
+            ui,
+            id,
+        )
     }
 
     #[test]
     fn a_row_shows_the_childs_elapsed_time_and_output_tokens_right_aligned() {
-        let (mut rows, _) = over_a_working_child(65);
+        let (mut rows, _, _) = over_a_working_child(65);
         assert_eq!(rows.height_within(40, 10), 2);
         let lines = rows.view_for_test().lines(10);
         let child = lines[1].to_string();
@@ -244,25 +275,39 @@ mod tests {
     }
 
     #[test]
-    fn equal_props_and_ticks_within_a_second_rebuild_nothing_but_a_new_second_does() {
-        let (mut rows, ui) = over_a_working_child(65);
-        let first = rows.props(40);
-        let at = |ms| UiAction::Phase {
-            phase: 0,
-            now: chrono::DateTime::UNIX_EPOCH + chrono::Duration::milliseconds(ms),
+    fn ticks_within_a_second_rebuild_nothing_but_a_new_second_does() {
+        use crate::ui::realm::components::prompt::test_support::rows as drawn_rows;
+        let (mut rows, ui, id) = over_a_working_child(65);
+        ui.borrow_mut().dispatch(UiAction::Resized(40, 4));
+        let mut draw = |phase: usize, ms: i64| {
+            ui.borrow_mut().dispatch(UiAction::Phase {
+                phase,
+                now: chrono::DateTime::UNIX_EPOCH + chrono::Duration::milliseconds(ms),
+            });
+            let text = drawn_rows(40, 4, |frame| rows.view(frame, frame.area()));
+            let projection = rows
+                .view_for_test()
+                .rendered_for_test(id)
+                .expect("child rendered");
+            (text, projection)
         };
-        ui.borrow_mut().dispatch(at(65_000));
-        assert!(rows.props(40).same(&first), "equal props");
-        ui.borrow_mut().dispatch(at(65_900));
-        let within = rows.props(40);
-        assert!(within.same(&first), "a tick inside the second");
+        let (first, projection) = draw(0, 65_000);
+        assert!(first[1].ends_with("1m 05s \u{2193} 120"), "{first:?}");
+
+        for (phase, ms) in [(1, 65_100), (2, 65_500), (3, 65_900)] {
+            let (text, again) = draw(phase, ms);
+            assert_eq!(text, first, "phase {phase}");
+            assert!(
+                Arc::ptr_eq(&projection, &again),
+                "phase {phase} reprojected"
+            );
+        }
+
+        let (next, again) = draw(4, 66_000);
+        assert!(next[1].ends_with("1m 06s \u{2193} 120"), "{next:?}");
         assert!(
-            within.rows[0].session.same(&first.rows[0].session),
-            "the child is not rebuilt"
+            Arc::ptr_eq(&projection, &again),
+            "the child is not reprojected"
         );
-        ui.borrow_mut().dispatch(at(66_000));
-        let next = rows.props(40);
-        assert!(!next.same(&first), "a new second changes the elapsed time");
-        assert_eq!(next.rows[0].progress.map(|p| p.elapsed_secs), Some(66));
     }
 }

@@ -81,7 +81,7 @@ fn line_text(line: &Line<'_>) -> String {
 
 /// The rows the Agent Rows draw for the children the root lists, within `height` rows.
 fn viewport_rows(world: &World, width: u16, height: u16) -> Vec<Line<'static>> {
-    let mut rows = AgentRows::new(world.agent.clone(), world.ui.clone());
+    let mut rows = AgentRows::new(world.agent.clone(), world.ui.clone(), Shared::default());
     rows.height_within(width, height);
     rows.view_for_test().lines(height)
 }
@@ -289,7 +289,7 @@ fn render_cache_is_invalidated_by_a_new_session_version_and_by_tool_progress() {
         .turns_mut_for_test()
         .push(crate::ui::store::test_support::running_tool_turn(item_id));
     let id = child.id();
-    let mut rows = AgentRows::new(world.agent.clone(), world.ui.clone());
+    let mut rows = AgentRows::new(world.agent.clone(), world.ui.clone(), Shared::default());
     let mut draw = |world: &World, tick: usize| {
         world.ui.borrow_mut().dispatch(UiAction::Phase {
             phase: tick,

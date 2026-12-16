@@ -233,7 +233,11 @@ impl<T: MisoTerminal> Runtime<T> {
         )?;
         self.app.mount(
             Id::AgentRows,
-            Box::new(AgentRows::new(self.agent.clone(), self.ui.clone())),
+            Box::new(AgentRows::new(
+                self.agent.clone(),
+                self.ui.clone(),
+                self.session_turn.clone(),
+            )),
             Vec::new(),
         )?;
         self.app.mount(
