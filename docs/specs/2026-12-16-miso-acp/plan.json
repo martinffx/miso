@@ -1,0 +1,1077 @@
+{
+  "feature": "miso-acp",
+  "spec": "docs/specs/2026-12-16-miso-acp/design.md",
+  "goal": "An editor can run Miso over ACP v1 as an ordinary Client of the Daemon.",
+  "preserved_behavior": [
+    "The TUI and the agent loop behave as before",
+    "--continue picks the same Session",
+    "Session Log, miso.toml, MIN_SUPPORTED and existing Protocol messages are unchanged",
+    "src/acp imports neither ui nor provider, and SDK types stay inside it"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Prove the SDK",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Answer the SDK and Zed questions and correct the design",
+          "depends_on": [],
+          "inputs": [
+            "design.md > Open Questions",
+            "Corrections approved with the plan draft (listed in the description)"
+          ],
+          "description": "Add agent-client-protocol pinned to =5.9.0 with the stdio feature. With a throwaway agent, answer the four open questions: (1) a v1 agent runs over Channel::duplex() and over stdio; (2) an outstanding request_permission can be cancelled from the agent side; (3) updates sent before the session/load response arrive before it; (4) Zed shows a form attached to a session/new that is still unanswered (the user checks this by hand). Record the answers in design.md and remove the throwaway code. In the same edit, write these approved corrections into design.md: the trust question is asked on a temporary new Session before the stored one is first opened; the prompt endings of T11; own user items are matched by the request_id on their log line and echo is decided per item; a restoration is acknowledged only when every item in it is ours; a lost Session with no turns is not reopened under a new id; a queued prompt still runs after Stop; src/acp/prompt.rs is added. GATE: if Zed does not show the form in (4), stop and return to spec-brainstorm, because the trust step needs a redesign.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "docs/specs/2026-12-16-miso-acp/design.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Throwaway checks for questions 1 to 3 over Channel::duplex()",
+              "By hand in Zed: question 4"
+            ],
+            "acceptance": [
+              "design.md records all four answers and the corrections",
+              "No throwaway code remains",
+              "cargo build --locked passes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Daemon and Client groundwork",
+      "tasks": [
+        {
+          "id": "T2",
+          "name": "Probe a log for turns and a title",
+          "depends_on": [],
+          "inputs": [
+            "design.md > New Daemon call",
+            "probe_log, ProbeEvent and ListingProbe (src/session_store/log/probe.rs)"
+          ],
+          "description": "The probe also reports whether the Session has at least one turn and, as its title, the text of its first User Turn (None when it has none). It accounts for turns carried by Created as well as turns logged later and turns removed. The Session is still never replayed.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/session_store/log/probe.rs",
+              "src/session_store/tests/record_lookup.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/session_store/log/probe.rs",
+              "gains": "turn presence and title",
+              "why_here": "It is the one cheap reader of a log for listings"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a log with no turns reports none",
+              "title comes from the first User Turn",
+              "a log whose Session cannot be replayed is still probed",
+              "turns inside Created (an imported record) count"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib session_store passes"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "List stored root Sessions",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "design.md > New Daemon call",
+            "SessionStore::latest, session_files and unimported_records (src/session_store/lookup.rs)",
+            "A SessionStore covers one Project: <root>/sessions/<project key>/"
+          ],
+          "description": "List root Sessions that have a turn as id, Launch Directory, title and updated time, newest first. With a Launch Directory only matching Sessions are listed; without one, every Project under sessions/ is. Unimported v4/v5 records are included. An unreadable log is skipped with a warning. The per-directory scan is shared with latest(), whose result does not change.",
+          "files": {
+            "reuse": [
+              "src/session_store/log/probe.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/session_store/lookup.rs",
+              "src/session_store.rs",
+              "src/session_store/tests/record_lookup.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Session listing entry",
+              "requirement": "US-4: id, Launch Directory, title and updated time",
+              "consumers": [
+                "sessions call (T4)"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/session_store/lookup.rs",
+              "gains": "listing over one or every Project",
+              "why_here": "It already owns finding Sessions, and shares the scan with latest()"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "newest first",
+              "Launch Directory filter",
+              "several Projects",
+              "corrupt log skipped, others listed",
+              "unimported record listed",
+              "children and turnless roots excluded",
+              "existing latest() tests pass unchanged"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib session_store passes",
+              "lookup.rs stays under 500 lines"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Answer the sessions call",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "design.md > New Daemon call",
+            "ClientCall, METHODS and ServerResult (src/protocol/message.rs)",
+            "Serving::handle and the queued git answer (src/daemon/server.rs)",
+            "SessionRegistry::open canonicalises through SessionOrigin::from_launch (src/daemon/sessions.rs)",
+            "Client::connect_greeted and call (src/client.rs)"
+          ],
+          "description": "Add the additive sessions call with an optional cwd. It needs hello but no open root, canonicalises cwd as open does, and runs the scan on a blocking task whose answer is queued like git's, so the stream keeps serving. The Client gains a one-shot method that connects, greets, asks and closes. A method-not-found answer becomes 'run /restart in miso to update the daemon'. MIN_SUPPORTED stays. The TUI's exhaustive ServerResult match gets one ignored arm and no behaviour change.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/protocol/message.rs",
+              "src/protocol.rs",
+              "src/protocol/tests.rs",
+              "src/daemon/server.rs",
+              "src/daemon/server/tests.rs",
+              "src/daemon/sessions.rs",
+              "src/client.rs",
+              "src/client/tests.rs",
+              "src/ui/store/agent/remote.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "sessions call",
+              "requirement": "US-4: list Sessions of one directory or all",
+              "consumers": [
+                "session/list (T12)"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/protocol/message.rs",
+              "gains": "one call and its result",
+              "why_here": "All wire messages are defined here"
+            },
+            {
+              "module": "src/daemon/server.rs",
+              "gains": "dispatch of the call",
+              "why_here": "It answers every call"
+            },
+            {
+              "module": "src/daemon/sessions.rs",
+              "gains": "listing over the store root",
+              "why_here": "The registry holds store_root"
+            },
+            {
+              "module": "src/client.rs",
+              "gains": "one-shot listing",
+              "why_here": "It owns connecting and calling"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "wire round trip of call and result",
+              "refused before hello",
+              "answered with no open root",
+              "symlinked cwd matches",
+              "other calls are served during a scan",
+              "an old Daemon gives the /restart message"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib protocol, daemon and client pass",
+              "METHODS lists sessions"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Wait for Daemon messages while sending",
+          "depends_on": [],
+          "inputs": [
+            "Client, read_messages and drain (src/client.rs)",
+            "The socket closes when the Client drops"
+          ],
+          "description": "Let one thread block for the next inbound message while another sends on the same connection. drain() and the close-on-drop behaviour stay as they are. Ending the connection releases the waiting thread.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/client.rs",
+              "src/client/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/client.rs",
+              "gains": "a blocking receive beside drain()",
+              "why_here": "The Client owns the inbox; miso acp has no frame loop to poll from"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a waiting receiver wakes on a message",
+              "it wakes on disconnect",
+              "sending works while a receiver waits",
+              "dropping the connection releases the receiver"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib client passes",
+              "The TUI code needs no change"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Session to ACP updates (pure)",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Convert tool calls, todos and usage",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "design.md > Tool calls",
+            "ToolKind and ToolItemStatus (src/agent/types/tool_item.rs)"
+          ],
+          "description": "Create the acp module and map single values: tool item to kind, title, status, location and content; edit to a diff from its old and new strings; write to a diff with no old text; shell to its command and output; todos to plan; usage. No IO. SDK types do not leave src/acp, and it imports neither ui nor provider.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/acp.rs",
+              "src/acp/convert.rs"
+            ],
+            "modify": [
+              "src/lib.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "acp::convert",
+              "requirement": "US-1: show Miso values as ACP values",
+              "consumers": [
+                "acp::sent (T7)",
+                "acp::thread (T9 onward)"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "table over every tool kind",
+              "table over every status, as design.md maps them",
+              "edit and write diffs with locations",
+              "running shell output"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib acp passes",
+              "grep finds no crate::ui or crate::provider in src/acp"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Compare a Session with what was sent",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "design.md > Compare and send",
+            "Same and structural sharing (src/identity.rs, ADR-0012)",
+            "UserTurn::items (src/agent/types/user_turn.rs): one turn may hold items from several Clients"
+          ],
+          "description": "Given a Session and the record of what this editor was sent, return the ACP updates and the new record: text, reasoning, tool calls, plan, usage and title. ACP ids are Miso item ids. User items are keyed by turn id and index; the caller names the items that are ours, and those are not echoed. Turns shared by pointer with the last compared Session are skipped. Text that no longer extends what was sent is left alone with a warning. A record can be primed from a Session so that only later content is sent.",
+          "files": {
+            "reuse": [
+              "src/acp/convert.rs",
+              "src/identity.rs"
+            ],
+            "create": [
+              "src/acp/sent.rs"
+            ],
+            "modify": [
+              "src/acp.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "acp::sent record",
+              "requirement": "Compare and send; serves live updates, load, resume and Lagged",
+              "consumers": [
+                "acp::thread (T9, T12, T19)"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "piece by piece and all at once give the same content and ids",
+              "a second compare sends nothing",
+              "a User Turn mixing TUI and editor items echoes only the TUI's",
+              "a primed record sends only new content",
+              "rewritten text is left alone"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib acp passes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "A working thread",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Run miso acp and initialize",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "design.md > API Design, initialize row",
+            "Commands (src/cli.rs)",
+            "run and init_tracing (src/main.rs)",
+            "Home harness (tests/daemon/harness.rs)"
+          ],
+          "description": "Add the acp subcommand with log role acp. Serve ACP v1 on stdio, advertise loadSession and session list and resume, no auth methods and no close, and exit when stdin closes. Nothing but ACP reaches stdout; errors go to stderr and miso.log.",
+          "files": {
+            "reuse": [
+              "tests/daemon/harness.rs"
+            ],
+            "create": [
+              "src/acp/agent.rs",
+              "tests/daemon/acp.rs"
+            ],
+            "modify": [
+              "src/acp.rs",
+              "src/cli.rs",
+              "src/main.rs",
+              "tests/daemon.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "acp::agent",
+              "requirement": "Register handlers, negotiate v1 and route by session id",
+              "consumers": [
+                "miso acp"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/cli.rs",
+              "gains": "acp subcommand",
+              "why_here": "All commands are parsed here"
+            },
+            {
+              "module": "src/main.rs",
+              "gains": "dispatch and log role",
+              "why_here": "It is the entry point"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "CLI parses acp",
+              "real binary: initialize answers v1 with the advertised capabilities",
+              "every stdout line is JSON-RPC",
+              "the process exits when stdin closes"
+            ],
+            "acceptance": [
+              "cargo test --locked --test daemon passes",
+              "main.rs stays under 1000 lines"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Open a thread and stream its Session",
+          "depends_on": [
+            "T5",
+            "T7",
+            "T8"
+          ],
+          "inputs": [
+            "design.md > Architecture",
+            "Client::open_session and Target (src/client.rs, src/client/hello.rs)",
+            "Replica (src/agent/replica.rs)",
+            "The TUI's follower, for behaviour only (src/ui/store/agent/remote.rs and remote/children.rs)"
+          ],
+          "description": "session/new opens and attaches a new Session on a connection of its own and returns its id. The thread folds updates into one Replica for the root and one per Subagent, seeded from the Snapshot's children and from ChildStarted, and ended by ChildEnded. Root changes go through the comparison to the editor, whichever Client caused them. Blocking Client calls run off the async threads. A Daemon that cannot start gives an error naming miso auth and the log path. Editor MCP servers are ignored with a warning. Tests use an SDK client over Channel::duplex() and a scripted Daemon on a temporary Unix socket; no connection trait is added.",
+          "files": {
+            "reuse": [
+              "src/client.rs",
+              "src/client/hello.rs",
+              "src/agent/replica.rs"
+            ],
+            "create": [
+              "src/acp/thread.rs",
+              "src/acp/tests.rs"
+            ],
+            "modify": [
+              "src/acp.rs",
+              "src/acp/agent.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "acp::thread",
+              "requirement": "One connection holds one root, so each ACP thread owns one",
+              "consumers": [
+                "acp::agent"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "session/new returns the root's id",
+              "two threads stay separate",
+              "a turn from another Client streams in",
+              "a Subagent's Replica follows its lines and ends",
+              "the Daemon cannot start"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib acp passes",
+              "No blocking call on a tokio worker"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Answer a prompt when everything has settled",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "design.md > Prompt lifetime",
+            "LogLine.request_id (src/session_store/log.rs)",
+            "Reply and Outcome (src/agent/protocol.rs)",
+            "Why is_executing is not the test (src/agent/types/executing.rs)"
+          ],
+          "description": "session/prompt sends SubmitComposer. A committed user item is ours when its line carries our request id, whether it arrives before or after the reply; after a fresh Snapshot an unmatched prompt is matched by item text. The prompt answers end_turn once its item has been taken up, the root has no queued turn, open turn or open tool item, no Subagent is unfinished, and no Delegated Result is waiting to be answered. A call parked on an approval or question keeps it open. Recorded User Turns do not. A Rejected or Failed reply, or a live error, is a JSON-RPC error with its message. A prompt sent while work runs is queued as steering. These rules are a pure state machine in src/acp/prompt.rs.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/acp/prompt.rs"
+            ],
+            "modify": [
+              "src/acp.rs",
+              "src/acp/thread.rs",
+              "src/acp/agent.rs",
+              "src/acp/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "acp::prompt",
+              "requirement": "US-1 and US-3: decide when a prompt ends and how",
+              "consumers": [
+                "acp::thread"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/acp/thread.rs",
+              "gains": "prompt sending and answering",
+              "why_here": "The thread owns the connection, Replicas and open editor requests; pure rules stay in prompt, sent and convert"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "lines before the reply, and after it",
+              "parked approval keeps it open",
+              "background Subagent and the answer to its result",
+              "queued second prompt",
+              "Rejected, Failed and live error",
+              "a Recorded turn does not hold it"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib acp passes",
+              "prompt.rs does no IO"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "End prompts on Stop and on failure",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "design.md > Prompt lifetime",
+            "Work::stop and recover_or_interrupt (src/agent/agent_loop/work.rs)",
+            "submitting_gap.rs under src/agent/agent_loop/tests/integration",
+            "Restoration entitlement (src/ui/store/agent/remote.rs)"
+          ],
+          "description": "session/cancel sends Cancel for the latest turn; once accepted, the prompts it stopped answer cancelled without waiting for the settle test. A prompt still queued runs on, as in the TUI. A User Turn or Delegated Result that falls back from Submitting to Ready or Pending no longer holds the prompt: it ends as cancelled after a Cancel by any Client, else as an error. The outcome is read from the last Assistant Turn after settling, because steering also leaves Interrupted turns. A file or Skill that cannot be loaded, seen as our turn in Pending Restorations, fails the prompt with the PreparationFailed reasons. A restoration is acknowledged only when every item in it is ours.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/acp/prompt.rs",
+              "src/acp/thread.rs",
+              "src/acp/agent.rs",
+              "src/acp/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/acp/thread.rs",
+              "gains": "cancel and restoration acknowledgement",
+              "why_here": "The thread owns the connection, Replicas and open editor requests; pure rules stay in prompt, sent and convert"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Stop before the first token",
+              "Stop during result delivery",
+              "Stop with a queued prompt",
+              "stream that ends empty",
+              "steering is not reported as cancelled",
+              "another Client's Cancel",
+              "@missing fails the prompt",
+              "a TUI's restored text is not acknowledged"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib acp passes",
+              "No listed case leaves a prompt unanswered"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "List, load and resume Sessions",
+          "depends_on": [
+            "T4",
+            "T9"
+          ],
+          "inputs": [
+            "design.md > API Design",
+            "Spike answer 3 in design.md"
+          ],
+          "description": "session/list uses the one-shot sessions call, with the optional cwd. session/load opens the stored Session, replays it from an empty record and then answers. session/resume primes the record from the Snapshot and sends no history. Both follow live changes afterwards.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/acp/agent.rs",
+              "src/acp/thread.rs",
+              "src/acp/tests.rs",
+              "tests/daemon/acp.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/acp/thread.rs",
+              "gains": "opening a stored Session",
+              "why_here": "The thread owns the connection, Replicas and open editor requests; pure rules stay in prompt, sent and convert"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "replay arrives before the load response",
+              "resume sends only new content",
+              "unknown id is an error",
+              "list passes cwd and keeps order",
+              "real binary: create, list and load"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib acp passes",
+              "cargo test --locked --test daemon passes"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Parse prompt content and commands",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "design.md > Prompt content and Built-ins",
+            "recognize (src/command/registry.rs)",
+            "SkillMetadata.user_invocable (src/skills.rs)"
+          ],
+          "description": "Parse prompt blocks once at the edge. Text passes through; a file:// link inside the Workspace Root becomes an @path File Reference; any other link becomes its URI; unsupported blocks are refused. Built-in commands typed by the user are refused with a message and never sent. User-invocable Skills are sent as available commands.",
+          "files": {
+            "reuse": [
+              "src/command/registry.rs",
+              "src/skills.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/acp/convert.rs",
+              "src/acp/thread.rs",
+              "src/acp/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/acp/convert.rs",
+              "gains": "prompt blocks and Skill commands",
+              "why_here": "Every Miso value to ACP value mapping lives here, without IO"
+            },
+            {
+              "module": "src/acp/thread.rs",
+              "gains": "command refusal and advertising",
+              "why_here": "The thread owns the connection, Replicas and open editor requests; pure rules stay in prompt, sent and convert"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "every built-in and alias is refused and not sent",
+              "links inside and outside the root",
+              "percent-encoded path",
+              "a Skill command is sent",
+              "only user-invocable Skills are offered"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib acp passes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Asking the user",
+      "tasks": [
+        {
+          "id": "T14",
+          "name": "Ask for Shell approvals",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "design.md > Approvals and US-2",
+            "ApprovalRequest and ShellApproval (src/tool/context.rs)",
+            "Spike answer 2 in design.md"
+          ],
+          "description": "Raise request_permission only when a call awaits the user, not while the Decision Model reviews it. Offer Allow once, Always allow only with a non-empty offer, and Reject, mapped to Approve, Remember and Deny. Show the Justification of an Unsandboxed Request. When the call is settled elsewhere, cancel the editor's request and ignore a late answer. A cancelled outcome sends no decision. A re-attach does not ask twice.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/acp/convert.rs",
+              "src/acp/thread.rs",
+              "src/acp/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/acp/convert.rs",
+              "gains": "approval request and answer",
+              "why_here": "Every Miso value to ACP value mapping lives here, without IO"
+            },
+            {
+              "module": "src/acp/thread.rs",
+              "gains": "open permission requests",
+              "why_here": "The thread owns the connection, Replicas and open editor requests; pure rules stay in prompt, sent and convert"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "each answer sends its decision",
+              "no request during review, one after escalation",
+              "no Always allow without an offer",
+              "Justification shown",
+              "decided by another Client, late answer ignored",
+              "cancelled sends nothing"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib acp passes"
+            ]
+          }
+        },
+        {
+          "id": "T15",
+          "name": "Ask questions as forms",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "design.md > API Design, elicitation row",
+            "QuestionReply and QuestionSelection (src/agent/question.rs)"
+          ],
+          "description": "Show an asked question set as one form, with a choice field and an optional note field per question, and answer with QuestionResponse. Decline, cancel or an editor without forms declines the questions. A set answered elsewhere withdraws the form.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/acp/convert.rs",
+              "src/acp/thread.rs",
+              "src/acp/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/acp/convert.rs",
+              "gains": "question form and answer",
+              "why_here": "Every Miso value to ACP value mapping lives here, without IO"
+            },
+            {
+              "module": "src/acp/thread.rs",
+              "gains": "open forms",
+              "why_here": "The thread owns the connection, Replicas and open editor requests; pure rules stay in prompt, sent and convert"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "choice with a note",
+              "several questions",
+              "dismissed declines",
+              "no form support declines",
+              "answered by another Client"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib acp passes"
+            ]
+          }
+        },
+        {
+          "id": "T16",
+          "name": "Offer model, mode, Yolo Mode and Auto Approval",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "design.md > Models and US-5",
+            "models_for_provider (src/config.rs)",
+            "Outcome::Config and provider statuses (src/agent/protocol.rs)",
+            "A submission clears the live error for every Client (src/agent/agent_loop/submission.rs)"
+          ],
+          "description": "Expose four config options that send SetModel, SetMode, SetYolo and SetAutoApproval. Models are grouped by signed-in provider plus the active model. Provider statuses come from submitting /config at open, only while the Session shows no error or preparation failure; otherwise only the active provider's models are listed until a later read. The sent record carries the options, so a change from another Client updates the editor. A refused change returns its error and keeps the value. Without toggle support, a Session that opens with Yolo Mode or Auto Approval on says so in a message.",
+          "files": {
+            "reuse": [
+              "src/config.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/acp/convert.rs",
+              "src/acp/sent.rs",
+              "src/acp/thread.rs",
+              "src/acp/agent.rs",
+              "src/acp/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/acp/convert.rs",
+              "gains": "config options",
+              "why_here": "Every Miso value to ACP value mapping lives here, without IO"
+            },
+            {
+              "module": "src/acp/thread.rs",
+              "gains": "option changes and provider statuses",
+              "why_here": "The thread owns the connection, Replicas and open editor requests; pure rules stay in prompt, sent and convert"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "change from the editor",
+              "change from another Client",
+              "refused change keeps the value",
+              "models grouped by signed-in provider, active model always present",
+              "/config not sent while an error shows",
+              "message without toggle support"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib acp passes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Subagents, trust and recovery",
+      "tasks": [
+        {
+          "id": "T17",
+          "name": "Show Subagents as child threads",
+          "depends_on": [
+            "T14"
+          ],
+          "inputs": [
+            "design.md > Subagents and US-7",
+            "DelegationMetadata (src/agent/types/delegation.rs)"
+          ],
+          "description": "Send subagent_update before anything else for a child, then its own updates from its Replica, and set it idle when it ends. Children advertise no capabilities. A child's approval is raised on the child. Without child thread support, the Subagent stays a tool call on the parent and its approvals are raised there.",
+          "files": {
+            "reuse": [
+              "src/acp/sent.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/acp/convert.rs",
+              "src/acp/thread.rs",
+              "src/acp/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/acp/convert.rs",
+              "gains": "subagent announcement",
+              "why_here": "Every Miso value to ACP value mapping lives here, without IO"
+            },
+            {
+              "module": "src/acp/thread.rs",
+              "gains": "child records and approvals",
+              "why_here": "The thread owns the connection, Replicas and open editor requests; pure rules stay in prompt, sent and convert"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "announcement comes first",
+              "two children stay separate",
+              "attach while a child runs",
+              "load with finished children",
+              "child approval on the child, and on the parent without support"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib acp passes"
+            ]
+          }
+        },
+        {
+          "id": "T18",
+          "name": "Ask for Directory Trust once",
+          "depends_on": [
+            "T12",
+            "T15"
+          ],
+          "inputs": [
+            "design.md > Trust step as corrected in T1",
+            "TrustStanding and home_of (src/config/trust.rs)",
+            "Catalogs.sandbox (src/protocol/message.rs)",
+            "open joins a live root (src/daemon/sessions.rs)",
+            "Fixture::with_sandbox (src/daemon/test_support.rs)"
+          ],
+          "description": "When the Sandbox is active and the folder is Undecided, open and attach a new Session and ask with a form attached to the editor's request. On an answer send SetSetting(ProjectTrust) and wait until the Live Config shows it. Then, on the same connection, open the Session the editor asked for: a fresh one for new after Trust, or the stored one for the first time for load and resume. Don't trust and a dismissal keep the new Session for session/new. A dismissal or no form support saves nothing and continues untrusted. A failed save continues untrusted and says so. If the stored Session was already live or has another Workspace Root, say that the answer applies when it next starts. HOME and its ancestors are never asked about.",
+          "files": {
+            "reuse": [
+              "src/config/trust.rs",
+              "src/daemon/test_support.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/acp/thread.rs",
+              "src/acp/agent.rs",
+              "src/acp/tests.rs",
+              "src/daemon/server/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/acp/thread.rs",
+              "gains": "the trust step before opening",
+              "why_here": "The thread owns the connection, Replicas and open editor requests; pure rules stay in prompt, sent and convert"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Undecided, Trusted, Untrusted and HOME on new, load and resume",
+              "inactive Sandbox does not ask",
+              "dismissed saves nothing",
+              "save failed",
+              "real server: a Session resumed after the answer is trusted",
+              "already live Session gives the notice"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib acp passes",
+              "cargo test --locked --lib daemon passes"
+            ]
+          }
+        },
+        {
+          "id": "T19",
+          "name": "Recover from lag and a lost Daemon",
+          "depends_on": [
+            "T11",
+            "T12"
+          ],
+          "inputs": [
+            "design.md > Failures",
+            "Remote::update, reopen and reconnect (src/ui/store/agent/remote.rs)"
+          ],
+          "description": "After Lagged or an update that does not fold, attach again; after Closed, open and attach again. Compare the Snapshot with the existing record. When the connection drops, reconnect once and resume the same id. A running prompt fails with an error and nothing is resent. If the reconnect fails, or the Session had no turns and so cannot be resumed, the thread's later calls fail; the turnless case says to start a new thread.",
+          "files": {
+            "reuse": [
+              "src/client.rs",
+              "src/acp/sent.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/acp/thread.rs",
+              "src/acp/prompt.rs",
+              "src/acp/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/acp/thread.rs",
+              "gains": "re-attach and one reconnect",
+              "why_here": "The thread owns the connection, Replicas and open editor requests; pure rules stay in prompt, sent and convert"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "no duplicate or missing text after Lagged, a failed fold and Closed",
+              "running prompt fails on a lost Daemon, nothing resent",
+              "the thread works after a reconnect",
+              "failed reconnect fails later calls",
+              "turnless Session gives the new-thread message"
+            ],
+            "acceptance": [
+              "cargo test --locked --lib acp passes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P7",
+      "name": "Docs and acceptance",
+      "tasks": [
+        {
+          "id": "T20",
+          "name": "Document miso acp",
+          "depends_on": [
+            "T13",
+            "T16",
+            "T17",
+            "T18",
+            "T19"
+          ],
+          "inputs": [
+            "design.md > Trade-offs and Documentation to change during implementation"
+          ],
+          "description": "Document Zed setup and known limits in docs/usage.md. Record in ADR-0015 that miso acp is built and _miso extensions are not used. Update the glossary in CONTEXT.md where a term changed, the Documentation Map or practices in AGENTS.md, and the miso-development repo map. File a bead for docs/usage.md and ADR-0018 saying write and edit prompt; they never ask.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "docs/usage.md",
+              "docs/adr/0015-agent-daemon-and-client-protocol.md",
+              "CONTEXT.md",
+              "AGENTS.md",
+              ".agent/skills/miso-development/SKILL.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Read each changed page against the built behaviour"
+            ],
+            "acceptance": [
+              "All listed files describe miso acp",
+              "The bead exists"
+            ]
+          }
+        },
+        {
+          "id": "T21",
+          "name": "Accept in Zed",
+          "depends_on": [
+            "T20"
+          ],
+          "inputs": [
+            "design.md > User Stories and Verification"
+          ],
+          "description": "Run the full gates, then check with the user in Zed: a prompt, an edit diff, a Shell approval, a question, a Subagent, Stop, the trust question, and one Session shared with the TUI. Failures become fixes in the owning module or beads.",
+          "files": {
+            "reuse": [
+              "docs/usage.md"
+            ],
+            "create": [],
+            "modify": [],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "By hand in Zed: US-1 to US-9"
+            ],
+            "acceptance": [
+              "make lint passes",
+              "make test passes",
+              "Each user story is confirmed, or its failure is reported"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
