@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::{CallSettings, Effort, Session, SessionUsage, Turn, TurnId};
+use super::{
+    AssistantTurn, CallSettings, Effort, Session, SessionUsage, Turn, TurnId, UserTurnStatus,
+};
 use crate::agent::shell_permissions::ShellRules;
 use crate::config::ModelId;
 use crate::identity::Same;
@@ -140,23 +142,27 @@ impl Default for SessionKind {
 /// Where a Subagent stands in its current Assignment. Numbers count from 0. An open Assignment has
 /// no outcome and a settled one always has, so neither can be built the other way round. A
 /// settled one keeps the usage its Assignment began with, since importing its result absorbs
-/// only the usage since then.
+/// only the usage since then. Both keep how many Assistant Turns the Session held when the
+/// Assignment began: the Assignment's own answer is the last one after them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssignmentState {
     Open {
         number: u32,
         usage_at_start: SessionUsage,
+        assistant_turns_at_start: usize,
     },
     Settled {
         number: u32,
         usage_at_start: SessionUsage,
+        assistant_turns_at_start: usize,
         outcome: RunOutcome,
     },
 }
 
 /// The stored shape of [`DelegationMetadata`], parsed once into it. A log saved before Subagents
-/// lasted has no Assignment number or starting usage: that is Assignment 0 from zero usage. Both
-/// are written only when they are not those defaults, so such a log reads and writes unchanged.
+/// lasted has no Assignment number, starting usage or starting Assistant Turn count: that is
+/// Assignment 0 from zero usage and no turns. Each is written only when it is not that default,
+/// so such a log reads and writes unchanged.
 #[derive(Serialize, Deserialize)]
 struct StoredDelegation {
     delegating_session_id: Uuid,
@@ -179,10 +185,16 @@ struct StoredDelegation {
     assignment_number: u32,
     #[serde(default, skip_serializing_if = "SessionUsage::is_empty")]
     usage_at_start: SessionUsage,
+    #[serde(default, skip_serializing_if = "is_first_assignment_turns")]
+    assistant_turns_at_start: usize,
 }
 
 fn is_first_assignment(number: &u32) -> bool {
     *number == 0
+}
+
+fn is_first_assignment_turns(count: &usize) -> bool {
+    *count == 0
 }
 
 impl From<StoredDelegation> for DelegationMetadata {
@@ -199,15 +211,18 @@ impl From<StoredDelegation> for DelegationMetadata {
             reasoning_effort,
             assignment_number: number,
             usage_at_start,
+            assistant_turns_at_start,
         } = stored;
         let state = match outcome {
             None => AssignmentState::Open {
                 number,
                 usage_at_start,
+                assistant_turns_at_start,
             },
             Some(outcome) => AssignmentState::Settled {
                 number,
                 usage_at_start,
+                assistant_turns_at_start,
                 outcome,
             },
         };
@@ -227,16 +242,23 @@ impl From<StoredDelegation> for DelegationMetadata {
 
 impl From<DelegationMetadata> for StoredDelegation {
     fn from(metadata: DelegationMetadata) -> Self {
-        let (number, usage_at_start, outcome) = match *metadata.state {
+        let (number, usage_at_start, assistant_turns_at_start, outcome) = match *metadata.state {
             AssignmentState::Open {
                 number,
                 usage_at_start,
-            } => (number, usage_at_start, None),
+                assistant_turns_at_start,
+            } => (number, usage_at_start, assistant_turns_at_start, None),
             AssignmentState::Settled {
                 number,
                 usage_at_start,
+                assistant_turns_at_start,
                 outcome,
-            } => (number, usage_at_start, Some(outcome)),
+            } => (
+                number,
+                usage_at_start,
+                assistant_turns_at_start,
+                Some(outcome),
+            ),
         };
         Self {
             delegating_session_id: metadata.delegating_session_id,
@@ -250,6 +272,7 @@ impl From<DelegationMetadata> for StoredDelegation {
             reasoning_effort: metadata.reasoning_effort,
             assignment_number: number,
             usage_at_start,
+            assistant_turns_at_start,
         }
     }
 }
@@ -324,6 +347,7 @@ impl DelegationMetadata {
             state: Box::new(AssignmentState::Open {
                 number: 0,
                 usage_at_start: SessionUsage::default(),
+                assistant_turns_at_start: 0,
             }),
         }
     }
@@ -356,6 +380,20 @@ impl DelegationMetadata {
         }
     }
 
+    /// How many Assistant Turns the Session held when the current Assignment began.
+    pub(in crate::agent) fn assistant_turns_at_start(&self) -> usize {
+        match &*self.state {
+            AssignmentState::Open {
+                assistant_turns_at_start,
+                ..
+            }
+            | AssignmentState::Settled {
+                assistant_turns_at_start,
+                ..
+            } => *assistant_turns_at_start,
+        }
+    }
+
     pub fn is_settled(&self) -> bool {
         matches!(*self.state, AssignmentState::Settled { .. })
     }
@@ -365,6 +403,7 @@ impl DelegationMetadata {
         let AssignmentState::Open {
             number,
             usage_at_start,
+            assistant_turns_at_start,
         } = &*self.state
         else {
             return Err(AlreadySettled);
@@ -372,20 +411,27 @@ impl DelegationMetadata {
         *self.state = AssignmentState::Settled {
             number: *number,
             usage_at_start: *usage_at_start,
+            assistant_turns_at_start: *assistant_turns_at_start,
             outcome,
         };
         Ok(())
     }
 
     /// Settled -> the next Assignment, open, counting usage from `usage` (the Session's own
-    /// totals now). An open Assignment is refused.
-    pub(super) fn open_next(&mut self, usage: SessionUsage) -> Result<(), OpenError> {
+    /// totals now) and answers after the `assistant_turns` it holds now. An open Assignment is
+    /// refused.
+    pub(super) fn open_next(
+        &mut self,
+        usage: SessionUsage,
+        assistant_turns: usize,
+    ) -> Result<(), OpenError> {
         if !self.is_settled() {
             return Err(OpenError::AlreadyOpen);
         }
         *self.state = AssignmentState::Open {
             number: self.assignment_number().saturating_add(1),
             usage_at_start: usage,
+            assistant_turns_at_start: assistant_turns,
         };
         Ok(())
     }
@@ -400,25 +446,29 @@ impl DelegationMetadata {
     /// progress (a stale snapshot of the same child).
     #[cfg(test)]
     pub(crate) fn with_outcome(mut self, outcome: Option<RunOutcome>) -> Self {
-        let (number, usage_at_start) = match *self.state {
+        let (number, usage_at_start, assistant_turns_at_start) = match *self.state {
             AssignmentState::Open {
                 number,
                 usage_at_start,
+                assistant_turns_at_start,
             }
             | AssignmentState::Settled {
                 number,
                 usage_at_start,
+                assistant_turns_at_start,
                 ..
-            } => (number, usage_at_start),
+            } => (number, usage_at_start, assistant_turns_at_start),
         };
         *self.state = match outcome {
             None => AssignmentState::Open {
                 number,
                 usage_at_start,
+                assistant_turns_at_start,
             },
             Some(outcome) => AssignmentState::Settled {
                 number,
                 usage_at_start,
+                assistant_turns_at_start,
                 outcome,
             },
         };
@@ -559,6 +609,37 @@ impl Session {
         self.has_child_delivery(ResultDeliveryState::Submitting)
     }
 
+    /// How many Assistant Turns the Session holds. They are never removed or reordered, so a count
+    /// taken when an Assignment opens still marks where its own answers begin.
+    pub(in crate::agent) fn assistant_turn_count(&self) -> usize {
+        self.turns
+            .iter()
+            .filter(|turn| turn.as_assistant().is_some())
+            .count()
+    }
+
+    /// The last Assistant Turn since the current Assignment began: what that Assignment has
+    /// answered so far, never an earlier Assignment's answer. A root has one run: all its turns.
+    pub(in crate::agent) fn assignment_last_assistant_turn(&self) -> Option<&AssistantTurn> {
+        let start = self
+            .delegation()
+            .map_or(0, DelegationMetadata::assistant_turns_at_start);
+        self.turns
+            .iter()
+            .filter_map(|turn| turn.as_assistant())
+            .skip(start)
+            .last()
+    }
+
+    /// Whether a User Turn has not been answered yet, wherever it sits: one queued before the
+    /// current Assignment began and left by a stop belongs to the next one.
+    pub(in crate::agent) fn has_unanswered_user_turn(&self) -> bool {
+        self.turns.iter().any(|turn| {
+            turn.as_user()
+                .is_some_and(|user| user.status() != UserTurnStatus::Done)
+        })
+    }
+
     fn has_child_delivery(&self, state: ResultDeliveryState) -> bool {
         self.turns.iter().any(|turn| {
             turn.as_delegated_result()
@@ -570,6 +651,36 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_assistant_turns_an_assignment_began_after_are_stored_only_when_there_are_some() {
+        let mut metadata = DelegationMetadata::new(
+            Uuid::new_v4(),
+            "spawn-1".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect".into(),
+            },
+            "Inspection".into(),
+        );
+        let stored = serde_json::to_value(&metadata).unwrap();
+        assert!(stored.get("assistant_turns_at_start").is_none());
+        metadata
+            .settle(RunOutcome::Completed {
+                response: "x".into(),
+            })
+            .unwrap();
+        metadata.open_next(SessionUsage::default(), 3).unwrap();
+
+        let stored = serde_json::to_value(&metadata).unwrap();
+
+        assert_eq!(stored["assistant_turns_at_start"], 3);
+        let read: DelegationMetadata = serde_json::from_value(stored).unwrap();
+        assert_eq!(read.assistant_turns_at_start(), 3);
+        assert_eq!(read, metadata);
+    }
 
     #[test]
     fn root_kind_auto_approval_serde_defaults_and_round_trips() {

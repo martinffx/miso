@@ -380,3 +380,33 @@ async fn child_toggled_on_reviews_waiting_manual_call_and_next_call() {
         })
     );
 }
+
+#[tokio::test]
+async fn child_stopped_while_a_call_is_under_review_settles_and_drops_the_late_ruling() {
+    let (c, rev_stream) = AutoChild::start_reviewing().await;
+
+    c.commands
+        .send(Action::Cancel {
+            turn_id: uuid::Uuid::nil(),
+        })
+        .unwrap();
+    let _ = rev_stream.send(ProviderEvent::TextDelta(r#"{"ruling":"approve"}"#.into()));
+    let _ = rev_stream.send(ProviderEvent::Done {
+        stop_reason: StopReason::EndTurn,
+    });
+    let ended = within(c.run).await.unwrap().unwrap();
+
+    assert!(matches!(
+        ended.delegation().unwrap().outcome(),
+        Some(RunOutcome::Cancelled { .. })
+    ));
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(20),
+            c.hold.entered.notified(),
+        )
+        .await
+        .is_err(),
+        "the late approval ran nothing"
+    );
+}

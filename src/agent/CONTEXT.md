@@ -13,7 +13,7 @@ A lasting child Session of a Delegating Session, with inspectable history. It is
 _Avoid_: Subagent Run, Parent Session, background shell task.
 
 **Assignment**:
-One piece of a Subagent's work, opened by a start, or by a message or User Shell Call to an idle Subagent, and ending in one Delegated Result. Assignments are numbered from 0. A message or User Shell Call to a running Subagent joins the open Assignment.
+One piece of a Subagent's work, opened by a start, or by a message or User Shell Call to an idle Subagent, and ending in one Delegated Result. Assignments are numbered from 0. A message or User Shell Call to a running Subagent joins the open Assignment. Its result holds only what the Assignment itself answered, and is completed only once every message sent to the Subagent has been answered. A stop ends the Assignment, and a message still queued waits for the next one.
 _Avoid_: Task, run, job.
 
 **Delegated Result**:

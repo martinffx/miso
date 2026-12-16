@@ -42,11 +42,17 @@ pub(super) fn settle_kind(kind: &mut SessionKind, outcome: RunOutcome) -> Result
 
 /// Opens the next Assignment on `kind`'s metadata, counting usage from `usage`. Refused while one
 /// is open, and on a root.
-pub(super) fn open_kind(kind: &mut SessionKind, usage: SessionUsage) -> Result<(), OpenError> {
+pub(super) fn open_kind(
+    kind: &mut SessionKind,
+    usage: SessionUsage,
+    assistant_turns: usize,
+) -> Result<(), OpenError> {
     match kind {
         SessionKind::Root { .. } => Err(OpenError::NotDelegated),
         SessionKind::Delegated(metadata) if !metadata.is_settled() => Err(OpenError::AlreadyOpen),
-        SessionKind::Delegated(metadata) => Arc::make_mut(metadata).open_next(usage),
+        SessionKind::Delegated(metadata) => {
+            Arc::make_mut(metadata).open_next(usage, assistant_turns)
+        }
     }
 }
 
@@ -104,7 +110,11 @@ impl Session {
     )]
     pub(crate) fn open_assignment(&self) -> Result<Decided<()>, OpenError> {
         // Opening on a copy of the kind is the check; the event applies the same change.
-        open_kind(&mut self.kind.clone(), self.usage)?;
+        open_kind(
+            &mut self.kind.clone(),
+            self.usage,
+            self.assistant_turn_count(),
+        )?;
         Ok(Decided::new(
             (),
             vec![SessionEvent::SessionSet(SessionField::AssignmentOpened)],
@@ -123,6 +133,7 @@ impl Session {
             number,
             usage_at_start,
             outcome,
+            ..
         } = delegation.state()
         else {
             return Decided::new(false, Vec::new());

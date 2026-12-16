@@ -119,13 +119,8 @@ pub(super) fn recover_children_in(
             child.apply_certain_decider(|s| s.recover_open_tool_response_turns());
             let incomplete_response = child
                 .session()
-                .turns()
-                .iter()
-                .rev()
-                .find_map(|turn| {
-                    turn.as_assistant()
-                        .map(|assistant| assistant.response_text())
-                })
+                .assignment_last_assistant_turn()
+                .map(|assistant| assistant.response_text())
                 .unwrap_or_default();
             child
                 .apply_decider(|s| {

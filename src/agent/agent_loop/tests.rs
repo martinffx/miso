@@ -88,6 +88,7 @@ mod auto_approval_child;
 mod auto_approval_user_only;
 mod child_requests;
 mod integration;
+mod later_assignment;
 mod publishing;
 mod reference_materialization;
 mod refusals;

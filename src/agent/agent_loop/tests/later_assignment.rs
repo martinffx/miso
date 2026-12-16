@@ -1,0 +1,352 @@
+//! A Subagent's loop on a later Assignment: it runs, settles from the turns since the Assignment
+//! began, and a stop ends it. Each test reopens a stored Subagent whose first Assignment ended, as
+//! a message to an idle Subagent will.
+
+use super::harness::follower::Follower;
+use super::harness::{ChannelProvider, HoldTool, RootCommands, root_channel};
+use super::*;
+use crate::agent::definitions::ChildSettings;
+use crate::agent::projection::PromptProjection;
+use crate::agent::types::{
+    AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome, UserMessage,
+};
+use crate::project::Project;
+use crate::provider::types::{ProviderEvent, StopReason};
+use crate::session_store::SessionStore;
+use crate::tool::SharedAdmission;
+use std::collections::VecDeque;
+use std::num::NonZeroUsize;
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::time::Duration;
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+const ASSIGNMENT: &str = "Inspect the code";
+
+/// Replays one scripted stream per call and records each prompt. A call past the script never
+/// yields, so a loop that starts one too many hangs where the test can see it.
+struct Script {
+    calls: Mutex<VecDeque<Vec<ProviderEvent>>>,
+    prompts: Arc<Mutex<Vec<PromptProjection>>>,
+}
+
+impl Script {
+    fn new(calls: Vec<Vec<ProviderEvent>>) -> (Self, Arc<Mutex<Vec<PromptProjection>>>) {
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let script = Self {
+            calls: Mutex::new(calls.into()),
+            prompts: prompts.clone(),
+        };
+        (script, prompts)
+    }
+}
+
+impl Provider for Script {
+    async fn stream(
+        &self,
+        _: Uuid,
+        prompt: &PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        self.prompts.lock().unwrap().push(prompt.clone());
+        match self.calls.lock().unwrap().pop_front() {
+            Some(events) => Box::pin(futures::stream::iter(events)),
+            None => Box::pin(futures::stream::pending()),
+        }
+    }
+}
+
+fn says(text: &str) -> Vec<ProviderEvent> {
+    vec![
+        ProviderEvent::TextDelta(text.into()),
+        ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        },
+    ]
+}
+
+fn store() -> (tempfile::TempDir, SessionStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    (dir, store)
+}
+
+fn settings(tools: ToolRegistry) -> ChildSettings {
+    ChildSettings {
+        call_settings: CallSettings::on_openai(),
+        mode: PromptModeRegistry::built_in().get("code").unwrap().clone(),
+        instructions: InstructionSet::default(),
+        tools,
+    }
+}
+
+/// Runs the child loop on `live` and returns the commands that reach it.
+fn run(
+    live: LiveSession,
+    provider: impl Provider + Send + Sync + 'static,
+    tools: ToolRegistry,
+) -> (RootCommands, JoinHandle<Result<Session, AgentError>>) {
+    let (commands, rx) = root_channel(live.session().id());
+    let task = tokio::spawn(child_task(
+        rx,
+        provider,
+        live,
+        settings(tools),
+        ToolLimits::default(),
+        SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
+        crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+        None,
+    ));
+    (commands, task)
+}
+
+async fn ends(task: JoinHandle<Result<Session, AgentError>>) -> Session {
+    tokio::time::timeout(Duration::from_secs(3), task)
+        .await
+        .expect("the child loop ends")
+        .unwrap()
+        .unwrap()
+}
+
+fn stop() -> Action {
+    Action::Cancel {
+        turn_id: Uuid::nil(),
+    }
+}
+
+/// A Subagent whose first Assignment ended with `answer`, stored and closed. Returns its root and id.
+async fn answered_once(store: &SessionStore, answer: &str) -> (Uuid, Uuid) {
+    let parent = Uuid::new_v4();
+    let session = Session::delegated_from(
+        Session::default(),
+        DelegationMetadata::new(
+            parent,
+            "spawn-1".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: ASSIGNMENT.into(),
+            },
+            "inspection".into(),
+        ),
+    );
+    let id = session.id();
+    let live = LiveSession::start_child(store.clone(), session).unwrap();
+    let (provider, _) = Script::new(vec![says(answer)]);
+    let (_commands, task) = run(live, provider, ToolRegistry::default());
+    let ended = ends(task).await;
+    assert_eq!(
+        ended.delegation().unwrap().outcome(),
+        Some(&RunOutcome::Completed {
+            response: answer.into()
+        })
+    );
+    (parent, id)
+}
+
+/// Reopens the Subagent and opens its next Assignment with `message`, Ready to start or, with
+/// `ready` false, still Pending (so its `@file` references are read first).
+fn messaged(
+    store: &SessionStore,
+    (parent, id): (Uuid, Uuid),
+    message: &str,
+    ready: bool,
+) -> LiveSession {
+    let mut live = LiveSession::reopen_child(store.clone(), parent, id).unwrap();
+    live.change(|draft| {
+        draft.apply_decider(|s| s.open_assignment()).unwrap();
+        let turn = draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new(message)))
+            .unwrap();
+        if ready {
+            draft
+                .apply_decider(|s| s.mark_user_turn_ready(turn))
+                .unwrap();
+        }
+    });
+    live
+}
+
+fn assistant_texts(session: &Session) -> Vec<String> {
+    session
+        .turns()
+        .iter()
+        .filter_map(|turn| turn.as_assistant())
+        .map(|turn| turn.response_text())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_second_assignment_answers_its_message_and_returns_only_its_own_text() {
+    let (_dir, store) = store();
+    let child = answered_once(&store, "first answer").await;
+    let live = messaged(&store, child, "and the tests?", true);
+    let (provider, prompts) = Script::new(vec![says("second answer")]);
+
+    let (_commands, task) = run(live, provider, ToolRegistry::default());
+    let ended = ends(task).await;
+
+    let delegation = ended.delegation().unwrap();
+    assert_eq!(delegation.assignment_number(), 1);
+    assert_eq!(
+        delegation.outcome(),
+        Some(&RunOutcome::Completed {
+            response: "second answer".into()
+        })
+    );
+    assert_eq!(
+        assistant_texts(&ended),
+        ["first answer", "second answer"],
+        "one Assistant Turn per provider call"
+    );
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    let sent = format!("{:?}", prompts[0].turns());
+    for expected in [ASSIGNMENT, "first answer", "and the tests?"] {
+        assert!(sent.contains(expected), "{expected} is in the prompt");
+    }
+}
+
+#[tokio::test]
+async fn a_stop_before_the_first_provider_event_settles_as_cancelled_with_no_earlier_text() {
+    let (_dir, store) = store();
+    let child = answered_once(&store, "first answer").await;
+    let live = messaged(&store, child, "and the tests?", true);
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+
+    let (commands, task) = run(live, ChannelProvider(calls_tx), ToolRegistry::default());
+    let _open_stream = tokio::time::timeout(Duration::from_secs(3), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    commands.send(stop()).unwrap();
+    let ended = ends(task).await;
+
+    assert_eq!(
+        ended.delegation().unwrap().outcome(),
+        Some(&RunOutcome::Cancelled {
+            incomplete_response: String::new()
+        })
+    );
+    assert_eq!(assistant_texts(&ended), ["first answer"]);
+}
+
+#[tokio::test]
+async fn a_message_whose_file_cannot_be_read_does_not_return_the_previous_answer() {
+    let (_dir, store) = store();
+    let child = answered_once(&store, "first answer").await;
+    // No `read` tool is registered, so the reference fails and the turn is restored.
+    let live = messaged(&store, child, "see @missing.txt", false);
+    let (provider, prompts) = Script::new(Vec::new());
+
+    let (_commands, task) = run(live, provider, ToolRegistry::default());
+    let ended = ends(task).await;
+
+    assert_eq!(
+        ended.delegation().unwrap().outcome(),
+        Some(&RunOutcome::Cancelled {
+            incomplete_response: String::new()
+        })
+    );
+    assert!(prompts.lock().unwrap().is_empty(), "nothing was asked");
+}
+
+/// Queues one more message behind the reopened Subagent's, still Pending.
+fn also_asks(live: &mut LiveSession, message: &str) {
+    live.change(|draft| {
+        draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new(message)))
+            .unwrap();
+    });
+}
+
+#[tokio::test]
+async fn steering_and_then_stopping_ends_the_assignment_and_keeps_the_queued_message() {
+    let (_dir, store) = store();
+    let child = answered_once(&store, "first answer").await;
+    let mut live = messaged(&store, child, "work on it", true);
+    // The second message reads `@notes.txt` through a read the test holds, so it is not yet queued.
+    also_asks(&mut live, "see @notes.txt");
+    let read = Arc::new(HoldTool::new("read"));
+    let mut tools = ToolRegistry::default();
+    tools
+        .register_all(vec![read.clone() as Arc<dyn crate::tool::Tool>])
+        .unwrap();
+    let mut view = Follower::attach(live.feed_handle());
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let (commands, task) = run(live, ChannelProvider(calls_tx), tools);
+    let stream = tokio::time::timeout(Duration::from_secs(3), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    stream
+        .send(ProviderEvent::TextDelta("partial".into()))
+        .unwrap();
+    read.entered.notified().await;
+    read.release.notify_one();
+    view.session_until(|session| session.has_ready_user_turn())
+        .await;
+
+    commands.send(stop()).unwrap();
+    let ended = ends(task).await;
+
+    assert_eq!(
+        ended.delegation().unwrap().outcome(),
+        Some(&RunOutcome::Cancelled {
+            incomplete_response: "partial".into()
+        })
+    );
+    assert!(
+        calls.try_recv().is_err(),
+        "no call starts for the queued message"
+    );
+    assert!(
+        ended.has_ready_user_turn(),
+        "it waits for the next Assignment"
+    );
+}
+
+#[tokio::test]
+async fn a_child_runs_only_an_open_assignment_with_a_queued_message() {
+    let (_dir, store) = store();
+    let child = answered_once(&store, "first answer").await;
+    let (parent, id) = child;
+    let mut reopened = LiveSession::reopen_child(store.clone(), parent, id).unwrap();
+    // Settled, with a message queued: nothing opened an Assignment for it.
+    reopened.change(|draft| {
+        let turn = draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("late")))
+            .unwrap();
+        draft
+            .apply_decider(|s| s.mark_user_turn_ready(turn))
+            .unwrap();
+    });
+    assert!(refused(reopened).await);
+
+    // Open, but with no message queued and earlier turns behind it.
+    let (parent, id) = answered_once(&store, "first answer").await;
+    let mut reopened = LiveSession::reopen_child(store.clone(), parent, id).unwrap();
+    reopened.change(|draft| draft.apply_decider(|s| s.open_assignment()).unwrap());
+    assert!(refused(reopened).await);
+
+    // Open with its message queued: it runs.
+    let child = answered_once(&store, "first answer").await;
+    let queued = messaged(&store, child, "go", true);
+    let (provider, _) = Script::new(vec![says("ran")]);
+    let (_commands, task) = run(queued, provider, ToolRegistry::default());
+    ends(task).await;
+}
+
+/// Whether the child loop refuses to run on `live`, without a provider call.
+async fn refused(live: LiveSession) -> bool {
+    let (provider, prompts) = Script::new(Vec::new());
+    let (_commands, task) = run(live, provider, ToolRegistry::default());
+    let refused = tokio::time::timeout(Duration::from_secs(3), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_err();
+    prompts.lock().unwrap().is_empty() && refused
+}
