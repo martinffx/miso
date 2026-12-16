@@ -1,0 +1,114 @@
+//! A fake `claude`: a shell script that records what it was given and acts out one scenario.
+//!
+//! The scenario comes from `FAKE_MODE` in the environment the child is started with, and the
+//! records land in the directory named by `FAKE_DIR`: `argv`, `env`, `cwd`, `first` (the first
+//! stdin line), `stdin` (the lines after it), `pid` and `grandchild`. Only shell built-ins are
+//! used before the PATH is looked at, so the PATH given to it must also hold `/usr/bin:/bin`.
+// Each test file uses a subset of this helper.
+#![allow(dead_code)]
+
+use claude_agent::{ClaudeProcess, Error, StartOptions, SystemPrompt};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+const SCRIPT: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > "$FAKE_DIR/argv"
+export -p > "$FAKE_DIR/env"
+pwd > "$FAKE_DIR/cwd"
+echo $$ > "$FAKE_DIR/pid"
+IFS= read -r first
+printf '%s\n' "$first" > "$FAKE_DIR/first"
+reply() { printf '{"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{"account":%s,"claude_code_version":"%s"}}}\n' "$1" "$2"; }
+PLAN='{"email":"a@b.c","subscriptionType":"Claude Max"}'
+case "$FAKE_MODE" in
+  hang) exec sleep 30 ;;
+  exit) exit 3 ;;
+  unknown_flag) echo "error: unknown option '--thinking-display'" >&2; exit 1 ;;
+  old) reply "$PLAN" 2.1.100 ;;
+  no_version) printf '{"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{"account":%s}}}\n' "$PLAN" ;;
+  no_account) printf '{"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{}}}\n' ;;
+  exit_after) reply "$PLAN" 2.1.350; exit 4 ;;
+  logged_out) reply '{"tokenSource":"none","apiProvider":"firstParty"}' 2.1.350 ;;
+  mcp_first)
+    printf '{"type":"control_request","request_id":"R1","request":{"subtype":"mcp_message","server_name":"x","message":{}}}\n'
+    IFS= read -r answer; printf '%s\n' "$answer" > "$FAKE_DIR/answer"
+    reply "$PLAN" 2.1.350 ;;
+  long)
+    reply "$PLAN" 2.1.350
+    printf '{"type":"note","pad":"'; head -c 3000000 /dev/zero | tr '\0' 'a'; printf '"}\n' ;;
+  flood)
+    reply "$PLAN" 2.1.350
+    yes '{"type":"note"}' | head -n 200000 ;;
+  grandchild)
+    sleep 60 &
+    echo $! > "$FAKE_DIR/grandchild"
+    reply "$PLAN" 2.1.350 ;;
+  *) reply "$PLAN" 2.1.350 ;;
+esac
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$FAKE_DIR/stdin"
+  printf '{"type":"result","is_error":false}\n'
+done
+"#;
+
+/// The directory holding `claude`, written once per test process before any test starts a child
+/// (a script still open for writing makes `exec` fail with ETXTBSY).
+fn bin_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fake-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("fake dir");
+        let path = dir.join("claude");
+        std::fs::write(&path, SCRIPT).expect("fake script");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        dir
+    })
+}
+
+pub struct Fake {
+    pub records: tempfile::TempDir,
+    pub options: StartOptions,
+}
+
+impl Fake {
+    pub fn new(mode: &str) -> Self {
+        let records = tempfile::tempdir().expect("records");
+        let path = format!("{}:/usr/bin:/bin", bin_dir().display());
+        let env = [
+            ("PATH", path.as_str()),
+            ("FAKE_DIR", records.path().to_str().expect("utf8")),
+            ("FAKE_MODE", mode),
+        ]
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .into();
+        let options = StartOptions {
+            executable: "claude".into(),
+            env,
+            directory: records.path().to_path_buf(),
+            model: "haiku".into(),
+            effort: "low".into(),
+            mcp_server: "tools".into(),
+            system_prompt: SystemPrompt::Append("SYSTEM-PROMPT-TEXT".into()),
+            handshake_timeout: Duration::from_secs(30),
+        };
+        Self { records, options }
+    }
+
+    pub fn with_env(mut self, key: &str, value: &str) -> Self {
+        self.options.env.push((key.into(), value.into()));
+        self
+    }
+
+    pub async fn start(&self) -> Result<ClaudeProcess, Error> {
+        ClaudeProcess::start(self.options.clone()).await
+    }
+
+    /// A record file, empty when the fake has not written it.
+    pub fn record(&self, name: &str) -> String {
+        std::fs::read_to_string(self.records.path().join(name)).unwrap_or_default()
+    }
+}
