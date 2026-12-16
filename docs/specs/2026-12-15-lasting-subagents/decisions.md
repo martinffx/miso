@@ -47,3 +47,11 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Answer:** Left.
 - **Why:** Elapsed time is a column in the list (`design.md` US-3), so it has a value from the start.
 - **Source:** Finish follow-up pass (PR 1)
+
+## T5: the root's child list drops a running copy of a settled Subagent, and its file is not in T5's list
+
+- **Answer:** T5 also changes `LiveState::put_child` in `src/agent/types/live.rs`: a copy is dropped only when the
+  listed one has settled the same or a later Assignment.
+- **Why:** The plan asks for a restarted Subagent to be seen running again, and `put_child` refuses any unsettled
+  copy of a settled child, so without this it never shows.
+- **Source:** Loop batch 2

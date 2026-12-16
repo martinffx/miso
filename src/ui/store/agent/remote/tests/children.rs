@@ -432,3 +432,5 @@ fn a_snapshot_with_children_replaces_the_copies() {
     );
     assert_eq!(world.held(), [kept.id(), added.id()]);
 }
+
+mod restarted;

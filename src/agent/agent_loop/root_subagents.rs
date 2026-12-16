@@ -461,15 +461,20 @@ pub(super) fn cancel_children(subagents: Option<&mut RootSubagents>, live: &mut 
 // fail_child changes the list — a second scan of a short list; having those report it would change
 // the UI test fixtures that call put_child as a statement, for no change in behaviour. Reconsider
 // if the children list can grow large or another caller needs to know.
-/// Tells followers of a child the root has not listed yet: its own feed follows.
+/// Tells followers of a child the root has not listed yet, or of a Subagent that began a later
+/// Assignment than the listed copy holds: its own feed follows.
 fn announce_child(draft: &mut SessionDraft, child: &Session) {
+    let Some(delegation) = child.delegation() else {
+        return;
+    };
     let listed = draft
         .session()
         .live()
         .children()
         .iter()
-        .any(|(id, _)| *id == child.id());
-    if let (false, Some(delegation)) = (listed, child.delegation()) {
+        .find(|(id, _)| *id == child.id())
+        .map(|(_, held)| held.delegation().map_or(0, |held| held.assignment_number()));
+    if listed.is_none_or(|held| held < delegation.assignment_number()) {
         draft.emit(LiveChange::ChildStarted {
             session_id: child.id(),
             delegation: delegation.clone(),

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::{Session, SessionUsage, Turn, TurnId};
+use super::{CallSettings, Effort, Session, SessionUsage, Turn, TurnId};
 use crate::agent::shell_permissions::ShellRules;
 use crate::config::ModelId;
 use crate::identity::Same;
@@ -167,6 +167,14 @@ struct StoredDelegation {
     assignment: DelegatedAssignment,
     label: String,
     outcome: Option<RunOutcome>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "stored_model_or_none"
+    )]
+    model: Option<ModelId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<Effort>,
     #[serde(default, skip_serializing_if = "is_first_assignment")]
     assignment_number: u32,
     #[serde(default, skip_serializing_if = "SessionUsage::is_empty")]
@@ -187,6 +195,8 @@ impl From<StoredDelegation> for DelegationMetadata {
             assignment,
             label,
             outcome,
+            model,
+            reasoning_effort,
             assignment_number: number,
             usage_at_start,
         } = stored;
@@ -208,6 +218,8 @@ impl From<StoredDelegation> for DelegationMetadata {
             color,
             assignment,
             label,
+            model,
+            reasoning_effort,
             state: Box::new(state),
         }
     }
@@ -234,6 +246,8 @@ impl From<DelegationMetadata> for StoredDelegation {
             assignment: metadata.assignment,
             label: metadata.label,
             outcome,
+            model: metadata.model,
+            reasoning_effort: metadata.reasoning_effort,
             assignment_number: number,
             usage_at_start,
         }
@@ -250,6 +264,11 @@ pub struct DelegationMetadata {
     /// The prompt of the first Assignment.
     pub assignment: DelegatedAssignment,
     pub label: String,
+    /// The Model ID the Subagent launched with. `None` in a log saved before it was kept, which
+    /// means the Delegating Session's current one.
+    pub model: Option<ModelId>,
+    /// The reasoning effort the Subagent launched with; `None` as `model` is.
+    pub reasoning_effort: Option<Effort>,
     /// Written only by [`DelegationMetadata::settle`] and [`DelegationMetadata::open_next`],
     /// each forward-only.
     /// Boxed: every Live Change that announces a Subagent carries the metadata.
@@ -300,11 +319,20 @@ impl DelegationMetadata {
             color,
             assignment,
             label,
+            model: None,
+            reasoning_effort: None,
             state: Box::new(AssignmentState::Open {
                 number: 0,
                 usage_at_start: SessionUsage::default(),
             }),
         }
+    }
+
+    /// Keeps the settings the Subagent launched with, so a restarted one has them.
+    pub(crate) fn with_call_settings(mut self, settings: &CallSettings) -> Self {
+        self.model = Some(settings.model.clone());
+        self.reasoning_effort = settings.reasoning_effort;
+        self
     }
 
     pub fn state(&self) -> &AssignmentState {
@@ -570,5 +598,54 @@ mod tests {
         );
         assert!(!SessionKind::root().same(&enabled));
         assert!(enabled.same(&enabled.clone()));
+    }
+
+    fn delegation_json(extra: serde_json::Value) -> serde_json::Value {
+        let mut value = serde_json::json!({
+            "delegating_session_id": Uuid::nil(),
+            "spawn_tool_call_id": "spawn-1",
+            "definition": "general",
+            "assignment": { "provenance": "DelegatingAssistant", "text": "look" },
+            "label": "label",
+            "outcome": null,
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        value
+    }
+
+    #[test]
+    fn a_delegation_saved_without_settings_reads_as_none_and_writes_back_unchanged() {
+        let saved = delegation_json(serde_json::json!({}));
+
+        let read: DelegationMetadata = serde_json::from_value(saved.clone()).unwrap();
+
+        assert_eq!(read.model, None);
+        assert_eq!(read.reasoning_effort, None);
+        assert_eq!(serde_json::to_value(&read).unwrap(), saved);
+    }
+
+    #[test]
+    fn a_delegations_model_and_reasoning_effort_round_trip() {
+        let saved = delegation_json(
+            serde_json::json!({ "model": "openai/gpt-5.5", "reasoning_effort": "high" }),
+        );
+
+        let read: DelegationMetadata = serde_json::from_value(saved.clone()).unwrap();
+
+        assert_eq!(read.model, Some("openai/gpt-5.5".parse().unwrap()));
+        assert_eq!(read.reasoning_effort, Some(Effort::High));
+        assert_eq!(serde_json::to_value(&read).unwrap(), saved);
+    }
+
+    #[test]
+    fn a_model_this_build_cannot_read_loads_as_none() {
+        let saved = delegation_json(serde_json::json!({ "model": "no-such-provider/model" }));
+
+        let read: DelegationMetadata = serde_json::from_value(saved).unwrap();
+
+        assert_eq!(read.model, None);
     }
 }

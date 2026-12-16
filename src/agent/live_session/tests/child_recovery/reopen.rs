@@ -1,0 +1,165 @@
+//! Reopening a stored Subagent's Live Session.
+
+use super::*;
+
+/// A Subagent launched with a model and a reasoning effort, holding one finished turn.
+fn lasting_child(parent: Uuid) -> Session {
+    use crate::agent::types::{
+        AssignmentProvenance, DelegatedAssignment, DelegationMetadata, Effort,
+    };
+    let metadata = DelegationMetadata::new(
+        parent,
+        "spawn-1".into(),
+        "general".into(),
+        None,
+        DelegatedAssignment {
+            provenance: AssignmentProvenance::DelegatingAssistant,
+            text: "Inspect the code".into(),
+        },
+        "Inspection".into(),
+    )
+    .with_call_settings(&CallSettings {
+        model: "openai/gpt-5.5".parse().unwrap(),
+        reasoning_effort: Some(Effort::High),
+    });
+    Session::delegated_from(finalized_session("inspect"), metadata)
+}
+
+/// Starts `child`, lets it settle and closes it, as a Subagent whose loop has ended.
+async fn finished_child(store: &SessionStore, child: &Session) {
+    let mut live = LiveSession::start_child(store.clone(), child.clone()).unwrap();
+    live.change(|draft| {
+        draft
+            .apply_decider(|s| {
+                s.settle_delegation(RunOutcome::Completed {
+                    response: "done".into(),
+                })
+            })
+            .unwrap()
+    });
+    live.close().await;
+}
+
+#[tokio::test]
+async fn reopening_a_subagent_keeps_its_turns_model_and_reasoning_effort() {
+    use crate::agent::types::Effort;
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), project());
+    let parent = Uuid::new_v4();
+    let child = lasting_child(parent);
+    finished_child(&store, &child).await;
+
+    let mut live = LiveSession::reopen_child(store, parent, child.id()).unwrap();
+
+    let reopened = live.session().clone();
+    assert_eq!(reopened.turns(), child.turns());
+    let delegation = reopened.delegation().unwrap();
+    assert_eq!(delegation.model, Some("openai/gpt-5.5".parse().unwrap()));
+    assert_eq!(delegation.reasoning_effort, Some(Effort::High));
+    assert!(matches!(
+        delegation.outcome(),
+        Some(RunOutcome::Completed { .. })
+    ));
+    // It takes up where it was: the next Assignment opens, and is written after the old lines.
+    live.change(|draft| draft.apply_decider(|s| s.open_assignment()).unwrap());
+    assert_eq!(live.session().delegation().unwrap().assignment_number(), 1);
+    live.flush().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reopened_subagent_answers_a_retried_request_with_its_original_reply() {
+    use crate::agent::protocol::{Reply, ReplySender};
+    use crate::agent::types::event::Rejection;
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), project());
+    let parent = Uuid::new_v4();
+    let child = lasting_child(parent);
+    let request = Uuid::new_v4();
+    let mut live = LiveSession::start_child(store.clone(), child.clone()).unwrap();
+    let (reply, _) = ReplySender::channel();
+    assert!(live.begin_request(request, reply));
+    live.record_rejection(Rejection::TurnMoved);
+    live.finish_request();
+    live.close().await;
+
+    let mut live = LiveSession::reopen_child(store, parent, child.id()).unwrap();
+
+    let (retry, mut retried) = ReplySender::channel();
+    assert!(!live.begin_request(request, retry), "the retry acts once");
+    assert_eq!(
+        retried.try_recv().unwrap(),
+        Reply::Rejected {
+            reason: Rejection::TurnMoved
+        }
+    );
+}
+
+#[test]
+fn reopening_a_subagent_with_no_log_is_an_error_that_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), project());
+    let (parent, child) = (Uuid::new_v4(), Uuid::new_v4());
+
+    let error = LiveSession::reopen_child(store.clone(), parent, child).unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            LiveSessionError::Store(SessionStoreError::NotFound { session_id, .. })
+                if session_id == child
+        ),
+        "{error}"
+    );
+    assert!(!store.child_log_path(parent, child).exists());
+}
+
+#[tokio::test]
+async fn reopening_a_subagent_another_process_holds_is_a_locked_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), project());
+    let parent = Uuid::new_v4();
+    let child = lasting_child(parent);
+    let _running = LiveSession::start_child(store.clone(), child.clone()).unwrap();
+
+    let error = LiveSession::reopen_child(store, parent, child.id()).unwrap_err();
+
+    assert!(
+        matches!(error, LiveSessionError::Locked { session_id } if session_id == child.id()),
+        "{error}"
+    );
+}
+
+/// Writes `session` as a one-line log at `path`, wherever its kind says it belongs.
+fn place_log(store: &SessionStore, path: &std::path::Path, session: &Session) {
+    let (mut log, _) = SessionLog::open_writer(path, session.id(), store.origin()).unwrap();
+    log.append(None, vec![created_event(store, session)])
+        .unwrap();
+    log.flush().unwrap();
+}
+
+#[test]
+fn a_root_cannot_be_reopened_as_a_child_nor_a_child_of_another_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), project());
+    let parent = Uuid::new_v4();
+    let root = finalized_session("root");
+    place_log(&store, &store.child_log_path(parent, root.id()), &root);
+    let stranger = lasting_child(Uuid::new_v4());
+    place_log(
+        &store,
+        &store.child_log_path(parent, stranger.id()),
+        &stranger,
+    );
+
+    for id in [root.id(), stranger.id()] {
+        let error = LiveSession::reopen_child(store.clone(), parent, id).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                LiveSessionError::Store(SessionStoreError::Validation(message))
+                    if message.contains("not a child of this root")
+            ),
+            "{error}"
+        );
+    }
+}

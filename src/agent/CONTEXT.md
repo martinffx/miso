@@ -270,7 +270,7 @@ A streaming change to a Live Session (an Assistant Turn started, response or rea
 _Avoid_: Session Event, Event.
 
 **Live Change**:
-A change to a Session's live state (mode, config, error, preparation failures, Turn Output, a child started or ended), emitted and applied like a Live Delta and never logged. A child's end is a Live Change of its parent, distinct from a feed closing.
+A change to a Session's live state (mode, config, error, preparation failures, Turn Output, a child started, again for each later Assignment, or ended), emitted and applied like a Live Delta and never logged. A child's end is a Live Change of its parent, distinct from a feed closing.
 _Avoid_: Session Event, Live Delta.
 
 **Feed**:
