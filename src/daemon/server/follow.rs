@@ -433,4 +433,6 @@ mod tests {
         );
         assert!(follow.next().await.is_none(), "nothing more is followed");
     }
+
+    mod restart;
 }

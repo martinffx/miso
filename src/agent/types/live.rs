@@ -222,14 +222,17 @@ impl LiveState {
     }
 
     /// Records the latest Session of a child: appended on first sight, so the order is the launch
-    /// order, and replaced after that. A settled child never goes back to running, so a late
-    /// version of one that has settled is dropped.
+    /// order, and replaced after that. An Assignment never goes back to running once settled, so a
+    /// late running version of that Assignment, or of an earlier one, is dropped. The Subagent's
+    /// next Assignment is not: it replaces the settled copy.
     pub(crate) fn put_child(&mut self, child: Session) {
         let id = child.id();
         let settled = |session: &Session| session.delegation().is_some_and(|d| d.is_settled());
+        let number = |session: &Session| session.delegation().map_or(0, |d| d.assignment_number());
         match self.children.iter().position(|(known, _)| *known == id) {
             Some(index) => {
-                if settled(&self.children[index].1) && !settled(&child) {
+                let listed = &self.children[index].1;
+                if settled(listed) && !settled(&child) && number(&child) <= number(listed) {
                     return;
                 }
                 // A child that is the same as the stored one keeps the stored pointer.
@@ -669,6 +672,38 @@ mod tests {
         live.put_child(running);
 
         assert_eq!(live.children()[0].1, settled);
+    }
+
+    #[test]
+    fn a_settled_child_is_replaced_by_its_next_assignment_but_not_by_a_late_copy_of_its_last() {
+        use crate::agent::types::RunOutcome;
+        let parent = Session::default();
+        let running_first = child_session(&parent);
+        let mut first = running_first.clone();
+        apply_decider(&mut first, |s| {
+            s.settle_delegation(RunOutcome::Completed {
+                response: "done".into(),
+            })
+        })
+        .unwrap();
+        let mut second = first.clone();
+        apply_decider(&mut second, |s| s.open_assignment()).unwrap();
+        let mut live = LiveState::default();
+        live.put_child(first.clone());
+
+        live.put_child(running_first);
+        assert_eq!(
+            live.children()[0].1,
+            first,
+            "a late Assignment 0 is dropped"
+        );
+
+        live.put_child(second.clone());
+        assert_eq!(
+            live.children()[0].1,
+            second,
+            "Assignment 1 is listed running"
+        );
     }
 
     #[test]

@@ -553,7 +553,7 @@ async fn coordinate<P, F, Fut>(
                     let session = Session::delegated(settings.call_settings.clone(), DelegationMetadata::new(config.delegating_session_id, request.spawn_tool_call_id, request.definition, definition.color, DelegatedAssignment {
                             provenance: AssignmentProvenance::DelegatingAssistant,
                             text: request.assignment,
-                        }, request.label));
+                        }, request.label).with_call_settings(&settings.call_settings));
                     let id = session.id();
                     let receipt = SpawnReceipt { child_session_id: id, definition: definition_name, label };
                     let parent = config.delegating_session_id;

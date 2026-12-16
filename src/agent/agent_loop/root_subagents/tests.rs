@@ -239,6 +239,53 @@ async fn a_new_child_emits_started_once_and_a_finishing_child_emits_ended_not_cl
     );
 }
 
+#[tokio::test]
+async fn a_restarted_child_is_announced_again_once_and_listed_running() {
+    use crate::agent::types::{LiveChange, RunOutcome, apply_decider};
+    let (_dir, mut live) = live();
+    let root = live.session().id();
+    let mut attached = live.attach(None).await.unwrap();
+    let rules = LoopRules::None;
+    let mut child = child_of(root);
+    let session = |child: &Session| ChildEvent::Session {
+        delegating_session_id: root,
+        session: child.clone(),
+    };
+    forward_child_event(session(&child), &mut live, &rules).unwrap();
+    apply_decider(&mut child, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "done".into(),
+        })
+    })
+    .unwrap();
+    forward_child_event(finished(root, &child, Ok(child.clone())), &mut live, &rules).unwrap();
+
+    // The Subagent is messaged: its next Assignment opens and its Sessions are published again.
+    apply_decider(&mut child, |s| s.open_assignment()).unwrap();
+    forward_child_event(session(&child), &mut live, &rules).unwrap();
+    forward_child_event(session(&child), &mut live, &rules).unwrap();
+
+    let changes = live_changes(&mut attached).await;
+    let [
+        Some(LiveChange::ChildStarted {
+            delegation: first, ..
+        }),
+        Some(LiveChange::ChildEnded { .. }),
+        Some(LiveChange::ChildStarted {
+            delegation: second, ..
+        }),
+    ] = &changes[..]
+    else {
+        panic!("expected started, ended, started once more: {changes:?}");
+    };
+    assert_eq!(first.assignment_number(), 0);
+    assert_eq!(second.assignment_number(), 1);
+    assert!(
+        !listed_child_settled(&live, child.id()),
+        "the restarted Subagent shows running"
+    );
+}
+
 fn listed_child_settled(live: &LiveSession, id: uuid::Uuid) -> bool {
     live.session()
         .live()
