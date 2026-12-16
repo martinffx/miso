@@ -23,8 +23,10 @@ fn open(inspector: &mut AgentInspector, child: uuid::Uuid) {
 
 #[test]
 fn scroll_keys_scroll_without_a_message() {
-    let mut inspector = inspector();
-    assert_eq!(inspector.on(&key(Key::PageUp)), None);
+    let mut viewer = on_a_long_transcript();
+    let following = viewer.body(12);
+    assert_eq!(viewer.inspector.on(&key(Key::PageUp)), None);
+    assert_ne!(viewer.body(12), following, "a page up scrolls");
 }
 
 #[test]

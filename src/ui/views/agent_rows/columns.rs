@@ -102,10 +102,18 @@ pub(super) fn fit(entries: &[Entry], width: usize, theme: &UiTheme) -> Vec<Line<
             .unwrap_or(0)
     };
     let (mut elapsed_w, mut tokens_w) = (longest(elapsed_cell), longest(tokens_cell));
-    // The name keeps a few cells: the tokens go first, then the elapsed time.
-    while elapsed_w + tokens_w > 0
-        && MARKER_WIDTH + NAME_MIN + GAP + right_width(elapsed_w, tokens_w) > width
-    {
+    let outcome_w = entries
+        .iter()
+        .filter_map(|entry| match entry.activity {
+            Activity::Ended(outcome) => Some(width_of(outcome)),
+            Activity::Latest(_) => None,
+        })
+        .max()
+        .unwrap_or(0);
+    // The name keeps a few cells, beside any outcome, which is kept whole: the tokens go first,
+    // then the elapsed time.
+    let left_w = MARKER_WIDTH + NAME_MIN + if outcome_w > 0 { GAP + outcome_w } else { 0 };
+    while elapsed_w + tokens_w > 0 && left_w + GAP + right_width(elapsed_w, tokens_w) > width {
         if tokens_w > 0 {
             tokens_w = 0;
         } else {
@@ -115,14 +123,6 @@ pub(super) fn fit(entries: &[Entry], width: usize, theme: &UiTheme) -> Vec<Line<
     let right_w = right_width(elapsed_w, tokens_w);
     let right_gap = if right_w > 0 { GAP } else { 0 };
     let room = width.saturating_sub(MARKER_WIDTH + right_w + right_gap);
-    let outcome_w = entries
-        .iter()
-        .filter_map(|entry| match entry.activity {
-            Activity::Ended(outcome) => Some(width_of(outcome)),
-            Activity::Latest(_) => None,
-        })
-        .max()
-        .unwrap_or(0);
     let name_w = entries
         .iter()
         .map(|entry| width_of(&entry.name))
@@ -267,6 +267,26 @@ mod tests {
         let rows = lines(&list(), 18);
         assert!(rows[1].ends_with("1m 05s"), "{rows:?}");
         assert!(!rows[1].contains('\u{2193}'), "{rows:?}");
+    }
+
+    #[test]
+    fn a_stopped_rows_outcome_stays_whole_beside_a_running_rows_figures() {
+        let stopped = Entry {
+            activity: Activity::Ended("completed"),
+            ..entry("worker", "", None)
+        };
+        let entries = [stopped, entry("explorer", "reading", Some((65, 1_200)))];
+        for width in 14..40 {
+            let rows = lines(&entries, width);
+            assert!(rows[0].contains("completed"), "{width}: {rows:?}");
+            assert!(
+                rows.iter()
+                    .all(|row| Span::raw(row.as_str()).width() <= width),
+                "{width}: {rows:?}"
+            );
+        }
+        // Room for the figures as well keeps them.
+        assert!(lines(&entries, 40)[1].ends_with("1m 05s \u{2193} 1.2k"));
     }
 
     #[test]

@@ -180,7 +180,6 @@ mod tests {
             .collect(),
             None,
             None,
-            0,
             60,
             &theme,
         );

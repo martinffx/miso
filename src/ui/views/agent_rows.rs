@@ -1,4 +1,4 @@
-//! The agent list: a `main` row, then one line per child still running and the Viewed Agent
+//! The Agent List: a `main` row, then one line per child still running and the Viewed Agent
 //! whatever its state, within the rows the layout can spare. With no child rows nothing shows,
 //! `main` included. [`columns`] lines the rows up.
 //!
@@ -11,9 +11,7 @@ mod columns;
 use crate::agent::types::Session;
 use crate::identity::{Same, same_vec_by};
 use crate::ui::theme::UiTheme;
-use crate::ui::views::agent_header::{
-    OutcomeKind, identity_color, last_non_blank_lines, session_needs_tick_reprojection,
-};
+use crate::ui::views::agent_header::{OutcomeKind, identity_color, last_non_blank_lines};
 use crate::ui::views::projection::{
     RenderContext, RenderedSession, TurnRenderCache, Verbosity, render_session_cached,
 };
@@ -44,33 +42,27 @@ pub(crate) struct AgentRow {
 pub(crate) struct AgentRowsProps {
     /// The rows, in launch order.
     pub rows: imbl::Vector<AgentRow>,
-    /// The Viewed Agent: its row is highlighted.
+    /// The Viewed Agent: its row carries the filled dot.
     pub viewed: Option<Uuid>,
     /// The figures of main's Current Run, if it has one.
     pub main: Option<TurnProgress>,
     pub width: u16,
-    /// Zero unless some child is still running, so idle ticks change nothing.
-    pub tick: usize,
     pub theme: UiTheme,
 }
 
 impl AgentRowsProps {
-    /// The props for `rows`. `tick` is passed on only while some child still runs.
     pub(crate) fn new(
         rows: imbl::Vector<AgentRow>,
         viewed: Option<Uuid>,
         main: Option<TurnProgress>,
-        tick: usize,
         width: u16,
         theme: &UiTheme,
     ) -> Self {
-        let running = rows.iter().any(|row| row.outcome.is_none());
         Self {
             rows,
             viewed,
             main,
             width,
-            tick: if running { tick } else { 0 },
             theme: theme.clone(),
         }
     }
@@ -86,7 +78,6 @@ impl Same for AgentRowsProps {
         }) && self.viewed == other.viewed
             && self.main == other.main
             && self.width == other.width
-            && self.tick == other.tick
             && self.theme == other.theme
     }
 }
@@ -95,7 +86,7 @@ impl Same for AgentRowsProps {
 struct ChildCache {
     session: Session,
     turns: TurnRenderCache,
-    rendered: Option<(u16, usize, Arc<RenderedSession>)>,
+    rendered: Option<(u16, Arc<RenderedSession>)>,
 }
 
 #[derive(Default)]
@@ -103,7 +94,7 @@ pub(crate) struct AgentRowsView {
     /// One line per row.
     lines: Vec<Line<'static>>,
     /// The line of the Viewed Agent, if it has a row.
-    highlighted: Option<usize>,
+    viewed_at: Option<usize>,
     caches: HashMap<Uuid, ChildCache>,
     theme: UiTheme,
     width: u16,
@@ -134,13 +125,8 @@ impl AgentRowsView {
     }
 
     /// The last non-blank line of the child's transcript at `width`, projected only when the
-    /// child, the width or the thinking tick changed.
-    fn activity(&mut self, id: Uuid, session: &Session, width: u16, tick: usize) -> String {
-        let tick = if session_needs_tick_reprojection(session) {
-            tick
-        } else {
-            0
-        };
+    /// child or the width changed.
+    fn activity(&mut self, id: Uuid, session: &Session, width: u16) -> String {
         let cache = self.caches.entry(id).or_insert_with(|| ChildCache {
             session: session.clone(),
             turns: TurnRenderCache::default(),
@@ -150,37 +136,32 @@ impl AgentRowsView {
             cache.session = session.clone();
             cache.rendered = None;
         }
-        if cache
-            .rendered
-            .as_ref()
-            .is_none_or(|(w, t, _)| (*w, *t) != (width, tick))
-        {
+        if cache.rendered.as_ref().is_none_or(|(w, _)| *w != width) {
             let rendered = render_session_cached(
                 session,
                 RenderContext {
                     theme: &self.theme,
                     width,
-                    thinking_tick: tick,
-                    // A running child's activity shows its latest call header, not its body or
-                    // the output of a running shell.
+                    thinking_tick: 0,
+                    // The latest call header, not a body or a running shell's output.
                     verbosity: Verbosity::Quiet,
                 },
                 &std::collections::HashMap::new(),
                 false,
                 &mut cache.turns,
             );
-            cache.rendered = Some((width, tick, Arc::new(rendered)));
+            cache.rendered = Some((width, Arc::new(rendered)));
         }
         cache
             .rendered
             .as_ref()
-            .and_then(|(_, _, rendered)| last_non_blank_lines(rendered, 1).pop())
+            .and_then(|(_, rendered)| last_non_blank_lines(rendered, 1).pop())
             .map(|line| line.to_string().trim().to_string())
             .unwrap_or_default()
     }
 
     /// The rows fitted to `height` lines. When they do not fit, a window that keeps the
-    /// highlighted row in view and a "+N more" line for the rest.
+    /// Viewed Agent's row in view and a "+N more" line for the rest.
     pub(crate) fn lines(&self, height: u16) -> Vec<Line<'static>> {
         let height = usize::from(height);
         let count = self.lines.len();
@@ -192,7 +173,7 @@ impl AgentRowsView {
         }
         let visible = height.saturating_sub(1).max(1);
         let start = self
-            .highlighted
+            .viewed_at
             .map_or(0, |at| (at + 1).saturating_sub(visible));
         let mut lines = self.lines[start..start + visible].to_vec();
         if height > visible {
@@ -210,7 +191,7 @@ impl AgentRowsView {
             .get(&id)?
             .rendered
             .as_ref()
-            .map(|(_, _, rendered)| Arc::clone(rendered))
+            .map(|(_, rendered)| Arc::clone(rendered))
     }
 }
 
@@ -224,9 +205,8 @@ impl AgentRowsView {
         let known: HashSet<Uuid> = props.rows.iter().map(|row| row.id).collect();
         self.caches.retain(|id, _| known.contains(id));
         let mut entries = Vec::new();
-        let mut highlighted = None;
+        let mut viewed_at = None;
         for row in &props.rows {
-            // A row is for a delegated session.
             let Some(delegation) = row.session.delegation() else {
                 continue;
             };
@@ -238,8 +218,7 @@ impl AgentRowsView {
             ));
             let (marker_style, activity) = match row.outcome {
                 None => {
-                    let latest =
-                        self.activity(row.id, &row.session, props.width.max(1), props.tick);
+                    let latest = self.activity(row.id, &row.session, props.width.max(1));
                     // Until it has said anything, the row says what it was asked.
                     let latest = if latest.is_empty() {
                         delegation.label.clone()
@@ -258,8 +237,7 @@ impl AgentRowsView {
                 }
             };
             if props.viewed == Some(row.id) {
-                // `main` leads the list, so this row is one further down.
-                highlighted = Some(entries.len() + 1);
+                viewed_at = Some(entries.len() + 1);
             }
             entries.push(Entry {
                 viewed: props.viewed == Some(row.id),
@@ -270,11 +248,10 @@ impl AgentRowsView {
                 progress: row.progress,
             });
         }
-        // The list is drawn only with Subagents in it: `main` joins them.
         if !entries.is_empty() {
             let viewed = props.viewed.is_none();
             if viewed {
-                highlighted = Some(0);
+                viewed_at = Some(0);
             }
             entries.insert(
                 0,
@@ -288,12 +265,8 @@ impl AgentRowsView {
                 },
             );
         }
-        let mut lines = fit(&entries, usize::from(props.width), &props.theme);
-        if let Some(at) = highlighted {
-            lines[at] = std::mem::take(&mut lines[at]).patch_style(props.theme.accent_reversed);
-        }
-        self.lines = lines;
-        self.highlighted = highlighted;
+        self.lines = fit(&entries, usize::from(props.width), &props.theme);
+        self.viewed_at = viewed_at;
     }
 }
 
@@ -352,7 +325,6 @@ mod tests {
             viewed,
             main: None,
             width: 60,
-            tick: 0,
             theme: UiTheme::default(),
         }
     }
@@ -422,18 +394,16 @@ mod tests {
     }
 
     #[test]
-    fn the_viewed_childs_row_is_highlighted() {
+    fn the_viewed_childs_row_is_marked_by_the_dot_alone() {
         let (a, b) = (child("alpha", None), child("beta", None));
         let mut view = AgentRowsView::default();
         view.sync(&props(&[a.clone(), b.clone()], Some(b.id())));
-        let rows = view.lines(10);
         let reversed = UiTheme::default().accent_reversed;
-        assert_ne!(rows[1].style, reversed);
-        assert_eq!(rows[2].style, reversed);
+        assert!(view.lines(10).iter().all(|row| row.style != reversed));
     }
 
     #[test]
-    fn rows_beyond_the_budget_fold_into_more_and_keep_the_highlighted_row_shown() {
+    fn rows_beyond_the_budget_fold_into_more_and_keep_the_viewed_row_shown() {
         let children: Vec<_> = (0..5).map(|i| child(&format!("agent{i}"), None)).collect();
         let mut view = AgentRowsView::default();
 
@@ -448,10 +418,7 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert!(rows[1].contains("agent4"), "{rows:?}");
         assert_eq!(rows[2], "+4 more");
-        let highlighted = view.lines(3);
-        assert_eq!(highlighted[1].style, UiTheme::default().accent_reversed);
 
-        // One line: the highlighted row alone.
         let rows = text(view.lines(1));
         assert_eq!(rows.len(), 1);
         assert!(rows[0].contains("agent4"));
@@ -464,11 +431,12 @@ mod tests {
         view.sync(&props(std::slice::from_ref(&running), None));
         let first = view.rendered_for_test(running.id()).unwrap();
 
-        let mut p = props(std::slice::from_ref(&running), None);
-        p.tick = 5;
-        view.sync(&p);
+        view.sync(&props(std::slice::from_ref(&running), None));
         let second = view.rendered_for_test(running.id()).unwrap();
-        assert!(Arc::ptr_eq(&first, &second), "idle tick must not reproject");
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "the same props must not reproject"
+        );
 
         let mut changed = running.clone();
         changed
