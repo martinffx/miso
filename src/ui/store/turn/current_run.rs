@@ -18,7 +18,7 @@ pub(crate) struct CurrentRun {
 }
 
 impl CurrentRun {
-    pub(super) fn of(turns: &imbl::Vector<Arc<Turn>>) -> Option<Self> {
+    pub(crate) fn of(turns: &imbl::Vector<Arc<Turn>>) -> Option<Self> {
         let mut run: Option<Self> = None;
         // When the run's latest Assistant Turn ended, until a turn joins or ends the run.
         let mut ended: Option<DateTime<Utc>> = None;

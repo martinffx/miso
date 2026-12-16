@@ -8,7 +8,7 @@ use crate::ui::component::Memo;
 use crate::ui::store::turn::SessionTurns;
 use crate::ui::theme::UiTheme;
 use crate::ui::views::projection::{RenderedSession, truncate_to_display_width};
-use crate::ui::views::text::sanitize_terminal_text;
+use crate::ui::views::text::one_line;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -106,10 +106,7 @@ pub(crate) fn badge(name: &str, color: Option<AgentColor>, theme: &UiTheme) -> S
         _ => Color::Black,
     };
     Span::styled(
-        format!(
-            " {} ",
-            sanitize_terminal_text(name).replace(['\n', '\r', '\t'], " ")
-        ),
+        format!(" {} ", one_line(name)),
         Style::default().fg(foreground).bg(background),
     )
 }
@@ -155,6 +152,27 @@ impl From<&RunOutcome> for OutcomeKind {
     }
 }
 
+impl OutcomeKind {
+    /// How a row or header says the run ended.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "canceled",
+            Self::Interrupted => "interrupted",
+        }
+    }
+
+    /// The colour of the dot or marker that goes with [`label`](Self::label).
+    pub(crate) fn style(self, theme: &UiTheme) -> Style {
+        match self {
+            Self::Completed => theme.badge_ok,
+            Self::Failed => theme.badge_bad,
+            Self::Cancelled | Self::Interrupted => theme.muted,
+        }
+    }
+}
+
 /// [`header`] from an outcome kind.
 pub(crate) fn header_for(
     name: &str,
@@ -165,32 +183,29 @@ pub(crate) fn header_for(
     tick: usize,
     width: u16,
 ) -> Line<'static> {
-    let (dot, status) = match outcome {
-        None => (
-            Style::default()
-                .fg(identity_color(name, color, theme))
-                .add_modifier(if (tick / 2).is_multiple_of(2) {
-                    Modifier::BOLD
-                } else {
-                    Modifier::DIM
-                }),
-            "",
-        ),
-        Some(OutcomeKind::Completed) => (theme.badge_ok, " · completed"),
-        Some(OutcomeKind::Failed) => (theme.badge_bad, " · failed"),
-        Some(OutcomeKind::Cancelled) => (theme.muted, " · canceled"),
-        Some(OutcomeKind::Interrupted) => (theme.muted, " · interrupted"),
+    let dot = match outcome {
+        None => Style::default()
+            .fg(identity_color(name, color, theme))
+            .add_modifier(if (tick / 2).is_multiple_of(2) {
+                Modifier::BOLD
+            } else {
+                Modifier::DIM
+            }),
+        Some(outcome) => outcome.style(theme),
     };
+    let status = outcome.map_or_else(String::new, |outcome| format!(" · {}", outcome.label()));
     let width = if width == 0 {
         usize::MAX
     } else {
         usize::from(width)
     };
     let truncate = truncate_to_display_width;
-    let suffix_width = Span::raw(status).width();
+    let suffix_width = Span::raw(status.as_str()).width();
     // Prefer the outcome over the badge and assignment when the terminal is narrow.
-    if !status.is_empty() && width < 2 + suffix_width + 3 {
-        let outcome = status.trim_start_matches(" · ");
+    if let Some(outcome) = outcome
+        && width < 2 + suffix_width + 3
+    {
+        let outcome = outcome.label();
         return if width >= 2 + outcome.len() {
             Line::from(vec![Span::styled("⏺ ", dot), Span::raw(outcome)])
         } else {
@@ -202,14 +217,11 @@ pub(crate) fn header_for(
     }
     let mut name_badge = badge(name, color, theme);
     // Resolve the color before truncating, so automatic identity survives resizing.
-    let name = sanitize_terminal_text(name).replace(['\n', '\r', '\t'], " ");
+    let name = one_line(name);
     let name_width = width.saturating_sub(4 + suffix_width);
     name_badge.content = format!(" {} ", truncate(&name, name_width)).into();
     let label_width = width.saturating_sub(2 + name_badge.width() + suffix_width);
-    let label = format!(
-        " {}",
-        sanitize_terminal_text(label).replace(['\n', '\r', '\t'], " ")
-    );
+    let label = format!(" {}", one_line(label));
     Line::from(vec![
         Span::styled("⏺ ", dot),
         name_badge,

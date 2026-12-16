@@ -37,7 +37,7 @@ use tuirealm::state::State;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HistoryStep {
     Older,
-    /// Only plain Down can view the first Agent Row; Ctrl+N cannot.
+    /// Only plain Down can view the first child in the Agent List; Ctrl+N cannot.
     Newer {
         views_agent: bool,
     },
@@ -352,7 +352,7 @@ impl Composer {
 
     /// Recalls Composer History, but only while the Composer is free: no submission awaits, and
     /// no approval or question owns the keys. Down with nothing to recall on an empty draft views
-    /// the first Agent Row, if there is one.
+    /// the first child in the Agent List, if there is one.
     fn recall(&mut self, step: HistoryStep) {
         if !composer_free(self.agent.borrow().state()) {
             return;

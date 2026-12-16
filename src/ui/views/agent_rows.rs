@@ -15,8 +15,9 @@ use crate::ui::views::agent_header::{OutcomeKind, identity_color, last_non_blank
 use crate::ui::views::projection::{
     RenderContext, RenderedSession, TurnRenderCache, Verbosity, render_session_cached,
 };
+use crate::ui::views::text::one_line;
 use crate::ui::views::thinking_indicator::TurnProgress;
-use columns::{Activity, Entry, fit, one_line, outcome_label};
+use columns::{Activity, Entry, fit};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -227,14 +228,10 @@ impl AgentRowsView {
                     };
                     (identity, Activity::Latest(one_line(&latest)))
                 }
-                Some(outcome) => {
-                    let style = match outcome {
-                        OutcomeKind::Completed => props.theme.badge_ok,
-                        OutcomeKind::Failed => props.theme.badge_bad,
-                        OutcomeKind::Cancelled | OutcomeKind::Interrupted => props.theme.muted,
-                    };
-                    (style, Activity::Ended(outcome_label(outcome)))
-                }
+                Some(outcome) => (
+                    outcome.style(&props.theme),
+                    Activity::Ended(outcome.label()),
+                ),
             };
             if props.viewed == Some(row.id) {
                 viewed_at = Some(entries.len() + 1);

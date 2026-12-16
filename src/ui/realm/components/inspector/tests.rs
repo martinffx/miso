@@ -304,30 +304,31 @@ fn shows(body: &[String], text: &str) -> bool {
 #[test]
 fn end_then_page_up_moves_a_page_even_in_one_wake() {
     let mut viewer = on_a_long_transcript();
-    viewer.body(12);
+    viewer.body(20);
     viewer.key(Key::End);
-    let at_end = viewer.body(12);
+    let at_end = viewer.body(20);
     assert!(shows(&at_end, "transcript line 30"), "{at_end:?}");
 
     viewer.key(Key::PageUp);
-    let up_page = viewer.body(12);
+    let up_page = viewer.body(20);
     assert_ne!(up_page, at_end);
     assert!(!shows(&up_page, "transcript line 30"), "{up_page:?}");
+    assert_eq!(up_page[10..], at_end[..at_end.len() - 10]);
 
     // End and PageUp handled before the next draw: still one page from the end.
     viewer.key(Key::Home);
-    viewer.body(12);
+    viewer.body(20);
     viewer.key(Key::End);
     viewer.key(Key::PageUp);
-    assert_eq!(viewer.body(12), up_page);
+    assert_eq!(viewer.body(20), up_page);
 
     // Past the bottom and back in one wake: still one page.
     viewer.key(Key::End);
-    viewer.body(12);
+    viewer.body(20);
     viewer.key(Key::PageDown);
     viewer.key(Key::PageDown);
     viewer.key(Key::PageUp);
-    assert_eq!(viewer.body(12), up_page);
+    assert_eq!(viewer.body(20), up_page);
 }
 
 #[test]

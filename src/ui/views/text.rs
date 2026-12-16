@@ -46,6 +46,13 @@ pub fn sanitize_terminal_text(input: &str) -> String {
     output
 }
 
+/// `text` as one safe line: no escapes, controls or line breaks.
+///
+/// Sanitizing expands tabs and drops the other control characters, so only `\n` can remain.
+pub(crate) fn one_line(text: &str) -> String {
+    sanitize_terminal_text(text).replace('\n', " ")
+}
+
 /// Text that has been sanitized for terminal display.
 ///
 /// `SafeText` is a type-level guarantee that the contained string has no
@@ -163,6 +170,11 @@ pub(crate) fn wrap_words(line: &str, width: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untrusted_text_is_one_safe_line() {
+        assert_eq!(one_line("a\x1b[31mb\nc\td"), "ab c   d");
+    }
 
     #[test]
     fn strips_csi_sequences() {

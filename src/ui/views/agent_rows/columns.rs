@@ -5,10 +5,8 @@
 //! name is cut last, to a third of the width. Text is cut by display width, never by chars.
 
 use crate::ui::theme::UiTheme;
-use crate::ui::views::agent_header::OutcomeKind;
 use crate::ui::views::footer::format_tokens;
 use crate::ui::views::projection::truncate_to_display_width;
-use crate::ui::views::text::sanitize_terminal_text;
 use crate::ui::views::thinking_indicator::{TurnProgress, format_duration};
 use ratatui::{
     style::Style,
@@ -47,21 +45,6 @@ pub(super) struct Entry {
     /// An outcome is kept over the name when the row is narrow.
     pub activity: Activity,
     pub progress: Option<TurnProgress>,
-}
-
-/// `text` as one safe line: no escapes, controls or line breaks.
-pub(super) fn one_line(text: &str) -> String {
-    sanitize_terminal_text(text).replace(['\n', '\r', '\t'], " ")
-}
-
-/// How a stopped Subagent's row says it ended.
-pub(super) fn outcome_label(outcome: OutcomeKind) -> &'static str {
-    match outcome {
-        OutcomeKind::Completed => "completed",
-        OutcomeKind::Failed => "failed",
-        OutcomeKind::Cancelled => "canceled",
-        OutcomeKind::Interrupted => "interrupted",
-    }
 }
 
 fn width_of(text: &str) -> usize {
@@ -138,19 +121,13 @@ pub(super) fn fit(entries: &[Entry], width: usize, theme: &UiTheme) -> Vec<Line<
     entries
         .iter()
         .map(|entry| {
-            let marker = format!("{} ", if entry.viewed { "●" } else { "○" });
+            let marker = truncate_to_display_width(if entry.viewed { "● " } else { "○ " }, width);
             // A stopped row too narrow for a name beside its outcome keeps the outcome alone.
             if let Activity::Ended(outcome) = entry.activity
                 && width < MARKER_WIDTH + 1 + GAP + width_of(outcome)
             {
                 let outcome = truncate_to_display_width(outcome, width);
                 return Line::from(Span::styled(outcome, theme.muted));
-            }
-            if room == 0 {
-                return Line::from(Span::styled(
-                    truncate_to_display_width(&marker, width),
-                    entry.marker_style,
-                ));
             }
             let mut spans = vec![
                 Span::styled(marker, entry.marker_style),
@@ -287,10 +264,5 @@ mod tests {
         }
         // Room for the figures as well keeps them.
         assert!(lines(&entries, 40)[1].ends_with("1m 05s \u{2193} 1.2k"));
-    }
-
-    #[test]
-    fn untrusted_text_is_one_safe_line() {
-        assert_eq!(one_line("a\x1b[31mb\nc\td"), "ab c   d");
     }
 }
