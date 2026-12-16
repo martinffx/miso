@@ -29,11 +29,11 @@ mod usage;
 mod user_turn;
 
 pub(crate) use delegation::SessionKind;
-pub use delegation::SettleError;
 pub use delegation::{
     AgentColor, AssignmentProvenance, DelegatedAssignment, DelegatedResultTurn, DelegationMetadata,
     ResultAttribution, ResultDeliveryState, RunOutcome,
 };
+pub use delegation::{AssignmentState, OpenError, SettleError};
 pub(crate) use durable::RawSession;
 pub use error::SessionValidationError;
 pub(crate) use note::normalize_note;

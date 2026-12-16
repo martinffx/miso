@@ -1,0 +1,32 @@
+# ADR-0018: Lasting Subagents, One Loop per Assignment
+
+## Status
+
+Accepted. Builds on [ADR-0008](0008-event-driven-layered-architecture.md) (the Agent owns every Session), [ADR-0010](0010-stateless-provider-calls.md) (provider calls are rebuilt from the Session) and [ADR-0011](0011-session-as-persistent-shared-state.md) (a Session changes only by Session Events). Design: `docs/specs/2026-12-15-lasting-subagents/design.md`.
+
+## Context
+
+A Subagent did one assignment, returned one result and was over. Neither main nor the user could redirect it while it worked, or follow up once it had finished. Its Session held one permanent outcome, and the Delegating Session accepted one result per child and absorbed the child's whole usage with it.
+
+## Decision
+
+A Subagent is a lasting Session: its saved Session Log is the Subagent, and running means an Agent loop is working on it. Its work is split into numbered Assignments, from 0. Each Assignment ends in one outcome and one Delegated Result, and a Subagent can return many.
+
+**One loop per Assignment.** A loop still exits when its Assignment is done. A message to an idle Subagent starts a new loop from the saved Session, which opens the next Assignment. Messaging is the same before and after a restart of Miso, and an idle Subagent holds no loop.
+
+**The Assignment is a type.** A delegation is either open (its number, and the Session's usage when it began) or settled (its number, that usage and its outcome). An open Assignment with an outcome cannot be built. The state is parsed once from the stored shape: a log saved before this change has no number and no starting usage, and reads as Assignment 0 from zero usage. Both are written only when they differ from those defaults, so such a log reads and writes unchanged and needs no migration. A new Session Event opens the next Assignment and is refused while one is open.
+
+**Delegated Results count once.** A result carries its Assignment number. The Delegating Session imports at most one result per Subagent and number, and absorbs only the usage the Subagent gained since that Assignment began, so usage is counted once over any number of Assignments. A Subagent never starts an Assignment before its previous result is in the Delegating Session's log.
+
+## Considered Options
+
+- **Keep the loop alive between messages.** Rejected. It avoids the handover as a loop ends, but messaging after a restart would still need the reload path, so there would be two ways to wake a Subagent.
+- **Separate guide and resume tools.** Rejected. A Subagent can finish just before a guide call arrives, which would then fail.
+
+## Consequences
+
+- An older Miso cannot open a Session Log that holds the new event, as with ADR-0017's `Yolo` field. Logs without it load unchanged and no format bump is made.
+- Every completed or failed result costs a main model call, even in a long exchange between the user and a Subagent. This is accepted so that main always reacts.
+- Starting a loop per Assignment re-sends the Subagent's whole history (ADR-0010) and loses the Provider's prompt cache for an idle Subagent.
+
+Accepted but not yet implemented: this change adds the Assignment state, the event that opens the next Assignment and the per-Assignment import. Nothing sends the event yet. A Subagent still runs one Assignment, a settled child is still never reopened in the root's live children list, and restarting, messaging, the `subagent` tool, the limit of 128 and the UI changes in the design follow in later changes. ADR-0016's note on what a review of a Subagent's call sees is amended with them.

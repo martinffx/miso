@@ -200,6 +200,7 @@ mod tests {
                 definition: "general".into(),
                 color: None,
                 label: "Inspector".into(),
+                assignment_number: 0,
                 outcome: RunOutcome::Completed {
                     response: "done".into(),
                 },

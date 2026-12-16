@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::{Session, Turn, TurnId};
+use super::{Session, SessionUsage, Turn, TurnId};
 use crate::agent::shell_permissions::ShellRules;
 use crate::config::ModelId;
 use crate::identity::Same;
@@ -137,21 +137,126 @@ impl Default for SessionKind {
     }
 }
 
+/// Where a Subagent stands in its current Assignment. Numbers count from 0. An open Assignment has
+/// no outcome and a settled one always has, so neither can be built the other way round. A
+/// settled one keeps the usage its Assignment began with, since importing its result absorbs
+/// only the usage since then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssignmentState {
+    Open {
+        number: u32,
+        usage_at_start: SessionUsage,
+    },
+    Settled {
+        number: u32,
+        usage_at_start: SessionUsage,
+        outcome: RunOutcome,
+    },
+}
+
+/// The stored shape of [`DelegationMetadata`], parsed once into it. A log saved before Subagents
+/// lasted has no Assignment number or starting usage: that is Assignment 0 from zero usage. Both
+/// are written only when they are not those defaults, so such a log reads and writes unchanged.
+#[derive(Serialize, Deserialize)]
+struct StoredDelegation {
+    delegating_session_id: Uuid,
+    spawn_tool_call_id: String,
+    definition: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<AgentColor>,
+    assignment: DelegatedAssignment,
+    label: String,
+    outcome: Option<RunOutcome>,
+    #[serde(default, skip_serializing_if = "is_first_assignment")]
+    assignment_number: u32,
+    #[serde(default, skip_serializing_if = "SessionUsage::is_empty")]
+    usage_at_start: SessionUsage,
+}
+
+fn is_first_assignment(number: &u32) -> bool {
+    *number == 0
+}
+
+impl From<StoredDelegation> for DelegationMetadata {
+    fn from(stored: StoredDelegation) -> Self {
+        let StoredDelegation {
+            delegating_session_id,
+            spawn_tool_call_id,
+            definition,
+            color,
+            assignment,
+            label,
+            outcome,
+            assignment_number: number,
+            usage_at_start,
+        } = stored;
+        let state = match outcome {
+            None => AssignmentState::Open {
+                number,
+                usage_at_start,
+            },
+            Some(outcome) => AssignmentState::Settled {
+                number,
+                usage_at_start,
+                outcome,
+            },
+        };
+        Self {
+            delegating_session_id,
+            spawn_tool_call_id,
+            definition,
+            color,
+            assignment,
+            label,
+            state: Box::new(state),
+        }
+    }
+}
+
+impl From<DelegationMetadata> for StoredDelegation {
+    fn from(metadata: DelegationMetadata) -> Self {
+        let (number, usage_at_start, outcome) = match *metadata.state {
+            AssignmentState::Open {
+                number,
+                usage_at_start,
+            } => (number, usage_at_start, None),
+            AssignmentState::Settled {
+                number,
+                usage_at_start,
+                outcome,
+            } => (number, usage_at_start, Some(outcome)),
+        };
+        Self {
+            delegating_session_id: metadata.delegating_session_id,
+            spawn_tool_call_id: metadata.spawn_tool_call_id,
+            definition: metadata.definition,
+            color: metadata.color,
+            assignment: metadata.assignment,
+            label: metadata.label,
+            outcome,
+            assignment_number: number,
+            usage_at_start,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredDelegation", into = "StoredDelegation")]
 pub struct DelegationMetadata {
     pub delegating_session_id: Uuid,
     pub spawn_tool_call_id: String,
     pub definition: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<AgentColor>,
+    /// The prompt of the first Assignment.
     pub assignment: DelegatedAssignment,
     pub label: String,
-    /// `None` until the run reaches a terminal outcome; written only by
-    /// [`DelegationMetadata::settle`], which is forward-only.
-    outcome: Option<RunOutcome>,
+    /// Written only by [`DelegationMetadata::settle`] and [`DelegationMetadata::open_next`],
+    /// each forward-only.
+    /// Boxed: every Live Change that announces a Subagent carries the metadata.
+    state: Box<AssignmentState>,
 }
 
-/// The child run had already reached a terminal outcome.
+/// The Subagent's current Assignment had already reached a terminal outcome.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("delegated run is already settled")]
 pub struct AlreadySettled;
@@ -167,8 +272,19 @@ pub enum SettleError {
     AlreadySettled(#[from] AlreadySettled),
 }
 
+/// Why [`Session::open_assignment`] refused to open the next Assignment.
+///
+/// [`Session::open_assignment`]: super::Session::open_assignment
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OpenError {
+    #[error("session is not a delegated child")]
+    NotDelegated,
+    #[error("the Subagent already has an Assignment open")]
+    AlreadyOpen,
+}
+
 impl DelegationMetadata {
-    /// Metadata for a freshly assigned child run: not yet settled.
+    /// Metadata for a freshly assigned child run: Assignment 0, open, from zero usage.
     pub(crate) fn new(
         delegating_session_id: Uuid,
         spawn_tool_call_id: String,
@@ -184,26 +300,65 @@ impl DelegationMetadata {
             color,
             assignment,
             label,
-            outcome: None,
+            state: Box::new(AssignmentState::Open {
+                number: 0,
+                usage_at_start: SessionUsage::default(),
+            }),
         }
     }
 
-    /// The terminal outcome, or `None` while the run is still in progress.
+    pub fn state(&self) -> &AssignmentState {
+        &self.state
+    }
+
+    /// The number of the current Assignment, from 0.
+    pub fn assignment_number(&self) -> u32 {
+        match *self.state {
+            AssignmentState::Open { number, .. } | AssignmentState::Settled { number, .. } => {
+                number
+            }
+        }
+    }
+
+    /// The current Assignment's outcome, or `None` while it is open.
     pub fn outcome(&self) -> Option<&RunOutcome> {
-        self.outcome.as_ref()
+        match &*self.state {
+            AssignmentState::Open { .. } => None,
+            AssignmentState::Settled { outcome, .. } => Some(outcome),
+        }
     }
 
     pub fn is_settled(&self) -> bool {
-        self.outcome.is_some()
+        matches!(*self.state, AssignmentState::Settled { .. })
     }
 
-    /// The single forward-only lifecycle transition: in progress -> settled.
-    /// A settled run keeps its first outcome.
+    /// Open -> settled, once per Assignment: a settled one keeps its first outcome.
     pub(super) fn settle(&mut self, outcome: RunOutcome) -> Result<(), AlreadySettled> {
-        if self.outcome.is_some() {
+        let AssignmentState::Open {
+            number,
+            usage_at_start,
+        } = &*self.state
+        else {
             return Err(AlreadySettled);
+        };
+        *self.state = AssignmentState::Settled {
+            number: *number,
+            usage_at_start: *usage_at_start,
+            outcome,
+        };
+        Ok(())
+    }
+
+    /// Settled -> the next Assignment, open, counting usage from `usage` (the Session's own
+    /// totals now). An open Assignment is refused.
+    pub(super) fn open_next(&mut self, usage: SessionUsage) -> Result<(), OpenError> {
+        if !self.is_settled() {
+            return Err(OpenError::AlreadyOpen);
         }
-        self.outcome = Some(outcome);
+        *self.state = AssignmentState::Open {
+            number: self.assignment_number().saturating_add(1),
+            usage_at_start: usage,
+        };
         Ok(())
     }
 
@@ -217,7 +372,28 @@ impl DelegationMetadata {
     /// progress (a stale snapshot of the same child).
     #[cfg(test)]
     pub(crate) fn with_outcome(mut self, outcome: Option<RunOutcome>) -> Self {
-        self.outcome = outcome;
+        let (number, usage_at_start) = match *self.state {
+            AssignmentState::Open {
+                number,
+                usage_at_start,
+            }
+            | AssignmentState::Settled {
+                number,
+                usage_at_start,
+                ..
+            } => (number, usage_at_start),
+        };
+        *self.state = match outcome {
+            None => AssignmentState::Open {
+                number,
+                usage_at_start,
+            },
+            Some(outcome) => AssignmentState::Settled {
+                number,
+                usage_at_start,
+                outcome,
+            },
+        };
         self
     }
 }
@@ -285,6 +461,10 @@ pub struct ResultAttribution {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<AgentColor>,
     pub label: String,
+    /// Which of the Subagent's Assignments this result ends. A result saved before Subagents
+    /// lasted is Assignment 0.
+    #[serde(default, skip_serializing_if = "is_first_assignment")]
+    pub assignment_number: u32,
     pub outcome: RunOutcome,
     pub delivery: ResultDeliveryState,
 }

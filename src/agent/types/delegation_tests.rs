@@ -355,3 +355,249 @@ fn an_unsettled_child_holds_its_parent_unless_it_is_parked() {
     );
     assert!(!with_child(parent, settled).is_executing());
 }
+
+fn call(input: u64, output: u64) -> CallUsage {
+    CallUsage {
+        tokens: crate::provider::types::TokenCounts {
+            input,
+            cached: 0,
+            output,
+        },
+        cost: CallCost::Billed(crate::provider::types::MicroUsd(input * 10)),
+        context: ContextFill {
+            used: input,
+            window: None,
+        },
+    }
+}
+
+/// One Assignment's work: some usage, then a Completed outcome.
+fn work_and_settle(child: &mut Session, usage: CallUsage, response: &str) {
+    apply_certain_decider(child, |s| s.record_usage(usage));
+    apply_decider(child, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: response.into(),
+        })
+    })
+    .unwrap();
+}
+
+fn results(parent: &Session) -> Vec<(u32, String)> {
+    parent
+        .turns()
+        .iter()
+        .filter_map(|turn| match &**turn {
+            Turn::DelegatedResult(result) => Some((
+                result.attribution().assignment_number,
+                result.attribution().outcome.response().to_string(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn two_assignments_give_two_delegated_results_with_usage_counted_once() {
+    let mut parent = Session::new();
+    let mut subagent = child_with(&parent, None, None);
+
+    work_and_settle(&mut subagent, call(100, 10), "first");
+    assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&subagent)));
+    assert_eq!(parent.usage().tokens.input, 100);
+
+    apply_decider(&mut subagent, |s| s.open_assignment()).unwrap();
+    assert_eq!(subagent.delegation().unwrap().assignment_number(), 1);
+    assert!(subagent.delegation().unwrap().outcome().is_none());
+    work_and_settle(&mut subagent, call(50, 5), "second");
+    assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&subagent)));
+
+    assert_eq!(
+        results(&parent),
+        [(0, "first".to_string()), (1, "second".to_string())]
+    );
+    assert_eq!(parent.usage().tokens.input, 150);
+    assert_eq!(parent.usage().tokens.output, 15);
+    assert_eq!(
+        parent.usage().cost,
+        crate::provider::types::MicroUsd(1_500),
+        "each Assignment's cost is absorbed once, not the running total again"
+    );
+}
+
+#[test]
+fn importing_the_same_assignment_twice_does_nothing() {
+    let mut parent = Session::new();
+    let mut subagent = child_with(&parent, None, None);
+    work_and_settle(&mut subagent, call(100, 10), "first");
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&subagent));
+    apply_decider(&mut subagent, |s| s.open_assignment()).unwrap();
+    work_and_settle(&mut subagent, call(50, 5), "second");
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&subagent));
+    let imported = parent.clone();
+
+    let again = parent.import_child_result(&subagent);
+
+    assert!(!again.value);
+    assert!(again.events.is_empty());
+    assert!(!apply_certain_decider(&mut parent, |s| s.import_child_result(&subagent)));
+    assert_eq!(parent, imported);
+}
+
+#[test]
+fn a_subagent_with_an_open_assignment_imports_nothing_new() {
+    let mut parent = Session::new();
+    let mut subagent = child_with(&parent, None, None);
+    work_and_settle(&mut subagent, call(100, 10), "first");
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&subagent));
+    apply_decider(&mut subagent, |s| s.open_assignment()).unwrap();
+    apply_certain_decider(&mut subagent, |s| s.record_usage(call(50, 5)));
+
+    assert!(!apply_certain_decider(&mut parent, |s| s.import_child_result(&subagent)));
+    assert_eq!(results(&parent), [(0, "first".to_string())]);
+    assert_eq!(parent.usage().tokens.input, 100);
+}
+
+#[test]
+fn opening_an_assignment_while_one_is_open_is_refused() {
+    let parent = Session::new();
+    let mut open = child_with(&parent, None, None);
+    let before = open.clone();
+
+    assert_eq!(open.open_assignment().unwrap_err(), OpenError::AlreadyOpen);
+    assert!(apply_decider(&mut open, |s| s.open_assignment()).is_err());
+    assert_eq!(open, before);
+
+    let mut settled = child(
+        &parent,
+        RunOutcome::Completed {
+            response: "x".into(),
+        },
+    );
+    apply_decider(&mut settled, |s| s.open_assignment()).unwrap();
+    assert_eq!(
+        settled.open_assignment().unwrap_err(),
+        OpenError::AlreadyOpen,
+        "the Assignment it just opened is open"
+    );
+    assert_eq!(
+        parent.open_assignment().unwrap_err(),
+        OpenError::NotDelegated
+    );
+}
+
+#[test]
+fn an_opened_assignment_can_settle_once_and_its_event_replays() {
+    let parent = Session::new();
+    let mut subagent = child(
+        &parent,
+        RunOutcome::Completed {
+            response: "x".into(),
+        },
+    );
+    let decided = subagent.open_assignment().unwrap();
+    let event = decided.events[0].clone();
+    assert_eq!(
+        serde_json::from_str::<super::event::SessionEvent>(&serde_json::to_string(&event).unwrap())
+            .unwrap(),
+        event
+    );
+
+    let replayed = subagent.update(&event).unwrap();
+    apply_decider(&mut subagent, |s| s.open_assignment()).unwrap();
+    assert_eq!(replayed, subagent);
+    assert!(matches!(
+        subagent.delegation().unwrap().state(),
+        AssignmentState::Open { number: 1, .. }
+    ));
+    work_and_settle(&mut subagent, call(1, 1), "again");
+    assert!(
+        apply_decider(&mut subagent, |s| s.settle_delegation(
+            RunOutcome::Completed {
+                response: "twice".into()
+            }
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn a_log_saved_before_this_change_opens_as_assignment_zero() {
+    let parent = Session::new();
+    let settled = child(
+        &parent,
+        RunOutcome::Completed {
+            response: "x".into(),
+        },
+    );
+    for (outcome, is_settled) in [
+        (serde_json::Value::Null, false),
+        (
+            serde_json::to_value(settled.delegation().unwrap().outcome()).unwrap(),
+            true,
+        ),
+    ] {
+        let mut stored = serde_json::to_value(settled.delegation().unwrap()).unwrap();
+        let fields = stored.as_object_mut().unwrap();
+        fields.remove("assignment_number");
+        fields.remove("usage_at_start");
+        fields.insert("outcome".into(), outcome);
+
+        let metadata: DelegationMetadata = serde_json::from_value(stored.clone()).unwrap();
+
+        assert_eq!(metadata.assignment_number(), 0);
+        assert_eq!(metadata.is_settled(), is_settled);
+        match metadata.state() {
+            AssignmentState::Open { usage_at_start, .. }
+            | AssignmentState::Settled { usage_at_start, .. } => {
+                assert!(usage_at_start.is_empty());
+            }
+        }
+        assert_eq!(
+            serde_json::to_value(&metadata).unwrap(),
+            stored,
+            "Assignment 0 is written in the shape older logs have"
+        );
+    }
+}
+
+#[test]
+fn a_later_assignment_keeps_its_number_and_baseline_in_the_stored_shape() {
+    let mut parent = Session::new();
+    let mut subagent = child_with(&parent, None, None);
+    work_and_settle(&mut subagent, call(100, 10), "first");
+    apply_decider(&mut subagent, |s| s.open_assignment()).unwrap();
+    work_and_settle(&mut subagent, call(50, 5), "second");
+
+    let restored = Session::from_value_for_test(serde_json::to_value(&subagent).unwrap()).unwrap();
+
+    assert_eq!(restored.delegation(), subagent.delegation());
+    assert_eq!(restored.delegation().unwrap().assignment_number(), 1);
+    assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&restored)));
+    assert_eq!(
+        parent.usage().tokens.input,
+        50,
+        "only the usage since the Assignment began"
+    );
+}
+
+#[test]
+fn a_result_saved_before_this_change_is_assignment_zero() {
+    let mut parent = Session::new();
+    let settled = child(
+        &parent,
+        RunOutcome::Completed {
+            response: "x".into(),
+        },
+    );
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&settled));
+    let mut stored = serde_json::to_value(&parent).unwrap();
+    let attribution = &mut stored["turns"][0]["DelegatedResult"]["attribution"];
+    assert!(
+        attribution.get("assignment_number").is_none(),
+        "Assignment 0 is not written"
+    );
+
+    let restored = Session::from_value_for_test(stored).unwrap();
+
+    assert_eq!(results(&restored), [(0, "x".to_string())]);
+}

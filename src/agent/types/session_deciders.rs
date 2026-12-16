@@ -15,13 +15,14 @@ use super::decider::Decided;
 use super::delegation::AlreadySettled;
 use super::event::{ApplyError, SessionDraft, SessionEvent, SessionField, is_logged};
 use super::{
-    CallSettings, CallUsage, DelegatedResultTurn, Effort, ResultAttribution, ResultDeliveryState,
-    RunOutcome, Session, SessionKind, SessionValidationError, SettleError, Turn, TurnHeader,
-    TurnId,
+    AssignmentState, CallSettings, CallUsage, DelegatedResultTurn, Effort, OpenError,
+    ResultAttribution, ResultDeliveryState, RunOutcome, Session, SessionKind, SessionUsage,
+    SessionValidationError, SettleError, Turn, TurnHeader, TurnId,
 };
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::todo::TodoItem;
 use crate::config::ModelId;
+use crate::provider::types::{MicroUsd, TokenCounts};
 
 fn delegated_has_no_rules() -> ApplyError {
     ApplyError::Invalid(SessionValidationError::InvalidShellRules(
@@ -36,6 +37,32 @@ pub(super) fn settle_kind(kind: &mut SessionKind, outcome: RunOutcome) -> Result
         SessionKind::Root { .. } => Err(SettleError::NotDelegated),
         SessionKind::Delegated(metadata) if metadata.is_settled() => Err(AlreadySettled.into()),
         SessionKind::Delegated(metadata) => Ok(Arc::make_mut(metadata).settle(outcome)?),
+    }
+}
+
+/// Opens the next Assignment on `kind`'s metadata, counting usage from `usage`. Refused while one
+/// is open, and on a root.
+pub(super) fn open_kind(kind: &mut SessionKind, usage: SessionUsage) -> Result<(), OpenError> {
+    match kind {
+        SessionKind::Root { .. } => Err(OpenError::NotDelegated),
+        SessionKind::Delegated(metadata) if !metadata.is_settled() => Err(OpenError::AlreadyOpen),
+        SessionKind::Delegated(metadata) => Arc::make_mut(metadata).open_next(usage),
+    }
+}
+
+/// What `total` gained since `baseline`, both cumulative totals of one Session. `last_call` is
+/// dropped: the delta has none. A cost flagged incomplete before the baseline was absorbed
+/// already, so only a flag raised since counts.
+fn usage_since(total: &SessionUsage, baseline: &SessionUsage) -> SessionUsage {
+    SessionUsage {
+        tokens: TokenCounts {
+            input: total.tokens.input.saturating_sub(baseline.tokens.input),
+            cached: total.tokens.cached.saturating_sub(baseline.tokens.cached),
+            output: total.tokens.output.saturating_sub(baseline.tokens.output),
+        },
+        cost: MicroUsd(total.cost.0.saturating_sub(baseline.cost.0)),
+        cost_incomplete: total.cost_incomplete && !baseline.cost_incomplete,
+        last_call: None,
     }
 }
 
@@ -67,19 +94,46 @@ impl Session {
         ))
     }
 
-    /// Imports a committed terminal child outcome once, only into its owner, as a Pending
-    /// delegated result, absorbing the child's usage when it has any. The value is whether a
-    /// result was imported.
+    /// Opens the Subagent's next Assignment. Refused while one is open, and on a root.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "nothing opens an Assignment in production until the Agent loop restarts a Subagent"
+        )
+    )]
+    pub(crate) fn open_assignment(&self) -> Result<Decided<()>, OpenError> {
+        // Opening on a copy of the kind is the check; the event applies the same change.
+        open_kind(&mut self.kind.clone(), self.usage)?;
+        Ok(Decided::new(
+            (),
+            vec![SessionEvent::SessionSet(SessionField::AssignmentOpened)],
+        ))
+    }
+
+    /// Imports a settled Assignment's outcome once, only into its owner, as a Pending delegated
+    /// result, absorbing the usage the child gained since that Assignment began. A result for the
+    /// same Subagent and Assignment number is never imported twice. The value is whether a result
+    /// was imported.
     pub(crate) fn import_child_result(&self, child: &Session) -> Decided<bool> {
         let Some(delegation) = child.delegation() else {
             return Decided::new(false, Vec::new());
         };
-        let Some(outcome) = delegation.outcome() else {
+        let AssignmentState::Settled {
+            number,
+            usage_at_start,
+            outcome,
+        } = delegation.state()
+        else {
             return Decided::new(false, Vec::new());
         };
-        if delegation.delegating_session_id != self.id || self.turns.iter().any(|turn| {
-            matches!(&**turn, Turn::DelegatedResult(result) if result.attribution.child_session_id == child.id)
-        }) {
+        if delegation.delegating_session_id != self.id
+            || self.turns.iter().any(|turn| {
+                matches!(&**turn, Turn::DelegatedResult(result)
+                if result.attribution.child_session_id == child.id
+                    && result.attribution.assignment_number == *number)
+            })
+        {
             return Decided::new(false, Vec::new());
         }
         let mut events = vec![SessionEvent::TurnUpserted {
@@ -92,6 +146,7 @@ impl Session {
                     definition: delegation.definition.clone(),
                     color: delegation.color,
                     label: delegation.label.clone(),
+                    assignment_number: *number,
                     outcome: outcome.clone(),
                     delivery: ResultDeliveryState::Pending,
                 },
@@ -99,10 +154,9 @@ impl Session {
         }];
         // In the same decision as the result turn, so they commit together and a replay or
         // recovery that finds the turn never absorbs the child's usage a second time.
-        if !child.usage().is_empty() {
-            events.push(SessionEvent::UsageAbsorbed {
-                usage: *child.usage(),
-            });
+        let gained = usage_since(child.usage(), usage_at_start);
+        if !gained.is_empty() {
+            events.push(SessionEvent::UsageAbsorbed { usage: gained });
         }
         Decided::new(true, events)
     }
