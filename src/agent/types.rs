@@ -33,7 +33,7 @@ pub use delegation::{
     AgentColor, AssignmentProvenance, DelegatedAssignment, DelegatedResultTurn, DelegationMetadata,
     ResultAttribution, ResultDeliveryState, RunOutcome,
 };
-pub use delegation::{AssignmentState, OpenError, SettleError};
+pub use delegation::{AssignmentStart, AssignmentState, OpenError, SettleError};
 pub(crate) use durable::RawSession;
 pub use error::SessionValidationError;
 pub(crate) use note::normalize_note;

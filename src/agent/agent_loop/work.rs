@@ -212,6 +212,14 @@ impl Work {
         self.shell_answer_due = false;
     }
 
+    /// Closed for a delegated loop, whose Assignment a stop or a failure ends: a User Turn queued
+    /// behind it waits for the next Assignment. A root goes on.
+    fn end_if_delegated(&mut self) {
+        if self.delegated {
+            self.close();
+        }
+    }
+
     /// A child's result is waiting.
     pub(super) fn wake(&mut self) {
         self.start_latch = true;
@@ -322,6 +330,8 @@ impl Work {
                     assistant_turns::interrupt(draft, InterruptCause::ProviderFailure)
                 });
                 self.after_interrupt(live.session());
+                // The failure is recorded and settles the Assignment: it ends here.
+                self.end_if_delegated();
                 if let Some(error) = error {
                     send_error(live, AgentError::Provider(error));
                 }
@@ -725,8 +735,8 @@ impl Work {
                 self.close();
             }
         }
-        if cancelled && self.delegated {
-            self.close();
+        if cancelled {
+            self.end_if_delegated();
         }
         Ok(())
     }
