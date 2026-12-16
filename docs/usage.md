@@ -452,9 +452,12 @@ a call yolo leaves waiting is reviewed.
 
 ## Watching children
 
-Running children appear as one-line Agent Rows under the Mode Line, after a
-blank row: a pulsing dot, the agent name, its assignment and its latest activity.
-Rows take at most a third of the height; the rest collapse into "+N more". Press
+While children run, the Agent List shows under the Mode Line, after a blank row:
+`main` first, then one row per running child. `●` marks the agent you are viewing
+and `○` the others. Each row has the agent name, its latest activity, then its
+elapsed time and output tokens on the right. On a narrow terminal the activity is cut first.
+The list takes at most a third of the height; the rest collapse into "+N more".
+A prompt on a short terminal takes the rows first. Press
 Down in an empty Composer (with no history recalled) to view the first row, or
 open `/agents` to choose any child, including finished ones.
 
@@ -462,12 +465,14 @@ open `/agents` to choose any child, including finished ones.
 | --- | --- |
 | Up/Down | Step between rows while viewing |
 | Up from the first row, Esc | Back to the root |
-| PageUp/PageDown, Home/End | Scroll the child's transcript |
+| PageUp/PageDown, Home/End | Scroll the child's transcript; End follows new output again |
 | Enter (in `/agents`) | View the selected child |
 | Ctrl+C (while viewing) | Stop that child |
 
 While you view a child its transcript fills the screen above the Status Bar, the
-rows and the Mode Line. There is no Composer, and the active Session does not
+rows and the Mode Line, with the child's own working line below it. The view opens
+at the latest output and follows it until you scroll up; scrolling back to the
+bottom follows again. There is no Composer, and the active Session does not
 change. Root output continues while you view and appears once on return. Approval
 requests name their owner and queue.
 
