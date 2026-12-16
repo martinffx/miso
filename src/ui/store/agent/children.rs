@@ -19,10 +19,11 @@ pub(crate) struct ChildView {
     /// Assigned once, the first time this child is seen, so agents display in launch order
     /// rather than by their (effectively random) UUID.
     launch_seq: u64,
-    /// The outcome the root recorded in its `DelegatedResult` attribution for this child. It
-    /// takes precedence over the outcome in the child's own Session, so a later root compaction
-    /// that removes the turn does not lose it.
-    delivered_outcome: Option<RunOutcome>,
+    /// The latest outcome the root recorded in a `DelegatedResult` attribution for this child,
+    /// with the number of the Assignment it ends. It takes precedence over the outcome in the
+    /// child's own Session for that Assignment, so a later root compaction that removes the turn
+    /// does not lose it. A newer Assignment of the child takes precedence over it.
+    delivered: Option<(u32, RunOutcome)>,
 }
 
 impl ChildView {
@@ -30,12 +31,17 @@ impl ChildView {
         &self.session
     }
 
-    /// The outcome to display: the root's delivered attribution if recorded, otherwise whatever
-    /// the child's own latest Session shows.
+    /// The outcome to display: the root's delivered attribution if recorded for the child's
+    /// current Assignment, otherwise whatever the child's own latest Session shows. An open
+    /// newer Assignment therefore shows none, whatever was delivered for an earlier one.
     pub(crate) fn outcome(&self) -> Option<&RunOutcome> {
-        self.delivered_outcome
-            .as_ref()
-            .or_else(|| self.session.delegation().and_then(|d| d.outcome()))
+        let own = self.session.delegation();
+        match &self.delivered {
+            Some((number, outcome)) if own.is_none_or(|own| own.assignment_number() <= *number) => {
+                Some(outcome)
+            }
+            _ => own.and_then(|own| own.outcome()),
+        }
     }
 }
 
@@ -77,9 +83,9 @@ impl Children {
             if existing.is_some_and(|view| view.session.same(session)) {
                 continue;
             }
-            let known = existing.map(|view| (view.launch_seq, view.delivered_outcome.clone()));
+            let known = existing.map(|view| (view.launch_seq, view.delivered.clone()));
             let data = Arc::make_mut(&mut self.data);
-            let (launch_seq, delivered_outcome) = known.unwrap_or_else(|| {
+            let (launch_seq, delivered) = known.unwrap_or_else(|| {
                 let sequence = data.next_launch_seq;
                 data.next_launch_seq += 1;
                 (sequence, None)
@@ -89,7 +95,7 @@ impl Children {
                 ChildView {
                     session: session.clone(),
                     launch_seq,
-                    delivered_outcome,
+                    delivered,
                 },
             );
         }
@@ -97,7 +103,8 @@ impl Children {
 
     /// Records the delivered outcome of each child the root's `DelegatedResult` turns name
     /// (possibly straight from running, when the root's turn is seen before the child's settling
-    /// version), keeping it even if a later compaction removes the turn.
+    /// version), keeping it even if a later compaction removes the turn. A child that delivered
+    /// several results keeps its latest Assignment's.
     fn record_delivered_results(&mut self, root: &Session) {
         for turn in root.turns() {
             if let Turn::DelegatedResult(delegated) = &**turn {
@@ -106,14 +113,20 @@ impl Children {
                 let Some(view) = self.data.views.get(&id) else {
                     continue;
                 };
-                let outcome_moved = view.delivered_outcome.as_ref() != Some(&result.outcome);
-                if !outcome_moved {
+                let number = result.assignment_number;
+                let moved = match &view.delivered {
+                    None => true,
+                    Some((held, outcome)) => {
+                        number > *held || (number == *held && *outcome != result.outcome)
+                    }
+                };
+                if !moved {
                     continue;
                 }
                 // Copy-on-write only when something moved, so an unchanged pass keeps the `Arc`.
                 let data = Arc::make_mut(&mut self.data);
                 if let Some(view) = data.views.get_mut(&id) {
-                    view.delivered_outcome = Some(result.outcome.clone());
+                    view.delivered = Some((number, result.outcome.clone()));
                 }
             }
         }
@@ -429,6 +442,87 @@ mod tests {
 
         let outcome = self::child(store.state(), id).unwrap().outcome();
         assert!(matches!(outcome, Some(RunOutcome::Failed { .. })));
+    }
+
+    /// The child Subagent `settled` settled, then opened its next Assignment.
+    fn reopened(settled: &Session) -> Session {
+        let mut child = settled.clone();
+        crate::agent::types::apply_decider(&mut child, |s| s.open_assignment()).unwrap();
+        child
+    }
+
+    fn listing(sessions: &[&Session]) -> imbl::Vector<(Uuid, Session)> {
+        sessions.iter().map(|s| (s.id(), (*s).clone())).collect()
+    }
+
+    fn root_delivering(settled: &[&Session]) -> Session {
+        let mut root = Session::new();
+        for child in settled {
+            crate::agent::types::apply_certain_decider(&mut root, |s| s.import_child_result(child));
+        }
+        root
+    }
+
+    #[test]
+    fn a_delivered_outcome_does_not_override_a_newer_open_assignment() {
+        let parent = Session::new();
+        let first = child_with_outcome(&parent, "general", completed());
+        let second = reopened(&first);
+        let mut children = Children::default();
+        children.sync(&listing(&[&first]));
+        children.record_delivered_results(&root_delivering(&[&first]));
+        assert!(matches!(
+            children.views[&first.id()].outcome(),
+            Some(RunOutcome::Completed { .. })
+        ));
+
+        children.sync(&listing(&[&second]));
+        children.record_delivered_results(&root_delivering(&[&first]));
+
+        assert!(
+            children.views[&first.id()].outcome().is_none(),
+            "the child is working on Assignment 1"
+        );
+    }
+
+    #[test]
+    fn the_latest_assignment_outcome_shows_once_delivered_or_not() {
+        let parent = Session::new();
+        let first = child_with_outcome(&parent, "general", completed());
+        let mut second = reopened(&first);
+        crate::agent::types::apply_decider(&mut second, |s| {
+            s.settle_delegation(RunOutcome::Failed {
+                error: "boom".into(),
+                incomplete_response: String::new(),
+            })
+        })
+        .unwrap();
+        let mut children = Children::default();
+        children.sync(&listing(&[&first]));
+        children.record_delivered_results(&root_delivering(&[&first]));
+
+        children.sync(&listing(&[&second]));
+        assert!(
+            matches!(
+                children.views[&first.id()].outcome(),
+                Some(RunOutcome::Failed { .. })
+            ),
+            "the newer Assignment's own outcome beats the earlier delivery"
+        );
+
+        let mut both = root_delivering(&[&first]);
+        crate::agent::types::apply_certain_decider(&mut both, |s| s.import_child_result(&second));
+        children.record_delivered_results(&both);
+        assert!(matches!(
+            children.views[&first.id()].outcome(),
+            Some(RunOutcome::Failed { .. })
+        ));
+        let before = Arc::clone(&children.data);
+        children.record_delivered_results(&both);
+        assert!(
+            Arc::ptr_eq(&before, &children.data),
+            "an unchanged pass keeps the Arc"
+        );
     }
 
     #[test]

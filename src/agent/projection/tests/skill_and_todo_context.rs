@@ -166,6 +166,7 @@ fn child_results_are_attributed_input_only_after_selection() {
             definition: "general".into(),
             color: Some(crate::agent::types::AgentColor::Purple),
             label: "Inspector".into(),
+            assignment_number: 0,
             outcome: RunOutcome::Failed {
                 error: "lost connection".into(),
                 incomplete_response: full_answer.into(),
@@ -197,6 +198,7 @@ fn oversized_child_response_is_truncated_and_points_to_the_child_session() {
             definition: "general".into(),
             color: None,
             label: "Inspector".into(),
+            assignment_number: 0,
             outcome: RunOutcome::Completed {
                 response: huge_answer.clone(),
             },

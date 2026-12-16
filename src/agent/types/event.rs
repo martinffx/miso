@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use super::{
     Accumulation, AssistantTurn, CallSettings, CallUsage, Item, ItemId, LiveChange, LiveState,
-    RawSession, ReasoningItem, ReasoningItemStatus, ResponseItem, RestoredUserTurn, RunOutcome,
-    Session, SessionKind, SessionUsage, SettleError, Text, Turn, TurnHeader, TurnId,
+    OpenError, RawSession, ReasoningItem, ReasoningItemStatus, ResponseItem, RestoredUserTurn,
+    RunOutcome, Session, SessionKind, SessionUsage, SettleError, Text, Turn, TurnHeader, TurnId,
 };
 use crate::agent::shell_permissions::ShellRules;
 use crate::agent::todo::TodoItem;
@@ -93,6 +93,8 @@ pub(crate) enum SessionField {
     Restorations(imbl::Vector<RestoredUserTurn>),
     /// Delegated only, and forward-only.
     DelegationOutcome(RunOutcome),
+    /// Delegated only: opens the next Assignment from the Session's usage at this point.
+    AssignmentOpened,
     /// Where the Session now runs: replaces the origin `Created` logged, as when a resumed
     /// Session's Launch Directory no longer exists. A Session holds no origin, so folding it
     /// changes nothing in memory; the log's readers report the latest one.
@@ -159,6 +161,8 @@ pub enum ApplyError {
     NotRoot,
     #[error(transparent)]
     Settle(#[from] SettleError),
+    #[error(transparent)]
+    Open(#[from] OpenError),
     #[error("the event would break a session rule: {0}")]
     Invalid(#[from] super::SessionValidationError),
 }
@@ -630,6 +634,9 @@ impl Session {
             },
             SessionField::DelegationOutcome(outcome) => {
                 super::session_deciders::settle_kind(&mut next.kind, outcome.clone())?;
+            }
+            SessionField::AssignmentOpened => {
+                super::session_deciders::open_kind(&mut next.kind, next.usage)?;
             }
             SessionField::Origin(_) => {}
         }

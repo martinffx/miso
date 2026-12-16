@@ -9,11 +9,15 @@ A startup-loaded name, description, prompt, optional identity color, and setting
 _Avoid_: Session, live configuration.
 
 **Subagent**:
-A child Session launched by a Delegating Session to run one assignment, with inspectable history. It finishes with a Delegated Result, can be stopped, and cannot delegate.
+A lasting child Session of a Delegating Session, with inspectable history. It is running or idle, and works through Assignments one at a time. It can be stopped, and cannot delegate.
 _Avoid_: Subagent Run, Parent Session, background shell task.
 
+**Assignment**:
+One piece of a Subagent's work, opened by a start, or by a message or User Shell Call to an idle Subagent, and ending in one Delegated Result. Assignments are numbered from 0. A message or User Shell Call to a running Subagent joins the open Assignment.
+_Avoid_: Task, run, job.
+
 **Delegated Result**:
-The outcome of a Subagent's assignment delivered to its Delegating Session: completed, failed, cancelled or interrupted, with any response text.
+The outcome of one Assignment delivered to its Delegating Session: completed, failed, cancelled or interrupted, with any response text. A Subagent returns one per Assignment, so it can return many, and each adds only its own Assignment's usage to the Delegating Session's.
 _Avoid_: Child output, subagent reply.
 
 **Delegating Session**:
@@ -323,7 +327,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 ## Operational Rules
 
 - Subagents inherit a launch-time settings snapshot and constrained tools, with fresh context and an assignment from the Delegating Session. They share tool admission with the root but cannot delegate or use the interactive `question` tool. The exception is shell Permission Rules: a Subagent reads its Delegating Session's Session Rules live, so a rule added or removed applies to its next Shell Call.
-- A child's Session Log is written before the Delegating Session receives its receipt, so a root never holds a child id with no stored Session behind it. Child identity deduplicates delivery of a Delegated Result Turn into the Delegating Session; attribution remains distinct from human Steering and System Context.
+- A child's Session Log is written before the Delegating Session receives its receipt, so a root never holds a child id with no stored Session behind it. A Subagent's identity and Assignment number deduplicate delivery of a Delegated Result Turn into the Delegating Session; attribution remains distinct from human Steering and System Context.
 - Completion means normal execution termination, not assignment success. Failure, cancellation, and interruption retain incomplete response text when available.
 - Completed and failed Subagents wake an idle root or enter at its next safe call boundary. Cancellation suppresses automatic continuation, including queued results, until explicit user input. Pre-acceptance failures retain pending delivery without automatic retry loops.
 - Recovery reconciles child results and marks unfinished children interrupted, and never resumes their execution. `/clear` (New Session) and shutdown drain outgoing children; late outcomes retain their original Delegating Session.
