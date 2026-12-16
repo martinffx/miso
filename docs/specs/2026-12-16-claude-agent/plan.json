@@ -1,0 +1,552 @@
+{
+  "feature": "claude-agent",
+  "spec": "docs/specs/2026-12-16-claude-agent/design.md",
+  "goal": "Use a Claude plan in Miso by running the user's own claude for model calls, while Miso keeps its loop, tools and permissions",
+  "preserved_behavior": [
+    "OpenAI and OpenRouter requests are unchanged on the wire",
+    "No tool runs without Miso's permission checks",
+    "The Session is the only source of truth; closing any claude process loses nothing",
+    "Existing configs, Session Logs and the default model keep working",
+    "Auto Approval reviews never affect the Session under review",
+    "The Provider Picker starts no process and uses no network"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Prove the protocol",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Prove the protocol on a real login",
+          "depends_on": [],
+          "inputs": [
+            "docs/specs/2026-12-16-claude-agent/design.md, 'First step: spike'",
+            "anthropics/claude-agent-sdk-python (MIT): _internal/query.py, sdk_mcp_bridge.py, transport/subprocess_cli.py",
+            "anomalyco/opencode (MIT): packages/core/src/plugin/provider/claude-agent and its test recordings"
+          ],
+          "description": "GATE: every other task waits for this one. Ask the maintainer before running it, since it uses plan allowance. Use a throwaway script outside the repo, run as the Daemon would run claude: detached, from /, with no terminal. If any gate check fails, stop and return to spec-brainstorm. Also record: two calls in one reply matched by _meta claudecode/toolUseId; text starting with / or @ arriving unchanged; visible reasoning; a 50 KB tool result; start-up time against the 30-second review limit; the exact flags; the minimum version. Update design.md only if a recorded result contradicts it.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "docs/specs/2026-12-16-claude-agent/spike.md"
+            ],
+            "modify": [],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Gate: a tool call waits 15 minutes, then completes",
+              "Gate: the plan login is used with Claude Code's prompt and with only Miso's (a subscription is reported, API key source is none)",
+              "Gate: after a replay, Claude repeats a marker found only in an old tool result",
+              "Gate: text sent while tools wait is answered in the same reply",
+              "Gate: claude exits when its parent is killed while a tool call waits"
+            ],
+            "acceptance": [
+              "spike.md records pass or fail for each gate check and a result for each recorded item",
+              "No account, path or token data is committed"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "The crate",
+      "tasks": [
+        {
+          "id": "T2",
+          "name": "Parse Claude Code's messages",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Flags, versions and recordings from docs/specs/2026-12-16-claude-agent/spike.md",
+            "opencode's MIT-licensed recordings under packages/core/test/plugin/provider/claude-agent/fixtures/recordings"
+          ],
+          "description": "Add the Cargo workspace and the unpublished crate claude-agent, which knows nothing about Miso. Parse each output line once into typed messages: initialised, stream event, turn result, control request, control response, unknown. Make fmt, clippy and test cover the whole workspace, and give the crate its own release-plz package entry with release = false, because the shared tag name would clash. Keep the licence notices of ported code and fixtures.",
+          "files": {
+            "reuse": [
+              "scripts/check-file-size.sh"
+            ],
+            "create": [
+              "crates/claude-agent/Cargo.toml",
+              "crates/claude-agent/LICENSE-THIRD-PARTY",
+              "crates/claude-agent/src/lib.rs",
+              "crates/claude-agent/src/wire.rs",
+              "crates/claude-agent/tests/fixtures/"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "Makefile",
+              "release-plz.toml"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "claude-agent crate",
+              "requirement": "US-1, US-2: talk to the installed claude without Node or a third-party port",
+              "consumers": [
+                "src/provider/claude_agent.rs"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Every fixture line parses",
+              "Unknown message types are kept as unknown",
+              "A malformed line is an error"
+            ],
+            "acceptance": [
+              "make lint and make test pass and run the crate's tests",
+              "Fixtures hold no personal data"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Run one conversation",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "Launch flags, environment and minimum version from docs/specs/2026-12-16-claude-agent/spike.md"
+          ],
+          "description": "ClaudeProcess starts claude from an executable name, environment and directory, resolving it on that environment's PATH. It performs the handshake with a timeout, checks version and login, sends user text exactly as written, reads messages, reports an early exit, and kills the process group on drop. Prompts go over stdin. CLAUDECODE, CLAUDE_CODE_SIMPLE and MCP_TOOL_TIMEOUT are removed; the client label is left alone.",
+          "files": {
+            "reuse": [
+              "src/agent/tools/shell.rs (process-wrap and env_clear pattern)"
+            ],
+            "create": [
+              "crates/claude-agent/src/process.rs"
+            ],
+            "modify": [
+              "crates/claude-agent/src/lib.rs",
+              "crates/claude-agent/Cargo.toml"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ClaudeProcess",
+              "requirement": "US-1, US-4, US-5: one running conversation that stops cleanly and explains setup problems",
+              "consumers": [
+                "ClaudeAgentProvider"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Handshake succeeds and times out",
+              "Too old and logged out give distinct errors",
+              "Early exit is reported",
+              "A very long line is read whole",
+              "No prompt text appears in process arguments",
+              "The three variables are removed and ANTHROPIC_API_KEY is kept",
+              "Dropping it kills the child process"
+            ],
+            "acceptance": [
+              "make lint and make test pass",
+              "No test needs a real claude login"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Hand tool calls to the caller",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "Tool call id field confirmed in docs/specs/2026-12-16-claude-agent/spike.md"
+          ],
+          "description": "Answer the MCP initialize, tools/list and tools/call messages that arrive on the control channel. Hold each call until the caller gives its result, whichever comes first. The caller supplies the server name. Unknown control requests get an error reply.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/claude-agent/src/tools.rs"
+            ],
+            "modify": [
+              "crates/claude-agent/src/lib.rs",
+              "crates/claude-agent/src/process.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Result before call",
+              "Call before result",
+              "Two calls in one reply each get their own result",
+              "Text queued before the last result is sent first",
+              "Unknown tool",
+              "Unknown control request"
+            ],
+            "acceptance": [
+              "make lint and make test pass",
+              "A held call has no timeout in the crate"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "The provider",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Tell providers where a call comes from and when a Session ends",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "src/agent/agent_loop/root_close.rs: a root parked on an approval can close",
+            "src/project/context.rs: ProjectContext holds the Client Environment",
+            "LiveSession's store origin holds the Workspace Root"
+          ],
+          "description": "stream takes a CallScope (session_id, workspace_root, env, purpose) in place of session_id. Add end_session(id), which does nothing by default and is forwarded by ActiveProvider and the Arc impl; the loop calls it on exit and on /clear, for roots and subagents. The environment comes from the Session's ProjectContext through LoopConfig. Reviews keep the root's session_id, which OpenAI sends as a header, and pass purpose Review. Test fakes change signature only.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/provider/trait_def.rs",
+              "src/provider/types.rs",
+              "src/provider/factory.rs",
+              "src/provider/openai.rs",
+              "src/provider/openrouter.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/provider_call.rs",
+              "src/agent/agent_loop/review_outcomes.rs",
+              "src/agent/auto_approval/reviews.rs",
+              "src/agent/subagents.rs",
+              "src/agent/agent_loop/harness.rs",
+              "Every file that builds LoopConfig or has an 'impl Provider for' test fake (about 40 fakes; find both with grep)"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "CallScope",
+              "requirement": "US-1: claude runs in the Session's directory with its environment",
+              "consumers": [
+                "ClaudeAgentProvider"
+              ]
+            },
+            {
+              "name": "CallPurpose",
+              "requirement": "US-6: a review must not touch the root's process",
+              "consumers": [
+                "ClaudeAgentProvider"
+              ]
+            },
+            {
+              "name": "Provider::end_session",
+              "requirement": "US-2, US-6: a waiting process must not outlive its Session",
+              "consumers": [
+                "ClaudeAgentProvider"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/agent_loop.rs",
+              "gains": "Calls end_session and passes the scope",
+              "why_here": "Only the loop sees exit and /clear. The file is at 990 of 1000 lines, so the scope is built in provider_call.rs and the file must stay within the limit"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "A chat call carries the Session's root, environment and purpose Conversation",
+              "A review carries purpose Review",
+              "end_session is called on loop exit, /clear and a finished subagent"
+            ],
+            "acceptance": [
+              "make lint and make test pass",
+              "Existing OpenAI and OpenRouter request tests pass unchanged"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Turn Claude's stream into ProviderEvents",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "Event mapping table in docs/specs/2026-12-16-claude-agent/design.md"
+          ],
+          "description": "Pure mapping from the crate's typed messages to ProviderEvent. Creates the provider module and adds the crate as a dependency. Items are public so they are not dead code before T8.",
+          "files": {
+            "reuse": [
+              "src/provider/types.rs"
+            ],
+            "create": [
+              "src/provider/claude_agent.rs",
+              "src/provider/claude_agent/events.rs"
+            ],
+            "modify": [
+              "src/provider.rs",
+              "Cargo.toml",
+              "Cargo.lock"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Text",
+              "Reasoning without encrypted content",
+              "Tool call with the server prefix removed",
+              "Usage: input includes cache reads and writes, billed is None",
+              "Usage limit and login errors keep Claude Code's message",
+              "Length stop"
+            ],
+            "acceptance": [
+              "make lint and make test pass",
+              "Tests run on the crate's fixtures"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Match and replay history",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "src/agent/projection.rs: what consecutive calls of one Session really project",
+            "src/agent/agent_loop/turn_settle.rs: a queued User Turn interrupts the turn, so results and new text arrive together"
+          ],
+          "description": "Pure functions that compare what a process has seen with a PromptProjection and return Answer (results, then optional text), Send (text) or Rebuild, plus the replay text. Rules: drop Reasoning and join neighbouring assistant text; match calls by id and name; compare arguments as JSON, treating none as {}; pass calls Claude did not make (@file, skills, !cmd) as tagged text; treat delegated results as user text; include the runtime checklist with each replay and each new user message; when unsure, rebuild.",
+          "files": {
+            "reuse": [
+              "src/agent/projection.rs (PromptProjection, PromptTurn, prompt_turns_with_limits)"
+            ],
+            "create": [
+              "src/provider/claude_agent/history.rs"
+            ],
+            "modify": [
+              "src/provider/claude_agent.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "History match and replay",
+              "requirement": "US-2, US-3: continue a live process, or show Claude turns it has not seen",
+              "consumers": [
+                "ClaudeAgentProvider"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Each rule, on projections of real Sessions",
+              "Steering while tools ran",
+              "@file, a skill and !cmd, each while idle and while waiting",
+              "A cancelled call means rebuild",
+              "Turns made on another provider mean rebuild",
+              "Content that contains the replay markers stays content"
+            ],
+            "acceptance": [
+              "make lint and make test pass",
+              "No test input is a hand-built list of PromptTurns"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Hold a conversation through claude",
+          "depends_on": [
+            "T4",
+            "T5",
+            "T7"
+          ],
+          "inputs": [
+            "Isolation flags from docs/specs/2026-12-16-claude-agent/spike.md",
+            "State table in docs/specs/2026-12-16-claude-agent/design.md"
+          ],
+          "description": "ClaudeAgentProvider keeps one process per Session and answers, sends or rebuilds. A changed model, effort, directory, environment, system prompt or tool list means a rebuild. Claude Code's tools, settings, hooks, skills, CLAUDE.md, memory, other MCP servers, auto-compaction and saved transcripts stay off. The ADR and glossary terms land here because this code departs from ADR-0010.",
+          "files": {
+            "reuse": [
+              "crates/claude-agent/src/process.rs",
+              "src/agent/agent_loop/tests/integration/common.rs"
+            ],
+            "create": [
+              "src/provider/claude_agent/tests.rs",
+              "docs/adr/0018-claude-process-as-a-cache.md"
+            ],
+            "modify": [
+              "src/provider/claude_agent.rs",
+              "docs/adr/0010-stateless-provider-calls.md",
+              "src/provider/CONTEXT.md",
+              ".agent/skills/miso-development/references/anti-patterns.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ClaudeAgentProvider",
+              "requirement": "US-1, US-2, US-3: Claude models behind trait Provider",
+              "consumers": [
+                "ActiveProvider (T10)"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Answer, answer with text, send and rebuild, against a scripted fake claude",
+              "Mode, model and effort changes rebuild",
+              "Two Sessions at once do not mix",
+              "Missing claude gives the install hint",
+              "Agent loop: tool call, approval, result, continued reply, with no rebuild for the second call"
+            ],
+            "acceptance": [
+              "make lint and make test pass",
+              "ADR-0018 states that the Session stays the only source of truth",
+              "CONTEXT.md defines Claude Process and History Replay without implementation detail"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Cancel, reviews and clean-up",
+          "depends_on": [
+            "T8"
+          ],
+          "inputs": [
+            "src/agent/agent_loop/provider_call.rs: the stream is dropped both on cancel and after Done"
+          ],
+          "description": "A stream dropped before Done kills the process; one dropped after Done does not. Reviews use a throwaway process. A process closes on end_session and after 5 idle minutes, never while it waits on tools.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/provider/claude_agent.rs",
+              "src/provider/claude_agent/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Cancel mid-reply, then the next message replays",
+              "Cancel while tools wait, then the next message replays",
+              "A review beside a live Session leaves its process alone",
+              "end_session closes a waiting process",
+              "Idle close, then the next message replays"
+            ],
+            "acceptance": [
+              "make lint and make test pass",
+              "No claude process outlives its Session in any test"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Make it usable",
+      "tasks": [
+        {
+          "id": "T10",
+          "name": "Choose claude-agent and set its prompt",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "src/provider/factory.rs: ProviderPool builds from Config::default(), so settings must be passed in"
+          ],
+          "description": "Add the claude-agent ProviderKind and every match arm it forces: aliases opus, sonnet, haiku and fable, picker status and label, provider construction, no price or window, and a logout hint naming 'claude auth logout'. Picker status looks for claude on the Daemon's PATH as a best guess and must not block choosing it. Add the claude_code_prompt config key, default true, also used when the pool builds the provider. It is not in /config.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/config.rs",
+              "src/config/tests.rs",
+              "src/auth.rs",
+              "src/auth/tests.rs",
+              "src/provider/factory.rs",
+              "src/provider/claude_agent.rs",
+              "src/provider/claude_agent/tests.rs",
+              "src/model_catalog.rs",
+              "src/daemon/host.rs",
+              "src/main.rs",
+              "src/ui/realm/slash/catalog.rs",
+              "src/agent/agent_loop/active_choice.rs",
+              "src/provider/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/config.rs",
+              "gains": "One provider kind, four aliases and one key",
+              "why_here": "It already owns provider kinds, model lists and config keys. It is at 933 of 1000 lines and must stay within the limit"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Model ID round trip",
+              "claude missing and present on an injected PATH",
+              "Logout hint",
+              "Usage has unknown cost",
+              "claude_code_prompt default and false, also through the pool",
+              "The 'running in Miso' line is always sent"
+            ],
+            "acceptance": [
+              "make lint and make test pass",
+              "The default model is unchanged",
+              "The Provider Picker starts no process"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Check by hand and document",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "User stories in docs/specs/2026-12-16-claude-agent/design.md"
+          ],
+          "description": "Run US-1 to US-7 on a real login with the maintainer's go-ahead, then document setup, claude_code_prompt, and that an exported ANTHROPIC_API_KEY takes priority over the plan and is billed per token.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "README.md",
+              "docs/usage.md",
+              "AGENTS.md",
+              ".agent/skills/miso-development/references/providers-and-auth.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "By hand: 15-minute approval, cancel, steering, provider switch, subagent, Auto Approval review, /restart"
+            ],
+            "acceptance": [
+              "Every user story is recorded as passed, or filed in bd",
+              "make lint and make test pass"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
