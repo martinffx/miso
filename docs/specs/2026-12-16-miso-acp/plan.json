@@ -11,7 +11,7 @@
   "phases": [
     {
       "id": "P1",
-      "name": "Prove the SDK",
+      "name": "PR 1: Prove the SDK",
       "tasks": [
         {
           "id": "T1",
@@ -21,7 +21,7 @@
             "design.md > Open Questions",
             "Corrections approved with the plan draft (listed in the description)"
           ],
-          "description": "Add agent-client-protocol pinned to =5.9.0 with the stdio feature. With a throwaway agent, answer the four open questions: (1) a v1 agent runs over Channel::duplex() and over stdio; (2) an outstanding request_permission can be cancelled from the agent side; (3) updates sent before the session/load response arrive before it; (4) Zed shows a form attached to a session/new that is still unanswered (the user checks this by hand). Record the answers in design.md and remove the throwaway code. In the same edit, write these approved corrections into design.md: the trust question is asked on a temporary new Session before the stored one is first opened; the prompt endings of T11; own user items are matched by the request_id on their log line and echo is decided per item; a restoration is acknowledged only when every item in it is ours; a lost Session with no turns is not reopened under a new id; a queued prompt still runs after Stop; src/acp/prompt.rs is added. GATE: if Zed does not show the form in (4), stop and return to spec-brainstorm, because the trust step needs a redesign.",
+          "description": "Add agent-client-protocol pinned to =5.9.0 with the stdio feature. With a throwaway agent, answer the four open questions: (1) a v1 agent runs over Channel::duplex() and over stdio; (2) an outstanding request_permission can be cancelled from the agent side; (3) updates sent before the session/load response arrive before it; (4) Zed shows a form attached to a session/new that is still unanswered (the user checks this by hand). Record the answers in design.md and remove the throwaway code. In the same edit, write these approved corrections into design.md: the trust question is asked on a temporary new Session before the stored one is first opened; the prompt endings of T11; own user items are matched by the request_id on their log line and echo is decided per item; a restoration is acknowledged only when every item in it is ours; a lost Session with no turns is not reopened under a new id; a queued prompt still runs after Stop; src/acp/prompt.rs is added. No answer blocks the other tasks: if Zed does not show the form in (4), T18 builds the fallback in design.md > Trust step.",
           "files": {
             "reuse": [],
             "create": [],
@@ -50,7 +50,7 @@
     },
     {
       "id": "P2",
-      "name": "Daemon and Client groundwork",
+      "name": "PR 1: Daemon and Client groundwork",
       "tasks": [
         {
           "id": "T2",
@@ -265,7 +265,7 @@
     },
     {
       "id": "P3",
-      "name": "Session to ACP updates (pure)",
+      "name": "PR 1: Session to ACP updates (pure)",
       "tasks": [
         {
           "id": "T6",
@@ -365,7 +365,7 @@
     },
     {
       "id": "P4",
-      "name": "A working thread",
+      "name": "PR 1: A working thread",
       "tasks": [
         {
           "id": "T8",
@@ -444,7 +444,7 @@
             "Replica (src/agent/replica.rs)",
             "The TUI's follower, for behaviour only (src/ui/store/agent/remote.rs and remote/children.rs)"
           ],
-          "description": "session/new opens and attaches a new Session on a connection of its own and returns its id. The thread folds updates into one Replica for the root and one per Subagent, seeded from the Snapshot's children and from ChildStarted, and ended by ChildEnded. Root changes go through the comparison to the editor, whichever Client caused them. Blocking Client calls run off the async threads. A Daemon that cannot start gives an error naming miso auth and the log path. Editor MCP servers are ignored with a warning. Tests use an SDK client over Channel::duplex() and a scripted Daemon on a temporary Unix socket; no connection trait is added.",
+          "description": "session/new opens and attaches a new Session on a connection of its own and returns its id. The thread folds updates into one Replica for the root and one per Subagent, seeded from the Snapshot's children and from ChildStarted, and ended by ChildEnded. Root changes go through the comparison to the editor, whichever Client caused them. Blocking Client calls run off the async threads. A Daemon that cannot start gives an error naming miso auth and the log path. Editor MCP servers are ignored with a warning. Until T19 lands, a lag, a closed feed, an update that does not fold or a lost Daemon fails the thread and any running prompt with a clear error, so nothing hangs or shows stale text. Tests use an SDK client over Channel::duplex() and a scripted Daemon on a temporary Unix socket; no connection trait is added.",
           "files": {
             "reuse": [
               "src/client.rs",
@@ -477,7 +477,8 @@
               "two threads stay separate",
               "a turn from another Client streams in",
               "a Subagent's Replica follows its lines and ends",
-              "the Daemon cannot start"
+              "the Daemon cannot start",
+              "Lagged, Closed and a lost Daemon each fail the thread with an error"
             ],
             "acceptance": [
               "cargo test --locked --lib acp passes",
@@ -691,7 +692,7 @@
     },
     {
       "id": "P5",
-      "name": "Asking the user",
+      "name": "PR 1: Asking the user",
       "tasks": [
         {
           "id": "T14",
@@ -790,10 +791,52 @@
           }
         },
         {
+          "id": "T22",
+          "name": "Accept PR 1 in Zed",
+          "depends_on": [
+            "T11",
+            "T12",
+            "T13",
+            "T14",
+            "T15"
+          ],
+          "inputs": [
+            "design.md > Delivery"
+          ],
+          "description": "Run the full gates, then try PR 1 with the user in Zed: a prompt, Stop, loading a Session, a Shell approval and a question. Failures become fixes in the owning module or beads. PR 2 starts after this.",
+          "files": {
+            "reuse": [
+              "tests/daemon/acp.rs"
+            ],
+            "create": [],
+            "modify": [],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "By hand in Zed: prompt, Stop, load, approval, question"
+            ],
+            "acceptance": [
+              "make lint passes",
+              "make test passes",
+              "Each check is confirmed, or its failure is reported"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "PR 2: Options, Subagents, trust and recovery",
+      "tasks": [
+        {
           "id": "T16",
           "name": "Offer model, mode, Yolo Mode and Auto Approval",
           "depends_on": [
-            "T10"
+            "T10",
+            "T22"
           ],
           "inputs": [
             "design.md > Models and US-5",
@@ -842,18 +885,13 @@
               "cargo test --locked --lib acp passes"
             ]
           }
-        }
-      ]
-    },
-    {
-      "id": "P6",
-      "name": "Subagents, trust and recovery",
-      "tasks": [
+        },
         {
           "id": "T17",
           "name": "Show Subagents as child threads",
           "depends_on": [
-            "T14"
+            "T14",
+            "T22"
           ],
           "inputs": [
             "design.md > Subagents and US-7",
@@ -903,16 +941,18 @@
           "name": "Ask for Directory Trust once",
           "depends_on": [
             "T12",
-            "T15"
+            "T15",
+            "T22"
           ],
           "inputs": [
             "design.md > Trust step as corrected in T1",
             "TrustStanding and home_of (src/config/trust.rs)",
             "Catalogs.sandbox (src/protocol/message.rs)",
             "open joins a live root (src/daemon/sessions.rs)",
-            "Fixture::with_sandbox (src/daemon/test_support.rs)"
+            "Fixture::with_sandbox (src/daemon/test_support.rs)",
+            "Spike answer 4 in design.md: form or fallback"
           ],
-          "description": "When the Sandbox is active and the folder is Undecided, open and attach a new Session and ask with a form attached to the editor's request. On an answer send SetSetting(ProjectTrust) and wait until the Live Config shows it. Then, on the same connection, open the Session the editor asked for: a fresh one for new after Trust, or the stored one for the first time for load and resume. Don't trust and a dismissal keep the new Session for session/new. A dismissal or no form support saves nothing and continues untrusted. A failed save continues untrusted and says so. If the stored Session was already live or has another Workspace Root, say that the answer applies when it next starts. HOME and its ancestors are never asked about.",
+          "description": "When the Sandbox is active and the folder is Undecided, open and attach a new Session and ask with a form attached to the editor's request. On an answer send SetSetting(ProjectTrust) and wait until the Live Config shows it. Then, on the same connection, open the Session the editor asked for: a fresh one for new after Trust, or the stored one for the first time for load and resume. Don't trust and a dismissal keep the new Session for session/new. A dismissal or no form support saves nothing and continues untrusted. A failed save continues untrusted and says so. If the stored Session was already live or has another Workspace Root, say that the answer applies when it next starts. HOME and its ancestors are never asked about. FALLBACK, only if T1 found that Zed does not show the form: build none of the asking above. An undecided folder with an active Sandbox opens untrusted and the thread says to run /trust in the miso TUI and then start a new thread.",
           "files": {
             "reuse": [
               "src/config/trust.rs",
@@ -942,7 +982,8 @@
               "dismissed saves nothing",
               "save failed",
               "real server: a Session resumed after the answer is trusted",
-              "already live Session gives the notice"
+              "already live Session gives the notice",
+              "Fallback only: the message appears for an undecided folder and nothing is saved"
             ],
             "acceptance": [
               "cargo test --locked --lib acp passes",
@@ -955,7 +996,8 @@
           "name": "Recover from lag and a lost Daemon",
           "depends_on": [
             "T11",
-            "T12"
+            "T12",
+            "T22"
           ],
           "inputs": [
             "design.md > Failures",
@@ -1000,7 +1042,7 @@
     },
     {
       "id": "P7",
-      "name": "Docs and acceptance",
+      "name": "PR 2: Docs and acceptance",
       "tasks": [
         {
           "id": "T20",

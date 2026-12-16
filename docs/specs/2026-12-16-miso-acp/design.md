@@ -167,6 +167,8 @@ It runs only when the Sandbox is active and the folder is `Undecided`:
 
 If the save fails, the thread continues untrusted and says so. A reopened Session that another Client already holds live keeps its old sandbox until it next starts.
 
+**Fallback.** If Zed does not show a form attached to an unanswered request (Open Questions, 4), none of the steps above are built. An undecided folder opens untrusted, and the thread says to run `/trust` in the miso TUI and then start a new thread.
+
 ### Failures
 
 - **Daemon lost:** reconnect once, as the TUI does, and compare against the new Snapshot. A running prompt fails with an error, and nothing is resent. If the reconnect fails, the thread's later calls fail.
@@ -189,6 +191,15 @@ No change to the Session Log or `miso.toml`. The record of what was sent lives i
 - Without `close`, each opened thread keeps its Daemon connection and live root until the editor exits.
 - A model or mode picked in the editor applies to that Session only and is not saved as the default.
 - **Rejected:** translating each event, which needs separate paths for replay and catching up; and serving ACP inside the Daemon, which ADR-0015 already decided against.
+
+## Delivery
+
+Two PRs:
+
+1. **Core thread:** prompts, Stop, list, load and resume, Shell approvals and questions. It is tried by hand in Zed before it merges.
+2. **The rest:** model, mode, Yolo Mode and Auto Approval options, Subagents as child threads, the trust question, recovery and the docs.
+
+Until the second PR, a Subagent's approval is answered in the TUI, an undecided folder stays untrusted without a question, a lost Daemon or a lag fails the thread with an error, and `miso acp` is undocumented.
 
 ## Documentation to change during implementation
 
@@ -213,4 +224,4 @@ These come from documentation and source, and have not been tried here:
 1. A v1 agent runs over `Channel::duplex()` and over stdio.
 2. An outstanding `request_permission` can be cancelled from the agent side. If not, US-2's late answer is still ignored, but the prompt stays on screen.
 3. Updates sent before the `session/load` response arrive before it.
-4. Zed shows a form attached to a `session/new` that has not been answered yet.
+4. Zed shows a form attached to a `session/new` that has not been answered yet. If not, the Trust step uses its fallback; no other work waits for this.
