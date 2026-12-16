@@ -5,14 +5,13 @@ use crate::ui::component::Memo;
 use crate::ui::realm::agents::agent_rows;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{AgentState, ChildrenSlice, child, children_slice};
-use crate::ui::store::turn::SessionTurnMemo;
+use crate::ui::store::turn::{CurrentRun, SessionTurnMemo};
 use crate::ui::store::ui::{inspected, terminal_size, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::agent_header::OutcomeKind;
 use crate::ui::views::thinking_indicator::TurnProgress;
 use crate::ui::views::{AgentRow, AgentRowsProps, AgentRowsView};
 use chrono::{DateTime, Utc};
-use std::collections::HashMap;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -30,24 +29,21 @@ fn build_rows(
     state: &AgentState,
     viewed: Option<Uuid>,
     now: DateTime<Utc>,
-    turns: &mut HashMap<Uuid, SessionTurnMemo>,
 ) -> imbl::Vector<AgentRow> {
-    let rows: imbl::Vector<AgentRow> = agent_rows(state, viewed)
+    agent_rows(state, viewed)
         .into_iter()
         .filter_map(|id| {
             let view = child(state, id)?;
             let session = view.session();
-            let current = turns.entry(id).or_default().of(session).current;
             Some(AgentRow {
                 id,
                 session: session.clone(),
                 outcome: view.outcome().map(OutcomeKind::from),
-                progress: current.map(|run| TurnProgress::of(now, session, run)),
+                progress: CurrentRun::of(session.turns())
+                    .map(|run| TurnProgress::of(now, session, run)),
             })
         })
-        .collect();
-    turns.retain(|id, _| rows.iter().any(|row| row.id == *id));
-    rows
+        .collect()
 }
 
 /// What the rows depend on: the children, the Viewed Agent and the clock in Unix seconds.
@@ -64,8 +60,6 @@ pub(crate) struct AgentRows {
     rows: Memo<RowsKey, imbl::Vector<AgentRow>>,
     /// Main's turn scan, shared with the Activity Row, so figures cost a scan only when turns move.
     main_turn: Shared<SessionTurnMemo>,
-    /// Each listed child's turn scan.
-    child_turns: HashMap<Uuid, SessionTurnMemo>,
 }
 
 impl AgentRows {
@@ -80,7 +74,6 @@ impl AgentRows {
             view: AgentRowsView::default(),
             rows: Memo::new(),
             main_turn,
-            child_turns: HashMap::new(),
         }
     }
 
@@ -104,11 +97,10 @@ impl AgentRows {
         let now = DateTime::from_timestamp(now.timestamp(), 0).unwrap_or(now);
         let agent = self.agent.borrow();
         let state = agent.state();
-        let child_turns = &mut self.child_turns;
         let rows = self
             .rows
             .get(((children_slice(state), viewed), now_secs), |_| {
-                build_rows(state, viewed, now, child_turns)
+                build_rows(state, viewed, now)
             })
             .clone();
         // Main's figures, only where its row is drawn. Its turn scan is memoized by its turns.

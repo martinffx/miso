@@ -14,3 +14,36 @@ Decisions spec-loop took in the human's place. Review each in the PR.
   asks for the same order here. The half cap is the bug `miso-bcxj` reports. The assertion first checked the
   Mode Line, and changed only when the rows moved below it.
 - **Source:** Loop batch 1
+
+## PR 1 review: which non-blocking findings to fix
+
+- **Answer:** Fixed: the per-child turn memo is removed; `fit()` loses its zero-room branch; `one_line` and the
+  outcome label and style each live in one place; a test pins how far PgUp moves; the docs say Down opens the
+  first child; the UI glossary defines Current Run; the `Held` comment says what a width change does.
+- **Why:** Each deletes code, restores lost coverage or corrects a doc, with no change in behaviour.
+- **Source:** Finish follow-up pass (PR 1)
+
+## `src/ui/views/agent_rows.rs`: a finished child's rendered transcript stays cached while it is viewed
+
+- **Answer:** Left.
+- **Why:** At most one is held, it goes when the user leaves the view, and once Subagents last a viewed one can
+  run again and reuse it.
+- **Source:** Finish follow-up pass (PR 1)
+
+## `src/ui/views/agent_rows.rs`: `a_row_truncates_to_the_width` overlaps a test of `fit()`
+
+- **Answer:** Left; the test stays.
+- **Why:** It is the only test of a rebuild when only the width changes, and of a running child at 1 to 5 columns.
+- **Source:** Finish follow-up pass (PR 1)
+
+## `src/ui/realm/agents.rs`: a held view keeps its row, not its text, when the terminal's width changes
+
+- **Answer:** The code is left; the comment says so.
+- **Why:** Keeping the text would need new scroll state and a new projection interface for a rare case.
+- **Source:** Finish follow-up pass (PR 1)
+
+## Agent List: a fresh run shows `0s`, while the working line hides time under one second
+
+- **Answer:** Left.
+- **Why:** Elapsed time is a column in the list (`design.md` US-3), so it has a value from the start.
+- **Source:** Finish follow-up pass (PR 1)

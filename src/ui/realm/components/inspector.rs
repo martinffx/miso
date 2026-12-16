@@ -50,8 +50,8 @@ impl AgentInspector {
         }
     }
 
-    /// Esc closes, Ctrl-C stops the viewed child, Up and Down step through the Agent Rows: Up from
-    /// the first returns to the root, Down on the last stays.
+    /// Esc closes, Ctrl-C stops the viewed child, Up and Down step through the children in the
+    /// Agent List: Up from the first returns to the root, Down on the last stays.
     pub fn handle_key(&mut self, key: tuirealm::event::KeyEvent) {
         let Some(viewed) = self.ui.borrow().select(inspected) else {
             return;

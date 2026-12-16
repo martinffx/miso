@@ -458,13 +458,13 @@ and `○` the others. Each row has the agent name, its latest activity, then its
 elapsed time and output tokens on the right. On a narrow terminal the activity is cut first.
 The list takes at most a third of the height; the rest collapse into "+N more".
 A prompt on a short terminal takes the rows first. Press
-Down in an empty Composer (with no history recalled) to view the first row, or
+Down in an empty Composer (with no history recalled) to view the first child, or
 open `/agents` to choose any child, including finished ones.
 
 | Keys | Action |
 | --- | --- |
 | Up/Down | Step between rows while viewing |
-| Up from the first row, Esc | Back to the root |
+| Up from the first child, Esc | Back to the root |
 | PageUp/PageDown, Home/End | Scroll the child's transcript; End follows new output again |
 | Enter (in `/agents`) | View the selected child |
 | Ctrl+C (while viewing) | Stop that child |

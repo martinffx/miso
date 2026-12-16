@@ -71,6 +71,10 @@ _Avoid_: Agent Block, task list.
 One line of the Agent List: `●` when the agent is the Viewed Agent, else `○`, then the name in the agent's identity color and the columns. A finished Subagent's row says how it ended in place of its activity.
 _Avoid_: Agent Block, Foreground Agent, task list.
 
+**Current Run**:
+The Turns an agent is working through now, from the User Turn that began them, or from the Assistant Turn when a Delegated Result woke it. Steering joins the run without restarting it. An idle agent has none. Its elapsed time counts from its start; its output tokens are those of its open Assistant Turn.
+_Avoid_: Subagent Run.
+
 **Agent Reference**:
 An exact known `@name` in user-authored text naming an Agent Definition. It does not request a file read or launch a child; `@./name` forces a colliding File Reference.
 _Avoid_: Assignment, UI launch command.
@@ -282,7 +286,7 @@ _Avoid_: Persistent settings screen, Agent control.
 - Once the Agent has disconnected nothing can answer a submission, so `/quit` exits locally. While it is connected, `/quit` exits the UI as soon as the Agent acknowledges it; the parent process then shuts the Agent down.
 
 - The Agent List sits under the Mode Line, after a blank row: `main` first, then one Agent Row per running Subagent; rows that do not fit collapse into "+N more" and keep the Viewed Agent's row shown. Identity colors remain consistent across rows, picker, Viewed Agent and scrollback.
-- Plain Down from an empty unlocked Composer enters the Agent Rows, and highlighting a row views that child. With the Composer empty, Up and Down move between rows, and Up from the first row or Esc returns to the root. Composer History is root-only. `/agents` reaches finished children. Ctrl-C targets the Viewed Agent.
+- Plain Down from an empty unlocked Composer views the first child in the Agent List. Up and Down then step between the children, and Up from the first child or Esc returns to the root. Composer History is root-only. `/agents` reaches finished children. Ctrl-C targets the Viewed Agent.
 - No Composer while viewing a child.
 - A Viewed Agent that is a child opens at its latest output and follows it. PgUp or Home holds the view; End, or scrolling down to the bottom, follows again. Switching to another child follows too.
 - A Subagent that finishes while not viewed leaves the rows; Native Scrollback gets one line with its outcome.

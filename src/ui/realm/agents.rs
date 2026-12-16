@@ -20,7 +20,8 @@ enum Scroll {
     /// The newest rows show, and new output moves the view.
     #[default]
     Following,
-    /// This many rows below the top; new output leaves it in place.
+    /// This many rows below the top; new output leaves it in place. A width change rewraps the rows,
+    /// so the same row can show other text, and a row at or past the new bottom follows again.
     Held(usize),
 }
 
@@ -93,9 +94,9 @@ impl InspectorState {
     }
 }
 
-/// The ids of the Agent Rows, in launch order: every child with no outcome yet, and the Viewed
-/// Agent whatever its state. A child that settled without being viewed has no row. The one list
-/// drawing and navigation agree on.
+/// The children the Agent List shows, in launch order: every child with no outcome yet, and the
+/// Viewed Agent whatever its state. A child that settled without being viewed has no row. The one
+/// list drawing and navigation agree on.
 pub(crate) fn agent_rows(agent: &AgentState, viewed: Option<Uuid>) -> Vec<Uuid> {
     children_in_launch_order(agent)
         .into_iter()
