@@ -206,3 +206,43 @@ async fn a_child_registry_shares_the_sandbox() {
     let shell = child.lookup("shell", &arguments, "build").unwrap();
     assert_eq!(gate_of(shell, arguments).await.unwrap(), None);
 }
+
+/// Yolo Mode on, with the workspace at `root`.
+fn yolo_permissions(root: &Path) -> ShellPermissions {
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        crate::agent::workspace_scope::WorkspaceScope::new(root.to_path_buf()),
+    );
+    let mut session = crate::agent::types::Session::default();
+    crate::agent::types::apply_decider(&mut session, |s| s.set_yolo(true)).unwrap();
+    writer.sync(&session);
+    permissions
+}
+
+#[tokio::test]
+async fn a_yolo_refusal_errors_in_every_sandbox_mode() {
+    let root = tempfile::tempdir().unwrap();
+    for mode in [SandboxMode::On, SandboxMode::Prompt, SandboxMode::Off] {
+        let tool = ShellTool::with_sandbox(
+            root.path().to_path_buf(),
+            "/bin/sh".into(),
+            crate::project::ClientEnv::capture(),
+            &ToolLimits::default(),
+            yolo_permissions(root.path()),
+            sandbox(mode, Availability::Seatbelt, root.path()),
+        );
+        let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
+        let result = tool
+            .execute(json!({"command": "cat /etc/hosts"}), context)
+            .await;
+        match result {
+            Err(ToolError::Failure { code, .. }) => assert_eq!(code, "yolo_refused", "{mode:?}"),
+            other => panic!("{mode:?}: {other:?}"),
+        }
+        assert!(
+            runtime.requests.try_recv().is_err(),
+            "{mode:?} asked the gate"
+        );
+    }
+}

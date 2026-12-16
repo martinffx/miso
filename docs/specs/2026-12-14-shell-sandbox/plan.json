@@ -220,13 +220,13 @@
         },
         {
           "id": "T9",
-          "name": "ADR-0017, glossary and user docs",
+          "name": "ADR-0018, glossary and user docs",
           "depends_on": ["T6", "T7"],
           "inputs": ["design.md Trade-offs and Terminology", "ADR-0001, 0004, 0005, 0016"],
-          "description": "Write docs/adr/0017-os-native-shell-sandbox.md (amends 0001, 0004, 0005; records deny-default, loopback, caches, user-only; names the limits: reachable local services, cache poisoning, launchd/runtime-dir masking). Update Status lines of 0001/0004/0005. Add Sandbox, Sandbox Mode, Unsandboxed Request, Justification to src/agent/CONTEXT.md (Avoid: escalation). Update docs/usage.md, README.md, the startup banner mention, and the ADR index in AGENTS.md.",
+          "description": "Write docs/adr/0018-os-native-shell-sandbox.md (amends 0001, 0004, 0005; records deny-default, loopback, caches, user-only; names the limits: reachable local services, cache poisoning, launchd/runtime-dir masking). Update Status lines of 0001/0004/0005. Add Sandbox, Sandbox Mode, Unsandboxed Request, Justification to src/agent/CONTEXT.md (Avoid: escalation). Update docs/usage.md, README.md, the startup banner mention, and the ADR index in AGENTS.md.",
           "files": {
             "reuse": [],
-            "create": ["docs/adr/0017-os-native-shell-sandbox.md"],
+            "create": ["docs/adr/0018-os-native-shell-sandbox.md"],
             "modify": ["docs/adr/0001-approved-unsandboxed-shell-execution.md", "docs/adr/0004-shell-permission-rules.md", "docs/adr/0005-workspace-boundary-guard.md", "src/agent/CONTEXT.md", "docs/usage.md", "README.md", "AGENTS.md"],
             "delete": []
           },

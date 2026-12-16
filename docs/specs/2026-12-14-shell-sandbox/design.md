@@ -190,7 +190,7 @@ Test seams:
 
 Terminology (for CONTEXT.md during implementation): **Sandbox**, **Sandbox Mode**, **Unsandboxed Request**, **Justification**. _Avoid_: "escalation" (it means Auto Approval's escalation).
 
-ADR-0017 during implementation: OS-native shell sandbox. It amends:
+ADR-0018 during implementation: OS-native shell sandbox. It amends:
 - ADR-0001: sandboxed by default
 - ADR-0004: rules apply only to gated calls, and never approve an Unsandboxed Request
 - ADR-0005: the guard is skipped for sandboxed calls in `on` mode
