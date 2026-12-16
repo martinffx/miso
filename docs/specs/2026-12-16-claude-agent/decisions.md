@@ -1,0 +1,55 @@
+# Unattended Decisions
+
+## T8: ADR number 0018 is taken
+
+- **Answer:** The ADR is `docs/adr/0019-claude-process-as-a-cache.md`, and the ADR list in `AGENTS.md` names it.
+- **Why:** `docs/adr/0018-os-native-shell-sandbox.md` landed on `main` after the plan was written.
+- **Source:** Start, approved by the maintainer
+
+## T1, T3, T8: Claude Code may run git in an untrusted folder
+
+- **Answer:** The spike records whether `claude` runs git for its prompt and how to turn it off; T3 and T8 apply the result.
+- **Why:** `main` avoids running Miso's own git in an untrusted root while a sandbox is active (ADR-0018).
+- **Source:** Start, approved by the maintainer
+
+## T3, T5, T8: Claude Code's git reads cannot be fully switched off
+
+- **Answer:** Always start `claude` in the Workspace Root, with `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1`, and require version 2.1.340. `CallScope` gets no trust field. ADR-0019 records the remaining reads. Git is made harmless, not switched off.
+- **Why:** A few reads remain, but Claude Code disables hooks, fsmonitor and lazy fetch on them, and a planted hostile repository ran nothing on 2.1.340 or 2.1.350. A neutral directory would make Claude Code report the wrong one and change the agreed launch directory.
+- **Source:** Loop batch 1
+
+## T3: Removing three environment variables is not enough
+
+- **Answer:** Also remove `CLAUDE_CODE_EFFORT_LEVEL` and `CLAUDE_AGENT_SDK_MCP_NO_PREFIX`, and set the five variables in `spike.md`'s launch recipe. `design.md` is updated.
+- **Why:** The first overrides `--effort` and the second drops the `mcp__miso__` prefix; the five set the isolation and the unlimited wait the design asks for.
+- **Source:** Loop batch 1
+
+## T10, T11: `claude_code_prompt = false` is not only Miso's prompt
+
+- **Answer:** Send Miso's prompt as `systemPrompt`, and document that Claude Code still adds an identity line, an environment block and, on a plan login, the account email. `design.md` now says "replaces".
+- **Why:** Seen in the captured request. US-7 asks to drop Claude Code's prompt, which holds.
+- **Source:** Loop batch 1
+
+## T3, T4, T8: Text "exactly as written"
+
+- **Answer:** Always send `client_composed: true`. Queue text before answering calls and accept the note Claude Code wraps around text sent mid-turn.
+- **Why:** The text itself arrives unchanged, and waiting for the turn to end would break "one reply covers both".
+- **Source:** Loop batch 1
+
+## T4, T8, T11: A held call "without a timeout"
+
+- **Answer:** The crate has no timer. If Claude Code gave up on a held call before Miso answers, the provider closes the process and replays. Document the limit.
+- **Why:** Claude Code's documented default is about 28 hours; a replay keeps US-2's "however long I take".
+- **Source:** Loop batch 1
+
+## T2, T3: Detecting a logged-out `claude`
+
+- **Answer:** Logged out means `account.tokenSource` is `none` with no `apiKeySource` in the `initialize` reply. Parse that into a login state once, drop the email, and never log the account or the body of an unknown message.
+- **Why:** The `init` message reports `apiKeySource: none` both for a plan login and when logged out.
+- **Source:** Loop batch 1
+
+## T3, T8, T11: Gaps in the launch recipe
+
+- **Answer:** A handshake without `claude_code_version`, or an exit on an unknown flag, counts as too old. The full text of any tool description over 4,096 characters also goes in Miso's prompt. Document that administrator-managed Claude settings still apply.
+- **Why:** Claude Code cuts longer descriptions, and `spawn_agent` lists every agent with no limit (`src/agent/tools/subagent.rs`).
+- **Source:** Loop batch 1
