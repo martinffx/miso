@@ -766,8 +766,10 @@ fn a_stopped_child_replays_a_settled_reply_instead_of_refusing() {
         reason: crate::agent::types::event::Rejection::TurnMoved,
     };
     replies.lock().unwrap().insert(request_id, original.clone());
-    let active = HashMap::from([(id, active_child(commands, false, replies))]);
-    let terminal = HashMap::new();
+    let states = HashMap::from([(
+        id,
+        SubagentState::Running(active_child(commands, false, replies)),
+    )]);
     let (reply, mut receiver) = ReplySender::channel();
     let command = Command::Request {
         request_id,
@@ -776,7 +778,7 @@ fn a_stopped_child_replays_a_settled_reply_instead_of_refusing() {
         action: Action::SetMode("plan".into()),
     };
 
-    let outcome = deliver_child_command(&active, &terminal, id, command, &reply);
+    let outcome = deliver_child_command(&states, id, command, &reply);
 
     assert_eq!(outcome, ChildCommand::Delivered);
     assert_eq!(receiver.try_recv().unwrap(), original);
@@ -788,8 +790,10 @@ fn a_stopped_child_replays_a_settled_reply_instead_of_refusing() {
 fn a_stopped_child_without_a_settled_reply_is_refused() {
     let id = Uuid::new_v4();
     let (commands, _commands_rx) = mpsc::unbounded_channel();
-    let active = HashMap::from([(id, active_child(commands, false, SharedReplies::default()))]);
-    let terminal = HashMap::new();
+    let states = HashMap::from([(
+        id,
+        SubagentState::Running(active_child(commands, false, SharedReplies::default())),
+    )]);
     let (reply, _receiver) = ReplySender::channel();
     let command = Command::Request {
         request_id: Uuid::new_v4(),
@@ -799,7 +803,7 @@ fn a_stopped_child_without_a_settled_reply_is_refused() {
     };
 
     assert_eq!(
-        deliver_child_command(&active, &terminal, id, command, &reply),
+        deliver_child_command(&states, id, command, &reply),
         ChildCommand::NotWaiting
     );
 }
@@ -811,8 +815,10 @@ fn a_command_to_a_closed_child_queue_is_refused_when_nothing_settled() {
     let id = Uuid::new_v4();
     let (commands, commands_rx) = mpsc::unbounded_channel();
     drop(commands_rx);
-    let active = HashMap::from([(id, active_child(commands, true, SharedReplies::default()))]);
-    let terminal = HashMap::new();
+    let states = HashMap::from([(
+        id,
+        SubagentState::Running(active_child(commands, true, SharedReplies::default())),
+    )]);
     let (reply, _receiver) = ReplySender::channel();
     let command = Command::Request {
         request_id: Uuid::new_v4(),
@@ -822,7 +828,7 @@ fn a_command_to_a_closed_child_queue_is_refused_when_nothing_settled() {
     };
 
     assert_eq!(
-        deliver_child_command(&active, &terminal, id, command, &reply),
+        deliver_child_command(&states, id, command, &reply),
         ChildCommand::NotWaiting
     );
 }
