@@ -55,3 +55,11 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Why:** The plan asks for a restarted Subagent to be seen running again, and `put_child` refuses any unsettled
   copy of a settled child, so without this it never shows.
 - **Source:** Loop batch 2
+
+## T6: the plan settles an Assignment from "only turns since the Assignment began", but nothing records where that is
+
+- **Answer:** Opening an Assignment also notes how many Assistant Turns the Session then holds. Settling and recovery
+  read only the answers after them. The number is stored beside the Assignment's starting usage, left out when zero.
+- **Why:** Assistant Turns are never removed, so the count stays right; User Turns can be (`TurnRemoved`), so an index
+  into all turns would not. Old logs need no migration.
+- **Source:** Loop batch 2

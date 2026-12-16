@@ -163,3 +163,50 @@ fn a_root_cannot_be_reopened_as_a_child_nor_a_child_of_another_root() {
         );
     }
 }
+
+#[test]
+fn recovering_an_interrupted_second_assignment_carries_only_its_own_text() {
+    use crate::agent::types::{apply_response_text, apply_start_assistant_turn};
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), project());
+    let parent = Uuid::new_v4();
+    let mut child = lasting_child(parent);
+    // The first Assignment answered "done"; the second began, said part of an answer and was cut off.
+    apply_decider(&mut child, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "done".into(),
+        })
+    })
+    .unwrap();
+    apply_decider(&mut child, |s| s.open_assignment()).unwrap();
+    apply_start_assistant_turn(&mut child).unwrap();
+    apply_response_text(&mut child, "half of the second").unwrap();
+    seed_record(&store, &record_for(child.clone(), Utc::now()));
+    // A second Assignment that has said nothing yet carries nothing.
+    let silent_parent = Uuid::new_v4();
+    let mut silent = lasting_child(silent_parent);
+    apply_decider(&mut silent, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "done".into(),
+        })
+    })
+    .unwrap();
+    apply_decider(&mut silent, |s| s.open_assignment()).unwrap();
+    seed_record(&store, &record_for(silent.clone(), Utc::now()));
+
+    let recovered = recover_children_of(&store, parent).remove(0).session;
+    let silent = recover_children_of(&store, silent_parent).remove(0).session;
+
+    assert_eq!(
+        recovered.delegation().unwrap().outcome(),
+        Some(&RunOutcome::Interrupted {
+            incomplete_response: "half of the second".into()
+        })
+    );
+    assert_eq!(
+        silent.delegation().unwrap().outcome(),
+        Some(&RunOutcome::Interrupted {
+            incomplete_response: String::new()
+        })
+    );
+}

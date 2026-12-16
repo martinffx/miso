@@ -105,14 +105,20 @@ impl ReviewRequest {
             interpreter: bound_chars(raw_interpreter, MAX_TEXT_CHARS),
             workspace_root: bound_chars(raw_workspace_root, MAX_TEXT_CHARS),
             session_permissions: bound_chars(&raw_permissions, MAX_TEXT_CHARS),
-            user_request: bound_chars(&user_request, MAX_TEXT_CHARS),
+            user_request,
             recent_conversation: extract_recent_conversation(session, request_turn),
         })
     }
 }
 
 /// The latest submitted User Turn with text (its index and text), else the delegation assignment.
+/// A Subagent's User Turn (a message sent to it) replaces its assignment as the request, so the
+/// assignment follows it: the reviewer judges the call against both. The text is bounded here.
 fn user_request(session: &Session) -> (Option<usize>, String) {
+    let assignment = session
+        .delegation()
+        .map(|delegation| delegation.assignment.text.as_str())
+        .filter(|text| !text.trim().is_empty());
     let submitted =
         session
             .turns()
@@ -126,18 +132,25 @@ fn user_request(session: &Session) -> (Option<usize>, String) {
                         UserTurnStatus::Done | UserTurnStatus::Submitting
                     ) && !user.text().trim().is_empty() =>
                 {
-                    Some((Some(idx), user.text()))
+                    Some((idx, user.text()))
                 }
                 _ => None,
             });
-    submitted.unwrap_or_else(|| {
-        let assignment = session
-            .delegation()
-            .map(|delegation| delegation.assignment.text.as_str())
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or_default();
-        (None, assignment.to_owned())
-    })
+    match (submitted, assignment) {
+        (Some((idx, text)), Some(assignment)) => (
+            Some(idx),
+            format!(
+                "{}\n\nOriginal assignment:\n{}",
+                bound_chars(&text, MAX_TEXT_CHARS),
+                bound_chars(assignment, MAX_TEXT_CHARS)
+            ),
+        ),
+        (Some((idx, text)), None) => (Some(idx), bound_chars(&text, MAX_TEXT_CHARS)),
+        (None, assignment) => (
+            None,
+            bound_chars(assignment.unwrap_or_default(), MAX_TEXT_CHARS),
+        ),
+    }
 }
 
 /// Recent entries, leaving out the turn at `request_turn` (shown as the user request).
@@ -340,5 +353,7 @@ fn display_or_none(text: &str) -> &str {
     if text.is_empty() { "(none)" } else { text }
 }
 
+#[cfg(test)]
+mod follow_up_tests;
 #[cfg(test)]
 mod tests;

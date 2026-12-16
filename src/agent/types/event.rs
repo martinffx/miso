@@ -636,7 +636,8 @@ impl Session {
                 super::session_deciders::settle_kind(&mut next.kind, outcome.clone())?;
             }
             SessionField::AssignmentOpened => {
-                super::session_deciders::open_kind(&mut next.kind, next.usage)?;
+                let assistant_turns = next.assistant_turn_count();
+                super::session_deciders::open_kind(&mut next.kind, next.usage, assistant_turns)?;
             }
             SessionField::Origin(_) => {}
         }

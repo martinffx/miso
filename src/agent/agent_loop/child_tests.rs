@@ -549,47 +549,6 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
 }
 
 #[tokio::test]
-async fn recovered_child_cannot_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(
-        dir.path().to_path_buf(),
-        Project::from_cwd(dir.path()).unwrap(),
-    );
-    let mut session = Session::default();
-    child_session(&mut session);
-    let mut runtime = LiveSession::start_child(store, session).unwrap();
-    runtime.change(|draft| {
-        draft
-            .apply_decider(|s| {
-                s.settle_delegation(RunOutcome::Interrupted {
-                    incomplete_response: "old".into(),
-                })
-            })
-            .unwrap()
-    });
-    let (_commands, rx) = mpsc::unbounded_channel();
-    let prompts = Arc::new(Mutex::new(Vec::new()));
-    let provider = Scripted {
-        events: Mutex::new(Vec::new()),
-        prompts: prompts.clone(),
-    };
-    assert!(
-        child_task(
-            rx,
-            provider,
-            runtime,
-            child_settings(ToolRegistry::default()),
-            ToolLimits::default(),
-            crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
-            crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-            None,
-        )
-        .await
-        .is_err()
-    );
-    assert!(prompts.lock().unwrap().is_empty());
-}
-#[tokio::test]
 async fn child_tool_budget_overflow_fails_without_follow_up_call() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(

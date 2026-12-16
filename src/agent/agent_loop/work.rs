@@ -183,6 +183,9 @@ pub(super) struct Work {
     shell_answer_due: bool,
     /// Why a settle that ends the turn records it: `Steering` unless a stop or failure is draining.
     interrupting: InterruptCause,
+    /// The loop runs one Assignment of a Subagent: a stop ends it, so a User Turn queued behind
+    /// the stop waits for the next Assignment instead of starting a call.
+    delegated: bool,
 }
 
 impl Work {
@@ -197,6 +200,7 @@ impl Work {
             start_latch: has_user_turn_provider_start(session),
             shell_answer_due: false,
             interrupting: InterruptCause::Steering,
+            delegated: session.delegation().is_some(),
         }
     }
 
@@ -656,6 +660,7 @@ impl Work {
             StopPoint::Shutdown => InterruptCause::Restart,
             StopPoint::Cancel(_) | StopPoint::NewSession(_) => InterruptCause::UserStop,
         };
+        let cancelled = matches!(at, StopPoint::Cancel(_));
         match at {
             StopPoint::Cancel(CallStage::Starting {
                 continuation_start: false,
@@ -719,6 +724,9 @@ impl Work {
                 }
                 self.close();
             }
+        }
+        if cancelled && self.delegated {
+            self.close();
         }
         Ok(())
     }
