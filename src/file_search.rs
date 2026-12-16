@@ -175,25 +175,13 @@ fn git_changed_paths(root: &Path, timeout: Duration) -> HashSet<String> {
     };
 
     if output.status.success() {
-        parse_git_changed_paths(&output.stdout, git_path_prefix(root).as_deref())
+        parse_git_changed_paths(&output.stdout)
     } else {
         HashSet::new()
     }
 }
 
-fn git_path_prefix(root: &Path) -> Option<String> {
-    let repo_root = root
-        .ancestors()
-        .find(|ancestor| ancestor.join(".git").exists())?;
-    let relative = root.strip_prefix(repo_root).ok()?;
-    (!relative.as_os_str().is_empty()).then(|| {
-        let mut prefix = relative.to_string_lossy().replace('\\', "/");
-        prefix.push('/');
-        prefix
-    })
-}
-
-fn parse_git_changed_paths(output: &[u8], prefix: Option<&str>) -> HashSet<String> {
+fn parse_git_changed_paths(output: &[u8]) -> HashSet<String> {
     let mut records = output.split(|byte| *byte == b'\0');
     let mut paths = HashSet::new();
 
@@ -203,10 +191,7 @@ fn parse_git_changed_paths(output: &[u8], prefix: Option<&str>) -> HashSet<Strin
         }
         let status = &record[..2];
         let path = String::from_utf8_lossy(&record[3..]);
-        let path = prefix
-            .and_then(|prefix| path.strip_prefix(prefix))
-            .unwrap_or(&path);
-        paths.insert(path.to_string());
+        paths.insert(path.into_owned());
         if status.iter().any(|byte| matches!(*byte, b'R' | b'C')) {
             let _ = records.next();
         }
@@ -441,8 +426,7 @@ mod tests {
 
     #[test]
     fn parses_changed_and_untracked_git_status_paths() {
-        let paths =
-            parse_git_changed_paths(b" M src/main.rs\0?? new file.rs\0R  new.rs\0old.rs\0", None);
+        let paths = parse_git_changed_paths(b" M src/main.rs\0?? new file.rs\0R  new.rs\0old.rs\0");
 
         assert_eq!(
             paths,
@@ -452,12 +436,5 @@ mod tests {
                 "new.rs".to_string(),
             ])
         );
-    }
-
-    #[test]
-    fn parses_git_status_relative_to_the_scan_root() {
-        let paths = parse_git_changed_paths(b" M nested/src/main.rs\0", Some("nested/"));
-
-        assert_eq!(paths, HashSet::from(["src/main.rs".to_string()]));
     }
 }

@@ -8,12 +8,10 @@ use std::time::{Duration, Instant};
 
 /// Run `git <args>` in the Workspace Root `root`, killing it if it outlives `timeout`.
 ///
-/// Only for a known Workspace Root: git may not look above it (`GIT_CEILING_DIRECTORIES` is
-/// its parent) and ignores implicit bare repositories, so a repo planted in a parent folder
-/// cannot run its `core.fsmonitor` here. Do not use it to find a repo from a launch directory.
-///
-/// Limits: `GIT_CEILING_DIRECTORIES` is colon-separated, so a parent path containing ':' gets no
-/// ceiling; and `safe.bareRepository` needs git 2.38 or later, older git ignores it.
+/// Only for a known Workspace Root: git uses `<root>/.git` and never searches for a repo, so one
+/// planted in a parent folder, or in the root itself as a bare repo, cannot run its
+/// `core.fsmonitor` here. A root with no `.git` is not a repo. Naming the repo also skips git's
+/// ownership check (`safe.directory`), which opening the root has already made.
 ///
 /// Returns the output whatever the exit status; `None` means git could not be
 /// spawned or timed out.
@@ -23,12 +21,7 @@ pub(crate) fn run_git_with_timeout(
     timeout: Duration,
 ) -> Option<Output> {
     let mut command = Command::new("git");
-    command
-        .args(["-c", "safe.bareRepository=explicit"])
-        .args(args);
-    if let Some(parent) = root.parent() {
-        command.env("GIT_CEILING_DIRECTORIES", parent);
-    }
+    command.args(["--git-dir=.git", "--work-tree=."]).args(args);
     let mut child = command
         .current_dir(root)
         // git's output is parsed, so pin its language; and never take the index lock
@@ -195,12 +188,12 @@ mod tests {
         root
     }
 
-    #[test]
-    fn a_repo_planted_in_the_parent_of_a_non_git_root_is_not_run() {
+    /// Plants a repo in the folder `name`, then runs Miso's git from a non-git root inside it.
+    fn assert_a_repo_planted_in_the_parent_is_not_run(name: &str) {
         let dir = TempDir::new().unwrap();
         let parent = dir.path().canonicalize().unwrap();
         let (script, marker) = fsmonitor(&parent);
-        let work = parent.join("work");
+        let work = parent.join(name);
         std::fs::create_dir(&work).unwrap();
         git(&work, &["init", "-q"]);
         std::fs::write(work.join("a.txt"), "x").unwrap();
@@ -212,7 +205,7 @@ mod tests {
         );
         let root = non_git_root_under(&work);
 
-        // Sanity: without the ceiling, plain git from the root does run the marker.
+        // Sanity: plain git from the root does run the marker.
         let _ = Command::new("git")
             .args(["status", "--porcelain"])
             .current_dir(&root)
@@ -223,6 +216,16 @@ mod tests {
         run_miso_git_paths(&root);
 
         assert!(!marker.exists(), "git ran the planted core.fsmonitor");
+    }
+
+    #[test]
+    fn a_repo_planted_in_the_parent_of_a_non_git_root_is_not_run() {
+        assert_a_repo_planted_in_the_parent_is_not_run("work");
+    }
+
+    #[test]
+    fn a_repo_planted_in_a_parent_whose_path_has_a_colon_is_not_run() {
+        assert_a_repo_planted_in_the_parent_is_not_run("wo:rk");
     }
 
     #[test]
@@ -256,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn a_repo_root_and_a_linked_worktree_still_give_branch_and_changes() {
+    fn a_repo_root_a_linked_worktree_and_a_submodule_give_branch_and_changes() {
         let dir = TempDir::new().unwrap();
         let base = dir.path().canonicalize().unwrap();
         let repo = base.join("repo");
@@ -268,7 +271,25 @@ mod tests {
         let linked = base.join("linked");
         git(&repo, &["worktree", "add", "-q", linked.to_str().unwrap()]);
 
-        for (root, branch) in [(&repo, "main"), (&linked, "linked")] {
+        let outer = base.join("outer");
+        std::fs::create_dir(&outer).unwrap();
+        git(&outer, &["init", "-q"]);
+        let source = repo.to_str().unwrap();
+        git(
+            &outer,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                source,
+                "sub",
+            ],
+        );
+        let submodule = outer.join("sub");
+
+        for (root, branch) in [(&repo, "main"), (&linked, "linked"), (&submodule, "main")] {
             std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
             assert_eq!(
                 crate::git_snapshot::probe(root, TIMEOUT),
