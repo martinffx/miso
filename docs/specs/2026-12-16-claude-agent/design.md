@@ -12,9 +12,9 @@
 | Loop | Miso owns the Agent loop, tools, permissions, Session Log, compaction and subagents. Claude Code only makes model calls |
 | Transport | Own Rust crate in this repo, porting the needed subset of Anthropic's MIT-licensed `claude-agent-sdk-python`. No Node, no community crate |
 | State | One live `claude` process per Session, in memory. Rebuilt from Miso's history when it does not match |
-| Prompt | Claude Code's prompt plus Miso's. `claude_code_prompt = false` sends only Miso's. Default `true` |
+| Prompt | Claude Code's prompt plus Miso's. `claude_code_prompt = false` replaces Claude Code's prompt with Miso's. Default `true` |
 | Models | Fixed aliases: `opus`, `sonnet`, `haiku`, `fable`. Effort low, medium, high |
-| Environment | `claude` runs with the Session's Client Environment, minus `CLAUDECODE`, `CLAUDE_CODE_SIMPLE` and `MCP_TOOL_TIMEOUT`. An exported `ANTHROPIC_API_KEY` is kept and treated as intentional |
+| Environment | `claude` runs with the Session's Client Environment, minus `CLAUDECODE`, `CLAUDE_CODE_SIMPLE`, `MCP_TOOL_TIMEOUT`, `CLAUDE_CODE_EFFORT_LEVEL` and `CLAUDE_AGENT_SDK_MCP_NO_PREFIX`, plus the isolation variables in `spike.md`. An exported `ANTHROPIC_API_KEY` is kept and treated as intentional |
 | Release | In public binaries |
 
 ## Scope
@@ -78,7 +78,7 @@ Agent loop ── trait Provider ── ClaudeAgentProvider ── crates/claude
 
 Job: run one `claude` conversation and expose it as messages and tool calls.
 
-- `start(options)`: finds `claude` on the given environment's `PATH`, spawns it in stream-json mode in the given directory, performs `initialize`, checks the minimum version and login. The three variables above are removed.
+- `start(options)`: finds `claude` on the given environment's `PATH`, spawns it in stream-json mode in the given directory, performs `initialize`, checks the minimum version and login. The variables above are removed.
 - `send_user(text)`, which delivers text exactly as written, `answer_tool(id, output)`, `next()`.
 - Serves one in-process MCP server, named by the caller (`miso` here), over the control channel: `initialize`, `tools/list`, `tools/call`. Calls are matched by their `claudecode/toolUseId`. A `tools/call` waits, without a timeout, until `answer_tool` supplies its result. Results may arrive before the call does, since Claude runs these calls one at a time.
 - Wire input is parsed once into typed messages. Unknown message types are logged and skipped; unknown control requests get an error reply.
