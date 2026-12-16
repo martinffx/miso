@@ -188,11 +188,11 @@ The `[sandbox] mode` setting: `on` (Shell Calls run in the Sandbox with no promp
 _Avoid_: Mode (which selects a Mode Prompt), Auto Approval.
 
 **Protected Path**:
-The workspace `.git`, its git directory, the git common dir and `.miso/`: read-only to a Sandboxed Shell Call and refused by the write and edit tools, so changing them takes an Unsandboxed Request. Only Miso's own git calls are hardened against a repo planted in a parent folder.
+The workspace `.git`, its git directory, the git common dir and `.miso/`: read-only to a Sandboxed Shell Call and refused by the write and edit tools, so changing them takes an Unsandboxed Request.
 _Avoid_: Blocked path, deny list.
 
 **Directory Trust**:
-The user's saved decision, per Workspace Root, on whether its Sandbox may write. A Trusted root gets the workspace-write Sandbox; an Untrusted or undecided one gets a read-only Sandbox with no network and only a private temp dir per call.
+The user's saved decision, per Workspace Root, on whether its Sandbox may write. A Trusted root gets the workspace-write Sandbox; an Untrusted or undecided one gets a read-only Sandbox with no network and only a private temp dir per call. While a Sandbox is active, Miso runs no git of its own in a root that is not Trusted.
 _Avoid_: Permission, workspace trust, allow-list.
 
 **Unsandboxed Request**:

@@ -173,7 +173,7 @@ impl<'a> Serving<'a> {
             ClientCall::Request(params) => return self.request(id, params).await,
             ClientCall::Attach(params) => self.attach(params).await,
             ClientCall::Files(params) => match self.workspace_root(params.session_id) {
-                Ok(root) => files(root, self.registry.git_timeout()).await,
+                Ok((root, git_timeout)) => files(root, git_timeout).await,
                 Err(error) => Err(error),
             },
             ClientCall::Git(params) => return self.git(id, params.session_id),
@@ -250,12 +250,14 @@ impl<'a> Serving<'a> {
         Ok(result)
     }
 
-    /// The Workspace Root `files` and `git` read: the open root's, not the Client's directory.
-    fn workspace_root(&self, session_id: Uuid) -> Result<PathBuf, RpcError> {
+    /// The Workspace Root `files` and `git` read: the open root's, not the Client's directory,
+    /// and how long they let a `git` call run there (`None`: no git).
+    fn workspace_root(&self, session_id: Uuid) -> Result<(PathBuf, Option<Duration>), RpcError> {
         match &self.stage {
-            Stage::Open(attached) if attached.session_id() == session_id => {
-                Ok(attached.context().origin.workspace_root().to_path_buf())
-            }
+            Stage::Open(attached) if attached.session_id() == session_id => Ok((
+                attached.context().origin.workspace_root().to_path_buf(),
+                attached.git_timeout(),
+            )),
             Stage::Fresh => Err(hello_first()),
             Stage::Greeted | Stage::Open(_) => Err(RpcError::Server(ServerError::NotLive)),
         }
@@ -263,11 +265,14 @@ impl<'a> Serving<'a> {
 
     /// Queues the probe of the open root's Workspace Root; its answer is written when it is done.
     fn git(&mut self, id: RequestId, session_id: Uuid) -> Option<ServerMessage> {
-        let root = match self.workspace_root(session_id) {
-            Ok(root) => root,
+        let (root, timeout) = match self.workspace_root(session_id) {
+            Ok(found) => found,
             Err(error) => return Some(ServerMessage::error(Some(id), error)),
         };
-        let timeout = self.registry.git_timeout();
+        // No git status where Miso may not run git: the answer of a non-git root.
+        let Some(timeout) = timeout else {
+            return Some(ServerMessage::ok(id, ServerResult::Git(None)));
+        };
         self.pending.push(Box::pin(async move {
             match tokio::task::spawn_blocking(move || git_snapshot::probe(&root, timeout)).await {
                 Ok(snapshot) => ServerMessage::ok(id, ServerResult::Git(snapshot)),
@@ -325,7 +330,7 @@ impl<'a> Serving<'a> {
 /// Every file under `root`, unranked: the Client ranks them. The
 /// scan runs off the executor, and the Server reads no further message until it is done, as for
 /// `open`.
-async fn files(root: PathBuf, git_timeout: Duration) -> Result<ServerResult, RpcError> {
+async fn files(root: PathBuf, git_timeout: Option<Duration>) -> Result<ServerResult, RpcError> {
     tokio::task::spawn_blocking(move || {
         discover_file_references(&root, FileReferenceSearchOptions::default(), git_timeout)
     })

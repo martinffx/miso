@@ -53,7 +53,7 @@ impl Default for FileReferenceSearchOptions {
 pub(crate) fn discover_file_references(
     root: &Path,
     options: FileReferenceSearchOptions,
-    git_timeout: Duration,
+    git_timeout: Option<Duration>,
 ) -> Vec<FileReference> {
     if options.max_walk_entries == 0 || options.max_discovered == 0 {
         return Vec::new();
@@ -86,7 +86,8 @@ pub(crate) fn discover_file_references(
         files.push(file);
     }
 
-    let git_changed = git_changed_paths(root, git_timeout);
+    let git_changed =
+        git_timeout.map_or_else(HashSet::new, |timeout| git_changed_paths(root, timeout));
     for file in &mut files {
         file.git_changed = git_changed.contains(&file.path);
     }
@@ -249,7 +250,9 @@ mod tests {
         discover_file_references(
             root,
             options,
-            Duration::from_millis(crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS),
+            Some(Duration::from_millis(
+                crate::config::DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS,
+            )),
         )
     }
 
