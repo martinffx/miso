@@ -81,6 +81,8 @@ jobs:
         with:
           name: miso-${{ matrix.target }}
           path: miso-${{ matrix.target }}.tar.gz*
+          # Only the draft job reads these; the draft release holds the lasting copy.
+          retention-days: 1
 
   draft:
     needs: [version, build]
