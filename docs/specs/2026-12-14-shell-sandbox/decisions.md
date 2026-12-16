@@ -12,7 +12,7 @@ Tracker: beads epic `miso-jrn2`; T0..T9 are `miso-jrn2.1`..`miso-jrn2.10`.
 
 _Superseded by the user's Protected Paths decision below: every git write needs an Unsandboxed Request._
 
-- **Answer:** US-6 holds for unsigned commits. A signed commit (`commit.gpgsign`, any `gpg.format`) needs `~/.gnupg` or the ssh agent, both masked by US-3, so it needs an Unsandboxed Request; `off` mode is unchanged. The T5 OS test commits with `-c commit.gpgsign=false` (existing fixture pinning) and keeps the main repo outside every temp write root so the git common dir rule is exercised. The tool description's sandbox limits say signing needs `unsandboxed` and must never be bypassed with `--no-gpg-sign` or `-c commit.gpgsign=false`. ADR-0017 and docs/usage.md list the limit.
+- **Answer:** US-6 holds for unsigned commits. A signed commit (`commit.gpgsign`, any `gpg.format`) needs `~/.gnupg` or the ssh agent, both masked by US-3, so it needs an Unsandboxed Request; `off` mode is unchanged. The T5 OS test commits with `-c commit.gpgsign=false` (existing fixture pinning) and keeps the main repo outside every temp write root so the git common dir rule is exercised. The tool description's sandbox limits say signing needs `unsandboxed` and must never be bypassed with `--no-gpg-sign` or `-c commit.gpgsign=false`. ADR-0018 and docs/usage.md list the limit.
 - **Why:** US-3 is a must and US-6 a should; carving out the gpg agent would let any sandboxed command sign or decrypt. Fixture pinning follows src/project.rs `test_git`.
 - **Source:** Loop batch 1 (Resolver)
 
@@ -24,7 +24,7 @@ _Superseded by the user's Protected Paths decision below: every git write needs 
 
 ## T0: unix sockets under /tmp and TMPDIR stay reachable
 
-- **Answer:** Keep the spike's socket roots (daemon tests need them). ADR-0017 (T9) lists the exposure next to "loopback reaches local services"; follow-up `miso-jrn2.11`.
+- **Answer:** Keep the spike's socket roots (daemon tests need them). ADR-0018 (T9) lists the exposure next to "loopback reaches local services"; follow-up `miso-jrn2.11`.
 - **Why:** Narrowing socket roots changes the design; the user decides.
 - **Source:** Loop batch 1 (Resolver)
 
@@ -54,7 +54,7 @@ _Superseded by the user's Protected Paths decision below: every git write needs 
 
 ## Batch 1 review: Justification control characters and bwrap --new-session
 
-- **Answer:** `Justification` parsing strips control characters (as `normalize_command` does for commands) before the trim, empty and length checks. The bwrap argv adds `--new-session`. T5 always builds an empty offer for an Unsandboxed Request, and a `NonUtf8Path` from the Seatbelt builder fails the call closed. ADR-0017 (T9) also lists: secrets created after the daemon starts, and `.git/hooks` planted inside the workspace.
+- **Answer:** `Justification` parsing strips control characters (as `normalize_command` does for commands) before the trim, empty and length checks. The bwrap argv adds `--new-session`. T5 always builds an empty offer for an Unsandboxed Request, and a `NonUtf8Path` from the Seatbelt builder fails the call closed. ADR-0018 (T9) also lists: secrets created after the daemon starts, and `.git/hooks` planted inside the workspace.
 - **Why:** the model controls the Justification, which the Permission Prompt shows; without `--new-session` a sandboxed command shares the controlling terminal (TIOCSTI). Both only tighten the design.
 - **Source:** Loop batch 1 gate
 
@@ -84,7 +84,7 @@ _Superseded by the user's Protected Paths decision below: every git write needs 
 
 ## Batch 3 review: the Daemon's runtime dir is masked on both backends
 
-- **Answer:** `SandboxPolicy` masks the Daemon's runtime directory (`fs_private::runtime_dir()`, the dir holding its socket and lock, resolved in the daemon process) as a Dir secret, so bwrap mounts a tmpfs over it and Seatbelt denies it, whether or not `XDG_RUNTIME_DIR` is set. ADR-0017 and docs/usage.md are corrected: the whole filesystem is readable except the listed secrets; on Linux loopback is private (`--unshare-net`) and unix sockets outside the masked dirs (docker, system D-Bus) stay reachable; on macOS every mach lookup but `opendirectoryd.libinfo` is denied; `--new-session` is a new terminal session, not a namespace; follow-up `miso-jrn2.13` is named.
+- **Answer:** `SandboxPolicy` masks the Daemon's runtime directory (`fs_private::runtime_dir()`, the dir holding its socket and lock, resolved in the daemon process) as a Dir secret, so bwrap mounts a tmpfs over it and Seatbelt denies it, whether or not `XDG_RUNTIME_DIR` is set. ADR-0018 and docs/usage.md are corrected: the whole filesystem is readable except the listed secrets; on Linux loopback is private (`--unshare-net`) and unix sockets outside the masked dirs (docker, system D-Bus) stay reachable; on macOS every mach lookup but `opendirectoryd.libinfo` is denied; `--new-session` is a new terminal session, not a namespace; follow-up `miso-jrn2.13` is named.
 - **Why:** US-3 requires the Daemon socket unreachable; with `XDG_RUNTIME_DIR` unset the socket falls back to the state dir, which nothing masked on Linux, so a sandboxed command could reach the Daemon. Overstated protection in the docs is a security bug.
 - **Source:** Loop batch 3 gate
 
@@ -96,7 +96,7 @@ _Superseded by the user's Protected Paths decision below: every git write needs 
 
 ## T10 review: root rename, ro-bind-try, case and refusal wording
 
-- **Answer:** Seatbelt denies `file-write-unlink` on the Workspace Root and every ancestor of a Protected Path (as Codex's root anchor denies do), so renaming the root no longer escapes the protection. bwrap binds Protected Paths with `--ro-bind-try`. The file tools compare the first component under the root case-insensitively, so `.MISO` can't create `.miso` on a case-insensitive volume. The refusal says to use the shell tool, setting `unsandboxed` when a sandbox is active. ADR-0017 drops the false `.GIT` claim (Seatbelt matching is case-insensitive on APFS) and notes the empty `.miso` a missing one leaves on Linux, which hides a later real one until the root restarts.
+- **Answer:** Seatbelt denies `file-write-unlink` on the Workspace Root and every ancestor of a Protected Path (as Codex's root anchor denies do), so renaming the root no longer escapes the protection. bwrap binds Protected Paths with `--ro-bind-try`. The file tools compare the first component under the root case-insensitively, so `.MISO` can't create `.miso` on a case-insensitive volume. The refusal says to use the shell tool, setting `unsandboxed` when a sandbox is active. ADR-0018 drops the false `.GIT` claim (Seatbelt matching is case-insensitive on APFS) and notes the empty `.miso` a missing one leaves on Linux, which hides a later real one until the root restarts.
 - **Why:** the T10 review reproduced a hook planted via `mv <root> x`; a missing `--ro-bind` source aborts every sandboxed call.
 - **Source:** T10 gate
 

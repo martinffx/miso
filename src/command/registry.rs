@@ -263,7 +263,7 @@ mod tests {
                 "exit",
             ]
         );
-        assert_eq!(commands().len(), 14);
+        assert_eq!(commands().len(), 15);
     }
 
     #[test]
