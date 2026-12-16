@@ -63,3 +63,10 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Why:** Assistant Turns are never removed, so the count stays right; User Turns can be (`TurnRemoved`), so an index
   into all turns would not. Old logs need no migration.
 - **Source:** Loop batch 2
+
+## T7: the plan keeps `src/agent/subagents/tests.rs` unchanged, but three of its tests build the two maps T7 replaces
+
+- **Answer:** The setup and the one call in those three tests use the new single map. Every assertion is unchanged.
+  Approved by the user during the run.
+- **Why:** The tests called `deliver_child_command` with both maps, so no single-map version could compile.
+- **Source:** Loop batch 3
