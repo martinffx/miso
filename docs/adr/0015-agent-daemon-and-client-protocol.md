@@ -30,7 +30,7 @@ Other agents keep their own protocol inside and add ACP at the edge. OpenCode us
   - Each request names its target, such as a turn or an item, and is rejected if that target has changed.
   - Approvals and questions are Session state that every client sees, and the first decision wins.
   - A change of Model or Mode applies from the next provider call.
-- **Pending decisions time out.** The timeout clock always runs. When it expires, the turn stops and the call settles as Timed Out, never as a user's Deny.
+- **Pending decisions time out.** The timeout clock always runs. When it expires, the turn stops and the call settles as Timed Out, never as a user's Deny. (Amended 2026-12-16: dropped. A Prompt waits as long as a Client is attached. With none attached it keeps neither the Session nor the daemon alive, and the turn is recovered on the next open. A Client that cannot answer may bring its own timeout.)
 - **Retries are safe.** Every request that changes a Session carries a client-generated request id, stored with its effect, so a retry gets the original reply and never acts twice. Clients reconnect, attach again and retry with the same id. (superseded: see the 2026-12 amendment)
 - **Restarts are hard.** A new version kills the old daemon and starts the new one. (superseded: see the 2026-12 amendment)
   - Recovery follows the existing rules: unstarted calls become Cancelled, running ones Interrupted. Recovery never executes a tool.
