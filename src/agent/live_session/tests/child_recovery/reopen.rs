@@ -210,3 +210,50 @@ fn recovering_an_interrupted_second_assignment_carries_only_its_own_text() {
         })
     );
 }
+
+#[test]
+fn recovering_a_second_assignment_settled_but_not_imported_absorbs_only_its_usage() {
+    use crate::agent::types::{CallCost, CallUsage, ContextFill};
+    use crate::provider::types::{MicroUsd, TokenCounts};
+    let usage = |input| CallUsage {
+        tokens: TokenCounts {
+            input,
+            cached: 0,
+            output: 0,
+        },
+        cost: CallCost::Billed(MicroUsd(input)),
+        context: ContextFill {
+            used: input,
+            window: None,
+        },
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), project());
+    let mut root = finalized_session("root");
+    let mut child = lasting_child(root.id());
+    // The first Assignment worked and its result reached the root, which then crashed before it
+    // imported the second Assignment's.
+    apply_certain_decider(&mut child, |s| s.record_usage(usage(100)));
+    apply_decider(&mut child, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "first".into(),
+        })
+    })
+    .unwrap();
+    apply_certain_decider(&mut root, |s| s.import_child_result(&child));
+    let before = root.usage().tokens.input;
+    apply_decider(&mut child, |s| s.open_assignment()).unwrap();
+    apply_certain_decider(&mut child, |s| s.record_usage(usage(50)));
+    apply_decider(&mut child, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "second".into(),
+        })
+    })
+    .unwrap();
+    seed_record(&store, &record_for(root.clone(), Utc::now()));
+    seed_record(&store, &record_for(child, Utc::now()));
+
+    let live = LiveSession::start_mode(store, StartupSessionMode::Resume(root.id())).unwrap();
+
+    assert_eq!(live.session().usage().tokens.input, before + 50);
+}

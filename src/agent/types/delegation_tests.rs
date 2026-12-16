@@ -507,7 +507,9 @@ fn an_opened_assignment_can_settle_once_and_its_event_replays() {
     assert_eq!(replayed, subagent);
     assert!(matches!(
         subagent.delegation().unwrap().state(),
-        AssignmentState::Open { number: 1, .. }
+        AssignmentState::Open {
+            start: AssignmentStart { number: 1, .. }
+        }
     ));
     work_and_settle(&mut subagent, call(1, 1), "again");
     assert!(
@@ -547,9 +549,8 @@ fn a_log_saved_before_this_change_opens_as_assignment_zero() {
         assert_eq!(metadata.assignment_number(), 0);
         assert_eq!(metadata.is_settled(), is_settled);
         match metadata.state() {
-            AssignmentState::Open { usage_at_start, .. }
-            | AssignmentState::Settled { usage_at_start, .. } => {
-                assert!(usage_at_start.is_empty());
+            AssignmentState::Open { start } | AssignmentState::Settled { start, .. } => {
+                assert!(start.usage.is_empty());
             }
         }
         assert_eq!(
@@ -600,4 +601,40 @@ fn a_result_saved_before_this_change_is_assignment_zero() {
     let restored = Session::from_value_for_test(stored).unwrap();
 
     assert_eq!(results(&restored), [(0, "x".to_string())]);
+}
+
+/// A call whose cost the Provider did not report, so the Session's cost is incomplete.
+fn unpriced(input: u64) -> CallUsage {
+    CallUsage {
+        cost: CallCost::Unknown,
+        ..call(input, 1)
+    }
+}
+
+/// A Subagent whose first Assignment worked with `first` and whose second worked with `second`,
+/// and a copy of its root that imports only the second.
+fn second_assignment_imported_alone(first: CallUsage, second: CallUsage) -> Session {
+    let parent = Session::new();
+    let mut later = parent.clone();
+    let mut subagent = child_with(&parent, None, None);
+    work_and_settle(&mut subagent, first, "first");
+    apply_decider(&mut subagent, |s| s.open_assignment()).unwrap();
+    work_and_settle(&mut subagent, second, "second");
+    assert!(apply_certain_decider(&mut later, |s| s.import_child_result(&subagent)));
+    later
+}
+
+#[test]
+fn a_cost_flagged_incomplete_before_an_assignment_is_not_counted_again() {
+    let imported = second_assignment_imported_alone(unpriced(100), call(50, 5));
+
+    assert!(!imported.usage().cost_incomplete);
+    assert_eq!(imported.usage().tokens.input, 50);
+}
+
+#[test]
+fn a_cost_flagged_incomplete_during_an_assignment_is_counted() {
+    let imported = second_assignment_imported_alone(call(100, 10), unpriced(50));
+
+    assert!(imported.usage().cost_incomplete);
 }

@@ -129,20 +129,14 @@ impl Session {
         let Some(delegation) = child.delegation() else {
             return Decided::new(false, Vec::new());
         };
-        let AssignmentState::Settled {
-            number,
-            usage_at_start,
-            outcome,
-            ..
-        } = delegation.state()
-        else {
+        let AssignmentState::Settled { start, outcome } = delegation.state() else {
             return Decided::new(false, Vec::new());
         };
         if delegation.delegating_session_id != self.id
             || self.turns.iter().any(|turn| {
                 matches!(&**turn, Turn::DelegatedResult(result)
                 if result.attribution.child_session_id == child.id
-                    && result.attribution.assignment_number == *number)
+                    && result.attribution.assignment_number == start.number)
             })
         {
             return Decided::new(false, Vec::new());
@@ -157,7 +151,7 @@ impl Session {
                     definition: delegation.definition.clone(),
                     color: delegation.color,
                     label: delegation.label.clone(),
-                    assignment_number: *number,
+                    assignment_number: start.number,
                     outcome: outcome.clone(),
                     delivery: ResultDeliveryState::Pending,
                 },
@@ -165,7 +159,7 @@ impl Session {
         }];
         // In the same decision as the result turn, so they commit together and a replay or
         // recovery that finds the turn never absorbs the child's usage a second time.
-        let gained = usage_since(child.usage(), usage_at_start);
+        let gained = usage_since(child.usage(), &start.usage);
         if !gained.is_empty() {
             events.push(SessionEvent::UsageAbsorbed { usage: gained });
         }

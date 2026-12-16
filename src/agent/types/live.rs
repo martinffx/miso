@@ -28,9 +28,9 @@ pub(crate) enum LiveChange {
     /// The Turn Output tally, set whole. The Agent never emits it during a turn (every Replica
     /// folds the tally itself); a Snapshot carries it so a late follower starts from the tally.
     TurnOutput(TurnOutput),
-    /// A child started: its own feed follows. Root only. A follower learns of the child from
-    /// this; the Live Session lists it through the root's `children`, so applying it changes
-    /// nothing.
+    /// A child started: its own feed follows. Sent again for each later Assignment of a Subagent.
+    /// Root only. A follower learns of the child from this; the Live Session lists it through the
+    /// root's `children`, so applying it changes nothing.
     ChildStarted {
         session_id: Uuid,
         delegation: DelegationMetadata,

@@ -3,15 +3,17 @@
 //! a message to an idle Subagent will.
 
 use super::harness::follower::Follower;
-use super::harness::{ChannelProvider, HoldTool, RootCommands, root_channel};
+use super::harness::{ChannelProvider, HoldTool, RootCommands, root_channel, seed};
 use super::*;
 use crate::agent::definitions::ChildSettings;
+use crate::agent::live_session::StartupSessionMode;
 use crate::agent::projection::PromptProjection;
 use crate::agent::types::{
     AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome, UserMessage,
+    apply_certain_decider, apply_decider,
 };
 use crate::project::Project;
-use crate::provider::types::{ProviderEvent, StopReason};
+use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
 use crate::session_store::SessionStore;
 use crate::tool::SharedAdmission;
 use std::collections::VecDeque;
@@ -349,4 +351,137 @@ async fn refused(live: LiveSession) -> bool {
         .unwrap()
         .is_err();
     prompts.lock().unwrap().is_empty() && refused
+}
+
+#[tokio::test]
+async fn a_stream_failure_ends_the_assignment_as_failed_and_keeps_the_queued_message() {
+    let (_dir, store) = store();
+    let child = answered_once(&store, "first answer").await;
+    let mut live = messaged(&store, child, "work on it", true);
+    // The second message reads `@notes.txt` through a read the test holds, so it is not yet queued.
+    also_asks(&mut live, "see @notes.txt");
+    let read = Arc::new(HoldTool::new("read"));
+    let mut tools = ToolRegistry::default();
+    tools
+        .register_all(vec![read.clone() as Arc<dyn crate::tool::Tool>])
+        .unwrap();
+    let mut view = Follower::attach(live.feed_handle());
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let (_commands, task) = run(live, ChannelProvider(calls_tx), tools);
+    let stream = tokio::time::timeout(Duration::from_secs(3), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    stream
+        .send(ProviderEvent::TextDelta("partial".into()))
+        .unwrap();
+    read.entered.notified().await;
+    read.release.notify_one();
+    view.session_until(|session| session.has_ready_user_turn())
+        .await;
+
+    stream
+        .send(ProviderEvent::Error(ProviderError::Internal(
+            "provider failed".into(),
+        )))
+        .unwrap();
+    let ended = ends(task).await;
+
+    assert!(
+        matches!(
+            ended.delegation().unwrap().outcome(),
+            Some(RunOutcome::Failed { incomplete_response, .. }) if incomplete_response == "partial"
+        ),
+        "{:?}",
+        ended.delegation().unwrap().outcome()
+    );
+    assert!(
+        calls.try_recv().is_err(),
+        "no call starts for the queued message"
+    );
+    assert!(
+        ended.has_ready_user_turn(),
+        "it waits for the next Assignment"
+    );
+}
+
+/// Queues a message that a crash found reading its `@file` references.
+fn queue_materializing(session: &mut Session) {
+    let turn = apply_decider(session, |s| {
+        s.create_pending_user_turn(UserMessage::new("see @notes.txt"))
+    })
+    .unwrap();
+    apply_decider(session, |s| s.start_user_turn_materialization(turn)).unwrap();
+}
+
+/// Queues a message that a crash found sent to the provider with no answer yet.
+fn queue_submitting(session: &mut Session) {
+    let turn = apply_decider(session, |s| {
+        s.create_pending_user_turn(UserMessage::new("an earlier question"))
+    })
+    .unwrap();
+    apply_decider(session, |s| s.mark_user_turn_ready(turn)).unwrap();
+    apply_certain_decider(session, |s| s.select_ready_user_turns());
+}
+
+/// A Subagent whose first Assignment was open with a message queued by `queue` when Miso crashed,
+/// stored, then recovered by its root's next start. Returns its root and id.
+async fn crashed_with_a_queued_message(
+    store: &SessionStore,
+    queue: fn(&mut Session),
+) -> (Uuid, Uuid) {
+    let root = Session::default();
+    seed(store, &root);
+    let mut child = Session::delegated_from(
+        Session::default(),
+        DelegationMetadata::new(
+            root.id(),
+            "spawn-1".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: ASSIGNMENT.into(),
+            },
+            "inspection".into(),
+        ),
+    );
+    queue(&mut child);
+    let id = child.id();
+    LiveSession::start_child(store.clone(), child)
+        .unwrap()
+        .close()
+        .await;
+    LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(root.id()))
+        .unwrap()
+        .close()
+        .await;
+    (root.id(), id)
+}
+
+async fn next_assignment_completes_after_a_crash(queue: fn(&mut Session)) {
+    let (_dir, store) = store();
+    let child = crashed_with_a_queued_message(&store, queue).await;
+    let live = messaged(&store, child, "and now?", true);
+    let (provider, _) = Script::new(vec![says("answer")]);
+
+    let (_commands, task) = run(live, provider, ToolRegistry::default());
+    let ended = ends(task).await;
+
+    assert_eq!(
+        ended.delegation().unwrap().outcome(),
+        Some(&RunOutcome::Completed {
+            response: "answer".into()
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_message_a_crash_left_materializing_does_not_stop_the_next_assignment_completing() {
+    next_assignment_completes_after_a_crash(queue_materializing).await;
+}
+
+#[tokio::test]
+async fn a_message_a_crash_left_submitting_does_not_stop_the_next_assignment_completing() {
+    next_assignment_completes_after_a_crash(queue_submitting).await;
 }

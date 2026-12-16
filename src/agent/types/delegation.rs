@@ -3,9 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::{
-    AssistantTurn, CallSettings, Effort, Session, SessionUsage, Turn, TurnId, UserTurnStatus,
-};
+use super::{AssistantTurn, CallSettings, Effort, Session, SessionUsage, Turn, TurnId};
 use crate::agent::shell_permissions::ShellRules;
 use crate::config::ModelId;
 use crate::identity::Same;
@@ -139,24 +137,36 @@ impl Default for SessionKind {
     }
 }
 
-/// Where a Subagent stands in its current Assignment. Numbers count from 0. An open Assignment has
-/// no outcome and a settled one always has, so neither can be built the other way round. A
-/// settled one keeps the usage its Assignment began with, since importing its result absorbs
-/// only the usage since then. Both keep how many Assistant Turns the Session held when the
-/// Assignment began: the Assignment's own answer is the last one after them.
+/// How an Assignment began. Numbers count from 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AssignmentStart {
+    pub number: u32,
+    /// The Session's usage then: importing the Assignment's result absorbs only the usage since.
+    pub usage: SessionUsage,
+    /// How many Assistant Turns the Session held then: the Assignment's own answer is the last
+    /// one after them.
+    pub assistant_turns: usize,
+}
+
+/// Where a Subagent stands in its current Assignment. An open Assignment has no outcome and a
+/// settled one always has, so neither can be built the other way round.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssignmentState {
     Open {
-        number: u32,
-        usage_at_start: SessionUsage,
-        assistant_turns_at_start: usize,
+        start: AssignmentStart,
     },
     Settled {
-        number: u32,
-        usage_at_start: SessionUsage,
-        assistant_turns_at_start: usize,
+        start: AssignmentStart,
         outcome: RunOutcome,
     },
+}
+
+impl AssignmentState {
+    fn start(&self) -> &AssignmentStart {
+        match self {
+            Self::Open { start } | Self::Settled { start, .. } => start,
+        }
+    }
 }
 
 /// The stored shape of [`DelegationMetadata`], parsed once into it. A log saved before Subagents
@@ -213,18 +223,14 @@ impl From<StoredDelegation> for DelegationMetadata {
             usage_at_start,
             assistant_turns_at_start,
         } = stored;
+        let start = AssignmentStart {
+            number,
+            usage: usage_at_start,
+            assistant_turns: assistant_turns_at_start,
+        };
         let state = match outcome {
-            None => AssignmentState::Open {
-                number,
-                usage_at_start,
-                assistant_turns_at_start,
-            },
-            Some(outcome) => AssignmentState::Settled {
-                number,
-                usage_at_start,
-                assistant_turns_at_start,
-                outcome,
-            },
+            None => AssignmentState::Open { start },
+            Some(outcome) => AssignmentState::Settled { start, outcome },
         };
         Self {
             delegating_session_id,
@@ -242,23 +248,9 @@ impl From<StoredDelegation> for DelegationMetadata {
 
 impl From<DelegationMetadata> for StoredDelegation {
     fn from(metadata: DelegationMetadata) -> Self {
-        let (number, usage_at_start, assistant_turns_at_start, outcome) = match *metadata.state {
-            AssignmentState::Open {
-                number,
-                usage_at_start,
-                assistant_turns_at_start,
-            } => (number, usage_at_start, assistant_turns_at_start, None),
-            AssignmentState::Settled {
-                number,
-                usage_at_start,
-                assistant_turns_at_start,
-                outcome,
-            } => (
-                number,
-                usage_at_start,
-                assistant_turns_at_start,
-                Some(outcome),
-            ),
+        let (start, outcome) = match *metadata.state {
+            AssignmentState::Open { start } => (start, None),
+            AssignmentState::Settled { start, outcome } => (start, Some(outcome)),
         };
         Self {
             delegating_session_id: metadata.delegating_session_id,
@@ -270,9 +262,9 @@ impl From<DelegationMetadata> for StoredDelegation {
             outcome,
             model: metadata.model,
             reasoning_effort: metadata.reasoning_effort,
-            assignment_number: number,
-            usage_at_start,
-            assistant_turns_at_start,
+            assignment_number: start.number,
+            usage_at_start: start.usage,
+            assistant_turns_at_start: start.assistant_turns,
         }
     }
 }
@@ -345,9 +337,11 @@ impl DelegationMetadata {
             model: None,
             reasoning_effort: None,
             state: Box::new(AssignmentState::Open {
-                number: 0,
-                usage_at_start: SessionUsage::default(),
-                assistant_turns_at_start: 0,
+                start: AssignmentStart {
+                    number: 0,
+                    usage: SessionUsage::default(),
+                    assistant_turns: 0,
+                },
             }),
         }
     }
@@ -365,11 +359,7 @@ impl DelegationMetadata {
 
     /// The number of the current Assignment, from 0.
     pub fn assignment_number(&self) -> u32 {
-        match *self.state {
-            AssignmentState::Open { number, .. } | AssignmentState::Settled { number, .. } => {
-                number
-            }
-        }
+        self.state.start().number
     }
 
     /// The current Assignment's outcome, or `None` while it is open.
@@ -382,16 +372,7 @@ impl DelegationMetadata {
 
     /// How many Assistant Turns the Session held when the current Assignment began.
     pub(in crate::agent) fn assistant_turns_at_start(&self) -> usize {
-        match &*self.state {
-            AssignmentState::Open {
-                assistant_turns_at_start,
-                ..
-            }
-            | AssignmentState::Settled {
-                assistant_turns_at_start,
-                ..
-            } => *assistant_turns_at_start,
-        }
+        self.state.start().assistant_turns
     }
 
     pub fn is_settled(&self) -> bool {
@@ -400,18 +381,11 @@ impl DelegationMetadata {
 
     /// Open -> settled, once per Assignment: a settled one keeps its first outcome.
     pub(super) fn settle(&mut self, outcome: RunOutcome) -> Result<(), AlreadySettled> {
-        let AssignmentState::Open {
-            number,
-            usage_at_start,
-            assistant_turns_at_start,
-        } = &*self.state
-        else {
+        let AssignmentState::Open { start } = &*self.state else {
             return Err(AlreadySettled);
         };
         *self.state = AssignmentState::Settled {
-            number: *number,
-            usage_at_start: *usage_at_start,
-            assistant_turns_at_start: *assistant_turns_at_start,
+            start: *start,
             outcome,
         };
         Ok(())
@@ -429,9 +403,11 @@ impl DelegationMetadata {
             return Err(OpenError::AlreadyOpen);
         }
         *self.state = AssignmentState::Open {
-            number: self.assignment_number().saturating_add(1),
-            usage_at_start: usage,
-            assistant_turns_at_start: assistant_turns,
+            start: AssignmentStart {
+                number: self.assignment_number().saturating_add(1),
+                usage,
+                assistant_turns,
+            },
         };
         Ok(())
     }
@@ -446,31 +422,10 @@ impl DelegationMetadata {
     /// progress (a stale snapshot of the same child).
     #[cfg(test)]
     pub(crate) fn with_outcome(mut self, outcome: Option<RunOutcome>) -> Self {
-        let (number, usage_at_start, assistant_turns_at_start) = match *self.state {
-            AssignmentState::Open {
-                number,
-                usage_at_start,
-                assistant_turns_at_start,
-            }
-            | AssignmentState::Settled {
-                number,
-                usage_at_start,
-                assistant_turns_at_start,
-                ..
-            } => (number, usage_at_start, assistant_turns_at_start),
-        };
+        let start = *self.state.start();
         *self.state = match outcome {
-            None => AssignmentState::Open {
-                number,
-                usage_at_start,
-                assistant_turns_at_start,
-            },
-            Some(outcome) => AssignmentState::Settled {
-                number,
-                usage_at_start,
-                assistant_turns_at_start,
-                outcome,
-            },
+            None => AssignmentState::Open { start },
+            Some(outcome) => AssignmentState::Settled { start, outcome },
         };
         self
     }
@@ -629,15 +584,6 @@ impl Session {
             .filter_map(|turn| turn.as_assistant())
             .skip(start)
             .last()
-    }
-
-    /// Whether a User Turn has not been answered yet, wherever it sits: one queued before the
-    /// current Assignment began and left by a stop belongs to the next one.
-    pub(in crate::agent) fn has_unanswered_user_turn(&self) -> bool {
-        self.turns.iter().any(|turn| {
-            turn.as_user()
-                .is_some_and(|user| user.status() != UserTurnStatus::Done)
-        })
     }
 
     fn has_child_delivery(&self, state: ResultDeliveryState) -> bool {

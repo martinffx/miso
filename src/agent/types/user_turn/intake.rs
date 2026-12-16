@@ -136,6 +136,15 @@ impl Session {
         })
     }
 
+    /// Whether a User Turn has not been answered yet, wherever it sits: one queued before the
+    /// current Assignment began and left by a stop belongs to the next one.
+    pub(in crate::agent) fn has_unanswered_user_turn(&self) -> bool {
+        self.turns.iter().any(|turn| {
+            turn.as_user()
+                .is_some_and(|user| user.status() != UserTurnStatus::Done)
+        })
+    }
+
     pub fn has_recorded_user_turn(&self) -> bool {
         self.turns.iter().any(|turn| {
             turn.as_user()

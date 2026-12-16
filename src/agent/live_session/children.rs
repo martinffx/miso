@@ -116,7 +116,11 @@ pub(super) fn recover_children_in(
             .is_some_and(|metadata| !metadata.is_settled())
         {
             let mut child = SessionDraft::new(record.session.clone());
+            // The root's own steps, in its order: a User Turn a crash left half sent or half
+            // prepared would keep every later Assignment from settling.
+            child.apply_certain_decider(|s| s.recover_submitting_user_turns());
             child.apply_certain_decider(|s| s.recover_open_tool_response_turns());
+            child.apply_certain_decider(|s| s.recover_materializing_user_turns());
             let incomplete_response = child
                 .session()
                 .assignment_last_assistant_turn()
