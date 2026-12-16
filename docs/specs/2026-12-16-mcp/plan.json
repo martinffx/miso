@@ -1,0 +1,1076 @@
+{
+  "feature": "mcp",
+  "spec": "docs/specs/2026-12-16-mcp/design.md",
+  "goal": "Let the model use tools from stdio and HTTP MCP servers defined in miso.toml or an approved .mcp.json, behind Miso's approval rules",
+  "preserved_behavior": [
+    "Shell Call gating, Permission Rules, Yolo Mode, Sandbox and Auto Approval are unchanged",
+    "Existing Session Logs and stored approvals load",
+    "A Session with no MCP servers starts without added wait",
+    "The .git and .miso/ protections and Subagent tool filtering are unchanged",
+    "Directory Trust keeps its meaning and its prompt",
+    "Protocol changes are additive; MIN_SUPPORTED stays 0.1.0 until a release raises it"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "PR 1: servers from miso.toml",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "An approval names its subject: shell, MCP or other",
+          "depends_on": [],
+          "inputs": [
+            "design.md Data Model",
+            "ApprovalRequest and ShellApproval (src/tool/context.rs)",
+            "every reader of ApprovalRequest.shell (grep approval.shell and request.shell)"
+          ],
+          "description": "Replace the optional shell field of ApprovalRequest with an enum: shell, MCP (server, tool, arguments) or other. The stored and wire form keeps the shell key and adds mcp; neither key means other and both is a parse error. ServerName is 1-32 characters of [A-Za-z0-9_-] without a double underscore, parsed once. Behaviour for Shell Calls does not change.",
+          "files": {
+            "reuse": [
+              "src/agent/shell_permissions.rs (PermissionRule parsing pattern)"
+            ],
+            "create": [
+              "src/agent/mcp_permissions.rs (ServerName only)"
+            ],
+            "modify": [
+              "src/agent.rs",
+              "src/tool.rs",
+              "src/tool/context.rs",
+              "src/agent/tools/shell.rs",
+              "src/agent/auto_approval.rs",
+              "src/agent/agent_loop/prompt_decisions.rs",
+              "src/agent/agent_loop/review_outcomes.rs",
+              "src/ui/realm/components/permission_prompt.rs",
+              "src/ui/store/test_support.rs",
+              "src/agent/types/tool_item/fixtures.rs",
+              "src/protocol.rs (MIN_SUPPORTED comment)",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ApprovalSubject",
+              "requirement": "US-3: an approval is for exactly one kind of call",
+              "consumers": [
+                "execution gate",
+                "Permission Prompt",
+                "Auto Approval review"
+              ]
+            },
+            {
+              "name": "McpApproval",
+              "requirement": "US-3",
+              "consumers": [
+                "T3 recheck and Remember",
+                "T4 review",
+                "T11 prompt"
+              ]
+            },
+            {
+              "name": "ServerName",
+              "requirement": "US-1 tool names and US-6 rules",
+              "consumers": [
+                "T2 McpRule",
+                "T5 definitions",
+                "T9 adapter"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "an approval stored with shell loads as the shell subject and is written back unchanged",
+              "an MCP approval round-trips",
+              "both keys are rejected; neither key is other",
+              "ServerName accepts and rejects the documented forms"
+            ],
+            "acceptance": [
+              "All existing shell approval, review and prompt tests pass with only fixture changes",
+              "No reader uses an Option for the subject"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "The root Session stores MCP rules and the log replays them",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "design.md Approval and Data Model",
+            "ShellRules (src/agent/shell_permissions.rs)",
+            "SessionKind::Root and its Same impl (src/agent/types/delegation.rs)",
+            "SessionField and with_field_set (src/agent/types/event.rs)",
+            "add_shell_rules and remove_shell_rule (src/agent/types/session_deciders.rs)"
+          ],
+          "description": "Add McpRule, server/tool or server/*, split at the first slash, and a bounded set without duplicates. Make the ShellRules set generic only if that is smaller than a second set. The root Session gains the rules (default empty, not written when empty), a SessionField, and add and remove deciders that refuse a Delegated Session and emit nothing when unchanged.",
+          "files": {
+            "reuse": [
+              "src/agent/types/session_deciders.rs (add_shell_rules pattern)"
+            ],
+            "create": [
+              "src/session_store/fixtures/root_session_with_mcp_rules.json"
+            ],
+            "modify": [
+              "src/agent/mcp_permissions.rs",
+              "src/agent/shell_permissions.rs",
+              "src/agent/types.rs",
+              "src/agent/types/delegation.rs",
+              "src/agent/types/event.rs",
+              "src/agent/types/session_deciders.rs",
+              "src/session_store/golden_tests.rs",
+              "src/session_store/log_tests.rs",
+              "src/protocol.rs (MIN_SUPPORTED comment)",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "McpRule and its set",
+              "requirement": "US-3 always allow and US-6 config rules",
+              "consumers": [
+                "T3 verdict",
+                "T12 /permissions"
+              ]
+            },
+            {
+              "name": "SessionField::McpRules",
+              "requirement": "US-3 rules last for the Session",
+              "consumers": [
+                "T3 Remember",
+                "T12 removal",
+                "Session Log replay"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/types/event.rs",
+              "gains": "one SessionField arm",
+              "why_here": "it is the home of every Session field change"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "rule parsing, display and matching, including a tool name that contains a slash",
+              "a log with the field replays; existing fixtures load and write no new key",
+              "a child is refused",
+              "an unchanged add or remove emits no event"
+            ],
+            "acceptance": [
+              "Same compares the new field"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Rules decide MCP calls, and always allow remembers one tool",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "design.md Approval",
+            "ShellPermissions::evaluate, SessionPermissions and RememberSink (src/agent/shell_permissions.rs)",
+            "decide_with and recheck (src/agent/agent_loop/prompt_decisions.rs)",
+            "GatedTool in src/agent/agent_loop/rule_tests.rs"
+          ],
+          "description": "Add the [permissions] mcp key, parsed leniently: an invalid rule is dropped with a warning. The verdict for an MCP call is: Yolo Mode permits; a Config or Session rule permits; otherwise prompt. Remember stores exactly server/tool, never a wildcard. Recheck releases waiting calls that a new rule permits. The child-to-root channel carries either kind of rule.",
+          "files": {
+            "reuse": [
+              "src/agent/shell_permissions.rs (ShellRules::lenient)",
+              "src/agent/agent_loop/rule_watch.rs"
+            ],
+            "create": [
+              "src/agent/agent_loop/rule_tests/mcp_calls.rs"
+            ],
+            "modify": [
+              "src/config.rs",
+              "src/agent/shell_permissions.rs",
+              "src/agent/mcp_permissions.rs",
+              "src/agent/agent_loop/prompt_decisions.rs",
+              "src/agent/agent_loop/child_run.rs",
+              "src/agent/agent_loop/root_subagents.rs",
+              "src/agent/subagents.rs",
+              "src/agent/agent_loop/rule_tests.rs",
+              "src/daemon/host.rs",
+              "src/config/tests/permissions.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "RememberedRules",
+              "requirement": "US-3: a Subagent's always allow reaches the root",
+              "consumers": [
+                "child loop",
+                "root loop"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/shell_permissions.rs",
+              "gains": "the MCP verdict and Session MCP rules in SessionPermissions",
+              "why_here": "Yolo Mode and Session Rules are published through its one watched value"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "no rule prompts; a Config rule, a Session rule, a wildcard and Yolo Mode permit",
+              "always allow releases other waiting calls to the same tool and not those to another tool",
+              "a rule remembered by a Subagent is stored on the root and read by its siblings",
+              "an invalid config rule is skipped and the rest still apply"
+            ],
+            "acceptance": [
+              "Shell verdicts and their tests are unchanged"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Auto Approval reviews MCP calls",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "design.md Approval",
+            "ReviewRequest and REVIEW_RUBRIC (src/agent/auto_approval.rs)",
+            "review_decision_request (src/agent/auto_approval/decisions.rs)",
+            "ADR-0016"
+          ],
+          "description": "The review request describes either a shell command or an MCP call with server, tool, full arguments and the MCP rules in force. The rubric, the Decisions Model text and the history of manual decisions cover both. The server's description and hints are never included. This lands before any MCP tool can be registered; otherwise a review would see an empty command.",
+          "files": {
+            "reuse": [
+              "src/agent/agent_loop/review_outcomes.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/auto_approval.rs",
+              "src/agent/auto_approval/decisions.rs",
+              "src/agent/auto_approval/tests.rs",
+              "src/agent/agent_loop/tests/auto_approval.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/auto_approval.rs",
+              "gains": "an MCP form of the review request",
+              "why_here": "it is the one place a review is built from a Session"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "approve, deny and escalate each settle a waiting MCP call",
+              "arguments longer than MAX_TEXT_CHARS arrive uncut",
+              "a manual decision on an MCP call appears in the history"
+            ],
+            "acceptance": [
+              "The shell review prompt still carries everything it does today",
+              "src/agent/agent_loop/tests/auto_approval.rs stays under 1000 lines (it is at 911)"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "miso.toml server definitions parse and expand",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "design.md API Design",
+            "parse_keybinds and load_with_state_from_env (src/config.rs)",
+            "ClientEnv (src/project.rs)"
+          ],
+          "description": "Parse [mcp.servers.*] into definitions plus a list of problems, one bad entry never affecting another. Resolve ${VAR} and ${VAR:-default} in command, args, env, url and headers in a separate step from a ClientEnv; a missing variable is a problem that names it. Defaults: startup 10 s, call 300 s. tools is an optional list. Problems name the key and expected type and never quote a value or parser text. Debug hides env, headers, args, command and url. Definitions never enter SavedDefaults, which Clients receive.",
+          "files": {
+            "reuse": [
+              "src/project.rs"
+            ],
+            "create": [
+              "src/config/mcp.rs",
+              "src/config/tests/mcp.rs"
+            ],
+            "modify": [
+              "src/config.rs",
+              "src/config/tests.rs",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "McpServer and its resolved form",
+              "requirement": "US-1: secrets come from each Session's environment",
+              "consumers": [
+                "T6",
+                "T8",
+                "T10",
+                "T17"
+              ]
+            },
+            {
+              "name": "McpProblem",
+              "requirement": "US-4: a label and a reason for what belongs to no server",
+              "consumers": [
+                "T10 live state",
+                "T17 loading"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/config.rs",
+              "gains": "one field and one call",
+              "why_here": "it is the only loader of miso.toml; it is at 942 lines, so parsing lives in the new file"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "stdio and HTTP entries, defaults, tools",
+              "expansion, default values and a missing variable",
+              "command and url together, neither, a bad name, an unknown key",
+              "a mistyped headers value containing a secret does not appear in the problem or Debug"
+            ],
+            "acceptance": [
+              "A bad server entry does not stop Miso from starting"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Connect to a stdio server, list its tools and call one",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "design.md Connections",
+            "spawn_shell (src/agent/tools/shell.rs)",
+            "init_tracing (src/main.rs)",
+            "rmcp 3.15 docs: TokioChildProcess builder, list_all_tools, call_tool"
+          ],
+          "description": "Add rmcp 3.15 with default features off and only its client and child-process features; move process-wrap from 10 to 11. Start the server in the Workspace Root in its own process group with the limited environment plus the definition's env. List every page of tools within the startup timeout. Calls honour the tool timeout and cancellation, and both send the cancel notification. stderr goes to miso.log tagged with the server name. Map errors to a fixed set of reasons, and turn off rmcp's own log target. src/mcp is the only code that imports rmcp.",
+          "files": {
+            "reuse": [
+              "src/config/mcp.rs"
+            ],
+            "create": [
+              "src/mcp.rs",
+              "src/mcp/stdio.rs",
+              "src/mcp/tests.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs",
+              "src/main.rs",
+              "src/agent/tools/shell.rs (only if process-wrap 11 needs it)"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "mcp connection",
+              "requirement": "US-1",
+              "consumers": [
+                "T9 adapter",
+                "T10 Host wiring"
+              ]
+            },
+            {
+              "name": "failure reason",
+              "requirement": "US-4 without leaking secrets",
+              "consumers": [
+                "T8",
+                "T10 live state"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "handshake, two pages of tools, a call",
+              "startup timeout, call timeout, cancel with its notification",
+              "the server sees only the listed variables plus its own env",
+              "server death makes later calls fail as unavailable",
+              "a secret in args or env appears in no reason and no log line"
+            ],
+            "acceptance": [
+              "Tests use an sh script that echoes request ids",
+              "Shell tool tests pass on process-wrap 11"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "No server outlives its Session or a stopped Daemon",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "design.md Connections",
+            "the Stop::Signal exit (src/main.rs) and src/daemon/process.rs",
+            "ADR-0015 crash-only restarts"
+          ],
+          "description": "rmcp does not kill the process group on a normal close, and the Daemon's exit runs no destructors. A guard owns each group, kills it after the connection closes, and keeps it in a process-wide set while it lives. The Daemon's exit signals every group in the set and does not wait.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/mcp/process_group.rs"
+            ],
+            "modify": [
+              "src/mcp.rs",
+              "src/mcp/stdio.rs",
+              "src/mcp/tests.rs",
+              "src/main.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "process group guard",
+              "requirement": "US-1: servers must not be left holding ports and credentials",
+              "consumers": [
+                "stdio connection",
+                "Daemon exit"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "with a server that ignores end of input and starts a helper, both are gone after close, after a startup timeout, and after the Daemon stops"
+            ],
+            "acceptance": [
+              "The Daemon's exit is not delayed by servers"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Connect to a Streamable HTTP server",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "design.md Connections",
+            "rmcp StreamableHttpClientTransport::with_client"
+          ],
+          "description": "Add rmcp's reqwest Streamable HTTP feature. Send the definition's headers with a client that follows no redirects. A 401, with or without WWW-Authenticate, is reported as needing credentials and says OAuth is not supported.",
+          "files": {
+            "reuse": [
+              "src/mcp.rs"
+            ],
+            "create": [
+              "src/mcp/http.rs",
+              "src/mcp/http/tests.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/mcp.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "headers sent on every request",
+              "a redirect is refused and the headers never reach its target",
+              "401 with and without WWW-Authenticate",
+              "a key in the URL query appears in no reason and no log line"
+            ],
+            "acceptance": [
+              "Tests use wiremock"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "An MCP tool runs as a Miso tool",
+          "depends_on": [
+            "T3",
+            "T6"
+          ],
+          "inputs": [
+            "design.md The tool adapter and Tool failure codes",
+            "trait Tool and ToolDefinition (src/tool/protocol.rs)",
+            "ToolContext::permission (src/tool/context.rs)"
+          ],
+          "description": "One adapter per tool. Apply the server's tools list and report names the server lacks. Drop a tool named *. Clean names, cap them at 64 characters and add a hash on a clash; keep the original name for calls and rules. readOnlyHint gives AllModes, anything else NonPlanModes. Ask the verdict, then the gate, then call. Join text, use structured data only without text, replace binary content with a placeholder, cut at 100 KiB. Failure codes: mcp_tool_error, mcp_timeout, mcp_unavailable.",
+          "files": {
+            "reuse": [
+              "src/tool/protocol.rs",
+              "src/tool/context.rs",
+              "src/agent/mcp_permissions.rs"
+            ],
+            "create": [
+              "src/agent/tools/mcp.rs",
+              "src/agent/tools/mcp/tests.rs"
+            ],
+            "modify": [
+              "src/agent/tools.rs",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "McpTool",
+              "requirement": "US-1",
+              "consumers": [
+                "ToolRegistry"
+              ]
+            },
+            {
+              "name": "caller trait",
+              "requirement": "test the adapter without a server; two implementations",
+              "consumers": [
+                "src/mcp connection",
+                "adapter test fake"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "name cleaning, length cap and clashes",
+              "the tools list, a missing name, a tool named *",
+              "eligibility in Plan Mode and other Modes",
+              "the server is not called before the gate opens or after a denial",
+              "text, structured, binary, error and oversized results",
+              "timeout and cancel"
+            ],
+            "acceptance": [
+              "No tool-name branch is added to shared dispatch code"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "A root starts with its MCP servers",
+          "depends_on": [
+            "T4",
+            "T7",
+            "T8",
+            "T9"
+          ],
+          "inputs": [
+            "design.md Starting servers",
+            "Host::new and Root::spawn (src/daemon/host.rs)",
+            "live_changes (src/protocol/encode.rs)",
+            "LiveState and reset_for_new_session (src/agent/types/live.rs)"
+          ],
+          "description": "The Host keeps the miso.toml definitions. Root::spawn publishes the live MCP state, connects to all servers in parallel, registers tools one at a time in definition order, publishes the outcome, then starts the loop and holds the connections until it ends. The live state is a status per server and a list of problems. It is in the Snapshot, survives a new Session in the same loop, is root only and is never logged.",
+          "files": {
+            "reuse": [
+              "src/tool/catalog.rs (for_child)",
+              "src/agent/live_session.rs"
+            ],
+            "create": [
+              "src/daemon/host/mcp_tests.rs"
+            ],
+            "modify": [
+              "src/daemon/host.rs",
+              "src/daemon/process.rs",
+              "src/agent/types/live.rs",
+              "src/agent/types/same_tests.rs",
+              "src/protocol/encode.rs",
+              "src/protocol.rs (MIN_SUPPORTED comment)",
+              "src/ui/store/agent/remote/children.rs",
+              "src/daemon/test_support.rs",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "live MCP state",
+              "requirement": "US-4",
+              "consumers": [
+                "T13 startup view",
+                "T18 prompt"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/daemon/host.rs",
+              "gains": "the connect step before the loop",
+              "why_here": "it is the one place a root is assembled; connecting itself lives in src/mcp"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "tools are offered to the model and a call returns its result",
+              "one failed server does not stop the others",
+              "a Client that attaches late sees statuses and problems",
+              "a prompt sent while connecting runs afterwards",
+              "a Subagent uses the same connection",
+              "an invalid schema drops only that tool",
+              "no servers: nothing published and no wait"
+            ],
+            "acceptance": [
+              "No header, environment or URL value is in any published message",
+              "connections close when the loop ends"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "The Permission Prompt shows an MCP call",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "design.md US-3",
+            "body, choices and offered_rules (src/ui/realm/components/permission_prompt.rs)"
+          ],
+          "description": "Show server, tool and formatted arguments, folded like a long command. Offer Run once, Run and always allow (naming the exact server/tool) and Deny. Clean terminal control characters from everything the server or model supplied.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/components/prompt.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/permission_prompt.rs",
+              "src/ui/realm/components/permission_prompt/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "body and tab label",
+              "long arguments fold and unfold",
+              "control characters are cleaned",
+              "each option sends its decision",
+              "drawing twice gives the same buffer"
+            ],
+            "acceptance": [
+              "Shell prompts draw as before"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "/permissions lists MCP rules and removes Session ones",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "design.md US-6 and Protocol",
+            "apply_session_rule_change (src/agent/agent_loop/rule_changes.rs)",
+            "PermissionsOverview (src/agent/shell_permissions.rs)"
+          ],
+          "description": "List Config and Session MCP rules. A new RemoveSessionMcpRule action removes a Session one. Rules are added only from the prompt or miso.toml, not typed in the panel.",
+          "files": {
+            "reuse": [
+              "src/agent/agent_loop/rule_changes.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/agent_loop/rule_changes.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/shell_permissions.rs",
+              "src/daemon/host.rs",
+              "src/ui/realm/components/permissions.rs",
+              "src/ui/views/permissions.rs",
+              "src/ui/store/agent.rs",
+              "src/ui/store/agent/replies.rs",
+              "src/protocol.rs (MIN_SUPPORTED comment)"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/agent_loop.rs",
+              "gains": "one dispatch arm",
+              "why_here": "the exhaustive Action match is there; it is at 990 of 1000 lines, so logic goes in rule_changes.rs and existing dispatch code moves out first if needed"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "both sources are listed; Config rules cannot be removed",
+              "after removal the next call prompts",
+              "the action round-trips on the wire",
+              "an overview without MCP rules still decodes"
+            ],
+            "acceptance": [
+              "agent_loop.rs stays under 1000 lines"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "The UI shows server startup and problems",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "design.md US-4",
+            "src/ui/views/activity.rs and src/ui/views/banner.rs",
+            "ui-components.md"
+          ],
+          "description": "Show Connecting to MCP servers while any server is connecting, then each failure and problem with its name and reason. Show nothing without servers. Read the live state through an O(1) selector; add no Runtime state.",
+          "files": {
+            "reuse": [
+              "src/ui/views/activity.rs"
+            ],
+            "create": [
+              "src/ui/views/mcp_status.rs"
+            ],
+            "modify": [
+              "src/ui/views.rs",
+              "src/ui/store/agent.rs",
+              "src/ui/realm/layout.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "MCP status view",
+              "requirement": "US-4",
+              "consumers": [
+                "the live layout"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "connecting, all connected, mixed results, several problems",
+              "nothing is drawn without servers",
+              "drawing twice gives the same buffer"
+            ],
+            "acceptance": [
+              "Problem text is cleaned of terminal control characters"
+            ]
+          }
+        },
+        {
+          "id": "T14",
+          "name": "Record the decision and document MCP servers",
+          "depends_on": [
+            "T1",
+            "T2",
+            "T3",
+            "T4",
+            "T5",
+            "T6",
+            "T7",
+            "T8",
+            "T9",
+            "T10",
+            "T11",
+            "T12",
+            "T13"
+          ],
+          "inputs": [
+            "design.md Documentation and Known limitations",
+            "docs/adr/0018-os-native-shell-sandbox.md (form)"
+          ],
+          "description": "Write ADR-0019 for servers from miso.toml, amending 0004, 0016, 0017 and 0018. Document setup, rules, the tools list, timeouts and limits. Update the built-in tool and config references.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "docs/adr/0019-mcp-servers.md"
+            ],
+            "modify": [
+              "README.md",
+              "docs/usage.md",
+              "AGENTS.md",
+              "docs/adr/0004-shell-permission-rules.md",
+              "docs/adr/0007-minimal-terminal-only-scope.md",
+              "docs/adr/0016-auto-approval-by-a-decision-model.md",
+              "docs/adr/0017-yolo-mode.md",
+              "docs/adr/0018-os-native-shell-sandbox.md",
+              ".agent/skills/miso-development/references/tools-and-permissions.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "make lint and make test pass",
+              "manual run against Context7 over HTTP and one npx server over stdio: prompt, always allow, /permissions, /clear, /restart"
+            ],
+            "acceptance": [
+              "No server process is left after /restart",
+              "PR 1 is ready for review"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "PR 2: servers from .mcp.json",
+      "tasks": [
+        {
+          "id": "T15",
+          "name": ".mcp.json is a Protected Path",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "design.md Protecting .mcp.json",
+            "ProtectedPaths (src/agent/tools/sandbox/policy.rs)",
+            "resolve_for_mutation (src/tool/workspace.rs)",
+            "ADR-0018"
+          ],
+          "description": "Protect .mcp.json at the Workspace Root, present or missing, in any letter case, in the write and edit tools and both Sandbox backends. A missing file on Linux is covered by an empty read-only file, not the directory used for .git and .miso.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/tools/sandbox/policy.rs",
+              "src/agent/tools/sandbox/bwrap.rs",
+              "src/agent/tools/sandbox/seatbelt.rs",
+              "src/agent/tools/sandbox/policy/tests.rs",
+              "src/agent/tools/sandbox/bwrap/tests.rs",
+              "src/agent/tools/sandbox/seatbelt/tests.rs",
+              "src/agent/tools/shell/os_sandbox_tests.rs",
+              "src/tool/workspace.rs",
+              "src/tool/write.rs",
+              "src/tool/edit.rs",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/tools/sandbox/policy.rs",
+              "gains": "a list of missing files to protect",
+              "why_here": "it already owns Protected Paths for both backends and the file tools"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "write and edit are refused, present and missing, in another letter case",
+              "a sandboxed create, change, rename and delete fail on each backend",
+              "a nested .mcp.json stays writable"
+            ],
+            "acceptance": [
+              "All existing .git and .miso tests pass"
+            ]
+          }
+        },
+        {
+          "id": "T16",
+          "name": "A root's Project Server Decision is saved with the file's hash",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "design.md Saved answer for a repo",
+            "projects_from_file and TrustKey (src/config/trust.rs)",
+            "Setting::ProjectTrust (src/config/settings.rs, src/config/edit.rs)"
+          ],
+          "description": "Save approved or declined with the SHA-256 under the root's [projects] entry, through the existing setting path so only the Daemon writes it. Read it leniently: an entry that does not parse counts as no answer. Saving one of trust and mcp_json keeps the other. A pure function gives the standing from the trust standing, the saved answer and the file's hash: blocked, ask, approved or declined.",
+          "files": {
+            "reuse": [
+              "src/config/trust.rs (TrustStanding)"
+            ],
+            "create": [
+              "src/config/project_servers.rs",
+              "src/config/tests/project_servers.rs"
+            ],
+            "modify": [
+              "src/config.rs",
+              "src/config/settings.rs",
+              "src/config/edit.rs",
+              "src/config/tests.rs",
+              "src/agent/agent_loop/active_choice.rs",
+              "src/protocol.rs (MIN_SUPPORTED comment)",
+              "src/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Project Server Decision and its standing",
+              "requirement": "US-2",
+              "consumers": [
+                "T17 loading",
+                "T18 prompt"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "TOML round trip that keeps trust and comments",
+              "a table of standings: untrusted, HOME, a parent of HOME, undecided, approved, declined, changed hash",
+              "a malformed entry is no answer",
+              "an older saved config still decodes"
+            ],
+            "acceptance": [
+              "Directory Trust behaviour is unchanged"
+            ]
+          }
+        },
+        {
+          "id": "T17",
+          "name": "Approved repo servers start",
+          "depends_on": [
+            "T15",
+            "T16"
+          ],
+          "inputs": [
+            "design.md Approving a repo's servers and .mcp.json",
+            "Host::start_root (src/daemon/host.rs)",
+            "src/config/mcp.rs"
+          ],
+          "description": "Parse the mcpServers format into the same definitions; sse is reported as unsupported. Read the file once, hash it and parse those same bytes. Only a regular file counts: a symlink or invalid JSON is a problem, an empty file means no servers. Start the servers only when the standing is approved. A name already in miso.toml wins and the repo entry is reported. When the standing is ask and the file defines at least one server, make a summary for the prompt: hash, commands with arguments, URLs and variable names, unexpanded. Building it starts nothing.",
+          "files": {
+            "reuse": [
+              "src/config/project_servers.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/config/mcp.rs",
+              "src/config/tests/mcp.rs",
+              "src/daemon/host.rs",
+              "src/daemon/host/mcp_tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Project Server summary",
+              "requirement": "US-2: the user sees what would run",
+              "consumers": [
+                "T18 prompt"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "no process starts when blocked, undecided, declined or changed",
+              "approved servers start and their tools are offered",
+              "type given and absent, sse, symlink, empty file, invalid JSON, name clash, two problems together",
+              "the summary shows variable names and no values"
+            ],
+            "acceptance": [
+              "Repo entries cannot set allow rules"
+            ]
+          }
+        },
+        {
+          "id": "T18",
+          "name": "Miso asks before starting a repo's servers",
+          "depends_on": [
+            "T13",
+            "T17"
+          ],
+          "inputs": [
+            "design.md Approving a repo's servers",
+            "TrustPrompt and its save-then-new-Session flow (src/ui/realm/components/trust_prompt.rs)",
+            "git_allowed on LiveRoot (src/daemon/sessions.rs)",
+            "src/ui/realm/run/build.rs"
+          ],
+          "description": "Send the summary to the Client with the root's catalogs, only when the question applies. The prompt lists it and offers Start servers or Don't start; Esc saves nothing. The answer carries the hash shown. It comes after the Trust Prompt, is skipped when that answer is don't trust, and is evaluated for each root the Client opens, so it also appears after /clear. With no turns yet, approving starts a fresh Session once the save is published; while servers are connecting it says the answer is saved and a new Session will follow. Yolo Mode and Auto Approval never answer it.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/components/prompt.rs",
+              "src/ui/realm/components/trust_prompt.rs"
+            ],
+            "create": [
+              "src/ui/realm/components/project_servers_prompt.rs",
+              "src/ui/realm/components/project_servers_prompt/tests.rs",
+              "src/ui/realm/run/tests/project_servers_prompt.rs"
+            ],
+            "modify": [
+              "src/protocol/message.rs",
+              "src/daemon/host.rs",
+              "src/daemon/sessions.rs",
+              "src/app.rs",
+              "src/ui/realm/components.rs",
+              "src/ui/realm/app.rs",
+              "src/ui/realm/layout.rs",
+              "src/ui/realm/run/startup.rs",
+              "src/ui/realm/run/build.rs",
+              "src/ui/realm/steps.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/realm/run/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Project Servers prompt",
+              "requirement": "US-2",
+              "consumers": [
+                "the UI at startup and after /clear"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "the list, with control characters cleaned",
+              "approve, decline and Esc",
+              "order with the Trust Prompt, and don't trust skipping it",
+              "a changed file asks again",
+              "an answer given while servers are connecting still leads to a new Session",
+              "a file changed between prompt and answer is not started",
+              "a Daemon that sends no summary means no prompt",
+              "Yolo Mode on: still asks"
+            ],
+            "acceptance": [
+              "No state is added to the Runtime",
+              "the Trust Prompt's own tests pass unchanged"
+            ]
+          }
+        },
+        {
+          "id": "T19",
+          "name": "Extend the ADR and docs for repo servers",
+          "depends_on": [
+            "T15",
+            "T16",
+            "T17",
+            "T18"
+          ],
+          "inputs": [
+            "design.md Documentation and Known limitations"
+          ],
+          "description": "Extend ADR-0019 with the Project Server Decision and why Directory Trust was not widened. Amend ADR-0018's Protected Paths. Document .mcp.json, the prompt, undoing a decline and the limits.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "docs/adr/0019-mcp-servers.md",
+              "docs/adr/0018-os-native-shell-sandbox.md",
+              "README.md",
+              "docs/usage.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "make lint and make test pass",
+              "manual run with a repo .mcp.json: ask, approve, change the file, ask again, decline"
+            ],
+            "acceptance": [
+              "PR 2 is ready for review"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
