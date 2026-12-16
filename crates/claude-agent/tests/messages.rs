@@ -1,0 +1,278 @@
+//! Parsing through the public interface, over recorded sessions and hand-written lines.
+
+use claude_agent::{
+    BlockStart, ControlBody, Delta, Login, Message, ParseError, StreamEvent, Unknown,
+};
+use serde_json::Value;
+use std::path::Path;
+
+/// Every line Claude Code wrote in a recording (the rest is Miso's side and notes).
+fn claude_lines(file: &str) -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(file);
+    let text = std::fs::read_to_string(path).expect("fixture");
+    text.lines()
+        .map(|l| serde_json::from_str::<Value>(l).expect("fixture line"))
+        .filter(|l| l["from"] == "claude")
+        .map(|l| l["message"].to_string())
+        .collect()
+}
+
+fn recorded(file: &str) -> Vec<Message> {
+    claude_lines(file)
+        .iter()
+        .map(|l| Message::parse(l).expect(l))
+        .collect()
+}
+
+const FIXTURES: [&str; 8] = [
+    "error-429.jsonl",
+    "error-result.jsonl",
+    "logged-out.jsonl",
+    "long-wait.jsonl",
+    "replay.jsonl",
+    "steering.jsonl",
+    "text-thinking.jsonl",
+    "two-tools.jsonl",
+];
+
+#[test]
+fn every_recorded_line_parses() {
+    for file in FIXTURES {
+        assert!(!recorded(file).is_empty(), "{file}");
+    }
+}
+
+#[test]
+fn recorded_stream_has_text_thinking_and_tool_input() {
+    let events: Vec<_> = FIXTURES
+        .iter()
+        .flat_map(|f| recorded(f))
+        .filter_map(|m| match m {
+            Message::StreamEvent(e) => Some(e),
+            _ => None,
+        })
+        .collect();
+    let has = |f: fn(&StreamEvent) -> bool| events.iter().any(f);
+    assert!(has(|e| matches!(
+        e,
+        StreamEvent::Delta {
+            delta: Delta::Text { .. },
+            ..
+        }
+    )));
+    assert!(has(|e| matches!(
+        e,
+        StreamEvent::Delta {
+            delta: Delta::Thinking { .. },
+            ..
+        }
+    )));
+    assert!(has(|e| matches!(
+        e,
+        StreamEvent::Delta {
+            delta: Delta::InputJson { .. },
+            ..
+        }
+    )));
+    assert!(has(|e| matches!(
+        e,
+        StreamEvent::Delta {
+            delta: Delta::Other,
+            ..
+        }
+    )));
+    assert!(has(|e| matches!(
+        e,
+        StreamEvent::BlockStart {
+            block: BlockStart::ToolUse { .. },
+            ..
+        }
+    )));
+    assert!(has(|e| matches!(e, StreamEvent::MessageStart { .. })));
+    assert!(has(|e| matches!(e, StreamEvent::MessageStop)));
+    assert!(has(|e| {
+        matches!(e, StreamEvent::MessageDelta { stop_reason: Some(r), usage: Some(u) } if r == "tool_use" && u.output_tokens > 0)
+    }));
+}
+
+#[test]
+fn tool_requests_carry_the_request_id_and_mcp_message() {
+    let requests: Vec<_> = recorded("two-tools.jsonl")
+        .into_iter()
+        .filter_map(|m| match m {
+            Message::ControlRequest(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    assert!(!requests.is_empty());
+    for r in &requests {
+        assert!(!r.request_id.is_empty());
+        let ControlBody::McpMessage {
+            server_name,
+            message,
+        } = &r.body
+        else {
+            panic!("{r:?}")
+        };
+        assert_eq!(server_name, "miso");
+        assert_eq!(message["jsonrpc"], "2.0");
+    }
+}
+
+fn initialized(file: &str) -> claude_agent::Initialized {
+    recorded(file)
+        .into_iter()
+        .find_map(|m| match m {
+            Message::Initialized(i) => Some(i),
+            _ => None,
+        })
+        .expect("initialize reply")
+}
+
+#[test]
+fn login_state_comes_from_the_account() {
+    let plan = initialized("text-thinking.jsonl");
+    assert_eq!(plan.login, Login::Plan);
+    assert_eq!(plan.version.as_deref(), Some("2.1.350"));
+    assert_eq!(plan.request_id, "init-1");
+    assert_eq!(initialized("logged-out.jsonl").login, Login::LoggedOut);
+    assert_eq!(initialized("error-429.jsonl").login, Login::ApiKey);
+}
+
+#[test]
+fn initialized_debug_cannot_leak_the_email() {
+    let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"i","response":{"account":{"email":"secret@example.com","subscriptionType":"Claude Max"},"claude_code_version":"2.1.350"}}}"#;
+    let msg = Message::parse(line).unwrap();
+    assert!(matches!(&msg, Message::Initialized(i) if i.login == Login::Plan));
+    assert!(!format!("{msg:?}").contains("secret"));
+}
+
+#[test]
+fn a_reply_without_an_account_is_a_plain_control_response() {
+    let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"r","response":{}}}"#;
+    let Message::ControlResponse(r) = Message::parse(line).unwrap() else {
+        panic!()
+    };
+    assert_eq!((r.request_id.as_str(), r.result), ("r", Ok(())));
+    let line = r#"{"type":"control_response","response":{"subtype":"error","request_id":"r","error":"nope"}}"#;
+    let Message::ControlResponse(r) = Message::parse(line).unwrap() else {
+        panic!()
+    };
+    assert_eq!(r.result, Err("nope".into()));
+}
+
+#[test]
+fn turn_results_report_api_failures() {
+    let results: Vec<_> = recorded("error-429.jsonl")
+        .into_iter()
+        .filter_map(|m| match m {
+            Message::Result(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    let r = results.first().expect("a result");
+    assert!(r.is_error);
+    assert_eq!(r.api_error_status, Some(429));
+    assert!(r.result.as_deref().unwrap().contains("429"));
+    let ok = recorded("text-thinking.jsonl")
+        .into_iter()
+        .find_map(|m| match m {
+            Message::Result(r) => Some(r),
+            _ => None,
+        });
+    assert!(!ok.expect("a result").is_error);
+}
+
+#[test]
+fn assistant_errors_keep_their_kind() {
+    let kinds: Vec<_> = recorded("error-result.jsonl")
+        .into_iter()
+        .filter_map(|m| match m {
+            Message::Assistant { error } => error,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, ["model_not_found"]);
+}
+
+#[test]
+fn unknown_types_are_kept_by_type_and_subtype_only() {
+    let line = r#"{"type":"rate_limit_event","rate_limit_info":{"secret":"prompt text"}}"#;
+    let msg = Message::parse(line).unwrap();
+    assert_eq!(
+        msg,
+        Message::Unknown(Unknown {
+            kind: "rate_limit_event".into(),
+            subtype: None
+        })
+    );
+    let line = r#"{"type":"system","subtype":"status","body":"prompt text"}"#;
+    let msg = Message::parse(line).unwrap();
+    assert!(matches!(&msg, Message::Unknown(u) if u.subtype.as_deref() == Some("status")));
+    assert!(!format!("{msg:?}").contains("prompt text"));
+}
+
+#[test]
+fn unknown_stream_events_and_deltas_are_tolerated() {
+    let event = r#"{"type":"stream_event","event":{"type":"future_event","x":1}}"#;
+    assert_eq!(
+        Message::parse(event).unwrap(),
+        Message::StreamEvent(StreamEvent::Other)
+    );
+    let delta = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"future_delta"}}}"#;
+    let Message::StreamEvent(StreamEvent::Delta { delta, .. }) = Message::parse(delta).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(delta, Delta::Other);
+}
+
+#[test]
+fn an_unknown_control_request_keeps_its_request_id() {
+    let line = r#"{"type":"control_request","request_id":"R9","request":{"subtype":"can_use_tool","tool_name":"x"}}"#;
+    let Message::ControlRequest(r) = Message::parse(line).unwrap() else {
+        panic!()
+    };
+    assert_eq!(r.request_id, "R9");
+    assert_eq!(
+        r.body,
+        ControlBody::Other {
+            subtype: "can_use_tool".into()
+        }
+    );
+}
+
+#[test]
+fn malformed_lines_are_errors() {
+    assert!(matches!(
+        Message::parse("not json"),
+        Err(ParseError::Json(_))
+    ));
+    assert!(matches!(Message::parse(""), Err(ParseError::Json(_))));
+    assert!(matches!(
+        Message::parse(r#"{"no":"type"}"#),
+        Err(ParseError::Shape { .. })
+    ));
+    assert!(matches!(
+        Message::parse("[1]"),
+        Err(ParseError::Shape { .. })
+    ));
+}
+
+#[test]
+fn a_known_type_with_the_wrong_shape_is_an_error() {
+    for line in [
+        r#"{"type":"result","is_error":"yes"}"#,
+        r#"{"type":"stream_event"}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0}}"#,
+        r#"{"type":"control_request","request":{"subtype":"mcp_message"}}"#,
+        r#"{"type":"control_response","response":{"subtype":"success"}}"#,
+    ] {
+        assert!(
+            matches!(Message::parse(line), Err(ParseError::Shape { .. })),
+            "{line}"
+        );
+    }
+}
