@@ -117,17 +117,6 @@ pub(super) fn append_pending_user_turn(
     Ok(turn_id)
 }
 
-/// Takes text a coordinator delivered to this Subagent as a Pending User Turn. It is plain text:
-/// nothing in it is read as a command, and no request is open to reply to.
-pub(super) async fn accept_delivered_message(
-    env: &LoopEnv,
-    live: &mut LiveSession,
-    work: &mut Work,
-    text: String,
-) -> Result<(), AgentError> {
-    accept_user_message(env, live, work, UserMessage::new(text)).await
-}
-
 async fn accept_user_message(
     env: &LoopEnv,
     live: &mut LiveSession,
@@ -141,12 +130,7 @@ async fn accept_user_message(
     }
     let mut draft = live.draft();
     let turn_id = append_pending_user_turn(catalog, &mut draft, message)?;
-    let todos = draft.session().todos();
-    if !todos.is_empty() && todos.iter().all(|item| item.status == TodoStatus::Done) {
-        draft
-            .apply_decider(|s| s.replace_todos(Vec::new()))
-            .map_err(|err| AgentError::Other(err.to_string()))?;
-    }
+    clear_finished_checklist(&mut draft)?;
     live.commit_or_report(draft);
     live.record_outcome(Outcome::UserTurn);
     // The request ends here, so the Pending User Turn is written and replied first: a rejection
@@ -163,6 +147,17 @@ async fn accept_user_message(
         })
         .ok_or_else(|| AgentError::Other("accepted user turn is missing".to_string()))?;
     work.prepare_user_turn(env, live, turn_id, prepare)
+}
+
+/// A new User Turn replaces a Checklist whose every Todo is Done with an empty one.
+pub(super) fn clear_finished_checklist(draft: &mut SessionDraft) -> Result<(), AgentError> {
+    let todos = draft.session().todos();
+    if !todos.is_empty() && todos.iter().all(|item| item.status == TodoStatus::Done) {
+        draft
+            .apply_decider(|s| s.replace_todos(Vec::new()))
+            .map_err(|err| AgentError::Other(err.to_string()))?;
+    }
+    Ok(())
 }
 
 /// Whether a User Item carries a Skill request or a File Reference to load before inference.

@@ -44,8 +44,8 @@ use crate::tool::{Scheduler, ToolRegistry};
 use active_choice::{ActiveChoice, Change, ProviderSwitch, SwitchWait};
 #[cfg(test)]
 pub(crate) use child_run::child_task;
-pub(crate) use child_run::child_task_with_handoff;
 use child_run::{ChildRun, child_action_allowed};
+pub(crate) use child_run::{child_task_with_handoff, queue_message};
 use command::dispatch_command;
 use config_saves::SaveQueue;
 use fresh_session::begin_fresh_session;

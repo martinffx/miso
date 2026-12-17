@@ -4,14 +4,14 @@
 use super::ChildFlushers;
 use super::delivery::{Awaiting, End, Restart};
 use super::{ChildEvent, ChildHandoff, Reply, SpawnReceipt};
-use crate::agent::agent_loop::ChildAutoApproval;
+use crate::agent::agent_loop::{ChildAutoApproval, queue_message};
 use crate::agent::live_session::LiveSession;
 use crate::agent::live_session::attach::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
 use crate::agent::protocol::{AgentError, Command, Message};
 use crate::agent::replica::Replica;
 use crate::agent::shell_permissions::ShellPermissions;
+use crate::agent::types::Session;
 use crate::agent::types::event::{Rejection, SessionDraft};
-use crate::agent::types::{Session, UserMessage};
 use crate::config::ToolLimits;
 use crate::identity::Same;
 use crate::provider::trait_def::Provider;
@@ -225,23 +225,16 @@ where
     ))
 }
 
-/// Opens the next Assignment with one Pending User Turn that holds every message, so the loop
-/// reads any `@file` in them before it asks the model.
+/// Opens the next Assignment with one Ready User Turn that holds every message.
 fn open_assignment(draft: &mut SessionDraft, messages: &[Message]) -> Result<(), String> {
-    let (first, rest) = messages
-        .split_first()
-        .ok_or("there is no message to start on")?;
-    let failed = |error: &dyn std::fmt::Display| error.to_string();
+    if messages.is_empty() {
+        return Err("there is no message to start on".into());
+    }
     draft
         .apply_decider(|s| s.open_assignment())
-        .map_err(|e| failed(&e))?;
-    let turn = draft
-        .apply_decider(|s| s.create_pending_user_turn(UserMessage::new(first.text.clone())))
-        .map_err(|e| failed(&e))?;
-    for message in rest {
-        draft
-            .apply_decider(|s| s.append_to_user_turn(turn, UserMessage::new(message.text.clone())))
-            .map_err(|e| failed(&e))?;
+        .map_err(|e| e.to_string())?;
+    for message in messages {
+        queue_message(draft, message).map_err(|e| e.to_string())?;
     }
     Ok(())
 }

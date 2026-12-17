@@ -825,7 +825,7 @@ The `subagent` tool takes an `action`:
 - `start` (`agent`, `description`, `prompt`) begins an assignment and returns the
   child's `agent_id` at once. The result arrives on its own.
 - `message` (`agent_id`, `prompt`) sends plain text to an existing child, so it keeps
-  its context: `/clear` or `!ls` in it is just text. A running child takes it at its
+  its context: `/clear`, `!ls` or `@file` in it is just text. A running child takes it at its
   next safe point (`steered`); an idle one, including one from a resumed Session,
   begins a new assignment on it (`started`). If the child has just finished, the call
   waits for main to record that result first. It is refused, with the reason, when

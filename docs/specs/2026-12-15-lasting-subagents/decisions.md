@@ -96,3 +96,15 @@ Decisions spec-loop took in the human's place. Review each in the PR.
   not in T8's file list; `fresh_child_assignment` is untouched.
 - **Why:** Holding it told the caller "steered" while the Subagent worked on without it, against `design.md` US-1.
 - **Source:** Loop batch 3
+
+## `launch.rs`, `submission.rs`: main's message to a Subagent was read for File References
+
+- **Answer:** Main's message is queued as plain text, Ready at once, in one commit, whether it steers or starts an
+  Assignment. Both paths share one function, which also clears a finished Checklist. For T11: the user's messages
+  still need `@file` and skill loading, so delivery must say who sent the message; one that needs loading must not
+  share a User Turn with main's text, in either order, because the loader reads every item of a turn and a failed
+  load removes the whole turn. For T11 and T12: a Subagent's log must not be left with a Pending turn. Either the
+  commit that creates it also starts its loading, or T12's recovery settles it; recovery settles Submitting and
+  Materializing turns today, not Pending ones, and a second Pending turn is refused.
+- **Why:** T9 says "Main's text is plain text"; US-2 gives `@file` to the user's messages only.
+- **Source:** Finish review round 1 (PR 2)
