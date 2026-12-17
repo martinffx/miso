@@ -17,8 +17,8 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -124,9 +124,19 @@ pub enum Inbound {
     Disconnected(Option<io::Error>),
 }
 
+/// The write end of the socket. Dropping it closes the connection: that ends the reader thread
+/// and tells the Daemon this Client left.
+struct Socket(UnixStream);
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 /// A connection to the Daemon.
 pub struct Client {
-    writer: UnixStream,
+    writer: Socket,
     inbox: Receiver<Inbound>,
 }
 
@@ -186,14 +196,27 @@ impl Client {
             .name("miso-client-reader".into())
             .spawn(move || read_messages(reader, &inbox_tx))?;
         Ok(Self {
-            writer: stream,
+            writer: Socket(stream),
             inbox,
         })
     }
 
     /// Writes `message` as one line.
     pub fn send(&mut self, message: &ClientMessage) -> io::Result<()> {
-        write_line(&mut self.writer, message)
+        write_line(&mut self.writer.0, message)
+    }
+
+    /// Splits the connection so one thread can wait for messages while others send. `drain` and
+    /// the Drop-closes behaviour of an unsplit Client are unchanged.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "its caller, src/acp, is not built yet")
+    )]
+    pub fn split(self) -> (Sending, Receiving) {
+        (
+            Sending(Arc::new(Mutex::new(self.writer))),
+            Receiving(self.inbox),
+        )
     }
 
     /// What has arrived since the last call, without waiting: the Runtime's per-frame drain.
@@ -319,10 +342,44 @@ impl Client {
     }
 }
 
-impl Drop for Client {
-    /// Closes the socket, which ends the reader thread and tells the Daemon this Client left.
-    fn drop(&mut self) {
-        let _ = self.writer.shutdown(std::net::Shutdown::Both);
+/// The sending half of a split `Client`. Clones share one connection and write whole lines: the
+/// socket closes when the last clone drops, whether or not the `Receiving` half is still waiting.
+#[derive(Clone)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, src/acp, is not built yet")
+)]
+pub struct Sending(Arc<Mutex<Socket>>);
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, src/acp, is not built yet")
+)]
+impl Sending {
+    /// Writes `message` as one line. Sending after the `Receiving` half is gone still works.
+    pub fn send(&self, message: &ClientMessage) -> io::Result<()> {
+        let mut socket = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        write_line(&mut socket.0, message)
+    }
+}
+
+/// The receiving half of a split `Client`: one thread blocks on it while others send.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, src/acp, is not built yet")
+)]
+pub struct Receiving(Receiver<Inbound>);
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "its caller, src/acp, is not built yet")
+)]
+impl Receiving {
+    /// Waits for the next message. Messages that arrived before the connection ended come first, in
+    /// order, then `Disconnected` once, then `None` for good. The connection ends when the Daemon
+    /// closes it or the last `Sending` clone drops, which wakes a waiting caller.
+    pub fn recv(&mut self) -> Option<Inbound> {
+        self.0.recv().ok()
     }
 }
 
