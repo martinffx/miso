@@ -26,6 +26,13 @@ fn shell_approval(command: &str, shell: &str, workspace_root: &str) -> ApprovalR
     }
 }
 
+fn shell_call(request: &ReviewRequest) -> &ShellReview {
+    match &request.call {
+        ReviewedCall::Shell(shell) => shell,
+        ReviewedCall::Mcp(_) => panic!("expected a shell review"),
+    }
+}
+
 fn awaiting_shell_tool(command: &str, shell: &str, workspace_root: &str) -> ToolItem {
     ToolItem::fixture_gated(
         "shell",
@@ -140,10 +147,10 @@ fn from_session_extracts_fields_steering_and_recent_assistant_text_without_tool_
     let request = ReviewRequest::from_session(&session, gated_id)
         .expect("waiting shell call should produce a ReviewRequest");
 
-    assert_eq!(request.command, "cargo test --locked");
-    assert_eq!(request.interpreter, "/bin/zsh");
-    assert_eq!(request.workspace_root, "/repo/work");
-    assert_eq!(request.session_permissions, "");
+    assert_eq!(shell_call(&request).command, "cargo test --locked");
+    assert_eq!(shell_call(&request).interpreter, "/bin/zsh");
+    assert_eq!(shell_call(&request).workspace_root, "/repo/work");
+    assert_eq!(shell_call(&request).session_permissions, "");
     assert_eq!(request.user_request, "Run the unit test suite");
     assert_eq!(
         request.recent_conversation,
@@ -332,49 +339,14 @@ fn from_session_prefers_canonical_shell_command_and_falls_back_to_details() {
     ]);
 
     let fallback_req = ReviewRequest::from_session(&session, details_only_id).unwrap();
-    assert_eq!(fallback_req.command, "ls -la");
-    assert_eq!(fallback_req.interpreter, "/bin/sh");
-    assert_eq!(fallback_req.workspace_root, "/tmp/ws");
+    assert_eq!(shell_call(&fallback_req).command, "ls -la");
+    assert_eq!(shell_call(&fallback_req).interpreter, "/bin/sh");
+    assert_eq!(shell_call(&fallback_req).workspace_root, "/tmp/ws");
     assert_eq!(fallback_req.user_request, "List files");
     assert_eq!(fallback_req.recent_conversation, "");
 
     let canonical_req = ReviewRequest::from_session(&session, canonical_id).unwrap();
-    assert_eq!(canonical_req.command, "canonical_cmd");
-}
-
-#[test]
-fn an_mcp_call_is_not_reviewed_as_a_command() {
-    let now = Utc::now();
-    let call = ToolItem::fixture_gated(
-        "mcp__docs__search",
-        r#"{"q":"rust"}"#,
-        ToolItemStatus::AwaitingApproval,
-        json!({ "q": "rust" }),
-        ApprovalRequest {
-            title: "docs/search".into(),
-            details: json!({}),
-            subject: crate::tool::ApprovalSubject::Mcp(Box::new(crate::tool::McpApproval {
-                server: "docs".to_owned().try_into().unwrap(),
-                tool: "search".into(),
-                arguments: json!({ "q": "rust" }),
-            })),
-        },
-    );
-    let id = call.id();
-    let session = Session::with_turns_for_test(vec![
-        Turn::User(UserTurn::for_test(
-            Uuid::new_v4(),
-            now,
-            &["Look it up"],
-            UserTurnStatus::Submitting,
-        )),
-        Turn::Assistant(AssistantTurn::for_test(
-            TurnStatus::AwaitingToolResponse,
-            now,
-            vec![Item::Tool(call)],
-        )),
-    ]);
-    assert_eq!(ReviewRequest::from_session(&session, id), None);
+    assert_eq!(shell_call(&canonical_req).command, "canonical_cmd");
 }
 
 #[test]
@@ -444,9 +416,9 @@ fn from_session_uses_delegation_assignment_for_subagent_run() {
     let request = ReviewRequest::from_session(&session, gated_id)
         .expect("waiting shell call in delegated run should produce a ReviewRequest");
 
-    assert_eq!(request.command, "cargo test --locked");
-    assert_eq!(request.interpreter, "/bin/zsh");
-    assert_eq!(request.workspace_root, "/repo/work");
+    assert_eq!(shell_call(&request).command, "cargo test --locked");
+    assert_eq!(shell_call(&request).interpreter, "/bin/zsh");
+    assert_eq!(shell_call(&request).workspace_root, "/repo/work");
     assert_eq!(request.user_request, "Inspect src/agent and run cargo test");
     assert_eq!(
         request.recent_conversation,
@@ -562,7 +534,7 @@ fn from_session_bounds_long_utf8_fields_on_char_boundaries() {
     ]);
 
     let request = ReviewRequest::from_session(&session, gated_id).unwrap();
-    assert_eq!(request.command, long_cmd);
+    assert_eq!(shell_call(&request).command, long_cmd);
     assert_eq!(request.user_request.chars().count(), MAX_TEXT_CHARS);
     assert!(request.recent_conversation.chars().count() <= MAX_CONVERSATION_CHARS);
     assert!(request.recent_conversation.contains("Assistant: 中"));
@@ -725,7 +697,10 @@ fn review_request_includes_session_shell_permissions() {
 
     let request = ReviewRequest::from_session(&session, gated_id)
         .expect("waiting shell call should produce a ReviewRequest");
-    assert_eq!(request.session_permissions, "cargo test *\nmake");
+    assert_eq!(
+        shell_call(&request).session_permissions,
+        "cargo test *\nmake"
+    );
 }
 
 #[test]
@@ -759,18 +734,32 @@ fn review_request_with_permissions_includes_defaults_config_and_session_rules() 
     let request =
         ReviewRequest::from_session_with_permissions(&session, gated_id, Some(&permissions))
             .expect("waiting shell call should produce a ReviewRequest");
-    assert!(request.session_permissions.contains("git status"));
-    assert!(request.session_permissions.contains("npm test"));
-    assert!(request.session_permissions.contains("cargo clippy *"));
+    assert!(
+        shell_call(&request)
+            .session_permissions
+            .contains("git status")
+    );
+    assert!(
+        shell_call(&request)
+            .session_permissions
+            .contains("npm test")
+    );
+    assert!(
+        shell_call(&request)
+            .session_permissions
+            .contains("cargo clippy *")
+    );
 }
 
 #[test]
 fn review_projection_uses_rubric_one_user_message_with_sections_and_no_tools() {
     let request = ReviewRequest {
-        command: "cargo test --locked".into(),
-        interpreter: "/bin/zsh".into(),
-        workspace_root: "/repo/work".into(),
-        session_permissions: "cargo test *\nmake".into(),
+        call: ReviewedCall::Shell(ShellReview {
+            command: "cargo test --locked".into(),
+            interpreter: "/bin/zsh".into(),
+            workspace_root: "/repo/work".into(),
+            session_permissions: "cargo test *\nmake".into(),
+        }),
         user_request: "Run tests".into(),
         recent_conversation: "Assistant: I will run the tests now.".into(),
     };

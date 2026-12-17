@@ -244,8 +244,7 @@ pub(super) fn sync_top<P: Provider + Send + Sync + 'static>(
 }
 
 /// Starts a review of each waiting `Manual` call, except an Unsandboxed Request: the Decision
-/// Model never rules on one, so it stays `Manual` for the user. An MCP call stays `Manual` too
-/// until its review exists.
+/// Model never rules on one, so it stays `Manual` for the user.
 fn begin_reviews(live: &mut LiveSession) {
     let ids: Vec<ItemId> = live
         .session()
