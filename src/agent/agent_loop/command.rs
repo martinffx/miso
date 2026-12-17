@@ -41,14 +41,7 @@ pub(super) async fn dispatch_command<P: Provider>(
     } = state;
     let cmd = match cmd {
         Some(command) => {
-            match route_command(
-                role.root_subagents_mut(),
-                live.session().id(),
-                command,
-                live,
-            )
-            .await
-            {
+            match route_command(role.root_subagents_mut(), &env.skills, command, live).await {
                 Some(Routed::Action(action)) => action,
                 Some(Routed::Shutdown) => return Ok(Next::Shutdown),
                 Some(Routed::Message(message)) => {

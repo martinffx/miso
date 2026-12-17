@@ -22,9 +22,9 @@ mod children;
 mod requests;
 mod write_failure;
 use children::{recover_children_in, write_child_settlements};
-pub(crate) use requests::SharedReplies;
 use requests::{Known, OpenRequest, RequestIndex};
 pub(crate) use write_failure::LOG_WRITE_FAILED;
+pub(crate) use requests::{SharedReplies, SuspendedRequest};
 
 /// The log lines one commit took.
 pub(crate) type SeqRange = RangeInclusive<Seq>;

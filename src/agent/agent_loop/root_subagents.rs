@@ -1,3 +1,4 @@
+use super::delegated_messages::{Sending, record_stop, stopped_child};
 use super::provider_call::ProviderCall;
 use super::{LoopEnv, LoopRole, SessionRuleChange, apply_session_rule_change, send_error};
 use crate::agent::live_session::{FlushHandle, LiveSession};
@@ -89,6 +90,8 @@ pub(super) struct RootSubagents {
     /// The current Coordinator values, shared with the factory so a fresh Coordinator after
     /// `/clear` starts from the reloaded ones too; `None` for test roots.
     shared: Option<Arc<RwLock<CoordinatorUpdate>>>,
+    /// The user's messages to Subagents that main has not yet answered.
+    sending: Box<Sending>,
 }
 impl RootSubagents {
     #[cfg(test)]
@@ -102,6 +105,7 @@ impl RootSubagents {
             binding: Arc::new(RwLock::new(None)),
             signal: ChildSignal::Idle,
             shared: None,
+            sending: Box::default(),
         }
     }
 
@@ -119,6 +123,7 @@ impl RootSubagents {
             binding: Arc::new(RwLock::new(None)),
             signal: ChildSignal::Idle,
             shared: Some(shared),
+            sending: Box::default(),
         }
     }
 
@@ -204,6 +209,12 @@ impl RootSubagents {
         tool_call_ids: HashMap<ItemId, String>,
     ) -> Result<(), AgentError> {
         if self.owner.delegating_session_id != session.id() {
+            // Only `/clear` gets here, after a drain that answered every message in flight: the
+            // old receiver is dropped with nothing unread in it that a Client waits for.
+            debug_assert!(
+                self.sending.is_empty(),
+                "a message in flight was left unanswered"
+            );
             *self
                 .binding
                 .write()
@@ -249,6 +260,13 @@ impl RootSubagents {
         });
     }
 
+    /// Settles what a `MessageSettled` event says: the user's message it answers, if main put one
+    /// aside, and the tool call waiting for it, if one waits.
+    fn settle_message(&mut self, event: &ChildEvent, live: &mut LiveSession) {
+        self.hand_settlement(event, live.session().id());
+        self.sending.settled(event, live);
+    }
+
     /// Hands the settlement of a held message to the tool call waiting for it, if one waits. A
     /// message of a Session the root has left has no call waiting in this one.
     fn hand_settlement(&self, event: &ChildEvent, root: uuid::Uuid) {
@@ -289,43 +307,54 @@ pub(super) async fn drain_children(
     live: &mut LiveSession,
     rules: &LoopRules,
 ) -> Result<(), AgentError> {
-    if let Some(children) = subagents {
-        children.drain().await?;
-        children.clear_wake();
-        let mut finished = Vec::new();
-        while let Ok(event) = children.events.try_recv() {
-            let ended = finished_child(&event, live);
-            children.hand_settlement(&event, live.session().id());
-            // The Wake signal `forward_child_event` reports here is intentionally
-            // discarded: the signal was just reset above as part of quiescing
-            // after a cancellation, and re-raising Wake for an event flushed
-            // during that drain would immediately resurrect a startup call right
-            // after the caller asked to tear things down. Not a type migration
-            // concern — this mirrors the original bool code, which also never
-            // re-set `wake_pending` from events drained here.
-            forward_child_event(event, live, rules);
-            finished.extend(ended);
+    let Some(children) = subagents else {
+        return Ok(());
+    };
+    // No message is handed to the coordinator from here: the drain asks it to stop, and it must not
+    // start a Subagent after. What it already has is answered by the drain; what is still flushing
+    // is refused when its task finds the gate shut. Nothing before the drain request waits.
+    children.sending.shut();
+    let drained = children.drain().await;
+    children.clear_wake();
+    // Every task is now over: the coordinator answered each message it had, so a message is settled
+    // by an event that is already in the channel.
+    children.sending.join().await;
+    let mut finished = Vec::new();
+    while let Ok(event) = children.events.try_recv() {
+        let ended = finished_child(&event, live);
+        children.settle_message(&event, live);
+        // The Wake signal `forward_child_event` reports here is intentionally
+        // discarded: the signal was just reset above as part of quiescing
+        // after a cancellation, and re-raising Wake for an event flushed
+        // during that drain would immediately resurrect a startup call right
+        // after the caller asked to tear things down. Not a type migration
+        // concern — this mirrors the original bool code, which also never
+        // re-set `wake_pending` from events drained here.
+        forward_child_event(event, live, rules);
+        finished.extend(ended);
+    }
+    // Whatever is left cannot have an answer coming (a coordinator that failed to drain).
+    children.sending.settle_rest(live);
+    children.sending.reopen();
+    // Only a confirmation turns an ending Subagent idle: send one for each result taken in,
+    // once main's log holds them.
+    if !finished.is_empty() {
+        let flushed = live.flush().await;
+        if let Err(error) = &flushed {
+            live.report_write_failure(error);
         }
-        // Only a confirmation turns an ending Subagent idle: send one for each result taken in,
-        // once main's log holds them.
-        if !finished.is_empty() {
-            let flushed = live.flush().await;
-            if let Err(error) = &flushed {
-                live.report_write_failure(error);
-            }
-            for (child, importable) in finished {
-                children.owner.handle().confirm(
-                    child,
-                    if importable && flushed.is_ok() {
-                        Confirmation::Imported
-                    } else {
-                        Confirmation::Failed
-                    },
-                );
-            }
+        for (child, importable) in finished {
+            children.owner.handle().confirm(
+                child,
+                if importable && flushed.is_ok() {
+                    Confirmation::Imported
+                } else {
+                    Confirmation::Failed
+                },
+            );
         }
     }
-    Ok(())
+    drained
 }
 
 /// The Subagent a `Finished` event of this Session ends, and whether its result can be imported.
@@ -368,7 +397,7 @@ pub(super) fn cancels_stream(cmd: &Command, live: &LiveSession) -> bool {
 /// Assistant Turn). A nil id says the Client saw no turns. A coordinator-driven Cancel for a
 /// child names no turn, so it stops the child regardless; a client-addressed one is checked
 /// against the child's own Session.
-fn names_active_work(session: &Session, turn_id: TurnId) -> bool {
+pub(super) fn names_active_work(session: &Session, turn_id: TurnId) -> bool {
     // A coordinator-driven cancel (a drain or cancel-all) names no turn: it stops a child even
     // when its Session has settled turns. A client-addressed Cancel names a turn and is checked.
     if turn_id.is_nil() && matches!(session.kind(), SessionKind::Delegated(_)) {
@@ -400,10 +429,11 @@ pub(super) enum Routed {
 
 /// Opens the request scope, then hands the root's own action to the loop. An action addressed to
 /// a child goes to that child's loop with its request id and reply, so the child answers on its
-/// effect; a retried request is answered from the index of whichever Session owns it.
+/// effect; a retried request is answered from the index of whichever Session owns it. A user's
+/// text addressed to a child is read here, once, and delivered by `delegated_messages`.
 pub(super) async fn route_command(
     subagents: Option<&mut RootSubagents>,
-    root: uuid::Uuid,
+    skills: &crate::skills::SkillCatalog,
     command: Command,
     live: &mut LiveSession,
 ) -> Option<Routed> {
@@ -421,7 +451,7 @@ pub(super) async fn route_command(
         Command::Reload(_) => return None,
         Command::Deliver(message) => return Some(Routed::Message(message)),
     };
-    if session_id == root {
+    if session_id == live.session().id() {
         if !live.begin_request(request_id, reply) {
             return None;
         }
@@ -434,9 +464,26 @@ pub(super) async fn route_command(
         }
         return Some(Routed::Action(action));
     }
+    let mut subagents = subagents;
+    if let (Action::SubmitComposer { text, .. }, Some(children)) =
+        (&action, subagents.as_deref_mut())
+    {
+        if live.begin_request(request_id, reply) {
+            let handle = children.owner.handle();
+            children
+                .sending
+                .text_to_subagent(handle, skills, live, request_id, session_id, text);
+        }
+        return None;
+    }
     // A Cancel addressed to a child is routed like any other action: the child's own Session
     // checks the turn id and replies on its effect. The coordinator keeps `stop` for its own
-    // drain/cancel-all only.
+    // drain/cancel-all only. One the root's copy says stops active work is recorded when the child
+    // takes it.
+    let stopped = match &action {
+        Action::Cancel { turn_id } => stopped_child(live, session_id, *turn_id),
+        _ => None,
+    };
     let is_decision = matches!(action, Action::ToolApproval { .. });
     let is_cancel = matches!(action, Action::Cancel { .. });
     let delivery = match subagents.as_deref() {
@@ -450,7 +497,12 @@ pub(super) async fn route_command(
     };
     let (rejection, error) = match delivery {
         // The child's loop owns the request now and answers it.
-        Ok(ChildCommand::Delivered) => return None,
+        Ok(ChildCommand::Delivered) => {
+            if let Some(child) = stopped {
+                record_stop(live, request_id, &child);
+            }
+            return None;
+        }
         Ok(ChildCommand::Unknown) => (Rejection::UnknownSession, None),
         Ok(ChildCommand::NotWaiting) => (not_waiting(is_decision, is_cancel), None),
         Err(error) => (not_waiting(is_decision, is_cancel), Some(error)),
@@ -546,6 +598,8 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
 pub(super) fn cancel_children(subagents: Option<&mut RootSubagents>, live: &mut LiveSession) {
     if let Some(children) = subagents {
         children.signal.raise_cancel();
+        // Before the coordinator is asked to drain, so no message reaches it after.
+        children.sending.shut();
         if let Err(error) = children.owner.request_cancel_all() {
             send_error(live, error);
         }
@@ -714,8 +768,8 @@ pub(super) fn forward_and_wake(
     rules: &LoopRules,
 ) {
     let finished = finished_child(&event, live);
-    if let Some(children) = role.root_subagents() {
-        children.hand_settlement(&event, live.session().id());
+    if let Some(children) = role.root_subagents_mut() {
+        children.settle_message(&event, live);
     }
     let wake = forward_child_event(event, live, rules);
     let Some(children) = role.root_subagents_mut() else {

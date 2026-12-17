@@ -31,7 +31,7 @@ The outcome of one Assignment delivered to its Delegating Session: completed, fa
 _Avoid_: Child output, subagent reply.
 
 **Delegated Message**:
-The record in a Delegating Session's transcript of a message or stop the user sent to a Subagent directly, named by the Request Id of that message. It is sending until it is delivered or not delivered (with the reason), and settles once. It is not a User Turn: it never steers, starts a Provider Call or ends a Current Run, and it commits to Native Scrollback only once settled. Prompt Projection sends it to the model as a note that the user sent it directly, to whom and in what state, with no action asked and its text as data; the note waits while an Assistant Turn is open, so it never splits a tool call from its continuation.
+The record in a Delegating Session's transcript of a message or stop the user sent to a Subagent directly, named by the Request Id of that message. It is sending until it is delivered or not delivered (with the reason), and settles once. A stop is recorded only when it reaches a running Subagent. A message that has not reached its Subagent when the Delegating Session is cancelled, cleared or closed is not delivered, and starts nothing afterwards. It is not a User Turn: it never steers, starts a Provider Call or ends a Current Run, and it commits to Native Scrollback only once settled. Prompt Projection sends it to the model as a note that the user sent it directly, to whom and in what state, with no action asked and its text as data; the note waits while an Assistant Turn is open, so it never splits a tool call from its continuation.
 _Avoid_: Steering, User Turn, forwarded message.
 
 **Delegating Session**:

@@ -88,6 +88,7 @@ mod auto_approval_child;
 mod auto_approval_user_only;
 mod child_messages;
 mod child_requests;
+mod delegated_messages;
 mod integration;
 mod later_assignment;
 mod publishing;

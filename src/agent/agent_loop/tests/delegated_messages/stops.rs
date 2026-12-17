@@ -1,0 +1,108 @@
+//! A stop the user sends a Subagent: recorded in main's transcript once, when it reaches a
+//! running Subagent, and never as a reason to wake main.
+
+use super::*;
+
+/// A Cancel naming the latest turn of Subagent `child`, once the root's copy of it has that turn.
+async fn stop_of(rig: &mut Rig, child: Uuid) -> Action {
+    let named = cancel_latest(&rig.follower.child_until(child, |_| true).await);
+    tokio::time::sleep(SETTLE).await;
+    named
+}
+
+#[tokio::test]
+async fn a_stop_that_reaches_a_running_subagent_is_recorded_once_and_does_not_wake_main() {
+    let mut rig = Rig::start(Setup::default());
+    let child = rig.spawn("general").await;
+    let stop = stop_of(&mut rig, child).await;
+
+    let (id, answer) = rig.request(child, stop.clone());
+    let answer = reply(answer).await;
+
+    assert!(matches!(answer, Reply::Accepted { .. }), "{answer:?}");
+    let recorded = rig.recorded();
+    assert_eq!(recorded_ids(&recorded), [id]);
+    assert_eq!(recorded[0].content(), &MessageContent::Stop);
+    assert_eq!(recorded[0].delivery(), &MessageDelivery::Delivered);
+
+    // A retry is answered again, and records nothing twice.
+    let again = reply(rig.request_as(id, child, stop)).await;
+    assert_eq!(again, answer);
+    assert_eq!(rig.recorded().len(), 1);
+
+    // The Subagent's cancelled result is recorded without waking main.
+    rig.follower
+        .session_until(|s| {
+            s.turns()
+                .iter()
+                .any(|turn| matches!(&**turn, Turn::DelegatedResult(_)))
+        })
+        .await;
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(rig.main_calls(), 0);
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_stop_to_an_idle_subagent_records_nothing() {
+    let mut rig = Rig::start(Setup {
+        child_answers: true,
+        ..Setup::default()
+    });
+    let child = rig.spawn("general").await;
+    rig.follower
+        .session_until(|s| {
+            s.turns()
+                .iter()
+                .any(|turn| matches!(&**turn, Turn::DelegatedResult(_)))
+        })
+        .await;
+    let (_, answer) = rig.request(
+        child,
+        Action::Cancel {
+            turn_id: Uuid::nil(),
+        },
+    );
+
+    assert_eq!(rejected(&reply(answer).await), Some(Rejection::TurnMoved));
+    assert!(rig.recorded().is_empty());
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_stop_naming_a_moved_turn_records_nothing() {
+    let mut rig = Rig::start(Setup::default());
+    let child = rig.spawn("general").await;
+    rig.follower.child_until(child, |_| true).await;
+
+    let (_, answer) = rig.request(
+        child,
+        Action::Cancel {
+            turn_id: Uuid::new_v4(),
+        },
+    );
+
+    assert_eq!(rejected(&reply(answer).await), Some(Rejection::TurnMoved));
+    assert!(rig.recorded().is_empty());
+    assert_eq!(rig.child_calls.load(Ordering::SeqCst), 1, "it still runs");
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn mains_own_ctrl_c_stops_its_subagents_and_records_no_message() {
+    let mut rig = Rig::start(Setup::default());
+    rig.spawn("general").await;
+
+    let answer = reply(rig.ctrl_c()).await;
+
+    assert!(matches!(answer, Reply::Accepted { .. }), "{answer:?}");
+    rig.follower
+        .session_until(|s| {
+            s.turns()
+                .iter()
+                .any(|turn| matches!(&**turn, Turn::DelegatedResult(_)))
+        })
+        .await;
+    assert!(rig.recorded().is_empty());
+    rig.finish().await;
+}

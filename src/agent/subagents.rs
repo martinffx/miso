@@ -191,6 +191,9 @@ pub(crate) struct SubagentHandle {
     tx: mpsc::UnboundedSender<Request>,
     /// Calls waiting for a held message to settle.
     waiting: Waiting,
+    /// The root this coordinator's Child Events are for, and where `report` sends them. Weak, so
+    /// a handle never keeps the receiver open.
+    events: (Uuid, mpsc::WeakUnboundedSender<ChildEvent>),
 }
 impl SubagentHandle {
     pub async fn spawn(
@@ -283,7 +286,7 @@ impl SubagentCoordinator {
             Arc::new(config),
             Arc::new(resolve),
             rx,
-            events,
+            events.clone(),
             feeds,
             #[cfg(test)]
             flushers.clone(),
@@ -294,6 +297,7 @@ impl SubagentCoordinator {
                 handle: SubagentHandle {
                     tx,
                     waiting: Waiting::default(),
+                    events: (delegating_session_id, events.downgrade()),
                 },
                 task: Some(task),
                 #[cfg(test)]
@@ -469,7 +473,12 @@ async fn coordinate<P, F, Fut>(
         flushers,
     });
     loop {
-        if lifecycle.is_draining() && !states.values().any(SubagentState::is_running) {
+        // A store read for a message in flight finishes first, so the message is refused rather
+        // than started once the drain ends.
+        if lifecycle.is_draining()
+            && lookups.is_empty()
+            && !states.values().any(SubagentState::is_running)
+        {
             // What ended stays ending until main confirms it, drain or not.
             deliveries.drained();
             for reply in waiters.drain(..) {
