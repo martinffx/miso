@@ -35,18 +35,8 @@ pub(super) async fn finished_session(
     child: Uuid,
 ) -> Result<(Seq, Session), SessionStoreError> {
     let store = store.clone();
-    tokio::task::spawn_blocking(move || {
-        // One read gives both: the Subagent may start again and write between two.
-        let lines = match read_log(&store.child_log_path(root, child)) {
-            Err(LogError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            lines => lines?,
-        };
-        match lines.last() {
-            Some(last) => Ok((last.seq, store.stored_from_lines(&lines, child)?.session)),
-            // A v4/v5 record not imported into a log yet has no line to read, so no seq.
-            None => Ok((0, store.read_child(root, child)?.session)),
-        }
-    })
-    .await
-    .map_err(|error| SessionStoreError::Io(std::io::Error::other(error)))?
+    tokio::task::spawn_blocking(move || store.read_child_with_seq(root, child))
+        .await
+        .map_err(|error| SessionStoreError::Io(std::io::Error::other(error)))?
+        .map(|(seq, stored)| (seq, stored.session))
 }

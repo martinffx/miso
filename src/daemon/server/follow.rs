@@ -325,13 +325,32 @@ async fn catch_up(
 mod tests {
     use super::*;
     use crate::agent::live_session::{LiveSession, StartupSessionMode};
-    use crate::agent::types::CallSettings;
+    use crate::agent::types::{
+        AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata,
+    };
     use crate::project::Project;
 
     fn store(dir: &tempfile::TempDir) -> SessionStore {
         SessionStore::for_test(
             dir.path().join("state"),
             Project::from_cwd(dir.path()).unwrap(),
+        )
+    }
+
+    fn child_of(root: Uuid) -> Session {
+        Session::delegated_from(
+            Session::default(),
+            DelegationMetadata::new(
+                root,
+                "spawn-1".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "Inspect the code".into(),
+                },
+                "Inspection".into(),
+            ),
         )
     }
 
@@ -388,26 +407,10 @@ mod tests {
     #[tokio::test]
     async fn a_child_whose_feed_cannot_attach_ends_the_follow_with_lagged_even_with_a_readable_log()
     {
-        use crate::agent::types::{
-            AssignmentProvenance, DelegatedAssignment, DelegationMetadata, Session,
-        };
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
         let root = Uuid::new_v4();
-        let session = Session::delegated_from(
-            Session::default(),
-            DelegationMetadata::new(
-                root,
-                "spawn-1".into(),
-                "general".into(),
-                None,
-                DelegatedAssignment {
-                    provenance: AssignmentProvenance::DelegatingAssistant,
-                    text: "Inspect the code".into(),
-                },
-                "Inspection".into(),
-            ),
-        );
+        let session = child_of(root);
         let child = session.id();
         let live = LiveSession::start_child(store.clone(), session).unwrap();
         let feed = live.feed_handle();
@@ -432,6 +435,29 @@ mod tests {
             "{message:?}"
         );
         assert!(follow.next().await.is_none(), "nothing more is followed");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_childs_snapshot_makes_its_log_private_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let root = Uuid::new_v4();
+        let child = child_of(root);
+        crate::session_store::log::seed_log(&store, &child);
+        let path = store.child_log_path(root, child.id());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let snapshot = Follow::new(root, ChildFeeds::default(), store)
+            .child_snapshot(child.id(), &child)
+            .await
+            .unwrap()
+            .expect("the log is read");
+
+        assert_eq!((snapshot.seq, snapshot.session), (1, child));
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     mod restart;

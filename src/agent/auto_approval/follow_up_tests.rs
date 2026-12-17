@@ -124,26 +124,42 @@ fn a_long_message_does_not_hide_a_later_one_in_the_same_turn() {
     assert!(!request.user_request.contains(&long), "the long one is cut");
 }
 
-#[test]
-fn a_queued_message_behind_long_ones_is_in_the_recent_conversation() {
+/// The recent conversation a review sees while `messages` wait in one queued User Turn.
+fn conversation_with_queued(messages: &[&str]) -> String {
     let (mut session, gated) = messaged_subagent(&[]);
-    let long = "m".repeat(MAX_TEXT_CHARS * 2);
     let turn = apply_decider(&mut session, |s| {
-        s.create_pending_user_turn(UserMessage::new(long.clone()))
+        s.create_pending_user_turn(UserMessage::new(messages[0]))
     })
     .unwrap();
-    for message in [long.as_str(), "Do not run make migrate"] {
+    for message in &messages[1..] {
         apply_decider(&mut session, |s| {
-            s.append_to_user_turn(turn, UserMessage::new(message))
+            s.append_to_user_turn(turn, UserMessage::new(*message))
         })
         .unwrap();
     }
+    ReviewRequest::from_session(&session, gated)
+        .unwrap()
+        .recent_conversation
+}
 
-    let request = ReviewRequest::from_session(&session, gated).unwrap();
+#[test]
+fn every_message_of_a_queued_turn_is_in_the_recent_conversation() {
+    let long = "m".repeat(MAX_TEXT_CHARS * 2);
+    let first = format!("Do not run make migrate{long}");
 
-    assert!(
-        request
-            .recent_conversation
-            .ends_with("User [steering]: Do not run make migrate")
-    );
+    let shown = conversation_with_queued(&[&first, &long, &long, "Keep the backups"]);
+
+    assert!(shown.contains("User [steering]: Do not run make migrate"));
+    assert!(shown.ends_with("Keep the backups"));
+    assert!(!shown.contains(&long), "the long ones are cut");
+}
+
+#[test]
+fn a_queued_turn_of_many_messages_does_not_push_out_what_came_before_it() {
+    let long = "m".repeat(MAX_TEXT_CHARS);
+    for messages in [vec!["ok"; RECENT_CONTEXT_TURNS], vec![long.as_str(); 3]] {
+        let shown = conversation_with_queued(&messages);
+
+        assert!(shown.starts_with("Assistant: Running it now."));
+    }
 }

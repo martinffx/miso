@@ -260,6 +260,38 @@ async fn a_message_to_a_stored_idle_subagent_starts_it_and_a_stranger_is_refused
     assert_eq!(ended.delegation().unwrap().assignment_number(), 1);
 }
 
+#[test]
+fn a_stop_read_from_the_store_behind_a_message_stops_the_restart() {
+    // With one blocking thread the message's store read ends first, so the stop's finds the
+    // Subagent it started. The provider is never handed over: the restart runs until it is stopped.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let rig = rig_resolving(4, vec![], |_| std::future::pending());
+        let parent = rig.owner.delegating_session_id;
+        let id = stored_idle(&rig.store, parent, "general", vec![]);
+        rig.handle.set_context(context());
+
+        let (delivery, stopped) = tokio::time::timeout(WAIT, async {
+            tokio::join!(
+                rig.handle.deliver(id, message("MSG-STOPPED")),
+                rig.handle.stop(id)
+            )
+        })
+        .await
+        .expect("the stop reaches the restart");
+
+        assert_eq!(stopped.unwrap(), StopStatus::Cancelling);
+        assert!(
+            matches!(delivery, Delivery::Refused(Rejection::DeliveryFailed(_))),
+            "{delivery:?}"
+        );
+    });
+}
+
 #[tokio::test]
 async fn a_message_to_a_stored_idle_subagent_whose_log_is_held_is_refused_and_frees_its_slot() {
     let rig = rig(1, vec![says("fresh")]);
