@@ -161,6 +161,7 @@ These rules are a pure state machine in `src/acp/prompt.rs`.
 - It needs `hello` but not an open root.
 - It lists root Sessions that have at least one turn. `cwd` matches the Launch Directory, and without it every Project is listed.
 - An unreadable log is skipped with a warning.
+- A title is the first prompt's text, cut to 256 characters, so that a long prompt cannot push the answer over the Protocol's line limit. A Session whose Launch Directory is not UTF-8 is left out with a warning.
 - It is an additive method, so `MIN_SUPPORTED` stays. An older Daemon answers `method not found`, which the editor sees as "run /restart in miso to update the daemon".
 
 ### Trust step
