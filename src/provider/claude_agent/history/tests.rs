@@ -6,7 +6,7 @@ use super::*;
 use crate::agent::agent_loop::{LoopConfig, run_agent_loop};
 use crate::agent::live_session::attach::{FeedHandle, Start};
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
-use crate::agent::protocol::{Action, Command};
+use crate::agent::protocol::{Action, AgentError, Command};
 use crate::agent::tools::workspace_tools;
 use crate::agent::types::{
     CallSettings, Item, Session, ToolItemStatus, TurnStatus, UserTurnStatus,
@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 mod matching;
 mod replaying;
+mod stopping;
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -79,7 +80,8 @@ impl Did {
 
 struct Chat {
     workspace: tempfile::TempDir,
-    _store: tempfile::TempDir,
+    store: tempfile::TempDir,
+    run: tokio::task::JoinHandle<Result<Session, AgentError>>,
     session_id: Uuid,
     feed: FeedHandle,
     commands: mpsc::UnboundedSender<Command>,
@@ -103,6 +105,18 @@ impl Chat {
             "---\nname: review\ndescription: Reviews\n---\nREVIEW BODY",
         )
         .unwrap();
+        Self::open(
+            workspace,
+            tempfile::tempdir().unwrap(),
+            StartupSessionMode::New,
+        )
+    }
+
+    fn open(
+        workspace: tempfile::TempDir,
+        dir: tempfile::TempDir,
+        mode: StartupSessionMode,
+    ) -> Self {
         let limits = ToolLimits::default();
         let skills = Arc::new(SkillCatalog::discover(
             None,
@@ -118,28 +132,36 @@ impl Chat {
         )
         .unwrap();
 
-        let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-        let live = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+        let live = LiveSession::start_mode(store, mode).unwrap();
         let (commands, input) = mpsc::unbounded_channel();
         let (provider, calls) = mpsc::unbounded_channel();
-        let chat = Self {
+        let (session_id, feed) = (live.session().id(), live.feed_handle());
+        let run = tokio::spawn(run_agent_loop(LoopConfig {
+            skills,
+            ..LoopConfig::new(input, ByHand(provider), live, registry)
+        }));
+        Self {
             workspace,
-            _store: dir,
-            session_id: live.session().id(),
-            feed: live.feed_handle(),
+            store: dir,
+            run,
+            session_id,
+            feed,
             commands,
             calls,
             seen: None,
             projection: None,
             events: None,
-        };
-        tokio::spawn(run_agent_loop(LoopConfig {
-            skills,
-            ..LoopConfig::new(input, ByHand(provider), live, registry)
-        }));
-        chat
+        }
+    }
+
+    /// The loop dies where it is, and a new one resumes the Session with no process.
+    async fn crash_and_resume(self) -> Self {
+        self.run.abort();
+        let _ = self.run.await;
+        let mode = StartupSessionMode::Resume(self.session_id);
+        Self::open(self.workspace, self.store, mode)
     }
 
     fn send(&self, action: Action) {

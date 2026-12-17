@@ -125,7 +125,7 @@ pub(crate) fn build_request(
     let mut input: Vec<_> = projection
         .turns()
         .iter()
-        .map(prompt_turn_to_message)
+        .filter_map(prompt_turn_to_message)
         .collect();
     input.push(ResponsesInputItem::Message(ResponsesInputMessage {
         kind: "message",
@@ -204,8 +204,8 @@ fn compose_instructions(default: Option<String>, system_context: &str) -> Option
     }
 }
 
-fn prompt_turn_to_message(prompt_turn: &PromptTurn) -> ResponsesInputItem {
-    match prompt_turn {
+fn prompt_turn_to_message(prompt_turn: &PromptTurn) -> Option<ResponsesInputItem> {
+    Some(match prompt_turn {
         PromptTurn::User { content } => ResponsesInputItem::Message(ResponsesInputMessage {
             kind: "message",
             role: "user".to_string(),
@@ -257,7 +257,9 @@ fn prompt_turn_to_message(prompt_turn: &PromptTurn) -> ResponsesInputItem {
                 output: output.clone(),
             })
         }
-    }
+        // For a History Replay only: these requests leave a stopped reply's calls out.
+        PromptTurn::Stopped { .. } => return None,
+    })
 }
 
 pub(crate) async fn send_request(

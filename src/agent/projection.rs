@@ -1,10 +1,10 @@
 use crate::config::{ProviderKind, ToolLimits};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::agent::file_reference::normalize_path;
 use crate::agent::types::{
-    AssistantTurn, Item, Session, ToolItem, ToolItemStatus, ToolKind, Turn, TurnStatus,
-    UserTurnStatus,
+    AssistantTurn, Item, ResultDeliveryState, Session, ToolItem, ToolItemStatus, ToolKind, Turn,
+    TurnStatus, UserTurnStatus,
 };
 use crate::instructions::InstructionSet;
 use crate::prompt::{PromptMode, SystemContext};
@@ -33,6 +33,19 @@ pub enum PromptTurn {
         call_id: String,
         output: String,
     },
+    /// What a reply that was cut off leaves out, after everything else it projects. `calls` is
+    /// empty when it had said nothing yet.
+    Stopped {
+        calls: Vec<StoppedCall>,
+    },
+}
+
+/// A call that was cancelled or interrupted. Its side effects may have happened in part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedCall {
+    pub name: String,
+    pub arguments: String,
+    pub output: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +53,8 @@ pub struct PromptProjection {
     system_context: SystemContext,
     runtime_context: RuntimeContext,
     turns: Vec<PromptTurn>,
+    /// The indexes in `turns` of what this call submits.
+    submitted: HashSet<usize>,
     tool_definitions: Vec<ToolDefinition>,
 }
 
@@ -49,11 +64,13 @@ pub struct RuntimeContext {
 }
 
 impl PromptProjection {
+    /// A projection that marks nothing as submitted.
     pub fn new(system_context: SystemContext, turns: Vec<PromptTurn>) -> Self {
         Self {
             system_context,
             runtime_context: RuntimeContext::default(),
             turns,
+            submitted: HashSet::new(),
             tool_definitions: Vec::new(),
         }
     }
@@ -82,6 +99,12 @@ impl PromptProjection {
 
     pub fn turns(&self) -> &[PromptTurn] {
         &self.turns
+    }
+
+    /// Whether this call submits `turns()[index]`: it belongs to a Submitting User Turn or Delegated
+    /// Result, not to what came before.
+    pub fn submits(&self, index: usize) -> bool {
+        self.submitted.contains(&index)
     }
 
     pub fn tool_names(&self) -> Vec<String> {
@@ -117,11 +140,15 @@ pub fn prompt_projection_with_limits(
 ) -> PromptProjection {
     let system_context =
         SystemContext::from_prompt_body_and_instructions(mode.prompt(), instructions);
-    PromptProjection::new(system_context, prompt_turns_with_limits(session, limits))
-        .with_runtime_context(RuntimeContext {
-            todos: session.todos().iter().cloned().collect(),
-        })
-        .with_tool_definitions(registry.eligible_definitions(mode.id()).cloned().collect())
+    let (turns, submitted) = project_turns(session, limits);
+    PromptProjection {
+        submitted,
+        ..PromptProjection::new(system_context, turns)
+    }
+    .with_runtime_context(RuntimeContext {
+        todos: session.todos().iter().cloned().collect(),
+    })
+    .with_tool_definitions(registry.eligible_definitions(mode.id()).cloned().collect())
 }
 
 #[cfg(test)]
@@ -129,8 +156,15 @@ pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
     prompt_turns_with_limits(session, &ToolLimits::default())
 }
 
+#[cfg(test)]
 pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<PromptTurn> {
+    project_turns(session, limits).0
+}
+
+/// The Session's turns as the model sees them, and the indexes of those the call submits.
+fn project_turns(session: &Session, limits: &ToolLimits) -> (Vec<PromptTurn>, HashSet<usize>) {
     let mut prompt = Vec::new();
+    let mut submitted = HashSet::new();
     if let Some(metadata) = session.delegation() {
         prompt.push(PromptTurn::User {
             content: format!(
@@ -143,6 +177,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
     let mut skill_bodies = HashMap::new();
 
     for turn in session.turns() {
+        let start = prompt.len();
         match &**turn {
             Turn::User(user) => {
                 if matches!(
@@ -198,7 +233,7 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
             }
             Turn::DelegatedResult(result) => {
                 let attribution = result.attribution();
-                if attribution.delivery != crate::agent::types::ResultDeliveryState::Pending {
+                if attribution.delivery != ResultDeliveryState::Pending {
                     // Child output is untrusted input data, never root assistant speech or instructions.
                     let truncated = attribution.outcome.response().chars().count()
                         > limits.projection_tool_output_chars.get();
@@ -254,9 +289,22 @@ pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<P
             }
             Turn::Summary(_) => {}
         }
+        if is_submitting(turn) {
+            submitted.extend(start..prompt.len());
+        }
     }
 
-    prompt
+    (prompt, submitted)
+}
+
+fn is_submitting(turn: &Turn) -> bool {
+    match turn {
+        Turn::User(user) => user.status() == UserTurnStatus::Submitting,
+        Turn::DelegatedResult(result) => {
+            result.attribution().delivery == ResultDeliveryState::Submitting
+        }
+        Turn::Assistant(_) | Turn::Summary(_) => false,
+    }
 }
 
 /// A read call's arguments, parsed once from its input instead of inline at
@@ -335,7 +383,38 @@ fn prompt_assistant_turns(
     }
 
     flush_text(&mut turns, &mut blocks, &mut response);
+    if assistant.status() == TurnStatus::Interrupted {
+        let calls = stopped_calls(assistant);
+        let said_nothing = turns
+            .iter()
+            .all(|turn| matches!(turn, PromptTurn::Reasoning { .. }));
+        if said_nothing || !calls.is_empty() {
+            turns.push(PromptTurn::Stopped { calls });
+        }
+    }
     turns
+}
+
+fn stopped_calls(assistant: &AssistantTurn) -> Vec<StoppedCall> {
+    assistant
+        .items()
+        .iter()
+        .filter_map(|item| match &**item {
+            Item::Tool(tool)
+                if matches!(
+                    tool.status(),
+                    ToolItemStatus::Cancelled | ToolItemStatus::Interrupted
+                ) =>
+            {
+                Some(StoppedCall {
+                    name: tool.name.clone(),
+                    arguments: tool.input.clone(),
+                    output: tool.model_output()?,
+                })
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn prompt_tool_item_call_and_result(

@@ -350,3 +350,78 @@ fn correlated_open_tool_items_without_results_are_excluded() {
 
     assert!(prompt_turns_for_pending_call(&session).is_empty());
 }
+
+#[test]
+fn an_interrupted_turn_ends_with_what_it_left_out() {
+    let shell = |status| {
+        let result = crate::agent::types::fixture_tool_result(status, "partial".to_string());
+        Item::Tool(ToolItem::fixture("shell", "pwd", status, Some(result)))
+    };
+    let stopped = |status| {
+        let Item::Tool(tool) = shell(status) else {
+            unreachable!()
+        };
+        StoppedCall {
+            name: "shell".to_string(),
+            arguments: "pwd".to_string(),
+            output: tool.model_output().unwrap(),
+        }
+    };
+    let last = |status, items| {
+        let session = Session::with_turns_for_test(vec![assistant_turn(status, items)]);
+        prompt_turns_for_pending_call(&session).pop()
+    };
+    use ToolItemStatus::{Cancelled, Completed, Interrupted};
+
+    let session = Session::with_turns_for_test(vec![assistant_turn(
+        TurnStatus::Interrupted,
+        vec![
+            response_item("a"),
+            shell(Cancelled),
+            response_item("b"),
+            shell(Interrupted),
+        ],
+    )]);
+    assert_eq!(
+        prompt_turns_for_pending_call(&session),
+        vec![
+            PromptTurn::Assistant {
+                content: "a\n\nb".to_string(),
+            },
+            PromptTurn::Stopped {
+                calls: vec![stopped(Cancelled), stopped(Interrupted)],
+            },
+        ]
+    );
+    assert_eq!(
+        last(
+            TurnStatus::Interrupted,
+            vec![shell(Completed), shell(Cancelled)]
+        ),
+        Some(PromptTurn::Stopped {
+            calls: vec![stopped(Cancelled)],
+        })
+    );
+    let nothing_said = Some(PromptTurn::Stopped { calls: Vec::new() });
+    assert_eq!(last(TurnStatus::Interrupted, Vec::new()), nothing_said);
+    assert_eq!(
+        last(TurnStatus::Interrupted, vec![reasoning_item("hmm", None)]),
+        nothing_said
+    );
+
+    for (status, items) in [
+        (TurnStatus::Interrupted, vec![response_item("partial")]),
+        (TurnStatus::Interrupted, vec![shell(Completed)]),
+        (
+            TurnStatus::Finalized,
+            vec![response_item("a"), shell(Cancelled)],
+        ),
+        (TurnStatus::Finalized, vec![reasoning_item("hmm", None)]),
+    ] {
+        let last = last(status, items);
+        assert!(
+            last.is_some() && !matches!(last, Some(PromptTurn::Stopped { .. })),
+            "{last:?}"
+        );
+    }
+}

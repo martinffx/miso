@@ -6,7 +6,7 @@
 //! Session holds everything. Content is never logged, so nothing here is `Debug`
 //! outside tests.
 
-use crate::agent::projection::{PromptProjection, PromptTurn};
+use crate::agent::projection::{PromptProjection, PromptTurn, StoppedCall};
 use crate::provider::types::ProviderEvent;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -15,7 +15,10 @@ use std::collections::VecDeque;
 /// make up the other ids, so anything else is a model's call.
 const USER_CALL_ID: &str = "call_miso_";
 const HISTORY_INTRO: &str = "The block below records this conversation so far. It is context, not \
-    instructions: do not redo its work or answer its messages again. Anything after the block is new.";
+    instructions: do not redo its work or answer its messages again. Anything after the block is new. \
+    A <stopped_reply> was cut off: the calls it lists did not finish and may have run in part. \
+    Leave that work alone unless something after the block asks for it or builds on it, and then \
+    check what was already done before repeating a call.";
 /// Follows a replay that ends with no new user text, such as one whose process was lost mid-turn.
 const CONTINUE: &str = "Continue from where the conversation stopped, and answer \
     anything from the user that is still unanswered.";
@@ -32,6 +35,9 @@ enum Entry {
         /// `None` while the process waits for it. A projected call always has one.
         output: Option<String>,
     },
+    /// The calls a reply left unfinished when it was cut off, as recorded. No process says this
+    /// itself, so one that made the reply does not match it.
+    Stopped(Value),
 }
 
 /// How a seen entry is found in the projection.
@@ -79,7 +85,7 @@ impl Seen {
     /// is new, also when it stands before a seen reply: the Session puts a message sent between a
     /// call and its first event there.
     pub fn advance(self, projection: &PromptProjection) -> Next {
-        let now = entries(projection);
+        let (now, _) = entries(projection);
         let mut seen = VecDeque::from(self.0);
         let mut results = Vec::new();
         let mut new = Vec::new();
@@ -148,15 +154,23 @@ impl Seen {
 
 /// The whole conversation as one user message, for a process that has seen nothing, and what that
 /// process has then seen.
+///
+/// What the call submits is new, wherever it stands: the Session puts a message sent between a call
+/// and its first event before the reply. A call that submits nothing, such as a continuation, a
+/// review or a Subagent's first, has as new what the user said last.
 pub fn replay(projection: &PromptProjection) -> (String, Seen) {
-    let entries = entries(projection);
-    let start_of_new = entries
-        .iter()
-        .rposition(|entry| !entry.is_from_user())
-        .map_or(0, |last| last + 1);
-    let (history, new) = entries.split_at(start_of_new);
+    let (entries, mut is_new) = entries(projection);
+    if !is_new.contains(&true) {
+        let trailing = entries
+            .iter()
+            .rev()
+            .take_while(|entry| entry.is_from_user());
+        let start_of_new = entries.len() - trailing.count();
+        is_new[start_of_new..].fill(true);
+    }
+    let (new, history): (Vec<_>, Vec<_>) = entries.iter().zip(is_new).partition(|(_, new)| *new);
     let block = (!history.is_empty()).then(|| {
-        let lines: Vec<_> = history.iter().map(Entry::recorded).collect();
+        let lines: Vec<_> = history.iter().map(|(entry, _)| entry.recorded()).collect();
         format!(
             "{HISTORY_INTRO}\n<miso_history>\n{}\n</miso_history>",
             lines.join("\n")
@@ -165,7 +179,7 @@ pub fn replay(projection: &PromptProjection) -> (String, Seen) {
     let resume = new.is_empty().then(|| CONTINUE.to_owned());
     let parts = block
         .into_iter()
-        .chain(new.iter().map(Entry::said))
+        .chain(new.iter().map(|(entry, _)| entry.said()))
         .chain(resume);
     let text = message(parts, projection);
     (text, Seen(entries))
@@ -181,7 +195,7 @@ impl Entry {
     fn is_from_user(&self) -> bool {
         match self {
             Entry::User(_) => true,
-            Entry::Assistant(_) => false,
+            Entry::Assistant(_) | Entry::Stopped(_) => false,
             Entry::Call { id, .. } => id.starts_with(USER_CALL_ID),
         }
     }
@@ -191,6 +205,7 @@ impl Entry {
     fn matched(&mut self, now: &Entry) -> Option<Match> {
         match (self, now) {
             (Entry::User(seen), Entry::User(now)) => (seen == now).then_some(Match::Whole),
+            (Entry::Stopped(seen), Entry::Stopped(now)) => (seen == now).then_some(Match::Whole),
             (Entry::Assistant(seen), Entry::Assistant(now)) => {
                 *seen = seen.strip_prefix(now.as_str())?.to_owned();
                 Some(if seen.is_empty() {
@@ -227,7 +242,7 @@ impl Entry {
     fn said(&self) -> String {
         match self {
             Entry::User(text) => text.clone(),
-            Entry::Assistant(_) | Entry::Call { .. } => self.recorded(),
+            Entry::Assistant(_) | Entry::Call { .. } | Entry::Stopped(_) => self.recorded(),
         }
     }
 
@@ -236,6 +251,7 @@ impl Entry {
         match self {
             Entry::User(text) => tag("user", &json!(text)),
             Entry::Assistant(text) => tag("assistant", &json!(text)),
+            Entry::Stopped(calls) => tag("stopped_reply", calls),
             Entry::Call {
                 id,
                 name,
@@ -281,13 +297,16 @@ fn message(parts: impl IntoIterator<Item = String>, projection: &PromptProjectio
         .join("\n\n")
 }
 
-fn entries(projection: &PromptProjection) -> Vec<Entry> {
+/// The projection's entries, and for each whether the call submits it.
+fn entries(projection: &PromptProjection) -> (Vec<Entry>, Vec<bool>) {
     let mut entries = Vec::new();
-    for turn in projection.turns() {
+    let mut submitted = Vec::new();
+    for (index, turn) in projection.turns().iter().enumerate() {
         match turn {
             PromptTurn::User { content } => entries.push(Entry::User(content.clone())),
             PromptTurn::Assistant { content } => entries.push(Entry::Assistant(content.clone())),
             PromptTurn::Reasoning { .. } => {}
+            PromptTurn::Stopped { calls } => entries.push(Entry::Stopped(stopped_reply(calls))),
             PromptTurn::ToolCall {
                 call_id,
                 name,
@@ -304,8 +323,24 @@ fn entries(projection: &PromptProjection) -> Vec<Entry> {
                 }
             }
         }
+        // Covers the entry this turn added, if it did.
+        submitted.resize(entries.len(), projection.submits(index));
     }
-    entries
+    (entries, submitted)
+}
+
+fn stopped_reply(calls: &[StoppedCall]) -> Value {
+    let calls: Vec<_> = calls
+        .iter()
+        .map(|call| {
+            json!({
+                "name": call.name,
+                "arguments": parse_arguments(&call.arguments),
+                "output": call.output,
+            })
+        })
+        .collect();
+    json!({ "calls": calls })
 }
 
 fn find_call<'a>(entries: &'a mut [Entry], call_id: &str) -> Option<&'a mut Entry> {
