@@ -38,15 +38,16 @@ pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BU
 /// the call from its title and details. The same release must cover `Setting::ProjectTrust` and
 /// `SavedDefaults::projects`: an older Client cannot decode the setting, and never asks the
 /// Directory Trust question. It must also cover the `claude-agent` provider kind: an older Client
-/// cannot decode `ProviderStatus.kind` "claude-agent". The same release must cover
-/// `SessionField::McpRules`: a Session Log that holds it cannot be read by an older build. The
-/// same release must cover `LiveChange::Mcp` and `Snapshot::mcp`: an older Client ignores the
-/// update it cannot read and the field it does not know, so it never shows the MCP servers of a
-/// root. The same release must cover `Action::RemoveSessionMcpRule` and
-/// `PermissionsOverview::config_mcp`: an older Daemon answers the action `InvalidParams`, so the
-/// Client settles the request as refused and the Session MCP Rule stays, and an older Client
-/// ignores the field and never lists the Config MCP Rules. It is kept at `"0.1.0"` while
-/// `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
+/// cannot decode `ProviderStatus.kind` "claude-agent". It must cover `Setting::ProjectServers` and
+/// `SavedDefaults::project_servers` too: an older Client cannot decode the setting and never asks
+/// whether to start a repo's servers. The same release must cover `SessionField::McpRules`: a
+/// Session Log that holds it cannot be read by an older build. The same release must cover
+/// `LiveChange::Mcp` and `Snapshot::mcp`: an older Client ignores the update it cannot read and
+/// the field it does not know, so it never shows the MCP servers of a root. The same release must
+/// cover `Action::RemoveSessionMcpRule` and `PermissionsOverview::config_mcp`: an older Daemon
+/// answers the action `InvalidParams`, so the Client settles the request as refused and the Session
+/// MCP Rule stays, and an older Client ignores the field and never lists the Config MCP Rules. It
+/// is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
 pub const MIN_SUPPORTED: &str = "0.1.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, Writer};

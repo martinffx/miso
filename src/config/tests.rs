@@ -56,6 +56,7 @@ mod loading;
 mod mcp;
 mod model_id;
 mod permissions;
+mod project_servers;
 mod sandbox;
 mod startup;
 mod trust;
