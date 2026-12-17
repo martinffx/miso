@@ -27,7 +27,7 @@ async fn review_one(provider: &FakeProvider, command: &str) -> Ruling {
         model_id("openrouter/~typesafe/jev-latest"),
         provider.clone(),
     );
-    let mut reviews = Reviews::new();
+    let mut reviews = Reviews::new(PathBuf::new(), ClientEnv::default());
     let (session, _) = reviewing_session(&[command]);
     reviews.sync_with_permissions(&session, None, &resolver);
     tokio::time::timeout(TEST_TIMEOUT, reviews.next())

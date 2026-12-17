@@ -377,7 +377,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         choice,
         auto_approval,
         auto_approval_toggle,
-        reviews: Reviews::for_workspace(workspace_root.clone(), client_env.clone()),
+        reviews: Reviews::new(workspace_root.clone(), client_env.clone()),
         close,
         scope: CallScope {
             session_id: live.session().id(),
@@ -402,7 +402,11 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     }
 
     let result = drive_loop(&mut role, env, &mut live, &mut state, &mut command_rx).await;
-    // Every exit (command channel closed, Shutdown, a root closing, an error) returns here.
+    // Every exit (command channel closed, Shutdown, a root closing, an error) returns here. The
+    // provider is told the Session ended only once nothing of its calls is left: a stream, a
+    // startup, reviews.
+    state.call.abandon();
+    state.reviews.stop().await;
     state.choice.end_session(live.session().id());
     // Settle the request the loop was serving when it stopped, so its id is answered rather than
     // left hanging (a Cancel during teardown included).
@@ -754,6 +758,7 @@ async fn dispatch_command<P: Provider>(
         saves,
         auto_approval,
         auto_approval_toggle,
+        reviews,
         ..
     } = state;
     let cmd = match cmd {
@@ -816,12 +821,14 @@ async fn dispatch_command<P: Provider>(
             {
                 SubmissionStep::Handled => {}
                 SubmissionStep::NewSession => {
+                    // The open stream goes before the old Session is announced as ended.
                     call.drop_startup();
+                    call.cancel();
                     begin_fresh_session(
                         role,
                         live,
                         work,
-                        choice,
+                        (choice, reviews),
                         env.rules,
                         (auto_approval.as_ref(), auto_approval_toggle.as_ref()),
                         stage,

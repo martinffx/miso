@@ -288,7 +288,7 @@ async fn approve_deny_and_escalate_json_produce_matching_rulings() {
         ],
     ]);
     let resolver = FakeResolver::ok(model.clone(), provider.clone());
-    let mut reviews = Reviews::new();
+    let mut reviews = Reviews::new(PathBuf::new(), ClientEnv::default());
 
     let mut last_session_id = Uuid::nil();
     for (command, expected) in [
@@ -347,7 +347,7 @@ async fn garbage_reply_and_unexpected_eof_escalate() {
         vec![ProviderEvent::TextDelta(r#"{"ruling":"approve"}"#.into())],
     ]);
     let resolver = FakeResolver::ok(model, provider);
-    let mut reviews = Reviews::new();
+    let mut reviews = Reviews::new(PathBuf::new(), ClientEnv::default());
 
     let (session1, ids1) = reviewing_session(&["ls"]);
     reviews.sync_with_permissions(&session1, None, &resolver);
@@ -372,7 +372,7 @@ async fn garbage_reply_and_unexpected_eof_escalate() {
 #[tokio::test]
 async fn provider_error_resolver_failure_and_missing_decision_model_escalate() {
     let model = model_id("openai/gpt-6-luna");
-    let mut reviews = Reviews::new();
+    let mut reviews = Reviews::new(PathBuf::new(), ClientEnv::default());
 
     // 1. ProviderEvent::Error
     let err_provider =
@@ -454,7 +454,7 @@ async fn timeout_starts_after_provider_resolution_and_escalates() {
         }),
     };
 
-    let mut reviews = Reviews::with_timeout(review_timeout);
+    let mut reviews = Reviews::with_timeout(PathBuf::new(), ClientEnv::default(), review_timeout);
 
     // Case 1: 80ms provider resolution (> 50ms timeout) + 15ms stream (< 50ms timeout) => Approve!
     let (session1, ids1) = reviewing_session(&["cargo test"]);
@@ -491,7 +491,7 @@ async fn timeout_starts_after_provider_resolution_and_escalates() {
 
 #[tokio::test]
 async fn next_pends_when_empty_and_after_aborts_drain() {
-    let mut reviews = Reviews::new();
+    let mut reviews = Reviews::new(PathBuf::new(), ClientEnv::default());
     assert!(reviews.is_empty());
 
     let completed = tokio::select! {
@@ -543,7 +543,7 @@ async fn panicking_task_escalates_cleanly() {
     let model = model_id("openai/gpt-6-luna");
     let provider = FakeProvider::with_actions(vec![ProviderAction::Panic("boom")]);
     let resolver = FakeResolver::ok(model, provider);
-    let mut reviews = Reviews::new();
+    let mut reviews = Reviews::new(PathBuf::new(), ClientEnv::default());
 
     let (session, ids) = reviewing_session(&["ls"]);
     let id = ids[0];
@@ -580,7 +580,7 @@ async fn sync_ignores_non_reviewing_calls_and_runs_reviewing_calls_concurrently(
         ]),
     ]);
     let resolver = FakeResolver::ok(model, provider.clone());
-    let mut reviews = Reviews::new();
+    let mut reviews = Reviews::new(PathBuf::new(), ClientEnv::default());
 
     // Build 4 gated calls: [0]=Manual, [1]=Reviewing(slow), [2]=Escalated, [3]=Reviewing(fast).
     let now = Utc::now();
@@ -646,7 +646,7 @@ async fn a_review_call_is_a_review_in_the_sessions_workspace_and_environment() {
     let resolver = FakeResolver::ok(model_id("openai/gpt-6-luna"), provider.clone());
     let env = ClientEnv::from_vars([("MISO_SCOPE_TEST", "set")]);
     let root = std::path::PathBuf::from("/work/repo");
-    let mut reviews = Reviews::for_workspace(root.clone(), env.clone());
+    let mut reviews = Reviews::new(root.clone(), env.clone());
     let (session, _) = reviewing_session(&["cargo test"]);
 
     reviews.sync_with_permissions(&session, None, &resolver);
@@ -663,4 +663,27 @@ async fn a_review_call_is_a_review_in_the_sessions_workspace_and_environment() {
             purpose: CallPurpose::Review,
         }
     );
+}
+
+#[tokio::test]
+async fn stopping_reviews_drops_their_streams_before_it_returns() {
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (drop_tx, mut drop_rx) = oneshot::channel();
+    let provider = FakeProvider::with_actions(vec![ProviderAction::StallUntilDrop {
+        entered: entered_tx,
+        dropped: Arc::new(Mutex::new(Some(drop_tx))),
+    }]);
+    let resolver = FakeResolver::ok(model_id("openai/gpt-6-luna"), provider);
+    let mut reviews = Reviews::new(PathBuf::new(), ClientEnv::default());
+    let (session, _) = reviewing_session(&["cargo test"]);
+    reviews.sync_with_permissions(&session, None, &resolver);
+    tokio::time::timeout(TEST_TIMEOUT, entered_rx)
+        .await
+        .expect("task entered")
+        .expect("entered");
+
+    reviews.stop().await;
+
+    assert!(drop_rx.try_recv().is_ok(), "the stream was still open");
+    assert!(reviews.is_empty());
 }

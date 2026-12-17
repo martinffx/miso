@@ -19,7 +19,6 @@ use crate::config::{ModelId, ProviderKind};
 use crate::project::ClientEnv;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{CallPurpose, CallScope, ModelEndpoint, ProviderEvent};
-use uuid::Uuid;
 
 /// Maximum time allowed for a single decision-model stream after provider resolution.
 pub(crate) const REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
@@ -56,46 +55,33 @@ pub(crate) struct Reviews {
     next_ticket: u64,
     timeout: Duration,
     /// Where reviews run: the Session's Workspace Root and Client Environment.
-    scope: CallScope,
-}
-
-impl Default for Reviews {
-    fn default() -> Self {
-        Self::new()
-    }
+    workspace_root: PathBuf,
+    env: ClientEnv,
 }
 
 impl Reviews {
-    pub(crate) fn new() -> Self {
-        Self::with_timeout(REVIEW_TIMEOUT)
-    }
-
     /// Reviews that run in `workspace_root` with `env`.
-    pub(crate) fn for_workspace(workspace_root: PathBuf, env: ClientEnv) -> Self {
-        Self {
-            scope: CallScope {
-                session_id: Uuid::nil(),
-                workspace_root,
-                env,
-                purpose: CallPurpose::Review,
-            },
-            ..Self::new()
-        }
+    pub(crate) fn new(workspace_root: PathBuf, env: ClientEnv) -> Self {
+        Self::with_timeout(workspace_root, env, REVIEW_TIMEOUT)
     }
 
-    pub(crate) fn with_timeout(timeout: Duration) -> Self {
+    pub(crate) fn with_timeout(workspace_root: PathBuf, env: ClientEnv, timeout: Duration) -> Self {
         Self {
             tasks: JoinSet::new(),
             active: HashMap::new(),
             next_ticket: 0,
             timeout,
-            scope: CallScope {
-                session_id: Uuid::nil(),
-                workspace_root: PathBuf::new(),
-                env: ClientEnv::default(),
-                purpose: CallPurpose::Review,
-            },
+            workspace_root,
+            env,
         }
+    }
+
+    /// Ends every review and waits until each has dropped its provider stream, so the provider
+    /// is not holding one when it is told the Session ended.
+    pub(crate) async fn stop(&mut self) {
+        self.active.clear();
+        self.tasks.abort_all();
+        while self.tasks.join_next().await.is_some() {}
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -140,7 +126,12 @@ impl Reviews {
             }
         });
 
-        let scope = self.scope.with(session.id(), CallPurpose::Review);
+        let scope = CallScope {
+            session_id: session.id(),
+            workspace_root: self.workspace_root.clone(),
+            env: self.env.clone(),
+            purpose: CallPurpose::Review,
+        };
         for id in reviewing_ids {
             if self.active.contains_key(&id) {
                 continue;

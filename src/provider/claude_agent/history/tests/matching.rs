@@ -250,6 +250,77 @@ async fn a_cancelled_call_rebuilds() {
 }
 
 #[tokio::test]
+async fn the_same_user_text_twice_is_sent_each_time() {
+    let mut chat = Chat::start();
+    chat.exchange("again", "one").await;
+
+    assert_eq!(chat.exchange("again", "two").await.sent(), "again");
+    assert_eq!(chat.exchange("again", "three").await.sent(), "again");
+}
+
+#[tokio::test]
+async fn the_same_user_text_queued_behind_itself_is_sent_once_more() {
+    let mut chat = Chat::start();
+    chat.submit("again");
+    chat.call().await;
+    chat.submit("again");
+    chat.queued().await;
+    chat.say("one");
+    chat.done();
+
+    assert_eq!(chat.call().await.sent(), "again");
+}
+
+#[tokio::test]
+async fn the_same_assistant_text_twice_is_not_mistaken_for_one_reply() {
+    let mut chat = Chat::start();
+    chat.exchange("hello", "ok").await;
+    assert_eq!(chat.exchange("and?", "ok").await.sent(), "and?");
+
+    chat.submit("read it");
+    chat.call().await;
+    chat.say("ok");
+    chat.read_notes("toolu_1").await;
+    chat.done();
+    chat.call().await.answered();
+    chat.reply("ok").await;
+
+    assert_eq!(chat.exchange("last", "ok").await.sent(), "last");
+}
+
+/// The Session keeps the words Claude got out before the cancel, and the process that said them
+/// has the same history, so only the new text goes over. (The provider kills the process on a
+/// cancel anyway, so the next call replays.)
+#[tokio::test]
+async fn an_interrupted_turn_with_partial_text_matches_what_the_process_said() {
+    let mut chat = Chat::start();
+    chat.exchange("hello", "hi").await;
+    chat.submit("tell a story");
+    chat.call().await;
+    chat.say("Once upon");
+    let session = chat.until(Session::has_active_assistant_turn).await;
+    chat.send(Action::Cancel {
+        turn_id: session.current_turn_id(),
+    });
+    chat.until(|session| !session.has_active_assistant_turn())
+        .await;
+
+    assert_eq!(chat.exchange("never mind", "ok").await.sent(), "never mind");
+    let said: Vec<_> = chat
+        .projection
+        .as_ref()
+        .unwrap()
+        .turns()
+        .iter()
+        .filter_map(|turn| match turn {
+            PromptTurn::Assistant { content } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, ["hi", "Once upon"]);
+}
+
+#[tokio::test]
 async fn turns_made_on_another_provider_rebuild() {
     let mut chat = Chat::start();
     chat.exchange("hello", "hi").await;

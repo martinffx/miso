@@ -324,6 +324,68 @@ fn a_truncated_reply_is_a_length_stop() {
 }
 
 #[test]
+fn a_stop_other_than_the_known_ones_is_another_stop() {
+    let stop_of = |stop_reason: &str| {
+        let mut messages = parsed(&text_message(stop_reason, "x"));
+        messages.extend(lines(&[RESULT_OK]));
+        let [call] = calls(messages).try_into().unwrap();
+        call.last().cloned()
+    };
+    assert_eq!(stop_of("refusal"), Some(done(StopReason::Other)));
+    assert_eq!(stop_of("pause_turn"), Some(done(StopReason::Other)));
+    assert_eq!(stop_of("end_turn"), Some(done(StopReason::EndTurn)));
+    assert_eq!(stop_of("stop_sequence"), Some(done(StopReason::EndTurn)));
+    assert_eq!(stop_of("tool_use"), Some(done(StopReason::EndTurn)));
+}
+
+fn usage(input: u64, output: u64) -> ProviderEvent {
+    ProviderEvent::Usage(ProviderUsage {
+        tokens: TokenCounts {
+            input,
+            cached: 0,
+            output,
+        },
+        billed: None,
+    })
+}
+
+#[test]
+fn usage_is_reported_once_per_message_with_its_latest_counts_before_done() {
+    let delta = |output| {
+        event(&format!(
+            r#"{{"type":"message_delta","delta":{{"stop_reason":"end_turn"}},"usage":{{"input_tokens":1,"output_tokens":{output}}}}}"#
+        ))
+    };
+    let mut messages = parsed(&[
+        event(
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        ),
+        delta(5),
+        delta(9),
+        event(r#"{"type":"message_stop"}"#),
+    ]);
+    messages.extend(lines(&[RESULT_OK]));
+    let [call] = calls(messages).try_into().unwrap();
+    assert_eq!(call, [usage(1, 9), done(StopReason::EndTurn)]);
+}
+
+#[test]
+fn a_message_cut_off_by_an_error_reports_no_usage() {
+    let mut mapper = EventMapper::default();
+    let mut events = Vec::new();
+    for message in parsed(&text_message("end_turn", "cut")[..5]) {
+        events.extend(mapper.on_message(message));
+    }
+    events.extend(mapper.on_error(&Error::Exited { code: Some(1) }));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, ProviderEvent::Usage(_)))
+    );
+    assert!(matches!(events.last(), Some(ProviderEvent::Error(_))));
+}
+
+#[test]
 fn a_reply_claude_code_continues_after_max_tokens_is_one_call() {
     let mut messages = parsed(&text_message("max_tokens", "one "));
     messages.extend(parsed(&text_message("end_turn", "two")));
