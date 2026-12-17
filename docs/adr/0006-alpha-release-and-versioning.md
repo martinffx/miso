@@ -28,7 +28,7 @@ on crates.io by an unrelated project.
   The workflow stamps the version into `Cargo.toml` and `Cargo.lock` at build time,
   so the committed version is not bumped per release.
 - **Binaries.** The same workflow builds every target with plain `cargo build`,
-  attaches the tarballs, their SHA-256 checksums and `miso-installer.sh`
+  attaches the tarballs (`miso` and the licence files), their SHA-256 checksums and `miso-installer.sh`
   (`scripts/install.sh`) to the draft. Targets: `aarch64`/`x86_64` macOS and
   `aarch64`/`x86_64` Linux **musl**. TLS is rustls with no OpenSSL, so the Linux
   binaries are fully static and independent of the host's glibc.
