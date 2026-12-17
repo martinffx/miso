@@ -900,6 +900,8 @@ model = "claude-agent/opus"
   and out with `claude auth logout`.
 - **API keys.** An exported `ANTHROPIC_API_KEY` takes priority over your plan, and those calls are
   billed per token. Unset it to use the plan.
+- **Flagged messages.** When Claude's safeguards flag a message, Miso shows Claude Code's error
+  and does not let it answer with another model. Rephrase the message or pick another model.
 - **Cost.** The Status Bar shows no price for these calls, only a `+` beside other costs.
 - **Prompt.** By default Claude gets Claude Code's prompt with Miso's after it. With
   `claude_code_prompt = false` it gets only Miso's, but Claude Code still adds one line saying what

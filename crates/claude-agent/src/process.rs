@@ -33,15 +33,17 @@ const REMOVED: [&str; 5] = [
     "CLAUDE_CODE_EFFORT_LEVEL",
     "CLAUDE_AGENT_SDK_MCP_NO_PREFIX",
 ];
-/// Set after the removals: isolation, no git text, no auto compact, no tool backgrounding, and no
-/// non-streaming retry, whose reply comes only as an `assistant` message that Miso does not read.
-const SET: [(&str, &str); 6] = [
+/// Set after the removals: isolation, no git text, no auto compact, no tool backgrounding, no
+/// non-streaming retry, whose reply comes only as an `assistant` message that Miso does not read,
+/// and no switch to another model when Claude's safeguards flag a message.
+const SET: [(&str, &str); 7] = [
     ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
     ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1"),
     ("DISABLE_AUTO_COMPACT", "1"),
     ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
     ("CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK", "1"),
+    ("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK", "1"),
 ];
 
 /// The system prompt sent in `initialize`. No `Debug`: it would print the prompt.
