@@ -94,7 +94,7 @@ fn saved_defaults_without_a_file_value_are_the_defaults() {
     assert_eq!(saved.log_level, "info");
     assert_eq!(saved.mode, CODE_MODE_ID);
     assert_eq!(saved.reasoning_effort, None);
-    assert_eq!(saved.max_concurrent_agents.get(), 4);
+    assert_eq!(saved.max_concurrent_agents.get(), 128);
     assert_eq!(saved.decision_model, None);
     assert!(!saved.auto_approval);
 }

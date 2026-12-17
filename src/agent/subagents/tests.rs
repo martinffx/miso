@@ -193,6 +193,7 @@ async fn cancel_all_drains_and_allows_new_work_with_original_attribution() {
     let handle = owner.handle();
     let a = handle.spawn(request(), context()).await.unwrap();
     owner.cancel_all().await.unwrap();
+    handle.confirm(a.child_session_id, Confirmation::Imported);
     assert!(
         store
             .read_child(owner.delegating_session_id, a.child_session_id)
@@ -218,7 +219,7 @@ async fn cancel_all_drains_and_allows_new_work_with_original_attribution() {
                 delegating_session_id,
                 ..
             } => assert_eq!(delegating_session_id, parent),
-            ChildEvent::RememberRules { .. } => {}
+            ChildEvent::RememberRules { .. } | ChildEvent::MessageSettled { .. } => {}
         }
     }
     assert!(handle.spawn(request(), context()).await.is_err());
@@ -482,6 +483,9 @@ async fn model_execution_observes_durable_startup_and_completion_releases_capaci
             break;
         }
     }
+    owner
+        .handle()
+        .confirm(first.child_session_id, Confirmation::Imported);
     assert_eq!(
         owner.handle().stop(first.child_session_id).await.unwrap(),
         StopStatus::Terminal(RunOutcome::Completed {
@@ -751,6 +755,7 @@ fn active_child(
         commands,
         servicing: Arc::new(AtomicBool::new(servicing)),
         replies,
+        definition: "general".into(),
     }
 }
 

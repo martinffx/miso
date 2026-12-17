@@ -54,13 +54,6 @@ impl LiveSession {
     /// and restores its request replies, so a retry of an earlier request is answered once more.
     /// Opens no Assignment and runs no loop. A missing log, one another process holds and one that
     /// is not a child of root `delegating_session_id` are errors.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "nothing reopens a Subagent in production until the coordinator messages an idle one"
-        )
-    )]
     pub(crate) fn reopen_child(
         store: SessionStore,
         delegating_session_id: Uuid,

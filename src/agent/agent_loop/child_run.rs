@@ -1,15 +1,17 @@
 //! The run state of a delegated child loop and how it settles.
 
 use super::AutoApproval;
+use super::LoopEnv;
 use super::fresh_child_assignment;
 use super::provider_call::CallOutcome;
+use super::submission::accept_delivered_message;
 use super::work::Work;
 use super::{LoopConfig, LoopWiring, run_agent_loop};
 use crate::agent::definitions::ChildSettings;
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{AgentError, Command};
+use crate::agent::protocol::{Action, AgentError, Command, Message};
 use crate::agent::shell_permissions::{LoopRules, RememberSink, ShellPermissions};
-use crate::agent::types::{InterruptCause, RunOutcome, Session, TurnStatus};
+use crate::agent::types::{InterruptCause, RunOutcome, Session, SessionKind, TurnStatus};
 use crate::config::ToolLimits;
 use crate::model_catalog::ModelCatalog;
 use crate::project::ClientEnv;
@@ -49,6 +51,16 @@ pub(crate) async fn child_task<P: Provider + Send + Sync + 'static>(
         ClientEnv::default(),
     )
     .await
+}
+
+/// Whether a loop on `session` takes `action` from a Client: a root takes every one, a Subagent
+/// only the answers to its calls and a Cancel.
+pub(super) fn child_action_allowed(session: &Session, action: &Action) -> bool {
+    matches!(session.kind(), SessionKind::Root { .. })
+        || matches!(
+            action,
+            Action::Cancel { .. } | Action::ToolApproval { .. } | Action::ToolResponse { .. }
+        )
 }
 
 /// Whether a child loop may run on `session`: a fresh Assignment, or an open one that a User Turn
@@ -120,6 +132,21 @@ pub(super) struct ChildRun {
 }
 
 impl ChildRun {
+    /// Takes a delivered message into the Assignment. Before the model's first event the
+    /// Assignment has no turns: the first Assistant Turn starts now, so the message steers it.
+    pub(super) async fn take_message(
+        &self,
+        env: &LoopEnv,
+        live: &mut LiveSession,
+        work: &mut Work,
+        message: Message,
+    ) -> Result<(), AgentError> {
+        if fresh_child_assignment(live.session()) {
+            live.change(super::assistant_turns::start)?;
+        }
+        accept_delivered_message(env, live, work, message.text).await
+    }
+
     /// Records the first stream failure a provider event revealed.
     pub(super) fn observe(&mut self, outcome: &CallOutcome) {
         if let Some(failure) = &outcome.failure {

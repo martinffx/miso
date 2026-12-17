@@ -80,7 +80,7 @@ fn default_config_has_all_sensible_defaults() {
 #[test]
 fn agent_limits_default_and_validate() {
     let config = Config::default();
-    assert_eq!(config.agents.max_concurrent, 4);
+    assert_eq!(config.agents.max_concurrent, 128);
     let config: Config = toml::from_str("[agents]\nmax_concurrent = 7").unwrap();
     assert_eq!(config.agents.max_concurrent, 7);
     assert!(config.validate().is_ok());
@@ -155,4 +155,17 @@ fn invalid_env_provider_is_a_validation_error() {
     let err = parse_with_env_provider("", Some("bogus")).unwrap_err();
     assert!(matches!(err, ConfigError::Validation(_)), "{err}");
     assert!(err.to_string().contains("unsupported provider 'bogus'"));
+}
+
+#[test]
+fn a_newly_generated_config_file_has_an_agent_limit_of_128() {
+    assert!(default_config_toml().contains("max_concurrent = 128\n"));
+    let config: Config = toml::from_str(default_config_toml()).unwrap();
+    assert_eq!(config.agents.max_concurrent, 128);
+}
+
+#[test]
+fn a_configured_agent_limit_is_kept() {
+    let config: Config = toml::from_str("[agents]\nmax_concurrent = 4").unwrap();
+    assert_eq!(config.agents.max_concurrent, 4);
 }

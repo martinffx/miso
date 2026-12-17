@@ -2,14 +2,6 @@
 
 use super::*;
 
-fn child_action_allowed(session: &Session, action: &Action) -> bool {
-    matches!(session.kind(), SessionKind::Root { .. })
-        || matches!(
-            action,
-            Action::Cancel { .. } | Action::ToolApproval { .. } | Action::ToolResponse { .. }
-        )
-}
-
 /// What a Model change needs to resolve a provider switch: only an idle stage with no active
 /// turn can switch.
 pub(super) fn switch_wait<'a>(
@@ -59,6 +51,12 @@ pub(super) async fn dispatch_command<P: Provider>(
             {
                 Some(Routed::Action(action)) => action,
                 Some(Routed::Shutdown) => return Ok(Next::Shutdown),
+                Some(Routed::Message(message)) => {
+                    if let LoopRole::Child(run) = role {
+                        run.take_message(env, live, work, message).await?;
+                    }
+                    return Ok(Next::Continue);
+                }
                 None => return Ok(Next::Continue),
             }
         }

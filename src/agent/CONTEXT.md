@@ -16,6 +16,16 @@ _Avoid_: Subagent Run, Parent Session, background shell task.
 One piece of a Subagent's work, opened by a start, or by a message or User Shell Call to an idle Subagent, and ending in one Delegated Result. Assignments are numbered from 0. A message or User Shell Call to a running Subagent joins the open Assignment. Its result holds only what the Assignment itself answered, and is completed only once every message sent to the Subagent has been answered. A stop ends the Assignment, and a message still queued waits for the next one.
 _Avoid_: Task, run, job.
 
+**Message Delivery**:
+How a message reaches a Subagent, answered at once as steered (a running Subagent's open Assignment took it), started (an idle Subagent opened its next Assignment on it), held or refused with a reason. A message is plain text, never read as a command. A refusal names its cause: the Subagent is unknown, the limit is reached, or its Agent Definition is missing.
+_Avoid_: send, post, forward.
+
+**Held Message**:
+A message waiting for a Subagent's next Assignment, because the Subagent is ending or its loop has stopped reading. It later settles: a new Assignment opens on it, or it is refused. A drain, or a result main could not record, refuses it.
+
+**Confirmation**:
+Main's word that a finished Subagent's result is in its own log, imported and flushed. Until it comes the Subagent is ending and still holds a slot of the limit, and it opens no further Assignment. Only a confirmation ends that, so a drain leaves an ending Subagent ending, and main confirms each result a drain takes in once it has flushed.
+
 **Delegated Result**:
 The outcome of one Assignment delivered to its Delegating Session: completed, failed, cancelled or interrupted, with any response text. A Subagent returns one per Assignment, so it can return many, and each adds only its own Assignment's usage to the Delegating Session's.
 _Avoid_: Child output, subagent reply.

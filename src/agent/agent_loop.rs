@@ -42,10 +42,10 @@ use crate::provider::trait_def::Provider;
 use crate::provider::types::{CallPurpose, CallScope};
 use crate::tool::{Scheduler, ToolRegistry};
 use active_choice::{ActiveChoice, Change, ProviderSwitch, SwitchWait};
-use child_run::ChildRun;
 #[cfg(test)]
 pub(crate) use child_run::child_task;
 pub(crate) use child_run::child_task_with_handoff;
+use child_run::{ChildRun, child_action_allowed};
 use command::dispatch_command;
 use config_saves::SaveQueue;
 use fresh_session::begin_fresh_session;

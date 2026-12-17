@@ -49,6 +49,13 @@ pub enum Rejection {
     UnknownSession,
     #[error("{0}")]
     AutoApprovalUnavailable(String),
+    #[error("{0} Subagents are running, the limit in agents.max_concurrent")]
+    SubagentLimit(usize),
+    #[error("the agent definition '{0}' is missing")]
+    DefinitionMissing(String),
+    /// A message the Subagent could not take up: it could not be restarted, or it was stopped.
+    #[error("{0}")]
+    DeliveryFailed(String),
 }
 
 impl From<crate::agent::protocol::SubmissionError> for Rejection {

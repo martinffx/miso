@@ -121,8 +121,19 @@ pub enum Command {
     },
     /// Swap in inputs re-read from disk for future turns and tool calls (`/reload`).
     Reload(Box<crate::agent::reload::RootReload>),
+    /// Plain text another loop delivers to this Subagent. It carries no Client reply: the
+    /// delivering side learns what became of it from the coordinator, not from this loop.
+    Deliver(Message),
     /// Persist state and shut the agent down gracefully.
     Shutdown,
+}
+
+/// A message delivered to a Subagent: plain text that main's loop never parses as a command.
+/// Named fields leave room for who sent it and for a User Shell Call to travel the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub id: RequestId,
+    pub text: String,
 }
 
 impl Command {

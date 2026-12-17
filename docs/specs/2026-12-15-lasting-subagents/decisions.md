@@ -70,3 +70,29 @@ Decisions spec-loop took in the human's place. Review each in the PR.
   Approved by the user during the run.
 - **Why:** The tests called `deliver_child_command` with both maps, so no single-map version could compile.
 - **Source:** Loop batch 3
+
+## T8: a test expects a second launch at limit 1 before anything confirms the first Subagent's result
+
+- **Answer:** The plan's rule stays: an ending Subagent holds its slot until main confirms. The test
+  `model_execution_observes_durable_startup_and_completion_releases_capacity` runs without main, so it now sends the
+  confirmation itself. Every assertion is kept.
+- **Why:** The plan says "Running and ending Subagents use a slot" and "Main confirms every finish". Every way a
+  Subagent ends leads to a confirmation or frees the slot, so none is held for ever.
+- **Source:** Loop batch 3
+
+## T8: after a drain, who may turn an ending Subagent idle?
+
+- **Answer:** Only a confirmation. A drain refuses held messages; main confirms each result the drain took in, after
+  flushing its log. A confirmation that arrives during a drain opens no Assignment. Two tests send the confirmation
+  main would; their assertions are kept.
+- **Why:** Letting the drain do it opened an Assignment before the previous result was flushed, and a late
+  confirmation could hang the drain. Both were reproduced.
+- **Source:** Loop batch 3
+
+## T8: a message reaches a new Subagent before the model's first event
+
+- **Answer:** The first Assistant Turn starts when that message is read, so the message steers the open Assignment. A
+  stop before the stream opens now always interrupts that turn. This changes `src/agent/agent_loop/work.rs`, which is
+  not in T8's file list; `fresh_child_assignment` is untouched.
+- **Why:** Holding it told the caller "steered" while the Subagent worked on without it, against `design.md` US-1.
+- **Source:** Loop batch 3

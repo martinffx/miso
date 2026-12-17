@@ -336,7 +336,9 @@ impl<P> ActiveChoice<P> {
                             answer_while_switching(other, wait.skills, live);
                             None
                         }
-                        None => None,
+                        // Only a Subagent's coordinator delivers a Message, and a Subagent never
+                        // switches provider.
+                        Some(Routed::Message(_)) | None => None,
                     };
                     live.finish_request();
                     live.resume_request(switch_request);

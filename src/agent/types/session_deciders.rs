@@ -101,13 +101,6 @@ impl Session {
     }
 
     /// Opens the Subagent's next Assignment. Refused while one is open, and on a root.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "nothing opens an Assignment in production until the Agent loop restarts a Subagent"
-        )
-    )]
     pub(crate) fn open_assignment(&self) -> Result<Decided<()>, OpenError> {
         // Opening on a copy of the kind is the check; the event applies the same change.
         open_kind(

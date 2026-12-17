@@ -620,7 +620,7 @@ mode = "on"                     # on | prompt | off; applies on restart
 trust = "trusted"               # trusted | untrusted; written by the trust prompt and /trust
 
 [agents]
-max_concurrent = 4
+max_concurrent = 128
 
 [tools.limits]
 read_output_bytes = 51200        # every limit is optional; see below
@@ -812,7 +812,7 @@ with `spawn_agent`; mentioning a name does not launch anything by itself. Childr
 share the workspace and can change files. Same-file mutations are serialized, but
 logically conflicting edits are not prevented.
 
-`agents.max_concurrent` (default `4`, excluding the root) must be positive.
+`agents.max_concurrent` (default `128`, excluding the root) must be positive.
 Further launches fail rather than queue. The built-in `general` inherits the
 current provider, model, reasoning effort, Mode, allowed tools, and loaded
 `AGENTS.md`. Each child starts with fresh context and one assignment, without the

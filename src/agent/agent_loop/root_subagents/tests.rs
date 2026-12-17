@@ -20,6 +20,7 @@ fn handoff(replies: SharedReplies) -> ChildHandoff {
     ChildHandoff {
         servicing: Arc::new(AtomicBool::new(false)),
         replies,
+        handed_back: Default::default(),
     }
 }
 

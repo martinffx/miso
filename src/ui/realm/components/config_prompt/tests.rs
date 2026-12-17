@@ -22,6 +22,10 @@ fn state(mutate: impl FnOnce(&mut ConfigState)) -> ConfigState {
         BTreeMap::new(),
         Path::new("/cfg/miso.toml"),
     );
+    // These tests pin 4 as the saved limit, not the default, which has since grown.
+    saved(&mut state, |saved| {
+        saved.max_concurrent_agents = NonZeroUsize::new(4).unwrap();
+    });
     mutate(&mut state);
     state
 }
