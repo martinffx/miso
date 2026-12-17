@@ -167,14 +167,15 @@ impl Open {
                 vec![ProviderEvent::ReasoningStarted { provider_id: None }]
             }
             BlockStart::ToolUse { id, name } => {
+                // Claude Code refuses a bare name itself and Claude calls again, so it is not Miso's.
+                let Some(name) = name.strip_prefix(&tool_prefix()) else {
+                    return Vec::new();
+                };
                 self.tool_calls = true;
                 let started = ProviderEvent::ToolCallStarted {
                     item_id: id.clone(),
                     call_id: id.clone(),
-                    name: name
-                        .strip_prefix(&tool_prefix())
-                        .unwrap_or(&name)
-                        .to_owned(),
+                    name: name.to_owned(),
                 };
                 self.blocks.insert(
                     index,

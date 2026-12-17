@@ -84,3 +84,9 @@
 - **Why:** The replay guessed what was new from position, and the projection leaves out cancelled calls, so a cancelled request looked like a new one. It ran again in all 5 hand checks, which breaks US-4.
 - **Not covered:** A message cancelled before the first event goes back to `Ready` and is sent with the next one, on every provider. That is existing, tested behaviour, so it is filed in `bd`, not changed here.
 - **Source:** Loop batch 5
+
+## Review round 1: Broken replies and bare tool names
+
+- **Answer:** Set `CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1`, a sixth variable beside the five of T3. Ignore a tool call without the `mcp__miso__` prefix.
+- **Why:** Both were measured on the real program against a fake API (2.1.340 and 2.1.351). A reply resent without streaming comes only as an `assistant` message, so its text was lost or its tool call hung. Claude Code refuses a bare name itself and Claude calls again, so Miso ran the command twice.
+- **Source:** Branch review, round 1

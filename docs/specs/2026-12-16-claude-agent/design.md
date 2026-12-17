@@ -14,7 +14,7 @@
 | State | One live `claude` process per Session, in memory. Rebuilt from Miso's history when it does not match |
 | Prompt | Claude Code's prompt plus Miso's. `claude_code_prompt = false` replaces Claude Code's prompt with Miso's. Default `true` |
 | Models | Fixed aliases: `opus`, `sonnet`, `haiku`, `fable`. Effort low, medium, high |
-| Environment | `claude` runs with the Session's Client Environment, minus `CLAUDECODE`, `CLAUDE_CODE_SIMPLE`, `MCP_TOOL_TIMEOUT`, `CLAUDE_CODE_EFFORT_LEVEL` and `CLAUDE_AGENT_SDK_MCP_NO_PREFIX`, plus the isolation variables in `spike.md`. An exported `ANTHROPIC_API_KEY` is kept and treated as intentional |
+| Environment | `claude` runs with the Session's Client Environment, minus `CLAUDECODE`, `CLAUDE_CODE_SIMPLE`, `MCP_TOOL_TIMEOUT`, `CLAUDE_CODE_EFFORT_LEVEL` and `CLAUDE_AGENT_SDK_MCP_NO_PREFIX`, plus the isolation variables in `spike.md`, among them `CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK`. An exported `ANTHROPIC_API_KEY` is kept and treated as intentional |
 | Release | In public binaries |
 
 ## Scope

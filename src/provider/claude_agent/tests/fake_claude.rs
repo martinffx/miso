@@ -174,6 +174,22 @@ pub(crate) fn calls(tools: &[(&str, &str, Value)]) -> Vec<Value> {
     lines
 }
 
+/// A message that calls the tool `id` by its bare `name`. Claude Code refuses it itself: no
+/// `tools/call` is made, and the reply carries on with a corrected call.
+pub(crate) fn refused(id: &str, name: &str, arguments: Value) -> Vec<Value> {
+    vec![
+        event(json!({"type": "message_start", "message": {"usage": {}}})),
+        event(
+            json!({"type": "content_block_start", "index": 0, "content_block":
+            {"type": "tool_use", "id": id, "name": name}}),
+        ),
+        event(json!({"type": "content_block_delta", "index": 0,
+            "delta": {"type": "input_json_delta", "partial_json": arguments.to_string()}})),
+        event(json!({"type": "content_block_stop", "index": 0})),
+        event(json!({"type": "message_stop"})),
+    ]
+}
+
 /// `lines`, after which the process exits.
 pub(crate) fn then_dies(mut lines: Vec<Value>) -> Vec<Value> {
     lines.push(json!({"type": "die"}));

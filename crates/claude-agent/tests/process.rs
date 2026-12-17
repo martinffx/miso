@@ -242,6 +242,7 @@ async fn the_environment_is_exactly_the_given_one_with_the_recipe_applied() {
         "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS",
         "DISABLE_AUTO_COMPACT",
         "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS",
+        "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK",
     ] {
         assert!(has(kept), "{kept}");
     }
