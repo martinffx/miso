@@ -15,7 +15,7 @@ mod spinner_verbs;
 mod trust;
 pub use edit::save;
 pub use mcp::{
-    McpConfig, McpProblem, McpServer, McpTimeouts, McpTransport, ResolvedMcpServer,
+    MAX_ECHO_CHARS, McpConfig, McpProblem, McpServer, McpTimeouts, McpTransport, ResolvedMcpServer,
     ResolvedTransport,
 };
 pub use sandbox::SandboxMode;

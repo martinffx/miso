@@ -79,9 +79,9 @@ pub(crate) struct Host {
     auth_path: PathBuf,
     config_owner: ConfigOwner,
     models: ModelCatalog,
-    /// `[permissions] mcp` as written. It applies from the start of the process, so a change to
+    /// `[permissions] mcp`, parsed once. It applies from the start of the process, so a change to
     /// `miso.toml` takes effect after `/restart`.
-    config_mcp_rules: Vec<String>,
+    config_mcp_rules: McpRules,
     /// The `[mcp.servers]` of `miso.toml` as loaded, and what was wrong with the rest.
     mcp: McpConfig,
 }
@@ -106,7 +106,7 @@ impl Host {
             auth_path,
             config_owner: ConfigOwner::new(config_state),
             models,
-            config_mcp_rules: config.permissions.mcp.clone(),
+            config_mcp_rules: McpRules::lenient(config.permissions.mcp.clone()),
             mcp: config.mcp.clone(),
         }
     }
@@ -189,8 +189,7 @@ impl Host {
             WorkspaceScope::new(context.origin.workspace_root().to_path_buf())
                 .with_read_roots(&read_roots),
         );
-        let shell_permissions =
-            shell_permissions.with_config_mcp(McpRules::lenient(self.config_mcp_rules.clone()));
+        let shell_permissions = shell_permissions.with_config_mcp(self.config_mcp_rules.clone());
         let workspace_root = context.origin.workspace_root();
         let root_path = workspace_root
             .canonicalize()

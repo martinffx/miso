@@ -1,5 +1,6 @@
 use super::message::{FilesParams, GitParams, ShutdownParams};
 use super::*;
+use crate::agent::mcp_permissions::McpRules;
 use crate::agent::protocol::{Action, Outcome, Reply, RequestId};
 use crate::agent::types::LiveChange;
 use crate::agent::types::Session;
@@ -566,7 +567,10 @@ fn opened_catalogs_with_skills_agents_and_rules_round_trip() {
             "/home/me/miso.toml".into(),
             vec!["/data".into()],
         )
-        .with_config_mcp(&["docs/*".to_owned(), "not a rule".to_owned()]),
+        .with_config_mcp(&McpRules::lenient(vec![
+            "docs/*".to_owned(),
+            "not a rule".to_owned(),
+        ])),
         ..Catalogs::default()
     };
     assert_eq!(

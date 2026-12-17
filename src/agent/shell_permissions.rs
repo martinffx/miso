@@ -263,10 +263,9 @@ impl PermissionsOverview {
         }
     }
 
-    /// This overview with `rules` (each leniently parsed, as the Agent reads them) as its Config
-    /// MCP Rules.
-    pub fn with_config_mcp(mut self, rules: &[String]) -> Self {
-        self.config_mcp = McpRules::lenient(rules.to_vec()).iter().cloned().collect();
+    /// This overview with `rules` as its Config MCP Rules.
+    pub fn with_config_mcp(mut self, rules: &McpRules) -> Self {
+        self.config_mcp = rules.iter().cloned().collect();
         self
     }
 }
