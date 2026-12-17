@@ -3,16 +3,16 @@
 use super::AutoApproval;
 use super::fresh_child_assignment;
 use super::provider_call::CallOutcome;
-use super::submission::clear_finished_checklist;
+use super::submission::{clear_finished_checklist, message_needs_preparation};
 use super::work::Work;
-use super::{LoopConfig, LoopWiring, run_agent_loop};
-use crate::agent::definitions::ChildSettings;
+use super::{LoopConfig, LoopEnv, LoopWiring, run_agent_loop};
+use crate::agent::definitions::{AgentCatalog, ChildSettings};
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{Action, AgentError, Command, Message};
+use crate::agent::protocol::{Action, AgentError, Command, Message, ReplySender, Sender};
 use crate::agent::shell_permissions::{LoopRules, RememberSink, ShellPermissions};
 use crate::agent::types::event::SessionDraft;
 use crate::agent::types::{
-    InterruptCause, RunOutcome, Session, SessionKind, TurnStatus, UserMessage,
+    Accumulation, InterruptCause, RunOutcome, Session, SessionKind, TurnId, TurnStatus, UserMessage,
 };
 use crate::config::ToolLimits;
 use crate::model_catalog::ModelCatalog;
@@ -51,6 +51,7 @@ pub(crate) async fn child_task<P: Provider + Send + Sync + 'static>(
         None,
         None,
         ClientEnv::default(),
+        None,
     )
     .await
 }
@@ -73,18 +74,84 @@ fn runnable_assignment(session: &Session) -> bool {
             && session.has_unanswered_user_turn())
 }
 
-/// Queues a message main sent to this Subagent: it joins the User Turn still open to input, or
-/// makes one that is Ready. It is plain text, so nothing in it is read as a command or a File
-/// Reference. Commit the draft whole: a Pending turn left in the log refuses every later message.
-pub(crate) fn queue_message(draft: &mut SessionDraft, message: &Message) -> Result<(), AgentError> {
-    let text = UserMessage::new(message.text.clone());
+/// Queues `message` in the Subagent's Session and returns the User Turn the caller must load
+/// File References and Skills for, if any.
+///
+/// Main's text is plain. The user's text loads when it carries a Skill or an `@file` the Agent
+/// Catalog does not claim, and loading text never shares a User Turn with text that does not:
+/// the loader reads every item of a turn, and a failed load removes the whole turn. A plain
+/// message joins the User Turn open to input, or makes one that is Ready. A loading message
+/// joins the turn that is Materializing, or makes one in the same draft, and closes it to
+/// input. So no Pending turn is ever committed: commit the draft whole.
+pub(crate) fn queue_message(
+    draft: &mut SessionDraft,
+    message: &Message,
+    catalog: Option<&AgentCatalog>,
+) -> Result<Option<TurnId>, AgentError> {
+    let (text, loads) = match &message.from {
+        Sender::Main => (UserMessage::new(message.text.clone()), false),
+        Sender::User { skill } => {
+            let text = UserMessage {
+                content: message.text.clone(),
+                skill_request: skill.clone(),
+            };
+            let loads = message_needs_preparation(&text, catalog);
+            (text, loads)
+        }
+    };
+    let loading = if loads {
+        Some(queue_loading(draft, text)?)
+    } else {
+        queue_plain(draft, text)?;
+        None
+    };
+    clear_finished_checklist(draft)?;
+    Ok(loading)
+}
+
+fn queue_plain(draft: &mut SessionDraft, text: UserMessage) -> Result<(), AgentError> {
     if let Some(turn_id) = draft.session().open_accumulation_turn_id() {
         draft.apply_decider(|s| s.append_to_user_turn(turn_id, text))?;
     } else {
         let turn_id = draft.apply_decider(|s| s.create_pending_user_turn(text))?;
         draft.apply_decider(|s| s.mark_user_turn_ready(turn_id))?;
     }
-    clear_finished_checklist(draft)
+    Ok(())
+}
+
+fn queue_loading(draft: &mut SessionDraft, text: UserMessage) -> Result<TurnId, AgentError> {
+    let turn_id = match draft.session().materializing_user_turn_id() {
+        Some(turn_id) => {
+            *draft.accumulation_mut() = Accumulation::Open(turn_id);
+            draft.apply_decider(|s| s.append_to_user_turn(turn_id, text))?;
+            turn_id
+        }
+        None => {
+            let turn_id = draft.apply_decider(|s| s.create_pending_user_turn(text))?;
+            draft.apply_decider(|s| s.start_user_turn_materialization(turn_id))?;
+            turn_id
+        }
+    };
+    *draft.accumulation_mut() = Accumulation::Closed;
+    Ok(turn_id)
+}
+
+/// Takes `message` under its own Request ID, so the Subagent's log holds an `Accepted` reply for
+/// it and reopening reads it as delivered. A known id (taken here already, or before a restart)
+/// does nothing. The value is the loading turn the caller must prepare, if any.
+pub(crate) fn accept_message(
+    live: &mut LiveSession,
+    message: &Message,
+    catalog: Option<&AgentCatalog>,
+) -> Result<Option<TurnId>, AgentError> {
+    if !live.begin_request(message.id, ReplySender::channel().0) {
+        return Ok(None);
+    }
+    let mut draft = live.draft();
+    let loading = queue_message(&mut draft, message, catalog)?;
+    live.commit_or_report(draft);
+    live.finish_request();
+    Ok(loading)
 }
 
 /// `child_task` with a handoff to the coordinator that launched it: the flag it clears when the
@@ -104,6 +171,7 @@ pub(crate) async fn child_task_with_handoff<P: Provider + Send + Sync + 'static>
     handoff: Option<crate::agent::subagents::ChildHandoff>,
     auto_approval: Option<AutoApproval<P>>,
     env: ClientEnv,
+    catalog: Option<Arc<AgentCatalog>>,
 ) -> Result<Session, AgentError> {
     if !runnable_assignment(live.session()) {
         return Err(AgentError::Config(
@@ -131,6 +199,8 @@ pub(crate) async fn child_task_with_handoff<P: Provider + Send + Sync + 'static>
             models,
             auto_approval,
             env,
+            // Reads `@general` as the agent, not a file, in the user's text.
+            catalog,
             ..LoopWiring::default()
         },
     })
@@ -152,6 +222,7 @@ impl ChildRun {
     /// Assignment has no turns: the first Assistant Turn starts now, so the message steers it.
     pub(super) fn take_message(
         &self,
+        env: &LoopEnv,
         live: &mut LiveSession,
         work: &mut Work,
         message: &Message,
@@ -159,11 +230,13 @@ impl ChildRun {
         if fresh_child_assignment(live.session()) {
             live.change(super::assistant_turns::start)?;
         }
-        let mut draft = live.draft();
-        queue_message(&mut draft, message)?;
-        live.commit_or_report(draft);
-        work.resync(live.session());
-        Ok(())
+        match accept_message(live, message, env.catalog.as_deref())? {
+            Some(turn_id) => work.prepare_user_turn(env, live, turn_id, true),
+            None => {
+                work.resync(live.session());
+                Ok(())
+            }
+        }
     }
 
     /// Records the first stream failure a provider event revealed.

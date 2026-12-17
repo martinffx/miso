@@ -164,3 +164,20 @@ Decisions spec-loop took in the human's place. Review each in the PR.
   were compared. Skipping what does not fit, the suggested fix, still lost a turn's long first message and, behind 20
   short messages, everything older. It would also leave gaps the Decision Model is not told of.
 - **Source:** Finish review round 3 (PR 2)
+
+## T11: the plan gives Subagents the skills list, but main already reads the user's text
+
+- **Answer:** Main reads the text once and sends the Skill it names, so a Subagent gets only the agent catalog, which
+  keeps `@general` from being read as a file. Built-in commands addressed to a Subagent are refused.
+- **Why:** One place reads a submission, and `/clear` can never reach a Subagent's loop.
+- **Source:** T11
+
+## T11: text that loads a File Reference or a Skill shares no User Turn with text that does not
+
+- **Answer:** The Subagent's log gets such a turn as Materializing in the commit that creates it, so no Pending turn
+  is left by a crash. Two limits stay: a plain message sent while an earlier one still loads can reach the model
+  first, and a Subagent whose Agent Definition does not allow `read` or `skill` cannot load them, so that message
+  fails as "read failed" or "skill load failed".
+- **Why:** A failed load removes its whole turn, which must not take main's text with it. Strict order across a load
+  would hold back every later message. A definition's tool list is its author's choice.
+- **Source:** T11

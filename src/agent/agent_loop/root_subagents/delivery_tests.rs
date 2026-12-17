@@ -145,6 +145,7 @@ impl Rig {
         Message {
             id: uuid::Uuid::new_v4(),
             text: text.into(),
+            from: crate::agent::protocol::Sender::Main,
         }
     }
 

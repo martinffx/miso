@@ -171,6 +171,7 @@ impl AutoChild {
             None,
             Some(auto),
             crate::project::ClientEnv::default(),
+            None,
         ));
         Self {
             hold,
@@ -483,6 +484,7 @@ async fn auto_approval_turned_on_or_off_while_a_subagent_is_idle_applies_to_its_
     let message = |text: &str| Message {
         id: uuid::Uuid::new_v4(),
         text: text.into(),
+        from: crate::agent::protocol::Sender::Main,
     };
 
     // On while it is idle: the next Assignment's waiting call goes to the reviewer.

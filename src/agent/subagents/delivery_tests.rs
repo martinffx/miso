@@ -175,6 +175,7 @@ fn message(text: &str) -> Message {
     Message {
         id: Uuid::new_v4(),
         text: text.into(),
+        from: crate::agent::protocol::Sender::Main,
     }
 }
 

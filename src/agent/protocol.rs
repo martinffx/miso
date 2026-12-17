@@ -1,7 +1,7 @@
 pub use crate::agent::types::event::Rejection;
 use crate::agent::types::{
-    ApprovalNote, AssistantTurnUpdateError, ItemId, ToolItemUpdateError, TurnId, UserMessage,
-    UserTurnUpdateError,
+    ApprovalNote, AssistantTurnUpdateError, ItemId, SkillRequest, ToolItemUpdateError, TurnId,
+    UserMessage, UserTurnUpdateError,
 };
 use crate::config::ModelId;
 use crate::provider::types::ProviderError;
@@ -128,12 +128,23 @@ pub enum Command {
     Shutdown,
 }
 
-/// A message main sends to a Subagent: plain text, so nothing in it is read as a command or a
-/// File Reference.
+/// A message sent to a Subagent. `from` says how its text is read there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     pub id: RequestId,
     pub text: String,
+    pub from: Sender,
+}
+
+/// Who sent a message to a Subagent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sender {
+    /// Main: plain text, so nothing in it is read as a command or a File Reference.
+    Main,
+    /// The user, whose text the Subagent reads as the user's own: `@file` References and the
+    /// Skill the user named are loaded there. Main resolved the text once, so the Skill arrives
+    /// parsed.
+    User { skill: Option<SkillRequest> },
 }
 
 impl Command {
@@ -382,6 +393,7 @@ mod tests {
         let _ = Command::Deliver(Message {
             id: Uuid::nil(),
             text: "hello".into(),
+            from: Sender::User { skill: None },
         });
         let _ = Command::Shutdown;
     }

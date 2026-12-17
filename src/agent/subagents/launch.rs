@@ -4,13 +4,14 @@
 use super::ChildFlushers;
 use super::delivery::{Awaiting, End, Restart};
 use super::{ChildEvent, ChildHandoff, CoordinatorConfig, Reply, SpawnReceipt};
-use crate::agent::agent_loop::queue_message;
+use crate::agent::agent_loop::{accept_message, queue_message};
+use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::LiveSession;
 use crate::agent::live_session::attach::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
-use crate::agent::protocol::{AgentError, Command, Message};
+use crate::agent::protocol::{AgentError, Command, Message, ReplySender};
 use crate::agent::replica::Replica;
 use crate::agent::types::Session;
-use crate::agent::types::event::{Rejection, SessionDraft};
+use crate::agent::types::event::Rejection;
 use crate::identity::Same;
 use crate::provider::trait_def::Provider;
 use std::future::Future;
@@ -108,7 +109,7 @@ impl<F> LaunchWiring<F> {
 }
 
 /// Opens the idle Subagent's next Assignment on `restart.messages` and runs its loop. Everything
-/// that can refuse the message happens before the Assignment opens, so a refusal leaves the
+/// that can refuse the first message happens before the Assignment opens, so a refusal leaves the
 /// Subagent as it was.
 pub(super) async fn restart<P, F, Fut>(restart: Restart, wiring: Arc<LaunchWiring<F>>) -> End
 where
@@ -181,13 +182,30 @@ where
             return unchanged(awaiting, settled, reason);
         }
     };
-    let mut draft = live.draft();
-    if let Err(error) = open_assignment(&mut draft, &messages) {
+    let catalog = Some(&*wiring.config.catalog);
+    let Some((first, later)) = messages.split_first() else {
+        live.close().await;
+        return unchanged(
+            awaiting,
+            settled,
+            Rejection::DeliveryFailed("there is no message to start on".into()),
+        );
+    };
+    if let Err(error) = open_assignment(&mut live, first, catalog) {
         live.close().await;
         return unchanged(awaiting, settled, Rejection::DeliveryFailed(error));
     }
-    live.commit_or_report(draft);
     let feed = wiring.register(&live);
+    // Each further message is a request of its own, so a crash between two leaves the first
+    // delivered and the second not.
+    let later = later
+        .iter()
+        .try_for_each(|message| accept_message(&mut live, message, catalog).map(drop));
+    if let Err(error) = later {
+        live.close().await;
+        awaiting.settle(Ok(()));
+        return End::Ended(Box::new(Err(error)));
+    }
     handoff.servicing.store(true, Ordering::SeqCst);
     awaiting.settle(Ok(()));
     End::Ended(Box::new(
@@ -195,17 +213,24 @@ where
     ))
 }
 
-/// Opens the next Assignment with one Ready User Turn that holds every message.
-fn open_assignment(draft: &mut SessionDraft, messages: &[Message]) -> Result<(), String> {
-    if messages.is_empty() {
-        return Err("there is no message to start on".into());
+/// Opens the next Assignment and takes its first message in the same commit, so the log never
+/// holds an Assignment without the message that opened it. A message the Subagent has already
+/// taken opens nothing.
+fn open_assignment(
+    live: &mut LiveSession,
+    first: &Message,
+    catalog: Option<&AgentCatalog>,
+) -> Result<(), String> {
+    if !live.begin_request(first.id, ReplySender::channel().0) {
+        return Err("the Subagent already took that message".into());
     }
+    let mut draft = live.draft();
     draft
         .apply_decider(|s| s.open_assignment())
         .map_err(|e| e.to_string())?;
-    for message in messages {
-        queue_message(draft, message).map_err(|e| e.to_string())?;
-    }
+    queue_message(&mut draft, first, catalog).map_err(|e| e.to_string())?;
+    live.commit_or_report(draft);
+    live.finish_request();
     Ok(())
 }
 
@@ -251,6 +276,7 @@ where
         Some(handoff),
         auto_approval,
         config.env.clone(),
+        Some(Arc::clone(&config.catalog)),
     );
     // The root's copy of the child is folded from the child's Feed, as a Client's is. Following
     // starts before the task is first polled, so the copy begins at the child's first Session.

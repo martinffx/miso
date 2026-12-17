@@ -738,6 +738,7 @@ async fn a_tool_call_limit_overflow_ends_the_assignment_though_a_message_is_queu
     harness.send_command(Command::Deliver(crate::agent::protocol::Message {
         id: uuid::Uuid::new_v4(),
         text: "and then?".into(),
+        from: crate::agent::protocol::Sender::Main,
     }));
     harness
         .session_until(|session| session.has_ready_user_turn())

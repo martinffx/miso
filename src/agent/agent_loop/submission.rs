@@ -75,7 +75,9 @@ pub(super) async fn handle_submission<P>(
 }
 
 // Recovered Pending input has never been submitted, so it can still accumulate
-// input while preparation runs. Ready snapshots from earlier submissions stay closed.
+// input while preparation runs. Ready snapshots from earlier submissions stay closed. A
+// Subagent's restart can open on a Materializing turn that nothing is loading yet; it loads
+// now, closed to further input.
 pub(super) async fn prepare_activated_session(
     env: &LoopEnv,
     live: &mut LiveSession,
@@ -84,7 +86,10 @@ pub(super) async fn prepare_activated_session(
     let catalog = env.catalog.as_deref();
     work.resync(live.session());
     let Some(turn_id) = live.session().pending_user_turn_id() else {
-        return Ok(());
+        return match live.session().materializing_user_turn_id() {
+            Some(turn_id) => work.prepare_user_turn(env, live, turn_id, true),
+            None => Ok(()),
+        };
     };
     live.change(|draft| draft.apply_certain_decider(|s| s.reopen_accumulation(turn_id)));
     let prepare = live.session().user_turn(turn_id).is_some_and(|user| {
@@ -167,7 +172,10 @@ fn needs_preparation(item: &UserItem, catalog: Option<&AgentCatalog>) -> bool {
 }
 
 /// The same check for a message not yet appended to a turn.
-fn message_needs_preparation(message: &UserMessage, catalog: Option<&AgentCatalog>) -> bool {
+pub(super) fn message_needs_preparation(
+    message: &UserMessage,
+    catalog: Option<&AgentCatalog>,
+) -> bool {
     message.skill_request.is_some()
         || !parse_file_references_with_catalog(&message.content, catalog).is_empty()
 }
