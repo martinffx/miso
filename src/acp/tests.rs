@@ -2,6 +2,7 @@
 //! a scripted Daemon on a temporary Unix socket. One file per behaviour; `harness` is what they
 //! share.
 
+mod content;
 mod exit;
 mod failure;
 mod follow;

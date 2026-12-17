@@ -1,16 +1,25 @@
 //! Maps single Miso values to ACP values: no IO, no state.
 
+use agent_client_protocol::Error;
 use agent_client_protocol::v1::schema::{
-    Cost, Diff, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, ToolCall, ToolCallContent,
-    ToolCallLocation, ToolCallStatus, ToolKind as AcpKind, UsageUpdate,
+    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, ContentBlock, Cost, Diff,
+    Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, ToolCall, ToolCallContent,
+    ToolCallLocation, ToolCallStatus, ToolKind as AcpKind, UnstructuredCommandInput, UsageUpdate,
 };
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use url::Url;
 
+use super::thread::invalid_params;
+
+use crate::agent::definitions::AgentCatalog;
+use crate::agent::file_reference::{is_agent_reference, normalize_path};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::todo::{TodoItem, TodoStatus};
 use crate::agent::types::{SessionUsage, ToolItem, ToolItemStatus, ToolKind};
+use crate::command::registry::{RecognizedSlash, SlashCommandId, lookup, recognize};
+use crate::skills::{Skill, SkillCatalog};
 use crate::tool::context::ToolProgress;
 
 /// The longest title, in characters.
@@ -202,5 +211,151 @@ fn file_change(kind: ToolKind, arguments: &Value, root: &Path) -> Option<(PathBu
     Some((path, diff))
 }
 
+/// The characters that end an unquoted `@path`, as the Agent reads one.
+const REFERENCE_ENDS: &[char] = &[',', ';', ':', '!', '?', ')', ']', '}'];
+
+/// What a prompt's blocks say, as the text miso submits. Text passes through as written, with no
+/// separator added: an editor that splits a sentence around a mention puts the spaces in the text.
+/// A link to a file inside the Workspace Root becomes an `@path` File Reference, set apart from
+/// the words around it so that the Agent finds it; any other link becomes its URI. `file` says
+/// how a file link resolves: the workspace-relative path of an absolute path that names a file
+/// inside the root, else `None`. A path that `agents` would read as an agent mention is written
+/// `./path`, which the Agent takes as the file. Other blocks are refused, as is a built-in the
+/// user typed, which is never submitted.
+pub(super) fn prompt_text(
+    blocks: &[ContentBlock],
+    file: &dyn Fn(&Path) -> Option<PathBuf>,
+    agents: &AgentCatalog,
+) -> Result<String, Error> {
+    let mut text = String::new();
+    // Whether the text ends in a reference, which a following word would run into.
+    let mut open = false;
+    for block in blocks {
+        match block {
+            ContentBlock::Text(next) => {
+                let runs_on = next
+                    .text
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !c.is_whitespace() && !REFERENCE_ENDS.contains(&c));
+                if open && runs_on {
+                    text.push(' ');
+                }
+                text.push_str(&next.text);
+                open = false;
+            }
+            ContentBlock::ResourceLink(link) => match reference(&link.uri, file, agents) {
+                Some(reference) => {
+                    if text
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| !c.is_whitespace() && !matches!(c, '(' | '[' | '{'))
+                    {
+                        text.push(' ');
+                    }
+                    text.push_str(&reference);
+                    open = true;
+                }
+                None => {
+                    text.push_str(&link.uri);
+                    open = false;
+                }
+            },
+            other => return Err(unsupported(other)),
+        }
+    }
+    // A prompt that starts with a link was not typed as a command, whatever the link says.
+    if matches!(blocks.first(), Some(ContentBlock::Text(_))) {
+        refuse_builtin(&text)?;
+    }
+    Ok(text)
+}
+
+/// `uri` as a File Reference, when `file` finds a file inside the Workspace Root for it. A name
+/// the Agent cannot read back is not a reference. A line range stays beside the reference as
+/// text, since a reference names a whole file; a query makes it a plain URI.
+fn reference(
+    uri: &str,
+    file: &dyn Fn(&Path) -> Option<PathBuf>,
+    agents: &AgentCatalog,
+) -> Option<String> {
+    let url = Url::parse(uri).ok()?;
+    if url.scheme() != "file" || url.query().is_some() {
+        return None;
+    }
+    let relative = file(&url.to_file_path().ok()?)?;
+    let path = relative.to_str()?;
+    if normalize_path(path).as_deref() != Ok(path) {
+        return None;
+    }
+    let written = if is_agent_reference(path, Some(agents)) {
+        format!("./{path}")
+    } else {
+        path.to_owned()
+    };
+    let quoted = written
+        .chars()
+        .any(|c| c.is_whitespace() || REFERENCE_ENDS.contains(&c));
+    let token = if quoted {
+        format!("@\"{written}\"")
+    } else {
+        format!("@{written}")
+    };
+    Some(match url.fragment() {
+        Some(range) => format!("{token} (#{range})"),
+        None => token,
+    })
+}
+
+fn unsupported(block: &ContentBlock) -> Error {
+    let kind = match block {
+        ContentBlock::Image(_) => "image",
+        ContentBlock::Audio(_) => "audio",
+        ContentBlock::Resource(_) => "embedded resource",
+        _ => "unknown",
+    };
+    invalid_params(format!(
+        "{kind} content is not supported: send text and links"
+    ))
+}
+
+/// Refuses `text` when it is a built-in command: the Client-only ones run in the miso TUI, and
+/// `/clear` would move the thread's connection to another Session under the same ACP id.
+fn refuse_builtin(text: &str) -> Result<(), Error> {
+    let message = match recognize(text) {
+        RecognizedSlash::Text | RecognizedSlash::Unknown(_) => return Ok(()),
+        RecognizedSlash::Empty => {
+            "a bare / is not a command: built-ins are not available in the editor, run them in the miso TUI".into()
+        }
+        RecognizedSlash::Command(resolved) if resolved.command.id == SlashCommandId::Clear => {
+            "/clear is not available in the editor: start a new thread instead".into()
+        }
+        RecognizedSlash::Command(resolved) => format!(
+            "/{} is a built-in and is not available in the editor: run it in the miso TUI",
+            resolved.command.name
+        ),
+    };
+    Err(invalid_params(message))
+}
+
+/// The Skills a user may invoke, as commands named without the slash. A Skill that shares a name
+/// with a built-in is not offered: typed, the built-in wins. `None` when there is nothing to offer.
+pub(super) fn skill_commands(skills: &SkillCatalog) -> Option<AvailableCommandsUpdate> {
+    let commands: Vec<_> = skills
+        .skills()
+        .map(Skill::metadata)
+        .filter(|skill| skill.user_invocable && lookup(&skill.name).is_none())
+        .map(|skill| {
+            let hint = skill.argument_hint.clone();
+            AvailableCommand::new(&skill.name, &skill.description).input(hint.map(|hint| {
+                AvailableCommandInput::Unstructured(UnstructuredCommandInput::new(hint))
+            }))
+        })
+        .collect();
+    (!commands.is_empty()).then(|| AvailableCommandsUpdate::new(commands))
+}
+
+#[cfg(test)]
+mod content_tests;
 #[cfg(test)]
 mod tests;

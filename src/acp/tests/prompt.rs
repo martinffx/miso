@@ -3,7 +3,7 @@
 
 use agent_client_protocol::ErrorCode;
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ResourceLink, SessionId, SessionNotification, SessionUpdate, StopReason,
+    ContentBlock, ImageContent, SessionId, SessionNotification, SessionUpdate, StopReason,
 };
 use uuid::Uuid;
 
@@ -377,7 +377,7 @@ async fn a_failed_thread_fails_its_running_prompt_and_later_ones_at_once() {
 // ---- what is sent
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn text_blocks_are_sent_as_one_text_and_other_blocks_are_refused() {
+async fn text_blocks_are_sent_as_one_text_and_an_unsupported_block_is_refused() {
     let mut open = Open::new().await;
     let blocks = vec![
         ContentBlock::from("look at "),
@@ -387,8 +387,8 @@ async fn text_blocks_are_sent_as_one_text_and_other_blocks_are_refused() {
     let (_, text) = open.conn.next_prompt();
     assert_eq!(text, "look at @src/main.rs please");
 
-    let link = ContentBlock::ResourceLink(ResourceLink::new("main", "file:///work/main.rs"));
-    let refused = open.editor.prompt_blocks(&open.id, vec![link]);
+    let image = ContentBlock::Image(ImageContent::new("AA", "image/png"));
+    let refused = open.editor.prompt_blocks(&open.id, vec![image]);
     let error = refused.answer().await.unwrap_err();
     assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
     let _next = open.editor.prompt(&open.id, "after");

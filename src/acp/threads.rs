@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
-    LoadSessionResponse, McpServer, NewSessionRequest, NewSessionResponse, PromptRequest,
-    PromptResponse, ResumeSessionRequest, ResumeSessionResponse, SessionId, SessionInfo,
+    ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, McpServer,
+    NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, ResumeSessionRequest,
+    ResumeSessionResponse, SessionId, SessionInfo,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode, JsonRpcResponse};
@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::convert;
 use super::replicas::Replicas;
 use super::sent::Sent;
-use super::thread::{Owner, Thread, invalid_params};
+use super::thread::{Owner, Thread, Workspace, invalid_params};
 use crate::client::hello::{Standing, Target};
 use crate::client::{self, ConnectError, Seated};
 use crate::project::ClientEnv;
@@ -63,10 +63,7 @@ impl Threads {
             let message = format!("unknown session {}", request.session_id);
             return responder.respond_with_error(invalid_params(message));
         };
-        match prompt_text(&request.prompt) {
-            Ok(text) => thread.prompt(text, responder),
-            Err(error) => responder.respond_with_error(error),
-        }
+        thread.prompt(&request.prompt, responder)
     }
 
     /// `session/cancel`: stops what the thread's root is running. A thread that is unknown, has
@@ -336,6 +333,11 @@ fn seat(
     }
     let replicas = Replicas::new(*snapshot);
     let root = opened.origin.workspace_root().to_path_buf();
+    let workspace = Workspace {
+        root: root.clone(),
+        agents: opened.catalogs.agents.clone(),
+    };
+    let commands = convert::skill_commands(&opened.catalogs.skills);
     let (id, sent) = match opening {
         Opening::New => (
             SessionId::new(opened.session_id.to_string()),
@@ -349,19 +351,7 @@ fn seat(
             },
         ),
     };
-    Owner::new(id, cx, client, replicas, sent)
-}
-
-/// The text of a prompt's blocks, one after the other: an editor that splits a sentence around a
-/// mention puts the spaces in the text. Any other block is refused. The full mapping replaces this.
-fn prompt_text(blocks: &[ContentBlock]) -> Result<String, Error> {
-    blocks
-        .iter()
-        .map(|block| match block {
-            ContentBlock::Text(text) => Ok(text.text.as_str()),
-            _ => Err(invalid_params("only text content is supported".into())),
-        })
-        .collect()
+    Owner::new(id, cx, client, replicas, sent, workspace, commands)
 }
 
 /// Runs the blocking `work` on a thread of its own, not a runtime's.
