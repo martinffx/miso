@@ -305,3 +305,45 @@ async fn a_call_claude_gave_up_on_makes_its_answer_an_error() {
         process.answer_tool("toolu_2", "fine").expect("answer");
     }
 }
+
+#[tokio::test]
+async fn a_call_that_comes_again_after_a_cancellation_is_live_again() {
+    let fake = fake();
+    let mut process = fake.start().await.expect("start");
+    let cancel = json!({"type": "control_cancel_request", "request_id": "R4"});
+    script(&fake, "c", &[call("R4", 2, "lookup", "toolu_1")]);
+    script(&fake, "x", &[cancel]);
+    script(&fake, "d", &[call("R7", 5, "lookup", "toolu_1")]);
+    emit(&mut process, "c").await;
+    emit(&mut process, "x").await;
+    assert!(matches!(
+        process.answer_tool("toolu_1", "out"),
+        Err(Error::CallCancelled(_))
+    ));
+    emit(&mut process, "d").await;
+    process.answer_tool("toolu_1", "again").expect("answer");
+    replied(&mut process, "R7").await;
+    assert_eq!(text_of(reply(&stdin(&fake), "R7")), "again");
+}
+
+#[tokio::test]
+async fn a_second_call_for_a_held_id_refuses_the_first() {
+    let fake = fake();
+    let mut process = fake.start().await.expect("start");
+    script(
+        &fake,
+        "c",
+        &[
+            call("R4", 2, "lookup", "toolu_1"),
+            call("R5", 3, "lookup", "toolu_1"),
+        ],
+    );
+    emit(&mut process, "c").await;
+    process.answer_tool("toolu_1", "out").expect("answer");
+    replied_all(&mut process, &["R4", "R5"]).await;
+    let lines = stdin(&fake);
+    let first = &reply(&lines, "R4")["response"]["response"]["mcp_response"];
+    assert_eq!(first["id"], 2);
+    assert!(first.get("result").is_none() && first["error"]["code"].is_i64());
+    assert_eq!(text_of(reply(&lines, "R5")), "out");
+}

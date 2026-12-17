@@ -283,3 +283,81 @@ async fn dropping_kills_the_child_and_its_grandchild() {
     }
     panic!("still running after drop");
 }
+
+#[tokio::test]
+async fn a_missing_directory_is_a_spawn_error_not_a_missing_executable() {
+    let mut fake = Fake::new("ok");
+    fake.options.directory = fake.records.path().join("nonexistent");
+    assert!(matches!(fake.start().await, Err(Error::Spawn(_))));
+}
+
+#[tokio::test]
+async fn a_missing_executable_given_as_a_path_is_not_found() {
+    let mut fake = Fake::new("ok");
+    fake.options.executable = fake.records.path().join("claude").display().to_string();
+    assert!(matches!(
+        fake.start().await,
+        Err(Error::ExecutableNotFound(_))
+    ));
+}
+
+/// Waits (blocking: no event to wait on) for the child to record its pid.
+fn pid_of(fake: &Fake) -> String {
+    for _ in 0..500 {
+        let pid = fake.record("pid");
+        if !pid.trim().is_empty() {
+            return pid.trim().to_owned();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("no pid recorded");
+}
+
+fn assert_gone(pid: &str) {
+    for _ in 0..500 {
+        if !alive(pid) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{pid} still running");
+}
+
+/// Real time, not a paused clock: that would time out before the child ran and recorded a pid.
+#[tokio::test]
+async fn a_handshake_that_times_out_leaves_no_process() {
+    let mut fake = Fake::new("hang");
+    fake.options.handshake_timeout = Duration::from_secs(1);
+    assert!(fake.start().await.is_err());
+    assert_gone(&pid_of(&fake));
+}
+
+#[tokio::test]
+async fn a_handshake_that_fails_leaves_no_process() {
+    for mode in ["old", "logged_out"] {
+        let fake = Fake::new(mode);
+        assert!(fake.start().await.is_err(), "{mode}");
+        assert_gone(&pid_of(&fake));
+    }
+}
+
+#[tokio::test]
+async fn stderr_text_never_reaches_an_error() {
+    let Err(early) = Fake::new("noisy_exit").start().await else {
+        panic!("started")
+    };
+    assert!(matches!(early, Error::Exited { code: Some(3) }));
+    let mut process = Fake::new("noisy_after").start().await.expect("start");
+    let late = process.next().await.expect_err("exit");
+    assert!(matches!(late, Error::Exited { code: Some(4) }));
+    for error in [early, late] {
+        assert!(!format!("{error} {error:?}").contains("STDERR-SECRET"));
+    }
+}
+
+#[tokio::test]
+async fn dropping_after_the_exit_was_reported_is_harmless() {
+    let mut process = Fake::new("exit_after").start().await.expect("start");
+    assert!(matches!(process.next().await, Err(Error::Exited { .. })));
+    drop(process);
+}

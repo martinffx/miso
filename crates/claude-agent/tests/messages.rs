@@ -259,9 +259,9 @@ fn a_cancelled_control_request_keeps_its_request_id() {
 fn malformed_lines_are_errors() {
     assert!(matches!(
         Message::parse("not json"),
-        Err(ParseError::Json(_))
+        Err(ParseError::Json { .. })
     ));
-    assert!(matches!(Message::parse(""), Err(ParseError::Json(_))));
+    assert!(matches!(Message::parse(""), Err(ParseError::Json { .. })));
     assert!(matches!(
         Message::parse(r#"{"no":"type"}"#),
         Err(ParseError::Shape { .. })
@@ -285,5 +285,19 @@ fn a_known_type_with_the_wrong_shape_is_an_error() {
             matches!(Message::parse(line), Err(ParseError::Shape { .. })),
             "{line}"
         );
+    }
+}
+
+#[test]
+fn parse_errors_never_echo_the_line() {
+    for line in [
+        r#"{"type":"result","is_error":"SECRET-VALUE"}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","index":"SECRET-VALUE","delta":{}}}"#,
+        "SECRET-VALUE is not json",
+        r#"{"type":"result","SECRET-VALUE": }"#,
+    ] {
+        let error = Message::parse(line).expect_err(line);
+        assert!(!format!("{error} {error:?}").contains("SECRET"), "{line}");
+        assert!(std::error::Error::source(&error).is_none(), "{line}");
     }
 }

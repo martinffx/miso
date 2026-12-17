@@ -24,6 +24,8 @@ reply() { printf '{"type":"control_response","response":{"subtype":"success","re
 PLAN='{"email":"a@b.c","subscriptionType":"Claude Max"}'
 case "$FAKE_MODE" in
   hang) exec sleep 30 ;;
+  noisy_exit) echo "STDERR-SECRET-TEXT" >&2; exit 3 ;;
+  noisy_after) reply "$PLAN" 2.1.350; echo "STDERR-SECRET-TEXT" >&2; exit 4 ;;
   exit) exit 3 ;;
   unknown_flag) echo "error: unknown option '--thinking-display'" >&2; exit 1 ;;
   old) reply "$PLAN" 2.1.100 ;;
