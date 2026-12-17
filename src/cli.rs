@@ -22,6 +22,8 @@ pub enum Command {
     AuthLogout(ProviderKind),
     /// Run the Agent daemon in the foreground.
     Daemon,
+    /// Serve ACP on stdio for an editor.
+    Acp,
 }
 
 #[derive(Debug, Parser)]
@@ -86,6 +88,9 @@ enum Commands {
     },
     /// Run the Agent daemon in the foreground.
     Daemon,
+    /// Serve ACP on stdio for an editor. Hidden until it is documented.
+    #[command(hide = true)]
+    Acp,
 }
 
 #[derive(Debug, Subcommand)]
@@ -119,6 +124,7 @@ where
             command: AuthCommands::Logout { provider },
         }) => Command::AuthLogout(provider),
         Some(Commands::Daemon) => Command::Daemon,
+        Some(Commands::Acp) => Command::Acp,
     })
 }
 
@@ -178,6 +184,14 @@ mod tests {
     #[test]
     fn daemon_subcommand_parses() {
         assert_eq!(parse_from(["miso", "daemon"]).unwrap(), Command::Daemon);
+    }
+
+    #[test]
+    fn acp_subcommand_parses_but_stays_out_of_help() {
+        assert_eq!(parse_from(["miso", "acp"]).unwrap(), Command::Acp);
+        let help = parse_from(["miso", "--help"]).unwrap_err().to_string();
+        assert!(help.contains("daemon"), "{help}");
+        assert!(!help.contains("acp"), "{help}");
     }
 
     #[test]

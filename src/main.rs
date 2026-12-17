@@ -56,6 +56,8 @@ enum Launch {
     },
     /// The Daemon, holding its instance lock.
     Daemon(miso::daemon::InstanceLock),
+    /// An ACP agent on stdio, for an editor.
+    Acp,
 }
 
 fn command_defers_config_errors(command: &miso::cli::Command) -> bool {
@@ -158,13 +160,11 @@ fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
     *TRACING_GUARD.lock().expect("tracing guard lock") = Some(guard);
 
     let layer = fmt::layer().with_writer(non_blocking).with_ansi(false);
-    let layer = layer.event_format(miso::daemon::log_tag::Tagged::new(
-        if matches!(command, miso::cli::Command::Daemon) {
-            "daemon"
-        } else {
-            "tui"
-        },
-    ));
+    let layer = layer.event_format(miso::daemon::log_tag::Tagged::new(match command {
+        miso::cli::Command::Daemon => "daemon",
+        miso::cli::Command::Acp => "acp",
+        _ => "tui",
+    }));
     tracing_subscriber::registry()
         .with(env_filter)
         .with(layer)
@@ -247,6 +247,7 @@ fn run() -> std::io::Result<()> {
                 e
             })?)
         }
+        miso::cli::Command::Acp => Launch::Acp,
         miso::cli::Command::AuthOpenAi => {
             let auth_path = miso::auth::auth_store_path().map_err(|e| {
                 tracing::error!(error = %e, "failed to resolve auth store path");
@@ -306,6 +307,9 @@ fn run() -> std::io::Result<()> {
         // Miso as a Client of the Daemon: the Daemon holds the credentials and runs the Session,
         // so nothing below (auth, provider, Agent) is needed.
         Launch::Client { start, yolo } => return run_client(&config, start, yolo),
+        // Nothing but ACP reaches stdout: the handshake needs no credential, and the Daemon is
+        // started only when a thread opens.
+        Launch::Acp => return run_acp(),
         Launch::Daemon(lock) => lock,
     };
     let auth_path = miso::auth::auth_store_path().map_err(|e| {
@@ -360,6 +364,17 @@ fn run_client(
             env: miso::project::ClientEnv::capture(),
         }))
         .inspect_err(|e| tracing::error!(error = %e, "client exited with error"))
+}
+
+/// Runs `miso acp`: the ACP agent on stdio, until stdin closes.
+fn run_acp() -> std::io::Result<()> {
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| {
+        tracing::error!(error = %e, "failed to create tokio runtime");
+        startup_error(std::io::ErrorKind::Other, e)
+    })?;
+    runtime
+        .block_on(miso::acp::run_stdio())
+        .inspect_err(|e| tracing::error!(error = %e, "acp exited with error"))
 }
 
 /// Runs `miso daemon`: the Agent daemon in the foreground, until it idles out or is signalled.
