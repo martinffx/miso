@@ -4,10 +4,11 @@
 use crate::agent::mcp_permissions::McpRule;
 use crate::agent::protocol::Action;
 use crate::agent::shell_permissions::PermissionRule;
-use crate::agent::types::Session;
+use crate::agent::types::{McpState, Session};
 use crate::config::{ModelId, Setting, SettingKey};
 use crate::file_search::FileReference;
 use crate::git_snapshot::GitSnapshot;
+use std::sync::Arc;
 use uuid::Uuid;
 
 mod children;
@@ -101,6 +102,14 @@ pub(crate) fn auto_approval(agent: &AgentStore) -> bool {
 /// Selector: whether Yolo Mode is on for the root Session; off before one is published.
 pub(crate) fn yolo(agent: &AgentStore) -> bool {
     agent.select(Session::yolo).unwrap_or(false)
+}
+
+/// Selector: what the root's MCP servers are doing, by pointer: it changes only when the state
+/// does. None before a root with servers or problems publishes one.
+pub(crate) fn mcp_state(agent: &AgentStore) -> Option<Arc<McpState>> {
+    agent
+        .select(|session| session.live().mcp().cloned())
+        .flatten()
 }
 
 /// Selector: the Model ID in force, spelled by `spell`. A Model ID picked and not yet in force

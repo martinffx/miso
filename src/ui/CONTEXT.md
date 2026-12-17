@@ -193,6 +193,10 @@ _Avoid_: Checklist navigation focus.
 The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`, the exceptional state of the last Turn (`interrupted` or an error or success notice such as `error: …` or `Reloaded`), with errors in the error colour. It hides again after the next submission. Over a Viewed Agent that is a child, it shows that child's working line (elapsed time and output tokens) above the footer.
 _Avoid_: Thought content, status metadata.
 
+**MCP Status Rows**:
+The viewport-only rows above the Composer that show the root's MCP Status (see the Agent glossary): `Connecting to MCP servers…` while any MCP Server connects, then one row for each server that failed and each MCP Problem, with its name and reason. They stay while the root lives, take at most five rows with the last saying how many more were left out, and give way before the Composer, a prompt and the Agent Rows. A root with no MCP Servers and no problems, or whose servers are all connected, has none, and a Viewed Agent's inspector shows none.
+_Avoid_: Notice, toast, banner.
+
 **Status Bar**:
 The one-line footer under the Composer that shows the active model's own name (its Model ID without the provider path), the Git branch and the diff stat, then the Session Usage, which includes what running Subagents have spent, and Context Fill (see the Agent glossary), for example `gpt-5   ⎇ main  (+3,-1)   72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42`. Those read the Context Fill, input, output and cached tokens, and the cost (`+` after it when some of it is unknown). In a narrow terminal the Context Fill is the part that always stays. It leaves out the usage when the Session has none, the cost when nothing is known, and the Context Fill's percentage when the model's limit is unknown. It carries no interruption or error state. A picker replaces it while open.
 _Avoid_: Footer status text, generic loading indicator, durable thought content.

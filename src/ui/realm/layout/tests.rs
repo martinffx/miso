@@ -8,6 +8,7 @@ fn inputs(terminal_height: u16) -> LayoutInputs {
         activity_visible: false,
         picker: None,
         todo_rows: 0,
+        mcp_rows: 0,
         prompt_rows: None,
     }
 }
@@ -18,6 +19,7 @@ fn total(layout: &Layout) -> u16 {
         + layout.activity_height
         + layout.todo_height
         + layout.agents_height
+        + layout.mcp_height
         + layout.prompt_height
         + layout.composer_height
         + layout.status_height
@@ -670,4 +672,70 @@ fn an_inspector_picker_takes_the_status_bars_rows_and_a_modal_pays_for_its_title
         (0, 4),
         "a Modal hides the Composer"
     );
+}
+
+#[test]
+fn the_mcp_rows_sit_above_the_composer_and_never_push_out_the_composer_or_the_stream() {
+    let wanted = |height, mcp_rows| {
+        measure(
+            LayoutInputs {
+                mcp_rows,
+                ..inputs(height)
+            },
+            |_| 0,
+        )
+    };
+    let roomy = wanted(24, 5);
+    assert_eq!(roomy.mcp_height, 5);
+    assert_eq!(roomy.composer_height, 3);
+    assert!(total(&roomy) <= 24);
+    let areas = roomy.areas(Rect::new(0, 0, 80, roomy.viewport_height));
+    assert_eq!(areas.mcp.height, 5);
+    assert_eq!(areas.mcp.bottom(), areas.composer.y);
+
+    for height in 1..=12 {
+        let layout = wanted(height, 5);
+        let without = wanted(height, 0);
+        assert_eq!(layout.composer_height, without.composer_height, "{height}");
+        assert_eq!(layout.status_height, without.status_height, "{height}");
+        assert_eq!(
+            layout.mode_line_height, without.mode_line_height,
+            "{height}"
+        );
+        assert!(layout.stream_height >= without.stream_height.min(MIN_STREAM_HEIGHT));
+        assert!(layout.viewport_height <= height, "{height}");
+        // A terminal too short for the Composer overflows with or without the MCP rows.
+        assert_eq!(
+            total(&layout),
+            total(&without) + layout.mcp_height,
+            "{height}"
+        );
+    }
+    assert_eq!(wanted(6, 5).mcp_height, 0, "a short terminal shows none");
+}
+
+#[test]
+fn a_prompt_and_the_agent_rows_take_their_rows_before_the_mcp_rows() {
+    let layout = measure(
+        LayoutInputs {
+            prompt_rows: Some(40),
+            mcp_rows: 5,
+            ..inputs(20)
+        },
+        |_| 0,
+    );
+    assert_eq!(layout.prompt_height, 16);
+    assert_eq!(layout.mcp_height, 0);
+
+    let layout = measure(
+        LayoutInputs {
+            mcp_rows: 5,
+            ..inputs(20)
+        },
+        |cap| cap.min(3),
+    );
+    // Three rows and the blank row above them.
+    assert_eq!(layout.agents_height, 4);
+    assert_eq!(layout.mcp_height, 5);
+    assert!(total(&layout) <= 20);
 }

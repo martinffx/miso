@@ -50,6 +50,9 @@ pub(super) struct LayoutInputs {
     pub picker: Option<PickerFooter>,
     /// Rows the Checklist wants.
     pub todo_rows: u16,
+    /// Rows the MCP status wants; they give way to a prompt and the Agent Rows, and always leave
+    /// the stream its minimum row.
+    pub mcp_rows: u16,
     /// Rows the prompt on screen wants; a prompt on screen hides the Composer. `None` with none.
     pub prompt_rows: Option<u16>,
 }
@@ -62,6 +65,7 @@ pub(super) struct Layout {
     pub stream_composer_gap_height: u16,
     pub activity_height: u16,
     pub todo_height: u16,
+    pub mcp_height: u16,
     pub prompt_height: u16,
     pub composer_height: u16,
     pub status_height: u16,
@@ -75,6 +79,7 @@ pub(super) struct Areas {
     pub stream: Rect,
     pub activity: Rect,
     pub todos: Rect,
+    pub mcp: Rect,
     pub prompt: Rect,
     pub composer: Rect,
     pub status: Rect,
@@ -87,7 +92,8 @@ pub(super) struct Areas {
 /// the stream its minimum. `rows_for` is given the rows the Agent Rows may take (at most
 /// [`AGENT_ROWS_MAX`], and never the stream's minimum row) and returns the rows they want. Rows
 /// come last, so they shrink to nothing before the Status Bar or the Mode Line, which the first
-/// pass has already kept. The second pass sizes the rest in what remains.
+/// pass has already kept. The MCP status comes after the Agent Rows and shrinks first of all. The
+/// second pass sizes the rest in what remains.
 pub(super) fn measure(inputs: LayoutInputs, rows_for: impl FnOnce(u16) -> u16) -> Layout {
     let base = pass(&inputs, inputs.terminal_height);
     let available = inputs.terminal_height.saturating_sub(
@@ -103,18 +109,25 @@ pub(super) fn measure(inputs: LayoutInputs, rows_for: impl FnOnce(u16) -> u16) -
         agents_cap(available.saturating_sub(prompt_height)),
         rows_for,
     );
+    let mcp_height = inputs.mcp_rows.min(
+        available
+            .saturating_sub(prompt_height + agents_height)
+            .saturating_sub(MIN_STREAM_HEIGHT),
+    );
     let mut layout = pass(
         &inputs,
         inputs
             .terminal_height
-            .saturating_sub(agents_height + prompt_height),
+            .saturating_sub(agents_height + prompt_height + mcp_height),
     );
     layout.agents_height = agents_height;
     layout.prompt_height = prompt_height;
+    layout.mcp_height = mcp_height;
     layout.viewport_height = layout
         .viewport_height
         .saturating_add(agents_height)
         .saturating_add(prompt_height)
+        .saturating_add(mcp_height)
         .min(inputs.terminal_height);
     layout
 }
@@ -129,6 +142,7 @@ impl Layout {
                 Constraint::Length(self.stream_composer_gap_height),
                 Constraint::Length(self.todo_height),
                 Constraint::Length(self.activity_height),
+                Constraint::Length(self.mcp_height),
                 Constraint::Length(self.prompt_height),
                 Constraint::Length(self.composer_height),
                 Constraint::Length(self.status_height),
@@ -141,11 +155,12 @@ impl Layout {
             stream: chunks[0],
             todos: chunks[2],
             activity: chunks[3],
-            prompt: chunks[4],
-            composer: chunks[5],
-            status: chunks[6],
-            mode_line: chunks[7],
-            agents: below_gap(chunks[8]),
+            mcp: chunks[4],
+            prompt: chunks[5],
+            composer: chunks[6],
+            status: chunks[7],
+            mode_line: chunks[8],
+            agents: below_gap(chunks[9]),
         }
     }
 }
@@ -427,6 +442,7 @@ fn pass(inputs: &LayoutInputs, terminal_height: u16) -> Layout {
         activity_height,
         todo_height,
         agents_height: 0,
+        mcp_height: 0,
         prompt_height: 0,
         composer_height,
         status_height,
