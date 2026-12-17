@@ -386,3 +386,183 @@ fn another_refusal_of_sessions_is_not_taken_for_an_old_daemon() {
         assert!(!error.contains("/restart"), "{error}");
     }
 }
+
+/// Runs `receiving.recv()` on a thread, handing the answer back with the receiver.
+fn waiting(mut receiving: Receiving) -> mpsc::Receiver<(Option<Inbound>, Receiving)> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let got = receiving.recv();
+        let _ = tx.send((got, receiving));
+    });
+    rx
+}
+
+fn closed_message(session_id: Uuid) -> ServerMessage {
+    ServerMessage::SessionUpdate {
+        session_id,
+        update: Update::Closed,
+    }
+}
+
+fn say(stream: &mut UnixStream, message: &ServerMessage) {
+    writeln!(stream, "{}", serde_json::to_string(message).unwrap()).unwrap();
+}
+
+/// A connected Client split in two, and the Daemon's end of its socket.
+fn split_pair(dir: &tempfile::TempDir) -> (Sending, Receiving, UnixStream) {
+    let socket = socket_in(dir);
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = Client::connect(&socket, &Idle::default(), PATIENCE).unwrap();
+    let (daemon, _) = listener.accept().unwrap();
+    let (sending, receiving) = client.split();
+    (sending, receiving, daemon)
+}
+
+#[test]
+fn a_waiting_receiver_wakes_on_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_sending, receiving, mut daemon) = split_pair(&dir);
+    let waiter = waiting(receiving);
+
+    say(&mut daemon, &closed_message(Uuid::new_v4()));
+
+    let (got, _) = waiter.recv_timeout(PATIENCE).expect("woke");
+    assert!(
+        matches!(
+            got,
+            Some(Inbound::Message(ServerMessage::SessionUpdate {
+                update: Update::Closed,
+                ..
+            }))
+        ),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_waiting_receiver_wakes_on_disconnect_and_then_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_sending, receiving, daemon) = split_pair(&dir);
+    let waiter = waiting(receiving);
+
+    drop(daemon);
+
+    let (got, mut receiving) = waiter.recv_timeout(PATIENCE).expect("woke");
+    assert!(matches!(got, Some(Inbound::Disconnected(None))), "{got:?}");
+    assert!(receiving.recv().is_none(), "nothing follows Disconnected");
+}
+
+#[test]
+fn messages_queued_before_a_disconnect_arrive_in_order_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_sending, mut receiving, mut daemon) = split_pair(&dir);
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    for id in ids {
+        say(&mut daemon, &closed_message(id));
+    }
+    drop(daemon);
+
+    let mut got = Vec::new();
+    while let Some(inbound) = receiving.recv() {
+        got.push(inbound);
+    }
+
+    assert!(
+        matches!(
+            got.as_slice(),
+            [
+                Inbound::Message(ServerMessage::SessionUpdate { session_id: first, .. }),
+                Inbound::Message(ServerMessage::SessionUpdate { session_id: second, .. }),
+                Inbound::Disconnected(None),
+            ] if [*first, *second] == ids
+        ),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn sending_works_while_a_receiver_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sending, receiving, daemon) = split_pair(&dir);
+    let waiter = waiting(receiving);
+    let request_id = Uuid::new_v4();
+
+    sending.send(&hello(request_id)).unwrap();
+
+    let mut lines = BufReader::new(daemon.try_clone().unwrap());
+    let mut line = String::new();
+    lines.read_line(&mut line).unwrap();
+    assert_eq!(
+        Incoming::parse(&line),
+        Ok::<_, Fault>(hello(request_id)),
+        "the Daemon read what was sent"
+    );
+    let mut daemon = daemon;
+    say(
+        &mut daemon,
+        &ServerMessage::ok(request_id, ServerResult::Shutdown),
+    );
+    let (got, _) = waiter.recv_timeout(PATIENCE).expect("woke");
+    assert!(matches!(got, Some(Inbound::Message(_))), "{got:?}");
+}
+
+#[test]
+fn dropping_the_sending_side_releases_the_receiver_and_closes_the_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sending, receiving, mut daemon) = split_pair(&dir);
+    let clone = sending.clone();
+    let waiter = waiting(receiving);
+    daemon.set_read_timeout(Some(PATIENCE)).unwrap();
+
+    drop(sending);
+    assert!(
+        waiter.recv_timeout(Duration::from_millis(50)).is_err(),
+        "a clone still holds the connection"
+    );
+    drop(clone);
+
+    let (got, _) = waiter.recv_timeout(PATIENCE).expect("released");
+    assert!(matches!(got, Some(Inbound::Disconnected(_))), "{got:?}");
+    assert_eq!(daemon.read(&mut [0; 1]).unwrap(), 0, "the Daemon saw EOF");
+}
+
+#[test]
+fn sending_after_the_receiver_is_dropped_still_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sending, receiving, daemon) = split_pair(&dir);
+    let request_id = Uuid::new_v4();
+
+    drop(receiving);
+    sending.send(&hello(request_id)).unwrap();
+
+    let mut line = String::new();
+    BufReader::new(daemon).read_line(&mut line).unwrap();
+    assert_eq!(Incoming::parse(&line), Ok::<_, Fault>(hello(request_id)));
+}
+
+#[test]
+fn lines_sent_from_several_threads_arrive_whole() {
+    const THREADS: usize = 4;
+    const EACH: usize = 50;
+    let dir = tempfile::tempdir().unwrap();
+    let (sending, _receiving, daemon) = split_pair(&dir);
+    let senders: Vec<_> = (0..THREADS)
+        .map(|_| {
+            let sending = sending.clone();
+            thread::spawn(move || {
+                for _ in 0..EACH {
+                    sending.send(&hello(Uuid::new_v4())).unwrap();
+                }
+            })
+        })
+        .collect();
+
+    let mut lines = BufReader::new(daemon).lines();
+    for _ in 0..THREADS * EACH {
+        let line = lines.next().unwrap().unwrap();
+        assert!(ClientMessage::parse(&line).is_ok(), "torn line: {line}");
+    }
+    for sender in senders {
+        sender.join().unwrap();
+    }
+}
