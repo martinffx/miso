@@ -12,7 +12,7 @@ async fn assistant_terminal_state_promotes_pending_steering() {
         #[allow(clippy::manual_async_fn)]
         fn stream(
             &self,
-            session_id: Uuid,
+            scope: &crate::provider::types::CallScope,
             projection: &PromptProjection,
             settings: &CallSettings,
         ) -> impl std::future::Future<
@@ -32,7 +32,7 @@ async fn assistant_terminal_state_promotes_pending_steering() {
                 .session_ids
                 .lock()
                 .unwrap()
-                .push(session_id);
+                .push(scope.session_id);
             self.observations
                 .settings
                 .lock()
@@ -157,7 +157,7 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
         #[allow(clippy::manual_async_fn)]
         fn stream(
             &self,
-            session_id: Uuid,
+            scope: &crate::provider::types::CallScope,
             projection: &PromptProjection,
             settings: &CallSettings,
         ) -> impl std::future::Future<
@@ -177,7 +177,7 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
                 .session_ids
                 .lock()
                 .unwrap()
-                .push(session_id);
+                .push(scope.session_id);
             self.observations
                 .settings
                 .lock()

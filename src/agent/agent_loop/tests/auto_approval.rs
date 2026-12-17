@@ -176,7 +176,7 @@ fn unfold_channel(
 impl Provider for ScriptedCallProvider {
     async fn stream(
         &self,
-        _: Uuid,
+        _: &crate::provider::types::CallScope,
         projection: &crate::agent::projection::PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {

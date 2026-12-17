@@ -63,6 +63,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 let child_provider = child_provider.clone();
                 SubagentCoordinator::start_with(
                     CoordinatorConfig {
+                        env: crate::project::ClientEnv::default(),
                         models: crate::model_catalog::ModelCatalog::empty(),
                         delegating_session_id: id,
                         store: factory_store.clone(),
@@ -232,6 +233,7 @@ async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
     let factory: CoordinatorFactory = Box::new(move |id| {
         SubagentCoordinator::start_with(
             CoordinatorConfig {
+                env: crate::project::ClientEnv::default(),
                 models: crate::model_catalog::ModelCatalog::empty(),
                 delegating_session_id: id,
                 store: factory_store.clone(),
@@ -309,6 +311,7 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
         Box::new(move |id| {
             SubagentCoordinator::start_with(
                 CoordinatorConfig {
+                    env: crate::project::ClientEnv::default(),
                     models: crate::model_catalog::ModelCatalog::empty(),
                     delegating_session_id: id,
                     store: store.clone(),

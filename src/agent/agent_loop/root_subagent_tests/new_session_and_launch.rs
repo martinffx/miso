@@ -18,7 +18,7 @@ struct RootScript {
 impl Provider for RootScript {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
@@ -69,12 +69,12 @@ struct ChildScript {
 impl Provider for ChildScript {
     async fn stream(
         &self,
-        id: uuid::Uuid,
+        scope: &crate::provider::types::CallScope,
         _: &PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
         if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            let _ = self.launched.send(id);
+            let _ = self.launched.send(scope.session_id);
             return Box::pin(
                 futures::stream::iter(vec![
                     ProviderEvent::ToolCallStarted {
@@ -293,6 +293,7 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
         Box::new(move |id| {
             SubagentCoordinator::start_with(
                 CoordinatorConfig {
+                    env: crate::project::ClientEnv::default(),
                     models: crate::model_catalog::ModelCatalog::empty(),
                     delegating_session_id: id,
                     store: store.clone(),
@@ -377,6 +378,7 @@ async fn new_session_with_a_dead_coordinator_publishes_the_error_and_fails_the_l
                 let _entered = dead.enter();
                 SubagentCoordinator::start_with(
                     CoordinatorConfig {
+                        env: crate::project::ClientEnv::default(),
                         models: crate::model_catalog::ModelCatalog::empty(),
                         delegating_session_id: id,
                         store: store.clone(),

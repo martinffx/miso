@@ -11,7 +11,7 @@ struct CommittingChild(AtomicUsize);
 impl Provider for CommittingChild {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
@@ -53,6 +53,7 @@ async fn a_root_does_not_close_while_a_childs_request_holds_commits() {
         Box::new(move |id| {
             let (owner, events) = SubagentCoordinator::start_with(
                 CoordinatorConfig {
+                    env: crate::project::ClientEnv::default(),
                     models: crate::model_catalog::ModelCatalog::empty(),
                     delegating_session_id: id,
                     store: store.clone(),

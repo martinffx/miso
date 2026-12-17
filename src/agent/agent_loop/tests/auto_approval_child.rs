@@ -171,6 +171,7 @@ impl AutoChild {
             None,
             None,
             Some(auto),
+            crate::project::ClientEnv::default(),
         ));
         Self {
             hold,
@@ -222,6 +223,7 @@ async fn child_coordinator_approves_gated_call_via_distinct_decision_provider_wi
     let requested = Arc::new(Mutex::new(Vec::new()));
     let requested_log = requested.clone();
     let cfg = CoordinatorConfig {
+        env: crate::project::ClientEnv::default(),
         delegating_session_id: uuid::Uuid::new_v4(),
         store,
         catalog: Arc::new(AgentCatalog::default()),

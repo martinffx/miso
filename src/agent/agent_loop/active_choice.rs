@@ -14,6 +14,7 @@ use crate::auth::{CredentialStatus, credential_status};
 use crate::config::{ModelId, ProviderKind, Setting};
 use crate::prompt::{PromptMode, PromptModeRegistry};
 use crate::provider::factory::{ActiveProvider, ProviderPool};
+use crate::provider::trait_def::Provider;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -158,6 +159,14 @@ impl<P> ActiveChoice<P> {
         self.provider.clone()
     }
 
+    /// Tells the provider the Session `session_id` ended.
+    pub(super) fn end_session(&self, session_id: uuid::Uuid)
+    where
+        P: Provider,
+    {
+        P::end_session(&self.provider, session_id);
+    }
+
     /// The providers with their credential status, `current` marked; `None` when provider
     /// switching is unavailable.
     pub(super) fn provider_statuses(&self, current: ProviderKind) -> Option<Vec<ProviderStatus>> {
@@ -210,7 +219,10 @@ impl<P> ActiveChoice<P> {
         setting: &Setting,
         wait: Option<SwitchWait<'_>>,
         live: &mut LiveSession,
-    ) -> Change {
+    ) -> Change
+    where
+        P: Provider,
+    {
         match setting {
             Setting::Model(model) => self.set_model(model.clone(), wait, live).await,
             Setting::Mode(mode_id) => self.set_mode(mode_id, live),
@@ -251,7 +263,10 @@ impl<P> ActiveChoice<P> {
         model: ModelId,
         wait: Option<SwitchWait<'_>>,
         live: &mut LiveSession,
-    ) -> Change {
+    ) -> Change
+    where
+        P: Provider,
+    {
         if model.provider() == self.settings.model.provider() {
             return self.apply_model(model, live);
         }
@@ -305,6 +320,8 @@ impl<P> ActiveChoice<P> {
         match resolved {
             Ok(new_provider) => {
                 tracing::info!(from = %self.settings.model, to = %model, "switched provider");
+                // The provider left must not keep anything for this Session.
+                self.end_session(live.session().id());
                 self.provider = Arc::new(new_provider);
                 self.apply_model(model, live)
             }

@@ -238,7 +238,7 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
         #[allow(clippy::manual_async_fn)]
         fn stream(
             &self,
-            _session_id: Uuid,
+            _: &crate::provider::types::CallScope,
             _projection: &PromptProjection,
             _settings: &CallSettings,
         ) -> impl std::future::Future<

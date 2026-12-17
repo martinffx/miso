@@ -12,7 +12,7 @@ struct Pending;
 impl Provider for Pending {
     async fn stream(
         &self,
-        _: Uuid,
+        _: &crate::provider::types::CallScope,
         _: &PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
@@ -52,6 +52,7 @@ fn fixture(
         Project::from_cwd(dir.path()).unwrap(),
     );
     let config = CoordinatorConfig {
+        env: crate::project::ClientEnv::default(),
         models: crate::model_catalog::ModelCatalog::empty(),
         delegating_session_id: Uuid::new_v4(),
         store: store.clone(),
@@ -224,6 +225,7 @@ async fn cancel_all_drains_and_allows_new_work_with_original_attribution() {
 }
 fn config(dir: &tempfile::TempDir) -> CoordinatorConfig {
     CoordinatorConfig {
+        env: crate::project::ClientEnv::default(),
         models: crate::model_catalog::ModelCatalog::empty(),
         delegating_session_id: Uuid::new_v4(),
         store: SessionStore::for_test(
@@ -412,13 +414,13 @@ async fn model_execution_observes_durable_startup_and_completion_releases_capaci
     impl Provider for Completed {
         async fn stream(
             &self,
-            id: Uuid,
+            scope: &crate::provider::types::CallScope,
             _: &PromptProjection,
             _: &CallSettings,
         ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
             let record = self
                 .store
-                .read_child(self.delegating_session_id, id)
+                .read_child(self.delegating_session_id, scope.session_id)
                 .expect("startup must be durable before inference");
             assert_eq!(
                 record.session.delegation().unwrap().color,
@@ -514,7 +516,7 @@ async fn rapid_child_deltas_reach_the_root_as_fewer_versions_but_deliver_the_fin
     impl Provider for Bursty {
         async fn stream(
             &self,
-            _: Uuid,
+            _: &crate::provider::types::CallScope,
             _: &PromptProjection,
             _: &CallSettings,
         ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {

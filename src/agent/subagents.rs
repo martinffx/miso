@@ -188,6 +188,8 @@ pub(crate) enum ChildEvent {
 
 pub(crate) struct CoordinatorConfig {
     pub delegating_session_id: Uuid,
+    /// The root's Client Environment, handed to every child loop.
+    pub env: crate::project::ClientEnv,
     pub store: SessionStore,
     pub catalog: Arc<AgentCatalog>,
     pub limits: ToolLimits,
@@ -559,6 +561,7 @@ async fn coordinate<P, F, Fut>(
                     let shell_rules = config.shell_rules.clone();
                     let models = config.models.clone();
                     let child_auto_approval = config.auto_approval.clone();
+                    let env = config.env.clone();
                     let events = events.clone();
                     let feeds = feeds.clone();
                     #[cfg(test)]
@@ -567,7 +570,7 @@ async fn coordinate<P, F, Fut>(
                         use futures::FutureExt;
                         let result = std::panic::AssertUnwindSafe(launch(
                             session, receipt, parent, settings, store, resolve, command_rx, reply,
-                            events, limits, admission, shell_rules, models, child_auto_approval, handoff,
+                            events, limits, admission, shell_rules, models, child_auto_approval, env, handoff,
                             feeds,
                             #[cfg(test)] flushers,
                         )).catch_unwind().await;
@@ -638,6 +641,7 @@ async fn launch<P, F, Fut>(
     shell_rules: ShellPermissions,
     models: crate::model_catalog::ModelCatalog,
     child_auto_approval: Option<ChildAutoApproval>,
+    env: crate::project::ClientEnv,
     handoff: ChildHandoff,
     feeds: ChildFeeds,
     #[cfg(test)] flushers: ChildFlushers,
@@ -721,6 +725,7 @@ where
         Some(remember_tx),
         Some(handoff),
         auto_approval,
+        env,
     );
     // The root's copy of the child is folded from the child's Feed, as a Client's is. Following
     // starts before the task is first polled, so the copy begins at the child's first Session.

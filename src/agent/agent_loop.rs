@@ -1,10 +1,11 @@
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::projection::prompt_projection_with_limits;
-use crate::agent::protocol::{Action, AgentError, Command, Outcome};
+use crate::agent::protocol::{Action, AgentError, Command};
 mod active_choice;
 mod assistant_turns;
 mod child_run;
 mod config_saves;
+mod fresh_session;
 mod prompt_decisions;
 mod provider_call;
 mod review_outcomes;
@@ -30,9 +31,11 @@ use crate::agent::types::{CallSettings, LiveChange, Session, SessionKind};
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
 use crate::model_catalog::ModelCatalog;
+use crate::project::ClientEnv;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
+use crate::provider::types::{CallPurpose, CallScope};
 use crate::tool::{Scheduler, ToolRegistry};
 use active_choice::{ActiveChoice, Change, ProviderSwitch, SwitchWait};
 use child_run::ChildRun;
@@ -40,6 +43,7 @@ use child_run::ChildRun;
 pub(crate) use child_run::child_task;
 pub(crate) use child_run::child_task_with_handoff;
 use config_saves::SaveQueue;
+use fresh_session::{begin_fresh_session, record_restored};
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
 pub(crate) use review_outcomes::{AutoApproval, ChildAutoApproval, initial_auto_approval};
@@ -47,8 +51,8 @@ pub(crate) use root_close::RootClose;
 #[cfg(test)]
 use root_subagents::forward_child_event;
 use root_subagents::{
-    ChildSignal, RootSubagents, Routed, answer_drained, cancel_children, cancels_stream,
-    drain_children, forward_and_wake, route_command,
+    ChildSignal, RootSubagents, Routed, answer_drained, cancels_stream, drain_children,
+    forward_and_wake, route_command,
 };
 use rule_changes::{SessionRuleChange, activate_session_rules, apply_session_rule_change};
 use rule_watch::RuleWatch;
@@ -100,6 +104,8 @@ pub struct LoopWiring<P> {
     pub(crate) auto_approval_toggle: Option<watch::Sender<bool>>,
     /// How a daemon root closes itself. None for every other loop.
     pub(crate) close: Option<RootClose>,
+    /// The Session's Client Environment, which every Provider Call carries.
+    pub(crate) env: ClientEnv,
 }
 
 impl<P> Default for LoopWiring<P> {
@@ -116,6 +122,7 @@ impl<P> Default for LoopWiring<P> {
             auto_approval: None,
             auto_approval_toggle: None,
             close: None,
+            env: ClientEnv::default(),
         }
     }
 }
@@ -164,6 +171,7 @@ pub(crate) async fn agent_task_with_subagents(
     let child_admission = admission.clone();
     let child_providers = providers.clone();
     let child_models = config.wiring.models.clone();
+    let child_env = config.wiring.env.clone();
     // Without a config there is no Decision Model, so the root has no Auto Approval to toggle.
     let (auto_approval, auto_approval_toggle) = match config.wiring.config.as_ref() {
         Some(follow) => {
@@ -178,6 +186,7 @@ pub(crate) async fn agent_task_with_subagents(
         SubagentCoordinator::new(
             CoordinatorConfig {
                 delegating_session_id,
+                env: child_env.clone(),
                 store: store.clone(),
                 catalog: child_catalog.clone(),
                 limits: child_limits.clone(),
@@ -289,6 +298,8 @@ struct LoopState<P> {
     auto_approval_toggle: Option<watch::Sender<bool>>,
     reviews: Reviews,
     close: Option<RootClose>,
+    /// Where this loop's Provider Calls run; each call fills in its Session and purpose.
+    scope: CallScope,
 }
 
 /// The agent loop: a long-lived async task that owns one session.
@@ -323,6 +334,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
                 auto_approval,
                 auto_approval_toggle,
                 close,
+                env: client_env,
             },
     } = config;
     let catalog = agent_catalog.as_deref();
@@ -357,6 +369,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     if let Some(toggle) = &auto_approval_toggle {
         toggle.send_replace(live.session().auto_approval());
     }
+    let workspace_root = live.store().origin().workspace_root().to_path_buf();
     let mut state = LoopState {
         work: Work::new(scheduler, live.session()),
         saves: SaveQueue::new(config_follow),
@@ -364,8 +377,14 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         choice,
         auto_approval,
         auto_approval_toggle,
-        reviews: Reviews::new(),
+        reviews: Reviews::for_workspace(workspace_root.clone(), client_env.clone()),
         close,
+        scope: CallScope {
+            session_id: live.session().id(),
+            workspace_root,
+            env: client_env,
+            purpose: CallPurpose::Conversation,
+        },
     };
     let env = LoopEnv {
         catalog,
@@ -383,6 +402,8 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     }
 
     let result = drive_loop(&mut role, env, &mut live, &mut state, &mut command_rx).await;
+    // Every exit (command channel closed, Shutdown, a root closing, an error) returns here.
+    state.choice.end_session(live.session().id());
     // Settle the request the loop was serving when it stopped, so its id is answered rather than
     // left hanging (a Cancel during teardown included).
     live.finish_request();
@@ -670,17 +691,16 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
         tool_limits,
     );
     let tool_names = startup_prompt.tool_names();
-    let session_id = live.session().id();
+    let scope = state
+        .scope
+        .with(live.session().id(), CallPurpose::Conversation);
     let settings = state.choice.settings().clone();
     let model = settings.model.clone();
     let provider = state.choice.provider();
     // The startup owns its provider handle so the call can hold it; the choice swaps in a new
     // handle only while no call is open.
-    let startup = Box::pin(async move {
-        provider
-            .stream(session_id, &startup_prompt, &settings)
-            .await
-    });
+    let startup =
+        Box::pin(async move { provider.stream(&scope, &startup_prompt, &settings).await });
     state.call.start(
         startup,
         model,
@@ -689,55 +709,6 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
         tool_limits.clone(),
         continuation_start,
     );
-}
-
-/// Replaces the Session for `/clear` arriving in `stage`: cancels and drains work, recovers the
-/// old Session (its final state is saved as the switch happens), then starts the new one and
-/// replies to `requester` once the new Session is published.
-async fn begin_fresh_session<P>(
-    role: &mut LoopRole,
-    live: &mut LiveSession,
-    work: &mut Work,
-    settings: &CallSettings,
-    rules: &LoopRules,
-    auto: (Option<&AutoApproval<P>>, Option<&watch::Sender<bool>>),
-    stage: CallStage,
-) -> Result<(), AgentError> {
-    let (auto_approval, auto_approval_toggle) = auto;
-    // The /clear request is put aside so the Interrupted turn and the children's writes reach
-    // the log now, not when the request settles.
-    let suspended = live.suspend_request();
-    cancel_children(role.root_subagents_mut(), live);
-    work.stop(live, StopPoint::NewSession(stage)).await?;
-    drain_children(role.root_subagents_mut(), live, rules).await?;
-    live.resume_request(suspended);
-    // Beginning the new Session settles the request, so its outcome is recorded first.
-    live.record_outcome(Outcome::NewSession { session_id: None });
-    let (initial_auto, auto_error) =
-        auto_approval.map_or((false, None), AutoApproval::initial_for_live);
-    live.begin_new_session(settings.clone(), initial_auto).await;
-    if let Some(error) = auto_error {
-        send_error(live, error);
-    }
-    if let Some(toggle) = auto_approval_toggle {
-        toggle.send_replace(live.session().auto_approval());
-    }
-    activate_session_rules(rules, live.session());
-    Ok(())
-}
-
-/// Records the restorations a Cancel queued (those past the first `before`) as its reply's outcome.
-fn record_restored(live: &mut LiveSession, before: usize) {
-    let turn_ids: Vec<crate::agent::types::TurnId> = live
-        .session()
-        .pending_restorations()
-        .iter()
-        .skip(before)
-        .map(|turn| turn.turn_id)
-        .collect();
-    if !turn_ids.is_empty() {
-        live.record_outcome(Outcome::Restored { turn_ids });
-    }
 }
 
 /// What the loop does after a command.
@@ -767,7 +738,7 @@ fn switch_wait<'a>(
 /// The one command dispatcher, given the `stage` of the Provider Call the command arrives in
 /// and the command channel (a Model change serves it while it swaps the provider). `None` means
 /// the command channel closed. `route_command` runs before `child_action_allowed`.
-async fn dispatch_command<P>(
+async fn dispatch_command<P: Provider>(
     role: &mut LoopRole,
     env: LoopEnv<'_>,
     live: &mut LiveSession,
@@ -850,7 +821,7 @@ async fn dispatch_command<P>(
                         role,
                         live,
                         work,
-                        choice.settings(),
+                        choice,
                         env.rules,
                         (auto_approval.as_ref(), auto_approval_toggle.as_ref()),
                         stage,

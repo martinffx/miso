@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,8 +16,9 @@ use crate::agent::protocol::AgentError;
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{CallSettings, ItemId, ReviewReason, Session};
 use crate::config::{ModelId, ProviderKind};
+use crate::project::ClientEnv;
 use crate::provider::trait_def::Provider;
-use crate::provider::types::{ModelEndpoint, ProviderEvent};
+use crate::provider::types::{CallPurpose, CallScope, ModelEndpoint, ProviderEvent};
 use uuid::Uuid;
 
 /// Maximum time allowed for a single decision-model stream after provider resolution.
@@ -53,6 +55,8 @@ pub(crate) struct Reviews {
     active: HashMap<ItemId, ActiveReview>,
     next_ticket: u64,
     timeout: Duration,
+    /// Where reviews run: the Session's Workspace Root and Client Environment.
+    scope: CallScope,
 }
 
 impl Default for Reviews {
@@ -66,12 +70,31 @@ impl Reviews {
         Self::with_timeout(REVIEW_TIMEOUT)
     }
 
+    /// Reviews that run in `workspace_root` with `env`.
+    pub(crate) fn for_workspace(workspace_root: PathBuf, env: ClientEnv) -> Self {
+        Self {
+            scope: CallScope {
+                session_id: Uuid::nil(),
+                workspace_root,
+                env,
+                purpose: CallPurpose::Review,
+            },
+            ..Self::new()
+        }
+    }
+
     pub(crate) fn with_timeout(timeout: Duration) -> Self {
         Self {
             tasks: JoinSet::new(),
             active: HashMap::new(),
             next_ticket: 0,
             timeout,
+            scope: CallScope {
+                session_id: Uuid::nil(),
+                workspace_root: PathBuf::new(),
+                env: ClientEnv::default(),
+                purpose: CallPurpose::Review,
+            },
         }
     }
 
@@ -117,7 +140,7 @@ impl Reviews {
             }
         });
 
-        let session_id = session.id();
+        let scope = self.scope.with(session.id(), CallPurpose::Review);
         for id in reviewing_ids {
             if self.active.contains_key(&id) {
                 continue;
@@ -134,9 +157,9 @@ impl Reviews {
                 (model, resolve_provider)
             });
             let timeout = self.timeout;
+            let scope = scope.clone();
             let abort_handle = self.tasks.spawn(async move {
-                let ruling =
-                    evaluate_review(session_id, request, projection, decision, timeout).await;
+                let ruling = evaluate_review(scope, request, projection, decision, timeout).await;
                 (id, ticket, ruling)
             });
             self.active.insert(
@@ -183,7 +206,7 @@ impl Reviews {
 }
 
 async fn evaluate_review<P: Provider + Send + Sync + 'static>(
-    session_id: Uuid,
+    scope: CallScope,
     request: ReviewRequest,
     projection: PromptProjection,
     decision: Option<(ModelId, ResolveProviderFuture<P>)>,
@@ -202,7 +225,7 @@ async fn evaluate_review<P: Provider + Send + Sync + 'static>(
 
     match tokio::time::timeout(
         timeout,
-        collect_ruling(&*provider, session_id, &request, &projection, model),
+        collect_ruling(&*provider, &scope, &request, &projection, model),
     )
     .await
     {
@@ -213,7 +236,7 @@ async fn evaluate_review<P: Provider + Send + Sync + 'static>(
 
 async fn collect_ruling<P: Provider + Send + Sync>(
     provider: &P,
-    session_id: Uuid,
+    scope: &CallScope,
     request: &ReviewRequest,
     projection: &PromptProjection,
     model: ModelId,
@@ -231,7 +254,7 @@ async fn collect_ruling<P: Provider + Send + Sync>(
         model,
         reasoning_effort: None,
     };
-    let mut stream = provider.stream(session_id, projection, &settings).await;
+    let mut stream = provider.stream(scope, projection, &settings).await;
     let mut text = String::new();
     while let Some(event) = stream.next().await {
         match event {
