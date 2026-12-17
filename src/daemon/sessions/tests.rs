@@ -656,7 +656,7 @@ async fn a_saved_concurrency_limit_caps_the_next_new_roots_children() {
         .count();
     let refused = outputs
         .iter()
-        .filter(|out| out.contains("maximum concurrent subagents reached"))
+        .filter(|out| out.contains("agents.max_concurrent"))
         .count();
     assert_eq!((started, refused), (1, 1), "{outputs:?}");
     gate.open();

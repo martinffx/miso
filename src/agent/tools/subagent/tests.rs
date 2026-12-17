@@ -390,7 +390,7 @@ async fn launch_and_stop_errors_are_common_tool_failures_without_orphans() {
     );
     execute(&f, args.clone()).await.unwrap();
     assert!(
-        matches!(execute(&f, args.clone()).await, Err(ToolError::Failure { message, .. }) if message.contains("maximum concurrent"))
+        matches!(execute(&f, args.clone()).await, Err(ToolError::Failure { message, .. }) if message.contains("agents.max_concurrent"))
     );
     assert!(matches!(
         execute(&f, json!({"action":"stop", "agent_id":Uuid::new_v4()})).await,

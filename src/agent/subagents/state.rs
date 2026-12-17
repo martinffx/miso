@@ -11,7 +11,8 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 /// A Subagent as the coordinator holds it. Each variant holds only what its state has, so a
-/// running Subagent has no outcome and a settled one has no queue. Only a running one takes a slot.
+/// running Subagent has no outcome and a settled one has no queue. A running or ending one takes a
+/// slot; an idle one does not.
 pub(super) enum SubagentState {
     /// A loop works on its Assignment.
     Running(ActiveChild),
