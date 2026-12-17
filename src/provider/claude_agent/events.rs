@@ -1,0 +1,284 @@
+//! Turns the messages of one Provider Call into `ProviderEvent`s.
+//!
+//! A call ends at `message_stop` when the message had tool calls (Claude Code serves them inside
+//! the crate and carries on in a new message, which is the next call) and otherwise at the turn
+//! `result`. Nothing is emitted after the end. A mapper serves one call, so the provider makes a
+//! fresh one for each call on the same process.
+
+use crate::provider::types::{
+    ProviderError, ProviderEvent, ProviderReasoningItem, ProviderUsage, StopReason, TokenCounts,
+};
+use claude_agent::{BlockStart, Delta, Error, Message, StreamEvent, TurnResult, Usage};
+use std::collections::BTreeMap;
+
+/// Claude Code shows the tools of the in-process server `miso` under this prefix.
+const TOOL_PREFIX: &str = "mcp__miso__";
+const LOGIN_HINT: &str = "run `claude auth login`";
+
+/// One content block, by the `index` it streams under.
+enum Block {
+    Text,
+    Thinking(String),
+    ToolUse { id: String, arguments: String },
+}
+
+/// A model message being streamed.
+#[derive(Default)]
+struct Open {
+    blocks: BTreeMap<u32, Block>,
+    /// From `message_start`, replaced by the final counts of `message_delta`.
+    usage: Usage,
+    tool_calls: bool,
+}
+
+#[derive(Default)]
+enum Phase {
+    /// No message yet.
+    #[default]
+    Idle,
+    Open(Open),
+    /// A message ended without tool calls: the result, or another message, follows.
+    Between,
+    Finished,
+}
+
+#[derive(Default)]
+pub struct EventMapper {
+    phase: Phase,
+    /// The `error` of an `assistant` message, which comes before the failing result.
+    error_kind: Option<String>,
+    /// The latest message stopped at its output limit.
+    truncated: bool,
+}
+
+impl EventMapper {
+    pub fn is_finished(&self) -> bool {
+        matches!(self.phase, Phase::Finished)
+    }
+
+    pub fn on_message(&mut self, message: Message) -> Vec<ProviderEvent> {
+        if self.is_finished() {
+            return Vec::new();
+        }
+        match message {
+            Message::StreamEvent(event) => self.on_stream(event),
+            Message::Assistant { error } => {
+                self.error_kind = error.or(self.error_kind.take());
+                Vec::new()
+            }
+            Message::Result(result) => self.on_result(&result),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The process failed or ended; the call ends with an error unless it already ended.
+    pub fn on_error(&mut self, error: &Error) -> Vec<ProviderEvent> {
+        if self.is_finished() {
+            return Vec::new();
+        }
+        self.finish(ProviderEvent::Error(provider_error(error)))
+    }
+
+    fn on_stream(&mut self, event: StreamEvent) -> Vec<ProviderEvent> {
+        if let StreamEvent::MessageStart { usage } = event {
+            self.phase = Phase::Open(Open {
+                usage,
+                ..Open::default()
+            });
+            return Vec::new();
+        }
+        let Phase::Open(open) = &mut self.phase else {
+            return Vec::new();
+        };
+        match event {
+            StreamEvent::BlockStart { index, block } => open.start(index, block),
+            StreamEvent::Delta { index, delta } => open.delta(index, delta),
+            StreamEvent::BlockStop { index } => open.stop(index),
+            StreamEvent::MessageDelta { stop_reason, usage } => {
+                self.truncated = stop_reason.as_deref() == Some("max_tokens");
+                open.usage = usage.unwrap_or(open.usage);
+                vec![usage_event(open.usage)]
+            }
+            StreamEvent::MessageStop if open.tool_calls => self.finish(ProviderEvent::Done {
+                stop_reason: self.stop_reason(),
+            }),
+            StreamEvent::MessageStop => {
+                self.phase = Phase::Between;
+                Vec::new()
+            }
+            StreamEvent::MessageStart { .. } | StreamEvent::Other => Vec::new(),
+        }
+    }
+
+    fn on_result(&mut self, result: &TurnResult) -> Vec<ProviderEvent> {
+        if result.is_error {
+            let error = result_error(self.error_kind.as_deref(), result);
+            return self.finish(ProviderEvent::Error(error));
+        }
+        self.finish(ProviderEvent::Done {
+            stop_reason: self.stop_reason(),
+        })
+    }
+
+    fn stop_reason(&self) -> StopReason {
+        if self.truncated {
+            StopReason::Length
+        } else {
+            StopReason::EndTurn
+        }
+    }
+
+    fn finish(&mut self, last: ProviderEvent) -> Vec<ProviderEvent> {
+        self.phase = Phase::Finished;
+        vec![last]
+    }
+}
+
+impl Open {
+    fn start(&mut self, index: u32, block: BlockStart) -> Vec<ProviderEvent> {
+        match block {
+            BlockStart::Text => {
+                self.blocks.insert(index, Block::Text);
+                Vec::new()
+            }
+            BlockStart::Thinking => {
+                self.blocks.insert(index, Block::Thinking(String::new()));
+                vec![ProviderEvent::ReasoningStarted { provider_id: None }]
+            }
+            BlockStart::ToolUse { id, name } => {
+                self.tool_calls = true;
+                let started = ProviderEvent::ToolCallStarted {
+                    item_id: id.clone(),
+                    call_id: id.clone(),
+                    name: name.strip_prefix(TOOL_PREFIX).unwrap_or(&name).to_owned(),
+                };
+                self.blocks.insert(
+                    index,
+                    Block::ToolUse {
+                        id,
+                        arguments: String::new(),
+                    },
+                );
+                vec![started]
+            }
+            BlockStart::Other => Vec::new(),
+        }
+    }
+
+    fn delta(&mut self, index: u32, delta: Delta) -> Vec<ProviderEvent> {
+        match (self.blocks.get_mut(&index), delta) {
+            (Some(Block::Text), Delta::Text { text }) if !text.is_empty() => {
+                vec![ProviderEvent::TextDelta(text)]
+            }
+            (Some(Block::Thinking(summary)), Delta::Thinking { thinking }) => {
+                summary.push_str(&thinking);
+                vec![ProviderEvent::ReasoningSummaryDelta {
+                    provider_id: None,
+                    delta: thinking,
+                }]
+            }
+            (Some(Block::ToolUse { id, arguments }), Delta::InputJson { partial_json })
+                if !partial_json.is_empty() =>
+            {
+                arguments.push_str(&partial_json);
+                vec![ProviderEvent::ToolCallArgumentsDelta {
+                    item_id: id.clone(),
+                    delta: partial_json,
+                }]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn stop(&mut self, index: u32) -> Vec<ProviderEvent> {
+        match self.blocks.remove(&index) {
+            Some(Block::Thinking(summary)) => {
+                vec![ProviderEvent::ReasoningDone(ProviderReasoningItem {
+                    provider_id: None,
+                    summaries: Some(summary)
+                        .filter(|s| !s.is_empty())
+                        .into_iter()
+                        .collect(),
+                    content: Vec::new(),
+                    encrypted_content: None,
+                })]
+            }
+            Some(Block::ToolUse { id, arguments }) => {
+                vec![ProviderEvent::ToolCallArgumentsDone {
+                    item_id: id,
+                    // A call without input streams no JSON.
+                    arguments: if arguments.is_empty() {
+                        "{}".into()
+                    } else {
+                        arguments
+                    },
+                }]
+            }
+            Some(Block::Text) | None => Vec::new(),
+        }
+    }
+}
+
+/// `input` holds the cache reads and writes, `cached` the reads.
+fn usage_event(usage: Usage) -> ProviderEvent {
+    let input = usage
+        .input_tokens
+        .saturating_add(usage.cache_creation_input_tokens)
+        .saturating_add(usage.cache_read_input_tokens);
+    ProviderEvent::Usage(ProviderUsage {
+        tokens: TokenCounts {
+            input,
+            cached: usage.cache_read_input_tokens,
+            output: usage.output_tokens,
+        },
+        billed: None,
+    })
+}
+
+/// An API failure, with Claude Code's own message.
+fn result_error(kind: Option<&str>, result: &TurnResult) -> ProviderError {
+    let text = result
+        .result
+        .as_deref()
+        .filter(|text| !text.is_empty())
+        .unwrap_or("Claude Code reported an error");
+    match kind {
+        Some("authentication_failed") => {
+            ProviderError::Credential(format!("{text} ({LOGIN_HINT})"))
+        }
+        _ => ProviderError::Api {
+            message: text.to_owned(),
+            status_code: result.api_error_status,
+            error_code: kind.map(str::to_owned),
+        },
+    }
+}
+
+/// The crate's errors show no prompt, argument or line, so their text is safe to pass on.
+pub fn provider_error(error: &Error) -> ProviderError {
+    let text = error.to_string();
+    match error {
+        Error::ExecutableNotFound(_) => {
+            ProviderError::Configuration(format!("{text}; install Claude Code"))
+        }
+        Error::LoggedOut => ProviderError::Credential(format!("{text}; {LOGIN_HINT}")),
+        Error::TooOld { .. } => {
+            ProviderError::Configuration(format!("{text}; run `claude update`"))
+        }
+        Error::HandshakeTimeout => ProviderError::Network {
+            message: text,
+            retryable: true,
+        },
+        Error::Exited { .. } | Error::Closed => ProviderError::Network {
+            message: text,
+            retryable: false,
+        },
+        Error::Parse(_) => ProviderError::Parse(text),
+        Error::Spawn(_) | Error::Rejected(_) | Error::CallCancelled(_) => {
+            ProviderError::Internal(text)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
