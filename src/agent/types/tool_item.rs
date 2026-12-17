@@ -136,7 +136,8 @@ impl ToolItemOrigin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ToolGate {
     arguments: serde_json::Value,
-    approval: crate::tool::ApprovalRequest,
+    /// Boxed so the approval does not widen every `Item::Tool`.
+    approval: Box<crate::tool::ApprovalRequest>,
 }
 
 impl ToolGate {
@@ -146,7 +147,7 @@ impl ToolGate {
     ) -> Self {
         Self {
             arguments,
-            approval,
+            approval: Box::new(approval),
         }
     }
 }

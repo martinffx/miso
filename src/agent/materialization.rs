@@ -90,7 +90,10 @@ impl MaterializationCoordinator {
                         },
                     });
                 } else {
-                    let value = serde_json::json!(request);
+                    let mut value = serde_json::json!(request);
+                    // Stored and sent to the Provider as text: its bytes must not depend on
+                    // serde_json's `preserve_order`, which a dependency turns on.
+                    value.sort_all_objects();
                     let item_id = Uuid::new_v4();
                     match registry.lookup("skill", &value, "plan") {
                         Ok(tool) => {

@@ -94,7 +94,7 @@ fn a_denial_is_legal_only_from_awaiting_approval_and_keeps_the_gate() {
     let waiting = awaiting(GateReview::Manual);
     let settled = waiting.settled(denied()).unwrap();
     assert_eq!(settled.status(), ToolItemStatus::Denied);
-    assert_eq!(settled.approval(), Some(&gate().approval));
+    assert_eq!(settled.approval(), Some(&*gate().approval));
     assert_eq!(
         settled.canonical_arguments(),
         Some(&json!({"command": "ls"}))
@@ -115,7 +115,7 @@ fn a_cancelled_call_that_was_still_waiting_keeps_its_gate() {
     let cancelled = awaiting(GateReview::Manual)
         .settled(ToolResult::Cancelled { output: None })
         .unwrap();
-    assert_eq!(cancelled.approval(), Some(&gate().approval));
+    assert_eq!(cancelled.approval(), Some(&*gate().approval));
 }
 
 #[test]

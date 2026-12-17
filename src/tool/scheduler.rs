@@ -136,7 +136,7 @@ struct Completion {
 }
 
 enum Signal {
-    Gate(ItemId, GateMessage),
+    Gate(ItemId, Box<GateMessage>),
     Progress(ItemId, ToolProgress),
 }
 
@@ -519,9 +519,12 @@ impl Scheduler {
                     work: state.work,
                 });
                 if gate.request.approval.is_some() {
-                    state.stage = Stage::AwaitingApproval { gate, resource };
+                    state.stage = Stage::AwaitingApproval {
+                        gate: *gate,
+                        resource,
+                    };
                 } else {
-                    state.stage = Stage::Ready { gate };
+                    state.stage = Stage::Ready { gate: *gate };
                     self.admission.queue(item_id, state.work, resource);
                     self.ready.push_back(item_id);
                 }
@@ -640,7 +643,7 @@ async fn run_invocation(
             }
             outcome = &mut future => break ToolResult::from_execution(outcome.unwrap_or_else(|_| Err(ToolError::failure("io", "tool implementation panicked"))), admitted.load(Ordering::Acquire)),
             gate = runtime.requests.recv(), if requests_open => match gate {
-                Some(gate) => { if signals.send(Signal::Gate(item_id, gate)).await.is_err() { break shared_failure(ToolError::cancelled(), false); } },
+                Some(gate) => { if signals.send(Signal::Gate(item_id, Box::new(gate))).await.is_err() { break shared_failure(ToolError::cancelled(), false); } },
                 None => requests_open = false,
             },
             progress = runtime.progress.recv(), if progress_open => match progress {
