@@ -5,11 +5,11 @@ This context defines the language for the external model-service boundary and th
 ## Language
 
 **Provider Profile**:
-The named Provider selection, `openai`, `openrouter` or `claude-agent`. Startup config and `/provider` choose one; `openai_oauth` and `openai_api_key` are accepted only as alternative spellings of `openai`. `openai` uses an OAuth Credential when one is stored, otherwise `OPENAI_API_KEY`. `claude-agent` serves Claude's models through the user's own Claude Code (`opus`, `sonnet`, `haiku`, `fable`) and uses no Credential Miso holds.
+The named Provider selection, `openai`, `openrouter` or `claude-agent`. Startup config and `/provider` choose one; `openai_oauth` and `openai_api_key` are accepted only as alternative spellings of `openai`. `openai` uses an OAuth Credential when one is stored, otherwise `OPENAI_API_KEY`. `claude-agent` serves Claude's models through the user's own Claude Code and uses no Credential Miso holds.
 _Avoid_: Credential, backend.
 
 **Model ID**:
-A Provider Profile plus a model, written `<profile>/<model>` such as `openrouter/moonshotai/kimi-k3`. Only the first segment names the Provider Profile; the rest is the model sent to that Backend. It is parsed once at the boundary and carried as one value, so a model never travels without its profile.
+A Provider Profile plus a model, written `<profile>/<model>` such as `openrouter/moonshotai/kimi-k3`. Only the first segment names the Provider Profile; the rest is the model that profile is asked for. It is parsed once at the boundary and carried as one value, so a model never travels without its profile.
 _Avoid_: Model selection, provider/model pair.
 
 **Backend**:

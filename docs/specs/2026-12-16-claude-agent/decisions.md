@@ -90,3 +90,13 @@
 - **Answer:** Set `CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1`, a sixth variable beside the five of T3. Ignore a tool call without the `mcp__miso__` prefix.
 - **Why:** Both were measured on the real program against a fake API (2.1.340 and 2.1.351). A reply resent without streaming comes only as an `assistant` message, so its text was lost or its tool call hung. Claude Code refuses a bare name itself and Claude calls again, so Miso ran the command twice.
 - **Source:** Branch review, round 1
+
+## Follow-up pass: what was left as it is
+
+- **Cut or refused replies:** Their text is joined to what follows as it came. Claude Code may resume mid-sentence, text cannot be taken back, and an error would lose replies that recover.
+- **Null token counts:** They end the call. Only the fake API sent them.
+- **A line that is not JSON:** It ends the call, on purpose: the protocol is not documented, so a surprise should show.
+- **A process that died between calls** is still replaced inside the same call, as ADR-0019 decides.
+- **Reviews in parallel** each start their own `claude`. A slow review goes to the user, so it fails safe.
+- **The `Recorder` test fake** stays: its tests assert the order of calls and `end_session`.
+- **Source:** Branch review, rounds 1 and 2

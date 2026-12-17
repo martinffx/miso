@@ -871,8 +871,9 @@ providers. `/provider` marks the current one and shows whether each has a
 credential; pick one with a credential, then pick one of its models. Picking a
 provider with no credential closes the picker and shows the error, with what to
 set up, in the Activity Row. `claude-agent` can always be picked: Miso only notes whether it found
-`claude`. Choices apply to the current run and are not written
-to `miso.toml`; the Status Bar shows the model's name without its provider.
+`claude`. The pick applies at once and is saved as the default `model` in
+`miso.toml`. With `MISO_MODEL` or `MISO_PROVIDER` set, or no config loaded, it lasts for this
+session only. The Status Bar shows the model's name without its provider.
 
 Changing the model within the current provider works at any time. Changing
 provider only works while the assistant is idle (otherwise: "finish or stop the
@@ -903,10 +904,11 @@ model = "claude-agent/opus"
 - **Prompt.** By default Claude gets Claude Code's prompt with Miso's after it. With
   `claude_code_prompt = false` it gets only Miso's, but Claude Code still adds one line saying what
   Claude is, a description of the environment and, on a plan, your account's email address. Only
-  `miso.toml` sets it, not `/config`, and it applies when the Agent daemon next starts (`/restart`).
+  `miso.toml` sets it, not `/config`, and it applies when the Agent daemon next starts (`/exit`,
+  then start Miso again).
 - **Managed settings.** Claude Code settings enforced by an administrator still apply.
-- **Long waits.** Claude Code gives up on a tool call after about 28 hours, approval time included.
-  Miso then continues in a new process.
+- **Long waits.** By its documentation, Claude Code gives up on a tool call after about 28 hours,
+  approval time included. Miso then continues in a new process.
 - **History.** `claude` keeps running between messages and closes after 5 idle minutes. After that,
   and after a cancel, a restart, or a change of Mode, model or provider, Miso resends the
   conversation as text. That uses more of your plan on long Sessions.

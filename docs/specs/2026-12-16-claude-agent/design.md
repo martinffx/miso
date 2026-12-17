@@ -130,9 +130,9 @@ OpenAI and OpenRouter read only `session_id`. `end_session` does nothing by defa
 |---|---|
 | text delta | `TextDelta` |
 | thinking start, delta, stop | `ReasoningStarted`, `ReasoningSummaryDelta`, `ReasoningDone` (no encrypted content) |
-| tool use start, JSON delta, block stop | `ToolCallStarted`, `ToolCallArgumentsDelta`, `ToolCallArgumentsDone`, with the `mcp__miso__` prefix removed |
+| tool use start, JSON delta, block stop | `ToolCallStarted`, `ToolCallArgumentsDelta`, `ToolCallArgumentsDone`, with the `mcp__miso__` prefix removed; a tool use without the prefix gives nothing |
 | message usage | `Usage`; `input` includes cache reads and writes, `cached` is cache reads, `billed` is `None` |
-| message stop with tool calls, or turn result | `Done` |
+| message stop after calls to Miso's tools, or turn result | `Done` |
 | error result, login or limit failure, process exit | `Error`, keeping Claude Code's message |
 
 ### Modules that grow
@@ -143,7 +143,7 @@ OpenAI and OpenRouter read only `session_id`. `end_session` does nothing by defa
 | `src/auth.rs` | credential status for `claude-agent`: looks for `claude` on the Daemon's `PATH` as a best guess, with no process or network, and never blocks choosing it. The real lookup happens at launch. `miso auth logout claude-agent` points to `claude auth logout` |
 | `src/provider/factory.rs` | one variant and its arms; the pool is given `claude_code_prompt`, since it builds from `Config::default()` today |
 | `src/model_catalog.rs` | an arm returning no price or window |
-| `src/agent/agent_loop.rs` | `end_session` calls and the call scope. It is at 990 of 1,000 lines, so the scope is built in `provider_call.rs` |
+| `src/agent/agent_loop.rs` | `end_session` calls and the call scope |
 
 `claude_code_prompt` lives only in `miso.toml` and applies when the Daemon next starts. It is not in `/config`.
 

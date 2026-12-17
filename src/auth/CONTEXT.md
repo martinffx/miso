@@ -37,7 +37,7 @@ A Credential source record built from one API key secret.
 _Avoid_: OAuth credential.
 
 **Readiness**:
-What a Provider Profile's credential status means for choosing it: ready, blocked by a missing Credential, or unchecked, which is only a guess and never refuses. `claude-agent` is always unchecked, since Claude Code holds its own login and the real lookup of `claude` happens when a call starts.
+What a Provider Profile's credential status means for choosing it: ready, blocked by a missing Credential, or unchecked, which is only a guess and never refuses. `claude-agent` is always unchecked, since Claude Code holds its own login.
 _Avoid_: Credential status when the decision to allow or refuse is meant.
 
 **Auth Command**:
