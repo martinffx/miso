@@ -11,7 +11,6 @@ fn policy() -> SandboxPolicy {
         "/work",
         &["/work"],
         &[],
-        &[],
         &[("/home/u/.ssh", SecretKind::Dir)],
         None,
     )
@@ -99,7 +98,7 @@ fn a_non_utf8_path_fails_the_seatbelt_call_instead_of_running_it_unsandboxed() {
         mode: ActiveMode::On,
         availability: Availability::Seatbelt,
         policy: Box::new(
-            SandboxPolicy::for_test("/work", &["/work"], &[], &[], &[], None)
+            SandboxPolicy::for_test("/work", &["/work"], &[], &[], None)
                 .with_write_root_for_test(bad),
         ),
     };

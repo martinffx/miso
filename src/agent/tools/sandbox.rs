@@ -11,12 +11,15 @@ pub(crate) mod plan;
 pub(crate) mod policy;
 pub(crate) mod probe;
 pub(crate) mod seatbelt;
+pub(crate) mod seccomp;
 
 /// A program and its arguments, ready to spawn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Argv {
     pub(crate) program: OsString,
     pub(crate) args: Vec<OsString>,
+    /// A seccomp-bpf program to place on fd 3 in the child (bwrap `--seccomp 3`).
+    pub(crate) seccomp: Option<Vec<u8>>,
 }
 
 /// A temp dir under `target/`, outside every system temp dir (`/tmp` is itself a write root,

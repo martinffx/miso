@@ -33,6 +33,7 @@ pub(crate) fn argv(
             "-c".into(),
             cmd.to_owned(),
         ],
+        seccomp: None,
     })
 }
 
@@ -99,14 +100,8 @@ fn profile_for(policy: &SandboxPolicy, scratch: Option<&Path>) -> Result<String,
         );
     }
 
-    // One unix-socket filter per path: two subpaths in one filter only honour the first.
-    for (rule, side) in [("network-bind", "local"), ("network-outbound", "remote")] {
-        for root in policy.socket_roots() {
-            let path = quoted(root)?;
-            let _ = writeln!(out, "(allow {rule} ({side} unix-socket (subpath {path})))");
-        }
-    }
-
+    // Pathname unix sockets are not allowed by any rule, so `deny default` blocks bind and
+    // connect; `socketpair(AF_UNIX)` still works.
     if !policy.secrets().is_empty() {
         let denied = policy
             .secrets()
@@ -120,25 +115,7 @@ fn profile_for(policy: &SandboxPolicy, scratch: Option<&Path>) -> Result<String,
             })
             .collect::<Result<Vec<_>, NonUtf8Path>>()?;
         let _ = writeln!(out, "(deny file-read* file-write*\n  {})", denied.join(" "));
-        // A unix socket is reached by connect, not by file access, so deny that too. One
-        // filter per path, as for the allows above.
-        for (rule, side) in [("network-bind", "local"), ("network-outbound", "remote")] {
-            for secret in policy.secrets() {
-                let filter = match secret.kind {
-                    SecretKind::Dir => "subpath",
-                    SecretKind::File => "literal",
-                };
-                let path = quoted(&secret.path)?;
-                let _ = writeln!(out, "(deny {rule} ({side} unix-socket ({filter} {path})))");
-            }
-        }
     }
-
-    // Fixed and last: on older macOS the ssh-agent listener sits under /private/tmp.
-    out.push_str(
-        r#"(deny network-outbound (remote unix-socket (regex #"^/private/tmp/com\.apple\.launchd\.")))
-"#,
-    );
     Ok(out)
 }
 

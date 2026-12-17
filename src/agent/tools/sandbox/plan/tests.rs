@@ -22,14 +22,7 @@ fn available(availability: &Availability) -> bool {
 
 fn sandbox(mode: SandboxMode, availability: Availability) -> ShellSandbox {
     ShellSandbox::new(mode, availability, || {
-        Ok(SandboxPolicy::for_test(
-            "/work",
-            &["/work"],
-            &[],
-            &[],
-            &[],
-            None,
-        ))
+        Ok(SandboxPolicy::for_test("/work", &["/work"], &[], &[], None))
     })
     .unwrap()
 }

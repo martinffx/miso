@@ -83,11 +83,17 @@ fn run_probe(argv: &Argv, timeout: Duration) -> Result<(), String> {
     use std::io::Read;
     use std::process::Stdio;
     let name = argv.program.to_string_lossy();
-    let mut child = std::process::Command::new(&argv.program)
+    let mut command = std::process::Command::new(&argv.program);
+    command
         .args(&argv.args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(seccomp) = &argv.seccomp {
+        super::seccomp::attach(&mut command, seccomp)
+            .map_err(|error| format!("{name}: seccomp: {error}"))?;
+    }
+    let mut child = command
         .spawn()
         .map_err(|error| format!("{name}: {error}"))?;
     // Drain stderr while waiting so a chatty probe cannot block on a full pipe.
