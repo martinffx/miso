@@ -1,0 +1,297 @@
+//! The `subagent` tool's `message` action through main's own loop: a message held for a Subagent
+//! whose result main has not yet imported settles while main's turn is still running the call.
+
+use super::super::harness::ChannelProvider;
+use super::*;
+use crate::agent::types::{Item, ToolItem, ToolItemStatus, Turn, TurnId, TurnStatus};
+use crate::provider::types::ProviderEvent;
+use std::time::Duration;
+use tokio::sync::Notify;
+
+const WAIT: Duration = Duration::from_secs(5);
+
+/// Answers every call at once and counts the calls.
+struct Counting(Arc<AtomicUsize>);
+impl Provider for Counting {
+    async fn stream(
+        &self,
+        _: uuid::Uuid,
+        _: &PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(futures::stream::iter([
+            ProviderEvent::TextDelta("answer".into()),
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ]))
+    }
+}
+
+/// The root's call of the `subagent` tool with `arguments`, as a model streams it.
+fn subagent_call(name: &str, arguments: serde_json::Value) -> Vec<ProviderEvent> {
+    vec![
+        ProviderEvent::ToolCallStarted {
+            item_id: format!("{name}-item"),
+            call_id: format!("{name}-call"),
+            name: "subagent".into(),
+        },
+        ProviderEvent::ToolCallArgumentsDone {
+            item_id: format!("{name}-item"),
+            arguments: arguments.to_string(),
+        },
+        ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        },
+    ]
+}
+
+/// The root's `subagent` calls whose input names `action`, with the turn that holds each.
+fn calls(session: &Session, action: &str) -> Vec<(TurnId, TurnStatus, ToolItem)> {
+    let mut found = Vec::new();
+    for turn in session.turns() {
+        let Turn::Assistant(assistant) = &**turn else {
+            continue;
+        };
+        for item in assistant.items() {
+            if let Item::Tool(tool) = &**item
+                && tool.name() == "subagent"
+                && tool.input.contains(&format!("\"action\":\"{action}\""))
+            {
+                found.push((turn.id(), assistant.status(), tool.clone()));
+            }
+        }
+    }
+    found
+}
+
+/// A root loop and its Subagent. The Subagent's `Finished` event is held back until `release`, so
+/// it is still ending, and main has not imported its result, when a message arrives. `ended` says
+/// it is ending.
+struct Rig {
+    _dir: tempfile::TempDir,
+    follower: Follower,
+    commands: RootCommands,
+    streams: mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>,
+    child_calls: Arc<AtomicUsize>,
+    ended: Arc<Notify>,
+    release: Arc<Notify>,
+    run: tokio::task::JoinHandle<Result<Session, AgentError>>,
+    child: uuid::Uuid,
+}
+
+impl Rig {
+    async fn stream(&mut self) -> mpsc::UnboundedSender<ProviderEvent> {
+        tokio::time::timeout(WAIT, self.streams.recv())
+            .await
+            .expect("the root asks the model")
+            .unwrap()
+    }
+
+    /// Main's turn started a Subagent, which answered and is ending; the model's next call
+    /// messages it, and the call is running, held, when this returns.
+    async fn with_a_held_message() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let mut follower = Follower::attach(runtime.feed_handle());
+        let root = follower.session().id();
+        let catalog = Arc::new(AgentCatalog::default());
+        let child_calls = Arc::new(AtomicUsize::new(0));
+        let (ended, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let children = {
+            let (store, catalog, child_calls) =
+                (store.clone(), catalog.clone(), child_calls.clone());
+            let feeds = runtime.feed_handle().children();
+            let (ended, release) = (ended.clone(), release.clone());
+            RootSubagents::new(
+                root,
+                Box::new(move |id| {
+                    let child_calls = child_calls.clone();
+                    let (owner, mut events) = SubagentCoordinator::start_with(
+                        CoordinatorConfig {
+                            models: crate::model_catalog::ModelCatalog::empty(),
+                            delegating_session_id: id,
+                            store: store.clone(),
+                            catalog: catalog.clone(),
+                            limits: ToolLimits::default(),
+                            admission: crate::tool::SharedAdmission::new(
+                                NonZeroUsize::new(4).unwrap(),
+                            ),
+                            max_concurrent: 4,
+                            shell_rules:
+                                crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                            auto_approval: None,
+                        },
+                        move |_| {
+                            let child_calls = child_calls.clone();
+                            async move { Ok(Arc::new(Counting(child_calls))) }
+                        },
+                        feeds.clone(),
+                    );
+                    let (relay, relayed) = mpsc::unbounded_channel();
+                    let (ended, release) = (ended.clone(), release.clone());
+                    tokio::spawn(async move {
+                        let mut held = false;
+                        while let Some(event) = events.recv().await {
+                            if matches!(event, ChildEvent::Finished { .. }) && !held {
+                                held = true;
+                                ended.notify_one();
+                                release.notified().await;
+                            }
+                            let _ = relay.send(event);
+                        }
+                    });
+                    (owner, relayed)
+                }),
+            )
+        };
+        let mut registry = ToolRegistry::default();
+        registry
+            .register_all(delegation_tools(&catalog, children.binding()))
+            .unwrap();
+        let (streams_tx, streams) = mpsc::unbounded_channel();
+        let (commands, input) = root_channel(root);
+        let run = tokio::spawn(run_agent_loop(LoopConfig {
+            wiring: LoopWiring {
+                catalog: Some(catalog),
+                subagents: Some(children),
+                ..LoopWiring::default()
+            },
+            settings: CallSettings::on_openai(),
+            ..LoopConfig::new(
+                input,
+                ChannelProvider(streams_tx),
+                runtime,
+                Arc::new(registry),
+            )
+        }));
+        let mut rig = Self {
+            _dir: dir,
+            follower,
+            commands,
+            streams,
+            child_calls,
+            ended,
+            release,
+            run,
+            child: uuid::Uuid::nil(),
+        };
+        rig.commands
+            .send(Action::SubmitComposer {
+                submission_id: uuid::Uuid::new_v4(),
+                text: "delegate".into(),
+            })
+            .unwrap();
+
+        // Turn one starts a Subagent, which answers and ends, its result not yet handed to main.
+        let first = rig.stream().await;
+        for event in subagent_call(
+            "start",
+            serde_json::json!({"action":"start","description":"inspection","prompt":"inspect"}),
+        ) {
+            first.send(event).unwrap();
+        }
+        rig.child = rig.follower.child_started(1).await;
+        tokio::time::timeout(WAIT, rig.ended.notified())
+            .await
+            .expect("the Subagent ends");
+
+        // The model's next call messages it. The message is held: the Subagent is still ending.
+        let second = rig.stream().await;
+        for event in subagent_call(
+            "message",
+            serde_json::json!({"action":"message","agent_id":rig.child,"prompt":"and then?"}),
+        ) {
+            second.send(event).unwrap();
+        }
+        rig.follower
+            .session_until_within(WAIT, |session| {
+                calls(session, "message")
+                    .iter()
+                    .any(|(_, _, tool)| tool.status() == ToolItemStatus::Running)
+            })
+            .await;
+        rig
+    }
+
+    async fn message_call_until(
+        &mut self,
+        status: ToolItemStatus,
+    ) -> (TurnId, TurnStatus, ToolItem) {
+        let session = self
+            .follower
+            .session_until_within(WAIT, |session| {
+                calls(session, "message")
+                    .iter()
+                    .any(|(_, _, tool)| tool.status() == status)
+            })
+            .await;
+        calls(&session, "message").remove(0)
+    }
+
+    async fn shut_down(self) {
+        self.commands.send_command(Command::Shutdown).unwrap();
+        tokio::time::timeout(WAIT, self.run)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_held_message_settles_while_mains_turn_is_still_running_the_call() {
+    let mut rig = Rig::with_a_held_message().await;
+    let (turn, status, call) = rig.message_call_until(ToolItemStatus::Running).await;
+    assert_eq!(status, TurnStatus::AwaitingToolResponse);
+    assert_eq!(call.model_output(), None, "the call is waiting");
+    assert_eq!(
+        rig.child_calls.load(Ordering::SeqCst),
+        1,
+        "no second Assignment yet"
+    );
+
+    // Main now takes the Subagent's result in and confirms it, with the call still running. That
+    // opens the next Assignment, and the loop hands the call its settlement.
+    rig.release.notify_one();
+    let (same, status, call) = rig.message_call_until(ToolItemStatus::Completed).await;
+
+    assert_eq!(same, turn, "the same turn");
+    // The turn goes on with the call's result; it has not ended.
+    assert!(matches!(
+        status,
+        TurnStatus::AwaitingToolResponse | TurnStatus::Streaming
+    ));
+    let output: serde_json::Value = serde_json::from_str(&call.model_output().unwrap()).unwrap();
+    assert_eq!(
+        output,
+        serde_json::json!({"agent_id":rig.child, "status":"started"})
+    );
+    assert!(
+        rig.child_calls.load(Ordering::SeqCst) >= 2,
+        "the message opened a second Assignment"
+    );
+    rig.shut_down().await;
+}
+
+#[tokio::test]
+async fn cancelling_main_ends_the_wait_of_a_held_message() {
+    let mut rig = Rig::with_a_held_message().await;
+
+    // What Ctrl-C does: main's Cancel names the latest turn.
+    rig.commands
+        .send(cancel_latest(&rig.follower.session()))
+        .unwrap();
+
+    let (_, _, call) = rig.message_call_until(ToolItemStatus::Interrupted).await;
+    assert_eq!(call.status(), ToolItemStatus::Interrupted);
+    assert_eq!(
+        rig.child_calls.load(Ordering::SeqCst),
+        1,
+        "the message never opened an Assignment"
+    );
+    rig.shut_down().await;
+}

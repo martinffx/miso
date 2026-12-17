@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn child_registry_intersects_eligibility_and_allowlist_and_removes_delegation() {
         let mut parent = ToolRegistry::default();
-        for name in ["read", "spawn_agent", "stop_agent", "question"] {
+        for name in ["read", "subagent", "question"] {
             parent
                 .register(Arc::new(DynamicTool(RegisteredDefinition {
                     name: name.into(),
@@ -261,9 +261,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["read", "write"]
         );
+        // A definition may still name the tools `subagent` replaced: nothing offers them.
         let allowlist = [
             "read",
             "write",
+            "subagent",
             "spawn_agent",
             "stop_agent",
             "question",
@@ -279,6 +281,7 @@ mod tests {
         );
         for name in [
             "write",
+            "subagent",
             "spawn_agent",
             "stop_agent",
             "question",

@@ -407,7 +407,7 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|tool| tool["name"] == "spawn_agent");
+                .any(|tool| tool["name"] == "subagent");
             let continued = body["input"]
                 .as_array()
                 .unwrap()
@@ -427,11 +427,11 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
                     let id = format!("child_{number}");
                     events.push(json!({"type":"response.output_item.added", "item":{
                         "type":"function_call", "id":id, "call_id":id,
-                        "name":"spawn_agent"
+                        "name":"subagent"
                     }}));
                     events.push(json!({"type":"response.output_item.done", "item":{
                         "type":"function_call", "id":id,
-                        "arguments": json!({"description":format!("Child {number}"),
+                        "arguments": json!({"action":"start", "description":format!("Child {number}"),
                             "prompt":format!("Complete assignment {number}")}).to_string()
                     }}));
                 }
@@ -495,7 +495,7 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
         .await
         .unwrap()
         .unwrap();
-    for name in ["spawn_agent", "stop_agent", "skill", "todo", "question"] {
+    for name in ["subagent", "skill", "todo", "question"] {
         assert!(
             first_request["tools"]
                 .as_array()
@@ -550,7 +550,7 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect::<Vec<_>>();
-        if !names.contains(&"spawn_agent") {
+        if !names.contains(&"subagent") {
             child_requests += 1;
             assert!(
                 !names.contains(&"question"),

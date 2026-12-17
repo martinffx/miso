@@ -22,8 +22,10 @@ use crate::provider::factory::ProviderPool;
 use crate::provider::trait_def::Provider;
 use crate::session_store::SessionStore;
 use crate::tool::{SharedAdmission, ToolRegistry};
-pub(crate) use delivery::{Confirmation, Delivery, Settlement};
-use delivery::{Deliveries, Lookup, Restart, TaskEnd, follow, read_settled, take_handed_back};
+pub(crate) use delivery::{Confirmation, Delivery, Received, Settlement};
+use delivery::{
+    Deliveries, Lookup, Restart, TaskEnd, Waiting, follow, read_settled, take_handed_back,
+};
 use launch::{LaunchWiring, RestartEnd, launch};
 pub(crate) use state::ChildHandoff;
 pub(crate) use state::HandedBack;
@@ -118,14 +120,7 @@ pub(crate) enum ChildEvent {
         rules: Vec<crate::agent::shell_permissions::PermissionRule>,
     },
     /// What became of a message that `deliver` held or steered: `Ok` once a new Assignment opened
-    /// on it, `Err` with why it never will. Main's loop does nothing with it yet.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "main reads it when a user's message to a Subagent is routed"
-        )
-    )]
+    /// on it, `Err` with why it never will. Main's loop hands it to the call waiting for it.
     MessageSettled {
         delegating_session_id: Uuid,
         child_session_id: Uuid,
@@ -181,6 +176,8 @@ enum Request {
 #[derive(Clone)]
 pub(crate) struct SubagentHandle {
     tx: mpsc::UnboundedSender<Request>,
+    /// Calls waiting for a held message to settle.
+    waiting: Waiting,
 }
 impl SubagentHandle {
     pub async fn spawn(
@@ -193,27 +190,6 @@ impl SubagentHandle {
             .send(Request::Spawn(request, Box::new(context), tx))
             .map_err(|_| closed())?;
         rx.await.map_err(|_| closed())?
-    }
-    /// Delivers `message` to Subagent `id` and answers at once: it steered a running loop, started
-    /// the next Assignment, is held for one (a `MessageSettled` event follows) or is refused.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no caller until the subagent tool messages a Subagent"
-        )
-    )]
-    pub async fn deliver(&self, id: Uuid, message: Message) -> Delivery {
-        let (tx, rx) = oneshot::channel();
-        let gone = || {
-            Delivery::Refused(crate::agent::types::event::Rejection::DeliveryFailed(
-                closed().to_string(),
-            ))
-        };
-        if self.tx.send(Request::Deliver(id, message, tx)).is_err() {
-            return gone();
-        }
-        rx.await.unwrap_or_else(|_| gone())
     }
     /// Tells the coordinator that main's log now holds Subagent `id`'s last result, or that it
     /// could not. Never waits: main's loop sends this itself.
@@ -302,7 +278,10 @@ impl SubagentCoordinator {
         (
             Self {
                 delegating_session_id,
-                handle: SubagentHandle { tx },
+                handle: SubagentHandle {
+                    tx,
+                    waiting: Waiting::default(),
+                },
                 task: Some(task),
                 #[cfg(test)]
                 flushers,

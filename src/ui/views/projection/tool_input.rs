@@ -23,23 +23,23 @@ impl ToolHeader {
             (ToolKind::Read | ToolKind::Write | ToolKind::Edit, name) => {
                 (name.to_string(), field("path"))
             }
+            // The tool as saved logs name it before `subagent` replaced `spawn_agent`/`stop_agent`.
             (ToolKind::Other, "spawn_agent") => (
-                // `general` (the tool's serde default) applies only to a
-                // parsed call that carries the required `description` and
-                // `prompt`. Streaming, truncated or `{}` overflow-sentinel
-                // input is not a real call (`{}` can never validate, so it
-                // is unambiguous) and keeps the tool name. A present-but-
-                // blank `agent` fails validation and also keeps it.
-                match input.get("agent") {
-                    None if input.get("description").is_some() && input.get("prompt").is_some() => {
-                        "general".into()
-                    }
-                    None => "spawn_agent".into(),
-                    Some(_) => field("agent").unwrap_or_else(|| "spawn_agent".into()),
-                },
+                start_title(&input, &field, "spawn_agent"),
                 field("description"),
             ),
             (ToolKind::Other, "stop_agent") => ("stop_agent".into(), field("agent_id")),
+            (ToolKind::Other, "subagent") => match input.get("action").and_then(|v| v.as_str()) {
+                Some("start") => (
+                    start_title(&input, &field, "subagent"),
+                    field("description"),
+                ),
+                Some(action @ ("message" | "stop")) => (
+                    "subagent".into(),
+                    field("agent_id").map(|id| format!("{action} {id}")),
+                ),
+                _ => ("subagent".into(), None),
+            },
             _ => return None,
         };
         Some(Self {
@@ -58,6 +58,26 @@ impl ToolHeader {
                 .first()
                 .and_then(|question| one_line(&question.question)),
         }
+    }
+}
+
+/// The title of a call that starts a Subagent: the agent it names.
+///
+/// `general` (the tool's serde default) applies only to a parsed call that carries the required
+/// `description` and `prompt`. Streaming, truncated or `{}` overflow-sentinel input is not a real
+/// call (`{}` can never validate, so it is unambiguous) and keeps `fallback`, the tool name. A
+/// present-but-blank `agent` fails validation and also keeps it.
+fn start_title(
+    input: &serde_json::Value,
+    field: &impl Fn(&str) -> Option<String>,
+    fallback: &str,
+) -> String {
+    match input.get("agent") {
+        None if input.get("description").is_some() && input.get("prompt").is_some() => {
+            "general".into()
+        }
+        None => fallback.into(),
+        Some(_) => field("agent").unwrap_or_else(|| fallback.into()),
     }
 }
 

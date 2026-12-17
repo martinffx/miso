@@ -21,7 +21,7 @@ feature request erodes that.
 - **Borrow selectively.** Good ideas from other harnesses are welcome when they pass
   the rules in this ADR; they are adapted, not imported wholesale.
 - **Minimal built-in tools.** The set is `read`, `write`, `edit`, `shell`, `skill`,
-  `todo`, `question` (plus `spawn_agent` and `stop_agent` for the root). A new tool
+  `todo`, `question` (plus `subagent` for the root). A new tool
   must be essential and impossible to express as a skill or a subagent.
 - **Extend through four routes only:** subagents, skills, system prompts (Modes and
   `AGENTS.md`), and MCP servers once supported. MCP tools register through the

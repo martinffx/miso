@@ -1,10 +1,14 @@
 //! Delivering a message to a Subagent. `deliver` answers at once: the message steered a running
 //! loop, started a new Assignment, is held for one, or is refused. A held message settles later
 //! through a `ChildEvent::MessageSettled`, so a caller that is main's own loop never waits on a
-//! confirmation it sends itself.
+//! confirmation it sends itself. A caller that is a tool call in its own task uses
+//! `deliver_waiting`, and main's loop hands it the settlement.
 
 use super::state::{ActiveChild, ChildHandoff, HandedBack, Settled, SubagentState};
-use super::{ChildEvent, CoordinatorConfig, LaunchContext, Reply, StopStatus};
+use super::{
+    ChildEvent, CoordinatorConfig, LaunchContext, Reply, Request, StopStatus, SubagentHandle,
+    closed,
+};
 use crate::agent::definitions::ChildSettings;
 use crate::agent::live_session::SharedReplies;
 use crate::agent::protocol::AgentError;
@@ -13,8 +17,8 @@ use crate::agent::types::Session;
 use crate::agent::types::event::Rejection;
 use crate::session_store::SessionStore;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -31,6 +35,15 @@ pub(crate) enum Delivery {
     Refused(Rejection),
 }
 
+/// How a message was taken, once it is no longer held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Received {
+    /// A running loop took it into its current Assignment.
+    Steered,
+    /// An idle Subagent opened its next Assignment on it.
+    Started,
+}
+
 /// What main did with a finished Subagent's result. Main says so only after its own log holds
 /// the result, so no Assignment opens before the previous one is recorded there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +56,69 @@ pub(crate) enum Confirmation {
 
 /// How a held message ended: `Ok` when a new Assignment opened on it.
 pub(crate) type Settlement = Result<(), Rejection>;
+
+/// Calls of `deliver_waiting` still waiting for a held message, by Subagent and message.
+pub(super) type Waiting = Arc<Mutex<HashMap<(Uuid, RequestId), oneshot::Sender<Settlement>>>>;
+
+impl SubagentHandle {
+    /// Delivers `message` to Subagent `id` and answers at once: it steered a running loop, started
+    /// the next Assignment, is held for one (a `MessageSettled` event follows) or is refused.
+    pub async fn deliver(&self, id: Uuid, message: Message) -> Delivery {
+        let (tx, rx) = oneshot::channel();
+        let gone = || Delivery::Refused(Rejection::DeliveryFailed(closed().to_string()));
+        if self.tx.send(Request::Deliver(id, message, tx)).is_err() {
+            return gone();
+        }
+        rx.await.unwrap_or_else(|_| gone())
+    }
+
+    /// Like `deliver`, but a held message is waited for, so the answer is never `Held`. The wait
+    /// ends when main's loop hands over the settlement (`message_settled`) or when this future is
+    /// dropped, which forgets the wait.
+    pub async fn deliver_waiting(&self, id: Uuid, message: Message) -> Result<Received, Rejection> {
+        let key = (id, message.id);
+        let (settle, settled) = oneshot::channel();
+        self.waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, settle);
+        let _forget = Forget(&self.waiting, key);
+        match self.deliver(id, message).await {
+            Delivery::Steered => Ok(Received::Steered),
+            Delivery::Started => Ok(Received::Started),
+            Delivery::Refused(reason) => Err(reason),
+            Delivery::Held => match settled.await {
+                Ok(settlement) => settlement.map(|()| Received::Started),
+                Err(_) => Err(Rejection::DeliveryFailed(closed().to_string())),
+            },
+        }
+    }
+
+    /// Hands what became of a held message to the call waiting for it, if one waits. Main's loop
+    /// calls this for each `MessageSettled` event it takes.
+    pub fn message_settled(&self, child: Uuid, message_id: RequestId, outcome: Settlement) {
+        let waiter = self
+            .waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(child, message_id));
+        if let Some(waiter) = waiter {
+            let _ = waiter.send(outcome);
+        }
+    }
+}
+
+/// Removes a wait when its call ends, settled or not, so a cancelled call leaves none behind.
+struct Forget<'a>(&'a Waiting, (Uuid, RequestId));
+
+impl Drop for Forget<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.1);
+    }
+}
 
 /// Who learns how a restart went.
 pub(super) enum Awaiting {

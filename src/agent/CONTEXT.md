@@ -17,7 +17,7 @@ One piece of a Subagent's work, opened by a start, or by a message or User Shell
 _Avoid_: Task, run, job.
 
 **Message Delivery**:
-How a message reaches a Subagent, answered at once as steered (a running Subagent's open Assignment took it), started (an idle Subagent opened its next Assignment on it), held or refused with a reason. A message is plain text, never read as a command. A refusal names its cause: the Subagent is unknown, the limit is reached, or its Agent Definition is missing.
+How a message reaches a Subagent, answered at once as steered (a running Subagent's open Assignment took it), started (an idle Subagent opened its next Assignment on it), held or refused with a reason. A message is plain text, never read as a command. The `subagent` tool reports steered or started, and waits for a held message to settle first. A refusal names its cause: the Subagent is unknown, the limit is reached, or its Agent Definition is missing.
 _Avoid_: send, post, forward.
 
 **Held Message**:

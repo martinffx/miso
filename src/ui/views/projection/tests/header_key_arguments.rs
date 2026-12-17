@@ -88,6 +88,40 @@ fn stop_agent_header_shows_the_agent_id() {
     );
 }
 
+// Saved calls under the old names keep rendering as above; the tests that follow are for the
+// `subagent` tool that replaced them.
+
+#[test]
+fn subagent_start_header_names_the_agent_and_description() {
+    let input = serde_json::json!({"action": "start", "agent": "explore", "description": "Scout diff", "prompt": "p"});
+    assert_eq!(header("subagent", input), "⏺ explore(Scout diff)");
+    let input = serde_json::json!({"action": "start", "description": "Scout diff", "prompt": "p"});
+    assert_eq!(header("subagent", input), "⏺ general(Scout diff)");
+}
+
+#[test]
+fn subagent_message_and_stop_headers_show_the_action_and_the_agent_id() {
+    let id = "0b9f6b7e-3c1a-4d5e-8f10-2a3b4c5d6e7f";
+    let message = serde_json::json!({"action": "message", "agent_id": id, "prompt": "p"});
+    assert_eq!(
+        header("subagent", message),
+        format!("⏺ subagent(message {id})")
+    );
+    let stop = serde_json::json!({"action": "stop", "agent_id": id});
+    assert_eq!(header("subagent", stop), format!("⏺ subagent(stop {id})"));
+}
+
+#[test]
+fn subagent_header_keeps_the_tool_name_for_unparsed_or_blank_input() {
+    for input in ["", r#"{"action": "sta"#, r#"{"action": "start""#, "{}"] {
+        let line = &header_lines("subagent", input)[0];
+        assert!(line.starts_with("⏺ subagent"), "{input:?}: {line}");
+    }
+    let blank =
+        serde_json::json!({"action": "start", "agent": " ", "description": "d", "prompt": "p"});
+    assert_eq!(header("subagent", blank), "⏺ subagent(d)");
+}
+
 #[test]
 fn answered_question_header_shows_the_first_question() {
     let input = serde_json::json!({"questions": [

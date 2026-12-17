@@ -73,11 +73,12 @@ impl Provider for Tagged {
                 ProviderEvent::ToolCallStarted {
                     item_id: "item".into(),
                     call_id: "call".into(),
-                    name: "spawn_agent".into(),
+                    name: "subagent".into(),
                 },
                 ProviderEvent::ToolCallArgumentsDone {
                     item_id: "item".into(),
-                    arguments: r#"{"description":"inspection","prompt":"inspect"}"#.into(),
+                    arguments:
+                        r#"{"action":"start","description":"inspection","prompt":"inspect"}"#.into(),
                 },
                 ProviderEvent::Done {
                     stop_reason: StopReason::EndTurn,
