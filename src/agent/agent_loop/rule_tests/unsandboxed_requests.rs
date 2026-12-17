@@ -82,7 +82,7 @@ async fn a_default_rule_does_not_clear_an_unsandboxed_request() {
     assert!(
         session.awaiting_approvals()[0]
             .approval()
-            .and_then(|approval| approval.shell.as_ref())
+            .and_then(|approval| approval.subject.shell())
             .is_some_and(ShellApproval::user_only)
     );
 }

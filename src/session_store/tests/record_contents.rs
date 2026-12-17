@@ -148,7 +148,7 @@ fn malformed_tool_facts_are_rejected_before_recovery_rewrites_records() {
     .unwrap();
     let mut request = GateRequest::new(json!({}));
     request.approval = Some(ApprovalRequest {
-        shell: None,
+        subject: crate::tool::ApprovalSubject::Other,
         title: "approve".into(),
         details: json!({}),
     });

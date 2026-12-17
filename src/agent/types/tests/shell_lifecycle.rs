@@ -32,7 +32,7 @@ fn approving_a_shell_call_creates_a_durable_approved_state() {
             crate::tool::GateRequest {
                 arguments: serde_json::from_str(&input).unwrap(),
                 approval: Some(crate::tool::ApprovalRequest {
-                    shell: None,
+                    subject: crate::tool::ApprovalSubject::Other,
                     title: "Run shell command".into(),
                     details: serde_json::json!({}),
                 }),
@@ -77,7 +77,7 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
                 crate::tool::GateRequest {
                     arguments: serde_json::from_str(&input).unwrap(),
                     approval: Some(crate::tool::ApprovalRequest {
-                        shell: None,
+                        subject: crate::tool::ApprovalSubject::Other,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
                     }),
@@ -174,7 +174,7 @@ fn interrupting_shell_items_settles_each_open_shell_state() {
                 crate::tool::GateRequest {
                     arguments: serde_json::from_str(&input).unwrap(),
                     approval: Some(crate::tool::ApprovalRequest {
-                        shell: None,
+                        subject: crate::tool::ApprovalSubject::Other,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
                     }),

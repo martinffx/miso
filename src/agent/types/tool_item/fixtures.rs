@@ -26,7 +26,7 @@ impl ToolItemLifecycle {
             ToolGate::new(
                 serde_json::json!({}),
                 crate::tool::ApprovalRequest {
-                    shell: None,
+                    subject: crate::tool::ApprovalSubject::Other,
                     title: "approve".into(),
                     details: serde_json::json!({}),
                 },

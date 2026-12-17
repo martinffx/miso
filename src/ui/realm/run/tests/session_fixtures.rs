@@ -14,7 +14,10 @@ pub(super) fn awaiting_item(
             ToolItemStatus::AwaitingApproval,
             serde_json::json!({}),
             crate::tool::ApprovalRequest {
-                shell,
+                subject: shell.map_or(
+                    crate::tool::ApprovalSubject::Other,
+                    crate::tool::ApprovalSubject::Shell,
+                ),
                 title: title.into(),
                 details,
             },

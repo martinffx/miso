@@ -47,8 +47,8 @@ fn choices(call: &ApprovalCall) -> Vec<Choice> {
     // An Unsandboxed Request is the user's alone to approve, once: it never offers a rule.
     let offers_rules = call
         .request
-        .shell
-        .as_ref()
+        .subject
+        .shell()
         .is_some_and(|shell| !shell.user_only() && !shell.offer.is_empty());
     let mut choices = vec![Choice::RunOnce];
     if offers_rules {
@@ -60,8 +60,8 @@ fn choices(call: &ApprovalCall) -> Vec<Choice> {
 
 fn command(call: &ApprovalCall) -> Option<&str> {
     call.request
-        .shell
-        .as_ref()
+        .subject
+        .shell()
         .map(|shell| shell.command.as_str())
 }
 
@@ -232,8 +232,8 @@ impl PermissionPrompt {
     /// The model's reason for an Unsandboxed Request, if this call is one.
     fn unsandboxed_reason(call: &ApprovalCall) -> Option<&str> {
         call.request
-            .shell
-            .as_ref()
+            .subject
+            .shell()
             .and_then(|shell| shell.justification.as_deref())
             .map(|justification| justification.as_str())
     }
@@ -241,8 +241,9 @@ impl PermissionPrompt {
     /// The rules "Run and always allow" stores, shown beside that option.
     fn offered_rules(call: &ApprovalCall) -> Vec<String> {
         call.request
-            .shell
-            .iter()
+            .subject
+            .shell()
+            .into_iter()
             .flat_map(|shell| shell.offer.iter())
             .map(|rule| sanitize_terminal_text(&rule.to_string()))
             .collect()

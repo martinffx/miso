@@ -27,7 +27,7 @@ fn shell_call(command: &str, offer: &[&str]) -> ApprovalCall {
                 "workspace_root": "/work",
                 "shell": "/bin/sh",
             }),
-            shell: Some(ShellApproval {
+            subject: crate::tool::ApprovalSubject::Shell(ShellApproval {
                 command: command.to_owned(),
                 offer: offer.iter().map(|text| rule(text)).collect(),
                 justification: None,
@@ -443,7 +443,7 @@ fn model_text_is_sanitized_in_the_rendered_tab() {
     assert!(!shows(&screen, "[31m"), "{screen:#?}");
 
     let mut other = shell_call("x", &[]);
-    other.request.shell = None;
+    other.request.subject = crate::tool::ApprovalSubject::Other;
     other.request.details = serde_json::json!({"path": "a\u{1b}[2Jb"});
     other.request.title = "Write\u{1b}[2J file".into();
     let screen = draw(&mut waiting(&[other]).prompt, 80, 30);
@@ -694,7 +694,7 @@ fn the_body_shows_the_calls_timeout_workspace_and_shell_but_no_startup_warning()
 
 fn unsandboxed_call(command: &str, reason: &str) -> ApprovalCall {
     let mut call = shell_call(command, &[]);
-    let shell = call.request.shell.as_mut().unwrap();
+    let shell = call.request.subject.shell_mut().unwrap();
     shell.justification = Some(Box::new(reason.to_owned().try_into().unwrap()));
     call.request.title = "Run unsandboxed".into();
     call
@@ -716,7 +716,7 @@ fn an_unsandboxed_request_shows_the_reason_above_the_command_and_never_offers_al
 #[test]
 fn an_unsandboxed_request_offers_only_run_and_deny_even_when_rules_are_offered() {
     let mut call = unsandboxed_call("cat Cargo.toml", "needs the network");
-    call.request.shell.as_mut().unwrap().offer = vec![rule("cat *")];
+    call.request.subject.shell_mut().unwrap().offer = vec![rule("cat *")];
     let mut waiting = waiting(&[call]);
     let screen = draw(&mut waiting.prompt, 80, 30);
     assert!(shows(&screen, "2. Deny"), "{screen:#?}");

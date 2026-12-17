@@ -18,7 +18,7 @@ fn shell_approval(command: &str, shell: &str, workspace_root: &str) -> ApprovalR
             "workspace_root": workspace_root,
             "timeout_ms": 30_000,
         }),
-        shell: Some(ShellApproval {
+        subject: crate::tool::ApprovalSubject::Shell(ShellApproval {
             command: command.into(),
             offer: Vec::new(),
             justification: None,
@@ -292,7 +292,7 @@ fn from_session_prefers_canonical_shell_command_and_falls_back_to_details() {
                 "shell": "/bin/sh",
                 "workspace_root": "/tmp/ws",
             }),
-            shell: None,
+            subject: crate::tool::ApprovalSubject::Other,
         },
     );
     let canonical = ToolItem::fixture_gated(
@@ -307,7 +307,7 @@ fn from_session_prefers_canonical_shell_command_and_falls_back_to_details() {
                 "shell": "/bin/zsh",
                 "workspace_root": "/repo",
             }),
-            shell: Some(ShellApproval {
+            subject: crate::tool::ApprovalSubject::Shell(ShellApproval {
                 command: "canonical_cmd".into(),
                 offer: Vec::new(),
                 justification: None,
@@ -340,6 +340,41 @@ fn from_session_prefers_canonical_shell_command_and_falls_back_to_details() {
 
     let canonical_req = ReviewRequest::from_session(&session, canonical_id).unwrap();
     assert_eq!(canonical_req.command, "canonical_cmd");
+}
+
+#[test]
+fn an_mcp_call_is_not_reviewed_as_a_command() {
+    let now = Utc::now();
+    let call = ToolItem::fixture_gated(
+        "mcp__docs__search",
+        r#"{"q":"rust"}"#,
+        ToolItemStatus::AwaitingApproval,
+        json!({ "q": "rust" }),
+        ApprovalRequest {
+            title: "docs/search".into(),
+            details: json!({}),
+            subject: crate::tool::ApprovalSubject::Mcp(Box::new(crate::tool::McpApproval {
+                server: "docs".to_owned().try_into().unwrap(),
+                tool: "search".into(),
+                arguments: json!({ "q": "rust" }),
+            })),
+        },
+    );
+    let id = call.id();
+    let session = Session::with_turns_for_test(vec![
+        Turn::User(UserTurn::for_test(
+            Uuid::new_v4(),
+            now,
+            &["Look it up"],
+            UserTurnStatus::Submitting,
+        )),
+        Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::AwaitingToolResponse,
+            now,
+            vec![Item::Tool(call)],
+        )),
+    ]);
+    assert_eq!(ReviewRequest::from_session(&session, id), None);
 }
 
 #[test]

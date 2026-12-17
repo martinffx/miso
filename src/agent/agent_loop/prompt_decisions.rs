@@ -131,7 +131,7 @@ pub(super) fn recheck(live: &mut LiveSession, rules: &LoopRules) -> Option<Appli
         .into_iter()
         .filter(|tool| {
             tool.approval()
-                .and_then(|approval| approval.shell.as_ref())
+                .and_then(|approval| approval.subject.shell())
                 .is_some_and(|shell| {
                     !shell.user_only() && reader.evaluate(&shell.command) == Verdict::Permitted
                 })
@@ -197,7 +197,7 @@ pub(super) fn decide_with(
                     .session()
                     .provider_tool_item(tool_item_id)
                     .and_then(|tool| tool.approval())
-                    .and_then(|approval| approval.shell.as_ref())
+                    .and_then(|approval| approval.subject.shell())
                     .map(|shell| shell.offer.clone())
                     .unwrap_or_default();
                 let stored = if matches!(draft.session().kind(), SessionKind::Root { .. }) {

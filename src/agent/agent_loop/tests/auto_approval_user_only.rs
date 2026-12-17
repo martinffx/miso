@@ -13,7 +13,7 @@ use serde_json::json;
 
 fn unsandboxed_request(command: &str) -> ApprovalRequest {
     let mut request = gated_shell_request(command);
-    let shell = request.shell.as_mut().unwrap();
+    let shell = request.subject.shell_mut().unwrap();
     shell.offer.clear();
     shell.justification = Some(Box::new("needs the network".to_owned().try_into().unwrap()));
     request

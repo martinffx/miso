@@ -181,6 +181,10 @@ _Avoid_: Bash command, bang command, user-approved shell call.
 Optional text the user attaches to an approval decision: trimmed, non-empty and within the user input limit (32,000 characters), parsed once at the UI boundary. The model reads it as `denied by user: <note>` when the call is denied, or as `User note: <note>` after the output of an approved call.
 _Avoid_: Comment, reason, feedback.
 
+**Approval Subject**:
+The one kind of call an approval is for: a Shell Call (its command and the rules it offers), an MCP call (its server, tool and arguments) or any other call (drawn from its title and details). A request has exactly one.
+_Avoid_: Approval kind, approval type.
+
 **Approver**:
 Who approved a gated call: a Permission Rule (`Auto`, which cleared a call that was already waiting), the decision model (`Model`, with no note), or the user (`Manual`, with an optional Approval Note). An Unsandboxed Request is approved only by the user. It travels with the call from `Approved` through `Running` into its Clearance.
 _Avoid_: Decision maker, actor.

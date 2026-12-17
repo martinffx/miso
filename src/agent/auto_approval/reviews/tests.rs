@@ -32,7 +32,7 @@ fn shell_approval(command: &str) -> ApprovalRequest {
             "workspace_root": "/repo",
             "timeout_ms": 30_000,
         }),
-        shell: Some(ShellApproval {
+        subject: crate::tool::ApprovalSubject::Shell(ShellApproval {
             command: command.into(),
             offer: Vec::new(),
             justification: None,

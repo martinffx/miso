@@ -24,7 +24,6 @@ use crate::config::{ConfigState, ModelId, ProviderId, SavedDefaults};
 use crate::identity::Same;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
-
 /// Resolves initial `(auto_approval, error)` for a fresh root Session from `saved` and a
 /// credential-status lookup for the configured `decision_model` provider.
 fn resolve_initial_auto_approval(
@@ -245,7 +244,8 @@ pub(super) fn sync_top<P: Provider + Send + Sync + 'static>(
 }
 
 /// Starts a review of each waiting `Manual` call, except an Unsandboxed Request: the Decision
-/// Model never rules on one, so it stays `Manual` for the user.
+/// Model never rules on one, so it stays `Manual` for the user. An MCP call stays `Manual` too
+/// until its review exists.
 fn begin_reviews(live: &mut LiveSession) {
     let ids: Vec<ItemId> = live
         .session()
