@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 /// and ratatui then cuts it off at the edge, hiding its tail from a prompt that counts the row as
 /// read. A grapheme wider than a whole row is never drawn by ratatui, so it is shown as escapes
 /// instead. Spaces at a break stay on the row end and are not measured.
-pub(super) fn wrap_to_width(line: &str, width: usize) -> Vec<String> {
+pub(in crate::ui::realm::components) fn wrap_to_width(line: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     wrap_words(line, width)
         .into_iter()

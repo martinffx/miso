@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::prompt::{
     BodyLine, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState, body_text_width,
+    wrap_to_width,
 };
 use crate::agent::mcp_permissions::McpRule;
 use crate::agent::protocol::Decision;
@@ -21,7 +22,7 @@ use crate::ui::store::agent::{ApprovalCall, ItemState, Owner};
 use crate::ui::store::agent::{prompt_head, session_label, sessions_waiting};
 use crate::ui::store::ui::{active_theme, keymap};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::text::{sanitize_terminal_text, wrap_words};
+use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -77,6 +78,19 @@ fn command(call: &ApprovalCall) -> Option<&str> {
 /// cannot draw a line that looks like another field.
 fn one_line(text: &str) -> String {
     sanitize_terminal_text(text).replace('\n', "\\n")
+}
+
+/// The most characters of a tool name the prompt shows. The server chooses the name, so a long
+/// one must not become pages of required reading.
+const TOOL_NAME_CHARS: usize = 128;
+
+/// A tool name on one line, cut with an ellipsis past [`TOOL_NAME_CHARS`].
+fn shown_tool(tool: &str) -> String {
+    let line = one_line(tool);
+    match line.char_indices().nth(TOOL_NAME_CHARS) {
+        Some((cut, _)) => format!("{}…", &line[..cut]),
+        None => line,
+    }
 }
 
 /// The pretty JSON of a call's arguments, cleaned, as logical lines. JSON escapes a newline or a
@@ -384,7 +398,7 @@ impl PermissionPrompt {
         required_lines: &mut usize,
     ) {
         lines.push(BodyLine::strong(format!("Server: {}", mcp.server)));
-        lines.push(BodyLine::strong(format!("Tool: {}", one_line(&mcp.tool))));
+        lines.push(BodyLine::strong(format!("Tool: {}", shown_tool(&mcp.tool))));
         lines.push(BodyLine::muted("Arguments:"));
         *required_lines += 3;
         let all = self.arguments.get(&id).map_or(&[][..], Vec::as_slice);
@@ -416,14 +430,14 @@ impl PermissionPrompt {
         }
     }
 
-    /// The argument lines of call `id` as drawn at the measured width.
+    /// The argument lines of call `id` as the panel draws them at the measured width.
     fn argument_rows(&self, id: ItemId) -> Vec<String> {
         let width = body_text_width(self.width);
         self.arguments
             .get(&id)
             .into_iter()
             .flatten()
-            .flat_map(|line| wrap_words(line, width))
+            .flat_map(|line| wrap_to_width(line, width))
             .collect()
     }
 

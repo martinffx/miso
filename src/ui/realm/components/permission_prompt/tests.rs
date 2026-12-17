@@ -920,3 +920,51 @@ fn text_from_the_server_and_the_model_is_cleaned_and_stays_on_its_line() {
     );
     assert!(!shows(&screen, "│ Tool: other"), "{screen:#?}");
 }
+
+#[test]
+fn arguments_of_wide_emoji_fold_at_12_drawn_rows_and_count_the_rest() {
+    let call = mcp_call(
+        "docs",
+        "search",
+        serde_json::json!({"text": "\u{2764}\u{FE0F}".repeat(300)}),
+    );
+    let mut waiting = waiting_undrawn(&[call]);
+    let prompt = &mut waiting.prompt;
+    let rows_between = |screen: &[String], end: &str| {
+        let start = screen.iter().position(|row| row.contains("Arguments:"));
+        let stop = screen.iter().position(|row| row.contains(end));
+        stop.unwrap() - start.unwrap() - 1
+    };
+
+    draw(prompt, 40, 80);
+    tap(prompt, Key::Char('v'));
+    let unfolded = draw(prompt, 40, 80);
+    let total = rows_between(&unfolded, "showing all rows");
+    tap(prompt, Key::Char('v'));
+    let folded = draw(prompt, 40, 80);
+    assert_eq!(rows_between(&folded, "more rows"), 12, "{folded:#?}");
+    assert!(
+        shows(&folded, &format!("{} more rows", total - 12)),
+        "{folded:#?}"
+    );
+}
+
+#[test]
+fn an_overlong_tool_name_is_cut_with_an_ellipsis_and_needs_no_scrolling() {
+    let call = mcp_call("docs", &"t".repeat(5000), serde_json::json!({}));
+    let screen = draw(&mut waiting(&[call]).prompt, 40, 40);
+    assert!(shows(&screen, "tt…"), "{screen:#?}");
+    assert!(shows(&screen, "2. Deny"), "{screen:#?}");
+    let tool_rows = screen.iter().filter(|row| row.contains("ttttt")).count();
+    assert!(tool_rows <= 5, "{tool_rows} rows: {screen:#?}");
+}
+
+#[test]
+fn a_tool_name_of_128_characters_shows_in_full() {
+    let name = "t".repeat(128);
+    let call = mcp_call("docs", &name, serde_json::json!({}));
+    let screen = draw(&mut waiting(&[call]).prompt, 200, 40);
+    assert!(shows(&screen, &format!("Tool: {name}")), "{screen:#?}");
+    let tool_row = screen.iter().find(|row| row.contains("Tool: ")).unwrap();
+    assert!(!tool_row.contains('…'), "{screen:#?}");
+}

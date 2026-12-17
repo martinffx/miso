@@ -1256,8 +1256,9 @@ Miso starts without its tools and shows one row above the Composer, such as
 `MCP github: did not finish starting in time`. While servers connect the row reads
 `Connecting to MCP servers…`, and a prompt you send waits and runs afterwards. At most five rows show,
 the last saying how many more there were. A rejected tool, such as one whose schema Providers would
-refuse, is a row too. Reasons never quote what you wrote, so a header or a variable's value does not
-reach the screen or the log.
+refuse, is a row too. Reasons may name a server, variable, key or `tools` entry you wrote, but
+never quote a configured value, so a header or a variable's value does not reach the screen or the
+log.
 
 If a server dies later, its calls fail with `mcp_unavailable` and tell the model to start a new
 Session.
