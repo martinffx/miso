@@ -2,13 +2,14 @@
 //! through `read_log`, never taking a writer's lock. A v4/v5 `<id>.json` with no log beside it is
 //! still found and read as a record; opening it for writing imports it (`SessionLog::open_writer`).
 
-use super::log::{LogError, LogLine, latest_origin, probe_log, read_log, replay};
+use super::log::{ListingProbe, LogError, LogLine, latest_origin, probe_log, read_log, replay};
 use super::{
-    SessionStore, SessionStoreError, StoredSession, check_persistable, parse_record,
-    repair_private_directory, repair_private_file,
+    FormatProbe, RawV5Record, SessionFormat, SessionStore, SessionStoreError, StoredSession,
+    check_persistable, into_record, parse_record, repair_private_directory, repair_private_file,
 };
-use crate::agent::types::SessionKind;
 use crate::agent::types::event::{ApplyError, SessionEvent};
+use crate::agent::types::{SessionKind, Turn};
+use crate::project::SessionOrigin;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -63,8 +64,16 @@ fn record_from_lines(lines: &[LogLine]) -> Result<Option<StoredSession>, Session
     )))
 }
 
+/// Called with a symlink the scan refuses (never followed or repaired) and the error that says
+/// so: it returns that error to fail the scan, or `Ok` to go on without the file.
+type Refused<'a> = &'a dyn Fn(&Path, SessionStoreError) -> Result<(), SessionStoreError>;
+
 /// The files of `dir` with extension `ext` named by a Session id; none when `dir` is missing.
-fn session_files(dir: &Path, ext: &str) -> Result<Vec<(Uuid, PathBuf)>, SessionStoreError> {
+fn session_files(
+    dir: &Path,
+    ext: &str,
+    refused: Refused,
+) -> Result<Vec<(Uuid, PathBuf)>, SessionStoreError> {
     match fs::symlink_metadata(dir) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
@@ -79,9 +88,10 @@ fn session_files(dir: &Path, ext: &str) -> Result<Vec<(Uuid, PathBuf)>, SessionS
             continue;
         }
         let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
-            // Refused with an error, never followed or repaired.
-            repair_private_file(&path)?;
+        if file_type.is_symlink()
+            && let Err(error) = repair_private_file(&path)
+        {
+            refused(&path, error.into())?;
         }
         if !file_type.is_file() {
             continue;
@@ -99,14 +109,151 @@ fn session_files(dir: &Path, ext: &str) -> Result<Vec<(Uuid, PathBuf)>, SessionS
 
 /// The `.json` files of `dir` named by a Session id whose `.jsonl` beside them holds no complete
 /// commit (none, or one torn by a crash during import): v4/v5 records not imported yet.
-fn unimported_records(dir: &Path) -> Result<Vec<(Uuid, PathBuf)>, SessionStoreError> {
-    let mut files = session_files(dir, "json")?;
+fn unimported_records(
+    dir: &Path,
+    refused: Refused,
+) -> Result<Vec<(Uuid, PathBuf)>, SessionStoreError> {
+    let mut files = session_files(dir, "json", refused)?;
     files.retain(|(_, json)| match read_log(&json.with_extension("jsonl")) {
         Ok(lines) => lines.is_empty(),
         Err(LogError::Io(error)) => error.kind() == io::ErrorKind::NotFound,
         Err(_) => false,
     });
     Ok(files)
+}
+
+/// The root log at `path`, probed, if it is the Session `id`; a log that cannot be read is
+/// skipped with a warning.
+fn probe_root(path: &Path, id: Uuid) -> Option<ListingProbe> {
+    match probe_log(path) {
+        Ok(Some(probe)) if probe.id == id && matches!(probe.kind, SessionKind::Root { .. }) => {
+            Some(probe)
+        }
+        Ok(_) => None,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "skipping a session log that cannot be read");
+            None
+        }
+    }
+}
+
+/// A record not imported yet. `here` is the origin a v4 record takes; without one only a v5
+/// record is read, since a v4 record stores no Launch Directory.
+fn read_listed_record(
+    json: &Path,
+    id: Uuid,
+    here: Option<&SessionOrigin>,
+) -> Result<StoredSession, SessionStoreError> {
+    repair_private_file(json)?;
+    let contents = fs::read_to_string(json)?;
+    let record = match here {
+        Some(origin) => parse_record(&contents, origin)?,
+        None => {
+            let found = serde_json::from_str::<FormatProbe>(&contents)?.format;
+            match found.as_deref().and_then(SessionFormat::from_marker) {
+                Some(SessionFormat::V5) => {
+                    let raw: RawV5Record = serde_json::from_str(&contents)?;
+                    into_record(
+                        raw.origin,
+                        raw.branch,
+                        raw.created_at,
+                        raw.updated_at,
+                        raw.session,
+                    )?
+                }
+                Some(SessionFormat::V4) => {
+                    return Err(SessionStoreError::Validation(
+                        "a v4 record stores no launch directory".to_string(),
+                    ));
+                }
+                None => return Err(SessionStoreError::UnsupportedFormat { found }),
+            }
+        }
+    };
+    let record = record.ensure_id(id)?;
+    check_persistable(&record)?;
+    Ok(record)
+}
+
+/// Adds the root Sessions with a turn that one Project directory holds. `here` limits them to
+/// its Launch Directory and gives a v4 record its origin.
+fn list_project(
+    dir: &Path,
+    here: Option<&SessionOrigin>,
+    listed: &mut Vec<ListedSession>,
+) -> Result<(), SessionStoreError> {
+    let wanted = |origin: &SessionOrigin| {
+        here.is_none_or(|here| origin.launch_directory() == here.launch_directory())
+    };
+    let skip = |path: &Path, error: SessionStoreError| {
+        tracing::warn!(path = %path.display(), %error, "skipping a refused session file");
+        Ok(())
+    };
+    for (id, path) in session_files(dir, "jsonl", &skip)? {
+        if let Err(error) = repair_private_file(&path) {
+            tracing::warn!(path = %path.display(), %error, "skipping a session log that cannot be read");
+            continue;
+        }
+        if let Some(probe) = probe_root(&path, id)
+            && probe.has_turns
+            && wanted(&probe.origin)
+        {
+            listed.push(ListedSession {
+                id,
+                launch_directory: probe.origin.launch_directory().to_path_buf(),
+                title: probe.title,
+                updated_at: probe.last_at,
+            });
+        }
+    }
+    for (id, path) in unimported_records(dir, &skip)? {
+        match read_listed_record(&path, id, here) {
+            Ok(record)
+                if matches!(record.session.kind(), SessionKind::Root { .. })
+                    && !record.session.turns().is_empty()
+                    && wanted(&record.origin) =>
+            {
+                listed.push(ListedSession {
+                    id,
+                    launch_directory: record.origin.launch_directory().to_path_buf(),
+                    title: record
+                        .session
+                        .turns()
+                        .iter()
+                        .find_map(|turn| match &**turn {
+                            Turn::User(user) => Some(user.text()),
+                            _ => None,
+                        }),
+                    updated_at: record.updated_at,
+                })
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(
+                path = %path.display(), %error, "skipping a session record that cannot be listed"
+            ),
+        }
+    }
+    Ok(())
+}
+
+fn newest_first(mut listed: Vec<ListedSession>) -> Vec<ListedSession> {
+    listed.sort_by_key(|listed| std::cmp::Reverse(listed.updated_at));
+    listed
+}
+
+/// A root Session as a listing shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedSession {
+    pub id: Uuid,
+    pub launch_directory: PathBuf,
+    /// The raw text of the first User Turn.
+    pub title: Option<String>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// For a scan that fails on a refused file.
+fn refuse(_: &Path, error: SessionStoreError) -> Result<(), SessionStoreError> {
+    Err(error)
 }
 
 /// Where `latest` found a root: a log is read in full only if it is the best left.
@@ -221,25 +368,17 @@ impl SessionStore {
     pub fn latest(&self) -> Result<Option<StoredSession>, SessionStoreError> {
         let dir = self.project_dir();
         let mut candidates: Vec<(chrono::DateTime<chrono::Utc>, Candidate)> = Vec::new();
-        for (id, path) in session_files(&dir, "jsonl")? {
+        for (id, path) in session_files(&dir, "jsonl", &refuse)? {
             self.repair_for_read(&path, id)?;
-            let probe = match probe_log(&path) {
-                Ok(Some(probe)) => probe,
-                Ok(None) => continue,
-                Err(error) => {
-                    tracing::warn!(path = %path.display(), %error, "skipping a session log that cannot be read");
-                    continue;
-                }
+            let Some(probe) = probe_root(&path, id) else {
+                continue;
             };
-            if probe.id == id
-                && matches!(probe.kind, SessionKind::Root { .. })
-                && probe.origin.workspace_root() == self.origin.workspace_root()
-            {
+            if probe.origin.workspace_root() == self.origin.workspace_root() {
                 candidates.push((probe.last_at, Candidate::Log(id, path)));
             }
         }
         let mut unsupported = 0;
-        for (id, path) in unimported_records(&dir)? {
+        for (id, path) in unimported_records(&dir, &refuse)? {
             let record = match self.read_unimported(&path, id) {
                 Ok(record) => record,
                 Err(SessionStoreError::UnsupportedFormat { .. }) => {
@@ -278,6 +417,43 @@ impl SessionStore {
         }
     }
 
+    /// The root Sessions with a turn that were launched from this store's Launch Directory,
+    /// newest first. Only this Project is scanned; a v4 record, which stores no origin, takes this
+    /// store's, as `--continue` and resume give it.
+    pub fn list(&self) -> Result<Vec<ListedSession>, SessionStoreError> {
+        let mut listed = Vec::new();
+        list_project(&self.project_dir(), Some(&self.origin), &mut listed)?;
+        Ok(newest_first(listed))
+    }
+
+    /// Every Project's root Sessions with a turn under `store_root`, newest first. A v4 record is
+    /// left out, with a warning: without a directory asked about it has no Launch Directory.
+    pub fn list_all(store_root: &Path) -> Result<Vec<ListedSession>, SessionStoreError> {
+        let projects = match fs::read_dir(store_root.join("sessions")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            projects => projects?,
+        };
+        let mut listed = Vec::new();
+        for entry in projects {
+            let project = entry.and_then(|entry| {
+                let is_dir = entry.file_type()?.is_dir();
+                Ok(is_dir.then(|| entry.path()))
+            });
+            let dir = match project {
+                Ok(Some(dir)) => dir,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(%error, "skipping a project directory that cannot be read");
+                    continue;
+                }
+            };
+            if let Err(error) = list_project(&dir, None, &mut listed) {
+                tracing::warn!(path = %dir.display(), %error, "skipping a project directory that cannot be listed");
+            }
+        }
+        Ok(newest_first(listed))
+    }
+
     /// Child Sessions of one root, replayed in full. An unreadable log is skipped with a warning
     /// so one corrupt child cannot block resuming or continuing any root.
     pub fn children(
@@ -289,8 +465,8 @@ impl SessionStore {
             .join(delegating_session_id.to_string())
             .join("children");
         let mut children = Vec::new();
-        let mut files = session_files(&dir, "jsonl")?;
-        for (id, json) in unimported_records(&dir)? {
+        let mut files = session_files(&dir, "jsonl", &refuse)?;
+        for (id, json) in unimported_records(&dir, &refuse)? {
             // A torn log is in both lists; `read_at` falls back to the record for it.
             if !files.iter().any(|(logged, _)| *logged == id) {
                 files.push((id, json.with_extension("jsonl")));

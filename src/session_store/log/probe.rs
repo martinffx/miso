@@ -125,10 +125,8 @@ pub(in crate::session_store) struct ListingProbe {
     /// When the last complete commit's last line was written.
     pub(in crate::session_store) last_at: DateTime<Utc>,
     /// Whether the Session holds a turn once the log is replayed.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by the sessions listing"))]
     pub(in crate::session_store) has_turns: bool,
     /// The text of the Session's first User Turn.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by the sessions listing"))]
     pub(in crate::session_store) title: Option<String>,
 }
 
