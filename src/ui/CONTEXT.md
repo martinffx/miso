@@ -242,7 +242,7 @@ A transient surface, hosted by the Picker, that takes the Composer's place and o
 _Avoid_: Overlay.
 
 **Command Picker**:
-The Composer Picker that lists available Slash Commands. Enter on a built-in runs it at once and leaves the draft alone, in the Client for a pure-UI built-in and by submitting it otherwise; Enter on a Skill inserts `/name ` for arguments; an unmatched query is inserted as editable text. Backspace on an empty query dismisses it and restores the draft.
+The Composer Picker that lists available Slash Commands. Enter on a built-in runs it at once and leaves the draft alone, in the Client for a pure-UI built-in and by submitting it otherwise; Enter on a Skill inserts `/name ` for arguments; a typed query keeps the matching rows ranked by name: an exact name, then names that start with it, then the rest; an unmatched query is inserted as editable text. Backspace on an empty query dismisses it and restores the draft.
 _Avoid_: Persistent menu, transcript view.
 
 **Help Menu**:

@@ -100,7 +100,8 @@ impl PickerState {
         }
 
         let query = self.query.trim().to_ascii_lowercase();
-        self.items
+        let mut matches: Vec<&PickerItem> = self
+            .items
             .iter()
             .filter(|item| {
                 query.is_empty()
@@ -112,7 +113,12 @@ impl PickerState {
                         .as_ref()
                         .is_some_and(|(name, _)| name.to_ascii_lowercase().contains(&query))
             })
-            .collect()
+            .collect();
+        if !query.is_empty() {
+            // Stable: rows of one rank keep their order.
+            matches.sort_by_key(|item| name_rank(item, &query));
+        }
+        matches
     }
 
     pub fn append_query(&mut self, ch: char) {
@@ -160,6 +166,25 @@ impl PickerState {
     pub fn selected_item(&self) -> Option<&PickerItem> {
         self.visible_items().get(self.selected).copied()
     }
+}
+
+/// How well `query` (lowercase) names `item`: 0 exact, 1 prefix, 2 anything else. The name is the
+/// value or the label without its leading `/`, so commands, skills and models all rank.
+fn name_rank(item: &PickerItem, query: &str) -> u8 {
+    [item.value.as_str(), item.label.as_str()]
+        .into_iter()
+        .map(|name| {
+            let name = name.trim().trim_start_matches('/').to_ascii_lowercase();
+            if name == query {
+                0
+            } else if name.starts_with(query) {
+                1
+            } else {
+                2
+            }
+        })
+        .min()
+        .unwrap_or(2)
 }
 
 #[cfg(test)]

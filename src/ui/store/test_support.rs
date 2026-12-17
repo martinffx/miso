@@ -516,6 +516,14 @@ impl ActionReceiver {
         ));
     }
 
+    /// Has the Client asked the Daemon to shut down.
+    pub(crate) fn shutdown_asked(&self) -> bool {
+        self.wire
+            .sent()
+            .iter()
+            .any(|message| matches!(message.call, ClientCall::Shutdown(_)))
+    }
+
     /// The next request: its Request Id, target Session and Action.
     fn next_request(
         &mut self,
