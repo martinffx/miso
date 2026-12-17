@@ -108,38 +108,57 @@ impl PermissionRule {
 
 /// Why a set of rules was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ShellRulesError {
+pub enum RuleSetError {
     #[error("{count} permission rules, over the {MAX_SESSION_PERMISSION_RULES}-rule limit")]
     TooMany { count: usize },
 }
 
-/// A bounded, de-duplicated set of rules from one source, in first-seen order.
+/// A bounded, de-duplicated set of rules from one source, in first-seen order. Shell Permission
+/// Rules ([`ShellRules`]) and MCP Rules (`McpRules`) are both one.
 ///
 /// Programmatic construction (`try_from`) is strict. Deserializing a stored Session or Config is
 /// lenient: a rule that no longer parses, or one past the bound, is dropped with a warning rather
 /// than making the whole file unreadable.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(into = "Vec<PermissionRule>")]
-pub struct ShellRules(imbl::Vector<PermissionRule>);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleSet<R: Clone>(imbl::Vector<R>);
 
-impl<'de> Deserialize<'de> for ShellRules {
+/// The shell Permission Rules of one source.
+pub type ShellRules = RuleSet<PermissionRule>;
+
+impl<R: Clone> Default for RuleSet<R> {
+    fn default() -> Self {
+        Self(imbl::Vector::new())
+    }
+}
+
+impl<R: Clone + Serialize> Serialize for RuleSet<R> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter())
+    }
+}
+
+impl<'de, R> Deserialize<'de> for RuleSet<R>
+where
+    R: Clone + PartialEq + TryFrom<String>,
+    R::Error: std::fmt::Display,
+{
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Vec::<String>::deserialize(deserializer).map(Self::lenient)
     }
 }
 
-impl TryFrom<Vec<PermissionRule>> for ShellRules {
-    type Error = ShellRulesError;
+impl<R: Clone + PartialEq> TryFrom<Vec<R>> for RuleSet<R> {
+    type Error = RuleSetError;
 
-    fn try_from(rules: Vec<PermissionRule>) -> Result<Self, Self::Error> {
-        let mut unique: Vec<PermissionRule> = Vec::with_capacity(rules.len());
+    fn try_from(rules: Vec<R>) -> Result<Self, Self::Error> {
+        let mut unique: Vec<R> = Vec::with_capacity(rules.len());
         for rule in rules {
             if !unique.contains(&rule) {
                 unique.push(rule);
             }
         }
         if unique.len() > MAX_SESSION_PERMISSION_RULES {
-            return Err(ShellRulesError::TooMany {
+            return Err(RuleSetError::TooMany {
                 count: unique.len(),
             });
         }
@@ -147,21 +166,25 @@ impl TryFrom<Vec<PermissionRule>> for ShellRules {
     }
 }
 
-impl From<ShellRules> for Vec<PermissionRule> {
-    fn from(rules: ShellRules) -> Self {
+impl<R: Clone> From<RuleSet<R>> for Vec<R> {
+    fn from(rules: RuleSet<R>) -> Self {
         rules.0.into_iter().collect()
     }
 }
 
-impl ShellRules {
+impl<R: Clone + PartialEq> RuleSet<R> {
     /// The valid, distinct rules among `stored`, up to the bound. Everything else is dropped with
     /// a warning naming the rule, so a typo narrows permissions visibly in `miso.log` instead of
     /// stopping miso. Callers run after tracing starts (the app wiring, not config parsing).
-    pub(crate) fn lenient(stored: Vec<String>) -> Self {
-        let mut rules: Vec<PermissionRule> = Vec::new();
+    pub(crate) fn lenient(stored: Vec<String>) -> Self
+    where
+        R: TryFrom<String>,
+        R::Error: std::fmt::Display,
+    {
+        let mut rules: Vec<R> = Vec::new();
         for text in stored {
             let preview: String = text.chars().take(80).collect();
-            match PermissionRule::try_from(text) {
+            match R::try_from(text) {
                 Ok(rule) if rules.contains(&rule) => {}
                 Ok(_) if rules.len() == MAX_SESSION_PERMISSION_RULES => {
                     tracing::warn!(rule = %preview, "dropping a permission rule: over the {MAX_SESSION_PERMISSION_RULES}-rule limit");
@@ -175,9 +198,7 @@ impl ShellRules {
         Self(rules.into_iter().collect())
     }
 
-    pub(crate) fn iter(
-        &self,
-    ) -> imbl::vector::Iter<'_, PermissionRule, imbl::shared_ptr::DefaultSharedPtr> {
+    pub(crate) fn iter(&self) -> imbl::vector::Iter<'_, R, imbl::shared_ptr::DefaultSharedPtr> {
         self.0.iter()
     }
 
@@ -187,15 +208,15 @@ impl ShellRules {
 
     /// This set plus `rules`, skipping ones already present; refused if the result would exceed
     /// the bound.
-    pub(crate) fn with_added(&self, rules: &[PermissionRule]) -> Result<Self, ShellRulesError> {
-        let mut combined: Vec<PermissionRule> = self.0.iter().cloned().collect();
+    pub(crate) fn with_added(&self, rules: &[R]) -> Result<Self, RuleSetError> {
+        let mut combined: Vec<R> = self.0.iter().cloned().collect();
         combined.extend_from_slice(rules);
         Self::try_from(combined)
     }
 
     /// This set without exactly `rule`, or `None` if it was not present.
-    pub(crate) fn without(&self, rule: &PermissionRule) -> Option<Self> {
-        let remaining: Vec<PermissionRule> = self
+    pub(crate) fn without(&self, rule: &R) -> Option<Self> {
+        let remaining: Vec<R> = self
             .0
             .iter()
             .filter(|kept| *kept != rule)

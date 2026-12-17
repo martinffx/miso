@@ -247,8 +247,12 @@ The lexical check that a Shell Call naming a path outside the Workspace Root alw
 **Read-only Workspace**:
 An extra directory from `[permissions] read_roots` in the config. The `read` tool may open files there, and a Shell Call may name paths there only when every segment is a file-reading Default Permission. Nothing there can be written or run without a prompt (under Yolo Mode, without a refusal).
 
+**MCP Rule**:
+A `server/tool` or `server/*` pattern that lets a call to an MCP tool skip approval: the first names one tool of one server, the second every tool of it. A rule splits at the first slash, so a tool name may contain one. Like a Permission Rule it only reduces prompts and is not a security boundary, and rules from different sources combine by union.
+_Avoid_: Permission Rule (the shell glob), allowlist, wildcard rule.
+
 **Session Rules**:
-The Permission Rules stored on the root Session and read live by every Subagent of that Delegating Session. They are added by explicit "don't ask again" choices or `/permissions`, and the user can remove them; Config and Default Permissions are read-only. Only the root loop writes them, through Deciders that refuse a Delegated Session.
+The Permission Rules and MCP Rules stored on the root Session and read live by every Subagent of that Delegating Session. They are added by explicit "don't ask again" choices or `/permissions`, and the user can remove them; Config and Default Permissions are read-only. Only the root loop writes them, through Deciders that refuse a Delegated Session.
 _Avoid_: Remembered approvals, per-agent rules.
 
 **Tool Answer**:
