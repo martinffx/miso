@@ -44,7 +44,7 @@ As a Miso user, I want a repo's `.mcp.json` to work, so that a team can share it
 - Given a file that changed since the answer, whether approved or declined, then Miso asks again and starts none of its servers until then.
 - Given a root the user marked untrusted, or HOME or a parent of it, then its servers never start and Miso does not ask.
 - Given Yolo Mode or Auto Approval, then neither answers this question.
-- Given the `write` or `edit` tool, or a Sandboxed Shell Call, when it tries to change `.mcp.json`, then it is refused.
+- Given the model creates or changes `.mcp.json`, then the usual write, edit and Shell Call rules apply, and none of its servers start until the user approves the new version.
 
 ### US-3: Control calls (must)
 
@@ -98,7 +98,6 @@ A tool asks the execution gate for permission with a `GateRequest`. Its `Approva
 | Directory Trust | `TrustStanding` (`src/config/trust.rs`) | reuse | US-2: an untrusted or untrustable root blocks repo servers; its meaning does not change |
 | Approving a repo's servers | none; the Trust Prompt is the pattern | new | US-2 |
 | Saved answers per root | `[projects."<root>"]` in `miso.toml` (`src/config/{settings,edit}.rs`) | modify | US-2 |
-| Protected Paths | `ProtectedPaths` (`src/agent/tools/sandbox/policy.rs`), `WorkspaceResolver` | modify | US-2 |
 | Approval facts | `ApprovalRequest.shell` (`src/tool/context.rs`) | modify | US-3 |
 | Session Rules | `ShellRules`, `SessionPermissions` (`src/agent/shell_permissions.rs`) | modify | US-3, US-6 |
 | MCP rule matching | none; shell rules match words | new | US-3, US-6 |
@@ -141,7 +140,6 @@ Untrusted input is parsed in two places: server definitions in `src/config/mcp.r
 | `src/agent/agent_loop/rule_changes.rs` | Removing an MCP rule |
 | `src/agent/auto_approval.rs` | The review request and rubric cover an MCP call |
 | `src/agent/types/` | A root-only Session field for MCP rules, and the live server state |
-| `src/agent/tools/sandbox/`, `src/tool/workspace.rs` | `.mcp.json` as a Protected Path |
 | `src/config/{trust,settings,edit}.rs` | The saved Project Server Decision of a root |
 | `src/main.rs` | The Daemon's exit signals every live server's process group; `rmcp`'s own logging is off |
 | `src/protocol/` | Live MCP state in the Snapshot, and what the UI shows before asking about an `.mcp.json` |
@@ -211,9 +209,9 @@ Directory Trust keeps its meaning: whether the Sandbox may write in a folder. St
 - If the Session has no turns yet, approving starts a fresh one, as the Trust Prompt does. While servers are still connecting, the prompt says that the answer is saved and a new Session will follow.
 - To undo a decline, the user removes the entry from `miso.toml`.
 
-### Protecting `.mcp.json`
+### Changes to `.mcp.json`
 
-`.mcp.json` at the Workspace Root joins `.git` and `.miso/` as a Protected Path, whether or not it exists. It is matched in any letter case. The model therefore cannot change the file and trigger the question itself. The loader accepts only a regular file: a symlink is reported and ignored, because its target would not be protected. An empty file means no servers.
+`.mcp.json` is an ordinary workspace file. The saved answer holds the file's hash, so a file that the model created or changed starts nothing until the user has seen its servers and approved them. The loader accepts only a regular file: a symlink is reported and ignored. An empty file means no servers.
 
 ## API Design
 
@@ -301,7 +299,7 @@ Server definitions can hold secrets. They stay in the Daemon and never enter `Sa
 ## Documentation
 
 - ADR-0019 records MCP support and amends ADR-0004, 0016, 0017 and 0018.
-- New glossary terms: **MCP Server**, **MCP Tool**, **MCP Rule**, **Project Server** (a server defined by a repo's `.mcp.json`) and **Project Server Decision** (the user's saved answer on whether a root's Project Servers may start, for one exact version of the file). **Protected Paths** is updated. **Directory Trust** is not.
+- New glossary terms: **MCP Server**, **MCP Tool**, **MCP Rule**, **Project Server** (a server defined by a repo's `.mcp.json`) and **Project Server Decision** (the user's saved answer on whether a root's Project Servers may start, for one exact version of the file). **Directory Trust** is not changed.
 - `README.md` and `docs/usage.md` describe setup and the limits below.
 
 ## Delivery
@@ -309,7 +307,7 @@ Server definitions can hold secrets. They stay in the Daemon and never enter `Sa
 Two PRs, in this order:
 
 1. Servers from `miso.toml`: approval rules, Auto Approval, connections, the tool adapter and the UI. Useful on its own.
-2. Servers from `.mcp.json`: the Protected Path, the saved decision, loading and the prompt.
+2. Servers from `.mcp.json`: the saved decision, loading and the prompt.
 
 ADR-0019 lands with the first and is extended by the second.
 
@@ -321,6 +319,7 @@ ADR-0019 lands with the first and is extended by the second.
 - **Two fixed tools, `mcp_search` and `mcp_call`:** rejected. The model needs extra steps and sees no schemas, and approval has to look inside the call.
 - **A hand-written MCP client:** rejected. `rmcp` is the official SDK and fits Miso's existing dependencies.
 - **Trust read-only hints for approval:** rejected. The hint is only the server's own claim.
+- **Make `.mcp.json` a Protected Path:** rejected. The saved answer already stops a changed file from starting anything, and the model could not help the user edit the file.
 - **Let Directory Trust start repo servers:** rejected. Folders already trusted for Sandbox writes would start running programs after the upgrade, and a git pull could add one without a prompt.
 - **Approve each repo server separately:** rejected for now. Approving the whole file covers the same changes with one question.
 - **Share connections between Sessions:** rejected for now. It would make `/clear` faster, but needs a pool with its own lifetime rules and would share a stateful server's state.
@@ -328,12 +327,11 @@ ADR-0019 lands with the first and is extended by the second.
 ### Known limitations
 
 - MCP servers run with the user's full authority, outside the Sandbox.
-- Approving and protecting `.mcp.json` does not cover what it runs. If it starts `node ./server.js`, the model can still edit `server.js`.
+- Approving `.mcp.json` does not cover what it runs. If it starts `node ./server.js`, the model can still edit `server.js`.
 - The answer belongs to one folder, so each clone or linked worktree asks again.
 - An approved `.mcp.json` can read any variable in the Client Environment through `${VAR}`.
 - Rules match by server name, so a repo server named `github` gets the user's `github/*` rule.
-- With no active Sandbox, `.mcp.json` is protected only from the `write` and `edit` tools. Shell commands follow the usual approval.
-- On Linux, protecting a missing `.mcp.json` leaves an empty file in the workspace, similar to the empty `.miso/` directory today.
+- The model can write an `.mcp.json` and so cause the question. The user must read what the prompt lists before approving.
 - A slow server delays the first answer of every Session, including after `/clear`, by up to its startup timeout.
 - A first `npx` run that downloads a package can take longer than 10 seconds and be reported as failed.
 - A force-killed Daemon (`kill -9`) can leave servers running.
@@ -345,7 +343,6 @@ ADR-0019 lands with the first and is extended by the second.
 - **Connections:** both transports, startup timeout, 401, redirect, server death, and no process left after a close, a startup timeout or a Daemon stop, tested with a server that ignores end of input and starts a helper.
 - **Agent loop with a fake server:** prompt, always allow, recheck of waiting calls, a rule remembered by a Subagent, Yolo Mode, each Auto Approval ruling, the Plan Mode tool list, cancel and call timeout.
 - **Tool adapter:** name cleaning and clashes, the `tools` list, a tool named `*`, invalid schemas, each result type and the size limit.
-- **Protected Path:** the `write` and `edit` tools, and both Sandbox backends.
 - **Compatibility:** existing Session Log and approval fixtures still load.
 - **Secrets:** no header or environment value appears in Protocol messages, failure reasons, logs or `Debug` output, including a key in a URL and a mistyped `headers`.
 - `make lint` and `make test` pass, followed by a manual run for each PR: Context7 (HTTP) and one `npx` server (stdio) for the first, a repo `.mcp.json` for the second.
