@@ -205,7 +205,15 @@ fn an_invalid_config_rule_is_skipped_and_the_rest_still_apply() {
 async fn root_with_waiting_mcp_calls(
     calls: &[(&str, &str)],
 ) -> (LoopHarness, ShellPermissions, Arc<Mutex<Vec<String>>>) {
-    let (permissions, writer) = permissions_with(McpRules::default());
+    root_with_waiting_mcp_calls_under(McpRules::default(), calls).await
+}
+
+/// `root_with_waiting_mcp_calls` with `config` as the Config MCP Rules.
+async fn root_with_waiting_mcp_calls_under(
+    config: McpRules,
+    calls: &[(&str, &str)],
+) -> (LoopHarness, ShellPermissions, Arc<Mutex<Vec<String>>>) {
+    let (permissions, writer) = permissions_with(config);
     let (search, ran) = FakeMcpTool::new(&permissions, "mcp__docs__search", "docs", "search");
     let (fetch, _) = FakeMcpTool::new(&permissions, "mcp__docs__fetch", "docs", "fetch");
     let (star, _) = FakeMcpTool::new(&permissions, "mcp__docs__star", "docs", "*");
@@ -436,4 +444,111 @@ async fn a_config_rule_reaches_a_subagent_and_only_covers_what_it_names() {
         offered(&event).unwrap()[0].request.details["command"],
         "asked"
     );
+}
+
+fn mcp_rule(text: &str) -> McpRule {
+    McpRule::try_from(text.to_owned()).unwrap()
+}
+
+/// The id of the waiting call whose `command` argument is `command`.
+fn waiting_call(session: &Session, command: &str) -> uuid::Uuid {
+    offered(session)
+        .unwrap()
+        .iter()
+        .find(|call| call.request.details["command"] == command)
+        .unwrap_or_else(|| panic!("no call {command} waits"))
+        .tool_item_id
+}
+
+#[tokio::test]
+async fn removing_a_session_mcp_rule_removes_only_that_rule_and_leaves_a_waiting_call_waiting() {
+    let (mut harness, permissions, _ran) = root_with_waiting_mcp_calls(&[
+        ("mcp__docs__search", "first"),
+        ("mcp__docs__fetch", "second"),
+        ("mcp__docs__star", "third"),
+    ])
+    .await;
+    let first = waiting_call(&harness.session(), "first");
+    harness.send(Action::ToolApproval {
+        tool_item_id: first,
+        decision: Decision::Remember { note: None },
+    });
+    let event = harness
+        .session_until(|session| {
+            session.mcp_rules().iter().count() == 1
+                && offered(session).is_some_and(|w| w.len() == 2)
+        })
+        .await;
+    let second = waiting_call(&event, "second");
+    harness.send(Action::ToolApproval {
+        tool_item_id: second,
+        decision: Decision::Remember { note: None },
+    });
+    harness
+        .session_until(|session| session.mcp_rules().iter().count() == 2)
+        .await;
+    assert_eq!(
+        verdict(&permissions, "docs", "search"),
+        McpVerdict::Permitted
+    );
+    assert_eq!(
+        verdict(&permissions, "docs", "fetch"),
+        McpVerdict::Permitted
+    );
+
+    let reply = harness.request(Action::RemoveSessionMcpRule(mcp_rule("docs/search")));
+    let event = harness
+        .session_until(|session| session.mcp_rules().iter().count() == 1)
+        .await;
+
+    assert_eq!(rejection_of(reply).await, None);
+    assert_eq!(stored_mcp_rules(&event), ["docs/fetch"]);
+    // The next call to the removed tool prompts; the other rule still permits its tool.
+    assert_eq!(verdict(&permissions, "docs", "search"), McpVerdict::Prompt);
+    assert_eq!(
+        verdict(&permissions, "docs", "fetch"),
+        McpVerdict::Permitted
+    );
+    // The call that was already waiting is unaffected.
+    assert_eq!(
+        call_status(&event, "third"),
+        Some(ToolItemStatus::AwaitingApproval)
+    );
+    assert_eq!(
+        stored_mcp_rules(&harness.record(harness.id).await),
+        ["docs/fetch"]
+    );
+
+    harness.send_command(Command::Shutdown);
+    harness.run_ended().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_config_mcp_rule_cannot_be_removed_and_a_missing_rule_changes_nothing() {
+    let (mut harness, permissions, _ran) = root_with_waiting_mcp_calls_under(
+        mcp_rules(&["docs/search"]),
+        &[("mcp__docs__fetch", "waiting")],
+    )
+    .await;
+    let waiting = waiting_call(&harness.session(), "waiting");
+    harness.send(Action::ToolApproval {
+        tool_item_id: waiting,
+        decision: Decision::Remember { note: None },
+    });
+    harness
+        .session_until(|session| session.mcp_rules().iter().count() == 1)
+        .await;
+
+    // `docs/search` is a Config rule: the Session holds no such rule, so nothing is removed.
+    let reply = harness.request(Action::RemoveSessionMcpRule(mcp_rule("docs/search")));
+    assert_eq!(rejection_of(reply).await, None);
+    assert_eq!(
+        verdict(&permissions, "docs", "search"),
+        McpVerdict::Permitted
+    );
+    assert_eq!(stored_mcp_rules(&harness.session()), ["docs/fetch"]);
+    assert!(harness.session().live().error().is_none());
+
+    harness.send_command(Command::Shutdown);
+    harness.run_ended().await.unwrap();
 }

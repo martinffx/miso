@@ -18,6 +18,7 @@ pub(super) enum SessionRuleChange {
     Add(Vec<PermissionRule>),
     AddMcp(Vec<McpRule>),
     Remove(PermissionRule),
+    RemoveMcp(McpRule),
     Yolo(bool),
 }
 
@@ -45,6 +46,7 @@ pub(super) fn apply_session_rule_change(
             .apply_decider(|s| s.add_mcp_rules(&added))
             .map(|()| true),
         SessionRuleChange::Remove(rule) => prepared.apply_decider(|s| s.remove_shell_rule(&rule)),
+        SessionRuleChange::RemoveMcp(rule) => prepared.apply_decider(|s| s.remove_mcp_rule(&rule)),
         SessionRuleChange::Yolo(on) => prepared.apply_decider(|s| s.set_yolo(on)).map(|()| true),
     };
     match changed {

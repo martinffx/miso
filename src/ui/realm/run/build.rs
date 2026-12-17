@@ -341,6 +341,7 @@ impl<T: MisoTerminal> Runtime<T> {
         Arc::new(PermissionsSources {
             defaults: overview.defaults.clone(),
             config: overview.config.clone(),
+            config_mcp: overview.config_mcp.clone(),
             config_path: overview.config_path.display().to_string(),
             read_roots: overview
                 .read_roots

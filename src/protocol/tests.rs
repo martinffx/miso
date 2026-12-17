@@ -641,9 +641,15 @@ fn opened_catalogs_with_skills_agents_and_rules_round_trip() {
             &["cargo test *".to_owned()],
             "/home/me/miso.toml".into(),
             vec!["/data".into()],
-        ),
+        )
+        .with_config_mcp(&["docs/*".to_owned(), "not a rule".to_owned()]),
         ..Catalogs::default()
     };
+    assert_eq!(
+        catalogs.permissions.config_mcp.len(),
+        1,
+        "an invalid Config MCP Rule is skipped, as the Agent skips it"
+    );
     assert!(catalogs.skills.get("review").is_some());
     assert!(catalogs.agents.get("auditor").is_some());
     let opened = Opened {
@@ -655,6 +661,24 @@ fn opened_catalogs_with_skills_agents_and_rules_round_trip() {
     let wire = serde_json::to_string(&opened).unwrap();
 
     assert_eq!(serde_json::from_str::<Opened>(&wire).unwrap(), opened);
+}
+
+#[test]
+fn an_overview_without_mcp_rules_still_decodes() {
+    let overview = crate::agent::shell_permissions::PermissionsOverview::new(
+        &["cargo test *".to_owned()],
+        "/home/me/miso.toml".into(),
+        vec!["/data".into()],
+    );
+    let mut wire = serde_json::to_value(&overview).unwrap();
+    // What a build that predates MCP sends: the same object without the field.
+    assert!(wire.as_object_mut().unwrap().remove("config_mcp").is_some());
+
+    let decoded: crate::agent::shell_permissions::PermissionsOverview =
+        serde_json::from_value(wire).unwrap();
+
+    assert_eq!(decoded, overview);
+    assert!(decoded.config_mcp.is_empty());
 }
 
 #[test]
