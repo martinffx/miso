@@ -46,6 +46,7 @@ mod footer_rows;
 mod frame_tick;
 mod interrupt_hold;
 mod live_tool_progress;
+mod mcp_status;
 mod mode_line;
 mod model_theme_picker;
 mod permissions_panel;

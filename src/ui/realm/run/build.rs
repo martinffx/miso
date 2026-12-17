@@ -11,6 +11,7 @@ use crate::ui::realm::components::activity::ActivityRow;
 use crate::ui::realm::components::agent_rows::AgentRows;
 use crate::ui::realm::components::config_prompt::ConfigPrompt;
 use crate::ui::realm::components::inspector::AgentInspector;
+use crate::ui::realm::components::mcp_status::McpStatusRows;
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::permissions::PermissionsPanel;
@@ -229,6 +230,11 @@ impl<T: MisoTerminal> Runtime<T> {
         self.app.mount(
             Id::Stream,
             Box::new(Stream::new(self.ui.clone())),
+            Vec::new(),
+        )?;
+        self.app.mount(
+            Id::McpStatus,
+            Box::new(McpStatusRows::new(self.agent.clone(), self.ui.clone())),
             Vec::new(),
         )?;
         self.app.mount(
