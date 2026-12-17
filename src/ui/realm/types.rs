@@ -8,6 +8,7 @@ pub enum Id {
     WhichKey,
     ModeLine,
     ActivityRow,
+    McpStatus,
     Stream,
     AgentRows,
     Picker,
