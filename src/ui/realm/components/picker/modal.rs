@@ -10,7 +10,7 @@
 
 use super::{Open, Picker, picker_key};
 use crate::agent::protocol::ProviderStatus;
-use crate::auth::CredentialStatus;
+use crate::auth::Readiness;
 use crate::config::{ModelId, ProviderKind, Setting, SettingKey};
 use crate::ui::realm::agents::picker_items;
 use crate::ui::realm::components::text_editor::EditAction;
@@ -233,7 +233,7 @@ impl Picker {
     }
 
     /// Enter on provider `value` in the chain: a provider with a credential moves on to its
-    /// models, one without ends the chain and says why.
+    /// models, one without ends the chain and says why. A provider that is only a guess never ends it.
     fn select_provider(&mut self, value: &str) {
         let Some(Open::Modal(Modal::Providers { entries, .. })) = &self.open else {
             return;
@@ -242,13 +242,13 @@ impl Picker {
             return;
         };
         let provider = entry.kind;
-        match &entry.status {
-            CredentialStatus::Missing { hint } => {
+        match entry.status.readiness(provider) {
+            Readiness::Blocked(hint) => {
                 let message = format!("{provider} has no credential: {hint}");
                 self.close();
                 write_turn(&self.agent, &self.ui, TurnSummary::Error(message));
             }
-            CredentialStatus::Available => {
+            Readiness::Ready | Readiness::Unchecked(_) => {
                 // Another provider's current model is not in this catalog.
                 let current = if self.current_provider() == Some(provider) {
                     self.picker_model_name()
@@ -316,9 +316,10 @@ fn provider_rows(entries: &[ProviderStatus]) -> Vec<PickerItem> {
     entries
         .iter()
         .map(|entry| {
-            let description = match &entry.status {
-                CredentialStatus::Available => "Credential available".to_string(),
-                CredentialStatus::Missing { hint } => format!("No credential: {hint}"),
+            let description = match entry.status.readiness(entry.kind) {
+                Readiness::Ready => "Credential available".to_string(),
+                Readiness::Blocked(hint) => format!("No credential: {hint}"),
+                Readiness::Unchecked(note) => note.to_string(),
             };
             PickerItem::new(entry.kind.as_str(), entry.kind.as_str(), description)
                 .current(entry.current)

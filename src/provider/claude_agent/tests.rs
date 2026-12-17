@@ -6,6 +6,8 @@ use crate::agent::types::Effort;
 use crate::config::ModelId;
 use crate::project::ClientEnv;
 use crate::prompt::SystemContext;
+use crate::provider::factory::{ActiveProvider, ProviderPool};
+use crate::provider::openai::OpenAiProvider;
 use crate::provider::types::{ProviderError, StopReason};
 use crate::tool::{ToolDefinition, ToolEligibility, ToolScope};
 use fake_claude::{FakeClaude, Given, calls, calls_and_gives_up, says, then_dies};
@@ -17,9 +19,9 @@ pub(crate) mod fake_claude;
 mod lifetime;
 
 /// One Session on a provider, as the Agent loop calls it.
-struct Chat {
+struct Chat<P = ClaudeAgentProvider> {
     claude: FakeClaude,
-    provider: Arc<ClaudeAgentProvider>,
+    provider: Arc<P>,
     scope: CallScope,
     settings: CallSettings,
     system: String,
@@ -31,8 +33,10 @@ impl Chat {
     fn new() -> Self {
         Self::on(Arc::new(ClaudeAgentProvider::new(true)))
     }
+}
 
-    fn on(provider: Arc<ClaudeAgentProvider>) -> Self {
+impl<P: Provider + Send + Sync> Chat<P> {
+    fn on(provider: Arc<P>) -> Self {
         let claude = FakeClaude::new();
         let scope = CallScope {
             session_id: Uuid::new_v4(),
@@ -143,8 +147,8 @@ fn path() -> serde_json::Value {
 }
 
 fn model(name: &str) -> ModelId {
-    // The profile is not parsed yet, and no part of it may reach `claude`.
-    format!("openrouter/{name}").parse().unwrap()
+    // No part of the profile may reach `claude`.
+    format!("claude-agent/{name}").parse().unwrap()
 }
 
 fn tool(name: &str, description: &str) -> ToolDefinition {
@@ -480,5 +484,50 @@ async fn a_failure_after_the_reply_began_is_an_error_and_is_not_retried() {
 
     chat.claude.reply(says("whole"));
     assert_eq!(chat.call().await, said("whole"));
+    assert_eq!(chat.start_count(), 2);
+}
+
+/// The pool builds the provider as the Daemon does: seeded with another one, `claude-agent` on demand.
+async fn claude_from_a_pool(claude_code_prompt: bool) -> (ProviderPool, Arc<ActiveProvider>) {
+    let seeded = ActiveProvider::OpenAi(OpenAiProvider::for_api_key("key".into()).unwrap());
+    let pool = ProviderPool::new("openai", Arc::new(seeded), "unused".into())
+        .with_claude_code_prompt(claude_code_prompt);
+    let claude = pool.get("claude-agent").await.unwrap();
+    (pool, claude)
+}
+
+#[tokio::test]
+async fn the_pool_gives_claude_agent_the_configured_prompt_and_always_says_it_runs_in_miso() {
+    for (claude_code_prompt, field) in [(true, "appendSystemPrompt"), (false, "systemPrompt")] {
+        let (_pool, claude) = claude_from_a_pool(claude_code_prompt).await;
+        let mut chat = Chat::on(claude);
+        chat.exchange("hello", "hi").await;
+
+        let request = chat.claude.starts()[0].handshake["request"].take();
+        let prompt = match field {
+            "systemPrompt" => &request[field][0],
+            _ => &request[field],
+        };
+        let prompt = prompt.as_str().expect(field);
+        assert!(
+            prompt.contains("running in Miso through Claude Code"),
+            "{prompt}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn two_roots_share_the_pools_instance_and_it_hears_when_a_session_ends() {
+    let (pool, claude) = claude_from_a_pool(true).await;
+    assert!(Arc::ptr_eq(
+        &claude,
+        &pool.get("claude-agent").await.unwrap()
+    ));
+
+    let mut chat = Chat::on(claude);
+    chat.exchange("hello", "hi").await;
+    chat.provider.end_session(chat.scope.session_id);
+    chat.exchange("more", "sure").await;
+    // The process went with its Session, so the next call replays to a new one.
     assert_eq!(chat.start_count(), 2);
 }

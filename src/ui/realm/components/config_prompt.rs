@@ -18,7 +18,7 @@ use super::prompt::{
 use crate::agent::protocol::ProviderStatus;
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::Effort;
-use crate::auth::CredentialStatus;
+use crate::auth::Readiness;
 use crate::config::{
     ConfigState, ModelId, ProviderKind, SandboxMode, Setting, SettingKey, ToolLimit,
     models_for_provider,
@@ -579,9 +579,10 @@ impl ConfigPrompt {
             self.providers
                 .iter()
                 .find(|entry| entry.kind == kind)
-                .map(|entry| match &entry.status {
-                    CredentialStatus::Available => "signed in".to_owned(),
-                    CredentialStatus::Missing { hint } => format!("Missing: {hint}"),
+                .map(|entry| match entry.status.readiness(kind) {
+                    Readiness::Ready => "signed in".to_owned(),
+                    Readiness::Blocked(hint) => format!("Missing: {hint}"),
+                    Readiness::Unchecked(note) => note.to_owned(),
                 });
         match (kind == current, status) {
             (true, Some(status)) => Some(format!("Current · {status}")),

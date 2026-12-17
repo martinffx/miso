@@ -79,6 +79,7 @@ fn is_full_hyphenated_uuid(value: &str) -> bool {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    #[command(after_help = "claude-agent has no login here: run `claude auth login`.")]
     Auth {
         #[command(subcommand)]
         command: AuthCommands,
@@ -309,6 +310,18 @@ mod tests {
         let err = parse_from(["miso", "-c", "-r", &Uuid::new_v4().to_string()]).unwrap_err();
 
         assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn auth_help_points_claude_agent_users_to_claude() {
+        let help = parse_from(["miso", "auth", "--help"])
+            .unwrap_err()
+            .to_string();
+        assert!(help.contains("claude auth login"), "{help}");
+        assert_eq!(
+            parse_from(["miso", "auth", "logout", "claude-agent"]).unwrap(),
+            Command::AuthLogout(ProviderKind::ClaudeAgent)
+        );
     }
 
     #[test]

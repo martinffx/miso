@@ -14,6 +14,7 @@ fn env_values_override_file_values_for_supported_scalar_settings() {
         permissions: PermissionsConfig::default(),
         sandbox: SandboxMode::default(),
         spinner_verbs: SpinnerVerbs::default(),
+        claude_code_prompt: true,
         keymap: crate::keymap::Keymap::default(),
     };
 

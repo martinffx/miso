@@ -369,3 +369,22 @@ async fn dropping_after_the_exit_was_reported_is_harmless() {
     assert!(matches!(process.next().await, Err(Error::Exited { .. })));
     drop(process);
 }
+
+#[test]
+fn find_executable_reads_file_metadata_on_the_given_path_only() {
+    use claude_agent::find_executable;
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("dir");
+    let env = |path: &std::path::Path| vec![(OsString::from("PATH"), path.as_os_str().to_owned())];
+    assert_eq!(find_executable("claude", &env(dir.path())), None);
+
+    let script = dir.path().join("claude");
+    std::fs::write(&script, "not run").expect("file");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert_eq!(find_executable("claude", &env(dir.path())), None);
+
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert_eq!(find_executable("claude", &env(dir.path())), Some(script));
+    assert_eq!(find_executable("claude", &[]), None);
+}

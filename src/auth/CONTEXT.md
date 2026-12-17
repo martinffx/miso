@@ -36,6 +36,10 @@ _Avoid_: API key.
 A Credential source record built from one API key secret.
 _Avoid_: OAuth credential.
 
+**Readiness**:
+What a Provider Profile's credential status means for choosing it: ready, blocked by a missing Credential, or unchecked, which is only a guess and never refuses. `claude-agent` is always unchecked, since Claude Code holds its own login and the real lookup of `claude` happens when a call starts.
+_Avoid_: Credential status when the decision to allow or refuse is meant.
+
 **Auth Command**:
 The CLI flow used to acquire, store or remove credentials for a Provider.
 _Avoid_: Session resume, login in the generic product sense.

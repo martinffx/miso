@@ -323,9 +323,15 @@ impl OAuthCredentials {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedAuth {
-    OpenAiApiKey { key: SecretValue },
+    OpenAiApiKey {
+        key: SecretValue,
+    },
     OpenAiOAuth(OAuthCredentials),
-    OpenRouterApiKey { key: SecretValue },
+    OpenRouterApiKey {
+        key: SecretValue,
+    },
+    /// Claude Code holds its own login: Miso stores and checks nothing.
+    ClaudeCode,
 }
 
 pub(crate) fn auth_store_path_from(base_dir: Option<PathBuf>) -> Result<PathBuf, AuthError> {
@@ -420,11 +426,48 @@ pub enum CredentialStatus {
     Missing { hint: String },
 }
 
-/// Pure over the injected store and env: no network call and no OAuth refresh.
-pub fn credential_status<F>(kind: ProviderKind, store: &AuthStore, get_env: F) -> CredentialStatus
+/// What a consumer does with a `CredentialStatus`: the one rule for every Provider Profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readiness<'a> {
+    Ready,
+    /// The credential is missing: choosing the provider is refused, with this hint.
+    Blocked(&'a str),
+    /// Only a guess, so never a reason to refuse; shown as this note.
+    Unchecked(&'a str),
+}
+
+impl CredentialStatus {
+    pub fn readiness(&self, kind: ProviderKind) -> Readiness<'_> {
+        match (kind, self) {
+            (ProviderKind::ClaudeAgent, Self::Available) => {
+                Readiness::Unchecked("Claude Code found")
+            }
+            (ProviderKind::ClaudeAgent, Self::Missing { hint }) => Readiness::Unchecked(hint),
+            (_, Self::Available) => Readiness::Ready,
+            (_, Self::Missing { hint }) => Readiness::Blocked(hint),
+        }
+    }
+}
+
+/// Pure over the injected store and env: no network call and no OAuth refresh. For `claude-agent`
+/// only a best guess, from the `PATH` of `get_env`: the lookup at launch uses the Session's.
+pub fn credential_status<F>(
+    kind: ProviderKind,
+    store: &AuthStore,
+    mut get_env: F,
+) -> CredentialStatus
 where
     F: FnMut(&str) -> Option<String>,
 {
+    if kind == ProviderKind::ClaudeAgent {
+        let path = get_env("PATH").map(|path| vec![("PATH".into(), path.into())]);
+        return match claude_agent::find_executable("claude", &path.unwrap_or_default()) {
+            Some(_) => CredentialStatus::Available,
+            None => CredentialStatus::Missing {
+                hint: "`claude` not found on the Daemon's PATH; install Claude Code".into(),
+            },
+        };
+    }
     match resolve_credentials_for_kind(kind, store, get_env) {
         Ok(_) => CredentialStatus::Available,
         Err(err) => CredentialStatus::Missing {
@@ -453,6 +496,7 @@ where
     F: FnMut(&str) -> Option<String>,
 {
     match kind {
+        ProviderKind::ClaudeAgent => Ok(ResolvedAuth::ClaudeCode),
         ProviderKind::OpenAi => {
             if let Some(AuthRecord::OAuth {
                 access,
@@ -526,7 +570,8 @@ pub fn store_openrouter_api_key<P: AsRef<Path>>(path: P, key: String) -> Result<
     store.write_to(path)
 }
 
-/// Removes every AuthRecord for `kind`, failing when there is none. OpenAI
+/// Removes every AuthRecord for `kind`, failing when there is none. `claude-agent` has none:
+/// Claude Code keeps its own login, so the store is not read. OpenAI
 /// also drops the legacy `openai` record, which would otherwise be migrated
 /// back into `openai_oauth` on the next load.
 pub fn remove_auth_records<P: AsRef<Path>>(path: P, kind: ProviderKind) -> Result<(), AuthError> {
@@ -534,6 +579,11 @@ pub fn remove_auth_records<P: AsRef<Path>>(path: P, kind: ProviderKind) -> Resul
     let keys: &[&str] = match kind {
         ProviderKind::OpenAi => &[OPENAI_OAUTH_PROVIDER, LEGACY_OPENAI_PROVIDER],
         ProviderKind::OpenRouter => &[OPENROUTER_PROVIDER],
+        ProviderKind::ClaudeAgent => {
+            return Err(AuthError::MissingCredentials(
+                "Miso keeps no Claude login; run `claude auth logout`".to_string(),
+            ));
+        }
     };
     let mut store = load_auth_store(path)?;
     let mut removed = false;

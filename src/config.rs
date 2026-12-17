@@ -21,6 +21,7 @@ pub use trust::{DirectoryTrust, Projects, TrustKey, TrustStanding, home_of};
 pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
 pub const OPENAI_API_KEY_PROVIDER: &str = "openai_api_key";
 pub const OPENROUTER_PROVIDER: &str = "openrouter";
+pub const CLAUDE_AGENT_PROVIDER: &str = "claude-agent";
 pub(crate) const LEGACY_OPENAI_PROVIDER: &str = "openai";
 const DEFAULT_MODEL: &str = "openrouter/deepseek/deepseek-v4.1-flash-1017";
 pub const DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS: u64 = 2_000;
@@ -35,15 +36,21 @@ pub enum ProviderKind {
     #[default]
     OpenAi,
     OpenRouter,
+    ClaudeAgent,
 }
 
 impl ProviderKind {
-    pub const ALL: &'static [ProviderKind] = &[ProviderKind::OpenAi, ProviderKind::OpenRouter];
+    pub const ALL: &'static [ProviderKind] = &[
+        ProviderKind::OpenAi,
+        ProviderKind::OpenRouter,
+        ProviderKind::ClaudeAgent,
+    ];
 
     pub fn as_str(&self) -> &'static str {
         match self {
             ProviderKind::OpenAi => LEGACY_OPENAI_PROVIDER,
             ProviderKind::OpenRouter => OPENROUTER_PROVIDER,
+            ProviderKind::ClaudeAgent => CLAUDE_AGENT_PROVIDER,
         }
     }
 
@@ -57,6 +64,7 @@ impl ProviderKind {
                 Ok(ProviderKind::OpenAi)
             }
             OPENROUTER_PROVIDER => Ok(ProviderKind::OpenRouter),
+            CLAUDE_AGENT_PROVIDER => Ok(ProviderKind::ClaudeAgent),
             other => Err(UnsupportedProviderError(other.to_string())),
         }
     }
@@ -138,7 +146,7 @@ impl ModelId {
                 .strip_prefix("openai/")
                 .filter(|rest| !rest.is_empty())
                 .unwrap_or(model),
-            ProviderKind::OpenRouter => model,
+            ProviderKind::OpenRouter | ProviderKind::ClaudeAgent => model,
         };
         Self {
             provider,
@@ -352,6 +360,9 @@ pub struct Config {
     pub permissions: PermissionsConfig,
     pub sandbox: SandboxMode,
     pub spinner_verbs: SpinnerVerbs,
+    /// Whether Claude Code's own prompt stays under Miso's for `claude-agent`. Read at startup
+    /// only: it is not a setting in `/config`.
+    pub claude_code_prompt: bool,
     /// From the `[keybinds]` table, which `RawConfig` ignores: see `load_with_state_from_env`.
     pub keymap: crate::keymap::Keymap,
 }
@@ -389,6 +400,8 @@ struct RawConfig {
     sandbox: sandbox::RawSandbox,
     #[serde(default)]
     spinner_verbs: spinner_verbs::RawSpinnerVerbs,
+    #[serde(default = "default_claude_code_prompt")]
+    claude_code_prompt: bool,
 }
 
 impl TryFrom<RawConfig> for Config {
@@ -417,6 +430,7 @@ impl TryFrom<RawConfig> for Config {
             permissions: raw.permissions,
             sandbox: raw.sandbox.into_mode(),
             spinner_verbs: raw.spinner_verbs.into(),
+            claude_code_prompt: raw.claude_code_prompt,
             keymap: crate::keymap::Keymap::default(),
         })
     }
@@ -436,6 +450,7 @@ impl Default for Config {
             permissions: PermissionsConfig::default(),
             sandbox: SandboxMode::default(),
             spinner_verbs: SpinnerVerbs::default(),
+            claude_code_prompt: default_claude_code_prompt(),
             keymap: crate::keymap::Keymap::default(),
         }
     }
@@ -451,6 +466,10 @@ impl Config {
             ..Self::default()
         }
     }
+}
+
+fn default_claude_code_prompt() -> bool {
+    true
 }
 
 fn default_log_level() -> String {
@@ -525,6 +544,7 @@ pub fn models_for_provider(provider: &str) -> Vec<ModelId> {
             "mistralai/mistral-large-4-0",
             "mistralai/codestral-2508",
         ],
+        ProviderKind::ClaudeAgent => &["opus", "sonnet", "haiku", "fable"],
     };
     models
         .iter()
