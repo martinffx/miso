@@ -747,6 +747,39 @@ fn catalogs_report_the_sandbox_the_saved_mode_asks_for() {
 }
 
 #[test]
+fn catalogs_carry_the_config_mcp_rules_for_the_permissions_panel() {
+    let f = Fixture::new();
+    let config = Config {
+        permissions: crate::config::PermissionsConfig {
+            mcp: vec!["docs/*".to_owned(), "not a rule".to_owned()],
+            ..Default::default()
+        },
+        ..Config::default()
+    };
+    let (host, provider) = f.host(&config);
+    let root = host
+        .start_root(
+            f.startup(&f.launch("work"), sh()),
+            CallSettings::default(),
+            provider,
+        )
+        .unwrap();
+
+    let overview = host.catalogs(&root.context).permissions;
+
+    let rules: Vec<_> = overview
+        .config_mcp
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        rules,
+        ["docs/*"],
+        "an invalid rule is skipped, as the Agent skips it"
+    );
+}
+
+#[test]
 fn a_roots_shell_tool_advertises_unsandboxed_only_while_a_sandbox_is_active() {
     let f = Fixture::new();
     let advertises = |mode: SandboxMode| {

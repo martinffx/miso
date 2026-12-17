@@ -181,6 +181,9 @@ pub enum Action {
     AddSessionShellRules(Vec<crate::agent::shell_permissions::PermissionRule>),
     /// Remove exactly one shell Permission Rule from the root Session.
     RemoveSessionShellRule(crate::agent::shell_permissions::PermissionRule),
+    /// Remove exactly one MCP Rule from the root Session. A Config MCP Rule is not stored there,
+    /// so it cannot be removed.
+    RemoveSessionMcpRule(crate::agent::mcp_permissions::McpRule),
     /// Turn Yolo Mode on or off for the root Session: shell calls the Agent cannot read or that
     /// leave the workspace are refused, and every other shell call runs without asking, except that
     /// a command whose program word is a path outside the workspace goes through the rules and
@@ -355,6 +358,9 @@ mod tests {
             crate::agent::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();
         let _ = Action::AddSessionShellRules(vec![rule.clone()]);
         let _ = Action::RemoveSessionShellRule(rule);
+        let _ = Action::RemoveSessionMcpRule(
+            crate::agent::mcp_permissions::McpRule::try_from("docs/search".to_owned()).unwrap(),
+        );
         let _ = Action::SetYolo(true);
         let (reply, _receiver) = ReplySender::channel();
         let _ = Command::Request {
@@ -550,6 +556,9 @@ mod wire_tests {
             Action::SetMode("plan".into()),
             Action::AddSessionShellRules(vec![rule.clone()]),
             Action::RemoveSessionShellRule(rule),
+            Action::RemoveSessionMcpRule(
+                crate::agent::mcp_permissions::McpRule::try_from("docs/search".to_owned()).unwrap(),
+            ),
             Action::SetYolo(true),
             Action::SetYolo(false),
             Action::SetSetting(Setting::Theme("dracula".into())),

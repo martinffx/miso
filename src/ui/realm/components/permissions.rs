@@ -1,18 +1,21 @@
-//! The `/permissions` panel: every effective shell Permission Rule, grouped by where it comes
-//! from. Session rules are editable; Config and Default rules are read-only, with the Config
-//! rules annotated by the file they came from.
+//! The `/permissions` panel: every effective shell Permission Rule and MCP Rule, grouped by where
+//! it comes from. Session rules are editable; Config and Default rules are read-only, with the
+//! Config rules annotated by the file they came from. The rule being typed is always a shell
+//! rule: MCP Rules come from the prompt and `miso.toml`.
 //!
 //! [`PermissionsPanel`] is the mounted component and the panel itself: it selects the Session
 //! rules from the Agent Store each time it draws or reads a key, so a rule the Agent adds shows
 //! without reopening the panel. It keeps the selection, the rule being typed, the error and its
 //! scroll as local state; its draw clamps the selection and follows it with the scroll.
 
-use crate::agent::shell_permissions::{PermissionRule, ShellRules};
+use crate::agent::shell_permissions::PermissionRule;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::yolo;
 use crate::ui::store::ui::{UiAction, permissions_opens, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::{PermissionsData, PermissionsProps, PermissionsSources, PermissionsView};
+use crate::ui::views::{
+    PermissionsData, PermissionsProps, PermissionsSources, PermissionsView, SessionRules,
+};
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -30,7 +33,8 @@ pub(crate) struct PermissionsPanel {
     ui: Shared<UiStore>,
     /// How many openings from closed it has started afresh for.
     opens_seen: u64,
-    /// Index into the Session rules; Config and Default rows are never selectable.
+    /// Index into the Session rules, shell rules first and then MCP Rules; Config and Default rows
+    /// are never selectable.
     selected: usize,
     /// The text being typed while adding a rule.
     adding: Option<String>,
@@ -74,18 +78,21 @@ impl PermissionsPanel {
     }
 
     /// The Session rules of the root session as last published.
-    fn session_rules(&self) -> ShellRules {
+    fn session_rules(&self) -> SessionRules {
         self.agent
             .borrow()
-            .select(|session| session.shell_rules().clone())
+            .select(|session| SessionRules {
+                shell: session.shell_rules().clone(),
+                mcp: session.mcp_rules().clone(),
+            })
             .unwrap_or_default()
     }
 
     /// What the draw shows: the rules as given, with this panel's entry state. The stored
     /// selection is clamped to the rules now in force, so shrinking and then growing them does
     /// not move the highlight back.
-    fn props(&mut self, session: ShellRules) -> PermissionsProps {
-        self.selected = self.selected.min(session.iter().count().saturating_sub(1));
+    fn props(&mut self, session: SessionRules) -> PermissionsProps {
+        self.selected = self.selected.min(session.len().saturating_sub(1));
         PermissionsProps {
             selected: self.selected,
             adding: self.adding.clone(),
@@ -101,9 +108,9 @@ impl PermissionsPanel {
 
     /// Handle a key given the Session rules now in force: adding and removing a rule send the
     /// Command straight to the Agent Store; Esc dispatches `UiAction::ClosePermissions` to the UI Store.
-    pub(crate) fn on_key(&mut self, key: &KeyEvent, session: &ShellRules) -> Option<UiMsg> {
+    pub(crate) fn on_key(&mut self, key: &KeyEvent, session: &SessionRules) -> Option<UiMsg> {
         self.follow_opening();
-        let last = session.iter().count().saturating_sub(1);
+        let last = session.len().saturating_sub(1);
         self.selected = self.selected.min(last);
 
         if let Some(text) = self.adding.as_mut() {
@@ -160,12 +167,26 @@ impl PermissionsPanel {
                 None
             }
             Key::Char('d' | 'D') | Key::Delete => {
-                if let Some(rule) = session.iter().nth(self.selected).cloned() {
-                    self.agent.borrow_mut().remove_shell_rule(rule);
-                }
+                self.remove_selected(session);
                 None
             }
             _ => None,
+        }
+    }
+}
+
+impl PermissionsPanel {
+    /// Asks the Agent to remove the selected Session rule: a shell rule, or an MCP Rule when the
+    /// selection is past the shell rules.
+    fn remove_selected(&mut self, session: &SessionRules) {
+        let shell_count = session.shell.iter().count();
+        let mut agent = self.agent.borrow_mut();
+        if self.selected < shell_count {
+            if let Some(rule) = session.shell.iter().nth(self.selected).cloned() {
+                agent.remove_shell_rule(rule);
+            }
+        } else if let Some(rule) = session.mcp.iter().nth(self.selected - shell_count).cloned() {
+            agent.remove_mcp_rule(rule);
         }
     }
 }
@@ -204,7 +225,9 @@ impl AppComponent<UiMsg, NoUserEvent> for PermissionsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::mcp_permissions::{McpRule, McpRules};
     use crate::agent::protocol::Action;
+    use crate::agent::shell_permissions::ShellRules;
     use crate::ui::views::PermissionsSources;
     use std::sync::Arc;
 
@@ -219,10 +242,18 @@ mod tests {
         PermissionRule::try_from(text.to_owned()).unwrap()
     }
 
+    fn mcp_rule(text: &str) -> McpRule {
+        McpRule::try_from(text.to_owned()).unwrap()
+    }
+
+    fn mcp_rules(texts: &[&str]) -> McpRules {
+        McpRules::try_from(texts.iter().map(|t| mcp_rule(t)).collect::<Vec<_>>()).unwrap()
+    }
+
     /// A panel together with the Session rules the Agent Store would give it.
     struct Fixture {
         panel: PermissionsPanel,
-        session: ShellRules,
+        session: SessionRules,
         ui: Shared<UiStore>,
         commands: crate::ui::store::test_support::ActionReceiver,
     }
@@ -234,8 +265,20 @@ mod tests {
         }
 
         fn set_session(&mut self, session: &[&str]) {
-            self.session =
+            self.session.shell =
                 ShellRules::try_from(session.iter().map(|t| rule(t)).collect::<Vec<_>>()).unwrap();
+        }
+
+        fn set_session_mcp(&mut self, rules: &[&str]) {
+            self.session.mcp = mcp_rules(rules);
+        }
+
+        /// The Config MCP Rules the panel was opened with.
+        fn set_config_mcp(&mut self, rules: &[&str]) {
+            self.panel.sources = Arc::new(PermissionsSources {
+                config_mcp: rules.iter().map(|text| mcp_rule(text)).collect(),
+                ..(*self.panel.sources).clone()
+            });
         }
 
         fn props(&mut self) -> PermissionsProps {
@@ -263,13 +306,14 @@ mod tests {
         let sources = Arc::new(PermissionsSources {
             defaults: vec![rule("ls *"), rule("pwd")],
             config: vec![rule("cargo test *")],
+            config_mcp: Vec::new(),
             config_path: "/home/u/.config/miso/miso.toml".into(),
             read_roots: vec!["/home/u/code/other-repo".into()],
         });
         let ui = Shared::<UiStore>::default();
         let mut fixture = Fixture {
             panel: PermissionsPanel::new(Shared::new(agent), sources, ui.clone()),
-            session: ShellRules::default(),
+            session: SessionRules::default(),
             ui,
             commands: crate::ui::store::test_support::ActionReceiver::over(wire),
         };
@@ -364,6 +408,118 @@ mod tests {
         let text = rendered(&mut only_readonly);
         assert!(text.contains("(none)"), "{text}");
         assert!(!text.contains("D: remove"), "{text}");
+    }
+
+    #[test]
+    fn mcp_rules_are_listed_by_source_and_only_session_ones_can_be_removed() {
+        let mut panel = panel(&["make *"]);
+        panel.set_session_mcp(&["docs/fetch"]);
+        panel.set_config_mcp(&["docs/search"]);
+        let text = rendered(&mut panel);
+
+        let at = |heading: &str| {
+            text.find(heading)
+                .unwrap_or_else(|| panic!("{heading}\n{text}"))
+        };
+        let session = at("Session rules (editable)");
+        let session_mcp = at("Session MCP rules (editable)");
+        let config = at("Config rules (read-only, from /home/u/.config/miso/miso.toml)");
+        let config_mcp = at("Config MCP rules (read-only, from /home/u/.config/miso/miso.toml)");
+        let defaults = at("Default rules (read-only)");
+        assert!(
+            session < session_mcp
+                && session_mcp < config
+                && config < config_mcp
+                && config_mcp < defaults,
+            "{text}"
+        );
+
+        // The selection runs over the shell rules and then the Session MCP Rules, and never
+        // reaches the Config one.
+        assert!(text.contains("> make *"), "{text}");
+        panel.on(&key(Key::Down));
+        panel.on(&key(Key::Down));
+        panel.on(&key(Key::Down));
+        let text = rendered(&mut panel);
+        assert!(text.contains("> docs/fetch"), "{text}");
+        assert!(!text.contains("> docs/search"), "{text}");
+        assert_eq!(panel.on(&key(Key::Char('d'))), None);
+        assert_eq!(
+            panel.sent(),
+            vec![Action::RemoveSessionMcpRule(mcp_rule("docs/fetch"))]
+        );
+
+        panel.on(&key(Key::Up));
+        assert_eq!(panel.on(&key(Key::Delete)), None);
+        assert_eq!(
+            panel.sent(),
+            vec![Action::RemoveSessionShellRule(rule("make *"))]
+        );
+    }
+
+    #[test]
+    fn config_mcp_rules_alone_offer_nothing_to_remove() {
+        let mut panel = panel(&[]);
+        panel.set_config_mcp(&["docs/search"]);
+
+        assert_eq!(panel.on(&key(Key::Char('d'))), None);
+        assert_eq!(panel.on(&key(Key::Delete)), None);
+
+        assert!(panel.sent().is_empty());
+        let text = rendered(&mut panel);
+        assert!(text.contains("docs/search"), "{text}");
+        assert!(!text.contains("D: remove"), "{text}");
+    }
+
+    #[test]
+    fn a_typed_server_and_tool_is_a_shell_rule_not_an_mcp_rule() {
+        let mut panel = panel(&[]);
+        panel.set_session_mcp(&["docs/fetch"]);
+        let text = rendered(&mut panel);
+        assert!(text.contains("not typed here"), "{text}");
+
+        panel.on(&key(Key::Char('a')));
+        type_text(&mut panel, "docs/search");
+        assert_eq!(panel.on(&key(Key::Enter)), None);
+
+        assert_eq!(
+            panel.sent(),
+            vec![Action::AddSessionShellRules(vec![rule("docs/search")])]
+        );
+    }
+
+    #[test]
+    fn an_mcp_rule_with_a_newline_or_control_characters_stays_on_one_clean_row() {
+        let mut panel = panel(&[]);
+        panel.set_session_mcp(&["docs/a\nb\u{1b}[31m"]);
+        panel.set_config_mcp(&["docs/c\nd"]);
+
+        let props = panel.props();
+        let (lines, _) = crate::ui::views::permissions_lines(&props);
+        let texts: Vec<String> = lines.iter().map(ToString::to_string).collect();
+
+        assert!(
+            texts.iter().any(|row| row.trim() == "> docs/a\\nb"),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|row| row.trim() == "docs/c\\nd"),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().all(|row| !row.contains(['\n', '\u{1b}'])),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn without_mcp_rules_the_panel_draws_no_mcp_section() {
+        let mut panel = panel(&["make *"]);
+
+        let text = rendered(&mut panel);
+
+        assert!(!text.contains("MCP"), "{text}");
+        assert!(!text.contains("not typed here"), "{text}");
     }
 
     #[test]

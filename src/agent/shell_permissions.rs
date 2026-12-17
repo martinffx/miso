@@ -228,13 +228,17 @@ impl<R: Clone + PartialEq> RuleSet<R> {
     }
 }
 
-/// The shell Permission Rules the permissions panel shows read-only, and where the Config ones
-/// came from. The live Session rules are not here: they come from the root Session, so the panel
-/// always reflects what the Agent actually enforces.
+/// The Permission Rules the permissions panel shows read-only, and where the Config ones came
+/// from. The live Session rules are not here: they come from the root Session, so the panel
+/// always reflects what the Agent actually enforces. The Config MCP Rules are kept apart from the
+/// Session's, so the panel can tell the two sources.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionsOverview {
     pub defaults: Vec<PermissionRule>,
     pub config: Vec<PermissionRule>,
+    /// `[permissions] mcp`. A peer that predates it sends none.
+    #[serde(default)]
+    pub config_mcp: Vec<McpRule>,
     pub config_path: std::path::PathBuf,
     pub read_roots: Vec<std::path::PathBuf>,
 }
@@ -253,9 +257,17 @@ impl PermissionsOverview {
                 .iter()
                 .cloned()
                 .collect(),
+            config_mcp: Vec::new(),
             config_path,
             read_roots,
         }
+    }
+
+    /// This overview with `rules` (each leniently parsed, as the Agent reads them) as its Config
+    /// MCP Rules.
+    pub fn with_config_mcp(mut self, rules: &[String]) -> Self {
+        self.config_mcp = McpRules::lenient(rules.to_vec()).iter().cloned().collect();
+        self
     }
 }
 

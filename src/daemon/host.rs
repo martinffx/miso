@@ -134,7 +134,8 @@ impl Host {
                 &state.saved.shell_rules,
                 state.path.to_path_buf(),
                 read_roots,
-            ),
+            )
+            .with_config_mcp(&self.config_mcp_rules),
             model: state.effective_model(),
             sandbox: sandbox_status(state.saved.sandbox_mode, probe::cached_availability),
         }

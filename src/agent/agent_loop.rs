@@ -900,6 +900,9 @@ async fn dispatch_command<P>(
         Action::RemoveSessionShellRule(rule) => {
             apply_session_rule_change(env.rules, live, SessionRuleChange::Remove(rule));
         }
+        Action::RemoveSessionMcpRule(rule) => {
+            apply_session_rule_change(env.rules, live, SessionRuleChange::RemoveMcp(rule));
+        }
         Action::SetYolo(on) => {
             apply_session_rule_change(env.rules, live, SessionRuleChange::Yolo(on));
         }
