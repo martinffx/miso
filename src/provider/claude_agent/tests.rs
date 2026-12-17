@@ -14,6 +14,7 @@ use serde_json::json;
 use std::time::Duration;
 
 pub(crate) mod fake_claude;
+mod lifetime;
 
 /// One Session on a provider, as the Agent loop calls it.
 struct Chat {
@@ -479,55 +480,5 @@ async fn a_failure_after_the_reply_began_is_an_error_and_is_not_retried() {
 
     chat.claude.reply(says("whole"));
     assert_eq!(chat.call().await, said("whole"));
-    assert_eq!(chat.start_count(), 2);
-}
-
-#[tokio::test]
-async fn a_review_leaves_the_waiting_process_of_its_session_alone() {
-    let mut chat = Chat::new();
-    chat.ask_to_read().await;
-
-    let waiting = std::mem::take(&mut chat.turns);
-    chat.scope.purpose = CallPurpose::Review;
-    for _ in 0..2 {
-        chat.claude.reply(says("approve"));
-        chat.turns.clear();
-        chat.user("judge this");
-        assert_eq!(chat.call().await, said("approve"));
-    }
-
-    chat.scope.purpose = CallPurpose::Conversation;
-    chat.turns = waiting;
-    chat.read("toolu_1", "one");
-    chat.claude.reply(says("seen"));
-    assert_eq!(chat.call().await, said("seen"));
-
-    let starts = chat.claude.starts();
-    assert_eq!(starts.len(), 3, "each review has a process of its own");
-    assert_eq!(starts[0].given, [text("look"), answer("toolu_1", "one")]);
-}
-
-#[tokio::test]
-async fn an_ended_session_keeps_no_process() {
-    let mut chat = Chat::new();
-    chat.provider.end_session(Uuid::new_v4());
-    chat.exchange("hello", "hi").await;
-    chat.provider.end_session(chat.scope.session_id);
-    chat.claude.starts()[0].gone().await;
-    chat.exchange("more", "sure").await;
-    assert_eq!(chat.start_count(), 2);
-}
-
-#[tokio::test]
-async fn a_late_stream_leaves_no_process_behind_for_an_ended_session() {
-    let mut chat = Chat::new();
-    chat.claude.reply(says("hi"));
-    chat.user("hello");
-    let late = chat.stream().await;
-    chat.provider.end_session(chat.scope.session_id);
-    assert_eq!(drain(late).await, said("hi"));
-    chat.claude.starts()[0].gone().await;
-    chat.assistant("hi");
-    chat.exchange("more", "sure").await;
     assert_eq!(chat.start_count(), 2);
 }

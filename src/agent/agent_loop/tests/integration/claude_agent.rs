@@ -2,7 +2,8 @@
 use super::common::*;
 use crate::agent::agent_loop::LoopWiring;
 use crate::agent::live_session::StartupSessionMode;
-use crate::agent::protocol::{Action, Decision};
+use crate::agent::protocol::{Action, AgentError, Decision};
+use crate::agent::types::Session;
 use crate::agent::types::TurnStatus;
 use crate::config::ToolLimits;
 use crate::project::SessionOrigin;
@@ -12,13 +13,16 @@ use crate::session_store::SessionStore;
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[tokio::test]
-async fn an_approved_call_continues_in_the_process_that_asked_for_it() {
-    let claude = FakeClaude::new();
-    let command = serde_json::json!({"command": "printf ran | tee ran.txt"});
-    claude.reply(calls(&[("toolu_1", "shell", command)]));
-    claude.reply(says("all done"));
+/// The real loop on a fresh Session and workspace, running `claude`.
+struct Run {
+    commands: RootCommands,
+    run: tokio::task::JoinHandle<Result<Session, AgentError>>,
+    root: std::path::PathBuf,
+    // Kept for the run.
+    _dirs: [tempfile::TempDir; 2],
+}
 
+fn run_loop(claude: &FakeClaude) -> Run {
     let state = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path().canonicalize().unwrap();
@@ -41,13 +45,41 @@ async fn an_approved_call_continues_in_the_process_that_asked_for_it() {
         },
         ..config
     }));
+    Run {
+        commands,
+        run,
+        root,
+        _dirs: [state, workspace],
+    }
+}
 
+fn submit(commands: &RootCommands, text: &str) {
     commands
         .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            text: "run it".into(),
+            text: text.into(),
         })
         .unwrap();
+}
+
+fn shell(command: &str) -> Vec<serde_json::Value> {
+    let arguments = serde_json::json!({ "command": command });
+    calls(&[("toolu_1", "shell", arguments)])
+}
+
+#[tokio::test]
+async fn an_approved_call_continues_in_the_process_that_asked_for_it() {
+    let claude = FakeClaude::new();
+    claude.reply(shell("printf ran | tee ran.txt"));
+    claude.reply(says("all done"));
+    let Run {
+        commands,
+        run,
+        root,
+        _dirs,
+    } = run_loop(&claude);
+
+    submit(&commands, "run it");
     let waiting = wait_for_awaiting_approvals().await;
     assert_eq!(claude.starts()[0].only_text(), "run it");
     assert!(!root.join("ran.txt").exists());
@@ -79,4 +111,54 @@ async fn an_approved_call_continues_in_the_process_that_asked_for_it() {
 
     drop(commands);
     run.await.unwrap().unwrap();
+    start.gone().await;
+}
+
+#[tokio::test]
+async fn a_cancel_while_calls_wait_is_followed_by_a_replay_in_a_new_process() {
+    let claude = FakeClaude::new();
+    claude.reply(shell("printf ran | tee ran.txt"));
+    claude.reply(says("fresh start"));
+    let Run {
+        commands,
+        run,
+        root,
+        _dirs,
+    } = run_loop(&claude);
+
+    submit(&commands, "run it");
+    wait_for_awaiting_approvals().await;
+    commands.send(cancel_current()).unwrap();
+    wait_for_snapshot(5_000, |session| {
+        session
+            .turns()
+            .last()
+            .and_then(|turn| assistant_turn_status(turn))
+            == Some(TurnStatus::Interrupted)
+    })
+    .await;
+    submit(&commands, "never mind");
+    wait_for_snapshot(5_000, |session| {
+        session
+            .turns()
+            .last()
+            .and_then(|turn| assistant_turn_text(turn))
+            .as_deref()
+            == Some("fresh start")
+    })
+    .await;
+    assert!(!root.join("ran.txt").exists());
+
+    let [first, second] = claude.starts().try_into().ok().expect("two starts");
+    assert_eq!(first.only_text(), "run it");
+    let replay = second.only_text();
+    assert!(
+        replay.contains("run it") && replay.ends_with("never mind"),
+        "{replay}"
+    );
+    first.gone().await;
+
+    drop(commands);
+    run.await.unwrap().unwrap();
+    second.gone().await;
 }

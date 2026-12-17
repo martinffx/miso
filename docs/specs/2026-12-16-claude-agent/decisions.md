@@ -53,3 +53,9 @@
 - **Answer:** A handshake without `claude_code_version`, or an exit on an unknown flag, counts as too old. The full text of any tool description over 4,096 characters also goes in Miso's prompt. Document that administrator-managed Claude settings still apply.
 - **Why:** Claude Code cuts longer descriptions, and `spawn_agent` lists every agent with no limit (`src/agent/tools/subagent.rs`).
 - **Source:** Loop batch 1
+
+## T9: The idle-close test needs tokio's paused clock
+
+- **Answer:** Enable tokio's `test-util` feature in the root `[dev-dependencies]`, a file T9 did not list. `Cargo.lock` is unchanged.
+- **Why:** `cargo test --lib` does not compile `tokio::time::pause` without it. It is a test feature of an existing dependency, so nothing new ships.
+- **Source:** Loop batch 4

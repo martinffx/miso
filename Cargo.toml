@@ -60,6 +60,7 @@ claude-agent = { path = "crates/claude-agent" }
 
 [dev-dependencies]
 wiremock = "0.6"
+tokio = { version = "1.44", features = ["test-util"] }
 
 [lints.clippy]
 mod_module_files = "warn"

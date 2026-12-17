@@ -4,7 +4,8 @@
 //! Session holds the whole conversation, so a process may be lost at any time (ADR-0019).
 //!
 //! The stream of a call owns the process while the call runs and parks it at `Done`. A stream
-//! dropped before that drops the process with it, which kills it.
+//! dropped before that drops the process with it, which kills it. A process parked idle is closed
+//! after `IDLE_CLOSE`; one waiting on tools is not closed by time.
 
 use crate::agent::projection::PromptProjection;
 use crate::agent::types::{CallSettings, Effort};
@@ -31,6 +32,8 @@ const MCP_SERVER: &str = "miso";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Claude Code cuts a longer tool description.
 const MAX_DESCRIPTION_CHARS: usize = 4096;
+/// How long a process may wait idle, once parked, before it is closed.
+const IDLE_CLOSE: Duration = Duration::from_secs(5 * 60);
 const RUNNING_IN_MISO: &str = "You are running in Miso through Claude Code.";
 
 /// Where a Session's process waits between calls: empty while a call runs.
@@ -185,9 +188,13 @@ fn call(
         }
         // Parked before `Done` is out: the loop drops the stream once it has it.
         if matches!(terminal, Some(ProviderEvent::Done { .. }))
-            && let Some(slot) = slot.upgrade()
+            && let Some(parked) = slot.upgrade()
         {
-            *lock(&slot) = Some(live);
+            let waiting = live.seen.is_waiting();
+            *lock(&parked) = Some(live);
+            if !waiting {
+                close_when_idle(slot);
+            }
         }
         if let Some(event) = terminal {
             yield event;
@@ -232,6 +239,17 @@ impl Live {
         }
         Some(Self { seen, ..self })
     }
+}
+
+/// Closes the process in `slot` after `IDLE_CLOSE`. The next call makes a new slot, so it ends this
+/// timer's hold on the process by itself, and a timer never closes a newer process. The task
+/// holds no process, and ends with the runtime.
+fn close_when_idle(slot: Weak<Slot>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(IDLE_CLOSE).await;
+        let closing = slot.upgrade().and_then(|slot| lock(&slot).take());
+        drop(closing);
+    });
 }
 
 fn system_prompt(projection: &PromptProjection) -> String {
