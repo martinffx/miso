@@ -53,7 +53,7 @@ pub(super) async fn dispatch_command<P: Provider>(
                 Some(Routed::Shutdown) => return Ok(Next::Shutdown),
                 Some(Routed::Message(message)) => {
                     if let LoopRole::Child(run) = role {
-                        run.take_message(live, work, &message)?;
+                        run.take_message(env, live, work, &message)?;
                     }
                     return Ok(Next::Continue);
                 }

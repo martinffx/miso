@@ -65,6 +65,7 @@ async fn waiting_call(
     let blank = Message {
         id: Uuid::new_v4(),
         text: " ".into(),
+        from: crate::agent::protocol::Sender::Main,
     };
     assert_eq!(
         f.owner.handle().deliver(id, blank).await,

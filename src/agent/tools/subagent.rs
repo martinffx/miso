@@ -1,5 +1,5 @@
 use crate::agent::definitions::AgentCatalog;
-use crate::agent::protocol::Message;
+use crate::agent::protocol::{Message, Sender};
 use crate::agent::subagents::{LaunchContext, Received, SpawnRequest, StopStatus, SubagentHandle};
 use crate::agent::types::ItemId;
 use crate::agent::types::event::Rejection;
@@ -186,6 +186,7 @@ impl Tool for SubagentTool {
                 let message = Message {
                     id: Uuid::new_v4(),
                     text: prompt,
+                    from: Sender::Main,
                 };
                 // A held message waits here, in this call's own task, so main's loop stays free
                 // to import the result the message waits for.
