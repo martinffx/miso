@@ -265,7 +265,6 @@ fn result_error(kind: Option<&str>, result: &TurnResult) -> ProviderError {
     let text = result
         .result
         .as_deref()
-        .filter(|text| !text.is_empty())
         .unwrap_or("Claude Code reported an error");
     match kind {
         Some("authentication_failed") => {

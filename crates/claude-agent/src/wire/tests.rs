@@ -202,6 +202,7 @@ fn a_failed_turn_without_a_result_text_reports_its_errors() {
         Some("said".into())
     );
     assert_eq!(text(&result(r#","errors":null"#)), None);
+    assert_eq!(text(&result(r#","result":"","errors":[]"#)), None);
     assert_eq!(text(&result("")), None);
 }
 
