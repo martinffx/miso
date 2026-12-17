@@ -18,6 +18,7 @@ use crate::agent::protocol::{Action, Reply, RequestId};
 use crate::agent::types::{Session, TurnId};
 use crate::client::Launcher;
 use crate::client::hello::Target;
+use crate::project::SessionOrigin;
 use crate::protocol::{
     Catalogs, ChildSnapshot, ClientCall, ClientMessage, HelloResult, Incoming, OpenParams,
     OpenStart, Opened, RpcError, ServerError, ServerMessage, ServerResult, SessionEntry, Snapshot,
@@ -51,6 +52,9 @@ pub(crate) struct Stored {
 
 /// What the Daemon holds, which the test sets and the connections read.
 struct State {
+    /// What every Session it opens says of its root, and the catalogs it carries.
+    origin: SessionOrigin,
+    catalogs: Catalogs,
     /// The Sessions a new or continued `open` is given, in turn; else an empty root.
     next: Mutex<VecDeque<Session>>,
     /// What a `resume` opens: any other id is refused as not found.
@@ -75,9 +79,16 @@ pub(crate) struct Daemon {
 
 impl Daemon {
     pub(crate) fn start() -> Self {
+        Self::serving(crate::session_store::test_origin(), Catalogs::default())
+    }
+
+    /// A Daemon whose Sessions have Workspace Root `origin` and carry `catalogs`.
+    pub(crate) fn serving(origin: SessionOrigin, catalogs: Catalogs) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let listener = UnixListener::bind(dir.path().join("daemon.sock")).unwrap();
         let state = Arc::new(State {
+            origin,
+            catalogs,
             next: Mutex::default(),
             stored: Mutex::default(),
             sessions: Mutex::new(Ok(Vec::new())),
@@ -115,6 +126,12 @@ impl Daemon {
         let daemon = Self::start();
         *held(&daemon.state.stored) = stored;
         daemon
+    }
+
+    /// This Daemon, which also stores `stored`.
+    pub(crate) fn and_storing(self, stored: Vec<Stored>) -> Self {
+        *held(&self.state.stored) = stored;
+        self
     }
 
     /// A Daemon that lists `entries`.
@@ -220,8 +237,8 @@ impl Conn {
                         conn.opened_with = params;
                         Ok(ServerResult::Opened(Opened {
                             session_id: conn.session.id(),
-                            origin: crate::session_store::test_origin(),
-                            catalogs: Box::new(Catalogs::default()),
+                            origin: state.origin.clone(),
+                            catalogs: Box::new(state.catalogs.clone()),
                         }))
                     }
                     None => Err(RpcError::Server(ServerError::NotFound {

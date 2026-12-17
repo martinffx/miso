@@ -20,22 +20,26 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    PromptResponse, SessionId, SessionNotification, StopReason,
+    AvailableCommandsUpdate, ContentBlock, PromptResponse, SessionId, SessionNotification,
+    SessionUpdate, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use super::convert;
 use super::prompt::{Answer, Prompts, running};
 use super::replicas::{Failure, Replicas};
 use super::sent::Sent;
+use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::{Action, RequestId};
 use crate::agent::types::TurnId;
 use crate::client::{self, Client as Daemon, Inbound, Receiving};
@@ -43,6 +47,7 @@ use crate::identity::Same;
 use crate::protocol::{
     ClientCall, ClientMessage, RequestParams, ServerMessage, ServerResult, Update,
 };
+use crate::tool::WorkspaceResolver;
 
 /// How long a stopped prompt waits for the reason the Daemon gives right after: an error is sent
 /// in the commit that follows the one that interrupted the turn.
@@ -81,9 +86,33 @@ impl From<Failure> for Stop {
     }
 }
 
+/// Where a Session's files are: its Workspace Root, and the Agents a File Reference must not be
+/// mistaken for.
+pub(super) struct Workspace {
+    pub(super) root: PathBuf,
+    pub(super) agents: AgentCatalog,
+}
+
+impl Workspace {
+    /// The path of `absolute` relative to the Workspace Root, when it names a file inside it.
+    /// Paths are compared as resolved, so a symlink or `..` out of the root is outside; a file
+    /// that does not exist and a directory (the Agent cannot read one) are not files.
+    pub(super) fn file(&self, absolute: &Path) -> Option<PathBuf> {
+        let resolved = WorkspaceResolver::new(&self.root)
+            .ok()?
+            .resolve(absolute)
+            .ok()?;
+        resolved
+            .execution_path()
+            .is_file()
+            .then(|| resolved.relative_path().to_path_buf())
+    }
+}
+
 /// An open thread, as the editor's calls reach it.
 #[derive(Clone)]
 pub(super) struct Thread {
+    workspace: Arc<Workspace>,
     failure: Arc<OnceLock<String>>,
     inputs: mpsc::UnboundedSender<Input>,
 }
@@ -103,15 +132,24 @@ impl Thread {
     }
 
     /// `session/prompt`: the owner answers `responder` once the prompt has ended. A thread that
-    /// has ended answers at once, with why.
+    /// has ended answers at once, with why; a prompt that cannot be sent is refused, and the
+    /// thread is as it was.
     pub(super) fn prompt(
         &self,
-        text: String,
+        blocks: &[ContentBlock],
         responder: Responder<PromptResponse>,
     ) -> Result<(), Error> {
         if let Some(reason) = self.failure() {
             return responder.respond_with_error(internal(reason));
         }
+        let text = match convert::prompt_text(
+            blocks,
+            &|path| self.workspace.file(path),
+            &self.workspace.agents,
+        ) {
+            Ok(text) => text,
+            Err(error) => return responder.respond_with_error(error),
+        };
         let call = PromptCall { text, responder };
         let Err(mpsc::error::SendError(Input::Prompt(call))) =
             self.inputs.send(Input::Prompt(call))
@@ -136,6 +174,8 @@ impl Thread {
 pub(super) struct Owner {
     pub(super) id: SessionId,
     cx: ConnectionTo<Client>,
+    /// The Skills offered as commands, until `start` sends them.
+    commands: Option<AvailableCommandsUpdate>,
     /// Calls for the Daemon, written in order by a thread of its own so that the owner never waits
     /// on the socket. Dropping it ends that thread and closes the connection, which releases the
     /// read of the Daemon.
@@ -151,13 +191,16 @@ pub(super) struct Owner {
 
 impl Owner {
     /// A thread on the Daemon connection `client`, which follows `replicas`, and the owner that
-    /// runs it once the editor has its id. `sent` is what the editor already has.
+    /// runs it once the editor has its id. `sent` is what the editor already has; `workspace` is
+    /// where the Session's files are, and `commands` what the editor is offered to type.
     pub(super) fn new(
         id: SessionId,
         cx: ConnectionTo<Client>,
         client: Daemon,
         replicas: Replicas,
         sent: Sent,
+        workspace: Workspace,
+        commands: Option<AvailableCommandsUpdate>,
     ) -> Result<(Thread, Self), Error> {
         let (sending, receiving) = client.split();
         let (feed, inputs) = mpsc::unbounded_channel();
@@ -167,6 +210,7 @@ impl Owner {
         let owner = Self {
             id,
             cx,
+            commands,
             outbox,
             inputs,
             replicas,
@@ -176,14 +220,22 @@ impl Owner {
             failure: failure.clone(),
         };
         let thread = Thread {
+            workspace: Arc::new(workspace),
             failure,
             inputs: feed,
         };
         Ok((thread, owner))
     }
 
-    /// Runs the owner on the editor's connection, ending with it.
-    pub(super) fn start(self) -> Result<(), Error> {
+    /// Offers the Skills as commands, which the Session's catalog fixes for as long as it is live,
+    /// then runs the owner on the editor's connection, ending with it. Called after the call that
+    /// opened the thread was answered, so the editor has its id.
+    pub(super) fn start(mut self) -> Result<(), Error> {
+        if let Some(commands) = self.commands.take() {
+            let update = SessionUpdate::AvailableCommandsUpdate(commands);
+            self.cx
+                .send_notification(SessionNotification::new(self.id.clone(), update))?;
+        }
         self.cx.clone().spawn(self.run())
     }
 
