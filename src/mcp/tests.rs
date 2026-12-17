@@ -3,8 +3,9 @@
 use super::*;
 use crate::agent::mcp_permissions::ServerName;
 use crate::config::McpTimeouts;
+use std::future::Future;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 use tracing_subscriber::Layer as _;
@@ -12,8 +13,20 @@ use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::SubscriberExt as _;
 
 const SERVER_SCRIPT: &str = r#"
+# A server that ignores SIGTERM and end of input, and starts a helper that does the same.
+# FAKE_STUBBORN is a directory that gets the pid of each.
+stubborn() { while :; do sleep 1; done; }
+if [ -n "$FAKE_STUBBORN" ]; then
+  trap '' TERM HUP
+  echo $$ > "$FAKE_STUBBORN/server.pid"
+  sleep 300 >/dev/null 2>&1 &
+  echo $! > "$FAKE_STUBBORN/helper.pid"
+fi
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
-if [ "$FAKE_MODE" = silent ]; then exec sleep 3; fi
+if [ "$FAKE_MODE" = silent ]; then
+  if [ -n "$FAKE_STUBBORN" ]; then stubborn; fi
+  exec sleep 3
+fi
 if [ "$FAKE_MODE" = exit ]; then exit 0; fi
 while IFS= read -r line; do
   id=${line#*'"id":'}; id=${id%%[,\}]*}
@@ -48,12 +61,31 @@ while IFS= read -r line; do
     *'"method":"notifications/cancelled"'*) echo "$line" >> "$FAKE_LOG" ;;
   esac
 done
+if [ -n "$FAKE_STUBBORN" ]; then stubborn; fi
 "#;
 
 const SECRET: &str = "s3cr3t-value-7f3a";
 
 struct Fixture {
     dir: TempDir,
+}
+
+/// Kills what a failed test left behind: the groups of the stubborn servers it started.
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let root = self.root();
+        for dir in [root.clone(), root.join("after")] {
+            for name in ["server.pid", "helper.pid"] {
+                if let Some(pid) = read_pid(&dir.join(name)).filter(|pid| alive(*pid)) {
+                    // SAFETY: both calls take two integers and touch no memory.
+                    unsafe {
+                        libc::killpg(pid, libc::SIGKILL);
+                        libc::kill(pid, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Fixture {
@@ -73,21 +105,7 @@ impl Fixture {
 
     /// The script run by `sh`, with `vars` as the definition's `env`.
     fn server(&self, vars: &[(&str, &str)], startup_ms: u64, tool_ms: u64) -> ResolvedMcpServer {
-        let mut env = vec![("FAKE_LOG".to_owned(), self.log().display().to_string())];
-        env.extend(vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
-        ResolvedMcpServer {
-            name: ServerName::try_from("fake".to_owned()).unwrap(),
-            transport: ResolvedTransport::Stdio {
-                command: "/bin/sh".into(),
-                args: vec![self.root().join("server.sh").display().to_string()],
-                env,
-            },
-            tools: None,
-            timeouts: McpTimeouts {
-                startup: Duration::from_millis(startup_ms),
-                tool: Duration::from_millis(tool_ms),
-            },
-        }
+        server_in(&self.root(), vars, startup_ms, tool_ms)
     }
 
     async fn connect(&self, vars: &[(&str, &str)]) -> McpConnection {
@@ -110,6 +128,30 @@ impl Fixture {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("the server never logged {needle}");
+    }
+}
+
+fn server_in(
+    root: &Path,
+    vars: &[(&str, &str)],
+    startup_ms: u64,
+    tool_ms: u64,
+) -> ResolvedMcpServer {
+    let log = root.join("fake.log");
+    let mut env = vec![("FAKE_LOG".to_owned(), log.display().to_string())];
+    env.extend(vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+    ResolvedMcpServer {
+        name: ServerName::try_from("fake".to_owned()).unwrap(),
+        transport: ResolvedTransport::Stdio {
+            command: "/bin/sh".into(),
+            args: vec![root.join("server.sh").display().to_string()],
+            env,
+        },
+        tools: None,
+        timeouts: McpTimeouts {
+            startup: Duration::from_millis(startup_ms),
+            tool: Duration::from_millis(tool_ms),
+        },
     }
 }
 
@@ -536,4 +578,162 @@ fn each_failure_reads_the_same_whatever_went_wrong() {
             "could not list its tools"
         ]
     );
+}
+
+fn read_pid(path: &Path) -> Option<i32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe {
+        libc::kill(pid, 0) == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+}
+
+/// Waits until `until` holds, for at most 10 seconds.
+fn eventually(what: &str, until: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !until() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting until {what}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The pids of a stubborn server and its helper, once the script has written both.
+fn stubborn_pids(dir: &Path) -> (i32, i32) {
+    let pids = || {
+        Some((
+            read_pid(&dir.join("server.pid"))?,
+            read_pid(&dir.join("helper.pid"))?,
+        ))
+    };
+    eventually("the server has started its helper", || pids().is_some());
+    pids().unwrap()
+}
+
+fn assert_gone((server, helper): (i32, i32)) {
+    eventually("the server and its helper are gone", || {
+        !alive(server) && !alive(helper)
+    });
+}
+
+fn stubborn(fixture: &Fixture, mode: &str, startup_ms: u64) -> ResolvedMcpServer {
+    let dir = fixture.root().display().to_string();
+    fixture.server(
+        &[("FAKE_STUBBORN", &dir), ("FAKE_MODE", mode)],
+        startup_ms,
+        20_000,
+    )
+}
+
+/// Runs `work` on a runtime that is dropped as soon as it returns, as the Daemon's is, so a task
+/// `rmcp` spawned to kill the server never gets to run.
+fn on_a_runtime_that_ends_at_once<T>(work: impl Future<Output = T>) -> T {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let output = runtime.block_on(work);
+    drop(runtime);
+    output
+}
+
+#[test]
+fn closing_a_connection_kills_a_server_that_ignores_its_end_and_its_helper() {
+    let fixture = Fixture::new();
+    let server = stubborn(&fixture, "", 20_000);
+
+    let pids = on_a_runtime_that_ends_at_once(async {
+        let connection = McpConnection::connect(&server, &fixture.root(), &client_env())
+            .await
+            .unwrap();
+        let pids = stubborn_pids(&fixture.root());
+        assert!(alive(pids.0) && alive(pids.1));
+        drop(connection);
+        pids
+    });
+
+    assert_gone(pids);
+}
+
+#[test]
+fn a_startup_timeout_kills_the_server_and_its_helper() {
+    let fixture = Fixture::new();
+    let server = stubborn(&fixture, "silent", 1_000);
+
+    let failure = on_a_runtime_that_ends_at_once(McpConnection::connect(
+        &server,
+        &fixture.root(),
+        &client_env(),
+    ))
+    .unwrap_err();
+
+    assert_eq!(failure, McpFailure::StartupTimedOut);
+    assert_gone(stubborn_pids(&fixture.root()));
+}
+
+#[test]
+fn a_failed_handshake_kills_the_helper_of_a_server_that_exited() {
+    let fixture = Fixture::new();
+    let server = stubborn(&fixture, "exit", 20_000);
+
+    let failure = on_a_runtime_that_ends_at_once(McpConnection::connect(
+        &server,
+        &fixture.root(),
+        &client_env(),
+    ))
+    .unwrap_err();
+
+    assert_eq!(failure, McpFailure::HandshakeFailed);
+    assert_gone(stubborn_pids(&fixture.root()));
+}
+
+/// Plays the Daemon's last moments in a process of its own: it holds a connection, stops every
+/// server as `main` does, tries to start another and exits with no destructors run.
+#[tokio::test]
+#[ignore = "started by the test that stops the Daemon, in a process of its own"]
+async fn the_daemon_stop_child() {
+    let root = PathBuf::from(std::env::var_os("MISO_TEST_ROOT").expect("run by the parent test"));
+    let dir = root.display().to_string();
+    let server = server_in(&root, &[("FAKE_STUBBORN", &dir)], 20_000, 20_000);
+    let _connection = McpConnection::connect(&server, &root, &client_env())
+        .await
+        .unwrap();
+
+    stop_all_servers();
+
+    // A server that starts after the sweep is refused and killed at once.
+    let after = root.join("after").display().to_string();
+    let late = server_in(&root, &[("FAKE_STUBBORN", &after)], 20_000, 20_000);
+    let refused = McpConnection::connect(&late, &root, &client_env()).await;
+    assert_eq!(refused.unwrap_err(), McpFailure::NotStarted);
+    std::process::exit(0);
+}
+
+#[test]
+fn stopping_the_daemon_kills_every_live_server_and_refuses_new_ones() {
+    let fixture = Fixture::new();
+    std::fs::create_dir(fixture.root().join("after")).unwrap();
+
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "mcp::tests::the_daemon_stop_child"])
+        .env("MISO_TEST_ROOT", fixture.root())
+        .output()
+        .unwrap();
+
+    let report = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success(), "{report}");
+    assert_gone(stubborn_pids(&fixture.root()));
+    // The late server may have been killed before it wrote its pids.
+    let after = fixture.root().join("after");
+    eventually("nothing of the late server is left", || {
+        ["server.pid", "helper.pid"]
+            .iter()
+            .filter_map(|name| read_pid(&after.join(name)))
+            .all(|pid| !alive(pid))
+    });
 }

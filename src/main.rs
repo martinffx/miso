@@ -388,25 +388,28 @@ fn run_daemon(
         tracing::error!(error = %e, "failed to create tokio runtime");
         startup_error(std::io::ErrorKind::Other, e)
     })?;
-    let stop = runtime
-        .block_on(async {
-            let models = build_model_catalog(&config);
-            miso::model_catalog::fetch::spawn_refresh(models.clone());
-            miso::daemon::run_foreground(
-                &lock,
-                miso::daemon::DaemonInputs {
-                    config,
-                    prompt_modes,
-                    auth_path,
-                    config_path,
-                    config_state,
-                    model_names,
-                    models,
-                },
-            )
-            .await
-        })
-        .inspect_err(|e| tracing::error!(error = %e, "daemon failed"))?;
+    let stopped = runtime.block_on(async {
+        let models = build_model_catalog(&config);
+        miso::model_catalog::fetch::spawn_refresh(models.clone());
+        miso::daemon::run_foreground(
+            &lock,
+            miso::daemon::DaemonInputs {
+                config,
+                prompt_modes,
+                auth_path,
+                config_path,
+                config_state,
+                model_names,
+                models,
+            },
+        )
+        .await
+    });
+    // Every way out of the Daemon, a signal, idleness or a failure, ends the MCP servers here. A
+    // signal exits with no destructors, and the runtime may drop before a task of `rmcp` runs.
+    // This signals each server's process group and does not wait for it.
+    miso::mcp::stop_all_servers();
+    let stop = stopped.inspect_err(|e| tracing::error!(error = %e, "daemon failed"))?;
     if let miso::daemon::Stop::Signal(signal) = stop {
         // A crash-only stop: no drain, no waiting for the runtime's tasks. `lock` stays held
         // until the process is gone.
