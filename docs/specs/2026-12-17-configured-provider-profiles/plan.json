@@ -1,0 +1,624 @@
+{
+  "feature": "configured-provider-profiles",
+  "spec": "docs/specs/2026-12-17-configured-provider-profiles/design.md",
+  "goal": "Any provider that speaks Responses or Chat Completions can be defined in miso.toml, with its models, prices and limits from the models.dev cache.",
+  "preserved_behavior": [
+    "Existing sessions load, including ones written before this change.",
+    "openai OAuth login, refresh and backend are unchanged, and openai_oauth and openai_api_key still load as openai.",
+    "openrouter billed-cost reporting, Decisions and auto-approval are unchanged.",
+    "/provider still lists openai and openrouter, and a pick still saves to miso.toml with its comments.",
+    "Environment locks on model and provider still apply, including when a stored model is replaced by the default.",
+    "The session format stays miso-session-v4, and the daemon protocol gains no messages and no changed message shapes.",
+    "Every request still sends the whole conversation; no server-held conversation state."
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "A provider built from a definition",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Build a provider from a URL and an Endpoint",
+          "depends_on": [],
+          "inputs": [
+            "design.md: Architecture → Building a provider; API Design → Outbound HTTP",
+            "The wiremock harness in src/provider/cloudflare/tests.rs, to be moved",
+            "ResponsesBackendPolicy at src/provider/responses_client.rs:43-51, whose labels become owned strings"
+          ],
+          "description": "Add src/config/providers.rs with ProviderDefinition: a base URL and an Endpoint with two variants parsed from the endpoint key. Add one build function in src/provider/factory.rs that takes a definition and a token and returns a new ActiveProvider variant. Both ProviderClients take the URL, labels and credential header from their caller. The HTTP client for these providers does not follow redirects; a redirect is reported as an API error, because a redirect could otherwise carry a custom credential header to another server. Move the wiremock tests onto the build function. CloudflareProvider calls the new function until T4 deletes it.",
+          "files": {
+            "reuse": [
+              "src/provider/responses_client.rs",
+              "src/provider/responses_client/request.rs",
+              "src/provider/chat_client.rs",
+              "src/provider/sse.rs",
+              "src/provider/http_errors.rs"
+            ],
+            "create": ["src/config/providers.rs", "src/provider/factory/tests.rs additions"],
+            "modify": [
+              "src/provider/factory.rs",
+              "src/provider/responses_client.rs",
+              "src/provider/chat_client.rs",
+              "src/provider/cloudflare.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ProviderDefinition",
+              "requirement": "US-1: a provider is built from what config says",
+              "consumers": ["the build function in this task", "the provider table in T4"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/provider/factory.rs",
+              "gains": "the build-from-definition function",
+              "why_here": "it is the one place that already holds both config and credentials"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a Responses definition posts to {url}/responses",
+              "a Chat Completions definition posts to {url}/chat/completions",
+              "both send Authorization: Bearer <token>, marked sensitive",
+              "a 401 becomes an API error",
+              "with two mock servers, a redirect to the second is not followed and the second receives no request"
+            ],
+            "acceptance": [
+              "the existing decoder and request tests pass",
+              "make lint and make test pass"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Usage and estimated cost on Chat Completions",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md: Chat Completions stream → usage",
+            "call_usage at src/agent/agent_loop/provider_call.rs:503-519",
+            "SessionUsage::record at src/agent/types/usage.rs:41-50"
+          ],
+          "description": "The Chat client sends stream_options with include_usage. The decoder turns the first chunk that carries usage into one ProviderEvent::Usage, reading prompt_tokens, completion_tokens and prompt_tokens_details.cached_tokens, with no billed cost. The event is emitted before the stream ends, whether or not choices is empty.",
+          "files": {
+            "reuse": [
+              "src/agent/agent_loop/provider_call.rs",
+              "src/agent/agent_loop/usage_tests.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/provider/chat_client/request.rs",
+              "src/provider/chat_client/events.rs",
+              "src/provider/chat_client/tests/request.rs",
+              "src/provider/chat_client/tests/events.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "decoder: usage arrives in a chunk with empty choices",
+              "decoder: usage arrives in the chunk that ends the message",
+              "decoder: a stream without usage emits no usage event",
+              "decoder: a stream emits exactly one usage event",
+              "request: the body carries stream_options with include_usage",
+              "agent loop: a usage event with a catalog price records an estimated cost",
+              "agent loop: a usage event without a price marks the cost incomplete"
+            ],
+            "acceptance": [
+              "a Chat Completions provider shows tokens and an estimated cost in the Status Bar"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Open provider identity",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "An open provider name and the provider table",
+          "depends_on": [],
+          "inputs": [
+            "design.md: Architecture → The provider table",
+            "ProviderKind at src/config.rs:36-73, to be replaced by T4",
+            "the name-only carriers: src/agent/types/assistant_turn.rs:287-289, src/agent/protocol.rs:216, the resolvers at src/agent/agent_loop/active_choice.rs:57-64 and src/agent/agent_loop/review_outcomes.rs:134-141"
+          ],
+          "description": "Add ProviderId to src/config/providers.rs: a boxed string that must be non-empty and contain no slash. Add ProviderTable holding the two built-in definitions. The places that need only a name switch to ProviderId: the reasoning tag, ProviderStatus.kind, the provider resolvers and the pool key. This commit only adds code and moves types; nothing flips yet.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/config/providers.rs",
+              "src/agent/types/assistant_turn.rs",
+              "src/agent/protocol.rs",
+              "src/agent/agent_loop/active_choice.rs",
+              "src/agent/agent_loop/review_outcomes.rs",
+              "src/provider/factory.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ProviderId",
+              "requirement": "US-7: a session stays readable whatever provider name it stores",
+              "consumers": [
+                "the reasoning tag",
+                "ProviderStatus.kind",
+                "the provider resolvers and the pool key",
+                "ModelId in T4"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "session store: a log with a reasoning tag naming an unknown provider loads",
+              "protocol: a ProviderStatus with any provider name survives a round trip",
+              "the existing suite passes"
+            ],
+            "acceptance": [
+              "the commit adds code without changing any behaviour"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Any name is a provider, and a provider is defined in config",
+          "depends_on": ["T1", "T2", "T3"],
+          "inputs": [
+            "design.md: Architecture → The provider table; API Design → Configuration and its rules",
+            "US-1, US-3, US-5, US-6, US-7, US-10, US-11",
+            "the daemon's session opening at src/daemon/sessions.rs:219-227, which resolves the stored model's provider",
+            "the client overlay at src/app/remote.rs:100-116 and src/agent/live_session.rs:916-923"
+          ],
+          "description": "One atomic commit, because ModelId is used by every carrier and every behaviour site. Parse [providers.<name>] into the table with url, endpoint, credential and credential_header. ModelId holds a ProviderId, and the legacy provider key is read as a string. The five behaviour sites read the table: provider build, credential resolution with one new credential variant, catalog lookup, model list and picker label. /provider lists every profile in the table. A stored model whose provider is not in the table is replaced by the default model with a warning; the check runs where the stored model becomes the model for the call, in the daemon's session opening before the provider lookup and in the client's overlay, and the default respects environment locks. Delete ProviderKind, the Cloudflare config, provider, catalog and tests, the Cloudflare credential variant, and miso auth cloudflare with its logout arm. The overlay function moves from src/agent/live_session.rs (958 lines) into src/agent/live_session/.",
+          "files": {
+            "reuse": [
+              "src/agent/types/delegation.rs:109-120 as the pattern for treating a stored model as absent",
+              "src/provider/factory.rs with_config_hint as the pattern for the restart hint"
+            ],
+            "create": ["src/agent/live_session/session_model.rs"],
+            "modify": [
+              "src/config.rs",
+              "src/config/providers.rs",
+              "src/auth.rs",
+              "src/provider/factory.rs",
+              "src/model_catalog.rs",
+              "src/config/settings.rs",
+              "src/protocol/message.rs",
+              "src/ui/realm/slash/catalog.rs",
+              "src/ui/realm/components/picker/modal.rs",
+              "src/ui/realm/components/config_prompt.rs",
+              "src/daemon/sessions.rs",
+              "src/app/remote.rs",
+              "src/cli.rs",
+              "src/main.rs"
+            ],
+            "delete": [
+              "src/provider/cloudflare.rs",
+              "src/config/cloudflare.rs",
+              "src/provider/cloudflare/tests.rs"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "ProviderTable",
+              "requirement": "US-1 and US-6: a provider is defined in config and validated once at load",
+              "consumers": [
+                "config load",
+                "the provider build",
+                "credential resolution",
+                "the catalog lookup",
+                "the pickers"
+              ]
+            },
+            {
+              "name": "the configured-profile credential",
+              "requirement": "US-5: a token read from the environment variable named in config",
+              "consumers": ["credential resolution", "the provider build"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/auth.rs",
+              "gains": "one credential variant and its environment-variable lookup",
+              "why_here": "credential resolution already lives there and the file is 684 lines, under the limit"
+            },
+            {
+              "module": "src/daemon/sessions.rs",
+              "gains": "the fallback to the default model when a stored provider is gone",
+              "why_here": "it is where the stored model becomes the model for the call, before the provider lookup"
+            },
+            {
+              "module": "src/agent/live_session/session_model.rs (new submodule)",
+              "gains": "the overlay and the same fallback for the client build",
+              "why_here": "src/agent/live_session.rs is 958 lines and already overflows new rules"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "config: a valid entry loads; each rejection names its key (name rule, URL rule, unknown Endpoint); openai as an entry name is rejected; the legacy spellings load",
+              "daemon open: a stored model whose provider is gone opens on the default model with a warning",
+              "client overlay: the same fallback on the client build",
+              "over a mock server: a configured profile posts to its URL with the bearer token; credential_header sends the raw token",
+              "/provider: an unset variable shows the profile as unavailable with a hint naming it",
+              "a call started with the variable unset fails with an error naming it",
+              "the token is absent from Debug output and logs",
+              "a profile the interface lists but the daemon does not have fails with a hint to add it and restart",
+              "mid-session switch from a Responses profile to a configured Chat profile succeeds with history and tool calls preserved",
+              "size checks: SessionEvent, Command and CallSettings stay within their current size class"
+            ],
+            "acceptance": [
+              "make lint and make test pass",
+              "no file exceeds 1000 lines"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Reasoning from a Chat Completions provider is shown",
+          "depends_on": ["T2", "T4"],
+          "inputs": [
+            "the summary path at src/agent/agent_loop/provider_call.rs:384-403, which persists reasoning",
+            "the note at src/agent/agent_loop/provider_call.rs:405-409: the Agent loop discards reasoning text events",
+            "src/provider/chat_client/request.rs drops reasoning turns, so nothing is replayed"
+          ],
+          "description": "The Chat decoder emits reasoning summary events for text in delta.reasoning and delta.reasoning_content. A reasoning item is saved, as Responses summaries are. Nothing is replayed, because the Chat request drops reasoning turns. This amends the design's statement that no reasoning item is created, and answers its third open question.",
+          "files": {
+            "reuse": [
+              "src/agent/agent_loop/provider_call.rs",
+              "src/agent/types/assistant_turn.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/provider/chat_client/events.rs",
+              "src/provider/chat_client/tests/events.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "decoder: text in reasoning becomes a summary event",
+              "decoder: text in reasoning_content becomes a summary event",
+              "decoder: a chunk with neither field emits no reasoning event",
+              "decoder: reasoning interleaves with text and tool calls",
+              "agent loop: the summary reaches the published Session and the item is tagged with its provider",
+              "agent loop: the next Chat request carries no reasoning"
+            ],
+            "acceptance": [
+              "a Chat provider's reasoning appears where Responses reasoning appears"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Models from the models.dev cache",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "The catalog keeps every models.dev provider and resolves a profile's mapping",
+          "depends_on": ["T4"],
+          "inputs": [
+            "design.md: US-2; API Design → Configuration (models_dev and models keys)",
+            "Catalog::parse at src/model_catalog.rs:56-90, which today keeps two providers",
+            "the models.dev document's shape: providers keyed by name, models with cost and limit"
+          ],
+          "description": "Parse models_dev (default: the entry's own name) and models. Catalog::parse keeps every provider. A call is priced from the profile's mapping; the first mapping that has the model wins. A missing provider warns when the catalog is published; a missing model warns once, when it is first looked up. Built-ins map to openai and openrouter.",
+          "files": {
+            "reuse": ["src/model_catalog/fetch.rs", "src/agent/agent_loop/provider_call.rs:447"],
+            "create": [],
+            "modify": [
+              "src/model_catalog.rs",
+              "src/config/providers.rs",
+              "src/agent/agent_loop/provider_call.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "catalog: a configured profile's model is priced from its mapping",
+              "catalog: the first mapping that has the model wins",
+              "catalog: a model in no mapping has no price and no limits",
+              "config: defaults, an explicit mapping and extra models all parse",
+              "warnings: one per missing provider at publish, one per missing model at first lookup"
+            ],
+            "acceptance": [
+              "an Agent-loop test prices a configured profile's call from its mapping"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "/model lists a profile's models from the cache",
+          "depends_on": ["T6"],
+          "inputs": [
+            "design.md: Architecture → Model lists; US-2 and US-11",
+            "the picker path: src/ui/realm/slash/catalog.rs:54-68 and src/ui/realm/components/picker/modal.rs",
+            "the wiring pattern for selection data: run_client → ClientInputs → selection_metadata at src/app/remote.rs:117-127",
+            "src/ui/realm/components/config_prompt.rs is 961 lines"
+          ],
+          "description": "A reader beside the cache code in src/model_catalog/fetch.rs returns the model names of each models.dev provider, involving no provider types and living outside src/ui. It is wired at startup the way skills and modes are, and the UI Store holds the names. The model picker and /config list a profile's mapping, then its extra models, each group alphabetically by model name; built-ins list every models.dev model. Delete models_for_provider. A built-in keeps the default model it has today (openai/gpt-6.2-sol and openrouter/moonshotai/kimi-k3.1-pro), held as one constant in its definition. A configured profile's default is its first model alphabetically, or the configured default when the list is empty. The model and provider rows of /config move into a submodule.",
+          "files": {
+            "reuse": ["src/model_catalog/fetch.rs (owns the cache path)"],
+            "create": ["src/ui/realm/components/config_prompt/rows.rs"],
+            "modify": [
+              "src/model_catalog/fetch.rs",
+              "src/main.rs",
+              "src/app/remote.rs",
+              "src/ui/store",
+              "src/ui/realm/slash/catalog.rs",
+              "src/ui/realm/components/picker/modal.rs",
+              "src/ui/realm/components/config_prompt.rs",
+              "src/config.rs"
+            ],
+            "delete": ["the static lists in src/config.rs"]
+          },
+          "new_abstractions": [
+            {
+              "name": "model names per models.dev provider",
+              "requirement": "US-2: the picker lists a profile's models from the cache",
+              "consumers": ["the model picker", "the /config prompt"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/components/config_prompt/rows.rs (new submodule)",
+              "gains": "the model and provider rows",
+              "why_here": "src/ui/realm/components/config_prompt.rs is 961 lines and gains rows for configured profiles"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "picker: a configured profile lists its mapping, then its extra models",
+              "picker: built-ins list every models.dev model, alphabetically",
+              "picker: an active model that is not listed still appears",
+              "picker: an empty cache gives an empty list and the configured default",
+              "config: a built-in named without a model keeps today's default model",
+              "config save: a configured Model ID round-trips through miso.toml with its comments preserved",
+              "/model with the full openrouter list opens and scrolls, checked by hand"
+            ],
+            "acceptance": [
+              "no file exceeds 1000 lines",
+              "the model names reach the interface without the interface importing provider types"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "URL overrides for built-in profiles",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "[openrouter] url and [openai] url",
+          "depends_on": ["T4"],
+          "inputs": [
+            "design.md: API Design → Built-in URL overrides; US-8",
+            "the two independent address constants at src/provider/openrouter.rs:23-24",
+            "the per-backend URL choice at src/provider/openai.rs:393-414"
+          ],
+          "description": "Both overrides are parsed with the URL rule into the built-in definitions and used for model calls; these clients do not follow redirects. OpenRouter's Decisions calls and its model lookup keep their own addresses, which exist only on OpenRouter's host. openai with an OAuth login and an override fails when the provider is built, with an error naming [openai] url. One warning per override is logged at startup, where the pool is seeded.",
+          "files": {
+            "reuse": ["src/provider/openrouter/decisions.rs"],
+            "create": [],
+            "modify": [
+              "src/config/providers.rs",
+              "src/provider/factory.rs",
+              "src/provider/openrouter.rs",
+              "src/provider/openai.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "config: a valid override loads; URL-rule rejections name openrouter.url or openai.url",
+              "over a mock server: OpenRouter with an override posts to {url}/responses",
+              "over a mock server: OpenAI with an API key and an override posts to {url}/responses",
+              "openai with OAuth and an override fails with an error naming [openai] url",
+              "the Decisions and model-lookup addresses are unchanged",
+              "exactly one warning per override at startup, and none without"
+            ],
+            "acceptance": [
+              "OAuth never sends a request to the overridden URL"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Request customisation",
+      "tasks": [
+        {
+          "id": "T9",
+          "name": "Extra headers and the session header",
+          "depends_on": ["T4"],
+          "inputs": [
+            "design.md: US-9; API Design → Outbound HTTP",
+            "the header merge point for Responses at src/provider/responses_client/request.rs:280-282",
+            "the header point for Chat at src/provider/chat_client.rs:68-75"
+          ],
+          "description": "A headers table. A value containing {session_id} is replaced with that session's ID. Miso's own headers — the credential, Accept and Content-Type — are set after the extra headers and win over them.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/config/providers.rs",
+              "src/provider/responses_client/request.rs",
+              "src/provider/chat_client.rs",
+              "src/provider/responses_client/tests/request_trace.rs",
+              "src/provider/chat_client/tests/request.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "request trace for both clients: an extra header is present",
+              "request trace for both clients: {session_id} is replaced with the session's ID",
+              "a header that collides with Miso's own does not replace it",
+              "config: a non-string header value is rejected at load"
+            ],
+            "acceptance": [
+              "the OpenCode Go session header and the Cloudflare gateway header can both be expressed"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Extra body fields",
+          "depends_on": ["T4"],
+          "inputs": [
+            "design.md: US-12; API Design → Outbound HTTP",
+            "the owned fields of ChatRequest at src/provider/chat_client/request.rs:6-13",
+            "the owned fields of ResponsesRequest at src/provider/responses_client/request.rs:13-27",
+            "ADR-0010: no server-held conversation state"
+          ],
+          "description": "A body table merged last into both request bodies as top-level keys, with no deep merge. Rejected at load: keys Miso sets itself (Chat: model, messages, stream, tools, stream_options; Responses: the fields of ResponsesRequest), and on Responses the keys that would rely on server-held conversation state: previous_response_id and conversation.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/config/providers.rs",
+              "src/provider/responses_client/request.rs",
+              "src/provider/chat_client/request.rs",
+              "src/provider/responses_client/tests/request_building.rs",
+              "src/provider/chat_client/tests/request.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "config: each Miso-owned key is rejected, naming the key",
+              "config: previous_response_id and conversation are rejected on a Responses profile",
+              "request for both clients: extra fields are present and merged last",
+              "request for both clients: extra fields do not change Miso's own fields"
+            ],
+            "acceptance": [
+              "every request still carries the whole conversation"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Switches",
+          "depends_on": ["T2", "T4"],
+          "inputs": [
+            "design.md: US-9; API Design → Configuration (the three switch keys)",
+            "the decoder reasoning path from T5 and the stream_usage request from T2"
+          ],
+          "description": "reasoning_field restricts the decoder to one reasoning field. token_limit_field is parsed and stored with no effect, because Miso sends no output-token limit. stream_usage = false omits stream_options. The three exist only inside the Chat Completions variant of the Endpoint type, so they cannot be set on a Responses provider; the parser rejects them there, naming the key.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/config/providers.rs",
+              "src/provider/chat_client/request.rs",
+              "src/provider/chat_client/events.rs",
+              "src/provider/chat_client/tests/request.rs",
+              "src/provider/chat_client/tests/events.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "config: each switch parses on a Chat Completions profile",
+              "config: each switch is rejected on a Responses profile, naming the key",
+              "decoder: reasoning_field restricts reading to that field",
+              "request: stream_usage = false omits stream_options"
+            ],
+            "acceptance": [
+              "the switches are part of the Chat Completions Endpoint variant, not optional fields checked later"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Finish",
+      "tasks": [
+        {
+          "id": "T12",
+          "name": "Glossary, decision record and user docs",
+          "depends_on": ["T5", "T6", "T7", "T8", "T9", "T10", "T11"],
+          "inputs": [
+            "design.md: Domain model (the amended and new terms)",
+            "AGENTS.md: the ADR bar — hard to reverse, surprising without context, a real trade-off",
+            "the named providers and their documented settings in design.md → Named providers"
+          ],
+          "description": "Amend Provider Profile and add Provider Definition in src/provider/CONTEXT.md. Write a decision record that providers are configuration: provider names are stored in sessions, and the repo removed custom endpoints on purpose in June 2026, so the record says why open configuration is different. Document the provider entry in docs/usage.md and the README: for each named provider that documents both Endpoints, a Chat Completions snippet and a Responses snippet; for Cerebras and Cloudflare, a Chat Completions snippet. Every snippet says it was checked against the provider's documentation and not tested live. The OpenCode Go snippets set the session header and a User-Agent in the headers table, because Miso sends no user agent of its own and Go requires one. The URL overrides are documented with their warning. Mark the Cloudflare spec as superseded. The design amendments from planning are already applied to design.md.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "docs/adr/0019-providers-are-configuration.md",
+              "src/ui/realm/components/config_prompt/rows.rs (already created by T7)"
+            ],
+            "modify": [
+              "src/provider/CONTEXT.md",
+              "docs/usage.md",
+              "README.md",
+              "docs/specs/2026-12-10-provider-cloudflare/design.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "code names use the glossary terms",
+              "a reviewer can configure Cloudflare, OpenCode Go and one more named provider from the docs alone"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Live check on Cloudflare",
+          "depends_on": ["T9", "T11"],
+          "inputs": [
+            "a Cloudflare account with an API token that has Account > Workers AI > Read",
+            "design.md → Open questions 1 and 2"
+          ],
+          "description": "Manual. With a real token, define Cloudflare as a configured profile and run one text turn and one tool call on a Chat Completions model, including a Workers AI model that needs the gateway header. Record which models worked, whether usage arrived, and whether Together-style requests for stream usage matter. Fill in the design's open questions; failures become tracker issues.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "docs/specs/2026-12-17-configured-provider-profiles/design.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "a text turn and a tool call succeed on a Chat Completions Cloudflare model",
+              "the Status Bar shows token usage and an estimated cost, or the gap is recorded in the design's open questions",
+              "the results are written down"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
