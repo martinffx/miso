@@ -10,6 +10,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use super::mcp_permissions::{McpRule, McpRules, ServerName};
 use super::shell_segments::{self, ParseOutcome, Segment};
 use super::types::Session;
 use super::workspace_scope::WorkspaceScope;
@@ -108,38 +109,57 @@ impl PermissionRule {
 
 /// Why a set of rules was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ShellRulesError {
+pub enum RuleSetError {
     #[error("{count} permission rules, over the {MAX_SESSION_PERMISSION_RULES}-rule limit")]
     TooMany { count: usize },
 }
 
-/// A bounded, de-duplicated set of rules from one source, in first-seen order.
+/// A bounded, de-duplicated set of rules from one source, in first-seen order. Shell Permission
+/// Rules ([`ShellRules`]) and MCP Rules (`McpRules`) are both one.
 ///
 /// Programmatic construction (`try_from`) is strict. Deserializing a stored Session or Config is
 /// lenient: a rule that no longer parses, or one past the bound, is dropped with a warning rather
 /// than making the whole file unreadable.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(into = "Vec<PermissionRule>")]
-pub struct ShellRules(imbl::Vector<PermissionRule>);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleSet<R: Clone>(imbl::Vector<R>);
 
-impl<'de> Deserialize<'de> for ShellRules {
+/// The shell Permission Rules of one source.
+pub type ShellRules = RuleSet<PermissionRule>;
+
+impl<R: Clone> Default for RuleSet<R> {
+    fn default() -> Self {
+        Self(imbl::Vector::new())
+    }
+}
+
+impl<R: Clone + Serialize> Serialize for RuleSet<R> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter())
+    }
+}
+
+impl<'de, R> Deserialize<'de> for RuleSet<R>
+where
+    R: Clone + PartialEq + TryFrom<String>,
+    R::Error: std::fmt::Display,
+{
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Vec::<String>::deserialize(deserializer).map(Self::lenient)
     }
 }
 
-impl TryFrom<Vec<PermissionRule>> for ShellRules {
-    type Error = ShellRulesError;
+impl<R: Clone + PartialEq> TryFrom<Vec<R>> for RuleSet<R> {
+    type Error = RuleSetError;
 
-    fn try_from(rules: Vec<PermissionRule>) -> Result<Self, Self::Error> {
-        let mut unique: Vec<PermissionRule> = Vec::with_capacity(rules.len());
+    fn try_from(rules: Vec<R>) -> Result<Self, Self::Error> {
+        let mut unique: Vec<R> = Vec::with_capacity(rules.len());
         for rule in rules {
             if !unique.contains(&rule) {
                 unique.push(rule);
             }
         }
         if unique.len() > MAX_SESSION_PERMISSION_RULES {
-            return Err(ShellRulesError::TooMany {
+            return Err(RuleSetError::TooMany {
                 count: unique.len(),
             });
         }
@@ -147,21 +167,19 @@ impl TryFrom<Vec<PermissionRule>> for ShellRules {
     }
 }
 
-impl From<ShellRules> for Vec<PermissionRule> {
-    fn from(rules: ShellRules) -> Self {
-        rules.0.into_iter().collect()
-    }
-}
-
-impl ShellRules {
+impl<R: Clone + PartialEq> RuleSet<R> {
     /// The valid, distinct rules among `stored`, up to the bound. Everything else is dropped with
     /// a warning naming the rule, so a typo narrows permissions visibly in `miso.log` instead of
     /// stopping miso. Callers run after tracing starts (the app wiring, not config parsing).
-    pub(crate) fn lenient(stored: Vec<String>) -> Self {
-        let mut rules: Vec<PermissionRule> = Vec::new();
+    pub(crate) fn lenient(stored: Vec<String>) -> Self
+    where
+        R: TryFrom<String>,
+        R::Error: std::fmt::Display,
+    {
+        let mut rules: Vec<R> = Vec::new();
         for text in stored {
             let preview: String = text.chars().take(80).collect();
-            match PermissionRule::try_from(text) {
+            match R::try_from(text) {
                 Ok(rule) if rules.contains(&rule) => {}
                 Ok(_) if rules.len() == MAX_SESSION_PERMISSION_RULES => {
                     tracing::warn!(rule = %preview, "dropping a permission rule: over the {MAX_SESSION_PERMISSION_RULES}-rule limit");
@@ -175,9 +193,7 @@ impl ShellRules {
         Self(rules.into_iter().collect())
     }
 
-    pub(crate) fn iter(
-        &self,
-    ) -> imbl::vector::Iter<'_, PermissionRule, imbl::shared_ptr::DefaultSharedPtr> {
+    pub(crate) fn iter(&self) -> imbl::vector::Iter<'_, R, imbl::shared_ptr::DefaultSharedPtr> {
         self.0.iter()
     }
 
@@ -187,15 +203,15 @@ impl ShellRules {
 
     /// This set plus `rules`, skipping ones already present; refused if the result would exceed
     /// the bound.
-    pub(crate) fn with_added(&self, rules: &[PermissionRule]) -> Result<Self, ShellRulesError> {
-        let mut combined: Vec<PermissionRule> = self.0.iter().cloned().collect();
+    pub(crate) fn with_added(&self, rules: &[R]) -> Result<Self, RuleSetError> {
+        let mut combined: Vec<R> = self.0.iter().cloned().collect();
         combined.extend_from_slice(rules);
         Self::try_from(combined)
     }
 
     /// This set without exactly `rule`, or `None` if it was not present.
-    pub(crate) fn without(&self, rule: &PermissionRule) -> Option<Self> {
-        let remaining: Vec<PermissionRule> = self
+    pub(crate) fn without(&self, rule: &R) -> Option<Self> {
+        let remaining: Vec<R> = self
             .0
             .iter()
             .filter(|kept| *kept != rule)
@@ -206,13 +222,17 @@ impl ShellRules {
     }
 }
 
-/// The shell Permission Rules the permissions panel shows read-only, and where the Config ones
-/// came from. The live Session rules are not here: they come from the root Session, so the panel
-/// always reflects what the Agent actually enforces.
+/// The Permission Rules the permissions panel shows read-only, and where the Config ones came
+/// from. The live Session rules are not here: they come from the root Session, so the panel
+/// always reflects what the Agent actually enforces. The Config MCP Rules are kept apart from the
+/// Session's, so the panel can tell the two sources.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionsOverview {
     pub defaults: Vec<PermissionRule>,
     pub config: Vec<PermissionRule>,
+    /// `[permissions] mcp`. A peer that predates it sends none.
+    #[serde(default)]
+    pub config_mcp: Vec<McpRule>,
     pub config_path: std::path::PathBuf,
     pub read_roots: Vec<std::path::PathBuf>,
 }
@@ -231,9 +251,16 @@ impl PermissionsOverview {
                 .iter()
                 .cloned()
                 .collect(),
+            config_mcp: Vec::new(),
             config_path,
             read_roots,
         }
+    }
+
+    /// This overview with `rules` as its Config MCP Rules.
+    pub fn with_config_mcp(mut self, rules: &McpRules) -> Self {
+        self.config_mcp = rules.iter().cloned().collect();
+        self
     }
 }
 
@@ -314,15 +341,17 @@ pub(crate) struct ShellPermissions {
     read_defaults: Arc<[PermissionRule]>,
     repo_defaults: Arc<[PermissionRule]>,
     config_rules: Arc<ShellRules>,
+    config_mcp: Arc<McpRules>,
     scope: Arc<WorkspaceScope>,
     session: watch::Receiver<Arc<SessionPermissions>>,
 }
 
-/// What the root Session says about shell permissions: its Session Rules and whether Yolo Mode is
-/// on. One value, so a toggle wakes the same watchers a rule change does.
+/// What the root Session says about permissions: its Session Rules (shell and MCP) and whether
+/// Yolo Mode is on. One value, so a toggle wakes the same watchers a rule change does.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SessionPermissions {
     pub(crate) rules: ShellRules,
+    pub(crate) mcp: McpRules,
     pub(crate) yolo: bool,
 }
 
@@ -362,6 +391,13 @@ pub(crate) enum Verdict {
     },
 }
 
+/// Whether an MCP call may skip the approval prompt. There is no refusal: Yolo Mode permits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum McpVerdict {
+    Permitted,
+    Prompt,
+}
+
 /// Write handle on the Session Rules and Yolo Mode. Root loop only; a child loop is handed a
 /// [`ShellPermissions`] and no writer.
 pub(crate) struct SessionRuleWriter {
@@ -376,12 +412,14 @@ impl ShellPermissions {
     ) -> (Self, SessionRuleWriter) {
         let (session_tx, session_rx) = watch::channel(Arc::new(SessionPermissions {
             rules: session,
+            mcp: McpRules::default(),
             yolo: false,
         }));
         let permissions = Self {
             read_defaults: defaults(READ_DEFAULTS),
             repo_defaults: defaults(REPO_DEFAULTS),
             config_rules: Arc::new(config),
+            config_mcp: Arc::default(),
             scope: Arc::new(scope),
             session: session_rx,
         };
@@ -400,6 +438,7 @@ impl ShellPermissions {
             read_defaults: Arc::from([]),
             repo_defaults: Arc::from([]),
             config_rules: Arc::default(),
+            config_mcp: Arc::default(),
             scope: Arc::new(WorkspaceScope::new(std::path::PathBuf::from("/"))),
             session: watch::channel(Arc::default()).1,
         }
@@ -442,6 +481,30 @@ impl ShellPermissions {
         }
     }
 
+    /// These permissions with `config` as the Config MCP Rules (`[permissions] mcp`).
+    pub(crate) fn with_config_mcp(mut self, config: McpRules) -> Self {
+        self.config_mcp = Arc::new(config);
+        self
+    }
+
+    /// Decides whether a call to `tool` of `server` may skip approval: Yolo Mode permits, then a
+    /// Config or Session MCP Rule that matches; otherwise the user decides. `tool` is the name the
+    /// server uses.
+    pub(crate) fn evaluate_mcp(&self, server: &ServerName, tool: &str) -> McpVerdict {
+        let session = self.session.borrow().clone();
+        let allowed = session.yolo
+            || self
+                .config_mcp
+                .iter()
+                .chain(session.mcp.iter())
+                .any(|rule| rule.matches(server, tool));
+        if allowed {
+            McpVerdict::Permitted
+        } else {
+            McpVerdict::Prompt
+        }
+    }
+
     fn rules<'a>(
         &'a self,
         session: &'a ShellRules,
@@ -459,6 +522,16 @@ impl ShellPermissions {
         self.rules(&session.rules).cloned().collect()
     }
 
+    /// All active MCP Rules (Config and Session).
+    pub(crate) fn all_mcp_rules(&self) -> Vec<McpRule> {
+        let session = self.session.borrow().clone();
+        self.config_mcp
+            .iter()
+            .chain(session.mcp.iter())
+            .cloned()
+            .collect()
+    }
+
     /// A receiver that is marked changed every time the Session Rules or Yolo Mode change.
     pub(crate) fn subscribe(&self) -> watch::Receiver<Arc<SessionPermissions>> {
         self.session.clone()
@@ -471,14 +544,18 @@ fn defaults(texts: &[&str]) -> Arc<[PermissionRule]> {
 
 impl SessionRuleWriter {
     /// Publishes `session`'s rules and yolo flag (loop start, new session, every rule or yolo
-    /// change). Readers are only woken when either differs.
+    /// change). Readers are only woken when any differs.
     pub(crate) fn sync(&self, session: &Session) {
         self.session.send_if_modified(|current| {
-            if current.rules == *session.shell_rules() && current.yolo == session.yolo() {
+            if current.rules == *session.shell_rules()
+                && current.mcp == *session.mcp_rules()
+                && current.yolo == session.yolo()
+            {
                 return false;
             }
             *current = Arc::new(SessionPermissions {
                 rules: session.shell_rules().clone(),
+                mcp: session.mcp_rules().clone(),
                 yolo: session.yolo(),
             });
             true
@@ -526,8 +603,15 @@ impl LoopRules {
     }
 }
 
+/// The rules a user-approved call asked to remember: those of one kind, never mixed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RememberedRules {
+    Shell(Vec<PermissionRule>),
+    Mcp(Vec<McpRule>),
+}
+
 /// A child loop's line to its coordinator for "always allow" rules. Internal: the UI never sees it.
-pub(crate) type RememberSink = tokio::sync::mpsc::UnboundedSender<Vec<PermissionRule>>;
+pub(crate) type RememberSink = tokio::sync::mpsc::UnboundedSender<RememberedRules>;
 
 #[cfg(test)]
 mod tests;

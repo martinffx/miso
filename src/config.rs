@@ -8,11 +8,13 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 mod edit;
+mod mcp;
 mod sandbox;
 mod settings;
 mod spinner_verbs;
 mod trust;
 pub use edit::save;
+pub use mcp::{MAX_ECHO_CHARS, McpConfig, McpProblem, ResolvedMcpServer, ResolvedTransport};
 pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
 pub use spinner_verbs::SpinnerVerbs;
@@ -277,13 +279,15 @@ pub struct ToolsConfig {
 }
 
 /// User-configured Permission Rules, kept as text. They are resolved where the app is wired
-/// (`ShellRules::lenient`, `ReadRoot::resolve_all`), after logging has started, so a rule that
+/// (`ShellRules::lenient`, `McpRules::lenient`, `ReadRoot::resolve_all`), after logging has started, so a rule that
 /// does not parse or a directory that is gone is skipped with a warning in `miso.log`.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct PermissionsConfig {
     /// Shell globs that may skip the approval prompt, e.g. `"cargo test *"`.
     pub shell: Vec<String>,
+    /// MCP Rules that may skip the approval prompt, `server/tool` or `server/*`.
+    pub mcp: Vec<String>,
     /// Extra directories the agent may read but not change, e.g. `"~/code/other-repo"`.
     pub read_roots: Vec<String>,
 }
@@ -354,6 +358,8 @@ pub struct Config {
     pub spinner_verbs: SpinnerVerbs,
     /// From the `[keybinds]` table, which `RawConfig` ignores: see `load_with_state_from_env`.
     pub keymap: crate::keymap::Keymap,
+    /// From the `[mcp]` table, which `RawConfig` ignores. Never part of Saved Defaults.
+    pub mcp: McpConfig,
 }
 
 /// The config file as written: the `provider` key is only meaningful next to a
@@ -418,6 +424,7 @@ impl TryFrom<RawConfig> for Config {
             sandbox: raw.sandbox.into_mode(),
             spinner_verbs: raw.spinner_verbs.into(),
             keymap: crate::keymap::Keymap::default(),
+            mcp: McpConfig::default(),
         })
     }
 }
@@ -437,6 +444,7 @@ impl Default for Config {
             sandbox: SandboxMode::default(),
             spinner_verbs: SpinnerVerbs::default(),
             keymap: crate::keymap::Keymap::default(),
+            mcp: McpConfig::default(),
         }
     }
 }
@@ -600,9 +608,11 @@ impl Config {
         // may be ParseError: then parse a `keybinds: Option<toml::Table>` RawConfig field in
         // TryFrom and delete parse_keybinds.
         let keymap = parse_keybinds(table.get("keybinds"))?;
+        let mcp = mcp::parse(table.get("mcp"));
         let saved = SavedDefaults::from_file(&table);
         let mut config = Self::parse_table(path, &contents, &mut table, &mut get_env)?;
         config.keymap = keymap;
+        config.mcp = mcp;
         config.apply_env_overrides_from(&mut get_env)?;
         config.validate()?;
         let env_locks = settings::env_locks(

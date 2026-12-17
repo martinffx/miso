@@ -27,7 +27,7 @@ The Model polled the published Session every frame, copied slices of it into its
 
 ## Consequences
 
-- Selectors run every frame and must stay O(1). A selector that walks the transcript brings the per-frame cost back. The one exception is the permissions panel, which compares the Session shell rules by value; they are bounded by `MAX_SESSION_PERMISSION_RULES` (256), and its startup rules are shared by `Arc`.
+- Selectors run every frame and must stay O(1). A selector that walks the transcript brings the per-frame cost back. The one exception is the permissions panel, which compares the Session shell rules and the Session MCP rules by value; each is bounded at 256 (`MAX_SESSION_PERMISSION_RULES`), and its startup rules are shared by `Arc`.
 - Steps need harness tests: a missed cursor reruns a step on every frame.
 - `commit_stream_section` runs once per frame, outside the Session steps, because the width, the inspector and the animation phase change without a publish.
 - A `Same` check that falsely says "changed" costs one extra step run.

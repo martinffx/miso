@@ -85,6 +85,7 @@ mod approval_decisions;
 mod auto_approval;
 mod auto_approval_actions;
 mod auto_approval_child;
+mod auto_approval_mcp;
 mod auto_approval_user_only;
 mod child_requests;
 mod integration;
@@ -109,7 +110,7 @@ fn inert_provider() -> ChannelProvider {
 
 fn shell_approval() -> crate::tool::ApprovalRequest {
     crate::tool::ApprovalRequest {
-        shell: None,
+        subject: crate::tool::ApprovalSubject::Other,
         title: "Run shell command".into(),
         details: serde_json::json!({}),
     }

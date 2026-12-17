@@ -46,6 +46,7 @@ fn started(
         session,
         live: Vec::new(),
         children: Vec::new(),
+        mcp: None,
     };
     let mut opts = RuntimeOpts::test(UiTheme::default()).with_terminal(FakeTerminal {
         screen_height: Some(24),

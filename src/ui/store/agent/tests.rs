@@ -61,6 +61,10 @@ fn a_cancel_before_any_turn_names_the_nil_turn_and_reports_no_error() {
 
 type Repeatable = Box<dyn Fn(&mut AgentStore) -> bool>;
 
+fn mcp_rule(text: &str) -> crate::agent::mcp_permissions::McpRule {
+    crate::agent::mcp_permissions::McpRule::try_from(text.to_owned()).unwrap()
+}
+
 fn rule(text: &str) -> PermissionRule {
     PermissionRule::try_from(text.to_owned()).unwrap()
 }
@@ -99,7 +103,7 @@ fn waiting_store(approval: bool) -> (AgentStore, ActionReceiver, LiveFixture, Uu
                 crate::tool::GateRequest {
                     arguments: serde_json::json!({"command": "pwd"}),
                     approval: Some(crate::tool::ApprovalRequest {
-                        shell: None,
+                        subject: crate::tool::ApprovalSubject::Other,
                         title: "Run shell command".into(),
                         details: serde_json::json!({"command": "pwd"}),
                     }),
@@ -271,6 +275,15 @@ fn each_other_action_sends_exactly_one_request_to_the_root() {
                 (
                     Box::new(|s| s.remove_shell_rule(rule("make"))),
                     Action::RemoveSessionShellRule(rule("make")),
+                )
+            }),
+        ),
+        (
+            true,
+            Box::new(|_, _, _| {
+                (
+                    Box::new(|s| s.remove_mcp_rule(mcp_rule("docs/search"))),
+                    Action::RemoveSessionMcpRule(mcp_rule("docs/search")),
                 )
             }),
         ),
@@ -560,6 +573,12 @@ fn each_actions_root_reply_lapses_an_interrupted_override_only_if_it_bears_an_ou
             false,
         ),
         (
+            "remove mcp rule",
+            true,
+            Box::new(|s, _, _| s.remove_mcp_rule(mcp_rule("docs/search"))),
+            false,
+        ),
+        (
             "set setting",
             true,
             Box::new(|s, _, _| s.set_setting(Setting::Theme("dracula".into()))),
@@ -611,6 +630,7 @@ fn each_action_reports_a_closed_link() {
         Box::new(move |s| s.ack_restoration(id, vec![])),
         Box::new(|s| s.add_shell_rule(rule("make"))),
         Box::new(|s| s.remove_shell_rule(rule("make"))),
+        Box::new(|s| s.remove_mcp_rule(mcp_rule("docs/search"))),
         Box::new(|s| s.set_auto_approval(true)),
         Box::new(|s| s.set_setting(Setting::Theme("dracula".into()))),
     ];

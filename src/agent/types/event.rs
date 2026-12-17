@@ -18,7 +18,8 @@ use super::{
     RawSession, ReasoningItem, ReasoningItemStatus, ResponseItem, RestoredUserTurn, RunOutcome,
     Session, SessionKind, SessionUsage, SettleError, Text, Turn, TurnHeader, TurnId,
 };
-use crate::agent::shell_permissions::ShellRules;
+use crate::agent::mcp_permissions::McpRules;
+use crate::agent::shell_permissions::{RuleSetError, ShellRules};
 use crate::agent::todo::TodoItem;
 use crate::config::{ModelId, ProviderKind};
 use crate::project::SessionOrigin;
@@ -84,6 +85,8 @@ pub(crate) enum SessionField {
     Todos(imbl::Vector<TodoItem>),
     /// Root only.
     ShellRules(ShellRules),
+    /// Root only.
+    McpRules(McpRules),
     /// Root only.
     Model(Option<ModelId>),
     /// Root only.
@@ -155,8 +158,10 @@ pub enum ApplyError {
     NoStreamingTurn,
     #[error("the Created event does not match the Session it carries")]
     CreatedMismatch,
-    #[error("a delegated session has no shell rules, stored model, or auto-approval")]
+    #[error("a delegated session has no shell or MCP rules, stored model, or auto-approval")]
     NotRoot,
+    #[error("invalid MCP rules: {0}")]
+    InvalidMcpRules(#[source] RuleSetError),
     #[error(transparent)]
     Settle(#[from] SettleError),
     #[error("the event would break a session rule: {0}")]
@@ -614,6 +619,10 @@ impl Session {
             }
             SessionField::ShellRules(rules) => match &mut next.kind {
                 SessionKind::Root { shell, .. } => *shell = rules.clone(),
+                SessionKind::Delegated(_) => return Err(ApplyError::NotRoot),
+            },
+            SessionField::McpRules(rules) => match &mut next.kind {
+                SessionKind::Root { mcp, .. } => *mcp = rules.clone(),
                 SessionKind::Delegated(_) => return Err(ApplyError::NotRoot),
             },
             SessionField::Model(stored) => match &mut next.kind {

@@ -1,8 +1,9 @@
 //! State that exists only while a Session is live. Never written to a Session Log.
 
+use crate::agent::mcp_permissions::ServerName;
 use crate::agent::protocol::{AgentError, PreparationFailure, SubmissionId};
 use crate::agent::types::{DelegationMetadata, ItemId, RunOutcome, Session, TurnId, TurnOutput};
-use crate::config::ConfigState;
+use crate::config::{ConfigState, McpProblem};
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
 use crate::tool::context::ToolProgress;
 use std::sync::Arc;
@@ -28,6 +29,8 @@ pub(crate) enum LiveChange {
     /// The Turn Output tally, set whole. The Agent never emits it during a turn (every Replica
     /// folds the tally itself); a Snapshot carries it so a late follower starts from the tally.
     TurnOutput(TurnOutput),
+    /// What the root's MCP servers are doing, set whole. Root only; a new Session keeps it.
+    Mcp(Arc<McpState>),
     /// A child started: its own feed follows. Root only. A follower learns of the child from
     /// this; the Live Session lists it through the root's `children`, so applying it changes
     /// nothing.
@@ -44,6 +47,29 @@ pub(crate) enum LiveChange {
     },
 }
 
+/// What a root's MCP servers are doing: a status per server, in the order their tools register,
+/// and the faults that belong to no server. Live only. A text may name a server, a setting, or a
+/// tool the server lists (cleaned and bounded), and none quotes a configured value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct McpState {
+    pub servers: Vec<McpServerState>,
+    pub problems: Vec<McpProblem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct McpServerState {
+    pub name: ServerName,
+    pub status: McpStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum McpStatus {
+    Connecting,
+    Connected,
+    /// Why the server is not used, in fixed words.
+    Failed(String),
+}
+
 impl LiveState {
     pub(crate) fn apply(&mut self, change: &LiveChange) {
         match change {
@@ -55,6 +81,7 @@ impl LiveState {
                 failures,
             } => self.set_preparation_failures(*submission_id, failures.clone()),
             LiveChange::TurnOutput(tally) => self.turn_output = *tally,
+            LiveChange::Mcp(state) => self.set_mcp(state.clone()),
             // The child's own feed and the root's `children` carry these; see the variants.
             LiveChange::ChildStarted { .. } | LiveChange::ChildEnded { .. } => {}
         }
@@ -80,6 +107,9 @@ pub struct LiveState {
     children: imbl::Vector<(Uuid, Session)>,
     /// The streaming turn's output tally, folded from deltas and usage events on every Replica.
     turn_output: TurnOutput,
+    /// The root's MCP servers; none until a root with servers or configuration problems publishes
+    /// them, and a new Session keeps it.
+    mcp: Option<Arc<McpState>>,
 }
 
 /// Live state is the same when every field is. The destructuring is exhaustive, so a new field
@@ -94,6 +124,7 @@ impl Same for LiveState {
             config,
             children,
             turn_output,
+            mcp,
         } = self;
         let LiveState {
             mode: other_mode,
@@ -103,6 +134,7 @@ impl Same for LiveState {
             config: other_config,
             children: other_children,
             turn_output: other_turn_output,
+            mcp: other_mcp,
         } = other;
         mode.same(other_mode)
             && error.same(other_error)
@@ -115,6 +147,7 @@ impl Same for LiveState {
             }
             && same_map(tool_progress, other_tool_progress)
             && config.same(other_config)
+            && mcp.same(other_mcp)
             && turn_output == other_turn_output
             && same_vec_by(children, other_children, |(id, a), (other_id, b)| {
                 id == other_id && a.same(b)
@@ -156,6 +189,10 @@ impl LiveState {
         &self.children
     }
 
+    pub fn mcp(&self) -> Option<&Arc<McpState>> {
+        self.mcp.as_ref()
+    }
+
     pub fn turn_output(&self) -> &TurnOutput {
         &self.turn_output
     }
@@ -189,6 +226,13 @@ impl LiveState {
             .is_some_and(|known| known.same(&config))
         {
             self.config = Some(config);
+        }
+    }
+
+    /// A state equal to the held one keeps the held pointer.
+    pub(crate) fn set_mcp(&mut self, state: Arc<McpState>) {
+        if self.mcp.as_deref() != Some(&*state) {
+            self.mcp = Some(state);
         }
     }
 
@@ -281,13 +325,16 @@ impl LiveState {
             (!failures.is_empty()).then(|| (submission_id, failures.into_iter().collect()));
     }
 
-    /// A fresh Session keeps the mode and the config; everything else starts empty.
+    /// A fresh Session keeps the mode, the config and the MCP servers, which belong to the loop;
+    /// everything else starts empty.
     pub(crate) fn reset_for_new_session(&mut self) {
         let mode = self.mode.clone();
         let config = self.config.take();
+        let mcp = self.mcp.take();
         *self = Self {
             mode,
             config,
+            mcp,
             ..Self::default()
         };
     }
@@ -607,6 +654,60 @@ mod tests {
         assert!(live.error().is_none());
     }
 
+    fn mcp_state(status: McpStatus) -> Arc<McpState> {
+        Arc::new(McpState {
+            servers: vec![McpServerState {
+                name: ServerName::try_from("docs".to_owned()).unwrap(),
+                status,
+            }],
+            problems: vec![McpProblem {
+                label: "problem-label".into(),
+                reason: "needs `command` (stdio) or `url` (HTTP)".into(),
+            }],
+        })
+    }
+
+    #[test]
+    fn a_new_session_keeps_the_mcp_state() {
+        let mut live = LiveState::default();
+        let state = mcp_state(McpStatus::Connected);
+        live.set_mcp(state.clone());
+
+        live.reset_for_new_session();
+
+        assert!(Arc::ptr_eq(live.mcp().unwrap(), &state));
+    }
+
+    #[test]
+    fn a_live_change_sets_the_mcp_state_and_an_equal_one_keeps_the_pointer() {
+        let session =
+            Session::default().apply_live(&LiveChange::Mcp(mcp_state(McpStatus::Connecting)));
+
+        let equal = session.apply_live(&LiveChange::Mcp(mcp_state(McpStatus::Connecting)));
+        let moved = session.apply_live(&LiveChange::Mcp(mcp_state(McpStatus::Connected)));
+
+        assert_eq!(
+            session.live().mcp().unwrap().servers[0].status,
+            McpStatus::Connecting
+        );
+        assert!(equal.same(&session));
+        assert!(!moved.same(&session));
+    }
+
+    #[test]
+    fn serializing_a_session_never_writes_the_mcp_state() {
+        let mut session = Session::default();
+        session
+            .live_mut()
+            .set_mcp(mcp_state(McpStatus::Failed("reason-marker".into())));
+
+        let json = serde_json::to_string(&session).unwrap();
+
+        for marker in ["docs", "mcp", "reason-marker", "problem-label"] {
+            assert!(!json.contains(marker), "{marker} leaked into {json}");
+        }
+    }
+
     #[test]
     fn a_child_session_has_no_config() {
         let mut parent = Session::default();
@@ -706,6 +807,22 @@ mod wire_tests {
         assert_round_trips(LiveChange::Config(test_config_state()));
         assert_round_trips(LiveChange::Error(None));
         assert_round_trips(LiveChange::Error(Some(AgentError::Other("oops".into()))));
+        for status in [
+            McpStatus::Connecting,
+            McpStatus::Connected,
+            McpStatus::Failed("could not be started".into()),
+        ] {
+            assert_round_trips(LiveChange::Mcp(Arc::new(McpState {
+                servers: vec![McpServerState {
+                    name: ServerName::try_from("docs".to_owned()).unwrap(),
+                    status,
+                }],
+                problems: vec![McpProblem {
+                    label: "bad".into(),
+                    reason: "why".into(),
+                }],
+            })));
+        }
         assert_round_trips(LiveChange::PreparationFailed {
             submission_id: Uuid::new_v4(),
             failures: vec![PreparationFailure {

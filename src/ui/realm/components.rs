@@ -4,6 +4,7 @@ pub mod composer;
 pub mod config_prompt;
 pub mod global_events;
 pub mod inspector;
+pub mod mcp_status;
 pub mod mode_line;
 pub mod status_bar;
 pub mod stream_section;

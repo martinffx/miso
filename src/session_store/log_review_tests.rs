@@ -11,7 +11,7 @@ fn auto_approval_and_a_calls_review_state_replay_from_the_log() {
     let approval = ApprovalRequest {
         title: "Run shell command".into(),
         details: serde_json::json!({ "command": "ls" }),
-        shell: Some(ShellApproval {
+        subject: crate::tool::ApprovalSubject::Shell(ShellApproval {
             command: "ls".into(),
             offer: Vec::new(),
             justification: None,

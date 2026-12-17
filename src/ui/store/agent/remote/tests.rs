@@ -91,6 +91,7 @@ fn snapshot(session: Session) -> Snapshot {
         session,
         live: Vec::new(),
         children: Vec::new(),
+        mcp: None,
     }
 }
 
@@ -213,11 +214,45 @@ fn the_snapshot_the_store_starts_from_is_its_root() {
         session,
         live: vec![LiveChange::Mode("plan".into())],
         children: Vec::new(),
+        mcp: None,
     });
 
     assert_eq!(rig.store.root().map(Session::id), Some(rig.root));
     assert_eq!(todo_texts(rig.store.root().unwrap()), ["first"]);
     assert_eq!(mode(&rig.store, "startup"), "plan");
+}
+
+#[test]
+fn a_late_store_starts_with_the_mcp_state_and_a_live_change_replaces_it() {
+    use crate::agent::mcp_permissions::ServerName;
+    use crate::agent::types::{McpServerState, McpState, McpStatus};
+    let state = |status| {
+        std::sync::Arc::new(McpState {
+            servers: vec![McpServerState {
+                name: ServerName::try_from("docs".to_owned()).unwrap(),
+                status,
+            }],
+            problems: Vec::new(),
+        })
+    };
+    let mut rig = Rig::over(Snapshot {
+        mcp: Some(state(McpStatus::Connecting)),
+        ..snapshot(Session::default())
+    });
+    let held = |rig: &Rig| {
+        rig.session()
+            .live()
+            .mcp()
+            .map(|state| state.servers[0].status.clone())
+    };
+    assert_eq!(held(&rig), Some(McpStatus::Connecting));
+
+    rig.update(Update::Live {
+        after_seq: 0,
+        change: LiveChange::Mcp(state(McpStatus::Connected)),
+    });
+
+    assert_eq!(held(&rig), Some(McpStatus::Connected));
 }
 
 #[test]
@@ -325,6 +360,7 @@ fn lagged_attaches_again_and_the_snapshot_replaces_the_copy() {
             session: fresh,
             live: vec![LiveChange::Mode("plan".into())],
             children: Vec::new(),
+            mcp: None,
         })),
     ));
     assert_eq!(todo_texts(&rig.session()), ["fresh"]);

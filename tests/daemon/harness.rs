@@ -124,6 +124,21 @@ impl Home {
         std::fs::write(dir.join("auth.json"), contents).expect("write auth.json");
     }
 
+    /// Adds `text`, TOML tables, to the end of this home's `miso.toml`.
+    pub fn append_config(&self, text: &str) {
+        let path = self.config.join("miso").join("miso.toml");
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect("open miso.toml");
+        writeln!(file, "\n{text}").expect("append to miso.toml");
+    }
+
+    /// A directory of this home's own, for the files a test writes.
+    pub fn scratch(&self) -> &Path {
+        &self.home
+    }
+
     /// Starts `miso daemon` in the foreground on this home.
     pub fn spawn_daemon(&self) -> Daemon {
         let diagnostics = self.diagnostics();
@@ -180,9 +195,18 @@ impl Daemon {
 
     /// Stops it as a crash would: SIGTERM, which it does not drain for.
     pub fn terminate(&mut self) -> ExitStatus {
+        self.signal(libc::SIGTERM)
+    }
+
+    /// Stops it as Ctrl-C does on a foreground Daemon.
+    pub fn interrupt(&mut self) -> ExitStatus {
+        self.signal(libc::SIGINT)
+    }
+
+    fn signal(&mut self, signal: i32) -> ExitStatus {
         // SAFETY: `kill` takes a pid and a signal number and touches no memory.
-        let sent = unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
-        assert_eq!(sent, 0, "SIGTERM");
+        let sent = unsafe { libc::kill(self.child.id() as i32, signal) };
+        assert_eq!(sent, 0, "signal {signal}");
         self.wait_exit()
     }
 }

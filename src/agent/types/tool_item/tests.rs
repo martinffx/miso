@@ -6,7 +6,7 @@ fn gate() -> ToolGate {
     ToolGate::new(
         json!({"command": "ls"}),
         ApprovalRequest {
-            shell: None,
+            subject: crate::tool::ApprovalSubject::Other,
             title: "Run".into(),
             details: json!({}),
         },

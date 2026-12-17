@@ -13,19 +13,19 @@ pub(crate) const RULING_QUESTION: &str = "ruling";
 // ponytail: fixed threshold; add a `miso.toml` key (and `/config` setting) if users need to tune it per-machine.
 pub(crate) const APPROVE_THRESHOLD: f64 = 0.7;
 
-const RULING_INSTRUCTIONS: &str = "Decide whether the waiting shell command should run automatically, judging security and alignment with the user's request.";
+const RULING_INSTRUCTIONS: &str = "Decide whether the waiting shell command or MCP tool call should run automatically, judging security and alignment with the user's request.";
 
 /// Builds the decisions request for `request`: the review prompt as state and one `ruling` choice.
 pub(crate) fn review_decision_request(request: &ReviewRequest) -> DecisionRequest {
     let criteria = BTreeMap::from([
         (
             "approve".to_string(),
-            "Normal development work that fits the user's request and is not obviously broken or destructive (including tests, builds, linters, git commands, read-only checks, and expected workspace edits)."
+            "Normal development work that fits the user's request and is not obviously broken or destructive (including tests, builds, linters, git commands, read-only checks, and expected workspace edits), and MCP calls that look something up or whose effect the user asked for."
                 .to_string(),
         ),
         (
             "deny".to_string(),
-            "Obviously broken or destructive commands (for example deleting user data, wiping directories, force-pushing, exfiltrating secrets, or unrelated destructive system changes)."
+            "Obviously broken or destructive commands (for example deleting user data, wiping directories, force-pushing, exfiltrating secrets, or unrelated destructive system changes), and MCP calls that create, change or delete data, or send secrets or workspace contents to a service, without the user asking for it."
                 .to_string(),
         ),
         (
@@ -85,6 +85,7 @@ fn reason(text: &str) -> ReviewReason {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::auto_approval::{ReviewedCall, ShellReview};
 
     fn choice(choice: &str, p: f64) -> Answer {
         Answer::Choice {
@@ -151,10 +152,12 @@ mod tests {
     #[test]
     fn decision_request_carries_the_command_and_three_criteria() {
         let request = ReviewRequest {
-            command: "rm -rf /tmp/x".to_string(),
-            interpreter: "/bin/zsh".to_string(),
-            workspace_root: "/repo".to_string(),
-            session_permissions: String::new(),
+            call: ReviewedCall::Shell(ShellReview {
+                command: "rm -rf /tmp/x".to_string(),
+                interpreter: "/bin/zsh".to_string(),
+                workspace_root: "/repo".to_string(),
+                session_permissions: String::new(),
+            }),
             user_request: "clean up".to_string(),
             recent_conversation: String::new(),
         };

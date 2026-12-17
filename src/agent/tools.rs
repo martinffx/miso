@@ -7,6 +7,7 @@ use crate::tool::ToolRegistry;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub(crate) mod mcp;
 pub mod question;
 pub(crate) mod sandbox;
 pub mod shell;

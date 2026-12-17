@@ -40,7 +40,7 @@ fn resume_interrupts_stale_shell_calls_and_cancels_other_open_tools() {
                     ToolItemStatus::AwaitingApproval,
                     serde_json::json!({"command":"pwd"}),
                     crate::tool::ApprovalRequest {
-                        shell: None,
+                        subject: crate::tool::ApprovalSubject::Other,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
                     },
@@ -89,7 +89,7 @@ fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
         .map(|(index, (status, id))| {
             let arguments = serde_json::json!({"command":"pwd"});
             let approval = crate::tool::ApprovalRequest {
-                shell: None,
+                subject: crate::tool::ApprovalSubject::Other,
                 title: "Run shell command".into(),
                 details: serde_json::json!({}),
             };

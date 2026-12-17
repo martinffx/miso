@@ -89,3 +89,28 @@ fn read_roots_keep_their_text_and_resolve_to_existing_directories_only() {
     assert!(toml::from_str::<Config>("[permissions]\nread_roots = [5]").is_err());
     assert!(Config::default().permissions.read_roots.is_empty());
 }
+
+#[test]
+fn permissions_mcp_parses_from_toml_and_defaults_empty() {
+    let config: Config =
+        toml::from_str("[permissions]\nmcp = [\"context7/*\", \"github/get_issue\"]").unwrap();
+    assert_eq!(config.permissions.mcp, ["context7/*", "github/get_issue"]);
+    config.validate().unwrap();
+    assert!(Config::default().permissions.mcp.is_empty());
+    assert!(toml::from_str::<Config>("[permissions]\nmcp = \"docs/*\"").is_err());
+}
+
+#[test]
+fn an_invalid_mcp_rule_is_skipped_and_the_rest_still_apply() {
+    use crate::agent::mcp_permissions::McpRules;
+
+    let config: Config = toml::from_str(
+        "[permissions]\nmcp = [\"docs\", \"a__b/tool\", \"docs/\", \"docs/*\", \"docs/*\", \"github/get_issue\"]",
+    )
+    .expect("the file still loads");
+    let kept: Vec<String> = McpRules::lenient(config.permissions.mcp)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(kept, ["docs/*", "github/get_issue"]);
+}

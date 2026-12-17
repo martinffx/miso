@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use super::mcp_permissions::McpRules;
 use super::shell_permissions::ShellRules;
 use crate::identity::{Same, same_vec, same_vec_by};
 
@@ -50,7 +51,7 @@ pub(crate) use decider::{
 #[cfg(test)]
 pub(crate) use decider::{apply_response_text, apply_start_assistant_turn};
 pub(crate) use live::LiveChange;
-pub use live::LiveState;
+pub use live::{LiveState, McpServerState, McpState, McpStatus};
 pub use settings::{CallSettings, Effort};
 pub use text::Text;
 pub use usage::{CallCost, CallUsage, ContextFill, SessionUsage, TurnOutput};
@@ -244,6 +245,7 @@ impl Session {
     pub fn with_settings(settings: CallSettings) -> Self {
         let kind = SessionKind::Root {
             shell: ShellRules::default(),
+            mcp: McpRules::default(),
             model: Some(settings.model.clone()),
             auto_approval: false,
             yolo: false,
@@ -306,6 +308,15 @@ impl Session {
             std::sync::LazyLock::new(ShellRules::default);
         match &self.kind {
             SessionKind::Root { shell, .. } => shell,
+            SessionKind::Delegated(_) => &NONE,
+        }
+    }
+
+    /// The MCP Rules stored on this Session. Always empty for a Delegated Session.
+    pub(crate) fn mcp_rules(&self) -> &McpRules {
+        static NONE: std::sync::LazyLock<McpRules> = std::sync::LazyLock::new(McpRules::default);
+        match &self.kind {
+            SessionKind::Root { mcp, .. } => mcp,
             SessionKind::Delegated(_) => &NONE,
         }
     }

@@ -7,6 +7,7 @@ pub(crate) mod banner;
 mod checklist;
 pub(crate) mod footer;
 mod inspector;
+mod mcp_status;
 mod mode_line;
 mod permissions;
 pub(crate) mod projection;
@@ -23,11 +24,12 @@ pub(crate) use checklist::content_lines;
 pub(crate) use checklist::{ChecklistProps, ChecklistView, lines_over};
 pub(crate) use footer::ModeLineKeys;
 pub(crate) use inspector::{InspectorProps, InspectorView};
+pub(crate) use mcp_status::McpStatusView;
 pub(crate) use mode_line::ModeLineProps;
 #[cfg(test)]
 pub(crate) use permissions::lines as permissions_lines;
 pub(crate) use permissions::{
-    PermissionsData, PermissionsProps, PermissionsSources, PermissionsView,
+    PermissionsData, PermissionsProps, PermissionsSources, PermissionsView, SessionRules,
 };
 pub(crate) use projection::Verbosity;
 pub(crate) use status_bar::StatusBarProps;

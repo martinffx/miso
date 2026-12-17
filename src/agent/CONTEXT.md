@@ -159,8 +159,12 @@ _Avoid_: Bash command, bang command, user-approved shell call.
 Optional text the user attaches to an approval decision: trimmed, non-empty and within the user input limit (32,000 characters), parsed once at the UI boundary. The model reads it as `denied by user: <note>` when the call is denied, or as `User note: <note>` after the output of an approved call.
 _Avoid_: Comment, reason, feedback.
 
+**Approval Subject**:
+The one kind of call an approval is for: a Shell Call (its command and the rules it offers), an MCP call (its server, tool and arguments) or any other call (drawn from its title and details). A request has exactly one.
+_Avoid_: Approval kind, approval type.
+
 **Approver**:
-Who approved a gated call: a Permission Rule (`Auto`, which cleared a call that was already waiting), the decision model (`Model`, with no note), or the user (`Manual`, with an optional Approval Note). An Unsandboxed Request is approved only by the user. It travels with the call from `Approved` through `Running` into its Clearance.
+Who approved a gated call: a Permission Rule or MCP Rule (`Auto`, which cleared a call that was already waiting), the decision model (`Model`, with no note), or the user (`Manual`, with an optional Approval Note). An Unsandboxed Request is approved only by the user. It travels with the call from `Approved` through `Running` into its Clearance.
 _Avoid_: Decision maker, actor.
 
 **Clearance**:
@@ -221,8 +225,28 @@ The lexical check that a Shell Call naming a path outside the Workspace Root alw
 **Read-only Workspace**:
 An extra directory from `[permissions] read_roots` in the config. The `read` tool may open files there, and a Shell Call may name paths there only when every segment is a file-reading Default Permission. Nothing there can be written or run without a prompt (under Yolo Mode, without a refusal).
 
+**MCP Rule**:
+A `server/tool` or `server/*` pattern that lets a call to an MCP tool skip approval: the first names one tool of one server, the second every tool of it. A rule splits at the first slash, so a tool name may contain one. Like a Permission Rule it only reduces prompts and is not a security boundary, and rules from different sources combine by union.
+_Avoid_: Permission Rule (the shell glob), allowlist, wildcard rule.
+
+**MCP Server**:
+An external program or endpoint that offers tools to the model, defined by one named entry in `miso.toml`. Its definition may name environment variables, which are read from each Session's Client Environment, never from the Daemon's. A bad definition belongs to no running server and is reported as an MCP Problem.
+_Avoid_: Plugin, extension, Server (the Protocol's).
+
+**MCP Tool**:
+One tool an MCP Server offers, run as a Miso tool named `mcp__<server>__<tool>`. The model sees the cleaned name, while calls, approvals and MCP Rules use the server's own. Eligible in Plan Mode only when the server marks it read-only, a claim that never affects approval. Its description and results come from the server and are bounded before the model sees them.
+_Avoid_: Plugin tool, remote tool.
+
+**MCP Problem**:
+A label and a reason for a fault that is not a server's own status, such as a bad definition or a tool of a connected MCP Server that is not offered. The label is a server, a tool or a setting, and a reason never quotes a configured value.
+_Avoid_: Error, diagnostic.
+
+**MCP Status**:
+What a root shows of its MCP Servers: for each, connecting, connected, or failed with a reason, and the MCP Problems. The root's Agent loop starts after its servers have connected, so a prompt sent meanwhile waits and runs afterwards. It belongs to the root Session's loop, so a new Session keeps it, and it is never written to a Session Log. A root with no MCP Servers and no MCP Problems has none. The servers end when the loop does.
+_Avoid_: Server state, health.
+
 **Session Rules**:
-The Permission Rules stored on the root Session and read live by every Subagent of that Delegating Session. They are added by explicit "don't ask again" choices or `/permissions`, and the user can remove them; Config and Default Permissions are read-only. Only the root loop writes them, through Deciders that refuse a Delegated Session.
+The Permission Rules and MCP Rules stored on the root Session and read live by every Subagent of that Delegating Session. They are added by explicit "don't ask again" choices or `/permissions`, and the user can remove them; Config and Default Permissions are read-only. Only the root loop writes them, through Deciders that refuse a Delegated Session.
 _Avoid_: Remembered approvals, per-agent rules.
 
 **Tool Answer**:
@@ -262,7 +286,7 @@ A streaming change to a Live Session (an Assistant Turn started, response or rea
 _Avoid_: Session Event, Event.
 
 **Live Change**:
-A change to a Session's live state (mode, config, error, preparation failures, Turn Output, a child started or ended), emitted and applied like a Live Delta and never logged. A child's end is a Live Change of its parent, distinct from a feed closing.
+A change to a Session's live state (mode, config, error, preparation failures, Turn Output, MCP Status, a child started or ended), emitted and applied like a Live Delta and never logged. A child's end is a Live Change of its parent, distinct from a feed closing.
 _Avoid_: Session Event, Live Delta.
 
 **Feed**:
@@ -318,7 +342,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 
 ## Operational Rules
 
-- Subagents inherit a launch-time settings snapshot and constrained tools, with fresh context and an assignment from the Delegating Session. They share tool admission with the root but cannot delegate or use the interactive `question` tool. The exception is shell Permission Rules: a Subagent reads its Delegating Session's Session Rules live, so a rule added or removed applies to its next Shell Call.
+- Subagents inherit a launch-time settings snapshot and constrained tools, with fresh context and an assignment from the Delegating Session. They share tool admission with the root but cannot delegate or use the interactive `question` tool. The exception is Session Rules: a Subagent reads its Delegating Session's Session Rules live, so a rule added or removed applies to its next Shell Call or MCP call. It also gets the root's MCP Tools.
 - A child's Session Log is written before the Delegating Session receives its receipt, so a root never holds a child id with no stored Session behind it. Child identity deduplicates delivery of a Delegated Result Turn into the Delegating Session; attribution remains distinct from human Steering and System Context.
 - Completion means normal execution termination, not assignment success. Failure, cancellation, and interruption retain incomplete response text when available.
 - Completed and failed Subagents wake an idle root or enter at its next safe call boundary. Cancellation suppresses automatic continuation, including queued results, until explicit user input. Pre-acceptance failures retain pending delivery without automatic retry loops.
@@ -341,12 +365,12 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 - Rejection, cancellation, and activation recovery of Materializing turns atomically remove the affected User Turn and enqueue a Pending Restoration, except a turn holding a User Shell Call: it is settled (Failed on activation recovery) and becomes a `Recorded User Turn`, never restored. Publish the cleaned Session together with the ordered session-scoped restoration batch. Remove restorations only after UI insertion acknowledgment; delayed acknowledgments update their originating Session. Materializing recovery never rereads files automatically.
 - Each new User Turn reads its files and stores full bounded snapshots with whole-source hashes. Prompt Projection omits a user-owned native pair only if the latest included snapshot for its normalized path matches hash, read options, and output. A → B → A emits all versions; distinct paths and Sessions remain separate. Provider write/edit activity invalidates affected paths, or all paths for an unknown target. Legacy unhashed snapshots emit normally. Replay requires no filesystem access.
 - Stored open Assistant Turns recover as `Interrupted` on startup. Unstarted Tool Items become `Cancelled`; running items become `Interrupted`. Terminal items retain their common result. Recovery never executes tools.
-- Approval-required calls move from `AwaitingApproval` through `Approved` authority recorded in the Session before they run. Recovery never restores execution authority. `Approved` and `Running` carry who approved the call (`Approver`: `Auto` when a permission rule cleared a call that was already waiting, `Manual` with the user's optional note; a call a rule permits before it is prepared never waits and runs `Ungated`); the approval travels into `Settled` as a `Clearance` (`Ungated`, `Approved`, `Denied`, `Unanswered`). A denial is accepted only from `AwaitingApproval`; a denial that arrives after the call was approved is refused. The model sees a denial as `denied by user: <note>` and an approved call's note as `User note: <note>` after its output.
+- Approval-required calls move from `AwaitingApproval` through `Approved` authority recorded in the Session before they run. Recovery never restores execution authority. `Approved` and `Running` carry who approved the call (`Approver`: `Auto` when a Permission Rule or MCP Rule cleared a call that was already waiting, `Manual` with the user's optional note; a call a rule permits before it is prepared never waits and runs `Ungated`); the approval travels into `Settled` as a `Clearance` (`Ungated`, `Approved`, `Denied`, `Unanswered`). A denial is accepted only from `AwaitingApproval`; a denial that arrives after the call was approved is refused. The model sees a denial as `denied by user: <note>` and an approved call's note as `User note: <note>` after its output.
 - An approval decision or a question's answer commits to the live Session and is released to the scheduler at once; its events are committed to the Session Log, which a writer thread appends in the background, and the call never waits for it. A failed log write is reported once as an error; the change stays in memory and the Session continues unsaved. A manual decision for a call that is not waiting is refused with `DecisionRejected`; a decision made by a Permission Rule is never refused.
 - A `question` call is a different kind of Tool Item (`ToolLifecycle::Question`): a valid completed call is recorded `Asked` and never admitted to the scheduler, so a waiting question holds no tool capacity. An invalid call settles `Failed` like any executable call.
 - Deciders refuse invalid states rather than relying on callers: a second `Pending User Turn`, a second active Assistant Turn, a Provider `call_id` already used anywhere in the Session, and an invalid Checklist are all rejected, and finalizing or interrupting an Assistant Turn settles its open Tool Items. A Session is validated once per Decider result while live, and once after every Session Event is folded when its Session Log is replayed.
 - Open Provider Tool Items are valid only inside an active Assistant Turn. Approval states require stored approval facts, regardless of tool name.
-- Tool execution uses one registry, gate, and terminal result. Calls without approval requirements, including Shell Calls permitted by a Permission Rule, can run during Provider streaming and while other calls await approval. The scheduler admits ready calls under the shared `concurrent_tools` limit; approval waits reserve neither capacity nor mutation targets. Same-target mutations never overlap, but Provider order is not an execution dependency.
+- Tool execution uses one registry, gate, and terminal result. Calls without approval requirements, including Shell Calls permitted by a Permission Rule and MCP calls permitted by an MCP Rule, can run during Provider streaming and while other calls await approval. The scheduler admits ready calls under the shared `concurrent_tools` limit; approval waits reserve neither capacity nor mutation targets. Same-target mutations never overlap, but Provider order is not an execution dependency.
 - Both File Reference and model-requested reads use the registered reader and gate. File References retain User Turn ownership and priority, and are never prompted.
 - A Session is stored as its Session Log. Opening a `miso-session-v4` or `miso-session-v5` file imports it into a new Session Log and removes the file, so older Miso builds can no longer open it. Files older than v4 are never migrated, rewritten, or deleted (pre-v1, deliberate break, precedent dd88d8d). `--continue` skips root files with a missing/unsupported format (warning) and resumes the newest readable; if none, it reports N older-miso sessions unsupported. `--resume <id>` on one fails with a clear error. Child files with an unsupported format, and unreadable child Session Logs, are skipped with a warning; `--continue` also skips an unreadable root Session Log with a warning. Valid tool results remain usable without a registered implementation.
 - A Session's `kind` (Root | Delegated) is required, so a child Session cannot load as a root.

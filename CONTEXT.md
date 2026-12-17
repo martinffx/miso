@@ -125,7 +125,7 @@ The configured Model selected to issue a Ruling (approve, deny, or escalate to t
 _Avoid_: Decider (a side-effect-free Session function), reviewer agent.
 
 **Yolo Mode**:
-The user-controlled root-Session setting under which shell calls skip prompts: readable, in-workspace calls run and all others are refused, except a program run by a path outside the workspace, which follows the Permission Rules.
+The user-controlled root-Session setting under which shell calls skip prompts: readable, in-workspace calls run and all others are refused, except a program run by a path outside the workspace, which follows the Permission Rules. MCP calls are permitted without a prompt and never refused.
 _Avoid_: bypass, dangerous mode, Mode (the prompt selection).
 
 **Turn**:

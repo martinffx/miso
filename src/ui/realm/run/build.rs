@@ -11,6 +11,7 @@ use crate::ui::realm::components::activity::ActivityRow;
 use crate::ui::realm::components::agent_rows::AgentRows;
 use crate::ui::realm::components::config_prompt::ConfigPrompt;
 use crate::ui::realm::components::inspector::AgentInspector;
+use crate::ui::realm::components::mcp_status::McpStatusRows;
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::permissions::PermissionsPanel;
@@ -232,6 +233,11 @@ impl<T: MisoTerminal> Runtime<T> {
             Vec::new(),
         )?;
         self.app.mount(
+            Id::McpStatusRows,
+            Box::new(McpStatusRows::new(self.agent.clone(), self.ui.clone())),
+            Vec::new(),
+        )?;
+        self.app.mount(
             Id::AgentRows,
             Box::new(AgentRows::new(self.agent.clone(), self.ui.clone())),
             Vec::new(),
@@ -324,6 +330,7 @@ impl<T: MisoTerminal> Runtime<T> {
         Arc::new(PermissionsSources {
             defaults: overview.defaults.clone(),
             config: overview.config.clone(),
+            config_mcp: overview.config_mcp.clone(),
             config_path: overview.config_path.display().to_string(),
             read_roots: overview
                 .read_roots

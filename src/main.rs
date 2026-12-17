@@ -1,7 +1,9 @@
 use miso::agent::live_session::StartupSessionMode;
 use std::sync::Mutex;
 use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{
+    EnvFilter, Layer as _, fmt, layer::SubscriberExt, util::SubscriberInitExt,
+};
 
 static TRACING_GUARD: Mutex<Option<WorkerGuard>> = Mutex::new(None);
 
@@ -158,13 +160,16 @@ fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
     *TRACING_GUARD.lock().expect("tracing guard lock") = Some(guard);
 
     let layer = fmt::layer().with_writer(non_blocking).with_ansi(false);
-    let layer = layer.event_format(miso::daemon::log_tag::Tagged::new(
-        if matches!(command, miso::cli::Command::Daemon) {
-            "daemon"
-        } else {
-            "tui"
-        },
-    ));
+    let layer = layer
+        .event_format(miso::daemon::log_tag::Tagged::new(
+            if matches!(command, miso::cli::Command::Daemon) {
+                "daemon"
+            } else {
+                "tui"
+            },
+        ))
+        // rmcp's events can quote URLs and header values, so no log level turns them on.
+        .with_filter(miso::mcp::without_library_logs());
     tracing_subscriber::registry()
         .with(env_filter)
         .with(layer)
@@ -376,28 +381,32 @@ fn run_daemon(
         tracing::error!(error = %e, "failed to create tokio runtime");
         startup_error(std::io::ErrorKind::Other, e)
     })?;
-    let stop = runtime
-        .block_on(async {
-            let (provider, _) = resolve_startup_state(&config, &auth_path, &auth_store, None)
-                .await
-                .inspect_err(|e| tracing::error!(error = %e, "failed to resolve startup state"))?;
-            let models = miso::model_catalog::ModelCatalog::empty();
-            miso::model_catalog::fetch::spawn_refresh(models.clone());
-            miso::daemon::run_foreground(
-                &lock,
-                miso::daemon::DaemonInputs {
-                    config,
-                    prompt_modes,
-                    auth_path,
-                    config_path,
-                    config_state,
-                    provider,
-                    models,
-                },
-            )
+    let stopped = runtime.block_on(async {
+        let (provider, _) = resolve_startup_state(&config, &auth_path, &auth_store, None)
             .await
-        })
-        .inspect_err(|e| tracing::error!(error = %e, "daemon failed"))?;
+            .inspect_err(|e| tracing::error!(error = %e, "failed to resolve startup state"))?;
+        let models = miso::model_catalog::ModelCatalog::empty();
+        miso::model_catalog::fetch::spawn_refresh(models.clone());
+        miso::daemon::run_foreground(
+            &lock,
+            miso::daemon::DaemonInputs {
+                config,
+                prompt_modes,
+                auth_path,
+                config_path,
+                config_state,
+                provider,
+                models,
+            },
+        )
+        .await
+    });
+    // Every way out that the Daemon handles (SIGINT, SIGTERM, SIGHUP, a Client's `shutdown`,
+    // idleness or a failure) ends the MCP servers here. A signal exits with no destructors, and
+    // the runtime may drop before a task of `rmcp` runs. This signals each server's process group
+    // and does not wait for it.
+    miso::mcp::stop_all_servers();
+    let stop = stopped.inspect_err(|e| tracing::error!(error = %e, "daemon failed"))?;
     if let miso::daemon::Stop::Signal(signal) = stop {
         // A crash-only stop: no drain, no waiting for the runtime's tasks. `lock` stays held
         // until the process is gone.

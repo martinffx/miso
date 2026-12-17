@@ -5,6 +5,7 @@ use crate::agent::protocol::{AgentError, PreparationFailure, PreparationFailureR
 use crate::agent::todo::{TodoItem, TodoStatus};
 use crate::agent::types::{apply_certain_decider, apply_decider};
 use crate::agent::types::{apply_model, apply_reasoning_effort, apply_settings};
+use crate::config::McpProblem;
 use crate::identity::Same;
 use crate::tool::context::ToolProgress;
 
@@ -150,6 +151,18 @@ fn changing_any_single_field_makes_the_pair_not_same() {
         (
             "live.config",
             Box::new(|s| s.live_mut().set_config(live::test_config_state())),
+        ),
+        (
+            "live.mcp",
+            Box::new(|s| {
+                s.live_mut().set_mcp(Arc::new(McpState {
+                    servers: Vec::new(),
+                    problems: vec![McpProblem {
+                        label: "bad".into(),
+                        reason: "why".into(),
+                    }],
+                }))
+            }),
         ),
         (
             "live.error",
@@ -342,6 +355,8 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
     let config = live::test_config_state();
     let mut with_config = stamped_root();
     with_config.live_mut().set_config(config.clone());
+    let mut with_mcp = root();
+    with_mcp.live_mut().set_mcp(Arc::new(McpState::default()));
     let model = stamped_root().settings().model.clone();
     let settings = stamped_root().settings().clone();
     let cancelled =
@@ -656,6 +671,11 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
             "set the same config",
             with_config,
             Box::new(move |s| s.live_mut().set_config(config)),
+        ),
+        (
+            "set an equal mcp state",
+            with_mcp,
+            Box::new(|s| s.live_mut().set_mcp(Arc::new(McpState::default()))),
         ),
         (
             "set the same reasoning effort",

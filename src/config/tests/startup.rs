@@ -15,6 +15,7 @@ fn env_values_override_file_values_for_supported_scalar_settings() {
         sandbox: SandboxMode::default(),
         spinner_verbs: SpinnerVerbs::default(),
         keymap: crate::keymap::Keymap::default(),
+        mcp: McpConfig::default(),
     };
 
     config

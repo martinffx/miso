@@ -85,6 +85,13 @@ pub(super) enum Script {
     ParkedWithChild { child: Duration },
     /// One answer made of thousands of streamed chunks.
     Flood,
+    /// The first request calls the MCP tool of this name with no arguments; every later one
+    /// answers "done".
+    McpCall(&'static str),
+    /// The root's first request spawns a child. The child's first request calls the MCP tool of
+    /// this name and its later ones answer "child done"; the root's later requests answer
+    /// "root answer".
+    McpFromChild(&'static str),
 }
 
 /// Whether `request` is a child's: a child's tools never include `spawn_agent`.
@@ -130,10 +137,32 @@ async fn model(script: Script) -> MockServer {
     let server = MockServer::start().await;
     let requests = AtomicUsize::new(0);
     let root_requests = AtomicUsize::new(0);
+    let child_requests = AtomicUsize::new(0);
     Mock::given(method("POST"))
         .respond_with(move |request: &wiremock::Request| {
             let first = requests.fetch_add(1, Ordering::SeqCst) == 0;
             let (events, delay) = match &script {
+                Script::McpCall(tool) if first => {
+                    (function_call("mcp", tool, json!({})), Duration::ZERO)
+                }
+                Script::McpCall(_) => (text("done"), Duration::ZERO),
+                Script::McpFromChild(tool) if is_child_request(request) => {
+                    match child_requests.fetch_add(1, Ordering::SeqCst) {
+                        0 => (function_call("mcp", tool, json!({})), Duration::ZERO),
+                        _ => (text("child done"), Duration::ZERO),
+                    }
+                }
+                Script::McpFromChild(_) => match root_requests.fetch_add(1, Ordering::SeqCst) {
+                    0 => (
+                        function_call(
+                            "spawn",
+                            "spawn_agent",
+                            json!({"description": "look", "prompt": "look around"}),
+                        ),
+                        Duration::ZERO,
+                    ),
+                    _ => (text("root answer"), Duration::ZERO),
+                },
                 Script::BackgroundChild { child, .. } if is_child_request(request) => {
                     (text("child done"), *child)
                 }
@@ -242,6 +271,13 @@ async fn model(script: Script) -> MockServer {
     server
 }
 
+/// The MCP part of a fixture's config: the TOML of the `[mcp]` table, in which `{dir}` is the
+/// fixture's directory, and the `[permissions] mcp` rules.
+pub(super) struct McpSetup {
+    pub(super) toml: &'static str,
+    pub(super) rules: &'static [&'static str],
+}
+
 /// A registry over a temp user directory, whose model is a `Script`.
 pub(super) struct Fixture {
     pub(super) tmp: tempfile::TempDir,
@@ -259,7 +295,21 @@ impl Fixture {
         script: Script,
         env_locks: BTreeMap<SettingKey, EnvLock>,
     ) -> Self {
-        Self::build(script, env_locks, None, false, false, None).await
+        Self::build(script, env_locks, None, false, false, None, None).await
+    }
+
+    /// A registry whose config has the MCP servers and rules of `mcp`.
+    pub(super) async fn with_mcp(script: Script, mcp: McpSetup) -> Self {
+        Self::build(
+            script,
+            Default::default(),
+            None,
+            false,
+            false,
+            None,
+            Some(mcp),
+        )
+        .await
     }
 
     /// A registry whose Sandbox Mode is `mode` and which saves `trust` for the Workspace Root
@@ -277,6 +327,7 @@ impl Fixture {
             false,
             false,
             Some((mode, root, trust)),
+            None,
         )
         .await
     }
@@ -296,6 +347,7 @@ impl Fixture {
             auto_approval,
             with_credentials,
             None,
+            None,
         )
         .await
     }
@@ -311,6 +363,7 @@ impl Fixture {
             &str,
             Option<crate::config::DirectoryTrust>,
         )>,
+        mcp: Option<McpSetup>,
     ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let model = model(script).await;
@@ -350,8 +403,16 @@ impl Fixture {
         let provider = Arc::new(ActiveProvider::OpenAi(
             OpenAiProvider::for_api_key_at(SecretValue::from("sk-test"), model.uri()).unwrap(),
         ));
+        let mut config = Config::on_openai();
+        if let Some(mcp) = mcp {
+            let path = tmp.path().join("mcp-config.toml");
+            let dir = tmp.path().display().to_string();
+            std::fs::write(&path, mcp.toml.replace("{dir}", &dir)).unwrap();
+            config.mcp = Config::load_from(&path).unwrap().mcp;
+            config.permissions.mcp = mcp.rules.iter().map(|rule| (*rule).to_owned()).collect();
+        }
         let host = Host::new(HostInputs {
-            config: &Config::on_openai(),
+            config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             auth_path,
             config_state,

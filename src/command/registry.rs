@@ -53,7 +53,7 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         id: SlashCommandId::Permissions,
         name: "permissions",
         aliases: &[],
-        description: "View and edit shell permission rules",
+        description: "View and edit permission rules",
     },
     SlashCommand {
         id: SlashCommandId::Auto,
@@ -65,7 +65,7 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         id: SlashCommandId::Yolo,
         name: "yolo",
         aliases: &[],
-        description: "Toggle Yolo: skip shell prompts",
+        description: "Toggle Yolo: skip shell/MCP prompts",
     },
     SlashCommand {
         id: SlashCommandId::Config,

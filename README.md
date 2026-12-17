@@ -13,8 +13,8 @@ A minimal, keyboard-first coding agent for the terminal.
   a Composer at the bottom and everything else in your scrollback. Miso takes
   the best ideas from other harnesses, as long as they fit these principles.
 - **Extend, don't plug in.** Add behaviour with subagents, skills and system
-  prompts (Modes and `AGENTS.md`). MCP support is planned. There is no plugin
-  system, and there won't be one.
+  prompts (Modes and `AGENTS.md`), and MCP servers you define in `miso.toml`.
+  There is no plugin system, and there won't be one.
 
 ## Install
 
@@ -41,7 +41,7 @@ miso auth logout openai # remove a saved credential
 miso                   # start a new session in the current project
 miso --continue        # reopen the latest session of this workspace root
 miso --resume <uuid>   # reopen one exact session, from any worktree of the project (miso prints the command on exit)
-miso --yolo            # shell calls skip prompts (also works with --continue / --resume)
+miso --yolo            # shell and MCP calls skip prompts (also works with --continue / --resume)
 miso --version
 ```
 
@@ -55,7 +55,25 @@ theme = "catppuccin"
 
 # [projects."/path/to/repo"]            # written by the trust prompt and /trust
 # trust = "trusted"                     # trusted | untrusted; untrusted folders get a read-only shell sandbox
+
+# [permissions]
+# mcp = ["docs/*", "github/get_issue"]  # MCP calls that skip approval: server/tool or server/*
+
+# [mcp.servers.docs]                    # an HTTP server
+# url = "https://mcp.example.com/mcp"
+# headers = { Authorization = "Bearer ${DOCS_TOKEN}" }
+
+# [mcp.servers.github]                  # a stdio server
+# command = "github-mcp-server"
+# args = ["stdio"]
+# env = { GITHUB_TOKEN = "${GITHUB_TOKEN}" }
+# tools = ["get_issue", "search_code"]  # default: every tool
+# startup_timeout_ms = 10000            # default
+# tool_timeout_ms = 300000              # default
 ```
+
+MCP servers run outside the shell sandbox with your full authority, and their changes apply
+after `/restart`. See [MCP servers](docs/usage.md#mcp-servers).
 
 Type `/` for commands (including `/auto` to toggle automated approval review and `/trust` to trust or distrust the folder for the shell sandbox), `@` to
 attach a file, and `?` for help.
@@ -89,12 +107,14 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
 - [Yolo Mode](docs/usage.md#yolo-mode): `miso --yolo` or `/yolo` runs readable,
   in-workspace shell calls without a prompt and refuses the rest, except a program run by a
   path outside the workspace, which follows the normal rules (the guard is lexical, not a
-  sandbox); a new Session (`/clear`) starts with it off
+  sandbox), and MCP calls run without a prompt; a new Session (`/clear`) starts with it off
 - [Shell permission rules](docs/usage.md#shell-permission-rules) and
   [approval prompts](docs/usage.md#approval-prompts): approve once, allow patterns,
   optional `/auto` review
 - [Shell sandbox](docs/usage.md#the-shell-sandbox): shell calls run in an OS sandbox by
   default, and the model must ask to leave it
+- [MCP servers](docs/usage.md#mcp-servers): stdio and HTTP servers from `miso.toml`, with
+  approval by `server/tool` rules, `/auto` review and `/permissions`; no OAuth, no SSE
 - [Sessions](docs/usage.md#sessions), [checklist](docs/usage.md#checklist),
   [questions](docs/usage.md#questions), [themes](docs/usage.md#themes),
   [spinner verbs](docs/usage.md#spinner-verbs)

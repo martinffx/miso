@@ -13,6 +13,7 @@ use super::components::Composer;
 use super::components::activity::ActivityRow;
 use super::components::agent_rows::AgentRows;
 use super::components::config_prompt::ConfigPrompt;
+use super::components::mcp_status::McpStatusRows;
 use super::components::permission_prompt::PermissionPrompt;
 use super::components::picker::Picker;
 use super::components::question_prompt::QuestionPrompt;
@@ -114,6 +115,7 @@ pub(super) fn measure(
         activity_visible: rows_of::<ActivityRow>(app, Id::ActivityRow, width) > 0,
         picker: footer,
         todo_rows: rows_of::<Checklist>(app, Id::Checklist, width),
+        mcp_rows: rows_of::<McpStatusRows>(app, Id::McpStatusRows, width),
         prompt_rows: prompt_wanted,
     };
     let layout = layout::measure(inputs, |cap| {
@@ -184,6 +186,7 @@ pub(super) fn view<T: MisoTerminal>(
         app.view(&Id::Stream, frame, areas.stream);
         app.view(&Id::ActivityRow, frame, areas.activity);
         app.view(&Id::Checklist, frame, areas.todos);
+        app.view(&Id::McpStatusRows, frame, areas.mcp);
         if let Some(id) = &prompt {
             app.view(id, frame, areas.prompt);
         }

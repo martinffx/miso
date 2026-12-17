@@ -2,7 +2,7 @@ use super::provider_call::ProviderCall;
 use super::{LoopEnv, LoopRole, SessionRuleChange, apply_session_rule_change, send_error};
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{Action, AgentError, Command, Reply};
-use crate::agent::shell_permissions::LoopRules;
+use crate::agent::shell_permissions::{LoopRules, RememberedRules};
 use crate::agent::subagents::{
     ChildCommand, ChildEvent, ChildHandoff, LaunchContext, SubagentCoordinator,
 };
@@ -484,16 +484,23 @@ pub(super) fn forward_child_event(
             }
             Ok(false)
         }
-        // A child asking the root to store the rules its user-approved call offered. The root is
-        // the only session that stores rules, and the UI never sees the request. A refused add
-        // is reported as an error; the child's call stays approved.
+        // A child asking the root to store the rules its user-approved call offered, shell or
+        // MCP. The root is the only session that stores rules, and the UI never sees the request.
+        // A refused add is reported as an error; the child's call stays approved.
         ChildEvent::RememberRules {
             delegating_session_id,
             rules: added,
         } => {
             // Rules from a child of a Session the root has left are not stored in the new one.
             if delegating_session_id == live.session().id() {
-                apply_session_rule_change(rules, live, SessionRuleChange::Add(added));
+                match added {
+                    RememberedRules::Shell(added) => {
+                        apply_session_rule_change(rules, live, SessionRuleChange::Add(added));
+                    }
+                    RememberedRules::Mcp(added) => {
+                        apply_session_rule_change(rules, live, SessionRuleChange::AddMcp(added));
+                    }
+                }
             }
             Ok(false)
         }

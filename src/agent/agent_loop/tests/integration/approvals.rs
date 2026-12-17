@@ -204,7 +204,7 @@ async fn approvals_wait_for_all_gates_and_each_decision_takes_effect_on_its_own(
             gate.exclusive_resource = Some(PathBuf::from("shared-runtime-resource"));
             if index < 3 {
                 gate.approval = Some(ApprovalRequest {
-                    shell: None,
+                    subject: crate::tool::ApprovalSubject::Other,
                     title: format!("Review action {index}"),
                     details: json!({"index":index}),
                 });
@@ -487,7 +487,7 @@ async fn an_approved_call_queued_behind_the_only_slot_never_runs_once_the_turn_i
             let mut gate = GateRequest::new(arguments);
             if index == 1 {
                 gate.approval = Some(ApprovalRequest {
-                    shell: None,
+                    subject: crate::tool::ApprovalSubject::Other,
                     title: "Review action 1".into(),
                     details: json!({"index": 1}),
                 });

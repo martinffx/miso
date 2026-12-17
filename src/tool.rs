@@ -10,7 +10,9 @@ mod write;
 
 pub(crate) use catalog::ToolFailure;
 pub use catalog::{ToolRegistry, ToolRegistryError};
-pub use context::{ApprovalRequest, GateRequest, ShellApproval, ToolContext};
+pub use context::{
+    ApprovalRequest, ApprovalSubject, GateRequest, McpApproval, ShellApproval, ToolContext,
+};
 pub use edit::EditTool;
 pub use protocol::{
     Tool, ToolDefinition, ToolEligibility, ToolError, ToolOutput, ToolResult, ToolScope, ToolStatus,

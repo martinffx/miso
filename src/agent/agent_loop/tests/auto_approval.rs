@@ -59,7 +59,7 @@ pub(super) fn gated_shell_request(command: &str) -> ApprovalRequest {
             "workspace_root": "/tmp",
             "timeout_ms": 30_000,
         }),
-        shell: Some(ShellApproval {
+        subject: crate::tool::ApprovalSubject::Shell(ShellApproval {
             command: command.into(),
             offer: vec![PermissionRule::try_from(command.to_owned()).unwrap()],
             justification: None,

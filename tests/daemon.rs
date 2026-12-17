@@ -306,3 +306,100 @@ fn miso_auth_logout_shuts_a_running_daemon_down_so_the_next_one_reads_the_creden
     assert!(stdout.contains("Restarted the Miso daemon"), "{stdout}");
     daemon.wait_exit();
 }
+
+/// A server that ignores SIGTERM and end of input, and a helper that does the same. It never
+/// answers, so the daemon is still connecting to it, which is the state the stop finds.
+const STUBBORN_SERVER: &str = r#"
+trap '' TERM HUP
+sleep 300 </dev/null >/dev/null 2>&1 &
+echo $! > "$PIDS/helper.pid"
+echo $$ > "$PIDS/server.pid"
+while :; do sleep 1; done
+"#;
+
+/// Kills what a failed test left behind, so no test leaves a server running.
+struct Servers(std::path::PathBuf);
+
+impl Servers {
+    fn pid(&self, file: &str) -> Option<i32> {
+        std::fs::read_to_string(self.0.join(file))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+}
+
+impl Drop for Servers {
+    fn drop(&mut self) {
+        for file in ["server.pid", "helper.pid"] {
+            if let Some(pid) = self.pid(file).filter(|pid| alive(*pid)) {
+                // SAFETY: both calls take two integers and touch no memory.
+                unsafe {
+                    libc::killpg(pid, libc::SIGKILL);
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe {
+        libc::kill(pid, 0) == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+}
+
+/// Starts a daemon with the stubborn server configured, opens a root so the daemon starts the
+/// server, stops the daemon with `stop`, and expects the server and its helper to be gone.
+fn a_stop_ends_the_stubborn_server_and_its_helper(
+    stop: impl FnOnce(&mut harness::Daemon, &mut harness::Conn),
+) {
+    let home = Home::new();
+    let dir = home.scratch().join("servers");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("server.sh"), STUBBORN_SERVER).unwrap();
+    home.append_config(&format!(
+        "[mcp.servers.stubborn]\ncommand = \"/bin/sh\"\nargs = [\"{dir}/server.sh\"]\n\
+         env = {{ PIDS = \"{dir}\", PATH = \"/usr/bin:/bin\" }}\nstartup_timeout_ms = 60000\n",
+        dir = dir.display()
+    ));
+    let servers = Servers(dir);
+    let mut daemon = home.spawn_daemon();
+    let mut client = home.client();
+    client.open_new(&home);
+    let started = |file: &str| harness::eventually("the server starts", || servers.pid(file));
+    let (server, helper) = (started("server.pid"), started("helper.pid"));
+    assert!(alive(server) && alive(helper));
+
+    stop(&mut daemon, &mut client);
+
+    daemon.wait_exit();
+    harness::eventually("the server is gone", || (!alive(server)).then_some(()));
+    harness::eventually("its helper is gone", || (!alive(helper)).then_some(()));
+}
+
+#[test]
+fn a_sigterm_ends_a_server_that_ignores_sigterm_and_its_helper() {
+    a_stop_ends_the_stubborn_server_and_its_helper(|daemon, _| {
+        let status = daemon.terminate();
+        assert!(!status.success(), "{status:?}");
+    });
+}
+
+#[test]
+fn a_sigint_ends_a_server_that_ignores_sigterm_and_its_helper() {
+    a_stop_ends_the_stubborn_server_and_its_helper(|daemon, _| {
+        let status = daemon.interrupt();
+        assert_eq!(status.code(), Some(130), "{status:?}");
+    });
+}
+
+#[test]
+fn a_shutdown_request_ends_a_server_that_ignores_sigterm_and_its_helper() {
+    a_stop_ends_the_stubborn_server_and_its_helper(|_, client| {
+        assert_eq!(client.call("shutdown", json!({})), Ok(json!("Shutdown")));
+    });
+}

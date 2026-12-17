@@ -65,15 +65,92 @@ impl ToolCancellation {
     }
 }
 
+/// What the user is asked to approve. Stored and sent as `title`, `details` and at most one of the
+/// keys `shell` and `mcp`: neither means [`ApprovalSubject::Other`], both is a parse error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawApprovalRequest", into = "RawApprovalRequest")]
 pub struct ApprovalRequest {
     pub title: String,
-    /// What the approval panel shows. Decisions never read it back: typed data goes in `shell`.
+    /// What the approval panel shows. Decisions never read it back: typed data goes in `subject`.
     pub details: Value,
+    pub subject: ApprovalSubject,
+}
+
+/// The one kind of call an approval is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalSubject {
     /// Set by the shell tool: the command that was evaluated against the Permission Rules and
     /// the rules "don't ask again" would add for it.
+    Shell(ShellApproval),
+    /// Set by an MCP tool: the server, the tool and the arguments of the call.
+    /// Boxed so the approval does not widen every `Item::Tool`.
+    Mcp(Box<McpApproval>),
+    /// Any other gated call, drawn from `details`.
+    Other,
+}
+
+impl ApprovalSubject {
+    pub fn shell(&self) -> Option<&ShellApproval> {
+        match self {
+            Self::Shell(shell) => Some(shell),
+            Self::Mcp(_) | Self::Other => None,
+        }
+    }
+}
+
+/// The MCP-specific part of an [`ApprovalRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpApproval {
+    pub server: crate::agent::mcp_permissions::ServerName,
+    /// The tool's own name on the server, not the cleaned name the model sees.
+    pub tool: String,
+    pub arguments: Value,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RawApprovalRequest {
+    title: String,
+    details: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shell: Option<ShellApproval>,
+    shell: Option<ShellApproval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mcp: Option<McpApproval>,
+}
+
+impl TryFrom<RawApprovalRequest> for ApprovalRequest {
+    type Error = String;
+
+    fn try_from(raw: RawApprovalRequest) -> Result<Self, Self::Error> {
+        let subject = match (raw.shell, raw.mcp) {
+            (Some(shell), None) => ApprovalSubject::Shell(shell),
+            (None, Some(mcp)) => ApprovalSubject::Mcp(Box::new(mcp)),
+            (None, None) => ApprovalSubject::Other,
+            (Some(_), Some(_)) => {
+                return Err("an approval has a `shell` or an `mcp` subject, not both".into());
+            }
+        };
+        Ok(Self {
+            title: raw.title,
+            details: raw.details,
+            subject,
+        })
+    }
+}
+
+impl From<ApprovalRequest> for RawApprovalRequest {
+    fn from(request: ApprovalRequest) -> Self {
+        let (shell, mcp) = match request.subject {
+            ApprovalSubject::Shell(shell) => (Some(shell), None),
+            ApprovalSubject::Mcp(mcp) => (None, Some(*mcp)),
+            ApprovalSubject::Other => (None, None),
+        };
+        Self {
+            title: request.title,
+            details: request.details,
+            shell,
+            mcp,
+        }
+    }
 }
 
 /// The shell-specific part of a [`ApprovalRequest`].
@@ -361,36 +438,87 @@ mod tests {
         );
     }
 
+    fn request(subject: ApprovalSubject) -> ApprovalRequest {
+        ApprovalRequest {
+            title: "Run".into(),
+            details: serde_json::json!({}),
+            subject,
+        }
+    }
+
+    fn mcp() -> McpApproval {
+        McpApproval {
+            server: "docs".to_owned().try_into().unwrap(),
+            tool: "search".into(),
+            arguments: serde_json::json!({"q": "rust"}),
+        }
+    }
+
     #[test]
     fn shell_approval_round_trips_and_is_omitted_when_absent() {
         use crate::agent::shell_permissions::PermissionRule;
 
-        let plain = ApprovalRequest {
-            title: "Run".into(),
-            details: serde_json::json!({}),
-            shell: None,
-        };
+        let plain = request(ApprovalSubject::Other);
         let json = serde_json::to_value(&plain).unwrap();
-        assert!(json.get("shell").is_none());
+        assert!(json.get("shell").is_none() && json.get("mcp").is_none());
         assert_eq!(
             serde_json::from_value::<ApprovalRequest>(json).unwrap(),
             plain
         );
 
-        let shell = ApprovalRequest {
-            shell: Some(ShellApproval {
-                command: "cargo publish".into(),
-                offer: vec![PermissionRule::try_from("cargo publish".to_owned()).unwrap()],
-                justification: None,
-            }),
-            ..plain
-        };
+        let shell = request(ApprovalSubject::Shell(ShellApproval {
+            command: "cargo publish".into(),
+            offer: vec![PermissionRule::try_from("cargo publish".to_owned()).unwrap()],
+            justification: None,
+        }));
         let json = serde_json::to_value(&shell).unwrap();
         assert_eq!(json["shell"]["offer"], serde_json::json!(["cargo publish"]));
+        assert!(json.get("mcp").is_none());
         assert_eq!(
             serde_json::from_value::<ApprovalRequest>(json).unwrap(),
             shell
         );
+    }
+
+    #[test]
+    fn a_stored_shell_approval_loads_as_the_shell_subject_and_is_written_back_unchanged() {
+        let stored = serde_json::json!({
+            "title": "Run",
+            "details": {"command": "ls"},
+            "shell": {"command": "ls", "offer": ["ls *"]}
+        });
+        let loaded = serde_json::from_value::<ApprovalRequest>(stored.clone()).unwrap();
+        assert!(matches!(loaded.subject, ApprovalSubject::Shell(_)));
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), stored);
+    }
+
+    #[test]
+    fn an_mcp_approval_round_trips_under_the_mcp_key() {
+        let approval = request(ApprovalSubject::Mcp(Box::new(mcp())));
+        let json = serde_json::to_value(&approval).unwrap();
+        assert_eq!(json["mcp"]["server"], "docs");
+        assert_eq!(json["mcp"]["tool"], "search");
+        assert!(json.get("shell").is_none());
+        assert_eq!(
+            serde_json::from_value::<ApprovalRequest>(json).unwrap(),
+            approval
+        );
+    }
+
+    #[test]
+    fn both_subject_keys_are_rejected() {
+        let mut json =
+            serde_json::to_value(request(ApprovalSubject::Mcp(Box::new(mcp())))).unwrap();
+        json["shell"] = serde_json::json!({"command": "ls", "offer": []});
+        assert!(serde_json::from_value::<ApprovalRequest>(json).is_err());
+    }
+
+    #[test]
+    fn an_mcp_server_name_that_is_not_valid_is_rejected_on_load() {
+        let mut json =
+            serde_json::to_value(request(ApprovalSubject::Mcp(Box::new(mcp())))).unwrap();
+        json["mcp"]["server"] = serde_json::json!("a__b");
+        assert!(serde_json::from_value::<ApprovalRequest>(json).is_err());
     }
 
     #[test]

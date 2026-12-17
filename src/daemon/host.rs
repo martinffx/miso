@@ -18,6 +18,7 @@ use crate::agent::agent_loop::{
 };
 use crate::agent::config_owner::{ConfigFollow, ConfigOwner};
 use crate::agent::live_session::{LiveSession, StartupSession};
+use crate::agent::mcp_permissions::McpRules;
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::tools::sandbox::launch::ShellSandbox;
@@ -26,7 +27,7 @@ use crate::agent::tools::sandbox::probe;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{
-    Config, ConfigState, DirectoryTrust, SandboxMode, ToolLimits, TrustStanding, home_of,
+    Config, ConfigState, DirectoryTrust, McpConfig, SandboxMode, ToolLimits, TrustStanding, home_of,
 };
 use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;
@@ -78,6 +79,11 @@ pub(crate) struct Host {
     auth_path: PathBuf,
     config_owner: ConfigOwner,
     models: ModelCatalog,
+    /// `[permissions] mcp`, parsed once. It applies from the start of the process, so a change to
+    /// `miso.toml` takes effect after `/restart`.
+    config_mcp_rules: McpRules,
+    /// The `[mcp.servers]` of `miso.toml` as loaded, and what was wrong with the rest.
+    mcp: McpConfig,
 }
 
 impl Host {
@@ -100,6 +106,8 @@ impl Host {
             auth_path,
             config_owner: ConfigOwner::new(config_state),
             models,
+            config_mcp_rules: McpRules::lenient(config.permissions.mcp.clone()),
+            mcp: config.mcp.clone(),
         }
     }
 
@@ -126,7 +134,8 @@ impl Host {
                 &state.saved.shell_rules,
                 state.path.to_path_buf(),
                 read_roots,
-            ),
+            )
+            .with_config_mcp(&self.config_mcp_rules),
             model: state.effective_model(),
             sandbox: sandbox_status(state.saved.sandbox_mode, probe::cached_availability),
         }
@@ -180,6 +189,7 @@ impl Host {
             WorkspaceScope::new(context.origin.workspace_root().to_path_buf())
                 .with_read_roots(&read_roots),
         );
+        let shell_permissions = shell_permissions.with_config_mcp(self.config_mcp_rules.clone());
         let workspace_root = context.origin.workspace_root();
         let root_path = workspace_root
             .canonicalize()
@@ -215,6 +225,7 @@ impl Host {
             max_children: saved.max_concurrent_agents.get(),
             config,
             models: self.models.clone(),
+            mcp: self.mcp.clone(),
             close: None,
         })
     }
@@ -243,6 +254,8 @@ pub(crate) struct Root {
     max_children: usize,
     config: ConfigFollow,
     models: ModelCatalog,
+    /// The MCP servers to start before the loop does.
+    mcp: McpConfig,
     /// How the root's loop closes itself; the daemon's registry sets it; a root spawned
     /// outside the registry (host tests) has none.
     pub(crate) close: Option<RootClose>,
@@ -274,14 +287,27 @@ impl Root {
         )
     }
 
-    /// Starts the Agent loop and hands back its task.
+    /// Starts the Agent loop and hands back its task. The task first connects the root's MCP
+    /// servers: commands sent meanwhile wait in the channel, and the servers end with the task.
     pub(crate) fn spawn(
-        self,
+        mut self,
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
     ) -> JoinHandle<Result<(), AgentError>> {
         let registry = self.tool_registry();
         tokio::spawn(async move {
-            let registry = registry?;
+            let mut registry = registry?;
+            let live_session = &mut self.live_session;
+            let _connections = mcp::start(
+                &self.mcp,
+                self.context.origin.workspace_root(),
+                &self.context.env,
+                &self.shell_permissions,
+                &mut registry,
+                |state| {
+                    live_session.change(|draft| draft.emit(LiveChange::Mcp(Arc::new(state))));
+                },
+            )
+            .await;
             let mut wiring = LoopWiring::default();
             wiring.config = Some(self.config);
             wiring.models = self.models;
@@ -317,5 +343,8 @@ impl Root {
     }
 }
 
+mod mcp;
+#[cfg(test)]
+mod mcp_tests;
 #[cfg(test)]
 mod tests;

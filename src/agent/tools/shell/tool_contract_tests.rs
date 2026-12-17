@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 /// The rules "don't ask again" would add for a shell approval.
 fn offered(approval: &crate::tool::ApprovalRequest) -> Vec<String> {
-    let shell = approval.shell.as_ref().expect("a shell approval");
+    let shell = approval.subject.shell().expect("a shell approval");
     shell.offer.iter().map(ToString::to_string).collect()
 }
 

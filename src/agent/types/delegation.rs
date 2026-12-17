@@ -4,6 +4,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::{Session, Turn, TurnId};
+use crate::agent::mcp_permissions::McpRules;
 use crate::agent::shell_permissions::ShellRules;
 use crate::config::ModelId;
 use crate::identity::Same;
@@ -43,13 +44,16 @@ pub enum AgentColor {
 /// Serialized externally tagged (`{"Root":{..}}` or `{"Delegated":{..}}`) as a
 /// required field, so a child can never load as a root by omission.
 ///
-/// Only a root Session holds shell Permission Rules: a Delegated Session reads its Delegating
-/// Session's rules live instead, so a child that carries rules cannot be constructed.
+/// Only a root Session holds shell Permission Rules and MCP Rules: a Delegated Session reads its
+/// Delegating Session's rules live instead, so a child that carries rules cannot be constructed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum SessionKind {
     Root {
         #[serde(default, skip_serializing_if = "ShellRules::is_empty")]
         shell: ShellRules,
+        /// MCP Rules: the MCP tools the Session allows without asking. Only a root carries them.
+        #[serde(default, skip_serializing_if = "McpRules::is_empty")]
+        mcp: McpRules,
         /// The Model ID the Session was last persisted with; `None` for a record saved before
         /// Model IDs were stored. Only a root carries one: a child's comes from its definition.
         /// One this build cannot read (a provider added by a newer Miso) loads as `None`, so a
@@ -62,37 +66,40 @@ pub(crate) enum SessionKind {
         model: Option<ModelId>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         auto_approval: bool,
-        /// Yolo Mode: the Session runs shell commands without asking. Only a root carries it: a
-        /// Delegated Session follows its Delegating Session's.
+        /// Yolo Mode: the Session runs shell commands and MCP calls without asking. Only a root
+        /// carries it: a Delegated Session follows its Delegating Session's.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         yolo: bool,
     },
     Delegated(Arc<DelegationMetadata>),
 }
 
-/// Roots are the same when their rules, stored Model ID, auto-approval and Yolo Mode are equal; a
-/// Delegated Session when it shares its metadata.
+/// Roots are the same when their rules (shell and MCP), stored Model ID, auto-approval and Yolo
+/// Mode are equal; a Delegated Session when it shares its metadata.
 impl Same for SessionKind {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (
                 SessionKind::Root {
                     shell,
+                    mcp,
                     model,
                     auto_approval,
                     yolo,
                 },
                 SessionKind::Root {
                     shell: other_shell,
+                    mcp: other_mcp,
                     model: other_model,
                     auto_approval: other_auto_approval,
                     yolo: other_yolo,
                 },
             ) => {
-                // ShellRules has no pointer identity (it is a small imbl vector) and is bounded at
+                // A rule set has no pointer identity (it is a small imbl vector) and is bounded at
                 // MAX_SESSION_PERMISSION_RULES, so comparing by value is cheap enough. A Model ID
                 // is a provider and a short string.
                 shell == other_shell
+                    && mcp == other_mcp
                     && model == other_model
                     && auto_approval == other_auto_approval
                     && yolo == other_yolo
@@ -124,6 +131,7 @@ impl SessionKind {
     pub(crate) fn root() -> Self {
         Self::Root {
             shell: ShellRules::default(),
+            mcp: McpRules::default(),
             model: None,
             auto_approval: false,
             yolo: false,
@@ -368,6 +376,7 @@ mod tests {
 
         let enabled = SessionKind::Root {
             shell: ShellRules::default(),
+            mcp: McpRules::default(),
             model: None,
             auto_approval: true,
             yolo: false,

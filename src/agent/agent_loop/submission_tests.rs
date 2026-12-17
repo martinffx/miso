@@ -605,7 +605,7 @@ async fn provider_command_is_refused_during_startup_after_a_subagent_wake() {
 
 pub(super) fn pending_approval() -> crate::tool::ApprovalRequest {
     crate::tool::ApprovalRequest {
-        shell: None,
+        subject: crate::tool::ApprovalSubject::Other,
         title: "Run shell command".into(),
         details: serde_json::json!({}),
     }

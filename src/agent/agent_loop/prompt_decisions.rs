@@ -8,12 +8,14 @@ use super::send_error;
 use super::work::Work;
 use crate::agent::auto_approval::DENIED_BY_USER;
 use crate::agent::live_session::LiveSession;
+use crate::agent::mcp_permissions::McpRule;
 use crate::agent::protocol::{Action, AgentError, Decision, QuestionResponse};
-use crate::agent::shell_permissions::{LoopRules, Verdict};
+use crate::agent::shell_permissions::{LoopRules, McpVerdict, RememberedRules, Verdict};
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{
     ApprovalNote, Approver, ItemId, ReviewReason, SessionKind, ToolItemStatus,
 };
+use crate::tool::ApprovalSubject;
 
 /// A decision or an answer that was committed to the Session. The loop settles it into the
 /// scheduler and the turn with `settle`.
@@ -119,9 +121,23 @@ pub(super) fn decide(
     decide_with(live, ids, &decision.into(), rules)
 }
 
-/// Approves this loop's own waiting shell calls that the current rules now permit, which also
-/// starts them. An Unsandboxed Request is never approved this way: it waits for the user. Does
-/// nothing while the response still streams (no call is waiting then).
+/// What "always allow" remembers for a call: its own shell offer, or exactly its MCP tool. `None`
+/// when nothing can be remembered.
+fn remembered_offer(subject: &ApprovalSubject) -> Option<RememberedRules> {
+    match subject {
+        ApprovalSubject::Shell(shell) if !shell.offer.is_empty() => {
+            Some(RememberedRules::Shell(shell.offer.clone()))
+        }
+        ApprovalSubject::Mcp(mcp) => {
+            McpRule::exact(&mcp.server, &mcp.tool).map(|rule| RememberedRules::Mcp(vec![rule]))
+        }
+        ApprovalSubject::Shell(_) | ApprovalSubject::Other => None,
+    }
+}
+
+/// Approves this loop's own waiting shell and MCP calls that the current rules now permit, which
+/// also starts them. An Unsandboxed Request is never approved this way: it waits for the user.
+/// Does nothing while the response still streams (no call is waiting then).
 #[must_use]
 pub(super) fn recheck(live: &mut LiveSession, rules: &LoopRules) -> Option<Applied> {
     let reader = rules.reader()?;
@@ -131,9 +147,14 @@ pub(super) fn recheck(live: &mut LiveSession, rules: &LoopRules) -> Option<Appli
         .into_iter()
         .filter(|tool| {
             tool.approval()
-                .and_then(|approval| approval.shell.as_ref())
-                .is_some_and(|shell| {
-                    !shell.user_only() && reader.evaluate(&shell.command) == Verdict::Permitted
+                .is_some_and(|approval| match &approval.subject {
+                    ApprovalSubject::Shell(shell) => {
+                        !shell.user_only() && reader.evaluate(&shell.command) == Verdict::Permitted
+                    }
+                    ApprovalSubject::Mcp(mcp) => {
+                        reader.evaluate_mcp(&mcp.server, &mcp.tool) == McpVerdict::Permitted
+                    }
+                    ApprovalSubject::Other => false,
                 })
         })
         .map(|tool| tool.id())
@@ -190,28 +211,37 @@ pub(super) fn decide_with(
                 )
             }),
             Settlement::Remember(note) => {
-                // The rules are the call's own offer, so they cannot name a different command
-                // than the one the user is looking at. Only the root stores rules: a child asks
-                // it to, once its own approval is applied.
+                // The rules come from the call's own approval, so they cannot name a different
+                // command or tool than the one the user is looking at. Only the root stores
+                // rules: a child asks it to, once its own approval is applied.
                 let offer = draft
                     .session()
                     .provider_tool_item(tool_item_id)
                     .and_then(|tool| tool.approval())
-                    .and_then(|approval| approval.shell.as_ref())
-                    .map(|shell| shell.offer.clone())
-                    .unwrap_or_default();
-                let stored = if matches!(draft.session().kind(), SessionKind::Root { .. }) {
-                    rules.writer().is_some()
-                        && draft.apply_decider(|s| s.add_shell_rules(&offer)).is_ok()
-                } else {
-                    // A child with no one to tell cannot get its rules stored.
-                    rules.remember_sink().is_some()
+                    .and_then(|approval| remembered_offer(&approval.subject));
+                let stored = match &offer {
+                    None => false,
+                    Some(_) if !matches!(draft.session().kind(), SessionKind::Root { .. }) => {
+                        // A child with no one to tell cannot get its rules stored.
+                        rules.remember_sink().is_some()
+                    }
+                    Some(offer) => {
+                        rules.writer().is_some()
+                            && match offer {
+                                RememberedRules::Shell(added) => {
+                                    draft.apply_decider(|s| s.add_shell_rules(added)).is_ok()
+                                }
+                                RememberedRules::Mcp(added) => {
+                                    draft.apply_decider(|s| s.add_mcp_rules(added)).is_ok()
+                                }
+                            }
+                    }
                 };
-                if offer.is_empty() || !stored {
+                let Some(offer) = offer.filter(|_| stored) else {
                     live.record_rejection(Rejection::RulesRefused);
                     return None;
-                }
-                remembered.extend(offer);
+                };
+                remembered.push(offer);
                 draft.apply_decider(|s| {
                     s.approve_provider_tool(tool_item_id, Approver::Manual { note: note.clone() })
                 })
@@ -236,7 +266,9 @@ pub(super) fn decide_with(
         && let Some(sink) = rules.remember_sink()
     {
         // The coordinator is gone only when this child is being torn down.
-        let _ = sink.send(remembered);
+        for offer in remembered {
+            let _ = sink.send(offer);
+        }
     }
     let approved = match settlement {
         Settlement::Approve(_) | Settlement::Remember(_) => true,

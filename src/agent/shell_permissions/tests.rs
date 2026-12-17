@@ -198,7 +198,7 @@ fn shell_rules_reject_oversized_sets_and_dedupe() {
     over.push(rule("one-too-many"));
     assert_eq!(
         ShellRules::try_from(over),
-        Err(ShellRulesError::TooMany {
+        Err(RuleSetError::TooMany {
             count: MAX_SESSION_PERMISSION_RULES + 1
         })
     );
@@ -555,7 +555,10 @@ fn with_added_dedupes_and_is_bounded() {
     let added = ShellRules::default()
         .with_added(&[rule("make *"), rule("make  *"), rule("just *")])
         .expect("within bounds");
-    assert_eq!(texts(&Vec::from(added.clone())), ["make *", "just *"]);
+    assert_eq!(
+        texts(&added.iter().cloned().collect::<Vec<_>>()),
+        ["make *", "just *"]
+    );
     assert_eq!(added.with_added(&[rule("make *")]).as_ref(), Ok(&added));
 
     let full = ShellRules::try_from(
@@ -566,7 +569,7 @@ fn with_added_dedupes_and_is_bounded() {
     .expect("at the limit");
     assert_eq!(
         full.with_added(&[rule("one-too-many")]),
-        Err(ShellRulesError::TooMany {
+        Err(RuleSetError::TooMany {
             count: MAX_SESSION_PERMISSION_RULES + 1
         })
     );

@@ -5,7 +5,7 @@ use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::ApprovalNote;
 use crate::agent::types::Session;
 use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
-use crate::tool::{ApprovalRequest, ShellApproval};
+use crate::tool::{ApprovalRequest, ApprovalSubject, ShellApproval};
 use crate::ui::realm::components::prompt::test_support::{self, shows};
 use crate::ui::realm::interrupt::Interrupter;
 use crate::ui::store::test_support::{LiveFixture, waiting_child};
@@ -27,7 +27,7 @@ fn shell_call(command: &str, offer: &[&str]) -> ApprovalCall {
                 "workspace_root": "/work",
                 "shell": "/bin/sh",
             }),
-            shell: Some(ShellApproval {
+            subject: crate::tool::ApprovalSubject::Shell(ShellApproval {
                 command: command.to_owned(),
                 offer: offer.iter().map(|text| rule(text)).collect(),
                 justification: None,
@@ -443,7 +443,7 @@ fn model_text_is_sanitized_in_the_rendered_tab() {
     assert!(!shows(&screen, "[31m"), "{screen:#?}");
 
     let mut other = shell_call("x", &[]);
-    other.request.shell = None;
+    other.request.subject = crate::tool::ApprovalSubject::Other;
     other.request.details = serde_json::json!({"path": "a\u{1b}[2Jb"});
     other.request.title = "Write\u{1b}[2J file".into();
     let screen = draw(&mut waiting(&[other]).prompt, 80, 30);
@@ -694,7 +694,9 @@ fn the_body_shows_the_calls_timeout_workspace_and_shell_but_no_startup_warning()
 
 fn unsandboxed_call(command: &str, reason: &str) -> ApprovalCall {
     let mut call = shell_call(command, &[]);
-    let shell = call.request.shell.as_mut().unwrap();
+    let ApprovalSubject::Shell(shell) = &mut call.request.subject else {
+        panic!("a shell call");
+    };
     shell.justification = Some(Box::new(reason.to_owned().try_into().unwrap()));
     call.request.title = "Run unsandboxed".into();
     call
@@ -716,7 +718,10 @@ fn an_unsandboxed_request_shows_the_reason_above_the_command_and_never_offers_al
 #[test]
 fn an_unsandboxed_request_offers_only_run_and_deny_even_when_rules_are_offered() {
     let mut call = unsandboxed_call("cat Cargo.toml", "needs the network");
-    call.request.shell.as_mut().unwrap().offer = vec![rule("cat *")];
+    let ApprovalSubject::Shell(shell) = &mut call.request.subject else {
+        panic!("a shell call");
+    };
+    shell.offer = vec![rule("cat *")];
     let mut waiting = waiting(&[call]);
     let screen = draw(&mut waiting.prompt, 80, 30);
     assert!(shows(&screen, "2. Deny"), "{screen:#?}");
@@ -727,4 +732,250 @@ fn an_unsandboxed_request_offers_only_run_and_deny_even_when_rules_are_offered()
         waiting.sent(),
         vec![(waiting.ids[0], Decision::Deny { note: None })]
     );
+}
+
+fn mcp_call(server: &str, tool: &str, arguments: serde_json::Value) -> ApprovalCall {
+    let mcp = crate::tool::McpApproval {
+        server: server.to_owned().try_into().unwrap(),
+        tool: tool.to_owned(),
+        arguments,
+    };
+    ApprovalCall {
+        tool_item_id: uuid::Uuid::new_v4(),
+        request: ApprovalRequest {
+            title: format!("Call MCP tool {server}/{tool}"),
+            details: serde_json::json!({"server": server, "tool": tool}),
+            subject: ApprovalSubject::Mcp(Box::new(mcp)),
+        },
+        escalation_reason: None,
+    }
+}
+
+#[test]
+fn an_mcp_call_shows_its_server_tool_and_arguments_and_names_the_rule() {
+    let call = mcp_call("docs", "search", serde_json::json!({"query": "rust"}));
+    let screen = draw(&mut waiting(&[call]).prompt, 80, 30);
+    assert!(shows(&screen, "docs/search"), "tab label: {screen:#?}");
+    assert!(shows(&screen, "Server: docs"), "{screen:#?}");
+    assert!(shows(&screen, "Tool: search"), "{screen:#?}");
+    assert!(shows(&screen, "\"query\": \"rust\""), "{screen:#?}");
+    assert!(shows(&screen, "1. Run once"), "{screen:#?}");
+    assert!(shows(&screen, "2. Run and always allow"), "{screen:#?}");
+    assert!(shows(&screen, "Also allows docs/search"), "{screen:#?}");
+    assert!(shows(&screen, "3. Deny"), "{screen:#?}");
+    assert!(!shows(&screen, "Timeout:"), "{screen:#?}");
+}
+
+#[test]
+fn an_mcp_tab_label_is_cut_to_24_cells() {
+    let call = mcp_call("docs", "search_everything_at_once", serde_json::json!({}));
+    let screen = draw(&mut waiting(&[call]).prompt, 80, 30);
+    assert!(shows(&screen, "docs/search_everything_…"), "{screen:#?}");
+    assert!(!shows(&screen, "docs/search_everything_a…"), "{screen:#?}");
+}
+
+#[test]
+fn an_escalated_mcp_call_shows_its_reason_above_the_server() {
+    let mut call = mcp_call("docs", "search", serde_json::json!({}));
+    call.escalation_reason = Some(crate::agent::types::ReviewReason::parse("unclear").unwrap());
+    let screen = draw(&mut waiting(&[call]).prompt, 80, 30);
+    let at = |text: &str| screen.iter().position(|row| row.contains(text)).unwrap();
+    assert!(at("Escalated: unclear") < at("Server: docs"), "{screen:#?}");
+}
+
+#[test]
+fn a_tool_named_star_cannot_be_remembered_so_it_offers_only_run_and_deny() {
+    let call = mcp_call("docs", "*", serde_json::json!({}));
+    let mut waiting = waiting(&[call]);
+    let screen = draw(&mut waiting.prompt, 80, 30);
+    assert!(shows(&screen, "2. Deny"), "{screen:#?}");
+    assert!(!shows(&screen, "always allow"), "{screen:#?}");
+    waiting.tap(Key::Char('2'));
+    assert_eq!(
+        waiting.sent(),
+        vec![(waiting.ids[0], Decision::Deny { note: None })]
+    );
+}
+
+#[test]
+fn an_overlong_tool_name_offers_no_always_allow() {
+    let call = mcp_call("docs", &"t".repeat(5000), serde_json::json!({}));
+    let screen = draw(&mut waiting(&[call]).prompt, 80, 30);
+    assert!(!shows(&screen, "always allow"), "{screen:#?}");
+}
+
+#[test]
+fn each_mcp_option_sends_its_decision() {
+    let call = || mcp_call("docs", "search", serde_json::json!({}));
+    let mut run = waiting(&[call()]);
+    run.tap(Key::Enter);
+    assert_eq!(
+        run.sent(),
+        vec![(run.ids[0], Decision::Approve { note: None })]
+    );
+
+    let mut remember = waiting(&[call()]);
+    remember.tap(Key::Down);
+    remember.tap(Key::Tab);
+    remember.tap(Key::Char('k'));
+    remember.tap(Key::Enter);
+    assert_eq!(
+        remember.sent(),
+        vec![(
+            remember.ids[0],
+            Decision::Remember {
+                note: Some(ApprovalNote::parse("k").unwrap())
+            }
+        )]
+    );
+
+    let mut deny = waiting(&[call()]);
+    deny.tap(Key::Char('3'));
+    assert_eq!(
+        deny.sent(),
+        vec![(deny.ids[0], Decision::Deny { note: None })]
+    );
+}
+
+#[test]
+fn long_arguments_fold_at_12_rows_and_v_unfolds_them() {
+    let arguments: serde_json::Map<_, _> = (0..30)
+        .map(|n| (format!("key{n:02}"), serde_json::json!(n)))
+        .collect();
+    let call = mcp_call("docs", "search", serde_json::Value::Object(arguments));
+    let mut waiting = waiting_undrawn(&[call]);
+    let prompt = &mut waiting.prompt;
+
+    let folded = draw(prompt, 80, 60);
+    assert!(shows(&folded, "\"key10\": 10"), "{folded:#?}");
+    assert!(!shows(&folded, "\"key11\""), "{folded:#?}");
+    assert!(shows(&folded, "20 more rows"), "{folded:#?}");
+
+    tap(prompt, Key::Char('v'));
+    let unfolded = draw(prompt, 80, 60);
+    assert!(shows(&unfolded, "\"key29\": 29"), "{unfolded:#?}");
+    assert!(shows(&unfolded, "V to collapse"), "{unfolded:#?}");
+
+    tap(prompt, Key::Char('V'));
+    assert!(!shows(&draw(prompt, 80, 60), "\"key29\""));
+}
+
+#[test]
+fn arguments_fold_by_drawn_rows_at_the_width_of_the_draw() {
+    let text = "word ".repeat(120);
+    let call = mcp_call("docs", "search", serde_json::json!({"text": text}));
+    let mut waiting = waiting_undrawn(&[call]);
+    let wide = draw(&mut waiting.prompt, 300, 60);
+    assert!(!shows(&wide, "more rows"), "{wide:#?}");
+    let narrow = draw(&mut waiting.prompt, 40, 60);
+    assert!(shows(&narrow, "more rows"), "{narrow:#?}");
+}
+
+#[test]
+fn a_32_kb_argument_on_one_line_is_folded_and_hides_its_tail() {
+    let value = format!("{}TAILMARK", "x".repeat(32 * 1024));
+    let call = mcp_call("docs", "search", serde_json::json!({"body": value}));
+    let mut waiting = waiting(&[call]);
+    let screen = draw(&mut waiting.prompt, 80, 60);
+    assert!(shows(&screen, "more rows"), "{screen:#?}");
+    assert!(!shows(&screen, "TAILMARK"), "{screen:#?}");
+    // Folded, the prompt can be answered without reading the rest.
+    waiting.tap(Key::Enter);
+    assert_eq!(
+        waiting.sent(),
+        vec![(waiting.ids[0], Decision::Approve { note: None })]
+    );
+}
+
+#[test]
+fn drawing_an_mcp_prompt_twice_gives_the_same_buffer() {
+    let value = "y".repeat(5000);
+    let call = mcp_call("docs", "search", serde_json::json!({"body": value}));
+    let mut waiting = waiting(&[call]);
+    let first = draw(&mut waiting.prompt, 80, 30);
+    assert_eq!(draw(&mut waiting.prompt, 80, 30), first);
+}
+
+#[test]
+fn text_from_the_server_and_the_model_is_cleaned_and_stays_on_its_line() {
+    let call = mcp_call(
+        "docs",
+        "se\u{1b}[31march\nServer: fake",
+        serde_json::json!({
+            "a": "x\u{9b}31my",
+            "b": "line1\nTool: other",
+            "c\u{1b}[2J": 1,
+        }),
+    );
+    let screen = draw(&mut waiting(&[call]).prompt, 80, 40);
+    let drawn = screen.join("\n");
+    assert!(!drawn.chars().any(|ch| ch.is_control() && ch != '\n'));
+    assert!(!shows(&screen, "[31m"), "{screen:#?}");
+    assert!(shows(&screen, "Tool: search\\nServer: fake"), "{screen:#?}");
+    assert!(!shows(&screen, "│ Server: fake"), "{screen:#?}");
+    assert!(shows(&screen, "\"a\": \"x31my\""), "{screen:#?}");
+    assert!(
+        shows(&screen, "\"b\": \"line1\\nTool: other\""),
+        "{screen:#?}"
+    );
+    assert!(!shows(&screen, "│ Tool: other"), "{screen:#?}");
+}
+
+#[test]
+fn arguments_of_wide_emoji_fold_at_12_drawn_rows_and_count_the_rest() {
+    let call = mcp_call(
+        "docs",
+        "search",
+        serde_json::json!({"text": "\u{2764}\u{FE0F}".repeat(300)}),
+    );
+    let mut waiting = waiting_undrawn(&[call]);
+    let prompt = &mut waiting.prompt;
+    let rows_between = |screen: &[String], end: &str| {
+        let start = screen.iter().position(|row| row.contains("Arguments:"));
+        let stop = screen.iter().position(|row| row.contains(end));
+        stop.unwrap() - start.unwrap() - 1
+    };
+
+    draw(prompt, 40, 80);
+    tap(prompt, Key::Char('v'));
+    let unfolded = draw(prompt, 40, 80);
+    let total = rows_between(&unfolded, "showing all rows");
+    tap(prompt, Key::Char('v'));
+    let folded = draw(prompt, 40, 80);
+    assert_eq!(rows_between(&folded, "more rows"), 12, "{folded:#?}");
+    assert!(
+        shows(&folded, &format!("{} more rows", total - 12)),
+        "{folded:#?}"
+    );
+}
+
+#[test]
+fn an_overlong_tool_name_is_cut_with_an_ellipsis_and_needs_no_scrolling() {
+    let call = mcp_call("docs", &"t".repeat(5000), serde_json::json!({}));
+    let screen = draw(&mut waiting(&[call]).prompt, 40, 40);
+    assert!(shows(&screen, "tt…"), "{screen:#?}");
+    assert!(shows(&screen, "2. Deny"), "{screen:#?}");
+    let tool_rows = screen.iter().filter(|row| row.contains("ttttt")).count();
+    assert!(tool_rows <= 5, "{tool_rows} rows: {screen:#?}");
+}
+
+#[test]
+fn a_tool_name_of_128_characters_shows_in_full() {
+    let name = "t".repeat(128);
+    let call = mcp_call("docs", &name, serde_json::json!({}));
+    let screen = draw(&mut waiting(&[call]).prompt, 200, 40);
+    assert!(shows(&screen, &format!("Tool: {name}")), "{screen:#?}");
+    let tool_row = screen.iter().find(|row| row.contains("Tool: ")).unwrap();
+    assert!(!tool_row.contains('…'), "{screen:#?}");
+}
+
+#[test]
+fn a_zero_width_character_in_an_argument_is_shown_as_an_escape() {
+    let call = mcp_call(
+        "docs",
+        "search",
+        serde_json::json!({"a": "a\u{202e}b\u{200b}c"}),
+    );
+    let screen = draw(&mut waiting(&[call]).prompt, 80, 30);
+    assert!(shows(&screen, "a\\u{202E}b\\u{200B}c"), "{screen:#?}");
 }
