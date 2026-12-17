@@ -144,7 +144,7 @@ pub(super) fn measure(
         activity_visible: rows_of::<ActivityRow>(app, Id::ActivityRow, width) > 0,
         picker: status.footer,
         todo_rows: rows_of::<Checklist>(app, Id::Checklist, width),
-        mcp_rows: rows_of::<McpStatusRows>(app, Id::McpStatus, width),
+        mcp_rows: rows_of::<McpStatusRows>(app, Id::McpStatusRows, width),
         prompt_rows: prompt_wanted,
     };
     let layout = layout::measure(inputs, |cap| {
@@ -216,7 +216,7 @@ pub(super) fn view<T: MisoTerminal>(
         app.view(&Id::Stream, frame, areas.stream);
         app.view(&Id::ActivityRow, frame, areas.activity);
         app.view(&Id::Checklist, frame, areas.todos);
-        app.view(&Id::McpStatus, frame, areas.mcp);
+        app.view(&Id::McpStatusRows, frame, areas.mcp);
         if let Some(id) = &prompt {
             app.view(id, frame, areas.prompt);
         }
