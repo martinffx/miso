@@ -47,9 +47,20 @@ case "$FAKE_MODE" in
     reply "$PLAN" 2.1.350 ;;
   *) reply "$PLAN" 2.1.350 ;;
 esac
+# `mcp` mode: a user text `emit NAME` makes the fake print the lines of the file NAME in its
+# records directory; each control response it gets is announced as a `replied` message whose
+# subtype is the request id, so a test can wait on it.
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$FAKE_DIR/stdin"
-  printf '{"type":"result","is_error":false}\n'
+  case "$FAKE_MODE:$line" in
+    mcp:*'"type":"control_response"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+      printf '{"type":"replied","subtype":"%s"}\n' "$id" ;;
+    mcp:*'"text":"emit '*)
+      name=$(printf '%s' "$line" | sed -n 's/.*"text":"emit \([a-z0-9_]*\)".*/\1/p')
+      cat "$FAKE_DIR/$name" ;;
+    *) printf '{"type":"result","is_error":false}\n' ;;
+  esac
 done
 "#;
 
@@ -92,6 +103,7 @@ impl Fake {
             model: "haiku".into(),
             effort: "low".into(),
             mcp_server: "tools".into(),
+            tools: Vec::new(),
             system_prompt: SystemPrompt::Append("SYSTEM-PROMPT-TEXT".into()),
             handshake_timeout: Duration::from_secs(30),
         };

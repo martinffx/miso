@@ -31,6 +31,10 @@ pub enum Message {
     },
     Result(TurnResult),
     ControlRequest(ControlRequest),
+    /// Claude Code gave up on a control request. `ClaudeProcess::next` never returns it.
+    ControlCancel {
+        request_id: String,
+    },
     ControlResponse(ControlResponse),
     Unknown(Unknown),
 }
@@ -67,6 +71,12 @@ impl Message {
                     request_id: raw.request_id,
                     body,
                 }))
+            }
+            "control_cancel_request" => {
+                let raw = RawCancel::deserialize(value).map_err(shape)?;
+                Ok(Self::ControlCancel {
+                    request_id: raw.request_id,
+                })
             }
             "control_response" => {
                 let raw = RawControlResponse::deserialize(value).map_err(shape)?;
@@ -283,6 +293,11 @@ struct RawAssistant {
 struct RawControlRequest {
     request_id: String,
     request: Value,
+}
+
+#[derive(Deserialize)]
+struct RawCancel {
+    request_id: String,
 }
 
 #[derive(Deserialize)]

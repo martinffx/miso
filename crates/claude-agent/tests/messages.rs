@@ -245,6 +245,17 @@ fn an_unknown_control_request_keeps_its_request_id() {
 }
 
 #[test]
+fn a_cancelled_control_request_keeps_its_request_id() {
+    let line = r#"{"type":"control_cancel_request","request_id":"R4"}"#;
+    assert_eq!(
+        Message::parse(line).unwrap(),
+        Message::ControlCancel {
+            request_id: "R4".into()
+        }
+    );
+}
+
+#[test]
 fn malformed_lines_are_errors() {
     assert!(matches!(
         Message::parse("not json"),

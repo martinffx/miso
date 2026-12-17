@@ -2,8 +2,12 @@
 //!
 //! Prompts travel over stdin only. Three tasks own the pipes (one reads stdout lines, one
 //! writes stdin lines, one drains stderr), so [`ClaudeProcess::next`] is cancel-safe and a
-//! large write cannot deadlock against a child that is writing a lot.
+//! large write cannot deadlock against a child that is writing a lot. The reader task also
+//! answers control requests (see [`crate::tools`]), so they never reach [`ClaudeProcess::next`].
+//! Messages queue without a bound, so serving never waits on a caller that is not polling: a
+//! long wait adds only a heartbeat every 30 s.
 
+use crate::tools::{ToolDef, Tools};
 use crate::wire::{Initialized, Login, Message, ParseError};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
 use semver::Version;
@@ -12,6 +16,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -58,6 +63,8 @@ pub struct StartOptions {
     pub effort: String,
     /// Names the in-process MCP server (`mcp__<name>__*`).
     pub mcp_server: String,
+    /// The tools that server offers.
+    pub tools: Vec<ToolDef>,
     pub system_prompt: SystemPrompt,
     pub handshake_timeout: Duration,
 }
@@ -83,6 +90,9 @@ pub enum Error {
     Parse(#[from] ParseError),
     #[error("claude's input is closed")]
     Closed,
+    /// Claude Code gave up on the call, so a result would go nowhere.
+    #[error("claude gave up on tool call `{0}`")]
+    CallCancelled(String),
 }
 
 #[derive(Clone, Copy)]
@@ -96,7 +106,8 @@ struct Exit {
 pub struct ClaudeProcess {
     child: Box<dyn ChildWrapper>,
     lines: mpsc::UnboundedSender<String>,
-    messages: mpsc::Receiver<Result<Message, ParseError>>,
+    tools: Arc<Tools>,
+    messages: mpsc::UnboundedReceiver<Result<Message, ParseError>>,
     stderr: JoinHandle<bool>,
     tasks: [JoinHandle<()>; 2],
     exit: Option<Exit>,
@@ -124,6 +135,13 @@ impl ClaudeProcess {
             "client_composed": true,
         });
         self.write(&line)
+    }
+
+    /// Gives the result of the tool call `tool_use_id`, whether or not the call has arrived.
+    /// Never blocks. Text queued by [`Self::send_user`] before this goes out first. Fails with
+    /// [`Error::CallCancelled`] when Claude Code gave up on the call.
+    pub fn answer_tool(&self, tool_use_id: &str, output: &str) -> Result<(), Error> {
+        self.tools.answer(tool_use_id, output)
     }
 
     /// The next message. Cancel-safe: a dropped call loses nothing. After the process ends
@@ -171,14 +189,20 @@ impl ClaudeProcess {
             return Err(Error::Spawn(io::Error::other("missing pipe")));
         };
         let (lines, queued) = mpsc::unbounded_channel();
-        let (sender, messages) = mpsc::channel(64);
+        let (sender, messages) = mpsc::unbounded_channel();
+        let tools = Arc::new(Tools::new(
+            options.mcp_server.clone(),
+            options.tools.clone(),
+            lines.clone(),
+        ));
         Ok(Self {
             child,
             lines,
+            tools: tools.clone(),
             messages,
             stderr: tokio::spawn(drain(stderr)),
             tasks: [
-                tokio::spawn(read_messages(stdout, sender)),
+                tokio::spawn(read_messages(stdout, sender, tools)),
                 tokio::spawn(write_lines(stdin, queued)),
             ],
             exit: None,
@@ -205,10 +229,6 @@ impl ClaudeProcess {
                 Err(exit) => return Err(Error::Exited { code: exit.code }),
                 Ok(Err(error)) => return Err(error.into()),
                 Ok(Ok(Message::Initialized(init))) => return check(&init),
-                // Claude Code's MCP `initialize` arrives before our reply.
-                Ok(Ok(Message::ControlRequest(request))) => {
-                    self.answer_control(&request.request_id)?
-                }
                 // The reply carries no account: a Claude Code from before the account.
                 Ok(Ok(Message::ControlResponse(reply))) if reply.request_id == INIT_ID => {
                     return Err(match reply.result {
@@ -219,14 +239,6 @@ impl ClaudeProcess {
                 Ok(Ok(_)) => {}
             }
         }
-    }
-
-    /// The one place that answers control requests. For now every one gets an error reply.
-    fn answer_control(&self, request_id: &str) -> Result<(), Error> {
-        self.write(&json!({
-            "type": "control_response",
-            "response": {"subtype": "error", "request_id": request_id, "error": "unsupported"},
-        }))
     }
 
     fn write(&self, line: &Value) -> Result<(), Error> {
@@ -334,10 +346,11 @@ fn is_executable(path: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// Lines of any length; stops at EOF, a read error or when the receiver is gone.
+/// Lines of any length; serves control requests; stops at EOF, a read error or when the receiver is gone.
 async fn read_messages(
     stdout: tokio::process::ChildStdout,
-    sender: mpsc::Sender<Result<Message, ParseError>>,
+    sender: mpsc::UnboundedSender<Result<Message, ParseError>>,
+    tools: Arc<Tools>,
 ) {
     let mut reader = BufReader::new(stdout);
     let mut buf = Vec::new();
@@ -348,8 +361,18 @@ async fn read_messages(
         }
         let line = String::from_utf8_lossy(&buf);
         let line = line.trim();
-        if !line.is_empty() && sender.send(Message::parse(line)).await.is_err() {
-            return;
+        if line.is_empty() {
+            continue;
+        }
+        // Control traffic is served here, so it works while nobody polls `next`.
+        match Message::parse(line) {
+            Ok(Message::ControlRequest(request)) => tools.serve(request),
+            Ok(Message::ControlCancel { request_id }) => tools.cancel_request(&request_id),
+            message => {
+                if sender.send(message).is_err() {
+                    return;
+                }
+            }
         }
     }
 }
