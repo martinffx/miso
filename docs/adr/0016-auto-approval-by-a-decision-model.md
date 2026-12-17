@@ -5,6 +5,7 @@
 Accepted. Amends [ADR-0004](0004-shell-permission-rules.md) (a Decision Model ruling is recorded on the Tool Item and shown to the user or assistant, and the Decision Model may approve or deny gated calls) and [ADR-0005](0005-workspace-boundary-guard.md) (calls flagged by the Workspace Guard may be approved by the Decision Model rather than always reaching the user). Builds on [ADR-0001](0001-approved-unsandboxed-shell-execution.md), [ADR-0003](0003-type-driven-simplification-and-file-size.md), [ADR-0008](0008-event-driven-layered-architecture.md), [ADR-0011](0011-session-as-persistent-shared-state.md), [ADR-0012](0012-change-detection-by-structural-sharing.md), and [ADR-0015](0015-agent-daemon-and-client-protocol.md).
 Amended by [ADR-0017](0017-yolo-mode.md): with Yolo Mode on, a call yolo refuses never reaches the Decision Model.
 Amended by [ADR-0020](0020-lasting-subagents.md): a message sent to a Subagent becomes the request a review judges, with the original assignment after it.
+Amended by [ADR-0022](0022-mcp-servers.md): the Decision Model also reviews a waiting MCP call, from its server, tool, full arguments and the MCP Rules in force, and never sees the tool's description or hints. Rulings, timeout and escalation are unchanged.
 
 ## Context
 

@@ -37,6 +37,7 @@ Read the ADR itself before changing the area. One line each:
 | 0019-claude-process-as-a-cache | The Claude provider keeps one `claude` process per Session as a cache only; the Session stays the source of truth (amends 0010). |
 | 0020-lasting-subagents | A Subagent is lasting: one loop per Assignment, and a message to an idle Subagent opens the next Assignment from its saved Session. |
 | 0021-providers-are-configuration | Providers are config entries with an open name; built-in profiles keep code for what config cannot express. |
+| 0022-mcp-servers | MCP servers from `miso.toml` (stdio, HTTP); every call gated by MCP Rules, Yolo Mode or approval; servers run outside the Sandbox. |
 
 ## CONTEXT.md rules
 
