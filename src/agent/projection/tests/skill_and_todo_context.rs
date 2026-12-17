@@ -280,3 +280,16 @@ fn stored_results_project_without_registration_and_exclude_presentation_metadata
         ]
     );
 }
+
+/// Prompt caching needs the same bytes on every call, so a replayed output keeps the key order
+/// it was first sent with.
+#[test]
+fn a_replayed_session_projects_the_same_tool_output_bytes() {
+    let turn = skill_snapshot("review", "/review", "body", "focus", false);
+    let session = Session::with_turns_for_test(vec![turn]);
+    let replayed = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
+    assert_eq!(
+        prompt_turns_for_pending_call(&replayed),
+        prompt_turns_for_pending_call(&session)
+    );
+}
