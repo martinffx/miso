@@ -7,8 +7,8 @@ use super::{BUILD_ID, MIN_SUPPORTED};
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::{Action, Reply, RequestId};
 use crate::agent::shell_permissions::PermissionsOverview;
-use crate::agent::types::LiveChange;
 use crate::agent::types::event::LiveDelta;
+use crate::agent::types::{LiveChange, McpState};
 use crate::agent::types::{RawSession, Session};
 use crate::config::ModelId;
 use crate::file_search::FileReference;
@@ -305,6 +305,11 @@ pub struct Snapshot {
     /// Applied to the Session in order with `Session::apply_live`.
     pub live: Vec<LiveChange>,
     pub children: Vec<ChildSnapshot>,
+    /// The root's MCP servers, applied after `live` as `LiveChange::Mcp`. A field of its own, not
+    /// one of `live`, so a peer that does not know it still reads the Snapshot. Absent when the
+    /// root has no servers and no MCP problems.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<std::sync::Arc<McpState>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

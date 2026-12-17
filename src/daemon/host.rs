@@ -27,8 +27,8 @@ use crate::agent::tools::sandbox::probe;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{
-    Config, ConfigState, DirectoryTrust, LoadedConfig, ModelNames, ProviderId, SandboxMode,
-    ToolLimits, TrustStanding, home_of,
+    Config, ConfigState, DirectoryTrust, LoadedConfig, McpConfig, ModelNames, ProviderId,
+    SandboxMode, ToolLimits, TrustStanding, home_of,
 };
 use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;
@@ -96,6 +96,8 @@ pub(crate) struct Host {
     /// `[permissions] mcp` as written. It applies from the start of the process, so a change to
     /// `miso.toml` takes effect after `/restart`.
     config_mcp_rules: Vec<String>,
+    /// The `[mcp.servers]` of `miso.toml` as loaded, and what was wrong with the rest.
+    mcp: McpConfig,
 }
 
 impl Host {
@@ -119,6 +121,7 @@ impl Host {
             #[cfg(test)]
             folder: None,
             config_mcp_rules: config.permissions.mcp.clone(),
+            mcp: config.mcp.clone(),
         }
     }
 
@@ -323,6 +326,7 @@ impl Host {
             max_children: saved.max_concurrent_agents.get(),
             config,
             models: self.models.clone(),
+            mcp: self.mcp.clone(),
             close: None,
         })
     }
@@ -351,6 +355,8 @@ pub(crate) struct Root {
     max_children: usize,
     config: ConfigFollow,
     models: ModelCatalog,
+    /// The MCP servers to start before the loop does.
+    mcp: McpConfig,
     /// How the root's loop closes itself; the daemon's registry sets it; a root spawned
     /// outside the registry (host tests) has none.
     pub(crate) close: Option<RootClose>,
@@ -382,14 +388,27 @@ impl Root {
         )
     }
 
-    /// Starts the Agent loop and hands back its task.
+    /// Starts the Agent loop and hands back its task. The task first connects the root's MCP
+    /// servers: commands sent meanwhile wait in the channel, and the servers end with the task.
     pub(crate) fn spawn(
-        self,
+        mut self,
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
     ) -> JoinHandle<Result<(), AgentError>> {
         let registry = self.tool_registry();
         tokio::spawn(async move {
-            let registry = registry?;
+            let mut registry = registry?;
+            let live_session = &mut self.live_session;
+            let _connections = mcp::start(
+                &self.mcp,
+                self.context.origin.workspace_root(),
+                &self.context.env,
+                &self.shell_permissions,
+                &mut registry,
+                |state| {
+                    live_session.change(|draft| draft.emit(LiveChange::Mcp(Arc::new(state))));
+                },
+            )
+            .await;
             let mut wiring = LoopWiring::default();
             wiring.config = Some(self.config);
             wiring.models = self.models;
@@ -426,5 +445,8 @@ impl Root {
     }
 }
 
+mod mcp;
+#[cfg(test)]
+mod mcp_tests;
 #[cfg(test)]
 mod tests;

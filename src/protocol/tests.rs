@@ -132,6 +132,7 @@ fn server_messages() -> Vec<ServerMessage> {
                 session: child,
                 live: Vec::new(),
             }],
+            mcp: None,
         })),
         ServerResult::Shutdown,
         ServerResult::Reply(Reply::Accepted {

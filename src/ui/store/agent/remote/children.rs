@@ -58,7 +58,8 @@ impl Remote {
             | LiveChange::Config(_)
             | LiveChange::Error(_)
             | LiveChange::PreparationFailed { .. }
-            | LiveChange::TurnOutput(_) => {}
+            | LiveChange::TurnOutput(_)
+            | LiveChange::Mcp(_) => {}
         }
     }
 

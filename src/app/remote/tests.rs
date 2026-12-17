@@ -89,6 +89,7 @@ impl Conn {
                 session: self.session.clone(),
                 live: Vec::new(),
                 children: Vec::new(),
+                mcp: None,
             })),
         ));
     }
