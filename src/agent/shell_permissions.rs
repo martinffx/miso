@@ -517,6 +517,16 @@ impl ShellPermissions {
         self.rules(&session.rules).cloned().collect()
     }
 
+    /// All active MCP Rules (Config and Session).
+    pub(crate) fn all_mcp_rules(&self) -> Vec<McpRule> {
+        let session = self.session.borrow().clone();
+        self.config_mcp
+            .iter()
+            .chain(session.mcp.iter())
+            .cloned()
+            .collect()
+    }
+
     /// A receiver that is marked changed every time the Session Rules or Yolo Mode change.
     pub(crate) fn subscribe(&self) -> watch::Receiver<Arc<SessionPermissions>> {
         self.session.clone()
