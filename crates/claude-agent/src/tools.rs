@@ -137,18 +137,25 @@ impl Tools {
             return;
         }
         let mut state = self.state();
+        // A call that comes again after a cancellation is live again.
+        state.cancelled.remove(tool_use_id);
         match state.answers.remove(tool_use_id) {
             Some(output) => {
                 let _ = self.send(request_id, rpc_id, Ok(output_of(&output)));
             }
             None => {
-                state.held.insert(
-                    tool_use_id.to_owned(),
-                    Held {
-                        request_id: request_id.to_owned(),
-                        rpc_id: rpc_id.clone(),
-                    },
-                );
+                let held = Held {
+                    request_id: request_id.to_owned(),
+                    rpc_id: rpc_id.clone(),
+                };
+                // The same id again: the old request would never be answered.
+                if let Some(old) = state.held.insert(tool_use_id.to_owned(), held) {
+                    let _ = self.send(
+                        &old.request_id,
+                        &old.rpc_id,
+                        Err((INVALID_PARAMS, "superseded")),
+                    );
+                }
             }
         }
     }

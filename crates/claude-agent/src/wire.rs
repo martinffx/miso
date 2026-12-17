@@ -8,21 +8,18 @@ use serde::Deserialize;
 use serde::de::Error as _;
 use serde_json::Value;
 
+/// Never holds text from the line: serde's messages quote offending values, which can be prompts.
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
-    #[error("not JSON: {0}")]
-    Json(#[source] serde_json::Error),
-    #[error("wrong shape for message type `{kind}`: {source}")]
-    Shape {
-        kind: String,
-        #[source]
-        source: serde_json::Error,
-    },
+    #[error("not JSON (line {line}, column {column})")]
+    Json { line: usize, column: usize },
+    #[error("wrong shape for message type `{kind}`")]
+    Shape { kind: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
-    /// The reply to Miso's `initialize` request (a control response carrying the account).
+    /// The reply to the caller's `initialize` request (a control response carrying the account).
     Initialized(Initialized),
     StreamEvent(StreamEvent),
     /// A finished assistant message; `error` is set when the API call failed.
@@ -41,16 +38,16 @@ pub enum Message {
 
 impl Message {
     pub fn parse(line: &str) -> Result<Self, ParseError> {
-        let value: Value = serde_json::from_str(line).map_err(ParseError::Json)?;
+        let value: Value = serde_json::from_str(line).map_err(|error| ParseError::Json {
+            line: error.line(),
+            column: error.column(),
+        })?;
         let kind = value
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let shape = |source| ParseError::Shape {
-            kind: kind.clone(),
-            source,
-        };
+        let shape = |_: serde_json::Error| ParseError::Shape { kind: kind.clone() };
         match kind.as_str() {
             "" => Err(shape(serde_json::Error::custom("missing `type`"))),
             "stream_event" => {
@@ -132,7 +129,7 @@ pub enum ControlBody {
     Other { subtype: String },
 }
 
-/// A reply to one of Miso's control requests (other than `initialize`).
+/// A reply to one of the caller's control requests (other than `initialize`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ControlResponse {
     pub request_id: String,

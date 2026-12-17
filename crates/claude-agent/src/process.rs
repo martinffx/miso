@@ -177,10 +177,7 @@ impl ClaudeProcess {
             .wrap(ProcessGroup::leader())
             .wrap(KillOnDrop)
             .spawn()
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::NotFound => Error::ExecutableNotFound(options.executable.clone()),
-                _ => Error::Spawn(error),
-            })?;
+            .map_err(Error::Spawn)?;
         let (Some(stdin), Some(stdout), Some(stderr)) = (
             child.stdin().take(),
             child.stdout().take(),
@@ -282,8 +279,11 @@ impl ClaudeProcess {
 
 impl Drop for ClaudeProcess {
     fn drop(&mut self) {
-        // `KillOnDrop` alone would kill only the child; this kills the whole group.
-        let _ = self.child.start_kill();
+        // `KillOnDrop` alone would kill only the child; this kills the whole group. Once the
+        // exit was seen the group is reaped and its id may be reused, so it is left alone.
+        if self.exit.is_none() {
+            let _ = self.child.start_kill();
+        }
         self.stderr.abort();
         self.tasks.iter().for_each(JoinHandle::abort);
     }
@@ -327,11 +327,11 @@ fn arguments(options: &StartOptions) -> Vec<String> {
     args
 }
 
-/// Looks `executable` up on the PATH in `env`, never the parent's. Only absolute entries
+/// A path must itself be executable; a name is looked up on the PATH in `env`, never the parent's. Only absolute entries
 /// count: an empty or relative one would resolve against the parent's directory.
 fn resolve(executable: &str, env: &[(OsString, OsString)]) -> Option<PathBuf> {
     if executable.contains('/') {
-        return Some(PathBuf::from(executable));
+        return Some(PathBuf::from(executable)).filter(|path| is_executable(path));
     }
     let path = env.iter().rev().find(|(key, _)| key == "PATH")?;
     std::env::split_paths(&path.1)
