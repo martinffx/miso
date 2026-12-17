@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::types::event::{DraftDelta, Rejection, SessionDraft};
 use crate::agent::types::{
-    DelegatedResultTurn, LiveChange, ResultAttribution, UserMessage, apply_decider,
+    DelegatedResultTurn, LiveChange, ResultAttribution, RunOutcome, UserMessage, apply_decider,
     apply_response_text, apply_start_assistant_turn,
 };
 use chrono::Utc;
@@ -419,6 +419,22 @@ fn a_rejected_or_failed_reply_or_a_refusal_fails_it_with_its_message() {
             (refused, Answer::Failed("the Session is not live".into())),
         ]
     );
+}
+
+#[test]
+fn a_reply_with_no_outcome_ends_it_because_a_client_only_built_in_runs_nothing() {
+    let mut scene = Scene::new();
+    let id = scene.begin();
+
+    scene.prompts.replied(
+        id,
+        &Reply::Accepted {
+            seqs: 1..=1,
+            outcome: None,
+        },
+    );
+
+    assert_eq!(scene.settle(), finished(id));
 }
 
 #[test]

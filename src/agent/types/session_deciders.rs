@@ -119,11 +119,7 @@ impl Session {
                 turn,
                 Turn::DelegatedResult(result)
                     if result.attribution.delivery == ResultDeliveryState::Pending
-                        && (explicit_prompt
-                            || matches!(
-                                result.attribution.outcome,
-                                RunOutcome::Completed { .. } | RunOutcome::Failed { .. }
-                            ))
+                        && (explicit_prompt || result.attribution.outcome.delivers_without_prompt())
             )
         };
         let selected: Vec<DelegatedResultTurn> = self

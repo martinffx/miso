@@ -152,8 +152,10 @@ fn stdout_holds_only_json_rpc_and_unknown_methods_are_refused() {
     acp.send(initialize(1));
     // The SDK refuses anything sent before the initialize reply, so wait for it.
     let first = acp.next_line().expect("initialize reply");
-    acp.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new",
-        "params": { "cwd": home.workspace, "mcpServers": [] } }));
+    acp.send(
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "session/close",
+        "params": { "sessionId": "00000000-0000-0000-0000-000000000000" } }),
+    );
     acp.send(json!({ "jsonrpc": "2.0", "id": 3, "method": "no/such/method", "params": {} }));
     // Not JSON-RPC at all: the answer, if any, must still be JSON-RPC.
     writeln!(acp.stdin.as_mut().expect("stdin"), "not json").expect("write");
@@ -167,7 +169,7 @@ fn stdout_holds_only_json_rpc_and_unknown_methods_are_refused() {
 
     let by_id = |id: u64| replies.iter().find(|r| r["id"] == json!(id));
     assert!(by_id(1).expect("initialize")["result"].is_object());
-    // Session methods are not served yet.
+    // `session/close` is never served: it would have to cancel work a TUI may have started.
     for id in [2, 3] {
         assert_eq!(
             by_id(id).expect("an answer")["error"]["code"],
