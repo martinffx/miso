@@ -132,6 +132,15 @@ impl From<McpRule> for String {
 }
 
 impl McpRule {
+    /// The rule that allows exactly `tool` of `server`, as "always allow" stores it. `None` when
+    /// no such rule exists: the tool is named `*` (written down it would allow the whole server),
+    /// or the name is empty or too long.
+    pub fn exact(server: &ServerName, tool: &str) -> Option<Self> {
+        Self::try_from(format!("{server}/{tool}"))
+            .ok()
+            .filter(|rule| rule.tool == RuleTool::Named(tool.to_owned()))
+    }
+
     /// True when the rule covers `tool` of `server`. `tool` is the name the server uses.
     pub fn matches(&self, server: &ServerName, tool: &str) -> bool {
         self.server == *server
@@ -204,6 +213,24 @@ mod tests {
         assert!(any.matches(&server("context7"), "query-docs"));
         assert!(any.matches(&server("context7"), "a/b"));
         assert!(!any.matches(&server("context7x"), "query-docs"));
+    }
+
+    #[test]
+    fn an_exact_rule_names_one_tool_and_never_a_wildcard() {
+        let docs = server("docs");
+        let exact = McpRule::exact(&docs, "search").unwrap();
+        assert!(exact.matches(&docs, "search"));
+        assert!(!exact.matches(&docs, "fetch"));
+        assert_eq!(exact.to_string(), "docs/search");
+        // A tool name may hold a slash; the rule still reads back as that one tool.
+        assert_eq!(
+            McpRule::exact(&docs, "a/b").unwrap().to_string(),
+            "docs/a/b"
+        );
+        // Written down, `docs/*` would allow every tool of the server.
+        assert_eq!(McpRule::exact(&docs, "*"), None);
+        assert_eq!(McpRule::exact(&docs, ""), None);
+        assert_eq!(McpRule::exact(&docs, &"t".repeat(600)), None);
     }
 
     #[test]
