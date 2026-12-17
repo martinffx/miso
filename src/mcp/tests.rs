@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::agent::mcp_permissions::ServerName;
-use crate::config::McpTimeouts;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -146,7 +145,7 @@ fn server_in(
     let log = root.join("fake.log");
     let mut env = vec![("FAKE_LOG".to_owned(), log.display().to_string())];
     env.extend(vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
-    ResolvedMcpServer {
+    let mut server = ResolvedMcpServer {
         name: ServerName::try_from("fake".to_owned()).unwrap(),
         transport: ResolvedTransport::Stdio {
             command: "/bin/sh".into(),
@@ -154,11 +153,11 @@ fn server_in(
             env,
         },
         tools: None,
-        timeouts: McpTimeouts {
-            startup: Duration::from_millis(startup_ms),
-            tool: Duration::from_millis(tool_ms),
-        },
-    }
+        timeouts: Default::default(),
+    };
+    server.timeouts.startup = Duration::from_millis(startup_ms);
+    server.timeouts.tool = Duration::from_millis(tool_ms);
+    server
 }
 
 fn client_env() -> ClientEnv {

@@ -203,12 +203,12 @@ pub(crate) fn lines(props: &PermissionsProps) -> (Vec<Line<'static>>, Option<usi
     let sources = &data.sources;
     let shows_mcp = !data.session.mcp.is_empty() || !sources.config_mcp.is_empty();
     let mut lines = vec![Line::styled(
-        "Shell permission rules apply to this session and its Subagent Runs.",
+        "Permission rules apply to this session and its Subagent Runs.",
         theme.secondary,
     )];
     if props.yolo {
         lines.push(Line::styled(
-            "Yolo Mode on: readable in-workspace shell calls run without a prompt; unreadable or outside-workspace ones are refused; a program run by a path outside the workspace follows the rules below",
+            "Yolo Mode on: readable in-workspace shell calls run without a prompt; unreadable or outside-workspace ones are refused; a program run by a path outside the workspace follows the rules below; MCP calls run without a prompt",
             theme.badge_warn,
         ));
     }
