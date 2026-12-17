@@ -27,8 +27,8 @@ use std::thread;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    AvailableCommandsUpdate, ContentBlock, PromptResponse, RequestPermissionOutcome, SessionId,
-    SessionNotification, SessionUpdate, StopReason,
+    AvailableCommandsUpdate, ClientCapabilities, ContentBlock, ElicitationAction, PromptResponse,
+    RequestPermissionOutcome, SessionId, SessionNotification, SessionUpdate, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode};
@@ -38,10 +38,11 @@ use uuid::Uuid;
 use super::convert;
 use super::prompt::{Answer, Prompts, running};
 use super::replicas::{Failure, Replicas};
-use super::requests::Requests;
+use super::requests::{Kind, Requests};
 use super::sent::Sent;
 use crate::agent::definitions::AgentCatalog;
-use crate::agent::protocol::{Action, RequestId};
+use crate::agent::protocol::{Action, QuestionId, QuestionResponse, RequestId};
+use crate::agent::question::{QuestionReply, ValidatedQuestionRequest};
 use crate::agent::types::{ItemId, TurnId};
 use crate::client::{self, Client as Daemon, Inbound, Receiving};
 use crate::identity::Same;
@@ -70,6 +71,30 @@ enum Input {
         ticket: Uuid,
         outcome: Option<RequestPermissionOutcome>,
     },
+    /// The editor answered the form request `ticket` about `item`; `None` when it failed.
+    Form {
+        item: ItemId,
+        ticket: Uuid,
+        action: Option<ElicitationAction>,
+    },
+}
+
+/// Whether the editor shows forms, as it said when it initialized: with none, the questions that
+/// a prompt of its own waits on are declined.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Forms {
+    Supported,
+    #[default]
+    Unsupported,
+}
+
+impl From<&ClientCapabilities> for Forms {
+    fn from(capabilities: &ClientCapabilities) -> Self {
+        match &capabilities.elicitation {
+            Some(elicitation) if elicitation.supports_form() => Self::Supported,
+            _ => Self::Unsupported,
+        }
+    }
 }
 
 /// A `session/prompt`: its text, and where the answer goes.
@@ -114,6 +139,12 @@ impl Workspace {
             .is_file()
             .then(|| resolved.relative_path().to_path_buf())
     }
+}
+
+/// What the editor is offered to type and what it shows.
+pub(super) struct Editor {
+    pub(super) commands: Option<AvailableCommandsUpdate>,
+    pub(super) forms: Forms,
 }
 
 /// An open thread, as the editor's calls reach it.
@@ -193,6 +224,7 @@ pub(super) struct Owner {
     prompts: Prompts,
     /// What the editor is asked, by the tool item it is about.
     requests: Requests,
+    forms: Forms,
     /// Where the editor's answers go. Weak, so that it does not keep the owner's inputs open.
     feed: mpsc::WeakUnboundedSender<Input>,
     /// The editor's open `session/prompt` calls, by the request that submitted each.
@@ -203,7 +235,7 @@ pub(super) struct Owner {
 impl Owner {
     /// A thread on the Daemon connection `client`, which follows `replicas`, and the owner that
     /// runs it once the editor has its id. `sent` is what the editor already has; `workspace` is
-    /// where the Session's files are, and `commands` what the editor is offered to type.
+    /// where the Session's files are, and `editor` what it is offered and shows.
     pub(super) fn new(
         id: SessionId,
         cx: ConnectionTo<Client>,
@@ -211,8 +243,9 @@ impl Owner {
         replicas: Replicas,
         sent: Sent,
         workspace: Workspace,
-        commands: Option<AvailableCommandsUpdate>,
+        editor: Editor,
     ) -> Result<(Thread, Self), Error> {
+        let Editor { commands, forms } = editor;
         let (sending, receiving) = client.split();
         let (feed, inputs) = mpsc::unbounded_channel();
         read_daemon(receiving, feed.clone()).map_err(Error::into_internal_error)?;
@@ -228,6 +261,7 @@ impl Owner {
             sent,
             prompts: Prompts::default(),
             requests: Requests::default(),
+            forms,
             feed: feed.downgrade(),
             answers: HashMap::new(),
             failure: failure.clone(),
@@ -293,6 +327,11 @@ impl Owner {
                     ticket,
                     outcome,
                 }) => self.decide(item, ticket, outcome.as_ref()),
+                Some(Input::Form {
+                    item,
+                    ticket,
+                    action,
+                }) => self.answer_form(item, ticket, action.as_ref()),
                 None => return Ok(()),
             }
         }
@@ -397,9 +436,10 @@ impl Owner {
         }
     }
 
-    /// Asks the editor about each call that waits on the user and that it was not asked about,
-    /// and withdraws what it was asked about a call that no longer waits as it was. Called after
-    /// the updates, which share the editor's queue, so it has seen a call before it is asked.
+    /// Asks the editor about each call or set of questions that waits on the user and that it was
+    /// not asked about, and withdraws what it was asked about one that no longer waits as it was.
+    /// Called after the updates, which share the editor's queue, so it has seen a call before it
+    /// is asked.
     fn sync_requests(&mut self) {
         let root = self.replicas.root();
         self.requests.withdraw_settled(root);
@@ -425,16 +465,72 @@ impl Owner {
                 Ok(())
             });
             match sent {
-                Ok(()) => self.requests.asked(item, ticket, approval, handle),
+                Ok(()) => {
+                    let kind = Kind::Approval(Box::new(approval.clone()));
+                    self.requests.asked(item, ticket, kind, handle);
+                }
                 Err(error) => tracing::warn!(%error, "could not ask the editor"),
             }
         }
+        for (item, request) in self.requests.unasked_questions(self.replicas.root()) {
+            match self.forms {
+                Forms::Supported => self.ask_form(item, request, &feed),
+                Forms::Unsupported => self.leave_or_decline(item, request),
+            }
+        }
+    }
+
+    /// Shows the editor the questions `item` asks as one form.
+    fn ask_form(
+        &mut self,
+        item: ItemId,
+        request: ValidatedQuestionRequest,
+        feed: &mpsc::UnboundedSender<Input>,
+    ) {
+        let ticket = Uuid::new_v4();
+        let prepared = self
+            .cx
+            .prepare_request(convert::question_form(&self.id, item, &request));
+        let handle = prepared.cancellation_handle();
+        let feed = feed.clone();
+        let sent = prepared.on_receiving_result(async move |response| {
+            let action = response
+                .inspect_err(|error| tracing::warn!(%error, "the editor's answer failed"))
+                .ok()
+                .map(|response| response.action);
+            let _ = feed.send(Input::Form {
+                item,
+                ticket,
+                action,
+            });
+            Ok(())
+        });
+        match sent {
+            Ok(()) => {
+                let kind = Kind::Questions(Box::new(request));
+                self.requests.asked(item, ticket, kind, handle);
+            }
+            Err(error) => tracing::warn!(%error, "could not ask the editor"),
+        }
+    }
+
+    /// An editor with no forms cannot answer. The questions a prompt of this thread waits on are
+    /// declined, so that the turn goes on and the model is told. Any other, such as one a TUI's
+    /// turn asked and a loaded Session still holds, is left for whoever shows it: declining it
+    /// would take the answer from them. Decided once, when the questions are first seen.
+    fn leave_or_decline(&mut self, item: ItemId, request: ValidatedQuestionRequest) {
+        if self.prompts.is_open() {
+            self.send_reply(item, QuestionReply::Declined {});
+        }
+        self.requests.dealt_with(item, request);
     }
 
     /// Sends the decision the editor's answer names for the call it was asked about, if the call
     /// still waits as it was asked. A cancelled, failed or unknown answer sends nothing.
     fn decide(&mut self, item: ItemId, ticket: Uuid, outcome: Option<&RequestPermissionOutcome>) {
-        let Some(approval) = self.requests.answered(self.replicas.root(), item, ticket) else {
+        let Some(Kind::Approval(approval)) =
+            self.requests.answered(self.replicas.root(), item, ticket)
+        else {
             tracing::info!(%item, "ignoring an answer to a request that is gone");
             return;
         };
@@ -450,6 +546,39 @@ impl Owner {
         };
         if !self.send(id, action) {
             tracing::warn!(session = %self.id, "could not send the decision");
+        }
+    }
+
+    /// Sends the reply the editor's form answer makes to the questions it was asked, if they
+    /// still wait as they were asked. A reply of `None` is a failed answer or an action this
+    /// version does not know: it sends nothing, so that a Client that may still answer is not cut
+    /// off. A form we withdrew comes back cancelled and finds its request gone, so it is ignored.
+    fn answer_form(&mut self, item: ItemId, ticket: Uuid, action: Option<&ElicitationAction>) {
+        let Some(Kind::Questions(request)) =
+            self.requests.answered(self.replicas.root(), item, ticket)
+        else {
+            tracing::info!(%item, "ignoring an answer to a request that is gone");
+            return;
+        };
+        match action.and_then(|action| convert::question_reply(action, &request)) {
+            Some(reply) => self.send_reply(item, reply),
+            None => tracing::info!(%item, "the editor answered nothing"),
+        }
+    }
+
+    /// Answers the questions `item` asks.
+    fn send_reply(&mut self, item: ItemId, reply: QuestionReply) {
+        let id = RequestId::new_v4();
+        self.requests.deciding(id);
+        let response = QuestionResponse {
+            id: QuestionId {
+                session_id: self.replicas.root().id(),
+                tool_item_id: item,
+            },
+            reply,
+        };
+        if !self.send(id, Action::QuestionResponse(response)) {
+            tracing::warn!(session = %self.id, "could not send the answer");
         }
     }
 

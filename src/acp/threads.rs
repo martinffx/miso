@@ -3,13 +3,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 
 use agent_client_protocol::v1::schema::{
-    ListSessionsRequest, ListSessionsResponse, LoadSessionRequest, LoadSessionResponse, McpServer,
-    NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, ResumeSessionRequest,
-    ResumeSessionResponse, SessionId, SessionInfo,
+    ClientCapabilities, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
+    LoadSessionResponse, McpServer, NewSessionRequest, NewSessionResponse, PromptRequest,
+    PromptResponse, ResumeSessionRequest, ResumeSessionResponse, SessionId, SessionInfo,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode, JsonRpcResponse};
@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::convert;
 use super::replicas::Replicas;
 use super::sent::Sent;
-use super::thread::{Owner, Thread, Workspace, invalid_params};
+use super::thread::{Editor, Forms, Owner, Thread, Workspace, invalid_params};
 use crate::client::hello::{Standing, Target};
 use crate::client::{self, ConnectError, Seated};
 use crate::project::ClientEnv;
@@ -33,6 +33,8 @@ const TITLE_CHARS: usize = 256;
 pub(super) struct Threads {
     target: Arc<Target>,
     open: Arc<Mutex<HashMap<SessionId, Thread>>>,
+    /// What the editor said it shows, when it initialized.
+    forms: Arc<OnceLock<Forms>>,
 }
 
 impl Threads {
@@ -40,7 +42,13 @@ impl Threads {
         Self {
             target: Arc::new(target),
             open: Arc::default(),
+            forms: Arc::default(),
         }
+    }
+
+    /// The editor initialized: whether it shows forms is read once, here.
+    pub(super) fn initialized(&self, capabilities: &ClientCapabilities) {
+        let _ = self.forms.set(Forms::from(capabilities));
     }
 
     /// The thread with ACP session id `id`.
@@ -183,7 +191,8 @@ impl Threads {
         let seated = off_thread(move || open(&target, start, cwd))
             .await
             .and_then(|seated| seated);
-        let mut owner = match seated.and_then(|seated| seat(cx, seated, &opening)) {
+        let forms = self.forms.get().copied().unwrap_or_default();
+        let mut owner = match seated.and_then(|seated| seat(cx, seated, &opening, forms)) {
             Ok((thread, owner)) => {
                 let replaced = self.open().insert(owner.id.clone(), thread);
                 if let Some(replaced) = replaced {
@@ -321,6 +330,7 @@ fn seat(
     cx: ConnectionTo<Client>,
     seated: Seated,
     opening: &Opening,
+    forms: Forms,
 ) -> Result<(Thread, Owner), Error> {
     let Seated {
         client,
@@ -351,7 +361,8 @@ fn seat(
             },
         ),
     };
-    Owner::new(id, cx, client, replicas, sent, workspace, commands)
+    let editor = Editor { commands, forms };
+    Owner::new(id, cx, client, replicas, sent, workspace, editor)
 }
 
 /// Runs the blocking `work` on a thread of its own, not a runtime's.

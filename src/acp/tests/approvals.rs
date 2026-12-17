@@ -22,7 +22,11 @@ use crate::tool::{ApprovalRequest, GateRequest, ShellApproval};
 
 /// What the shell tool asks for `command`: rules offered for "Always allow", and the Justification
 /// of an Unsandboxed Request.
-fn shell_approval(command: &str, offer: &[&str], justification: Option<&str>) -> ApprovalRequest {
+pub(super) fn shell_approval(
+    command: &str,
+    offer: &[&str],
+    justification: Option<&str>,
+) -> ApprovalRequest {
     ApprovalRequest {
         title: "Run shell command".into(),
         details: json!({
@@ -44,7 +48,7 @@ fn shell_approval(command: &str, offer: &[&str], justification: Option<&str>) ->
 }
 
 /// A call of the streaming turn that waits on the user, and its id.
-fn gate(draft: &mut SessionDraft, name: &str, approval: ApprovalRequest) -> ItemId {
+pub(super) fn gate(draft: &mut SessionDraft, name: &str, approval: ApprovalRequest) -> ItemId {
     let call = draft
         .apply_decider(|s| {
             s.append_provider_tool_call(
@@ -66,19 +70,19 @@ fn gate(draft: &mut SessionDraft, name: &str, approval: ApprovalRequest) -> Item
     call
 }
 
-fn await_response(draft: &mut SessionDraft) {
+pub(super) fn await_response(draft: &mut SessionDraft) {
     draft.apply_certain_decider(Session::await_tool_response);
 }
 
 impl Open {
     /// An assistant turn is streaming.
-    fn working(&mut self) {
+    pub(super) fn working(&mut self) {
         self.type_in(None, "go");
         self.take_up();
     }
 
     /// The calls `approvals` wait on the user, in one commit.
-    fn wait(&mut self, approvals: Vec<(&str, ApprovalRequest)>) -> Vec<ItemId> {
+    pub(super) fn wait(&mut self, approvals: Vec<(&str, ApprovalRequest)>) -> Vec<ItemId> {
         let mut ids = Vec::new();
         let updates = self.script.commit(None, |draft| {
             for (name, approval) in approvals {
@@ -91,13 +95,13 @@ impl Open {
     }
 
     /// The Daemon commits `steps` on the root.
-    fn commit(&mut self, steps: impl FnOnce(&mut SessionDraft)) {
+    pub(super) fn commit(&mut self, steps: impl FnOnce(&mut SessionDraft)) {
         let updates = self.script.commit(None, steps);
         self.conn.feed(updates);
     }
 
     /// Checks that nothing was decided so far: the next call the Daemon gets is a prompt sent now.
-    async fn nothing_decided(&mut self) {
+    pub(super) async fn nothing_decided(&mut self) {
         let (_prompted, _request) = self.prompt("after");
     }
 }

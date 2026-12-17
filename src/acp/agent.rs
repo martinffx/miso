@@ -20,6 +20,7 @@ pub(super) async fn serve(
     transport: impl ConnectTo<Agent> + 'static,
     threads: Threads,
 ) -> Result<()> {
+    let initializes = threads.clone();
     let (loads, resumes, lists) = (threads.clone(), threads.clone(), threads.clone());
     let prompts = threads.clone();
     let cancels = threads.clone();
@@ -28,7 +29,8 @@ pub(super) async fn serve(
         .name("miso")
         .on_receive_request(
             // A newer client version is answered with ours, which the client may then refuse.
-            async move |_: InitializeRequest, responder, _| {
+            async move |request: InitializeRequest, responder, _| {
+                initializes.initialized(&request.client_capabilities);
                 responder.respond(
                     InitializeResponse::new(ProtocolVersion::V1)
                         .agent_capabilities(
