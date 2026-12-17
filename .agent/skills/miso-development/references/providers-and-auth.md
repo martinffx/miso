@@ -6,7 +6,7 @@ Decisions: ADR-0010 (stateless calls), ADR-0008 (Agent reaches models only throu
 
 - `trait Provider` (`src/provider/trait_def.rs`): one method, `stream(session_id, &PromptProjection, &CallSettings)`, returning a `Send` stream of `ProviderEvent` that ends in `Done` or `Error` (`src/provider/types.rs`, with `ProviderError`). Mapping to wire types happens inside the impl and nowhere else.
 - `OpenAiProvider` (`src/provider/openai.rs`, `for_api_key` and `for_oauth`) and `OpenRouterProvider` (`src/provider/openrouter.rs`) are thin; both call `ResponsesClient` (`src/provider/responses_client/`: `request.rs` builds, `events.rs` decodes SSE, `errors.rs` maps failures). A backend differs only by its `ResponsesBackendPolicy`.
-- Stateless (ADR-0010): `build_request` sends the whole projection with `store: false`. Replayable continuity (reasoning items) is stored in the Session, not server-side. Do not add `previous_response_id`.
+- Stateless (ADR-0010): `build_request` sends the whole projection with `store: false`. Replayable continuity (reasoning items) is stored in the Session, not server-side. Do not add `previous_response_id`. The one exception is the Claude Process, a cache only ([ADR-0019](../../../../docs/adr/0019-claude-process-as-a-cache.md)).
 - `ActiveProvider` (enum) and `ProviderPool` in `src/provider/factory.rs`: `build_provider` pairs a `ProviderKind` with a `ResolvedAuth`; the pool resolves credentials lazily per provider and caches them. The Agent switches provider only while idle (`ActiveChoice::set_model` in `src/agent/agent_loop/active_choice.rs`).
 
 ## Models

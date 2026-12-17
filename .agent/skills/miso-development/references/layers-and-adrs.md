@@ -32,7 +32,9 @@ Read the ADR itself before changing the area. One line each:
 | 0014-react-style-components-stores-and-a-frame-tick | tuirealm components with local state, Agent and UI Stores, a 16 ms frame tick with named steps. |
 | 0015-agent-daemon-and-client-protocol | One Agent daemon serves many Clients over an ACP-shaped protocol. |
 | 0016-auto-approval-by-a-decision-model | Opt-in Decision Model reviews waiting calls (approve, deny, escalate); not a security boundary. |
+| 0017-yolo-mode | Opt-in Yolo Mode: shell calls skip prompts; readable in-workspace calls run, the rest are refused. |
 | 0018-os-native-shell-sandbox | Shell calls run in an OS sandbox (Seatbelt, bwrap) by default; an Unsandboxed Request is user-only. |
+| 0019-claude-process-as-a-cache | The Claude provider keeps one `claude` process per Session as a cache only; the Session stays the source of truth (amends 0010). |
 
 ## CONTEXT.md rules
 
