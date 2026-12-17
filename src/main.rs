@@ -1,7 +1,9 @@
 use miso::agent::live_session::StartupSessionMode;
 use std::sync::Mutex;
 use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{
+    EnvFilter, Layer as _, fmt, layer::SubscriberExt, util::SubscriberInitExt,
+};
 
 static TRACING_GUARD: Mutex<Option<WorkerGuard>> = Mutex::new(None);
 
@@ -140,11 +142,14 @@ fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
     *TRACING_GUARD.lock().expect("tracing guard lock") = Some(guard);
 
     let layer = fmt::layer().with_writer(non_blocking).with_ansi(false);
-    let layer = layer.event_format(miso::daemon::log_tag::Tagged::new(match command {
-        miso::cli::Command::Daemon => "daemon",
-        miso::cli::Command::Acp => "acp",
-        _ => "tui",
-    }));
+    let layer = layer
+        .event_format(miso::daemon::log_tag::Tagged::new(match command {
+            miso::cli::Command::Daemon => "daemon",
+            miso::cli::Command::Acp => "acp",
+            _ => "tui",
+        }))
+        // rmcp's events can quote URLs and header values, so no log level turns them on.
+        .with_filter(miso::mcp::without_library_logs());
     tracing_subscriber::registry()
         .with(filter_layer)
         .with(layer)

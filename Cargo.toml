@@ -59,6 +59,7 @@ imbl = { version = "7", features = ["serde"] }
 semver = { version = "1", features = ["serde"] }
 claude-agent = { path = "crates/claude-agent" }
 agent-client-protocol = { version = "=5.9.0", features = ["stdio"] }
+rmcp = { version = "3.15", default-features = false, features = ["client", "transport-child-process"] }
 
 [dev-dependencies]
 vt100 = "0.18.1"
