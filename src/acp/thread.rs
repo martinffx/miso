@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     ContentBlock, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionId,
@@ -29,10 +30,11 @@ use agent_client_protocol::{Client, Error, ErrorCode};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-use super::prompt::{Answer, Prompts};
+use super::prompt::{Answer, Prompts, running};
 pub(super) use super::replicas::{Failure, Replicas};
 use super::sent::Sent;
 use crate::agent::protocol::{Action, RequestId};
+use crate::agent::types::TurnId;
 use crate::client::hello::{Standing, Target};
 use crate::client::{self, ConnectError, Inbound, Receiving, Seated};
 use crate::identity::Same;
@@ -42,10 +44,15 @@ use crate::protocol::{
     Update,
 };
 
+/// How long a stopped prompt waits for the reason the Daemon gives right after: an error is sent
+/// in the commit that follows the one that interrupted the turn.
+const REASON_GRACE: Duration = Duration::from_millis(300);
+
 /// What the owner of a thread is told.
 enum Input {
     Daemon(Inbound),
     Prompt(PromptCall),
+    Cancel,
 }
 
 /// A `session/prompt`: its text, and where the answer goes.
@@ -95,6 +102,15 @@ impl Thread {
         let reason = self.failure().unwrap_or("this session has ended");
         call.responder.respond_with_error(internal(reason))
     }
+
+    /// `session/cancel`, a notification: nobody is told if there is nothing to stop.
+    fn cancel(&self) {
+        if let Some(reason) = self.failure() {
+            tracing::info!(reason, "cancel for a thread that has ended");
+        } else if self.inputs.send(Input::Cancel).is_err() {
+            tracing::info!("cancel for a thread that has ended");
+        }
+    }
 }
 
 /// The task that owns one thread's state.
@@ -134,9 +150,20 @@ impl Owner {
     async fn follow(&mut self) -> Result<(), Stop> {
         self.send_updates()?;
         loop {
-            match self.inputs.recv().await {
+            let input = if self.prompts.awaiting_reason() {
+                let Ok(input) = tokio::time::timeout(REASON_GRACE, self.inputs.recv()).await else {
+                    self.prompts.quiet();
+                    self.answer()?;
+                    continue;
+                };
+                input
+            } else {
+                self.inputs.recv().await
+            };
+            match input {
                 Some(Input::Daemon(inbound)) => self.daemon(inbound)?,
                 Some(Input::Prompt(call)) => self.prompt(call)?,
+                Some(Input::Cancel) => self.cancel(),
                 None => return Ok(()),
             }
         }
@@ -145,21 +172,31 @@ impl Owner {
     fn daemon(&mut self, inbound: Inbound) -> Result<(), Stop> {
         match inbound {
             Inbound::Message(ServerMessage::SessionUpdate { session_id, update }) => {
-                if let Update::Committed { lines } = &update
-                    && session_id == self.replicas.root().id()
-                {
-                    self.prompts.lines(lines, self.replicas.root());
-                }
                 let before = self.replicas.root().clone();
+                let lines = match &update {
+                    Update::Committed { lines } if session_id == before.id() => Some(lines.clone()),
+                    _ => None,
+                };
                 self.replicas.apply(session_id, update)?;
+                if let Some(lines) = lines {
+                    self.prompts
+                        .committed(&lines, &before, self.replicas.root());
+                }
                 if !self.replicas.root().same(&before) {
                     self.send_updates()?;
+                    self.acknowledge();
                 }
             }
             Inbound::Message(ServerMessage::Result {
                 id,
                 result: ServerResult::Reply(reply),
-            }) => self.prompts.replied(id, &reply),
+            }) => {
+                self.prompts.replied(id, &reply);
+                let again = RequestId::new_v4();
+                if let Some(turn_id) = self.prompts.retry(again, self.replicas.root()) {
+                    self.send_cancel(again, turn_id);
+                }
+            }
             Inbound::Message(ServerMessage::Error {
                 id: Some(id),
                 error,
@@ -181,25 +218,67 @@ impl Owner {
         let id = RequestId::new_v4();
         self.prompts.begin(id, self.replicas.root());
         self.answers.insert(id, responder);
-        let call = ClientCall::Request(RequestParams {
-            session_id: self.replicas.root().id(),
-            action: Action::SubmitComposer {
-                submission_id: Uuid::new_v4(),
-                text,
-            },
-        });
-        if self.outbox.send(ClientMessage { id, call }).is_err() {
+        let action = Action::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text,
+        };
+        if !self.send(id, action) {
             self.prompts.refused(id, Failure::Lost.to_string());
         }
         self.answer()
     }
 
+    /// `session/cancel`: stops the root's work, as the TUI's Stop does. It names the latest turn
+    /// this thread knows, so a prompt sent just before it, whose turn is not here yet, is stopped
+    /// too: the Daemon applies requests in the order they were sent.
+    fn cancel(&mut self) {
+        let root = self.replicas.root();
+        if !self.prompts.is_open() && !running(root) {
+            tracing::info!(session = %self.id, "cancel with nothing running");
+            return;
+        }
+        let id = RequestId::new_v4();
+        let turn_id = self.prompts.cancelling(id, root);
+        self.send_cancel(id, turn_id);
+    }
+
+    fn send_cancel(&self, id: RequestId, turn_id: TurnId) {
+        if !self.send(id, Action::Cancel { turn_id }) {
+            tracing::warn!(session = %self.id, "could not send the cancel");
+        }
+    }
+
+    /// Acknowledges the Pending Restorations that hold only what this thread sent, so that they do
+    /// not wait for a TUI that would never show them.
+    fn acknowledge(&mut self) {
+        let root = self.replicas.root();
+        let session_id = root.id();
+        let turn_ids = self.prompts.acknowledgeable(root);
+        if !turn_ids.is_empty() {
+            let action = Action::AcknowledgeRestoration {
+                session_id,
+                turn_ids,
+            };
+            self.send(RequestId::new_v4(), action);
+        }
+    }
+
+    /// Sends `action` for the root as request `id`; whether the writer is still there.
+    fn send(&self, id: RequestId, action: Action) -> bool {
+        let call = ClientCall::Request(RequestParams {
+            session_id: self.replicas.root().id(),
+            action,
+        });
+        self.outbox.send(ClientMessage { id, call }).is_ok()
+    }
+
     /// Answers the prompts that have ended. The updates that belong to them were sent by this task
     /// before, so they reach the editor first.
     fn answer(&mut self) -> Result<(), Stop> {
+        let replicas = &self.replicas;
         let ended = self
             .prompts
-            .settle(self.replicas.root(), self.replicas.subagents_unfinished());
+            .settle(replicas.root(), || replicas.subagents_unfinished());
         for (id, answer) in ended {
             if let Some(responder) = self.answers.remove(&id) {
                 respond(responder, answer).map_err(|_| Stop::Quiet)?;
@@ -238,6 +317,7 @@ impl Owner {
 fn respond(responder: Responder<PromptResponse>, answer: Answer) -> Result<(), Error> {
     match answer {
         Answer::Finished => responder.respond(PromptResponse::new(StopReason::EndTurn)),
+        Answer::Cancelled => responder.respond(PromptResponse::new(StopReason::Cancelled)),
         Answer::Failed(message) => responder.respond_with_error(internal(&message)),
     }
 }
@@ -280,6 +360,15 @@ impl Threads {
         match prompt_text(&request.prompt) {
             Ok(text) => thread.prompt(text, responder),
             Err(error) => responder.respond_with_error(error),
+        }
+    }
+
+    /// `session/cancel`: stops what the thread's root is running. A thread that is unknown, has
+    /// ended or has nothing running is only logged: a notification has no answer.
+    pub(super) fn cancel(&self, id: &SessionId) {
+        match self.get(id) {
+            Some(thread) => thread.cancel(),
+            None => tracing::info!(session = %id, "cancel for an unknown session"),
         }
     }
 

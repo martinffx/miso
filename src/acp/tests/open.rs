@@ -1,0 +1,141 @@
+//! One editor with one thread open on a scripted Daemon, which the prompt tests share.
+
+use agent_client_protocol::v1::schema::{SessionId, SessionNotification, StopReason};
+
+use super::harness::{Conn, Daemon, Editor, Prompted, Script, Seen};
+use crate::acp::thread::Threads;
+use crate::agent::protocol::{Reply, RequestId};
+use crate::agent::types::{UserMessage, UserTurnStatus};
+
+/// An editor with one thread open on a scripted Daemon, and what the Daemon's root has written.
+pub(super) struct Open {
+    pub(super) _daemon: Daemon,
+    pub(super) threads: Threads,
+    pub(super) editor: Editor,
+    pub(super) id: SessionId,
+    pub(super) conn: Conn,
+    pub(super) script: Script,
+}
+
+impl Open {
+    pub(super) async fn new() -> Self {
+        let daemon = Daemon::start();
+        let threads = Threads::new(daemon.target());
+        let editor = Editor::connect(&threads).await;
+        let id = editor
+            .new_session(tempfile::tempdir().unwrap().path())
+            .await;
+        let conn = daemon.seated();
+        let script = Script::new(conn.session());
+        Self {
+            _daemon: daemon,
+            threads,
+            editor,
+            id,
+            conn,
+            script,
+        }
+    }
+
+    /// Sends a prompt and takes the Submission the Daemon is sent for it.
+    pub(super) fn prompt(&mut self, text: &str) -> (Prompted, RequestId) {
+        let prompted = self.editor.prompt(&self.id, text);
+        let (request, submitted) = self.conn.next_prompt();
+        assert_eq!(submitted, text);
+        (prompted, request)
+    }
+
+    pub(super) fn accept(&mut self, request: RequestId) {
+        self.conn.reply(
+            request,
+            Reply::Accepted {
+                seqs: 1..=1,
+                outcome: Some(crate::agent::protocol::Outcome::UserTurn),
+            },
+        );
+    }
+
+    /// The Daemon writes `request`'s User Turn.
+    pub(super) fn type_in(&mut self, request: Option<RequestId>, text: &str) {
+        let updates = self.script.commit(request, |draft| {
+            draft
+                .apply_decider(|s| s.create_pending_user_turn(UserMessage::new(text)))
+                .unwrap();
+        });
+        self.conn.feed(updates);
+    }
+
+    /// The loop takes the queued turns up and starts the reply, as it does with the first event:
+    /// the turn goes Done in a line, and the Assistant Turn is a delta after it.
+    pub(super) fn take_up(&mut self) {
+        self.submit();
+        let updates = self.script.commit(None, |draft| {
+            let submitting = draft.session().submitting_user_turn_ids();
+            draft
+                .apply_decider(|s| s.mark_submitting_user_turns_done(&submitting))
+                .unwrap();
+            start_reply(draft);
+        });
+        self.conn.feed(updates);
+    }
+
+    /// The loop selects the queued turns for a provider call, which has sent nothing yet.
+    pub(super) fn submit(&mut self) {
+        let updates = self.script.commit(None, |draft| {
+            let turns: Vec<_> = draft
+                .session()
+                .turns()
+                .iter()
+                .filter_map(|turn| turn.as_user())
+                .filter(|user| user.status() == UserTurnStatus::Pending)
+                .map(|user| user.id())
+                .collect();
+            for turn in turns {
+                draft
+                    .apply_decider(|s| s.mark_user_turn_ready(turn))
+                    .unwrap();
+            }
+            draft.apply_certain_decider(|s| s.select_ready_user_turns());
+        });
+        self.conn.feed(updates);
+    }
+
+    pub(super) fn say(&mut self, text: &str) {
+        let updates = self.script.commit(None, |draft| {
+            let delta = draft.session().response_text_delta(text).unwrap();
+            draft.stream(&delta).unwrap();
+        });
+        self.conn.feed(updates);
+    }
+
+    pub(super) fn finish(&mut self) {
+        let updates = self.script.commit(None, |draft| {
+            draft
+                .apply_decider(crate::agent::types::Session::finalize_assistant_turn)
+                .unwrap();
+        });
+        self.conn.feed(updates);
+    }
+
+    /// What the editor reads up to the answer: the updates, then how the prompt ended.
+    pub(super) async fn until_answered(
+        &mut self,
+    ) -> (
+        Vec<SessionNotification>,
+        Result<StopReason, agent_client_protocol::Error>,
+    ) {
+        let mut updates = Vec::new();
+        loop {
+            match self.editor.next().await {
+                Seen::Update(update) => updates.push(*update),
+                Seen::Answered(answer) => return (updates, answer),
+                Seen::Created(_) => {}
+            }
+        }
+    }
+}
+
+pub(super) fn start_reply(draft: &mut crate::agent::types::event::SessionDraft) {
+    let delta = draft.session().start_assistant_turn().unwrap();
+    draft.stream(&delta).unwrap();
+}

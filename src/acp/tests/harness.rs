@@ -14,8 +14,8 @@ use std::time::Duration;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest, SessionId,
-    SessionNotification, SessionUpdate, StopReason,
+    CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest,
+    SessionId, SessionNotification, SessionUpdate, StopReason,
 };
 use agent_client_protocol::{Agent, Channel, Client, Error};
 use chrono::Utc;
@@ -27,7 +27,7 @@ use crate::acp::agent;
 use crate::acp::thread::Threads;
 use crate::agent::protocol::{Reply, RequestId};
 use crate::agent::types::event::{DraftUpdate, SessionDraft};
-use crate::agent::types::{Session, UserMessage};
+use crate::agent::types::{Session, TurnId, UserMessage};
 use crate::client::Launcher;
 use crate::client::hello::Target;
 use crate::protocol::{
@@ -267,6 +267,34 @@ impl Conn {
             panic!("the Client submits the Composer");
         };
         (id, text)
+    }
+
+    /// The next call, which must be a Cancel, as its Request Id and the turn it names.
+    pub(super) fn next_cancel(&mut self) -> (RequestId, TurnId) {
+        use crate::agent::protocol::Action;
+        let ClientMessage {
+            id,
+            call: ClientCall::Request(request),
+        } = self.next_call()
+        else {
+            panic!("the Client sends a request");
+        };
+        let Action::Cancel { turn_id } = request.action else {
+            panic!("the Client cancels");
+        };
+        (id, turn_id)
+    }
+
+    /// The next call, which must acknowledge restorations, as the turns it names.
+    pub(super) fn next_acknowledgement(&mut self) -> Vec<TurnId> {
+        use crate::agent::protocol::Action;
+        let ClientCall::Request(request) = self.next_call().call else {
+            panic!("the Client sends a request");
+        };
+        let Action::AcknowledgeRestoration { turn_ids, .. } = request.action else {
+            panic!("the Client acknowledges restorations");
+        };
+        turn_ids
     }
 
     pub(super) fn reply(&mut self, id: RequestId, reply: Reply) {
@@ -524,6 +552,13 @@ impl Editor {
             })
             .unwrap();
         Prompted(answered)
+    }
+
+    /// `session/cancel`, a notification.
+    pub(super) fn cancel(&self, session: &SessionId) {
+        self.cx
+            .send_notification(CancelNotification::new(session.clone()))
+            .unwrap();
     }
 
     pub(super) async fn next(&mut self) -> Seen {

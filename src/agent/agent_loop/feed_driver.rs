@@ -7,10 +7,10 @@ use super::root_subagent_tests::CompletingChild;
 use crate::agent::live_session::attach::{Attachment, Start};
 use crate::agent::projection::PromptProjection;
 use crate::agent::protocol::{Action, Command, Reply, ReplySender};
-use crate::agent::types::{CallSettings, LiveChange};
+use crate::agent::types::{CallSettings, LiveChange, TurnId};
 use crate::protocol::{Snapshot, Update};
 use crate::provider::trait_def::Provider;
-use crate::provider::types::{ProviderEvent, StopReason};
+use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
     ToolScope,
@@ -33,6 +33,17 @@ pub(crate) enum Scenario {
     Subagent,
     /// A first reply held half-written until `release`, then a second reply.
     Held,
+    /// A first call that sends nothing until `release`, then a reply.
+    Stalled,
+    /// A stream that ends with no event at all.
+    Empty,
+    /// A reply cut short: it fails after it was taken up.
+    Failing,
+    /// A reply cut short: its stream ends with no terminal event.
+    Cut,
+    /// A call to a tool, held before it ends until `release`, then the reply to a second prompt
+    /// that was queued meanwhile: steering interrupts the first turn.
+    Steered,
 }
 
 /// One provider call: events, then the gate if there is one, then the rest.
@@ -170,6 +181,50 @@ impl LoopFeed {
                 },
                 reply("second"),
             ],
+            Scenario::Stalled => vec![
+                Call {
+                    before: Vec::new(),
+                    gate: Some(gate.clone()),
+                    after: vec![done()],
+                },
+                reply("hello"),
+            ],
+            Scenario::Empty => vec![Call {
+                before: Vec::new(),
+                gate: None,
+                after: Vec::new(),
+            }],
+            Scenario::Failing => vec![Call {
+                before: vec![ProviderEvent::TextDelta("partial".into())],
+                gate: None,
+                after: vec![ProviderEvent::Error(ProviderError::Api {
+                    message: "overloaded".into(),
+                    status_code: Some(503),
+                    error_code: None,
+                })],
+            }],
+            Scenario::Cut => vec![Call {
+                before: vec![ProviderEvent::TextDelta("partial".into())],
+                gate: None,
+                after: Vec::new(),
+            }],
+            Scenario::Steered => {
+                tools.push(Arc::new(Note(ToolDefinition {
+                    name: "note".into(),
+                    description: "test".into(),
+                    parameters: serde_json::json!({"type":"object"}),
+                    eligibility: ToolEligibility::AllModes,
+                    scope: ToolScope::AllSessions,
+                })));
+                vec![
+                    Call {
+                        before: tool_call("note-item", "note", "{}"),
+                        gate: Some(gate.clone()),
+                        after: vec![done()],
+                    },
+                    reply("steered"),
+                ]
+            }
         };
         let provider = Scripted(Mutex::new(calls.into()));
         let harness = LoopHarness::root(provider, Arc::new(CompletingChild), tools);
@@ -219,7 +274,20 @@ impl LoopFeed {
         (request_id, receiver)
     }
 
-    /// Lets a `Scenario::Held` reply go on.
+    /// Cancels the work, naming `turn_id` as the latest turn the caller has seen.
+    pub(crate) fn cancel(&self, turn_id: TurnId) -> (Uuid, oneshot::Receiver<Reply>) {
+        let request_id = Uuid::new_v4();
+        let (reply, receiver) = ReplySender::channel();
+        self.harness.send_command(Command::Request {
+            request_id,
+            session_id: self.harness.id,
+            reply,
+            action: Action::Cancel { turn_id },
+        });
+        (request_id, receiver)
+    }
+
+    /// Lets a held or stalled call go on.
     pub(crate) fn release(&self) {
         self.gate.notify_one();
     }
