@@ -181,3 +181,20 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Why:** A failed load removes its whole turn, which must not take main's text with it. Strict order across a load
   would hold back every later message. A definition's tool list is its author's choice.
 - **Source:** T11
+
+## T11: the plan records a stop "the same way" as a message
+
+- **Answer:** A stop the user sends is recorded once, already delivered, when a running Subagent takes it. A stop to
+  an idle Subagent, one naming a turn that has ended, and main's own Ctrl-C record nothing.
+- **Why:** The Subagent answers the Client itself, so main has no delivery to wait for. Losing the record in a crash
+  costs a note, not a message.
+- **Source:** T11
+
+## T11: what happens to a message in flight when main is cancelled, cleared or closed
+
+- **Answer:** A message that has not reached the coordinator is refused, and recorded as not delivered, before the
+  coordinator is asked to drain. One it already has is answered by the drain. So nothing taken before a Ctrl-C starts
+  a Subagent after it. During a provider switch the message goes out, but its reply waits until the switch ends.
+- **Why:** The coordinator serves again after a drain, so a message still being flushed would otherwise start a
+  Subagent the user has just stopped.
+- **Source:** T11

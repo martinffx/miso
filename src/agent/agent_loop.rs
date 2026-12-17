@@ -7,6 +7,7 @@ mod child_run;
 mod command;
 mod config_saves;
 mod fresh_session;
+mod delegated_messages;
 mod prompt_decisions;
 mod provider_call;
 mod reload;

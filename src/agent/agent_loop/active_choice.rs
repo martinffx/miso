@@ -322,13 +322,8 @@ impl<P> ActiveChoice<P> {
                     // The switch's own request is put aside: what arrives now is answered on
                     // its own. Cancel or Shutdown abandons the switch.
                     let switch_request = live.suspend_request();
-                    let routed = route_command(
-                        wait.children.as_deref_mut(),
-                        live.session().id(),
-                        cmd,
-                        live,
-                    )
-                    .await;
+                    let routed =
+                        route_command(wait.children.as_deref_mut(), wait.skills, cmd, live).await;
                     let change = match routed {
                         Some(Routed::Shutdown) => Some(Change::Shutdown),
                         Some(Routed::Action(Action::Cancel { .. })) => Some(Change::Unchanged),

@@ -60,16 +60,58 @@ pub(crate) type Settlement = Result<(), Rejection>;
 /// Calls of `deliver_waiting` still waiting for a held message, by Subagent and message.
 pub(super) type Waiting = Arc<Mutex<HashMap<(Uuid, RequestId), oneshot::Sender<Settlement>>>>;
 
+impl Delivery {
+    /// How a delivery ends, or `None` for a held message: the coordinator reports that one itself.
+    fn settlement(self) -> Option<Settlement> {
+        match self {
+            Self::Steered | Self::Started => Some(Ok(())),
+            Self::Refused(reason) => Some(Err(reason)),
+            Self::Held => None,
+        }
+    }
+}
+
 impl SubagentHandle {
     /// Delivers `message` to Subagent `id` and answers at once: it steered a running loop, started
     /// the next Assignment, is held for one (a `MessageSettled` event follows) or is refused.
     pub async fn deliver(&self, id: Uuid, message: Message) -> Delivery {
+        answered(self.send_delivery(id, message)).await
+    }
+
+    /// Hands `message` to the coordinator at once, without waiting for its answer, so a caller can
+    /// order the hand-over against its other requests and wait for the answer afterwards.
+    pub fn send_delivery(&self, id: Uuid, message: Message) -> oneshot::Receiver<Delivery> {
         let (tx, rx) = oneshot::channel();
-        let gone = || Delivery::Refused(Rejection::DeliveryFailed(closed().to_string()));
-        if self.tx.send(Request::Deliver(id, message, tx)).is_err() {
-            return gone();
+        // A coordinator that is gone drops the request and its sender: the answer reads as closed.
+        let _ = self.tx.send(Request::Deliver(id, message, tx));
+        rx
+    }
+
+    /// Waits for the answer to a `send_delivery` and reports how the message settled. A held
+    /// message is reported by the coordinator when it settles.
+    pub async fn report_answer(
+        &self,
+        child: Uuid,
+        message_id: RequestId,
+        answer: oneshot::Receiver<Delivery>,
+    ) {
+        if let Some(outcome) = answered(answer).await.settlement() {
+            self.report(child, message_id, outcome);
         }
-        rx.await.unwrap_or_else(|_| gone())
+    }
+
+    /// Tells main's loop, through the Child Event channel, what became of a message it delivered
+    /// to Subagent `child`.
+    pub fn report(&self, child: Uuid, message_id: RequestId, outcome: Settlement) {
+        let (parent, events) = &self.events;
+        if let Some(events) = events.upgrade() {
+            let _ = events.send(ChildEvent::MessageSettled {
+                delegating_session_id: *parent,
+                child_session_id: child,
+                message_id,
+                outcome,
+            });
+        }
     }
 
     /// Like `deliver`, but a held message is waited for, so the answer is never `Held`. The wait
@@ -106,6 +148,13 @@ impl SubagentHandle {
             let _ = waiter.send(outcome);
         }
     }
+}
+
+/// The answer to a delivery sent with `send_delivery`.
+async fn answered(answer: oneshot::Receiver<Delivery>) -> Delivery {
+    answer
+        .await
+        .unwrap_or_else(|_| Delivery::Refused(Rejection::DeliveryFailed(closed().to_string())))
 }
 
 /// Removes a wait when its call ends, settled or not, so a cancelled call leaves none behind.

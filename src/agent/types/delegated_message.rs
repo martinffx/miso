@@ -106,6 +106,14 @@ impl DelegatedMessageTurn {
 }
 
 impl Session {
+    /// The Delegated Message `id`, if this Session holds it.
+    pub fn delegated_message(&self, id: Uuid) -> Option<&DelegatedMessageTurn> {
+        self.turns.iter().find_map(|turn| match &**turn {
+            Turn::DelegatedMessage(message) if message.id == id => Some(message),
+            _ => None,
+        })
+    }
+
     /// Records `content`, sent to `child` under message ID `id`, as sending. Does nothing when a
     /// turn with `id` is held already (a retry), or when `child` is not a Subagent of this
     /// Session. The value is whether it was recorded.
