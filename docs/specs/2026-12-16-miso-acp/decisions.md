@@ -49,3 +49,11 @@ The plan puts the Replicas in `src/acp/thread.rs`, which reached 475 lines in T9
 - **Answer:** `Replicas` moves to `src/acp/replicas.rs`. It is pure, so the split follows the design's line between IO and pure units.
 - **Why:** ADR-0003 aims for under 500 lines a file.
 - **Source:** Loop batch 2 (settled by the driver)
+
+## T10: two small Agent changes the plan does not list
+
+Matching a user item to its prompt needs the turn and item a log line writes, and the rule for which Subagent results are delivered without new input was written out in two places already.
+
+- **Answer:** Add `TurnHeader::user_items()`, and name the rule once as `RunOutcome::delivers_without_prompt()`, used by the loop, the Session and `acp::prompt`. Behaviour does not change.
+- **Why:** If the copies drifted, a prompt would hang or end early. Found by the batch 2 review.
+- **Source:** Loop batch 2

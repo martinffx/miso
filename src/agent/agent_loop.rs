@@ -960,6 +960,9 @@ fn send_error(live: &mut LiveSession, err: AgentError) {
 mod harness;
 
 #[cfg(test)]
+pub(crate) mod feed_driver;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

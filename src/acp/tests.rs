@@ -8,4 +8,6 @@ mod follow;
 mod harness;
 mod new_session;
 mod prompt;
+mod real_loop;
 mod streaming;
+mod unfinished;

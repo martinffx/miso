@@ -98,6 +98,10 @@ impl Sent {
     /// replay: later content goes out as what follows, the rest of a half-streamed text as its
     /// suffix and a running call as an update. The plan, usage and title are state, not history,
     /// so the first compare still sends them (the plan only when it is not empty).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by session/resume in a later task")
+    )]
     pub(super) fn primed(root: PathBuf, session: &Session) -> Self {
         let mut sent = Self::new(root);
         sent.compare(session, &HashSet::new());

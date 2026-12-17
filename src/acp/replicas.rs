@@ -1,15 +1,16 @@
 //! The Sessions a thread follows: the root and each Subagent, folded from the Daemon's updates.
 //! No IO: what a failure means is the owner's.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use uuid::Uuid;
 
 use crate::agent::live_session::attach::SessionUpdate;
 use crate::agent::replica::{NeedsAttach, Replica};
 use crate::agent::types::event::SessionDraft;
-use crate::agent::types::{LiveChange, RunOutcome, Session};
+use crate::agent::types::{Item, LiveChange, RunOutcome, Session, ToolItemStatus, Turn};
 use crate::protocol::{ChildSnapshot, Snapshot, Unfollowable, Update};
+use crate::tool::ToolResult;
 
 /// Why a thread ended.
 #[derive(Debug, thiserror::Error)]
@@ -44,6 +45,11 @@ pub(super) struct Replicas {
     root_id: Uuid,
     root: Replica,
     children: HashMap<Uuid, Child>,
+    /// Every Subagent the root has announced or ended, or the Snapshot listed.
+    seen: HashSet<Uuid>,
+    /// The Subagents the root's Session already named when it was opened. A loaded Session can
+    /// name an old one whose log the Snapshot does not hold, which this thread never sees.
+    named: HashSet<Uuid>,
 }
 
 impl Replicas {
@@ -58,7 +64,8 @@ impl Replicas {
         let session = live
             .iter()
             .fold(session, |session, change| session.apply_live(change));
-        let children = children
+        let imported = imported_results(&session);
+        let children: HashMap<Uuid, Child> = children
             .into_iter()
             .map(|child| {
                 let ChildSnapshot {
@@ -70,11 +77,26 @@ impl Replicas {
                 let session = live
                     .iter()
                     .fold(session, |session, change| session.apply_live(change));
-                (session_id, Child::Following(Replica::new(seq, session)))
+                // A Snapshot also holds finished children, read from their logs, for which no
+                // `ChildEnded` follows: one that settled in its own log, or whose result the root
+                // imported, has ended.
+                let ended = session
+                    .delegation()
+                    .is_some_and(|delegation| delegation.is_settled())
+                    || imported.contains(&session_id);
+                let replica = Replica::new(seq, session);
+                let child = if ended {
+                    Child::Ended(replica)
+                } else {
+                    Child::Following(replica)
+                };
+                (session_id, child)
             })
             .collect();
         Self {
             root_id: session.id(),
+            seen: children.keys().copied().collect(),
+            named: spawned(&session).collect(),
             root: Replica::new(seq, session),
             children,
         }
@@ -98,12 +120,24 @@ impl Replicas {
             .map(|child| child.replica().session())
     }
 
-    /// Whether a Subagent has not ended. Only the root's `ChildEnded` ends one: the child's own
-    /// outcome is written before the root imports its result, so reading it would show a gap.
+    /// Whether a Subagent may still be running: one has not ended, or the root's Session holds a
+    /// finished `spawn_agent` call for one that is not announced yet (the receipt is sent before
+    /// the announcement). Only the root's `ChildEnded` ends one: the child's own outcome is
+    /// written before the root imports its result, so reading it would show a gap.
     pub(super) fn subagents_unfinished(&self) -> bool {
         self.children
             .values()
             .any(|child| matches!(child, Child::Following(_)))
+            || self.unannounced_spawn()
+    }
+
+    /// Whether a `spawn_agent` call that settled in this thread's time names a Subagent the root
+    /// has not announced, ended, or imported the result of.
+    fn unannounced_spawn(&self) -> bool {
+        let imported = imported_results(self.root());
+        spawned(self.root()).any(|id| {
+            !self.named.contains(&id) && !self.seen.contains(&id) && !imported.contains(&id)
+        })
     }
 
     /// Folds an update of Session `id` into its copy. A feed this thread does not follow is
@@ -129,6 +163,7 @@ impl Replicas {
         match change {
             // Its lines follow: its `Created` line fills the copy in whole.
             LiveChange::ChildStarted { session_id, .. } => {
+                self.seen.insert(*session_id);
                 self.children
                     .entry(*session_id)
                     .or_insert_with(|| Child::Following(Replica::new(0, Session::default())));
@@ -136,7 +171,10 @@ impl Replicas {
             LiveChange::ChildEnded {
                 session_id,
                 outcome,
-            } => self.end(*session_id, outcome),
+            } => {
+                self.seen.insert(*session_id);
+                self.end(*session_id, outcome);
+            }
             LiveChange::Mode(_)
             | LiveChange::Config(_)
             | LiveChange::Error(_)
@@ -175,4 +213,38 @@ impl Replicas {
         }
         Ok(replica.apply(&update)?)
     }
+}
+
+/// The Subagents whose Delegated Results the root holds.
+fn imported_results(root: &Session) -> HashSet<Uuid> {
+    root.turns()
+        .iter()
+        .filter_map(|turn| match &**turn {
+            Turn::DelegatedResult(result) => Some(result.attribution().child_session_id),
+            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+        })
+        .collect()
+}
+
+/// The Subagents the root's finished `spawn_agent` calls name, from their receipts.
+fn spawned(root: &Session) -> impl Iterator<Item = Uuid> + '_ {
+    root.turns()
+        .iter()
+        .filter_map(|turn| match &**turn {
+            Turn::Assistant(assistant) => Some(assistant),
+            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+        })
+        .flat_map(|assistant| assistant.items().iter())
+        .filter_map(|item| match &**item {
+            Item::Tool(tool)
+                if tool.name() == "spawn_agent" && tool.status() == ToolItemStatus::Completed =>
+            {
+                let Some(ToolResult::Completed { output }) = tool.result() else {
+                    return None;
+                };
+                let id = output.data.as_ref()?.get("agent_id")?.as_str()?;
+                Uuid::parse_str(id).ok()
+            }
+            Item::Tool(_) | Item::Response(_) | Item::Reasoning(_) => None,
+        })
 }

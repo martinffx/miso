@@ -525,15 +525,10 @@ pub(super) fn forward_child_event(
                         imported
                     });
                     Ok(imported
-                        && child.delegation().is_some_and(|metadata| {
-                            matches!(
-                                metadata.outcome().cloned(),
-                                Some(
-                                    crate::agent::types::RunOutcome::Completed { .. }
-                                        | crate::agent::types::RunOutcome::Failed { .. }
-                                )
-                            )
-                        }))
+                        && child
+                            .delegation()
+                            .and_then(|metadata| metadata.outcome())
+                            .is_some_and(RunOutcome::delivers_without_prompt))
                 }
                 Err(error) => {
                     let outcome = RunOutcome::Failed {

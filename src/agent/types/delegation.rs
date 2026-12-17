@@ -241,6 +241,13 @@ pub enum RunOutcome {
 }
 
 impl RunOutcome {
+    /// Whether a Delegated Result with this outcome reaches the Delegating Session without a
+    /// prompt: completed and failed ones do; cancelled and interrupted ones wait for the user's
+    /// next prompt.
+    pub(crate) fn delivers_without_prompt(&self) -> bool {
+        matches!(self, Self::Completed { .. } | Self::Failed { .. })
+    }
+
     pub fn response(&self) -> &str {
         match self {
             Self::Completed { response } => response,

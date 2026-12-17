@@ -14,7 +14,7 @@ use crate::protocol::{ChildSnapshot, Snapshot, Update};
 use crate::session_store::log::LogLine;
 
 /// A running Subagent of `root`.
-fn subagent(root: &Session) -> Session {
+pub(super) fn subagent(root: &Session) -> Session {
     Session::delegated(
         Default::default(),
         DelegationMetadata::new(
@@ -31,7 +31,7 @@ fn subagent(root: &Session) -> Session {
     )
 }
 
-fn snapshot(root: Session, children: Vec<ChildSnapshot>) -> Snapshot {
+pub(super) fn snapshot(root: Session, children: Vec<ChildSnapshot>) -> Snapshot {
     Snapshot {
         seq: 0,
         session: root,
@@ -60,7 +60,7 @@ fn created(child: &Session) -> Update {
     }
 }
 
-fn started(child: &Session) -> Update {
+pub(super) fn started(child: &Session) -> Update {
     Update::Live {
         after_seq: 0,
         change: LiveChange::ChildStarted {
@@ -70,7 +70,7 @@ fn started(child: &Session) -> Update {
     }
 }
 
-fn ended(child: &Session, outcome: RunOutcome) -> Update {
+pub(super) fn ended(child: &Session, outcome: RunOutcome) -> Update {
     Update::Live {
         after_seq: 0,
         change: LiveChange::ChildEnded {

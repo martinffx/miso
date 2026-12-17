@@ -30,7 +30,7 @@ use super::sent::UserKey;
 use crate::agent::protocol::{AgentError, Outcome, Reply, RequestId};
 use crate::agent::types::event::SessionEvent;
 use crate::agent::types::{
-    ResultDeliveryState, RunOutcome, Session, Turn, TurnId, TurnStatus, UserTurn, UserTurnStatus,
+    ResultDeliveryState, Session, Turn, TurnId, TurnStatus, UserTurn, UserTurnStatus,
 };
 use crate::session_store::log::LogLine;
 
@@ -116,11 +116,13 @@ impl Prompts {
         let ended = match reply {
             Reply::Rejected { reason } => Answer::Failed(reason.to_string()),
             Reply::Failed { message } => Answer::Failed(message.clone()),
+            // A User Turn always records `Outcome::UserTurn`; no outcome at all is a built-in the
+            // Client opens itself (`/help`, a bare `/`), which runs nothing.
             Reply::Accepted {
-                outcome: Some(outcome),
+                outcome: Some(Outcome::UserTurn),
                 ..
-            } if *outcome != Outcome::UserTurn => Answer::Finished,
-            Reply::Accepted { .. } => return,
+            } => return,
+            Reply::Accepted { .. } => Answer::Finished,
         };
         self.end(id, ended);
     }
@@ -237,14 +239,8 @@ fn settled(root: &Session, first: TurnId) -> bool {
                 let result = result.attribution();
                 match result.delivery {
                     ResultDeliveryState::Submitting => return false,
-                    // The loop delivers a completed or failed result unasked, as
-                    // `select_child_results` does; a cancelled one waits for the next prompt.
-                    ResultDeliveryState::Pending
-                        if matches!(
-                            result.outcome,
-                            RunOutcome::Completed { .. } | RunOutcome::Failed { .. }
-                        ) =>
-                    {
+                    // The loop delivers some results unasked; the others wait for a prompt.
+                    ResultDeliveryState::Pending if result.outcome.delivers_without_prompt() => {
                         return false;
                     }
                     ResultDeliveryState::Pending => {}
