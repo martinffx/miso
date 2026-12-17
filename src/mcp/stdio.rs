@@ -1,5 +1,6 @@
 //! Starting a stdio server and keeping its stderr in `miso.log`.
 
+use super::process_group::GroupGuard;
 use crate::agent::mcp_permissions::ServerName;
 use crate::project::ClientEnv;
 use process_wrap::tokio::{CommandWrap, KillOnDrop, ProcessGroup};
@@ -20,8 +21,8 @@ const MAX_STDERR_LINE_BYTES: usize = 4096;
 
 /// Starts the server in `workspace_root` and in its own process group. The child gets only the
 /// inherited variables of `env`, then `vars`, and `command` is looked up on the `PATH` of `env`.
-/// The group is killed when the transport is dropped. Its stderr is logged under `name` until it
-/// ends.
+/// The guard kills the group when it is dropped, so the caller keeps it as long as the transport.
+/// Its stderr is logged under `name` until it ends.
 pub(super) fn spawn(
     name: &ServerName,
     command: &str,
@@ -29,7 +30,7 @@ pub(super) fn spawn(
     vars: &[(String, String)],
     workspace_root: &Path,
     env: &ClientEnv,
-) -> io::Result<TokioChildProcess> {
+) -> io::Result<(TokioChildProcess, GroupGuard)> {
     let mut process = Command::new(command);
     process
         .args(args)
@@ -46,10 +47,17 @@ pub(super) fn spawn(
     let (transport, stderr) = TokioChildProcess::builder(wrapped)
         .stderr(Stdio::piped())
         .spawn()?;
+    // The guard comes first, so every way out from here kills the group. If it is refused, the
+    // transport is dropped and `rmcp` cleans up the leader too.
+    let guard = GroupGuard::new(
+        transport
+            .id()
+            .ok_or_else(|| io::Error::other("no process id"))?,
+    )?;
     if let Some(stderr) = stderr {
         tokio::spawn(log_stderr(name.clone(), stderr));
     }
-    Ok(transport)
+    Ok((transport, guard))
 }
 
 /// Logs each stderr line, cut to `MAX_STDERR_LINE_BYTES`, until the stream ends. It always reads,
