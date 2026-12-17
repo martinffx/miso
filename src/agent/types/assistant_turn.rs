@@ -264,6 +264,10 @@ impl ResponseItem {
 }
 
 impl ResponseItem {
+    pub fn id(&self) -> ItemId {
+        self.id
+    }
+
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
@@ -324,6 +328,10 @@ impl ReasoningItem {
             started_at: Some(SystemTime::now()),
             ended_at: None,
         }
+    }
+
+    pub fn id(&self) -> ItemId {
+        self.id
     }
 
     pub fn is_empty(&self) -> bool {

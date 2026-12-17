@@ -106,7 +106,7 @@ fn title(tool: &ToolItem, arguments: Option<&Value>) -> String {
         arguments
             .and_then(|arguments| arguments.get(key))
             .and_then(Value::as_str)
-            .and_then(one_line)
+            .and_then(|text| one_line(text, TITLE_CHARS))
     };
     match tool.kind() {
         ToolKind::Read | ToolKind::Write | ToolKind::Edit => match argument("path") {
@@ -120,16 +120,16 @@ fn title(tool: &ToolItem, arguments: Option<&Value>) -> String {
     }
 }
 
-/// `text` collapsed to one line of at most [`TITLE_CHARS`] characters; `None` when blank.
-fn one_line(text: &str) -> Option<String> {
+/// `text` collapsed to one line of at most `max` characters; `None` when blank.
+pub(super) fn one_line(text: &str, max: usize) -> Option<String> {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.is_empty() {
         return None;
     }
-    if line.chars().count() <= TITLE_CHARS {
+    if line.chars().count() <= max {
         return Some(line);
     }
-    let mut cut: String = line.chars().take(TITLE_CHARS - 1).collect();
+    let mut cut: String = line.chars().take(max - 1).collect();
     cut.push('…');
     Some(cut)
 }

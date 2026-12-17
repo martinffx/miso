@@ -25,3 +25,11 @@ The plan lists unimported v4 and v5 records with their Launch Directory. A v4 re
 - **Answer:** A list skips the refused file with a warning and goes on. `latest()` and `children()` still fail on it. `latest()` and the list share the probing of one root log.
 - **Why:** The design skips an unreadable log, not its Project. Symlinks are still never followed (ADR-0002).
 - **Source:** Loop batch 1
+
+## T7: ACP ids are Miso item ids, but two items do not expose theirs
+
+The plan's file list for T7 has no Agent file, and `ResponseItem` and `ReasoningItem` keep their id private to `agent::types`.
+
+- **Answer:** Add a public `id()` to both in `src/agent/types/assistant_turn.rs`, as `ToolItem` already has.
+- **Why:** The design makes Miso's item ids the ACP ids, so that live updates and replays agree. Reading the id back through serde would copy every text.
+- **Source:** Loop batch 2 (settled by the driver: a missing path in the plan, no design choice)
