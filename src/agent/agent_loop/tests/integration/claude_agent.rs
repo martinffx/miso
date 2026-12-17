@@ -8,7 +8,7 @@ use crate::agent::types::{ToolItemStatus, TurnStatus};
 use crate::config::ToolLimits;
 use crate::project::SessionOrigin;
 use crate::provider::claude_agent::ClaudeAgentProvider;
-use crate::provider::claude_agent::tests::fake_claude::{FakeClaude, Given, calls, says};
+use crate::provider::claude_agent::tests::fake_claude::{FakeClaude, Given, calls, refused, says};
 use crate::session_store::SessionStore;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -65,6 +65,49 @@ fn submit(commands: &RootCommands, text: &str) {
 fn shell(command: &str) -> Vec<serde_json::Value> {
     let arguments = serde_json::json!({ "command": command });
     calls(&[("toolu_1", "shell", arguments)])
+}
+
+/// The bug this pins: the refused bare call was run as well as the corrected one.
+#[tokio::test]
+async fn a_bare_tool_name_claude_code_refused_does_not_run_the_command_twice() {
+    let claude = FakeClaude::new();
+    let arguments = serde_json::json!({ "command": "printf ran >> ran.txt" });
+    let mut first = refused("toolu_0", "shell", arguments.clone());
+    first.extend(calls(&[("toolu_1", "shell", arguments)]));
+    claude.reply(first);
+    claude.reply(says("all done"));
+    let Run {
+        commands,
+        run,
+        root,
+        _dirs,
+    } = run_loop(&claude);
+
+    submit(&commands, "run it");
+    let waiting = wait_for_awaiting_approvals().await;
+    assert_eq!(waiting.calls.len(), 1);
+    commands
+        .send(Action::ToolApproval {
+            tool_item_id: waiting.calls[0].tool_item_id,
+            decision: Decision::Approve { note: None },
+        })
+        .unwrap();
+    wait_for_snapshot(5_000, |session| {
+        session
+            .turns()
+            .last()
+            .and_then(|turn| assistant_turn_text(turn))
+            .as_deref()
+            == Some("all done")
+    })
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(root.join("ran.txt")).unwrap(),
+        "ran"
+    );
+
+    drop(commands);
+    run.await.unwrap().unwrap();
 }
 
 #[tokio::test]

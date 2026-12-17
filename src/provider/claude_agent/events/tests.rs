@@ -238,13 +238,68 @@ fn interleaved_blocks_keep_their_own_state() {
             _ => None,
         })
         .collect();
-    assert_eq!(args, [("toolu_b", r#"{"b":2}"#), ("toolu_a", r#"{"a":1}"#)]);
+    assert_eq!(args, [("toolu_a", r#"{"a":1}"#)]);
     assert!(
-        call.iter().any(|e| matches!(
+        !call.iter().any(|e| matches!(
             e,
             ProviderEvent::ToolCallStarted { name, .. } if name == "other"
         )),
-        "a name without the server prefix is kept"
+        "a name without the server prefix is not Miso's"
+    );
+}
+
+/// Claude Code refuses a bare name itself and Claude calls again, so Miso must not run both.
+#[test]
+fn a_bare_tool_name_is_ignored_and_the_corrected_call_comes_through_once() {
+    let tool = |index: u32, id: &str, name: &str| {
+        [
+            event(&format!(
+                r#"{{"type":"content_block_start","index":{index},"content_block":{{"type":"tool_use","id":"{id}","name":"{name}"}}}}"#
+            )),
+            event(&format!(
+                r#"{{"type":"content_block_delta","index":{index},"delta":{{"type":"input_json_delta","partial_json":"{{\"command\":\"ls\"}}"}}}}"#
+            )),
+            event(&format!(
+                r#"{{"type":"content_block_stop","index":{index}}}"#
+            )),
+        ]
+    };
+    let mut lines = vec![event(r#"{"type":"message_start","message":{}}"#)];
+    lines.extend(tool(0, "toolu_1", "shell"));
+    lines.push(event(r#"{"type":"message_stop"}"#));
+    let mut mapper = EventMapper::default();
+    let bare: Vec<_> = parsed(&lines)
+        .into_iter()
+        .flat_map(|m| mapper.on_message(m))
+        .collect();
+    assert_eq!(bare, [], "nothing is emitted for the bare call");
+    assert!(!mapper.is_finished());
+
+    let mut lines = vec![event(r#"{"type":"message_start","message":{}}"#)];
+    lines.extend(tool(0, "toolu_2", "mcp__miso__shell"));
+    lines.push(event(r#"{"type":"message_stop"}"#));
+    let events: Vec<_> = parsed(&lines)
+        .into_iter()
+        .flat_map(|m| mapper.on_message(m))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            ProviderEvent::ToolCallStarted {
+                item_id: "toolu_2".into(),
+                call_id: "toolu_2".into(),
+                name: "shell".into()
+            },
+            ProviderEvent::ToolCallArgumentsDelta {
+                item_id: "toolu_2".into(),
+                delta: r#"{"command":"ls"}"#.into()
+            },
+            ProviderEvent::ToolCallArgumentsDone {
+                item_id: "toolu_2".into(),
+                arguments: r#"{"command":"ls"}"#.into()
+            },
+            done(StopReason::EndTurn),
+        ]
     );
 }
 

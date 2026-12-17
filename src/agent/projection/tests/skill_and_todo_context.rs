@@ -208,8 +208,16 @@ fn oversized_child_response_is_truncated_and_points_to_the_child_session() {
         projection_tool_output_chars: NonZeroUsize::new(10).unwrap(),
         ..Default::default()
     };
-    let projected = prompt_turns_with_limits(&session, &limits);
-    let [PromptTurn::User { content }] = &projected[..] else {
+    let mode = PromptMode::new("review", "Review", "review prompt").unwrap();
+    let projection = prompt_projection_with_limits(
+        &mode,
+        &InstructionSet::default(),
+        &session,
+        &test_registry(),
+        &limits,
+    );
+    let projected = projection.turns();
+    let [PromptTurn::User { content }] = projected else {
         unreachable!("expected exactly one projected turn")
     };
     assert!(!content.contains(&huge_answer));

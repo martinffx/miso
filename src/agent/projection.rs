@@ -153,12 +153,7 @@ pub fn prompt_projection_with_limits(
 
 #[cfg(test)]
 pub fn prompt_turns_for_pending_call(session: &Session) -> Vec<PromptTurn> {
-    prompt_turns_with_limits(session, &ToolLimits::default())
-}
-
-#[cfg(test)]
-pub fn prompt_turns_with_limits(session: &Session, limits: &ToolLimits) -> Vec<PromptTurn> {
-    project_turns(session, limits).0
+    project_turns(session, &ToolLimits::default()).0
 }
 
 /// The Session's turns as the model sees them, and the indexes of those the call submits.
