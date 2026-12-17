@@ -273,7 +273,7 @@ impl UiHarness {
             &self.commands_rx,
             submission_id,
             crate::agent::protocol::Outcome::Config(vec![crate::agent::protocol::ProviderStatus {
-                kind: crate::config::ProviderKind::OpenAi,
+                kind: crate::config::ProviderKind::OpenAi.into(),
                 status: CredentialStatus::Available,
                 current: true,
             }]),

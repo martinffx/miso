@@ -454,7 +454,7 @@ impl Session {
                             }
                             reasoning.content = content.clone();
                             reasoning.encrypted_content = encrypted_content.clone();
-                            reasoning.provider = Some(*provider);
+                            reasoning.provider = Some((*provider).into());
                             reasoning.status = ReasoningItemStatus::Completed;
                             reasoning.ended_at = Some(*ended_at);
                         }
@@ -467,7 +467,7 @@ impl Session {
                             summary: Text::from(summaries.join("\n\n")),
                             content: content.clone(),
                             encrypted_content: encrypted_content.clone(),
-                            provider: Some(*provider),
+                            provider: Some((*provider).into()),
                             status: ReasoningItemStatus::Completed,
                             started_at: Some(*started_at),
                             ended_at: Some(*ended_at),

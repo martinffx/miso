@@ -488,15 +488,15 @@ async fn quit_while_streaming_interrupts_persists_and_ends_the_loop() {
 
 use crate::agent::protocol::ProviderStatus;
 use crate::auth::CredentialStatus;
-use crate::config::ProviderKind;
+use crate::config::{ProviderId, ProviderKind};
 
 const FINISH_FIRST: &str = "finish or stop the current turn first";
 
-fn provider_statuses() -> Vec<(ProviderKind, CredentialStatus)> {
+fn provider_statuses() -> Vec<(ProviderId, CredentialStatus)> {
     vec![
-        (ProviderKind::OpenAi, CredentialStatus::Available),
+        (ProviderKind::OpenAi.into(), CredentialStatus::Available),
         (
-            ProviderKind::OpenRouter,
+            ProviderKind::OpenRouter.into(),
             CredentialStatus::Missing {
                 hint: "set OPENROUTER_API_KEY".into(),
             },
@@ -530,12 +530,12 @@ async fn idle_provider_command_lists_providers_with_hints_and_the_current_one() 
     let result = answer(id).await;
     let entries = vec![
         ProviderStatus {
-            kind: ProviderKind::OpenAi,
+            kind: ProviderKind::OpenAi.into(),
             status: CredentialStatus::Available,
             current: true,
         },
         ProviderStatus {
-            kind: ProviderKind::OpenRouter,
+            kind: ProviderKind::OpenRouter.into(),
             status: CredentialStatus::Missing {
                 hint: "set OPENROUTER_API_KEY".into(),
             },

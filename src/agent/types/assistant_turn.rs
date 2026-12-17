@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::Text;
 use super::tool_item::ToolItem;
 use super::{ItemId, TurnId};
-use crate::config::ProviderKind;
+use crate::config::{ProviderId, ProviderKind};
 
 /// An assistant turn's lifecycle state, replacing a `status: TurnStatus`
 /// field plus an independently-optional `ended_at: Option<DateTime<Utc>>`
@@ -323,9 +323,9 @@ pub struct ReasoningItem {
     pub(super) summary: Text,
     pub(super) content: Vec<String>,
     pub(super) encrypted_content: Option<String>,
-    /// The provider that produced this item; `None` for one saved before items were tagged.
+    /// The Provider Profile that produced this item; `None` for one saved before items were tagged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) provider: Option<ProviderKind>,
+    pub(super) provider: Option<ProviderId>,
     pub(super) status: ReasoningItemStatus,
     pub(super) started_at: Option<SystemTime>,
     pub(super) ended_at: Option<SystemTime>,
@@ -338,7 +338,7 @@ impl ReasoningItem {
         self
     }
 
-    pub(crate) fn with_provider(mut self, provider: ProviderKind) -> Self {
+    pub(crate) fn with_provider(mut self, provider: ProviderId) -> Self {
         self.provider = Some(provider);
         self
     }
@@ -396,8 +396,17 @@ impl ReasoningItem {
         self.encrypted_content.as_deref()
     }
 
+    /// The Provider Profile this item is tagged with.
+    pub(crate) fn provider_profile(&self) -> Option<&ProviderId> {
+        self.provider.as_ref()
+    }
+
+    /// The built-in provider this item is tagged with; `None` when it is untagged or names a
+    /// Provider Profile this build does not know.
     pub fn provider(&self) -> Option<ProviderKind> {
         self.provider
+            .as_ref()
+            .and_then(|id| ProviderKind::parse(id.as_str()).ok())
     }
 
     pub fn status(&self) -> ReasoningItemStatus {

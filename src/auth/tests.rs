@@ -821,15 +821,18 @@ fn only_a_missing_credential_blocks_a_provider() {
         hint: "no key".into(),
     };
     for kind in [ProviderKind::OpenAi, ProviderKind::OpenRouter] {
-        assert_eq!(available.readiness(kind), Readiness::Ready);
-        assert_eq!(missing.readiness(kind), Readiness::Blocked("no key"));
+        assert_eq!(available.readiness(kind.as_str()), Readiness::Ready);
+        assert_eq!(
+            missing.readiness(kind.as_str()),
+            Readiness::Blocked("no key")
+        );
     }
     assert_eq!(
-        available.readiness(ProviderKind::ClaudeAgent),
+        available.readiness(ProviderKind::ClaudeAgent.as_str()),
         Readiness::Unchecked("Claude Code found")
     );
     assert_eq!(
-        missing.readiness(ProviderKind::ClaudeAgent),
+        missing.readiness(ProviderKind::ClaudeAgent.as_str()),
         Readiness::Unchecked("no key")
     );
 }

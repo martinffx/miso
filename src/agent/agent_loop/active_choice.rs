@@ -11,7 +11,7 @@ use crate::agent::protocol::{Action, AgentError, Builtin, Command, Outcome, Prov
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::auth::CredentialStatus;
-use crate::config::{ConfigState, ModelId, ProviderKind, Setting};
+use crate::config::{ConfigState, ModelId, ProviderId, Setting};
 use crate::prompt::{PromptMode, PromptModeRegistry};
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
@@ -20,22 +20,22 @@ use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-/// How the root swaps providers at runtime: builds the provider for a kind, and
-/// reports each kind's local Credential status. Closures follow the seam of
+/// How the root swaps providers at runtime: builds the provider for a provider name, and
+/// reports each Provider Profile's local Credential status. Closures follow the seam of
 /// `SubagentCoordinator::start_with`; `None` in the loop means "unavailable".
 pub(crate) struct ProviderSwitch<P> {
-    resolve: Box<dyn Fn(ProviderKind) -> ProviderFuture<P> + Send + Sync>,
+    resolve: Box<dyn Fn(ProviderId) -> ProviderFuture<P> + Send + Sync>,
     statuses: Box<ProviderStatuses>,
 }
 
-type ProviderStatuses = dyn Fn() -> Vec<(ProviderKind, CredentialStatus)> + Send + Sync;
+type ProviderStatuses = dyn Fn() -> Vec<(ProviderId, CredentialStatus)> + Send + Sync;
 
 type ProviderFuture<P> = Pin<Box<dyn std::future::Future<Output = Result<P, AgentError>> + Send>>;
 
 impl<P> ProviderSwitch<P> {
     pub(crate) fn new(
-        resolve: impl Fn(ProviderKind) -> ProviderFuture<P> + Send + Sync + 'static,
-        statuses: impl Fn() -> Vec<(ProviderKind, CredentialStatus)> + Send + Sync + 'static,
+        resolve: impl Fn(ProviderId) -> ProviderFuture<P> + Send + Sync + 'static,
+        statuses: impl Fn() -> Vec<(ProviderId, CredentialStatus)> + Send + Sync + 'static,
     ) -> Self {
         Self {
             resolve: Box::new(resolve),
@@ -61,11 +61,14 @@ impl ProviderSwitch<Arc<ActiveProvider>> {
     pub(crate) fn from_pool(providers: ProviderPool, _auth_path: PathBuf) -> Self {
         let statuses = providers.clone();
         Self::new(
-            move |kind| {
+            move |provider| {
                 let providers = providers.clone();
-                Box::pin(
-                    async move { providers.get(kind.as_str()).await.map_err(AgentError::from) },
-                )
+                Box::pin(async move {
+                    providers
+                        .get(provider.as_str())
+                        .await
+                        .map_err(AgentError::from)
+                })
             },
             move || statuses.statuses(),
         )
@@ -159,15 +162,19 @@ impl<P> ActiveChoice<P> {
 
     /// The providers with their credential status, `current` marked; `None` when provider
     /// switching is unavailable.
-    pub(super) fn provider_statuses(&self, current: ProviderKind) -> Option<Vec<ProviderStatus>> {
+    pub(super) fn provider_statuses(
+        &self,
+        current: impl Into<ProviderId>,
+    ) -> Option<Vec<ProviderStatus>> {
         let switch = self.switch.as_ref()?;
+        let current = current.into();
         Some(
             (switch.statuses)()
                 .into_iter()
                 .map(|(kind, status)| ProviderStatus {
+                    current: kind == current,
                     kind,
                     status,
-                    current: kind == current,
                 })
                 .collect(),
         )
@@ -176,7 +183,7 @@ impl<P> ActiveChoice<P> {
     /// Answers `/provider`: the providers for the picker when idle, otherwise why not.
     pub(super) fn choose_provider(
         &self,
-        current: ProviderKind,
+        current: impl Into<ProviderId>,
         activity: TurnActivity,
     ) -> Result<Vec<ProviderStatus>, Rejection> {
         match (self.provider_statuses(current), activity) {
@@ -300,7 +307,7 @@ impl<P> ActiveChoice<P> {
             refuse(live, Rejection::ProviderUnavailable);
             return Change::Unchanged;
         };
-        let mut resolving = (switch.resolve)(kind);
+        let mut resolving = (switch.resolve)(kind.into());
         let resolved = loop {
             tokio::select! {
                 biased;

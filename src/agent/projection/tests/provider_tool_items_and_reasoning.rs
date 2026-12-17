@@ -72,7 +72,7 @@ fn provider_tool_items_project_native_call_and_output_in_item_order() {
     );
 }
 
-fn tagged_reasoning_item(summary: &str, provider: Option<ProviderKind>) -> Item {
+fn tagged_reasoning_item(summary: &str, provider: Option<ProviderId>) -> Item {
     let item = ReasoningItem::new(summary, ReasoningItemStatus::Completed)
         .with_encrypted_content(Some("encrypted"));
     Item::Reasoning(match provider {
@@ -86,8 +86,8 @@ fn reasoning_replays_only_to_the_provider_that_produced_it() {
     let mut session = Session::with_turns_for_test(vec![assistant_turn(
         TurnStatus::Finalized,
         vec![
-            tagged_reasoning_item("openai", Some(ProviderKind::OpenAi)),
-            tagged_reasoning_item("openrouter", Some(ProviderKind::OpenRouter)),
+            tagged_reasoning_item("openai", Some("openai".parse().unwrap())),
+            tagged_reasoning_item("openrouter", Some("openrouter".parse().unwrap())),
             tagged_reasoning_item("untagged", None),
         ],
     )]);

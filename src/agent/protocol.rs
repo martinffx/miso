@@ -243,7 +243,7 @@ pub enum Decision {
 /// and Config Panel; the UI never sees `crate::provider`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderStatus {
-    pub kind: crate::config::ProviderKind,
+    pub kind: crate::config::ProviderId,
     pub status: crate::auth::CredentialStatus,
     /// The provider the active Model ID names.
     pub current: bool,
@@ -476,7 +476,7 @@ mod wire_tests {
 
     fn status() -> ProviderStatus {
         ProviderStatus {
-            kind: ProviderKind::OpenRouter,
+            kind: ProviderKind::OpenRouter.into(),
             status: crate::auth::CredentialStatus::Missing {
                 hint: "set a key".into(),
             },
@@ -516,9 +516,22 @@ mod wire_tests {
     fn provider_status_round_trips() {
         round_trip(status());
         round_trip(ProviderStatus {
-            kind: ProviderKind::Cloudflare,
+            kind: ProviderKind::Cloudflare.into(),
             ..status()
         });
+    }
+
+    #[test]
+    fn a_provider_status_with_any_provider_name_round_trips() {
+        for kind in ["acme", "gateway.example", "openai_oauth"] {
+            let status: ProviderStatus = serde_json::from_value(serde_json::json!({
+                "kind": kind,
+                "status": "Available",
+                "current": true,
+            }))
+            .expect("any Provider Profile name must deserialize");
+            round_trip(status);
+        }
     }
 
     #[test]

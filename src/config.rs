@@ -16,7 +16,9 @@ mod spinner_verbs;
 mod trust;
 pub use cloudflare::CloudflareConfig;
 pub use edit::save;
-pub use providers::{CredentialHeader, Endpoint, ProviderDefinition};
+pub use providers::{
+    CredentialHeader, Endpoint, ProviderDefinition, ProviderId, ProviderIdError, ProviderTable,
+};
 pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
 pub use spinner_verbs::SpinnerVerbs;

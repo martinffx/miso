@@ -1,6 +1,8 @@
 use crate::agent::projection::PromptProjection;
 use crate::auth::{CredentialStatus, Readiness, ResolvedAuth, SecretValue, credential_status};
-use crate::config::{Config, CredentialHeader, Endpoint, ProviderDefinition, ProviderKind};
+use crate::config::{
+    Config, CredentialHeader, Endpoint, ProviderDefinition, ProviderId, ProviderKind,
+};
 use crate::provider::chat_client::ChatClient;
 use crate::provider::claude_agent::ClaudeAgentProvider;
 use crate::provider::cloudflare::CloudflareProvider;
@@ -92,7 +94,7 @@ type ProviderCell = Arc<OnceCell<Arc<ActiveProvider>>>;
 /// cached and can be retried on the next call.
 #[derive(Clone, Debug)]
 pub struct ProviderPool {
-    providers: Arc<Mutex<HashMap<String, ProviderCell>>>,
+    providers: Arc<Mutex<HashMap<ProviderId, ProviderCell>>>,
     auth_path: PathBuf,
     /// The startup Config: `[cloudflare]` and other provider sections reach every build; a
     /// change to them takes effect after a restart.
@@ -106,14 +108,13 @@ impl ProviderPool {
         auth_path: PathBuf,
         config: &Config,
     ) -> Self {
+        let provider =
+            ProviderId::new(provider).expect("a seeded provider name is a valid ProviderId");
         let cell = OnceCell::new();
         // `set` cannot fail on a freshly constructed cell.
         let _ = cell.set(root);
         Self {
-            providers: Arc::new(Mutex::new(HashMap::from([(
-                provider.to_string(),
-                Arc::new(cell),
-            )]))),
+            providers: Arc::new(Mutex::new(HashMap::from([(provider, Arc::new(cell))]))),
             auth_path,
             config: Arc::new(config.clone()),
         }
@@ -136,33 +137,41 @@ impl ProviderPool {
 
     /// Resolve credentials only for an uncached provider, without a fallback.
     pub async fn get(&self, provider: &str) -> Result<Arc<ActiveProvider>, ProviderError> {
-        self.get_with(provider, || async {
-            let kind = crate::config::ProviderKind::parse(provider)
-                .map_err(|err| ProviderError::Configuration(err.to_string()))?;
-            // Only the provider matters in this pairing; the model is a placeholder.
-            let config = Config {
-                model: crate::config::ModelId::from_legacy(kind, Config::default().model.model()),
-                ..(*self.config).clone()
-            };
-            let store = crate::auth::load_auth_store(&self.auth_path).map_err(|err| {
-                tracing::warn!(provider = %provider, error = %err, "failed to load auth store");
-                ProviderError::Credential(format!(
-                    "credentials unavailable for provider {provider}"
-                ))
-            })?;
-            let auth = crate::auth::resolve_credentials_for_startup(
-                &config,
-                &store,
-                &self.auth_path,
-            )
-            .await
-            .map_err(|err| {
-                tracing::warn!(provider = %provider, error = %err, "credential resolution failed");
-                ProviderError::Credential(format!(
-                    "credentials unavailable for provider {provider}"
-                ))
-            })?;
-            build_provider(&config, &auth, &self.auth_path)
+        let provider = ProviderId::new(provider)
+            .map_err(|err| ProviderError::Configuration(err.to_string()))?;
+        self.get_with(&provider, || {
+            let provider = provider.clone();
+            async move {
+                let kind = crate::config::ProviderKind::parse(provider.as_str())
+                    .map_err(|err| ProviderError::Configuration(err.to_string()))?;
+                // Only the provider matters in this pairing; the model is a placeholder.
+                let config = Config {
+                    model: crate::config::ModelId::from_legacy(
+                        kind,
+                        Config::default().model.model(),
+                    ),
+                    ..(*self.config).clone()
+                };
+                let store = crate::auth::load_auth_store(&self.auth_path).map_err(|err| {
+                    tracing::warn!(provider = %provider, error = %err, "failed to load auth store");
+                    ProviderError::Credential(format!(
+                        "credentials unavailable for provider {provider}"
+                    ))
+                })?;
+                let auth = crate::auth::resolve_credentials_for_startup(
+                    &config,
+                    &store,
+                    &self.auth_path,
+                )
+                .await
+                .map_err(|err| {
+                    tracing::warn!(provider = %provider, error = %err, "credential resolution failed");
+                    ProviderError::Credential(format!(
+                        "credentials unavailable for provider {provider}"
+                    ))
+                })?;
+                build_provider(&config, &auth, &self.auth_path)
+            }
         })
         .await
     }
@@ -180,7 +189,7 @@ impl ProviderPool {
                     .map_err(|err| ProviderError::Credential(err.to_string()))?;
                 let status =
                     crate::auth::credential_status(kind, &store, |name| std::env::var(name).ok());
-                let problem = match status.readiness(kind) {
+                let problem = match status.readiness(kind.as_str()) {
                     Readiness::Blocked(hint) => format!("{kind} has no credential: {hint}"),
                     Readiness::Ready | Readiness::Unchecked(_) => format!(
                         "the {kind} credential could not be used; run 'miso auth {kind}' to sign in again"
@@ -194,15 +203,15 @@ impl ProviderPool {
         }
     }
 
-    /// Each provider kind's local Credential status from the auth store and the environment.
-    pub fn statuses(&self) -> Vec<(ProviderKind, CredentialStatus)> {
+    /// Each Provider Profile's local Credential status from the auth store and the environment.
+    pub fn statuses(&self) -> Vec<(ProviderId, CredentialStatus)> {
         self.statuses_with(|name| std::env::var(name).ok())
     }
 
     fn statuses_with(
         &self,
         mut get_env: impl FnMut(&str) -> Option<String>,
-    ) -> Vec<(ProviderKind, CredentialStatus)> {
+    ) -> Vec<(ProviderId, CredentialStatus)> {
         let store = match crate::auth::load_auth_store(&self.auth_path) {
             Ok(store) => store,
             Err(err) => {
@@ -214,7 +223,7 @@ impl ProviderPool {
             .iter()
             .map(|&kind| {
                 let status = credential_status(kind, &store, &mut get_env);
-                (kind, self.with_config_hint(kind, status))
+                (kind.into(), self.with_config_hint(kind, status))
             })
             .collect()
     }
@@ -236,7 +245,7 @@ impl ProviderPool {
 
     async fn get_with<F, Fut>(
         &self,
-        provider: &str,
+        provider: &ProviderId,
         build: F,
     ) -> Result<Arc<ActiveProvider>, ProviderError>
     where
@@ -249,7 +258,7 @@ impl ProviderPool {
         let cell = {
             let mut providers = self.providers.lock().await;
             providers
-                .entry(provider.to_string())
+                .entry(provider.clone())
                 .or_insert_with(|| Arc::new(OnceCell::new()))
                 .clone()
         };

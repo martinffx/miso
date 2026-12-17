@@ -9,6 +9,10 @@ use std::sync::Arc;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+fn provider_id(name: &str) -> ProviderId {
+    name.parse().unwrap()
+}
+
 #[tokio::test]
 async fn pool_shares_seeded_provider_and_lazily_resolves_alternates() {
     let config = Config::default();
@@ -35,14 +39,15 @@ async fn pool_shares_seeded_provider_and_lazily_resolves_alternates() {
         &Config::default(),
     );
     let reused = pool
-        .get_with(crate::config::OPENAI_API_KEY_PROVIDER, || async {
-            panic!("seeded providers must not resolve credentials again")
-        })
+        .get_with(
+            &provider_id(crate::config::OPENAI_API_KEY_PROVIDER),
+            || async { panic!("seeded providers must not resolve credentials again") },
+        )
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&root, &reused));
     let failure = pool
-        .get_with(crate::config::OPENROUTER_PROVIDER, || async {
+        .get_with(&provider_id(crate::config::OPENROUTER_PROVIDER), || async {
             Err(ProviderError::Credential(
                 "missing alternate credentials".into(),
             ))
@@ -51,7 +56,7 @@ async fn pool_shares_seeded_provider_and_lazily_resolves_alternates() {
         .unwrap_err();
     assert_eq!(failure.to_string(), "missing alternate credentials");
     let alternate = pool
-        .get_with(crate::config::OPENROUTER_PROVIDER, || async {
+        .get_with(&provider_id(crate::config::OPENROUTER_PROVIDER), || async {
             build_provider(
                 &Config {
                     model: crate::config::ModelId::from_legacy(
@@ -72,7 +77,7 @@ async fn pool_shares_seeded_provider_and_lazily_resolves_alternates() {
     assert!(Arc::ptr_eq(
         &alternate,
         &pool
-            .get_with(crate::config::OPENROUTER_PROVIDER, || async {
+            .get_with(&provider_id(crate::config::OPENROUTER_PROVIDER), || async {
                 panic!("cached alternate must not resolve again")
             })
             .await
@@ -153,7 +158,7 @@ async fn pool_does_not_cache_invalid_alternate_credentials() {
     );
     for _ in 0..2 {
         let result = pool
-            .get_with(crate::config::OPENROUTER_PROVIDER, || async {
+            .get_with(&provider_id(crate::config::OPENROUTER_PROVIDER), || async {
                 build_provider(
                     &Config {
                         model: crate::config::ModelId::from_legacy(
@@ -192,7 +197,7 @@ async fn one_slow_build_does_not_block_a_different_providers_lookup() {
     let slow_release = release.clone();
     let slow = tokio::spawn(async move {
         slow_pool
-            .get_with("slow", || async move {
+            .get_with(&provider_id("slow"), || async move {
                 slow_entered.notify_one();
                 slow_release.notified().await;
                 build_provider(
@@ -221,7 +226,7 @@ async fn one_slow_build_does_not_block_a_different_providers_lookup() {
     // slow one still in flight.
     let fast = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        pool.get_with("fast", || async {
+        pool.get_with(&provider_id("fast"), || async {
             build_provider(
                 &Config {
                     model: crate::config::ModelId::from_legacy(
@@ -432,15 +437,15 @@ fn statuses_report_available_when_a_credential_is_present() {
     assert_eq!(
         statuses,
         vec![
-            (ProviderKind::OpenAi, CredentialStatus::Available),
-            (ProviderKind::OpenRouter, CredentialStatus::Available),
+            (provider_id("openai"), CredentialStatus::Available),
+            (provider_id("openrouter"), CredentialStatus::Available),
             (
-                ProviderKind::ClaudeAgent,
+                provider_id("claude-agent"),
                 CredentialStatus::Missing {
                     hint: CLAUDE_HINT.to_string()
                 }
             ),
-            (ProviderKind::Cloudflare, CredentialStatus::Available),
+            (provider_id("cloudflare"), CredentialStatus::Available),
         ]
     );
 }
@@ -456,27 +461,27 @@ fn statuses_report_todays_hints_when_credentials_are_absent() {
         statuses,
         vec![
             (
-                ProviderKind::OpenAi,
+                provider_id("openai"),
                 CredentialStatus::Missing {
                     hint: "OpenAI credentials not found; run 'miso auth openai' or set OPENAI_API_KEY"
                         .to_string()
                 }
             ),
             (
-                ProviderKind::OpenRouter,
+                provider_id("openrouter"),
                 CredentialStatus::Missing {
                     hint: "OpenRouter credentials not found; run 'miso auth openrouter' or set OPENROUTER_API_KEY"
                         .to_string()
                 }
             ),
             (
-                ProviderKind::ClaudeAgent,
+                provider_id("claude-agent"),
                 CredentialStatus::Missing {
                     hint: CLAUDE_HINT.to_string()
                 }
             ),
             (
-                ProviderKind::Cloudflare,
+                provider_id("cloudflare"),
                 CredentialStatus::Missing {
                     hint: format!("{CF_TOKEN_HINT}; {CF_URL_HINT}")
                 }
@@ -496,7 +501,7 @@ fn cloudflare_status_reports_only_the_missing_token_when_the_url_is_configured()
     assert_eq!(
         statuses.last().unwrap(),
         &(
-            ProviderKind::Cloudflare,
+            provider_id("cloudflare"),
             CredentialStatus::Missing {
                 hint: CF_TOKEN_HINT.to_string()
             }
@@ -515,7 +520,7 @@ fn cloudflare_status_reports_only_the_missing_url_when_the_token_is_present() {
     assert_eq!(
         statuses.last().unwrap(),
         &(
-            ProviderKind::Cloudflare,
+            provider_id("cloudflare"),
             CredentialStatus::Missing {
                 hint: CF_URL_HINT.to_string()
             }

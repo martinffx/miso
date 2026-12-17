@@ -326,7 +326,7 @@ async fn a_provider_switch_ends_the_session_for_the_provider_it_leaves() {
                 Box::pin(async move { Ok(provider) })
             }
         },
-        || vec![(ProviderKind::OpenRouter, CredentialStatus::Available)],
+        || vec![(ProviderKind::OpenRouter.into(), CredentialStatus::Available)],
     );
     let initial = Recorder {
         name: "initial",
@@ -466,7 +466,7 @@ async fn a_provider_switch_leaves_no_stream_open_when_the_session_ends_for_the_o
                 Box::pin(async move { Ok(provider) })
             }
         },
-        || vec![(ProviderKind::OpenRouter, CredentialStatus::Available)],
+        || vec![(ProviderKind::OpenRouter.into(), CredentialStatus::Available)],
     );
     let provider = Parked {
         events: text_then_done(),
