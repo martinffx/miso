@@ -383,7 +383,7 @@ impl Session {
 
     /// Removes exactly `rule`; the value is whether it was stored. Refused on a Delegated
     /// Session.
-    pub fn remove_mcp_rule(&self, rule: &McpRule) -> Result<Decided<bool>, ApplyError> {
+    pub(crate) fn remove_mcp_rule(&self, rule: &McpRule) -> Result<Decided<bool>, ApplyError> {
         let SessionKind::Root { mcp, .. } = &self.kind else {
             return Err(ApplyError::NotRoot);
         };

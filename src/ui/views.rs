@@ -27,7 +27,7 @@ pub(crate) use mode_line::ModeLineProps;
 #[cfg(test)]
 pub(crate) use permissions::lines as permissions_lines;
 pub(crate) use permissions::{
-    PermissionsData, PermissionsProps, PermissionsSources, PermissionsView,
+    PermissionsData, PermissionsProps, PermissionsSources, PermissionsView, SessionRules,
 };
 pub(crate) use projection::Verbosity;
 pub(crate) use status_bar::StatusBarProps;

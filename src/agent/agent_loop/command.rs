@@ -155,6 +155,9 @@ pub(super) async fn dispatch_command<P: Provider>(
         Action::RemoveSessionShellRule(rule) => {
             apply_session_rule_change(env.rules.as_ref(), live, SessionRuleChange::Remove(rule));
         }
+        Action::RemoveSessionMcpRule(rule) => {
+            apply_session_rule_change(env.rules.as_ref(), live, SessionRuleChange::RemoveMcp(rule));
+        }
         Action::SetYolo(on) => {
             apply_session_rule_change(env.rules.as_ref(), live, SessionRuleChange::Yolo(on));
         }

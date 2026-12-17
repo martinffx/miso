@@ -85,6 +85,7 @@ fn outcome_bearing(action: &Action) -> bool {
         | Action::SetAutoApproval(_)
         | Action::AddSessionShellRules(_)
         | Action::RemoveSessionShellRule(_)
+        | Action::RemoveSessionMcpRule(_)
         | Action::SetYolo(_)
         | Action::AcknowledgeRestoration { .. } => false,
     }

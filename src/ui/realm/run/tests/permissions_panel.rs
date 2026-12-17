@@ -278,6 +278,7 @@ fn harness_with_startup_rules() -> UiHarness {
             opts.selection_metadata.permissions = PermissionsOverview {
                 defaults: vec![permission_rule("ls *"), permission_rule("pwd")],
                 config: vec![permission_rule("cargo test *")],
+                config_mcp: Vec::new(),
                 config_path: std::path::PathBuf::from("/home/u/.config/miso/miso.toml"),
                 read_roots: vec![std::path::PathBuf::from("/home/u/code/other-repo")],
             };
@@ -312,6 +313,50 @@ fn permissions_command_opens_the_panel_with_startup_sources() {
     assert!(
         harness.commands().is_empty(),
         "opening the panel sends nothing beyond the submission"
+    );
+}
+
+#[test]
+fn the_panel_lists_session_and_config_mcp_rules_and_removing_one_sends_its_action() {
+    use crate::agent::mcp_permissions::McpRule;
+    let fake = FakeClock::new();
+    let mut harness = UiHarness::build_with(
+        FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        },
+        fake.clock(),
+        |mut opts| {
+            opts.selection_metadata.permissions =
+                PermissionsOverview::default().with_config_mcp(&["docs/search".to_owned()]);
+            opts
+        },
+    );
+    harness.fake_clock = Some(fake);
+    let mut session = Session::default();
+    let session_rule = McpRule::try_from("github/get_issue".to_owned()).unwrap();
+    apply_decider(&mut session, |s| {
+        s.add_mcp_rules(std::slice::from_ref(&session_rule))
+    })
+    .unwrap();
+    harness.root(session);
+    harness.open_permissions();
+
+    let frame = harness.frame();
+    for shown in [
+        "Session MCP rules (editable)",
+        "github/get_issue",
+        "Config MCP rules (read-only",
+        "docs/search",
+    ] {
+        assert!(frame.contains(shown), "{shown} missing from\n{frame}");
+    }
+
+    harness.key(tuirealm::event::Key::Char('d'));
+
+    assert_eq!(
+        harness.commands(),
+        vec![Action::RemoveSessionMcpRule(session_rule)]
     );
 }
 
