@@ -18,7 +18,7 @@ async fn held_messages_that_name_no_file_open_one_assignment_as_plain_text() {
     assert_eq!(rig.handle.deliver(id, one.clone()).await, Delivery::Held);
     assert_eq!(rig.handle.deliver(id, two.clone()).await, Delivery::Held);
     rig.handle.confirm(id, Confirmation::Imported);
-    let (first, second) = (rig.settled(id, &one).await, rig.settled(id, &two).await);
+    let (first, second) = (rig.settled(&one).await, rig.settled(&two).await);
     let ended = rig.finished().await;
 
     assert_eq!((first, second), (Ok(()), Ok(())));

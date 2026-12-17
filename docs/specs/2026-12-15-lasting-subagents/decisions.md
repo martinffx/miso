@@ -132,6 +132,7 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Why:** It was built and its tests pass, but in PR 2 only tests would call the plain `deliver` path, so `make lint`
   fails on dead code. Putting handed-back messages first, alone, only moves the wrong order to another rare case; all of
   them reach the Subagent in one User Turn either way.
+- **Update:** Done with T11, in PR 3, as described.
 - **Source:** Finish follow-up pass (PR 2)
 
 ## `delivery.rs`: a failed write of main's log lets an Assignment start before main has the previous result

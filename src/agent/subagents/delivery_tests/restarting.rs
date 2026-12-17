@@ -7,7 +7,7 @@ use tokio::task::JoinHandle;
 
 /// A coordinator whose second provider, the first restart's, is handed over only once the sender
 /// fires. The receiver says the restart has reached it.
-fn rig_holding_the_restart(
+pub(super) fn rig_holding_the_restart(
     calls: Vec<Call>,
 ) -> (Rig, mpsc::UnboundedReceiver<()>, oneshot::Sender<()>) {
     let (entered_tx, entered) = mpsc::unbounded_channel();
@@ -28,7 +28,7 @@ fn rig_holding_the_restart(
 
 /// Delivers `message` to idle Subagent `id` on a task, and returns once its restart waits for its
 /// provider.
-async fn restarting(
+pub(super) async fn restarting(
     rig: &Rig,
     id: Uuid,
     message: Message,
@@ -41,7 +41,7 @@ async fn restarting(
 }
 
 /// A Subagent whose first Assignment main has confirmed.
-async fn idle(rig: &mut Rig) -> Uuid {
+pub(super) async fn idle(rig: &mut Rig) -> Uuid {
     let id = rig.spawn().await;
     rig.finished().await;
     rig.handle.confirm(id, Confirmation::Imported);
@@ -103,10 +103,7 @@ async fn a_message_held_behind_a_restart_that_opens_nothing_is_refused() {
 
     rig.handle.stop(id).await.unwrap();
 
-    assert_eq!(
-        rig.settled(id, &behind).await,
-        Err(Rejection::ChildNotWaiting)
-    );
+    assert_eq!(rig.settled(&behind).await, Err(Rejection::ChildNotWaiting));
 }
 
 #[tokio::test]
@@ -122,10 +119,7 @@ async fn a_message_whose_caller_is_gone_before_the_restart_opens_is_not_delivere
     let _ = first.await;
     hold.send(()).unwrap();
 
-    assert_eq!(
-        rig.settled(id, &behind).await,
-        Err(Rejection::ChildNotWaiting)
-    );
+    assert_eq!(rig.settled(&behind).await, Err(Rejection::ChildNotWaiting));
     starts_assignment_one(&mut rig, id).await;
 }
 
@@ -173,7 +167,7 @@ async fn a_message_held_while_a_restart_starts_opens_the_next_assignment_once() 
     let started = tokio::time::timeout(WAIT, starting).await.unwrap().unwrap();
     rig.finished().await;
     rig.handle.confirm(id, Confirmation::Imported);
-    let settled = rig.settled(id, &second).await;
+    let settled = rig.settled(&second).await;
     let ended = rig.finished().await;
 
     assert_eq!((held, started), (Delivery::Held, Delivery::Started));
@@ -332,7 +326,7 @@ async fn a_restart_that_panics_refuses_the_held_message_and_frees_the_slot() {
     assert_eq!(rig.handle.deliver(id, held.clone()).await, Delivery::Held);
 
     rig.handle.confirm(id, Confirmation::Imported);
-    let settled = rig.settled(id, &held).await;
+    let settled = rig.settled(&held).await;
     let ended = rig
         .event(|event| match event {
             ChildEvent::Finished { result, .. } => Some(result),

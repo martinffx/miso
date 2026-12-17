@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 use super::ChildFlushers;
-use super::delivery::{Awaiting, End, Restart};
+use super::delivery::{End, HeldMessages, Restart};
 use super::{ChildEvent, ChildHandoff, CoordinatorConfig, Reply, SpawnReceipt};
 use crate::agent::agent_loop::{accept_message, queue_message};
 use crate::agent::definitions::AgentCatalog;
@@ -121,13 +121,12 @@ where
         id,
         settled,
         messages,
-        awaiting,
         mut settings,
         mut commands,
         handoff,
     } = restart;
-    let unchanged = |awaiting: Awaiting, settled, reason| {
-        awaiting.settle(Err(reason));
+    let unchanged = |messages: HeldMessages, settled, reason| {
+        messages.settle(Err(reason));
         End::Unchanged(settled)
     };
     let (store, parent) = (
@@ -140,14 +139,14 @@ where
         Ok(Ok(live)) => live,
         Ok(Err(error)) => {
             return unchanged(
-                awaiting,
+                messages,
                 settled,
                 Rejection::DeliveryFailed(error.to_string()),
             );
         }
         Err(error) => {
             return unchanged(
-                awaiting,
+                messages,
                 settled,
                 Rejection::DeliveryFailed(error.to_string()),
             );
@@ -170,7 +169,7 @@ where
         result = (wiring.resolve)(settings.call_settings.model.provider().to_string()) => Some(result),
     };
     let provider = match provider {
-        Some(Ok(provider)) if !awaiting.is_abandoned() => provider,
+        Some(Ok(provider)) if !messages.is_abandoned() => provider,
         other => {
             let reason = match other {
                 Some(Err(error)) => Rejection::DeliveryFailed(error.to_string()),
@@ -179,21 +178,22 @@ where
                 }
             };
             live.close().await;
-            return unchanged(awaiting, settled, reason);
+            return unchanged(messages, settled, reason);
         }
     };
     let catalog = Some(&*wiring.config.catalog);
-    let Some((first, later)) = messages.split_first() else {
+    let queued: Vec<&Message> = messages.messages().collect();
+    let Some((first, later)) = queued.split_first() else {
         live.close().await;
         return unchanged(
-            awaiting,
+            messages,
             settled,
             Rejection::DeliveryFailed("there is no message to start on".into()),
         );
     };
     if let Err(error) = open_assignment(&mut live, first, catalog) {
         live.close().await;
-        return unchanged(awaiting, settled, Rejection::DeliveryFailed(error));
+        return unchanged(messages, settled, Rejection::DeliveryFailed(error));
     }
     let feed = wiring.register(&live);
     // Each further message is a request of its own, so a crash between two leaves the first
@@ -203,11 +203,11 @@ where
         .try_for_each(|message| accept_message(&mut live, message, catalog).map(drop));
     if let Err(error) = later {
         live.close().await;
-        awaiting.settle(Ok(()));
+        messages.settle(Ok(()));
         return End::Ended(Box::new(Err(error)));
     }
     handoff.servicing.store(true, Ordering::SeqCst);
-    awaiting.settle(Ok(()));
+    messages.settle(Ok(()));
     End::Ended(Box::new(
         run_loop(live, feed, provider, settings, commands, handoff, &wiring).await,
     ))

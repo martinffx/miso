@@ -144,8 +144,8 @@ impl Sending {
                 ))),
             };
             match sent {
-                Ok(answer) => handle.report_answer(child_id, request_id, answer).await,
-                Err(reason) => handle.report(child_id, request_id, Err(reason)),
+                Ok(answer) => handle.report_answer(request_id, answer).await,
+                Err(reason) => handle.report(request_id, Err(reason)),
             }
         });
         self.parked.insert(request_id, settling(request_id, parked));

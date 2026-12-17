@@ -14,6 +14,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::time::Duration;
 
+mod held;
 mod queueing;
 mod restarting;
 
@@ -288,17 +289,16 @@ impl Rig {
         .await
     }
 
-    /// How `message`, held for Subagent `child`, ended.
-    async fn settled(&mut self, child: Uuid, message: &Message) -> Settlement {
+    /// How `message`, held for a Subagent, ended.
+    async fn settled(&mut self, message: &Message) -> Settlement {
         let (wanted, parent) = (message.id, self.owner.delegating_session_id);
         self.event(|event| match event {
             ChildEvent::MessageSettled {
                 delegating_session_id,
-                child_session_id,
                 message_id,
                 outcome,
             } if message_id == wanted => {
-                assert_eq!((delegating_session_id, child_session_id), (parent, child));
+                assert_eq!(delegating_session_id, parent);
                 Some(outcome)
             }
             _ => None,
@@ -480,7 +480,7 @@ async fn a_failed_finish_refuses_the_held_message_and_nothing_hangs() {
 
     assert_eq!(delivery, Delivery::Held);
     assert_eq!(
-        rig.settled(id, &held).await,
+        rig.settled(&held).await,
         Err(Rejection::ChildNotWaiting),
         "main's log never took the result, so the Subagent opens nothing"
     );
@@ -500,10 +500,7 @@ async fn a_drain_refuses_held_messages_without_waiting_for_a_confirmation() {
         .expect("the drain does not wait for main's confirmation")
         .unwrap();
 
-    assert_eq!(
-        rig.settled(id, &held).await,
-        Err(Rejection::ChildNotWaiting)
-    );
+    assert_eq!(rig.settled(&held).await, Err(Rejection::ChildNotWaiting));
     assert_eq!(rig.calls_made(), 1);
 }
 
@@ -524,10 +521,7 @@ async fn a_confirmation_during_a_drain_opens_no_assignment_and_refuses_the_held_
     rig.owner.request_cancel_all().unwrap();
     rig.handle.confirm(id, Confirmation::Imported);
 
-    assert_eq!(
-        rig.settled(id, &held).await,
-        Err(Rejection::ChildNotWaiting)
-    );
+    assert_eq!(rig.settled(&held).await, Err(Rejection::ChildNotWaiting));
     tokio::time::timeout(WAIT, rig.owner.cancel_all())
         .await
         .expect("the drain does not hang")
@@ -549,7 +543,7 @@ async fn a_message_sent_as_the_loop_stops_reading_starts_the_next_assignment_onc
         tokio::join!(rig.handle.stop(id), rig.handle.deliver(id, late.clone()));
     let ended = rig.finished().await;
     rig.handle.confirm(id, Confirmation::Imported);
-    let settled = rig.settled(id, &late).await;
+    let settled = rig.settled(&late).await;
     let next = rig.finished().await;
 
     assert_eq!(stopped.unwrap(), StopStatus::Cancelling);

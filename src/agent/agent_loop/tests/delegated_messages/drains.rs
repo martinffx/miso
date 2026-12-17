@@ -2,6 +2,7 @@
 //! switches provider: no Subagent starts because of it afterwards, and the Client is answered.
 
 use super::*;
+use crate::agent::subagents::{Delivery, StopStatus};
 
 /// A root reopened with `setup`, whose only Subagent is idle with its result in main's log.
 async fn with_an_idle_child(setup: Setup) -> (Rig, Uuid) {
@@ -220,5 +221,41 @@ async fn a_message_in_flight_when_a_provider_switch_is_abandoned_is_answered() {
     reply(stopped).await;
     reply(switching).await;
     assert!(rig.recorded()[0].is_settled());
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_handed_back_message_refused_by_a_drain_leaves_its_first_recorded_state() {
+    use crate::agent::protocol::{Message, Sender};
+    let mut rig = Rig::start(Setup {
+        hold_finished: true,
+        ..Setup::default()
+    });
+    let child = rig.spawn("general").await;
+    let (id, answer) = rig.text(child, "later");
+    assert!(is_accepted(&reply(answer).await));
+    assert_eq!(rig.recorded()[0].delivery(), &MessageDelivery::Delivered);
+
+    // The Subagent stops without reading the same message again, so the coordinator holds it as
+    // one handed back, until main confirms the result: and Ctrl-C comes first.
+    let handed_back = Message {
+        id,
+        text: "later".into(),
+        from: Sender::User { skill: None },
+    };
+    let handle = rig.handle();
+    let (stopped, delivery) = tokio::join!(handle.stop(child), handle.deliver(child, handed_back));
+    assert_eq!(stopped.unwrap(), StopStatus::Cancelling);
+    assert_eq!(delivery, Delivery::Steered);
+    tokio::time::timeout(WAIT, rig.ended.notified())
+        .await
+        .expect("the Subagent is ending");
+    assert!(matches!(reply(rig.ctrl_c()).await, Reply::Accepted { .. }));
+    rig.release();
+    tokio::time::sleep(SETTLE).await;
+
+    let recorded = rig.recorded();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].delivery(), &MessageDelivery::Delivered);
     rig.finish().await;
 }

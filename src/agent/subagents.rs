@@ -22,8 +22,10 @@ use crate::provider::factory::ProviderPool;
 use crate::provider::trait_def::Provider;
 use crate::session_store::SessionStore;
 use crate::tool::{SharedAdmission, ToolRegistry};
-pub(crate) use delivery::{Confirmation, Delivery, Received, Settlement};
-use delivery::{Deliveries, End, Lookup, Restart, TaskEnd, Waiting, follow, read_settled};
+#[cfg(test)]
+pub(crate) use delivery::Delivery;
+use delivery::{Answer, Deliveries, End, Lookup, Restart, TaskEnd, follow, read_settled};
+pub(crate) use delivery::{Confirmation, Received, Settlement};
 use launch::{LaunchWiring, launch};
 pub(crate) use state::ChildHandoff;
 pub(crate) use state::HandedBack;
@@ -131,11 +133,10 @@ pub(crate) enum ChildEvent {
         delegating_session_id: Uuid,
         rules: Vec<crate::agent::shell_permissions::PermissionRule>,
     },
-    /// What became of a message that `deliver` held or steered: `Ok` once a new Assignment opened
-    /// on it, `Err` with why it never will. Main's loop hands it to the call waiting for it.
+    /// What became of a message nobody waits for in the coordinator: `Ok` once a new Assignment
+    /// opened on it, `Err` with why it never will. Main's loop settles the user's message with it.
     MessageSettled {
         delegating_session_id: Uuid,
-        child_session_id: Uuid,
         message_id: RequestId,
         outcome: Settlement,
     },
@@ -179,7 +180,7 @@ enum Request {
         close: bool,
         reply: Option<Reply<()>>,
     },
-    Deliver(Uuid, Message, oneshot::Sender<Delivery>),
+    Deliver(Uuid, Message, Answer),
     /// Main has imported and flushed the Subagent's last result, or could not.
     Confirm(Uuid, Confirmation),
     /// The launch context a restart resolves its Agent Definition against.
@@ -189,8 +190,6 @@ enum Request {
 #[derive(Clone)]
 pub(crate) struct SubagentHandle {
     tx: mpsc::UnboundedSender<Request>,
-    /// Calls waiting for a held message to settle.
-    waiting: Waiting,
     /// The root this coordinator's Child Events are for, and where `report` sends them. Weak, so
     /// a handle never keeps the receiver open.
     events: (Uuid, mpsc::WeakUnboundedSender<ChildEvent>),
@@ -296,7 +295,6 @@ impl SubagentCoordinator {
                 delegating_session_id,
                 handle: SubagentHandle {
                     tx,
-                    waiting: Waiting::default(),
                     events: (delegating_session_id, events.downgrade()),
                 },
                 task: Some(task),
@@ -496,7 +494,7 @@ async fn coordinate<P, F, Fut>(
                 let TaskEnd { id, end, handed_back } = completion.expect("child wrapper catches panics");
                 let ended = states.remove(&id);
                 feeds.remove(id);
-                deliveries.hold_all(id, handed_back);
+                deliveries.hand_back(id, handed_back);
                 match end {
                     End::Unchanged(settled) => { states.insert(id, SubagentState::Idle(settled)); }
                     End::Gone => {}
@@ -527,16 +525,16 @@ async fn coordinate<P, F, Fut>(
                         if let Some(settled) = settled { states.entry(id).or_insert(SubagentState::Idle(settled)); }
                         let _ = reply.send(states.get(&id).map(|state| stop_child(id, state)).ok_or_else(unknown));
                     }
-                    Lookup::Deliver(_, _, reply, _) if lifecycle.is_draining() => {
-                        let _ = reply.send(Delivery::Refused(Rejection::ChildNotWaiting));
+                    Lookup::Deliver(_, _, answer, _) if lifecycle.is_draining() => {
+                        answer.refuse(Rejection::ChildNotWaiting);
                     }
-                    Lookup::Deliver(id, message, reply, settled) => {
+                    Lookup::Deliver(id, message, answer, settled) => {
                         if let Some(settled) = settled { states.entry(id).or_insert(SubagentState::Idle(settled)); }
                         if !states.contains_key(&id) {
-                            let _ = reply.send(Delivery::Refused(Rejection::UnknownSession));
+                            answer.refuse(Rejection::UnknownSession);
                             continue;
                         }
-                        let step = deliveries.deliver(&mut states, &config, id, message, reply);
+                        let step = deliveries.deliver(&mut states, &config, id, message, answer);
                         follow(step, id, &config, &mut lookups, &mut restarts);
                     }
                 }
@@ -642,12 +640,12 @@ async fn coordinate<P, F, Fut>(
                     });
                     let _ = reply.send(Ok(()));
                 }
-                Some(Request::Deliver(id, message, reply)) => {
+                Some(Request::Deliver(id, message, answer)) => {
                     if lifecycle.is_draining() {
-                        let _ = reply.send(Delivery::Refused(Rejection::ChildNotWaiting));
+                        answer.refuse(Rejection::ChildNotWaiting);
                         continue;
                     }
-                    let step = deliveries.deliver(&mut states, &config, id, message, reply);
+                    let step = deliveries.deliver(&mut states, &config, id, message, answer);
                     follow(step, id, &config, &mut lookups, &mut restarts);
                 }
                 Some(Request::Confirm(id, confirmation)) => {

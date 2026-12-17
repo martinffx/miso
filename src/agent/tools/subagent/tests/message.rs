@@ -1,6 +1,5 @@
 //! The `message` action: what it answers for a running, an idle and an ending Subagent, and how
-//! it waits when the message is held. Main's loop is played by the test, which hands each
-//! settlement to the waiting call as the loop does.
+//! it waits when the message is held. The coordinator answers the waiting call itself.
 
 use super::*;
 use crate::agent::subagents::{Confirmation, Delivery};
@@ -75,27 +74,6 @@ async fn waiting_call(
     (task, runtime.cancellation)
 }
 
-/// Plays main's loop: hands the next settlement of a held message to the call waiting for it.
-async fn main_settles(f: &mut Fixture) {
-    let handle = f.owner.handle();
-    tokio::time::timeout(WAIT, async {
-        loop {
-            if let ChildEvent::MessageSettled {
-                child_session_id,
-                message_id,
-                outcome,
-                ..
-            } = f.events.recv().await.unwrap()
-            {
-                handle.message_settled(child_session_id, message_id, outcome);
-                return;
-            }
-        }
-    })
-    .await
-    .expect("the held message settles");
-}
-
 #[tokio::test]
 async fn a_message_to_a_running_subagent_is_steered_and_is_plain_text() {
     let f = fixture(true);
@@ -151,7 +129,6 @@ async fn a_held_message_that_is_refused_returns_the_reason_as_plain_text() {
     let (call, _cancel) = waiting_call(&f, id, message(id, "later")).await;
 
     f.owner.handle().confirm(id, Confirmation::Failed);
-    main_settles(&mut f).await;
 
     let result = tokio::time::timeout(WAIT, call).await.unwrap().unwrap();
     assert!(
@@ -175,9 +152,18 @@ async fn cancelling_the_call_ends_the_wait() {
         matches!(result, Err(ToolError::Cancelled { .. })),
         "{result:?}"
     );
-    // The settlement of the abandoned message has nobody to go to, and costs nothing.
-    f.owner.handle().confirm(id, Confirmation::Failed);
-    main_settles(&mut f).await;
+    // The abandoned message is dropped when the list is taken: it opens nothing, so a new one does.
+    f.owner.handle().confirm(id, Confirmation::Imported);
+    let again = Message {
+        id: Uuid::new_v4(),
+        text: "again".into(),
+        from: crate::agent::protocol::Sender::Main,
+    };
+    assert_eq!(
+        f.owner.handle().deliver(id, again).await,
+        Delivery::Started,
+        "the cancelled call's message opened no Assignment"
+    );
     f.owner.shutdown().await.unwrap();
 }
 
