@@ -200,7 +200,7 @@ async fn unix_sockets_are_blocked_except_socketpair() {
     let test = format!("test -S '{}'", daemon.display());
     assert_ne!(rig.run(&test).await.0, 0, "the daemon socket is visible");
 
-    let bound = rig.root.join("bound.sock");
+    let bound = control_dir.path().join("bound.sock");
     let bind = format!(
         "python3 -c \"import socket; s=socket.socket(socket.AF_UNIX); s.bind('{}')\"",
         bound.display()
@@ -212,6 +212,26 @@ async fn unix_sockets_are_blocked_except_socketpair() {
         a.send(b'hi'); print(b.recv(2).decode())\"";
     let (code, out, err) = rig.run(pair).await;
     assert_eq!((code, out.trim()), (0, "hi"), "{err}");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn unix_datagram_and_raw_socketpairs_are_blocked() {
+    if !enabled() {
+        return;
+    }
+    let rig = Rig::new(None, &[]);
+    for kind in ["SOCK_DGRAM", "SOCK_RAW"] {
+        let command = format!(
+            "python3 -c \"import socket; socket.socketpair(socket.AF_UNIX, socket.{kind})\""
+        );
+        let (exit, _, err) = rig.run(&command).await;
+        assert_ne!(exit, 0, "{kind} AF_UNIX socketpair was created");
+        assert!(
+            err.contains("Operation not permitted"),
+            "{kind} failed for the wrong reason: {err}"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

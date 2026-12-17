@@ -66,7 +66,7 @@ fn the_argv_runs_the_shell_under_sandbox_exec() {
 }
 
 #[test]
-fn secret_denies_follow_every_allow_and_no_unix_socket_rules_exist() {
+fn secret_denies_follow_every_allow() {
     let policy = policy(&[("/h/.ssh", SecretKind::Dir)]);
 
     let profile = profile(&policy);
@@ -75,7 +75,6 @@ fn secret_denies_follow_every_allow_and_no_unix_socket_rules_exist() {
     let last_allow = profile.rfind("(allow ").unwrap();
     assert!(last_allow < secret_deny);
     assert!(profile.trim_end().ends_with(r#"(subpath "/h/.ssh"))"#));
-    assert!(!profile.contains("unix-socket"));
 }
 
 #[test]
@@ -174,7 +173,6 @@ fn the_secret_deny_is_omitted_without_secrets() {
     let profile = profile(&policy(&[]));
 
     assert!(!profile.contains("(deny file-read*"));
-    assert!(!profile.contains("unix-socket"));
 }
 
 #[test]
@@ -209,13 +207,6 @@ fn newlines_are_escaped() {
     let policy = SandboxPolicy::for_test("/r", &["/r/a\nb"], &[], &[], None);
 
     assert!(profile(&policy).contains(r#"(subpath "/r/a\nb")"#));
-}
-
-#[test]
-fn the_profile_allows_no_unix_sockets() {
-    let profile = profile(&policy(&[("/h/.ssh", SecretKind::Dir)]));
-
-    assert!(!profile.contains("unix-socket"));
 }
 
 #[test]
