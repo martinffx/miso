@@ -15,6 +15,7 @@ use crate::file_search::FileReference;
 use crate::git_snapshot::GitSnapshot;
 use crate::project::SessionOrigin;
 use crate::prompt::ModeCatalogEntry;
+use crate::session_store::ListedSession;
 use crate::session_store::log::{LogLine, Seq};
 use crate::skills::SkillCatalog;
 use semver::Version;
@@ -91,6 +92,15 @@ pub struct GitParams {
     pub session_id: Uuid,
 }
 
+/// Asks for the stored root Sessions of one directory, or of every Project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionsParams {
+    /// The directory the Sessions were launched from, resolved as `open` resolves its own; none
+    /// asks for every Project's.
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+}
+
 /// Asks the Daemon to stop. It has no fields, and a peer's extra ones are ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShutdownParams {}
@@ -106,11 +116,12 @@ pub enum ClientCall {
     Files(FilesParams),
     Git(GitParams),
     Shutdown(ShutdownParams),
+    Sessions(SessionsParams),
 }
 
 impl ClientCall {
-    const METHODS: [&'static str; 7] = [
-        "hello", "open", "attach", "request", "files", "git", "shutdown",
+    const METHODS: [&'static str; 8] = [
+        "hello", "open", "attach", "request", "files", "git", "shutdown", "sessions",
     ];
 }
 
@@ -297,6 +308,44 @@ pub struct ChildSnapshot {
     pub live: Vec<LiveChange>,
 }
 
+/// The most characters of a title the Protocol carries. A title is the raw text of a whole first
+/// prompt, and a reader refuses a line over `MAX_LINE_BYTES` by ending the connection, so the
+/// answer to `sessions` must not grow with what the user pasted.
+const MAX_TITLE_CHARS: usize = 256;
+
+/// A stored root Session as `sessions` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionEntry {
+    pub id: Uuid,
+    pub launch_directory: PathBuf,
+    /// The first prompt's text, cut to `MAX_TITLE_CHARS` characters with a trailing `…`.
+    pub title: Option<String>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl SessionEntry {
+    /// The entry for `listed`, or `None` when its directory is not UTF-8: JSON cannot carry it,
+    /// and a line that cannot be written would end the connection.
+    pub fn from_listed(listed: ListedSession) -> Option<Self> {
+        if listed.launch_directory.to_str().is_none() {
+            tracing::warn!(id = %listed.id, "leaving out a session whose directory is not UTF-8");
+            return None;
+        }
+        let title = listed
+            .title
+            .map(|title| match title.char_indices().nth(MAX_TITLE_CHARS) {
+                Some((end, _)) => format!("{}…", &title[..end]),
+                None => title,
+            });
+        Some(Self {
+            id: listed.id,
+            launch_directory: listed.launch_directory,
+            title,
+            updated_at: listed.updated_at,
+        })
+    }
+}
+
 /// A `Session` is not `Deserialize`: its stored form is parsed, then validated, as the log does.
 fn parse_session<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Session, D::Error> {
     let raw = RawSession::deserialize(deserializer)?;
@@ -318,6 +367,8 @@ pub enum ServerResult {
     Git(Option<GitSnapshot>),
     /// The answer to `shutdown`, sent before the Daemon exits.
     Shutdown,
+    /// The answer to `sessions`: root Sessions with a turn, newest first.
+    Sessions(Vec<SessionEntry>),
 }
 
 /// What `session/update` announces about one attached Session.

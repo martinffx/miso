@@ -37,7 +37,8 @@ pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BU
 /// `SavedDefaults::projects`: an older Client cannot decode the setting, and never asks the
 /// Directory Trust question. It must also cover the `claude-agent` provider kind: an older Client
 /// cannot decode `ProviderStatus.kind` "claude-agent". It stays at `"0.1.0"` until the
-/// first release raises it.
+/// first release raises it. A new method does not raise it: an older Daemon answers
+/// `method not found`, which the caller reads as a Daemon to restart (`sessions`).
 pub const MIN_SUPPORTED: &str = "0.1.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, Writer};
@@ -46,7 +47,8 @@ pub use error::{Fault, RpcError, ServerError};
 pub use message::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, FilesParams, GitParams,
     HelloParams, HelloResult, OpenParams, OpenStart, Opened, RequestParams, SandboxBackend,
-    SandboxStatus, ServerMessage, ServerResult, ShutdownParams, Snapshot, Update,
+    SandboxStatus, ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams,
+    Snapshot, Update,
 };
 
 #[cfg(test)]
