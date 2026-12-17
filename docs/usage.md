@@ -860,7 +860,7 @@ with `MISO_MODEL`) give the same provider and model as before. The provider name
 `openai_oauth` and `openai_api_key` are accepted as aliases of `openai`.
 `openai_api_key` no longer means "API key only": a stored ChatGPT login is used
 before `OPENAI_API_KEY`. To use the key instead, run `miso auth logout openai`. A `model` that already starts with
-`openai/` is not doubled. A `model` with no recognised provider prefix and no
+`openai/` or `claude-agent/` is not doubled. A `model` with no recognised provider prefix and no
 `provider` key is a model for the default provider.
 With a legacy `provider` key in `miso.toml`, `MISO_MODEL` is read as a bare model
 for that provider.
