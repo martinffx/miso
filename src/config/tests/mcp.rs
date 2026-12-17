@@ -1,6 +1,8 @@
 use super::*;
 use crate::agent::mcp_permissions::ServerName;
-use crate::config::mcp::{McpTimeouts, McpTransport, ResolvedTransport, parse as parse_mcp};
+use crate::config::mcp::{
+    McpServer, McpTimeouts, McpTransport, ResolvedTransport, parse as parse_mcp,
+};
 use crate::project::ClientEnv;
 use std::time::Duration;
 

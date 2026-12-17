@@ -1,7 +1,7 @@
 //! Connections to a Streamable HTTP server played by a wiremock server.
 
 use crate::agent::mcp_permissions::ServerName;
-use crate::config::{McpTimeouts, ResolvedMcpServer, ResolvedTransport};
+use crate::config::{ResolvedMcpServer, ResolvedTransport};
 use crate::mcp::{
     CallFailure, CallResult, McpConnection, McpContent, McpFailure, without_library_logs,
 };
@@ -125,18 +125,18 @@ fn definition(
             (HeaderName::from_bytes(name.as_bytes()).unwrap(), value)
         })
         .collect();
-    ResolvedMcpServer {
+    let mut server = ResolvedMcpServer {
         name: ServerName::try_from("remote".to_owned()).unwrap(),
         transport: ResolvedTransport::Http {
             url: url.parse().unwrap(),
             headers,
         },
         tools: None,
-        timeouts: McpTimeouts {
-            startup: Duration::from_millis(startup_ms),
-            tool: Duration::from_millis(tool_ms),
-        },
-    }
+        timeouts: Default::default(),
+    };
+    server.timeouts.startup = Duration::from_millis(startup_ms);
+    server.timeouts.tool = Duration::from_millis(tool_ms);
+    server
 }
 
 async fn connect_to(server: &ResolvedMcpServer) -> Result<McpConnection, McpFailure> {
