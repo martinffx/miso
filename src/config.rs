@@ -8,11 +8,16 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 mod edit;
+mod mcp;
 mod sandbox;
 mod settings;
 mod spinner_verbs;
 mod trust;
 pub use edit::save;
+pub use mcp::{
+    McpConfig, McpProblem, McpServer, McpTimeouts, McpTransport, ResolvedMcpServer,
+    ResolvedTransport, Template,
+};
 pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
 pub use spinner_verbs::SpinnerVerbs;
@@ -356,6 +361,8 @@ pub struct Config {
     pub spinner_verbs: SpinnerVerbs,
     /// From the `[keybinds]` table, which `RawConfig` ignores: see `load_with_state_from_env`.
     pub keymap: crate::keymap::Keymap,
+    /// From the `[mcp]` table, which `RawConfig` ignores. Never part of Saved Defaults.
+    pub mcp: McpConfig,
 }
 
 /// The config file as written: the `provider` key is only meaningful next to a
@@ -420,6 +427,7 @@ impl TryFrom<RawConfig> for Config {
             sandbox: raw.sandbox.into_mode(),
             spinner_verbs: raw.spinner_verbs.into(),
             keymap: crate::keymap::Keymap::default(),
+            mcp: McpConfig::default(),
         })
     }
 }
@@ -439,6 +447,7 @@ impl Default for Config {
             sandbox: SandboxMode::default(),
             spinner_verbs: SpinnerVerbs::default(),
             keymap: crate::keymap::Keymap::default(),
+            mcp: McpConfig::default(),
         }
     }
 }
@@ -602,9 +611,11 @@ impl Config {
         // may be ParseError: then parse a `keybinds: Option<toml::Table>` RawConfig field in
         // TryFrom and delete parse_keybinds.
         let keymap = parse_keybinds(table.get("keybinds"))?;
+        let mcp = mcp::parse(table.get("mcp"));
         let saved = SavedDefaults::from_file(&table);
         let mut config = Self::parse_table(path, &contents, &mut table, &mut get_env)?;
         config.keymap = keymap;
+        config.mcp = mcp;
         config.apply_env_overrides_from(&mut get_env)?;
         config.validate()?;
         let env_locks = settings::env_locks(
