@@ -272,11 +272,13 @@ pub(super) async fn model(script: Script) -> MockServer {
 }
 
 /// What a registry starts on: its config, and the provider its pool is seeded with (the
-/// scripted OpenAI one when none), and optional MCP servers and rules.
+/// scripted OpenAI one when none), optional MCP servers and rules, and a change to the Saved
+/// Defaults.
 struct Launch {
     config: Config,
     seed: Option<ActiveProvider>,
     mcp: Option<McpSetup>,
+    adjust: Option<SavedAdjust>,
 }
 
 impl Launch {
@@ -285,6 +287,7 @@ impl Launch {
             config: Config::on_openai(),
             seed: None,
             mcp: None,
+            adjust: None,
         }
     }
 }
@@ -295,6 +298,9 @@ pub(super) struct McpSetup {
     pub(super) toml: &'static str,
     pub(super) rules: &'static [&'static str],
 }
+
+/// A change to a fixture's Saved Defaults, given the directory its Workspace Roots are under.
+type SavedAdjust = Box<dyn FnOnce(&std::path::Path, &mut crate::config::SavedDefaults)>;
 
 /// A registry over a temp user directory, whose model is a `Script`.
 pub(super) struct Fixture {
@@ -336,6 +342,29 @@ impl Fixture {
             None,
             Launch {
                 mcp: Some(mcp),
+                ..Launch::on_openai()
+            },
+        )
+        .await
+    }
+
+    /// Like `with_mcp`, with `adjust` run on the Saved Defaults. It gets the directory the
+    /// fixture's Workspace Roots are under, canonical.
+    pub(super) async fn with_mcp_saved(
+        script: Script,
+        mcp: McpSetup,
+        adjust: impl FnOnce(&std::path::Path, &mut crate::config::SavedDefaults) + 'static,
+    ) -> Self {
+        Self::build(
+            script,
+            Default::default(),
+            None,
+            false,
+            false,
+            None,
+            Launch {
+                mcp: Some(mcp),
+                adjust: Some(Box::new(adjust)),
                 ..Launch::on_openai()
             },
         )
@@ -395,7 +424,12 @@ impl Fixture {
         )>,
         start: Launch,
     ) -> Self {
-        let Launch { config, seed, mcp } = start;
+        let Launch {
+            config,
+            seed,
+            mcp,
+            adjust,
+        } = start;
         let tmp = Arc::new(tempfile::tempdir().unwrap());
         let model = model(script).await;
         let config_path = tmp.path().join("miso.toml");
@@ -438,6 +472,11 @@ impl Fixture {
                 OpenAiProvider::for_api_key_at(SecretValue::from("sk-test"), model.uri()).unwrap(),
             )
         }));
+        if let Some(adjust) = adjust {
+            let mut saved = (*config_state.saved).clone();
+            adjust(&tmp.path().canonicalize().unwrap(), &mut saved);
+            config_state.saved = Arc::new(saved);
+        }
         let mut config = config;
         if let Some(mcp) = mcp {
             let path = tmp.path().join("mcp-config.toml");
@@ -501,6 +540,7 @@ impl Fixture {
                 config,
                 seed: Some(seed),
                 mcp: None,
+                adjust: None,
             },
         )
         .await;

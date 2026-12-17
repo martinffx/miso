@@ -39,7 +39,7 @@ pub struct McpProblem {
 }
 
 impl McpProblem {
-    fn new(label: &str, reason: impl Into<String>) -> Self {
+    pub(super) fn new(label: &str, reason: impl Into<String>) -> Self {
         Self {
             label: clip(label),
             reason: reason.into(),
@@ -158,7 +158,7 @@ pub fn parse(value: Option<&toml::Value>) -> McpConfig {
         return config;
     };
     for (name, entry) in servers {
-        match parse_server(name, entry) {
+        match parse_server(name, entry, &COMMON_KEYS) {
             Ok(server) => config.servers.push(server),
             Err(reason) => config.problems.push(McpProblem::new(name, reason)),
         }
@@ -166,7 +166,12 @@ pub fn parse(value: Option<&toml::Value>) -> McpConfig {
     config
 }
 
-fn parse_server(name: &str, entry: &toml::Value) -> Result<McpServer, String> {
+/// `common` are the keys a server of either kind may set besides its own.
+pub(super) fn parse_server(
+    name: &str,
+    entry: &toml::Value,
+    common: &[&str],
+) -> Result<McpServer, String> {
     let name = ServerName::try_from(name.to_owned()).map_err(|err| err.to_string())?;
     let table = entry.as_table().ok_or("the entry must be a table")?;
     let (kind, own_keys) = match (table.contains_key("command"), table.contains_key("url")) {
@@ -177,7 +182,7 @@ fn parse_server(name: &str, entry: &toml::Value) -> Result<McpServer, String> {
     };
     if let Some(key) = table
         .keys()
-        .find(|key| !own_keys.contains(&key.as_str()) && !COMMON_KEYS.contains(&key.as_str()))
+        .find(|key| !own_keys.contains(&key.as_str()) && !common.contains(&key.as_str()))
     {
         return Err(format!("unknown key `{}` for a {kind} server", clip(key)));
     }
@@ -315,6 +320,32 @@ enum ExpandError {
 }
 
 impl Template {
+    /// The names of the variables the text reads.
+    pub(super) fn variables(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().filter_map(|part| match part {
+            Part::Variable { name, .. } => Some(name.as_str()),
+            Part::Text(_) => None,
+        })
+    }
+
+    /// The text as it was written, `${VAR}` references and defaults included.
+    pub(super) fn written(&self) -> String {
+        self.0
+            .iter()
+            .map(|part| match part {
+                Part::Text(text) => text.clone(),
+                Part::Variable {
+                    name,
+                    default: None,
+                } => format!("${{{name}}}"),
+                Part::Variable {
+                    name,
+                    default: Some(default),
+                } => format!("${{{name}:-{default}}}"),
+            })
+            .collect()
+    }
+
     fn parse(raw: &str) -> Result<Self, TemplateError> {
         let mut parts = Vec::new();
         let mut rest = raw;
