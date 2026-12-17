@@ -293,6 +293,7 @@ pub(crate) fn downgrade_to_v4(path: &std::path::Path) {
 
 pub(crate) mod log;
 mod lookup;
+pub use lookup::ListedSession;
 
 #[cfg(test)]
 pub(crate) use log::seed_record;

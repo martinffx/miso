@@ -33,7 +33,7 @@ pub(crate) type Seq = u64;
 pub(crate) use crate::agent::protocol::RequestId;
 
 mod probe;
-pub(super) use probe::probe_log;
+pub(super) use probe::{ListingProbe, probe_log};
 
 /// A failed Session Log operation.
 #[derive(Debug, Error)]

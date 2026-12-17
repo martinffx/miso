@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent::types::apply_decider;
 use crate::agent::types::apply_start_assistant_turn;
+use crate::project::SessionOrigin;
 use std::io::Write;
 
 #[test]
@@ -514,4 +515,220 @@ fn latest_still_reports_the_replay_error_of_a_log_with_an_unreadable_logged_turn
         line["event"] = serde_json::json!({ "type": "TurnUpserted", "turn": { "Bogus": {} } });
         later.push(line.to_string());
     });
+}
+
+fn store_in(dir: &tempfile::TempDir, project_cwd: &str, root: &str) -> SessionStore {
+    SessionStore::new(
+        dir.path().to_path_buf(),
+        Project::from_cwd(Path::new(project_cwd)).unwrap(),
+        origin_at(root),
+    )
+}
+
+/// A root with a turn, last written at `updated_at`, in `store`.
+fn seed_root(store: &SessionStore, updated_at: DateTime<Utc>) -> Uuid {
+    let record = record_with_origin(store.origin().clone(), updated_at);
+    seed_record(store, &record);
+    record.id()
+}
+
+fn ids(listed: Vec<ListedSession>) -> Vec<Uuid> {
+    listed.into_iter().map(|listed| listed.id).collect()
+}
+
+fn listed_all(dir: &tempfile::TempDir) -> Vec<Uuid> {
+    ids(SessionStore::list_all(dir.path()).unwrap())
+}
+
+#[test]
+fn list_gives_id_launch_directory_title_and_updated_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let updated_at = Utc::now();
+    let id = seed_root(&store, updated_at);
+    let expected = vec![ListedSession {
+        id,
+        launch_directory: "/work/a/sub".into(),
+        title: Some("hello".to_string()),
+        updated_at,
+    }];
+
+    assert_eq!(store.list().unwrap(), expected);
+    assert_eq!(SessionStore::list_all(dir.path()).unwrap(), expected);
+}
+
+#[test]
+fn list_is_newest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let now = Utc::now();
+    let middle = seed_root(&store, now);
+    let oldest = seed_root(&store, now - Duration::seconds(10));
+    let newest = seed_root(&store, now + Duration::seconds(10));
+
+    assert_eq!(ids(store.list().unwrap()), vec![newest, middle, oldest]);
+    assert_eq!(listed_all(&dir), vec![newest, middle, oldest]);
+}
+
+#[test]
+fn list_keeps_only_sessions_launched_from_the_stores_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = seed_root(&log_store(&dir, "/work/a"), Utc::now());
+    seed_root(&log_store(&dir, "/work/b"), Utc::now());
+    let workspace_root = |root: &str| {
+        let origin = crate::project::SessionOrigin::new(root.into(), root.into()).unwrap();
+        SessionStore::new(dir.path().to_path_buf(), project(), origin)
+    };
+
+    assert_eq!(ids(log_store(&dir, "/work/a").list().unwrap()), vec![a]);
+    // The Workspace Root is not the Launch Directory.
+    assert!(workspace_root("/work/a").list().unwrap().is_empty());
+}
+
+#[test]
+fn list_all_covers_every_project_and_list_only_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = Utc::now();
+    let one = store_in(&dir, "/tmp/projects/one", "/work/a");
+    let two = store_in(&dir, "/tmp/projects/two", "/work/a");
+    let first = seed_root(&one, now);
+    let second = seed_root(&two, now + Duration::seconds(5));
+
+    assert_eq!(listed_all(&dir), vec![second, first]);
+    assert_eq!(ids(one.list().unwrap()), vec![first]);
+}
+
+#[test]
+fn list_skips_an_unreadable_log_and_lists_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let good = seed_root(&store, Utc::now());
+    fs::write(store.log_path(Uuid::new_v4()), "not json\n").unwrap();
+
+    assert_eq!(ids(store.list().unwrap()), vec![good]);
+    assert_eq!(listed_all(&dir), vec![good]);
+}
+
+fn stage_record(store: &SessionStore, record: &StoredSession) -> PathBuf {
+    let json = store.session_path(record.id());
+    fs::create_dir_all(json.parent().unwrap()).unwrap();
+    fs::write(&json, serde_json::to_string(record).unwrap()).unwrap();
+    json
+}
+
+#[test]
+fn list_includes_a_v5_record_not_imported_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let record = record_with_origin(store.origin().clone(), Utc::now());
+    stage_record(&store, &record);
+    let expected = vec![ListedSession {
+        id: record.id(),
+        launch_directory: "/work/a/sub".into(),
+        title: Some("hello".to_string()),
+        updated_at: record.updated_at,
+    }];
+
+    assert_eq!(store.list().unwrap(), expected);
+    assert_eq!(SessionStore::list_all(dir.path()).unwrap(), expected);
+}
+
+#[test]
+fn list_gives_a_v4_record_the_origin_of_the_directory_asked_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let record = session_record(Utc::now());
+    downgrade_to_v4(&stage_record(&store, &record));
+
+    let listed = store.list().unwrap();
+    assert_eq!(ids(listed.clone()), vec![record.id()]);
+    assert_eq!(listed[0].launch_directory, PathBuf::from("/work/a/sub"));
+    // Another directory of the same Project has its own origin, and so does another Project.
+    let other_dir = SessionOrigin::new("/work/a".into(), "/work/a/other".into()).unwrap();
+    let asked_elsewhere = SessionStore::new(dir.path().to_path_buf(), project(), other_dir);
+    assert_eq!(
+        asked_elsewhere.list().unwrap()[0].launch_directory,
+        PathBuf::from("/work/a/other")
+    );
+    assert!(
+        store_in(&dir, "/tmp/projects/two", "/work/a")
+            .list()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn list_all_leaves_out_a_v4_record_even_if_it_carries_an_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let good = seed_root(&store, Utc::now());
+    let record = session_record(Utc::now());
+    let json = stage_record(&store, &record);
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
+    value["format"] = serde_json::json!("miso-session-v4");
+    fs::write(&json, value.to_string()).unwrap();
+
+    assert_eq!(listed_all(&dir), vec![good]);
+}
+
+#[test]
+fn list_skips_an_unsupported_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let good = seed_root(&store, Utc::now());
+    fs::write(
+        store.session_path(Uuid::new_v4()),
+        r#"{"format":"miso-session-v3"}"#,
+    )
+    .unwrap();
+
+    assert_eq!(ids(store.list().unwrap()), vec![good]);
+    assert_eq!(listed_all(&dir), vec![good]);
+}
+
+#[test]
+fn list_leaves_out_children_and_roots_without_a_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let root = seed_root(&store, Utc::now());
+    seeded_at(&store, &Session::default());
+    let child = delegated_session(root);
+    seed_record(
+        &store,
+        &StoredSession::new(store.origin().clone(), None, Utc::now(), Utc::now(), child),
+    );
+
+    assert_eq!(ids(store.list().unwrap()), vec![root]);
+    assert_eq!(listed_all(&dir), vec![root]);
+}
+
+#[test]
+fn list_of_a_store_with_no_sessions_directory_is_empty() {
+    let dir = tempfile::tempdir().unwrap();
+
+    assert!(SessionStore::list_all(dir.path()).unwrap().is_empty());
+    assert!(log_store(&dir, "/work/a").list().unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn list_skips_a_symlinked_log_and_record_and_leaves_their_targets_alone() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let good = seed_root(&store, Utc::now());
+    let record = session_record(Utc::now());
+    let target = dir.path().join("target");
+    fs::write(&target, serde_json::to_string(&record).unwrap()).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+    symlink(&target, store.log_path(Uuid::new_v4())).unwrap();
+    symlink(&target, store.session_path(Uuid::new_v4())).unwrap();
+
+    assert_eq!(ids(store.list().unwrap()), vec![good]);
+    assert_eq!(listed_all(&dir), vec![good]);
+    assert_eq!(
+        fs::metadata(target).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
 }

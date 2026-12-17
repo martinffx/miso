@@ -9,3 +9,19 @@ Contradictions the unattended run settled without asking. Each stays within the 
 - **Answer:** Keep the pinned SDK. Sort the keys of a skill call's stored arguments, whose text is sent to the Provider. Box the approval in `ToolGate` and the message in `Signal::Gate`, which Clippy now finds too large. Accept the new order everywhere else: tool schemas, the skill list and tool outputs change once and then stay the same on every run, so the first call after upgrading misses the prompt cache. When arguments break several schema rules, a different one may be reported first.
 - **Why:** Neither crate can be built without the features, and every SDK release since 0.15.0 has them. No `HashMap` is turned into JSON, so nothing varies between runs. Existing logs keep their stored bytes. `mixed_skill_preparation_preserves_order_and_repeated_invocations` failed until the skill arguments were sorted. Boxing follows the shell sandbox decision for `ShellApproval.justification`.
 - **Source:** Loop batch 1
+
+## T3: v4 records must be listed, but store no Launch Directory
+
+The plan lists unimported v4 and v5 records with their Launch Directory. A v4 record stores no origin.
+
+- **Answer:** A list for one directory gives that Project's v4 records the asker's origin, as `--continue` and resume already do. A list of every Project leaves v4 records out with a warning. Zed's thread import asks without a directory, so it will not show a v4 Session until that Session has been opened once from its directory.
+- **Why:** The per-Session context spec gives a v4 record the current launch origin. Without a directory there is none to give, and a guess would become permanent when the Session is first opened and imported. Making the field optional would change the agreed call.
+- **Source:** Loop batch 1
+
+## T3: one refused file hid the rest of its Project
+
+`session_files` fails on the first symlink, which is right for `--continue` but would have hidden every other Session of that Project from a list.
+
+- **Answer:** A list skips the refused file with a warning and goes on. `latest()` and `children()` still fail on it. `latest()` and the list share the probing of one root log.
+- **Why:** The design skips an unreadable log, not its Project. Symlinks are still never followed (ADR-0002).
+- **Source:** Loop batch 1
