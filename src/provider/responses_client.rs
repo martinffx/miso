@@ -41,8 +41,8 @@ pub(crate) use request::{
 
 #[derive(Clone, Debug)]
 pub(crate) struct ResponsesBackendPolicy {
-    pub provider_label: &'static str,
-    pub backend_label: &'static str,
+    pub provider_label: String,
+    pub backend_label: String,
     pub responses_url: String,
     pub normalize_model: fn(&str) -> String,
     pub default_instructions: fn() -> Option<String>,
@@ -66,8 +66,8 @@ pub(crate) fn non_success_error(
     body: &str,
 ) -> ProviderError {
     http_errors::non_success_error(
-        policy.provider_label,
-        policy.backend_label,
+        &policy.provider_label,
+        &policy.backend_label,
         "Responses",
         policy.model_not_found,
         status,
@@ -81,8 +81,8 @@ impl ResponsesClient {
         Self { policy }
     }
 
-    pub(crate) fn backend_label(&self) -> &'static str {
-        self.policy.backend_label
+    pub(crate) fn backend_label(&self) -> &str {
+        &self.policy.backend_label
     }
 
     pub(crate) fn build_request(
@@ -140,10 +140,10 @@ impl ResponsesClient {
         tracing::info!(
             provider = self.policy.provider_label.to_lowercase(),
             endpoint = "responses",
-            backend = self.policy.backend_label,
+            backend = self.policy.backend_label.as_str(),
             model = %request.model,
             "starting {} Responses request",
-            self.policy.provider_label
+            self.policy.provider_label.as_str()
         );
 
         let response = match self.send_request(client, session_id, &request).await {
@@ -279,7 +279,7 @@ pub(super) fn assert_file_reference_serialization(policy: &ResponsesBackendPolic
             serde_json::to_value(request).unwrap()["input"],
             json!(expected),
             "{}",
-            policy.backend_label
+            policy.backend_label.as_str()
         );
     }
 }

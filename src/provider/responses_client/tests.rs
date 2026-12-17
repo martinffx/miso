@@ -7,8 +7,8 @@ use serde_json::Value;
 
 fn test_policy() -> ResponsesBackendPolicy {
     ResponsesBackendPolicy {
-        provider_label: "OpenAI",
-        backend_label: "api",
+        provider_label: "OpenAI".to_string(),
+        backend_label: "api".to_string(),
         responses_url: "https://api.openai.com/v1/responses".to_string(),
         normalize_model: |model| model.strip_prefix("openai/").unwrap_or(model).to_string(),
         default_instructions: || None,

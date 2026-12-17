@@ -40,7 +40,12 @@
               "src/provider/responses_client.rs",
               "src/provider/chat_client.rs",
               "src/provider/cloudflare.rs",
-              "src/config.rs"
+              "src/config.rs",
+              "src/provider/openai.rs",
+              "src/provider/openrouter.rs",
+              "src/provider/responses_client/tests.rs",
+              "src/provider/responses_client/events.rs",
+              "src/provider/responses_client/tests/response_event_parsing.rs"
             ],
             "delete": []
           },

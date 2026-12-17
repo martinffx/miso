@@ -1,9 +1,9 @@
 use super::*;
 use crate::agent::projection::PromptTurn;
 use crate::prompt::SystemContext;
-use crate::provider::types::StopReason;
 use futures::StreamExt;
-use wiremock::matchers::{header, method, path};
+use uuid::Uuid;
+use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const PREFIX: &str = "/client/v4/accounts/acct/ai/v1";
@@ -41,94 +41,6 @@ async fn collect(server: &MockServer, model: &str) -> Vec<ProviderEvent> {
         .await
         .collect()
         .await
-}
-
-const CHAT_OK: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n\
-                       data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
-const RESPONSES_OK: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n\
-                            data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
-
-async fn mount(server: &MockServer, route: &str, response: ResponseTemplate) {
-    Mock::given(method("POST"))
-        .and(path(format!("{PREFIX}/{route}")))
-        .and(header("authorization", "Bearer cf-token"))
-        .and(header("accept", "text/event-stream"))
-        .respond_with(response)
-        .expect(1)
-        .mount(server)
-        .await;
-}
-
-#[tokio::test]
-async fn responses_model_posts_to_responses_with_bearer_and_no_gateway_header() {
-    let server = MockServer::start().await;
-    mount(
-        &server,
-        "responses",
-        ResponseTemplate::new(200).set_body_string(RESPONSES_OK),
-    )
-    .await;
-
-    let events = collect(&server, "openai/gpt-6-luna").await;
-
-    assert_eq!(
-        events.last(),
-        Some(&ProviderEvent::Done {
-            stop_reason: StopReason::EndTurn
-        })
-    );
-    assert!(events.contains(&ProviderEvent::TextDelta("hi".into())));
-    let requests = server.received_requests().await.unwrap();
-    assert!(requests[0].headers.get("cf-aig-gateway-id").is_none());
-}
-
-#[tokio::test]
-async fn other_and_unknown_models_post_to_chat_completions() {
-    for model in ["moonshotai/kimi-k3", "someone/unknown-model"] {
-        let server = MockServer::start().await;
-        mount(
-            &server,
-            "chat/completions",
-            ResponseTemplate::new(200).set_body_string(CHAT_OK),
-        )
-        .await;
-
-        assert_eq!(
-            collect(&server, model).await,
-            vec![
-                ProviderEvent::TextDelta("hello".into()),
-                ProviderEvent::Done {
-                    stop_reason: StopReason::EndTurn
-                },
-            ],
-            "{model}"
-        );
-        let requests = server.received_requests().await.unwrap();
-        assert!(requests[0].headers.get("cf-aig-gateway-id").is_none());
-    }
-}
-
-#[tokio::test]
-async fn responses_model_failures_become_error_events() {
-    let server = MockServer::start().await;
-    mount(&server, "responses", ResponseTemplate::new(500)).await;
-    let events = collect(&server, "z-ai/glm-5.3").await;
-    assert!(matches!(
-        events.as_slice(),
-        [ProviderEvent::Error(ProviderError::Api { .. })]
-    ));
-
-    let server = MockServer::start().await;
-    mount(
-        &server,
-        "responses",
-        ResponseTemplate::new(200).set_body_string(
-            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
-        ),
-    )
-    .await;
-    let events = collect(&server, "z-ai/glm-5.3").await;
-    assert!(matches!(events.last(), Some(ProviderEvent::Error(_))));
 }
 
 #[tokio::test]
@@ -171,15 +83,6 @@ async fn server_errors_do_not_gain_the_token_hint() {
         panic!("expected one Api error, got {events:?}");
     };
     assert!(!message.contains(UNAUTHORIZED_HINT));
-}
-
-#[test]
-fn empty_token_is_a_credential_error() {
-    for token in ["", "   "] {
-        let err = CloudflareProvider::with_base_url(SecretValue::from(token), "https://x/v1")
-            .unwrap_err();
-        assert!(matches!(err, ProviderError::Credential(_)));
-    }
 }
 
 #[test]

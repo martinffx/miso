@@ -24,20 +24,16 @@ pub(crate) use request::build_request;
 /// One Backend's Chat Completions URL plus the labels used in logs and error text.
 #[derive(Clone, Debug)]
 pub(crate) struct ChatClient {
-    provider_label: &'static str,
-    backend_label: &'static str,
+    provider_label: String,
+    backend_label: String,
     url: String,
 }
 
 impl ChatClient {
-    pub(crate) fn new(
-        provider_label: &'static str,
-        backend_label: &'static str,
-        url: String,
-    ) -> Self {
+    pub(crate) fn new(provider_label: &str, backend_label: &str, url: String) -> Self {
         Self {
-            provider_label,
-            backend_label,
+            provider_label: provider_label.to_string(),
+            backend_label: backend_label.to_string(),
             url,
         }
     }
@@ -59,10 +55,10 @@ impl ChatClient {
         tracing::info!(
             provider = self.provider_label.to_lowercase(),
             endpoint = "chat_completions",
-            backend = self.backend_label,
+            backend = self.backend_label.as_str(),
             model = %settings.model.model(),
             "starting {} Chat Completions request",
-            self.provider_label
+            self.provider_label.as_str()
         );
 
         let response = match client
@@ -89,8 +85,8 @@ impl ChatClient {
                     .await;
             return Box::pin(futures::stream::iter(vec![ProviderEvent::Error(
                 http_errors::non_success_error(
-                    self.provider_label,
-                    self.backend_label,
+                    self.provider_label.as_str(),
+                    self.backend_label.as_str(),
                     "Chat Completions",
                     None,
                     status,

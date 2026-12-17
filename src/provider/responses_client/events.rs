@@ -514,13 +514,13 @@ pub(crate) fn stream_end_error(
     if decoder.has_buffered_data() {
         ProviderError::Parse(format!(
             "{} Responses stream ended with incomplete SSE frame",
-            policy.provider_label
+            policy.provider_label.as_str()
         ))
     } else {
         ProviderError::Network {
             message: format!(
                 "{} Responses stream ended before terminal event",
-                policy.provider_label
+                policy.provider_label.as_str()
             ),
             retryable: false,
         }
@@ -546,7 +546,7 @@ pub(crate) fn process_sse_messages(
             continue;
         }
 
-        match parse_response_event(policy.provider_label, &message.data) {
+        match parse_response_event(policy.provider_label.as_str(), &message.data) {
             Ok(Some(event)) => {
                 if matches!(event, ProviderEvent::Done { .. } | ProviderEvent::Error(_))
                     && let Some(usage) = terminal_usage(&message.data)
@@ -561,8 +561,8 @@ pub(crate) fn process_sse_messages(
             }
             Ok(None) => {
                 tracing::trace!(
-                    provider = policy.provider_label,
-                    backend = policy.backend_label,
+                    provider = policy.provider_label.as_str(),
+                    backend = policy.backend_label.as_str(),
                     event_type = message.event.as_deref().unwrap_or("message"),
                     body_preview = error_body_preview(&message.data).unwrap_or_default(),
                     "ignoring Responses event"
@@ -570,8 +570,8 @@ pub(crate) fn process_sse_messages(
             }
             Err(err) => {
                 tracing::warn!(
-                    provider = policy.provider_label,
-                    backend = policy.backend_label,
+                    provider = policy.provider_label.as_str(),
+                    backend = policy.backend_label.as_str(),
                     event_type = message.event.as_deref().unwrap_or("message"),
                     error = %err,
                     "failed to parse Responses event"
