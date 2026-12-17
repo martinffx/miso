@@ -96,13 +96,6 @@ impl ApprovalSubject {
             Self::Mcp(_) | Self::Other => None,
         }
     }
-
-    pub fn shell_mut(&mut self) -> Option<&mut ShellApproval> {
-        match self {
-            Self::Shell(shell) => Some(shell),
-            Self::Mcp(_) | Self::Other => None,
-        }
-    }
 }
 
 /// The MCP-specific part of an [`ApprovalRequest`].
