@@ -313,7 +313,7 @@ impl Session {
     }
 
     /// The MCP Rules stored on this Session. Always empty for a Delegated Session.
-    pub fn mcp_rules(&self) -> &McpRules {
+    pub(crate) fn mcp_rules(&self) -> &McpRules {
         static NONE: std::sync::LazyLock<McpRules> = std::sync::LazyLock::new(McpRules::default);
         match &self.kind {
             SessionKind::Root { mcp, .. } => mcp,

@@ -291,7 +291,7 @@ impl Session {
 
     /// Adds MCP Rules, skipping ones already present. Refused on a Delegated Session, and when the
     /// result would exceed the bound.
-    pub fn add_mcp_rules(&self, rules: &[McpRule]) -> Result<Decided<()>, ApplyError> {
+    pub(crate) fn add_mcp_rules(&self, rules: &[McpRule]) -> Result<Decided<()>, ApplyError> {
         let SessionKind::Root { mcp, .. } = &self.kind else {
             return Err(ApplyError::NotRoot);
         };

@@ -318,6 +318,10 @@ fn a_malformed_variable_reference_is_a_problem_at_parse_time() {
             "command = \"a\"\nenv = { K = \"${1X:-d}\" }",
             "`env` has a `${...}` whose name is not letters, digits and `_`",
         ),
+        (
+            "command = \"a\"\nargs = [\"${A:-${B}}\"]",
+            "`args` has a `${` inside a default, which is not supported",
+        ),
     ] {
         assert_eq!(only_problem(&entry(body)).reason, reason, "{body}");
     }

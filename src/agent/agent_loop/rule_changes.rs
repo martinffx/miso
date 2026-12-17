@@ -1,5 +1,6 @@
 use super::send_error;
 use crate::agent::live_session::LiveSession;
+use crate::agent::mcp_permissions::McpRule;
 use crate::agent::protocol::AgentError;
 use crate::agent::shell_permissions::{LoopRules, PermissionRule};
 use crate::agent::types::Session;
@@ -15,11 +16,12 @@ pub(super) fn activate_session_rules(rules: &LoopRules, session: &Session) {
 
 pub(super) enum SessionRuleChange {
     Add(Vec<PermissionRule>),
+    AddMcp(Vec<McpRule>),
     Remove(PermissionRule),
     Yolo(bool),
 }
 
-/// Applies a shell rule change to the root Session: draft, decide, then commit and publish,
+/// Applies a shell or MCP rule change to the root Session: draft, decide, then commit and publish,
 /// the same order as a tool approval. A refused change reports an error and leaves both the
 /// Session and the live rules as they were.
 pub(super) fn apply_session_rule_change(
@@ -30,7 +32,7 @@ pub(super) fn apply_session_rule_change(
     let Some(writer) = rules.writer() else {
         send_error(
             live,
-            AgentError::Other("shell permission rules are not available here".to_string()),
+            AgentError::Other("permission rules are not available here".to_string()),
         );
         return live.record_rejection(Rejection::RulesRefused);
     };
@@ -38,6 +40,9 @@ pub(super) fn apply_session_rule_change(
     let changed = match change {
         SessionRuleChange::Add(added) => prepared
             .apply_decider(|s| s.add_shell_rules(&added))
+            .map(|()| true),
+        SessionRuleChange::AddMcp(added) => prepared
+            .apply_decider(|s| s.add_mcp_rules(&added))
             .map(|()| true),
         SessionRuleChange::Remove(rule) => prepared.apply_decider(|s| s.remove_shell_rule(&rule)),
         SessionRuleChange::Yolo(on) => prepared.apply_decider(|s| s.set_yolo(on)).map(|()| true),

@@ -16,7 +16,7 @@ mod trust;
 pub use edit::save;
 pub use mcp::{
     McpConfig, McpProblem, McpServer, McpTimeouts, McpTransport, ResolvedMcpServer,
-    ResolvedTransport, Template,
+    ResolvedTransport,
 };
 pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
