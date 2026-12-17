@@ -8,7 +8,7 @@ use std::sync::Arc;
 /// ends it. A User Turn holding a settled User Shell Call (Recorded, Submitting or Done) is settled
 /// work that starts no run: it neither starts, ends nor joins one. `first` and `started_at` are the
 /// run's first User or Assistant Turn (an Assistant Turn when subagent results woke an idle
-/// Session), so steering, which appends to the run, moves neither. A Delegated Result or Summary Turn neither starts, ends nor joins a run. `assistant` is
+/// Session), so steering, which appends to the run, moves neither. A Delegated Result, Delegated Message or Summary Turn neither starts, ends nor joins a run. `assistant` is
 /// the run's open Assistant Turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CurrentRun {
@@ -35,7 +35,7 @@ impl CurrentRun {
                 },
                 Turn::User(user) if user.holds_settled_user_shell_call() => continue,
                 Turn::User(user) => (user.started_at(), false),
-                Turn::DelegatedResult(_) | Turn::Summary(_) => continue,
+                Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => continue,
             };
             if let Some(end) = ended.take()
                 && (open || started_at >= end)
@@ -97,6 +97,35 @@ mod tests {
         let mut turn = crate::agent::types::AssistantTurn::for_test(status, ended, vec![]);
         turn.set_started_at_for_test(started);
         Turn::Assistant(turn)
+    }
+
+    #[test]
+    fn a_delegated_message_neither_starts_ends_nor_joins_a_run() {
+        use crate::agent::types::{DelegatedMessageTurn, MessageContent, MessageDelivery};
+        let message = || {
+            Turn::DelegatedMessage(DelegatedMessageTurn::for_test(
+                MessageContent::Stop,
+                MessageDelivery::Sending,
+            ))
+        };
+        let (first, id) = user(at(0), UserTurnStatus::Done);
+        let (open, open_id) = assistant(TurnStatus::Streaming, at(1));
+        let session = session_of(vec![first, open, message()]);
+        assert_eq!(
+            SessionTurn::of(&session).current,
+            Some(CurrentRun {
+                first: id,
+                started_at: at(0),
+                assistant: Some(open_id)
+            })
+        );
+        let session = session_of(vec![
+            user(at(0), UserTurnStatus::Done).0,
+            assistant(TurnStatus::Finalized, at(1)).0,
+            message(),
+        ]);
+        assert_eq!(SessionTurn::of(&session).current, None);
+        assert_eq!(SessionTurn::of(&session_of(vec![message()])).current, None);
     }
 
     #[test]

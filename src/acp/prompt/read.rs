@@ -130,7 +130,7 @@ pub(super) fn took_up_between(before: &Session, after: &Session) -> bool {
             delivery(after, turn.id()) == Some(ResultDeliveryState::Accepted)
                 && delivery(before, turn.id()) != Some(ResultDeliveryState::Accepted)
         }
-        Turn::Assistant(_) | Turn::Summary(_) => false,
+        Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
     })
 }
 
@@ -172,7 +172,7 @@ pub(super) fn settled(
                     ResultDeliveryState::Pending | ResultDeliveryState::Accepted => {}
                 }
             }
-            Turn::Summary(_) => {}
+            Turn::DelegatedMessage(_) | Turn::Summary(_) => {}
         }
     }
     replying != Some(last_assistant_id(root))

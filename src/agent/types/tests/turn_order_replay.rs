@@ -70,6 +70,7 @@ fn kinds(session: &Session) -> Vec<&'static str> {
             Turn::User(_) => "user",
             Turn::Assistant(_) => "assistant",
             Turn::DelegatedResult(_) => "result",
+            Turn::DelegatedMessage(_) => "message",
             Turn::Summary(_) => "summary",
         })
         .collect()

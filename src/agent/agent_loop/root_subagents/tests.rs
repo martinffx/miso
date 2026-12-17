@@ -550,3 +550,81 @@ fn clear_cancel_resets_to_idle_but_leaves_wake_alone() {
     signal.clear_cancel();
     assert_eq!(signal, ChildSignal::Wake);
 }
+
+mod delegated_messages {
+    use super::*;
+    use crate::agent::agent_loop::work::Work;
+    use crate::agent::types::{
+        AssignmentProvenance, AssistantTurn, CallSettings, DelegatedAssignment, DelegationMetadata,
+        MessageContent, Turn, TurnStatus, apply_certain_decider,
+    };
+    use crate::tool::Scheduler;
+
+    fn with_message(turn: Turn) -> (Session, uuid::Uuid) {
+        let mut session = Session::with_turns_for_test(vec![turn.clone()]);
+        let child = Session::delegated(
+            CallSettings::default(),
+            DelegationMetadata::new(
+                session.id(),
+                "spawn-1".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "Inspect".into(),
+                },
+                "Inspection".into(),
+            ),
+        );
+        apply_certain_decider(&mut session, |s| {
+            s.record_delegated_message(
+                uuid::Uuid::new_v4(),
+                &child,
+                MessageContent::Text("hi".into()),
+            )
+        });
+        (session, turn.id())
+    }
+
+    fn streaming() -> Turn {
+        Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::Streaming,
+            chrono::Utc::now(),
+            vec![],
+        ))
+    }
+
+    #[test]
+    fn a_cancel_after_one_was_recorded_still_stops_mains_work() {
+        // The Client saw the open turn, then a message was recorded behind it.
+        let (session, seen) = with_message(streaming());
+        assert!(names_active_work(&session, seen));
+
+        // Or the Client saw the finished turn: the message is not work that moved on.
+        let (session, seen) = with_message(Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::Finalized,
+            chrono::Utc::now(),
+            vec![],
+        )));
+        assert!(names_active_work(&session, seen));
+    }
+
+    #[test]
+    fn it_never_opens_the_start_latch() {
+        for turn in [
+            streaming(),
+            Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::Finalized,
+                chrono::Utc::now(),
+                vec![],
+            )),
+        ] {
+            let (session, _) = with_message(turn);
+            let work = Work::new(Scheduler::new(), &session);
+            assert!(!work.start_latched());
+            assert!(!session.has_ready_user_turn());
+            assert!(!session.has_recorded_user_turn());
+            assert!(!session.has_unanswered_user_turn());
+        }
+    }
+}

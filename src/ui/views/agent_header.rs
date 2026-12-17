@@ -46,7 +46,9 @@ pub(crate) fn turns_need_tick_reprojection(turns: &imbl::Vector<Arc<Turn>>) -> b
                 Item::Reasoning(thinking) if thinking.status() == ReasoningItemStatus::Running
             )
         }),
-        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => false,
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
+            false
+        }
     })
 }
 

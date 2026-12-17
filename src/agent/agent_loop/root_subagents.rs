@@ -364,10 +364,10 @@ pub(super) fn cancels_stream(cmd: &Command, live: &LiveSession) -> bool {
 }
 
 /// Whether a Cancel naming `turn_id` stops `session`'s active work: the named turn is the latest,
-/// or only work the Client had not seen followed it (User Turns and a running Assistant Turn). A
-/// nil id says the Client saw no turns. A coordinator-driven Cancel for a child names no turn, so
-/// it stops the child regardless; a client-addressed one is checked against the child's own
-/// Session.
+/// or only work the Client had not seen followed it (User Turns, Delegated Messages and a running
+/// Assistant Turn). A nil id says the Client saw no turns. A coordinator-driven Cancel for a
+/// child names no turn, so it stops the child regardless; a client-addressed one is checked
+/// against the child's own Session.
 fn names_active_work(session: &Session, turn_id: TurnId) -> bool {
     // A coordinator-driven cancel (a drain or cancel-all) names no turn: it stops a child even
     // when its Session has settled turns. A client-addressed Cancel names a turn and is checked.
@@ -384,7 +384,7 @@ fn names_active_work(session: &Session, turn_id: TurnId) -> bool {
         }
     };
     turns.iter().skip(after).all(|turn| match &**turn {
-        Turn::User(_) => true,
+        Turn::User(_) | Turn::DelegatedMessage(_) => true,
         Turn::Assistant(assistant) => assistant.ended_at().is_none(),
         Turn::DelegatedResult(_) | Turn::Summary(_) => false,
     })

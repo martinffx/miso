@@ -2,7 +2,10 @@ use super::block::{
     AssistantBlockStreaming, CommitBoundary, LineCommitPlan, LiveOutput, ProjectedAssistantBlock,
     RenderBlock, RenderedBlocks, RenderedLine, RenderedSession, Repeat, UserBlock, Verbosity,
 };
-use super::item::{project_assistant_blocks_with_live_shell_output, project_user_blocks};
+use super::item::{
+    project_assistant_blocks_with_live_shell_output, project_delegated_message_blocks,
+    project_user_blocks,
+};
 use super::render::{content_width, display_width, prepend_blank_lines, render_blocks_to_lines};
 use crate::agent::types::{Item, ReasoningItemStatus, Session, Turn, TurnStatus};
 use crate::ui::theme::UiTheme;
@@ -260,7 +263,7 @@ fn turn_reads_shell_output(
                 .tool_items()
                 .iter()
                 .any(|tool| live_shell_output.contains_key(&tool.id())),
-            Turn::DelegatedResult(_) | Turn::Summary(_) => false,
+            Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
         }
 }
 
@@ -455,6 +458,27 @@ fn draft_turn(
             if result.attribution().delivery != crate::agent::types::ResultDeliveryState::Accepted {
                 stable_prefix_open = false;
             }
+            let stable_until = stable_prefix_open.then_some(lines.len());
+            out.push(lines, stable_until, whole_turn.clone());
+            out.stopped = stop == Some(&whole_turn) && stable_until.is_some();
+        }
+        Turn::DelegatedMessage(message) => {
+            // Only a settled message is committed: its lines change when it settles, so a
+            // sending one renders live and closes the stable prefix, as an unaccepted user turn
+            // does. What follows waits for it and is committed after it, in order.
+            if !message.is_settled() {
+                stable_prefix_open = false;
+            }
+            let lines = render_blocks_to_lines(
+                &RenderedBlocks {
+                    blocks: project_delegated_message_blocks(message),
+                },
+                theme,
+                width,
+                verbosity,
+            );
+            let lines =
+                prepend_blank_lines(lines, usize::from(!prior_empty), Style::default(), width);
             let stable_until = stable_prefix_open.then_some(lines.len());
             out.push(lines, stable_until, whole_turn.clone());
             out.stopped = stop == Some(&whole_turn) && stable_until.is_some();

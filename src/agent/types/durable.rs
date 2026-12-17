@@ -267,7 +267,7 @@ impl Session {
                         }
                     }
                 }
-                Turn::DelegatedResult(_) => {}
+                Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) => {}
                 Turn::Summary(summary) => {
                     if summary.started_at > summary.ended_at {
                         return Err(SessionValidationError::InvalidTurnTimestamps);

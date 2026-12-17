@@ -191,7 +191,9 @@ pub(super) fn is_logged(turn: &Turn) -> bool {
             assistant.status != super::AssistantTurnStatus::Streaming
                 || assistant.last_tool_position().is_some()
         }
-        Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => true,
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
+            true
+        }
     }
 }
 
@@ -508,7 +510,7 @@ impl Session {
                 .iter()
                 .any(|item| matches!(&**item, Item::Tool(tool) if tool.id == id)),
             Turn::User(user) => user.tool_items.iter().any(|tool| tool.id == id),
-            Turn::DelegatedResult(_) | Turn::Summary(_) => false,
+            Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
         })
     }
 
@@ -583,7 +585,7 @@ impl Session {
                     ..user.clone()
                 })
             }
-            Turn::DelegatedResult(_) | Turn::Summary(_) => {
+            Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
                 return Err(ApplyError::TurnHasNoItems(turn_id));
             }
         };
