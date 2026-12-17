@@ -1,5 +1,7 @@
 use crate::provider::chat_client::ChatStreamDecoder;
-use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
+use crate::provider::types::{
+    ProviderError, ProviderEvent, ProviderUsage, StopReason, TokenCounts,
+};
 use serde_json::{Value, json};
 
 fn sse(chunk: Value) -> String {
@@ -69,6 +71,25 @@ fn args_done(id: &str, arguments: &str) -> ProviderEvent {
 
 fn done(stop_reason: StopReason) -> ProviderEvent {
     ProviderEvent::Done { stop_reason }
+}
+
+fn usage(prompt: u64, cached: Option<u64>, completion: u64) -> Value {
+    let mut usage = json!({"prompt_tokens": prompt, "completion_tokens": completion});
+    if let Some(cached) = cached {
+        usage["prompt_tokens_details"] = json!({"cached_tokens": cached});
+    }
+    usage
+}
+
+fn usage_event(input: u64, cached: u64, output: u64) -> ProviderEvent {
+    ProviderEvent::Usage(ProviderUsage {
+        tokens: TokenCounts {
+            input,
+            cached,
+            output,
+        },
+        billed: None,
+    })
 }
 
 #[test]
@@ -289,7 +310,7 @@ fn invalid_json_is_a_parse_error() {
 }
 
 #[test]
-fn reasoning_usage_and_empty_choices_are_ignored() {
+fn reasoning_and_incomplete_usage_are_ignored() {
     let stream = [
         delta(json!({"reasoning_content": "thinking"})),
         sse(json!({"choices": [], "usage": {"prompt_tokens": 1}})),
@@ -305,6 +326,93 @@ fn reasoning_usage_and_empty_choices_are_ignored() {
             ProviderEvent::TextDelta("ok".into()),
             done(StopReason::EndTurn)
         ]
+    );
+}
+
+#[test]
+fn usage_in_a_chunk_with_empty_choices_is_emitted() {
+    let stream = [
+        delta(json!({"content": "hi"})),
+        finish("stop"),
+        sse(json!({"choices": [], "usage": usage(100, Some(40), 50)})),
+        "data: [DONE]\n\n".to_string(),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            ProviderEvent::TextDelta("hi".into()),
+            usage_event(100, 40, 50),
+            done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[test]
+fn usage_in_the_chunk_that_ends_the_message_comes_before_done() {
+    let end = json!({
+        "choices": [{"index": 0, "delta": {"content": "!"}, "finish_reason": "stop"}],
+        "usage": usage(100, Some(10), 50),
+    });
+    let stream = [
+        delta(json!({"content": "hi"})),
+        sse(end),
+        "data: [DONE]\n\n".to_string(),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            ProviderEvent::TextDelta("hi".into()),
+            ProviderEvent::TextDelta("!".into()),
+            usage_event(100, 10, 50),
+            done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[test]
+fn a_stream_without_usage_emits_no_usage_event() {
+    let stream = [delta(json!({"content": "hi"})), finish("stop")].concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            ProviderEvent::TextDelta("hi".into()),
+            done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[test]
+fn a_stream_emits_exactly_one_usage_event() {
+    let stream = [
+        delta(json!({"content": "hi"})),
+        sse(json!({"choices": [], "usage": usage(100, None, 50)})),
+        sse(json!({"choices": [], "usage": usage(200, None, 60)})),
+        finish("stop"),
+    ]
+    .concat();
+    let usages: Vec<_> = decode(&stream)
+        .into_iter()
+        .filter_map(|event| match event {
+            ProviderEvent::Usage(usage) => Some(usage),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(
+        usages,
+        vec![ProviderUsage {
+            tokens: TokenCounts {
+                input: 100,
+                cached: 0,
+                output: 50,
+            },
+            billed: None,
+        }]
     );
 }
 

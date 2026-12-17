@@ -55,3 +55,15 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
   Responses decoder. The design keeps a profile's identity out of its definition. reqwest follows
   redirects unless the client is told not to.
 - **Source:** Loop batch 1
+
+## Environment: cargo could not run in this worktree
+
+- **Answer:** `Cargo.toml` in this worktree carries a local-only `[workspace]` table, hidden
+  from git with `skip-worktree`. It is never staged or committed. At the end of the run, or at
+  any stop, it is removed again: `git update-index --no-skip-worktree -- Cargo.toml`, delete the
+  appended table, and confirm `git diff --exit-code -- Cargo.toml`.
+- **Why:** `origin/main` now declares a Cargo workspace, so cargo refused every command in this
+  worktree, which is not one of its members. An empty table makes the package its own workspace
+  root. Committing it would conflict with `main` in every PR of the stack, and editing the main
+  checkout was not authorized.
+- **Source:** Loop batch 1

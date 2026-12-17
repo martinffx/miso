@@ -7,9 +7,15 @@ use serde_json::Value;
 pub(crate) struct ChatRequest {
     model: String,
     stream: bool,
+    stream_options: ChatStreamOptions,
     messages: Vec<ChatMessage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<ChatTool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct ChatStreamOptions {
+    include_usage: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -131,6 +137,9 @@ pub(crate) fn build_request(projection: &PromptProjection, settings: &CallSettin
     ChatRequest {
         model: settings.model.model().to_string(),
         stream: true,
+        stream_options: ChatStreamOptions {
+            include_usage: true,
+        },
         messages,
         tools: projection
             .tool_definitions()
