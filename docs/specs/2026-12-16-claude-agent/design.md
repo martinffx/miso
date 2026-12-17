@@ -149,7 +149,7 @@ OpenAI and OpenRouter read only `session_id`. `end_session` does nothing by defa
 
 ### Build and release
 
-Workspace with `crates/claude-agent`, `publish = false`. `make lint`, `make test` and `scripts/check-file-size.sh` cover the workspace. release-plz skips the crate, whose `v{{ version }}` tag would clash with Miso's. Keep Anthropic's MIT notice with the ported code.
+Workspace with `crates/claude-agent`, `publish = false`. `make lint`, `make test` and `scripts/check-file-size.sh` cover the workspace. Releases build only `miso`. Keep Anthropic's MIT notice with the ported code.
 
 ### Documents changed during implementation
 
