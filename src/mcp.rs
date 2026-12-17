@@ -6,6 +6,7 @@
 //! values and environment values. For the same reason `rmcp`'s own log events are never written
 //! (`without_library_logs`).
 
+mod http;
 mod process_group;
 mod stdio;
 
@@ -51,6 +52,16 @@ pub enum McpFailure {
     HandshakeFailed,
     #[error("could not list its tools")]
     ToolListFailed,
+    #[error("could not be reached")]
+    Unreachable,
+    #[error("needs credentials; set `headers` (OAuth is not supported)")]
+    NeedsCredentials,
+    #[error("answered with a redirect, which is never followed")]
+    Redirected,
+    #[error("answered with HTTP status {0}")]
+    HttpStatus(u16),
+    #[error("sets a header name that MCP reserves")]
+    ReservedHeader,
 }
 
 /// Why a call to a tool gave no result. The text is fixed.
@@ -108,8 +119,9 @@ pub enum BinaryKind {
 /// A started server with its handshake done and its tools listed. Dropping it closes the
 /// connection and kills the server's whole process group.
 pub struct McpConnection {
-    // First, so the group is killed before `service` is dropped and its leader reaped.
-    _group: GroupGuard,
+    // First, so the group is killed before `service` is dropped and its leader reaped. A server
+    // reached over HTTP has no process.
+    _group: Option<GroupGuard>,
     service: RunningService<RoleClient, ClientConfig>,
     tools: Vec<McpTool>,
     tool_timeout: Duration,
@@ -180,36 +192,39 @@ async fn start(
     env: &ClientEnv,
 ) -> Result<
     (
-        GroupGuard,
+        Option<GroupGuard>,
         RunningService<RoleClient, ClientConfig>,
         Vec<McpTool>,
     ),
     McpFailure,
 > {
-    let (transport, group) = match &server.transport {
-        ResolvedTransport::Stdio {
-            command,
-            args,
-            env: vars,
-        } => stdio::spawn(&server.name, command, args, vars, workspace_root, env)
-            .map_err(|_| McpFailure::NotStarted)?,
-        // HTTP servers arrive with their own transport.
-        ResolvedTransport::Http { .. } => return Err(McpFailure::NotStarted),
-    };
     let info = ClientConfig::new(
         ClientCapabilities::default(),
         Implementation::new("miso", env!("CARGO_PKG_VERSION")),
     );
-    let service = info
-        .serve(transport)
-        .await
-        .map_err(|_| McpFailure::HandshakeFailed)?;
+    let (group, service) = match &server.transport {
+        ResolvedTransport::Stdio {
+            command,
+            args,
+            env: vars,
+        } => {
+            let (transport, group) =
+                stdio::spawn(&server.name, command, args, vars, workspace_root, env)
+                    .map_err(|_| McpFailure::NotStarted)?;
+            let service = info
+                .serve(transport)
+                .await
+                .map_err(|_| McpFailure::HandshakeFailed)?;
+            (Some(group), service)
+        }
+        ResolvedTransport::Http { url, headers } => (None, http::serve(info, url, headers).await?),
+    };
     // The startup timeout is the only bound on the pages a server may keep offering.
     let listed = service
         .peer()
         .list_all_tools_with_max_pages(usize::MAX)
         .await
-        .map_err(|_| McpFailure::ToolListFailed)?;
+        .map_err(|error| http::request_failure(&error).unwrap_or(McpFailure::ToolListFailed))?;
     let tools = listed.items.into_iter().map(tool).collect();
     Ok((group, service, tools))
 }
