@@ -38,7 +38,9 @@ pub(crate) fn tool_progress_output(
                     .filter(|tool| tool.kind() == ToolKind::Shell)
                     .map(|tool| &**tool)
                     .collect(),
-                Turn::DelegatedResult(_) | Turn::Summary(_) => Vec::new(),
+                Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
+                    Vec::new()
+                }
             }
         })
         .filter(|tool| tool.status() == ToolItemStatus::Running)

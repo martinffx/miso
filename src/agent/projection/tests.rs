@@ -102,6 +102,7 @@ fn projected_outputs(turns: Vec<Turn>) -> Vec<String> {
         .collect()
 }
 
+mod delegated_messages;
 mod file_snapshots;
 mod prompt_projection;
 mod provider_tool_items_and_reasoning;

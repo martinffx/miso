@@ -5,7 +5,11 @@ use crate::agent::types::UserTurn;
 fn user_status(session: &Session, id: TurnId) -> Option<UserTurnStatus> {
     session.turns().iter().find_map(|turn| match &**turn {
         Turn::User(user) if user.id() == id => Some(user.status()),
-        Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+        Turn::User(_)
+        | Turn::Assistant(_)
+        | Turn::DelegatedResult(_)
+        | Turn::DelegatedMessage(_)
+        | Turn::Summary(_) => None,
     })
 }
 

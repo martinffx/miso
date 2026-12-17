@@ -285,7 +285,10 @@ fn imported_results(root: &Session) -> HashSet<Uuid> {
         .iter()
         .filter_map(|turn| match &**turn {
             Turn::DelegatedResult(result) => Some(result.attribution().child_session_id),
-            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::User(_)
+            | Turn::Assistant(_)
+            | Turn::DelegatedMessage(_)
+            | Turn::Summary(_) => None,
         })
         .collect()
 }
@@ -296,7 +299,10 @@ fn spawned(root: &Session) -> impl Iterator<Item = Uuid> + '_ {
         .iter()
         .filter_map(|turn| match &**turn {
             Turn::Assistant(assistant) => Some(assistant),
-            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+            Turn::User(_)
+            | Turn::DelegatedResult(_)
+            | Turn::DelegatedMessage(_)
+            | Turn::Summary(_) => None,
         })
         .flat_map(|assistant| assistant.items().iter())
         .filter_map(|item| match &**item {

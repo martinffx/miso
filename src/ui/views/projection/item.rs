@@ -10,7 +10,7 @@ use super::runs::{SKILL_TITLE_PREFIX, mark_runs};
 use super::tool_input::{QuestionPayload, SkillFields, ToolHeader};
 use crate::agent::shell::{ShellOutputChunk, ShellResult, parse_shell_input};
 use crate::agent::types::{
-    Item, ReasoningItemStatus, ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
+    DelegatedMessageTurn, Item, MessageContent, MessageDelivery, ReasoningItemStatus, ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
 };
 #[cfg(test)]
 use crate::agent::types::{Session, Turn};
@@ -41,7 +41,7 @@ fn project_turn_blocks(turn: &Turn, thinking_tick: usize) -> Vec<RenderBlock> {
             .into_iter()
             .map(|projected| projected.block)
             .collect(),
-        Turn::DelegatedResult(_) | Turn::Summary(_) => Vec::new(),
+        Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => Vec::new(),
     }
 }
 
@@ -81,6 +81,36 @@ pub(super) fn project_user_blocks(
         }
     }
     blocks
+}
+
+/// A Delegated Message as the `subagent` call the user made: `>`-marked, with its text and, once
+/// it is not delivered, the reason in the body.
+pub(super) fn project_delegated_message_blocks(message: &DelegatedMessageTurn) -> Vec<RenderBlock> {
+    let (action, mut body) = match message.content() {
+        MessageContent::Text(text) => (
+            "message",
+            vec![RenderedContentBlock::Pre(pre_block(text, false))],
+        ),
+        MessageContent::Stop => ("stop", Vec::new()),
+    };
+    let state = match message.delivery() {
+        MessageDelivery::Sending => " · sending",
+        MessageDelivery::Delivered => "",
+        MessageDelivery::NotDelivered { reason } => {
+            body.push(RenderedContentBlock::Pre(pre_block(reason, false)));
+            " · not delivered"
+        }
+    };
+    vec![RenderBlock::ItemCard(ItemCard {
+        marker: CardMarker::User,
+        kind: ItemKind::Unknown,
+        title: "subagent".into(),
+        summary: Some(format!("{action} @{}{state}", message.name())),
+        badge: None,
+        body,
+        tail: None,
+        repeat: Repeat::Single,
+    })]
 }
 
 fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {

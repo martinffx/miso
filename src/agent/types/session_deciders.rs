@@ -179,7 +179,10 @@ impl Session {
             .filter(|turn| selectable(turn))
             .filter_map(|turn| match &**turn {
                 Turn::DelegatedResult(result) => Some(result.clone()),
-                Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+                Turn::User(_)
+                | Turn::Assistant(_)
+                | Turn::DelegatedMessage(_)
+                | Turn::Summary(_) => None,
             })
             .collect();
         let removed = selected
@@ -240,6 +243,7 @@ impl Session {
                 Turn::DelegatedResult(_)
                 | Turn::User(_)
                 | Turn::Assistant(_)
+                | Turn::DelegatedMessage(_)
                 | Turn::Summary(_) => None,
             })
             .collect();

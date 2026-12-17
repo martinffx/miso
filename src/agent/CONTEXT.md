@@ -30,6 +30,10 @@ Main's word that a finished Subagent's result is in its own log, imported and fl
 The outcome of one Assignment delivered to its Delegating Session: completed, failed, cancelled or interrupted, with any response text. A Subagent returns one per Assignment, so it can return many, and each adds only its own Assignment's usage to the Delegating Session's.
 _Avoid_: Child output, subagent reply.
 
+**Delegated Message**:
+The record in a Delegating Session's transcript of a message or stop the user sent to a Subagent directly, named by the Request Id of that message. It is sending until it is delivered or not delivered (with the reason), and settles once. It is not a User Turn: it never steers, starts a Provider Call or ends a Current Run, and it commits to Native Scrollback only once settled. Prompt Projection sends it to the model as a note that the user sent it directly, to whom and in what state, with no action asked and its text as data; the note waits while an Assistant Turn is open, so it never splits a tool call from its continuation.
+_Avoid_: Steering, User Turn, forwarded message.
+
 **Delegating Session**:
 The root Session that launched a Subagent. This relationship is distinct from compaction's Parent Session.
 _Avoid_: Parent Session when referring to delegation ownership.

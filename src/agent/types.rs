@@ -9,6 +9,7 @@ use crate::identity::{Same, same_vec, same_vec_by};
 mod assistant_deciders;
 mod assistant_turn;
 mod decider;
+mod delegated_message;
 mod delegation;
 mod durable;
 mod error;
@@ -28,6 +29,7 @@ mod turn_header;
 mod usage;
 mod user_turn;
 
+pub use delegated_message::{DelegatedMessageTurn, MessageContent, MessageDelivery};
 pub(crate) use delegation::SessionKind;
 pub use delegation::{
     AgentColor, AssignmentProvenance, DelegatedAssignment, DelegatedResultTurn, DelegationMetadata,
@@ -149,6 +151,9 @@ pub enum Turn {
     /// that distinction by construction, where a Some(attribution) field on
     /// AssistantTurn previously relied on every reader remembering to check it.
     DelegatedResult(DelegatedResultTurn),
+    /// What the user sent a Subagent directly. It is not a User Turn: it never steers or starts a
+    /// Provider Call.
+    DelegatedMessage(DelegatedMessageTurn),
     Summary(SummaryTurn),
 }
 
@@ -158,7 +163,10 @@ impl Turn {
     pub fn as_user(&self) -> Option<&UserTurn> {
         match self {
             Turn::User(user) => Some(user),
-            Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+            Turn::Assistant(_)
+            | Turn::DelegatedResult(_)
+            | Turn::DelegatedMessage(_)
+            | Turn::Summary(_) => None,
         }
     }
 
@@ -166,7 +174,10 @@ impl Turn {
     pub fn as_user_mut(&mut self) -> Option<&mut UserTurn> {
         match self {
             Turn::User(user) => Some(user),
-            Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+            Turn::Assistant(_)
+            | Turn::DelegatedResult(_)
+            | Turn::DelegatedMessage(_)
+            | Turn::Summary(_) => None,
         }
     }
 
@@ -176,7 +187,10 @@ impl Turn {
     pub fn as_assistant(&self) -> Option<&AssistantTurn> {
         match self {
             Turn::Assistant(assistant) => Some(assistant),
-            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+            Turn::User(_)
+            | Turn::DelegatedResult(_)
+            | Turn::DelegatedMessage(_)
+            | Turn::Summary(_) => None,
         }
     }
 
@@ -185,6 +199,7 @@ impl Turn {
             Turn::User(user) => user.id(),
             Turn::Assistant(assistant) => assistant.id,
             Turn::DelegatedResult(result) => result.id,
+            Turn::DelegatedMessage(message) => message.id,
             Turn::Summary(summary) => summary.id,
         }
     }
@@ -192,7 +207,10 @@ impl Turn {
     pub fn as_assistant_mut(&mut self) -> Option<&mut AssistantTurn> {
         match self {
             Turn::Assistant(assistant) => Some(assistant),
-            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => None,
+            Turn::User(_)
+            | Turn::DelegatedResult(_)
+            | Turn::DelegatedMessage(_)
+            | Turn::Summary(_) => None,
         }
     }
 }
@@ -469,7 +487,7 @@ impl Session {
         self.turns.iter().any(|turn| match &**turn {
             Turn::User(user) => user.has_tool_call_id(call_id),
             Turn::Assistant(assistant) => assistant.has_tool_call_id(call_id),
-            Turn::DelegatedResult(_) | Turn::Summary(_) => false,
+            Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
         })
     }
 }

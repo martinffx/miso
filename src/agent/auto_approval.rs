@@ -210,7 +210,10 @@ fn extract_recent_conversation(session: &Session, request_turn: Option<usize>) -
                     }
                 }
             }
-            Turn::User(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => {}
+            Turn::User(_)
+            | Turn::DelegatedResult(_)
+            | Turn::DelegatedMessage(_)
+            | Turn::Summary(_) => {}
         }
     }
 

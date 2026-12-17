@@ -175,7 +175,7 @@ impl Sent {
                     }
                 }
                 // The Subagent is its own thread, and the TUI shows no content for a summary.
-                Turn::DelegatedResult(_) | Turn::Summary(_) => continue,
+                Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => continue,
             }
             self.turns.insert(id, turn.clone());
         }

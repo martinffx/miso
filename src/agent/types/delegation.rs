@@ -543,7 +543,9 @@ impl Turn {
     fn as_delegated_result(&self) -> Option<&DelegatedResultTurn> {
         match self {
             Turn::DelegatedResult(result) => Some(result),
-            Turn::User(_) | Turn::Assistant(_) | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
+                None
+            }
         }
     }
 }

@@ -7,8 +7,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AssistantTurn, AssistantTurnStatus, DelegatedResultTurn, SummaryTurn, Turn, TurnId, TurnStatus,
-    UserItem, UserTurn, UserTurnStatus,
+    AssistantTurn, AssistantTurnStatus, DelegatedMessageTurn, DelegatedResultTurn, SummaryTurn,
+    Turn, TurnId, TurnStatus, UserItem, UserTurn, UserTurnStatus,
 };
 
 /// A user turn's header: everything but its snapshot tool items.
@@ -36,12 +36,13 @@ impl AssistantTurnHeader {
 }
 
 /// A turn as `TurnUpserted` carries it. User and assistant turns come without their item
-/// fields; delegated results and summaries have none and travel whole.
+/// fields; delegated results, delegated messages and summaries have none and travel whole.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum TurnHeader {
     User(UserTurnHeader),
     Assistant(AssistantTurnHeader),
     DelegatedResult(DelegatedResultTurn),
+    DelegatedMessage(DelegatedMessageTurn),
     Summary(SummaryTurn),
 }
 
@@ -51,6 +52,7 @@ impl TurnHeader {
             Self::User(h) => h.id,
             Self::Assistant(h) => h.id,
             Self::DelegatedResult(result) => result.id,
+            Self::DelegatedMessage(message) => message.id,
             Self::Summary(summary) => summary.id,
         }
     }
@@ -59,7 +61,10 @@ impl TurnHeader {
     pub(crate) fn user_items(&self) -> Option<(TurnId, usize)> {
         match self {
             Self::User(h) => Some((h.id, h.items.len())),
-            Self::Assistant(_) | Self::DelegatedResult(_) | Self::Summary(_) => None,
+            Self::Assistant(_)
+            | Self::DelegatedResult(_)
+            | Self::DelegatedMessage(_)
+            | Self::Summary(_) => None,
         }
     }
 
@@ -67,7 +72,10 @@ impl TurnHeader {
     pub(crate) fn as_assistant(&self) -> Option<&AssistantTurnHeader> {
         match self {
             Self::Assistant(header) => Some(header),
-            Self::User(_) | Self::DelegatedResult(_) | Self::Summary(_) => None,
+            Self::User(_)
+            | Self::DelegatedResult(_)
+            | Self::DelegatedMessage(_)
+            | Self::Summary(_) => None,
         }
     }
 
@@ -89,6 +97,7 @@ impl TurnHeader {
                 status: h.status,
             }),
             Self::DelegatedResult(result) => Turn::DelegatedResult(result),
+            Self::DelegatedMessage(message) => Turn::DelegatedMessage(message),
             Self::Summary(summary) => Turn::Summary(summary),
         }
     }
@@ -114,9 +123,16 @@ impl TurnHeader {
             (Turn::DelegatedResult(_), Self::DelegatedResult(result)) => {
                 Some(Turn::DelegatedResult(result.clone()))
             }
+            (Turn::DelegatedMessage(_), Self::DelegatedMessage(message)) => {
+                Some(Turn::DelegatedMessage(message.clone()))
+            }
             (Turn::Summary(_), Self::Summary(summary)) => Some(Turn::Summary(summary.clone())),
             (
-                Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedResult(_) | Turn::Summary(_),
+                Turn::User(_)
+                | Turn::Assistant(_)
+                | Turn::DelegatedResult(_)
+                | Turn::DelegatedMessage(_)
+                | Turn::Summary(_),
                 _,
             ) => None,
         }
@@ -130,6 +146,7 @@ impl From<&Turn> for TurnHeader {
             Turn::User(user) => Self::from(user),
             Turn::Assistant(assistant) => Self::from(assistant),
             Turn::DelegatedResult(result) => Self::DelegatedResult(result.clone()),
+            Turn::DelegatedMessage(message) => Self::DelegatedMessage(message.clone()),
             Turn::Summary(summary) => Self::Summary(summary.clone()),
         }
     }

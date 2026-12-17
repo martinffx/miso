@@ -171,6 +171,8 @@ fn project_turns(session: &Session, limits: &ToolLimits) -> (Vec<PromptTurn>, Ha
     let mut snapshots = HashMap::new();
     let mut skill_bodies = HashMap::new();
 
+    // Whether an Assistant Turn before this point can still resume, so nothing may split it.
+    let mut turn_open = false;
     for turn in session.turns() {
         let start = prompt.len();
         match &**turn {
@@ -256,8 +258,20 @@ fn project_turns(session: &Session, limits: &ToolLimits) -> (Vec<PromptTurn>, Ha
                     });
                 }
             }
-            Turn::Assistant(assistant) if assistant.status() == TurnStatus::Streaming => {}
+            // A note after an open turn waits: it would sit between a tool call and its
+            // continuation. Once the turn ends it follows it.
+            Turn::DelegatedMessage(message) => {
+                if !turn_open {
+                    prompt.push(PromptTurn::User {
+                        content: message.note(),
+                    });
+                }
+            }
+            Turn::Assistant(assistant) if assistant.status() == TurnStatus::Streaming => {
+                turn_open = true;
+            }
             Turn::Assistant(assistant) => {
+                turn_open |= assistant.status() == TurnStatus::AwaitingToolResponse;
                 prompt.extend(prompt_assistant_turns(
                     assistant,
                     session.settings().model.provider(),
@@ -299,7 +313,7 @@ fn is_submitting(turn: &Turn) -> bool {
         Turn::DelegatedResult(result) => {
             result.attribution().delivery == ResultDeliveryState::Submitting
         }
-        Turn::Assistant(_) | Turn::Summary(_) => false,
+        Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
     }
 }
 
