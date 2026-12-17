@@ -319,3 +319,199 @@ fn latest_finds_a_v5_record_beside_an_empty_log() {
 fn latest_finds_a_v5_record_beside_a_log_torn_before_its_first_commit() {
     latest_beside_a_damaged_log(b"{\"seq\":1,\"at\":\"2026-");
 }
+
+/// What a listing reads of the log: whether it has turns, and its title.
+fn probe(store: &SessionStore, session: &Session) -> (bool, Option<String>) {
+    let probe = crate::session_store::log::probe_log(&store.log_path(session.id()))
+        .unwrap()
+        .unwrap();
+    (probe.has_turns, probe.title)
+}
+
+/// Appends `events` as one commit to the log of `session`.
+fn append_events(
+    store: &SessionStore,
+    session: &Session,
+    events: Vec<crate::agent::types::event::SessionEvent>,
+) {
+    let path = store.log_path(session.id());
+    let lines = crate::session_store::log::read_log(&path).unwrap();
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    let count = events.len();
+    for (index, event) in events.into_iter().enumerate() {
+        let mut line = lines[0].clone();
+        line.seq = lines.len() as u64 + index as u64 + 1;
+        line.end = index + 1 == count;
+        line.event = event;
+        writeln!(file, "{}", serde_json::to_string(&line).unwrap()).unwrap();
+    }
+}
+
+fn upserted(turn: &Turn, after: Option<Uuid>) -> crate::agent::types::event::SessionEvent {
+    crate::agent::types::event::SessionEvent::TurnUpserted {
+        turn: crate::agent::types::TurnHeader::from(turn),
+        after,
+    }
+}
+
+fn user_turn(texts: &[&str]) -> Turn {
+    Turn::User(UserTurn::for_test(
+        Uuid::new_v4(),
+        Utc::now(),
+        texts,
+        UserTurnStatus::Done,
+    ))
+}
+
+#[test]
+fn probe_of_a_log_with_no_turns_reports_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let session = Session::default();
+    seeded_at(&store, &session);
+
+    assert_eq!(probe(&store, &session), (false, None));
+}
+
+#[test]
+fn probe_counts_turns_inside_created_and_titles_from_the_first_user_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let session = session_record(Utc::now()).session;
+    seeded_at(&store, &session);
+
+    assert_eq!(probe(&store, &session), (true, Some("hello".to_string())));
+}
+
+#[test]
+fn probe_title_is_the_first_user_turn_in_session_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let session = Session::default();
+    seeded_at(&store, &session);
+    let assistant = Turn::Assistant(crate::agent::types::AssistantTurn::for_test(
+        crate::agent::types::TurnStatus::Finalized,
+        Utc::now(),
+        vec![],
+    ));
+    let second = user_turn(&["second"]);
+    let first = user_turn(&["first", "and more"]);
+    append_events(
+        &store,
+        &session,
+        vec![
+            upserted(&assistant, None),
+            upserted(&second, Some(assistant.id())),
+            // Logged last, placed first.
+            upserted(&first, None),
+        ],
+    );
+
+    assert_eq!(
+        probe(&store, &session),
+        (true, Some("first\n\nand more".to_string()))
+    );
+}
+
+#[test]
+fn probe_title_follows_a_replaced_turn_and_ignores_a_removed_one() {
+    use crate::agent::types::event::SessionEvent;
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let session = Session::default();
+    seeded_at(&store, &session);
+    let first = user_turn(&["first"]);
+    let second = user_turn(&["second"]);
+    append_events(
+        &store,
+        &session,
+        vec![upserted(&first, None), upserted(&second, Some(first.id()))],
+    );
+    // The same turn id logged again with other text replaces it where it stands.
+    let Turn::User(held) = &first else {
+        unreachable!()
+    };
+    let edited = Turn::User(UserTurn::for_test(
+        held.id(),
+        held.started_at(),
+        &["edited"],
+        UserTurnStatus::Done,
+    ));
+    append_events(&store, &session, vec![upserted(&edited, None)]);
+    assert_eq!(probe(&store, &session).1.as_deref(), Some("edited"));
+
+    append_events(
+        &store,
+        &session,
+        vec![SessionEvent::TurnRemoved {
+            turn_id: first.id(),
+        }],
+    );
+    assert_eq!(probe(&store, &session).1.as_deref(), Some("second"));
+
+    append_events(
+        &store,
+        &session,
+        vec![SessionEvent::TurnRemoved {
+            turn_id: second.id(),
+        }],
+    );
+    assert_eq!(probe(&store, &session), (false, None));
+}
+
+#[test]
+fn probe_reads_turns_of_a_log_whose_session_cannot_be_replayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let session = session_record(Utc::now()).session;
+    seeded_at(&store, &session);
+    // A second `Created` makes the log unreplayable but not unprobeable.
+    let path = store.log_path(session.id());
+    let mut line = crate::session_store::log::read_log(&path)
+        .unwrap()
+        .remove(0);
+    line.seq = 2;
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{}", serde_json::to_string(&line).unwrap()).unwrap();
+    assert!(store.read(session.id()).is_err());
+
+    assert_eq!(probe(&store, &session), (true, Some("hello".to_string())));
+}
+
+/// `latest` over a lone log whose line `edit` changes: the log is probed, competes, and its
+/// replay error is what `latest` returns.
+fn latest_errors_for_a_log_edited(edit: impl FnOnce(&mut serde_json::Value, &mut Vec<String>)) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let session = session_record(Utc::now()).session;
+    seeded_at(&store, &session);
+    let path = store.log_path(session.id());
+    let mut first: serde_json::Value =
+        serde_json::from_str(fs::read_to_string(&path).unwrap().lines().next().unwrap()).unwrap();
+    let mut later = Vec::new();
+    edit(&mut first, &mut later);
+    let mut contents = first.to_string() + "\n";
+    for line in later {
+        contents += &(line + "\n");
+    }
+    fs::write(&path, contents).unwrap();
+
+    assert!(store.latest().is_err());
+}
+
+#[test]
+fn latest_still_reports_the_replay_error_of_a_log_with_an_unreadable_created_turn() {
+    latest_errors_for_a_log_edited(|first, _| {
+        first["event"]["session"]["turns"] = serde_json::json!([{ "Bogus": {} }]);
+    });
+}
+
+#[test]
+fn latest_still_reports_the_replay_error_of_a_log_with_an_unreadable_logged_turn() {
+    latest_errors_for_a_log_edited(|first, later| {
+        let mut line = first.clone();
+        line["seq"] = 2.into();
+        line["event"] = serde_json::json!({ "type": "TurnUpserted", "turn": { "Bogus": {} } });
+        later.push(line.to_string());
+    });
+}
