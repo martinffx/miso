@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 mod edit;
 mod provider_kind;
 mod providers;
+mod mcp;
 mod sandbox;
 mod settings;
 mod spinner_verbs;
@@ -19,6 +20,10 @@ pub use provider_kind::ProviderKind;
 pub use providers::{
     CredentialHeader, Endpoint, ModelNames, ProviderDefinition, ProviderDefinitionKind, ProviderId,
     ProviderIdError, ProviderTable,
+};
+pub use mcp::{
+    McpConfig, McpProblem, McpServer, McpTimeouts, McpTransport, ResolvedMcpServer,
+    ResolvedTransport, Template,
 };
 pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
@@ -301,6 +306,8 @@ pub struct Config {
     pub keymap: crate::keymap::Keymap,
     /// The built-in and configured Provider Profiles.
     pub providers: ProviderTable,
+    /// From the `[mcp]` table, which `RawConfig` ignores. Never part of Saved Defaults.
+    pub mcp: McpConfig,
 }
 
 /// The config file as written: the `provider` key is only meaningful next to a
@@ -386,6 +393,7 @@ impl Config {
             claude_code_prompt: raw.claude_code_prompt,
             keymap: crate::keymap::Keymap::default(),
             providers,
+            mcp: McpConfig::default(),
         })
     }
 }
@@ -486,6 +494,7 @@ impl Default for Config {
             claude_code_prompt: default_claude_code_prompt(),
             keymap: crate::keymap::Keymap::default(),
             providers: ProviderTable::built_in(),
+            mcp: McpConfig::default(),
         }
     }
 }
@@ -640,9 +649,11 @@ impl Config {
         let file_providers =
             ProviderTable::parse(table.get("providers").and_then(toml::Value::as_table))
                 .unwrap_or_else(|_| ProviderTable::built_in());
+        let mcp = mcp::parse(table.get("mcp"));
         let saved = SavedDefaults::from_file(&table, &file_providers, model_names);
         let mut config = Self::parse_table(path, &contents, &mut table, &mut get_env, model_names)?;
         config.keymap = keymap;
+        config.mcp = mcp;
         config.apply_env_overrides_from(&mut get_env)?;
         config.validate()?;
         let env_locks = settings::env_locks(

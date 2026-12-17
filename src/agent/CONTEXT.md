@@ -251,6 +251,14 @@ An extra directory from `[permissions] read_roots` in the config. The `read` too
 A `server/tool` or `server/*` pattern that lets a call to an MCP tool skip approval: the first names one tool of one server, the second every tool of it. A rule splits at the first slash, so a tool name may contain one. Like a Permission Rule it only reduces prompts and is not a security boundary, and rules from different sources combine by union.
 _Avoid_: Permission Rule (the shell glob), allowlist, wildcard rule.
 
+**MCP Server**:
+An external program or endpoint that offers tools to the model, defined by one named entry in `miso.toml`. Its definition may name environment variables, which are read from each Session's Client Environment, never from the Daemon's. A bad definition belongs to no running server and is reported as an MCP Problem.
+_Avoid_: Plugin, extension, Server (the Protocol's).
+
+**MCP Problem**:
+A label and a reason for a fault that belongs to no running MCP Server, such as a bad definition. It names the server and the setting, and never quotes a configured value.
+_Avoid_: Error, diagnostic.
+
 **Session Rules**:
 The Permission Rules and MCP Rules stored on the root Session and read live by every Subagent of that Delegating Session. They are added by explicit "don't ask again" choices or `/permissions`, and the user can remove them; Config and Default Permissions are read-only. Only the root loop writes them, through Deciders that refuse a Delegated Session.
 _Avoid_: Remembered approvals, per-agent rules.
