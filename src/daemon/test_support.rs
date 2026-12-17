@@ -278,6 +278,9 @@ pub(super) struct McpSetup {
     pub(super) rules: &'static [&'static str],
 }
 
+/// A change to a fixture's Saved Defaults, given the directory its Workspace Roots are under.
+type SavedAdjust = Box<dyn FnOnce(&std::path::Path, &mut crate::config::SavedDefaults)>;
+
 /// A registry over a temp user directory, whose model is a `Script`.
 pub(super) struct Fixture {
     pub(super) tmp: tempfile::TempDir,
@@ -307,7 +310,26 @@ impl Fixture {
             false,
             false,
             None,
-            Some(mcp),
+            Some((mcp, None)),
+        )
+        .await
+    }
+
+    /// Like `with_mcp`, with `adjust` run on the Saved Defaults. It gets the directory the
+    /// fixture's Workspace Roots are under, canonical.
+    pub(super) async fn with_mcp_saved(
+        script: Script,
+        mcp: McpSetup,
+        adjust: impl FnOnce(&std::path::Path, &mut crate::config::SavedDefaults) + 'static,
+    ) -> Self {
+        Self::build(
+            script,
+            Default::default(),
+            None,
+            false,
+            false,
+            None,
+            Some((mcp, Some(Box::new(adjust)))),
         )
         .await
     }
@@ -363,7 +385,7 @@ impl Fixture {
             &str,
             Option<crate::config::DirectoryTrust>,
         )>,
-        mcp: Option<McpSetup>,
+        mcp: Option<(McpSetup, Option<SavedAdjust>)>,
     ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let model = model(script).await;
@@ -404,7 +426,12 @@ impl Fixture {
             OpenAiProvider::for_api_key_at(SecretValue::from("sk-test"), model.uri()).unwrap(),
         ));
         let mut config = Config::on_openai();
-        if let Some(mcp) = mcp {
+        if let Some((mcp, adjust)) = mcp {
+            if let Some(adjust) = adjust {
+                let mut saved = (*config_state.saved).clone();
+                adjust(&tmp.path().canonicalize().unwrap(), &mut saved);
+                config_state.saved = Arc::new(saved);
+            }
             let path = tmp.path().join("mcp-config.toml");
             let dir = tmp.path().display().to_string();
             std::fs::write(&path, mcp.toml.replace("{dir}", &dir)).unwrap();
