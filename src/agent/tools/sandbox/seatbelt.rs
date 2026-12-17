@@ -69,7 +69,6 @@ fn profile_for(policy: &SandboxPolicy, scratch: Option<&Path>) -> Result<String,
         .present()
         .iter()
         .chain(protected.absent_dirs())
-        .chain(protected.absent_files())
         .map(|path| protected_regex(path))
         .collect::<Result<Vec<_>, NonUtf8Path>>()?;
     if !regexes.is_empty() {

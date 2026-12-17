@@ -14,8 +14,6 @@ const HOME_WRITE_FILES: &[&str] = &[
     ".cargo/.global-cache",
     ".cargo/.global-cache-journal",
 ];
-/// The Workspace Root's MCP server file.
-const MCP_JSON: &str = ".mcp.json";
 /// Credentials a sandboxed call can neither read nor write.
 const HOME_SECRETS: &[&str] = &[
     ".ssh",
@@ -219,20 +217,17 @@ impl SandboxPolicy {
 
 /// The paths a sandboxed call and the file tools must not write under a Workspace Root: its
 /// `.git` (and, for a worktree or submodule, the `gitdir:` target and the git common dir) and
-/// `.miso`, and `.mcp.json`, which names the servers Miso would start. A missing `.git` is
-/// protected too, so a sandboxed `git init` can't plant a `core.fsmonitor` that Miso's own git
-/// calls would run; a missing `.mcp.json` is, so a call can't create one.
+/// `.miso`. A missing `.git` is protected too, so a sandboxed `git init` can't plant a
+/// `core.fsmonitor` that Miso's own git calls would run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ProtectedPaths {
     present: Vec<PathBuf>,
     absent_dirs: Vec<PathBuf>,
-    absent_files: Vec<PathBuf>,
 }
 
 impl ProtectedPaths {
     /// The Protected Paths of the canonical Workspace Root `root`, read from the filesystem
-    /// now. A `.git` or `.miso` that does not exist is an absent dir; a missing `.mcp.json` is an
-    /// absent file.
+    /// now. A `.git` or `.miso` that does not exist is an absent dir.
     pub(crate) fn of(root: &Path) -> Self {
         let mut paths = Self::default();
         let git = root.join(".git");
@@ -260,12 +255,6 @@ impl ProtectedPaths {
         } else {
             paths.absent_dirs.push(miso);
         }
-        let mcp = root.join(MCP_JSON);
-        if std::fs::symlink_metadata(&mcp).is_ok() {
-            paths.add_present(mcp);
-        } else {
-            paths.absent_files.push(mcp);
-        }
         paths
     }
 
@@ -279,30 +268,23 @@ impl ProtectedPaths {
         &self.absent_dirs
     }
 
-    /// Files that do not exist yet and must stay uncreatable.
-    pub(crate) fn absent_files(&self) -> &[PathBuf] {
-        &self.absent_files
-    }
-
     /// Whether `path` is a Protected Path or lies under one.
     pub(crate) fn contains(&self, path: &Path) -> bool {
         self.present
             .iter()
             .chain(&self.absent_dirs)
-            .chain(&self.absent_files)
             .any(|protected| path.starts_with(protected))
     }
 
-    /// Whether `relative` (a path under the Workspace Root) starts with `.git` or `.miso`, or is
-    /// `.mcp.json` itself (a nested one is not protected), in any case, so `.MISO` can't create
-    /// `.miso` on a case-insensitive volume while none exists to canonicalize to.
-    pub(crate) fn names_protected(relative: &Path) -> bool {
-        let mut components = relative.components().map(|part| part.as_os_str());
-        components.next().is_some_and(|first| {
+    /// Whether the first component of `relative` (a path under the Workspace Root) is `.git` or
+    /// `.miso` in any case, so `.MISO` can't create `.miso` on a case-insensitive volume while
+    /// none exists to canonicalize to.
+    pub(crate) fn names_protected_dir(relative: &Path) -> bool {
+        relative.components().next().is_some_and(|first| {
+            let first = first.as_os_str();
             [".git", ".miso"]
                 .iter()
                 .any(|name| first.eq_ignore_ascii_case(name))
-                || (first.eq_ignore_ascii_case(MCP_JSON) && components.next().is_none())
         })
     }
 
@@ -321,14 +303,7 @@ impl ProtectedPaths {
         Self {
             present: paths(present),
             absent_dirs: paths(absent_dirs),
-            absent_files: Vec::new(),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_absent_file_for_test(mut self, path: &str) -> Self {
-        self.absent_files.push(path.into());
-        self
     }
 }
 
