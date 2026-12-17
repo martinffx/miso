@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::harness::{Daemon, Editor, Seen, Silent, chunk_text, submitted};
-use crate::acp::thread::Threads;
+use crate::acp::threads::Threads;
 use crate::client::Launcher;
 use crate::client::hello::Target;
 use crate::protocol::{OpenStart, Update};
@@ -73,7 +73,7 @@ async fn the_first_updates_come_after_the_id() {
 
     let id = editor.new_session(cwd().path()).await;
 
-    assert!(matches!(editor.next().await, Seen::Created(created) if created == id));
+    assert!(matches!(editor.next().await, Seen::Opened(created) if created == id));
     let Seen::Update(first) = editor.next().await else {
         panic!("the content follows the id");
     };

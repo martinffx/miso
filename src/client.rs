@@ -29,7 +29,8 @@ use crate::daemon::SOCKET_FILE;
 use crate::fs_private::runtime_dir;
 use crate::protocol::{
     AttachParams, ClientCall, ClientMessage, Fault, Incoming, MAX_LINE_BYTES, OpenParams, Opened,
-    RpcError, ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams, Snapshot,
+    RpcError, ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams,
+    ShutdownParams, Snapshot,
 };
 
 /// How long a connect attempt waits before the next, while the Daemon comes up.
@@ -100,6 +101,9 @@ pub enum ConnectError {
     Hello(String),
     #[error("could not open the session: {0}")]
     Open(String),
+    /// The Daemon holds no such Session: the `open` named one it cannot find.
+    #[error("could not open the session: {0}")]
+    NotFound(String),
     #[error("could not list the sessions: {0}")]
     Sessions(String),
     /// The Daemon answered `sessions` with `method not found`: it predates the call.
@@ -283,16 +287,19 @@ impl Client {
     /// The stored root Sessions of `cwd`, or of every Project without one, newest first: connects
     /// to the Daemon at `target` (starting one when none is listening), greets it, asks, and
     /// closes. No Session is opened.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "its caller, src/acp, is not built yet")
-    )]
     pub fn list_sessions(
         target: &Target,
         cwd: Option<PathBuf>,
     ) -> Result<Vec<SessionEntry>, ConnectError> {
         let (mut client, _) = Self::connect_greeted(target)?;
-        match client.ask(ClientCall::Sessions(SessionsParams { cwd }))? {
+        // `ask` reports a Daemon that was lost or did not answer as an `Open` failure.
+        let answer = client
+            .ask(ClientCall::Sessions(SessionsParams { cwd }))
+            .map_err(|error| match error {
+                ConnectError::Open(reason) => ConnectError::Sessions(reason),
+                other => other,
+            })?;
+        match answer {
             Ok(ServerResult::Sessions(sessions)) => Ok(sessions),
             Ok(_) => Err(ConnectError::Sessions(
                 "the daemon answered sessions with something else".into(),
@@ -302,10 +309,13 @@ impl Client {
         }
     }
 
-    /// Sends `call` and waits for its answer, or for its refusal as `Open`.
+    /// Sends `call` and waits for its answer, or for its refusal as `Open`, or as `NotFound` when
+    /// the Daemon has no such Session.
     fn call(&mut self, call: ClientCall) -> Result<ServerResult, ConnectError> {
-        self.ask(call)?
-            .map_err(|error| ConnectError::Open(error.to_string()))
+        self.ask(call)?.map_err(|error| match error {
+            RpcError::Server(ServerError::NotFound { message }) => ConnectError::NotFound(message),
+            other => ConnectError::Open(other.to_string()),
+        })
     }
 
     /// Sends `call` and waits for its answer; what else arrives meanwhile is dropped, as nothing
@@ -327,7 +337,7 @@ impl Client {
                     error,
                 })) if answered == id => return Ok(Err(error)),
                 Ok(Inbound::Disconnected(_)) | Err(RecvTimeoutError::Disconnected) => {
-                    return Err(ConnectError::Open("lost the daemon while starting".into()));
+                    return Err(ConnectError::Open("lost the daemon".into()));
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     return Err(ConnectError::Open("the daemon did not answer".into()));

@@ -5,7 +5,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::harness::{Daemon, Editor, chunk_text, submitted};
-use crate::acp::thread::Threads;
+use crate::acp::threads::Threads;
 use crate::agent::types::event::LiveDelta;
 use crate::protocol::Update;
 

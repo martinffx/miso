@@ -5,7 +5,7 @@ use agent_client_protocol::v1::schema::SessionId;
 use uuid::Uuid;
 
 use super::harness::{Conn, Daemon, Editor, chunk_text, eventually, submitted};
-use crate::acp::thread::Threads;
+use crate::acp::threads::Threads;
 use crate::agent::types::event::LiveDelta;
 use crate::protocol::Update;
 

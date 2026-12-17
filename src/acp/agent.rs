@@ -1,17 +1,18 @@
 //! The ACP end of `miso acp`: registers the handlers and negotiates v1.
 //!
-//! Only `session/new`, `session/prompt` and `session/cancel` are session methods so far: the SDK
-//! answers the other requests method-not-found.
+//! `session/new`, `session/list`, `session/load`, `session/resume`, `session/prompt` and
+//! `session/cancel` are the session methods so far: the SDK answers the other requests
+//! method-not-found.
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, Implementation, InitializeRequest, InitializeResponse,
-    NewSessionRequest, PromptRequest, SessionCapabilities, SessionListCapabilities,
-    SessionResumeCapabilities,
+    ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
+    ResumeSessionRequest, SessionCapabilities, SessionListCapabilities, SessionResumeCapabilities,
 };
 use agent_client_protocol::{Agent, ConnectTo, Result};
 
-use super::thread::Threads;
+use super::threads::Threads;
 
 /// Serves ACP v1 over `transport` until the peer hangs up. The threads end with the connection and
 /// let go of theirs; the Daemon finishes whatever they were running.
@@ -19,6 +20,7 @@ pub(super) async fn serve(
     transport: impl ConnectTo<Agent> + 'static,
     threads: Threads,
 ) -> Result<()> {
+    let (loads, resumes, lists) = (threads.clone(), threads.clone(), threads.clone());
     let prompts = threads.clone();
     let cancels = threads.clone();
     Agent
@@ -47,6 +49,31 @@ pub(super) async fn serve(
             // The open waits for the Daemon, so it runs off the dispatch loop.
             async move |request: NewSessionRequest, responder, cx| {
                 cx.spawn(threads.clone().new_session(request, responder, cx.clone()))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            // Like `session/new`, the open waits for the Daemon, and the replay goes out before the
+            // answer from the same task.
+            async move |request: LoadSessionRequest, responder, cx| {
+                cx.spawn(loads.clone().load_session(request, responder, cx.clone()))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: ResumeSessionRequest, responder, cx| {
+                cx.spawn(
+                    resumes
+                        .clone()
+                        .resume_session(request, responder, cx.clone()),
+                )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            // The listing asks the Daemon, so it runs off the dispatch loop too.
+            async move |request: ListSessionsRequest, responder, cx| {
+                cx.spawn(lists.clone().list_sessions(request, responder))
             },
             agent_client_protocol::on_receive_request!(),
         )

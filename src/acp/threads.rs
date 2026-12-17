@@ -1,0 +1,381 @@
+//! The open threads of one editor connection, and how each is opened on a Daemon connection of its
+//! own. The task that runs a thread is `Owner`, in the parent module.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+
+use agent_client_protocol::v1::schema::{
+    ContentBlock, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
+    LoadSessionResponse, McpServer, NewSessionRequest, NewSessionResponse, PromptRequest,
+    PromptResponse, ResumeSessionRequest, ResumeSessionResponse, SessionId, SessionInfo,
+};
+use agent_client_protocol::v1::{ConnectionTo, Responder};
+use agent_client_protocol::{Client, Error, ErrorCode, JsonRpcResponse};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+use super::convert;
+use super::replicas::Replicas;
+use super::sent::Sent;
+use super::thread::{Owner, Thread, invalid_params};
+use crate::client::hello::{Standing, Target};
+use crate::client::{self, ConnectError, Seated};
+use crate::project::ClientEnv;
+use crate::protocol::{OpenParams, OpenStart, SessionEntry};
+
+/// The longest title in a listing, in characters, as `sent` cuts the title it sends.
+const TITLE_CHARS: usize = 256;
+
+/// The open threads of one editor connection, by ACP session id.
+#[derive(Clone)]
+pub(super) struct Threads {
+    target: Arc<Target>,
+    open: Arc<Mutex<HashMap<SessionId, Thread>>>,
+}
+
+impl Threads {
+    pub(super) fn new(target: Target) -> Self {
+        Self {
+            target: Arc::new(target),
+            open: Arc::default(),
+        }
+    }
+
+    /// The thread with ACP session id `id`.
+    pub(super) fn get(&self, id: &SessionId) -> Option<Thread> {
+        self.open().get(id).cloned()
+    }
+
+    fn open(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Thread>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `session/prompt`: sends the text to the thread's root. The thread answers `responder`
+    /// when the prompt has ended.
+    pub(super) fn prompt(
+        &self,
+        request: PromptRequest,
+        responder: Responder<PromptResponse>,
+    ) -> Result<(), Error> {
+        let Some(thread) = self.get(&request.session_id) else {
+            let message = format!("unknown session {}", request.session_id);
+            return responder.respond_with_error(invalid_params(message));
+        };
+        match prompt_text(&request.prompt) {
+            Ok(text) => thread.prompt(text, responder),
+            Err(error) => responder.respond_with_error(error),
+        }
+    }
+
+    /// `session/cancel`: stops what the thread's root is running. A thread that is unknown, has
+    /// ended or has nothing running is only logged: a notification has no answer.
+    pub(super) fn cancel(&self, id: &SessionId) {
+        match self.get(id) {
+            Some(thread) => thread.cancel(),
+            None => tracing::info!(session = %id, "cancel for an unknown session"),
+        }
+    }
+
+    /// `session/new`: opens a new Session on a connection of its own, answers with its id, then
+    /// starts the thread, so the editor has the id before the first update.
+    pub(super) async fn new_session(
+        self,
+        request: NewSessionRequest,
+        responder: Responder<NewSessionResponse>,
+        cx: ConnectionTo<Client>,
+    ) -> Result<(), Error> {
+        let NewSessionRequest {
+            cwd, mcp_servers, ..
+        } = request;
+        if let Err(error) = check(&cwd, &mcp_servers) {
+            return responder.respond_with_error(error);
+        }
+        let answer = |id: &SessionId| NewSessionResponse::new(id.clone());
+        self.open_thread(Opening::New, cwd, responder, answer, cx)
+            .await
+    }
+
+    /// `session/load`: opens the stored Session, sends the editor all of it, then answers and
+    /// starts the thread. The replay is sent by the task that answers, so it comes first.
+    pub(super) async fn load_session(
+        self,
+        request: LoadSessionRequest,
+        responder: Responder<LoadSessionResponse>,
+        cx: ConnectionTo<Client>,
+    ) -> Result<(), Error> {
+        let LoadSessionRequest {
+            session_id,
+            cwd,
+            mcp_servers,
+            ..
+        } = request;
+        let opening = Opening::stored(session_id, History::Replay)
+            .and_then(|opening| check(&cwd, &mcp_servers).map(|()| opening));
+        match opening {
+            Ok(opening) => {
+                let answer = |_: &SessionId| LoadSessionResponse::new();
+                self.open_thread(opening, cwd, responder, answer, cx).await
+            }
+            Err(error) => responder.respond_with_error(error),
+        }
+    }
+
+    /// `session/resume`: opens the stored Session and answers with no history; what the editor
+    /// is sent from then on is what changes.
+    pub(super) async fn resume_session(
+        self,
+        request: ResumeSessionRequest,
+        responder: Responder<ResumeSessionResponse>,
+        cx: ConnectionTo<Client>,
+    ) -> Result<(), Error> {
+        let ResumeSessionRequest {
+            session_id,
+            cwd,
+            mcp_servers,
+            ..
+        } = request;
+        let opening = Opening::stored(session_id, History::Skip)
+            .and_then(|opening| check(&cwd, &mcp_servers).map(|()| opening));
+        match opening {
+            Ok(opening) => {
+                let answer = |_: &SessionId| ResumeSessionResponse::new();
+                self.open_thread(opening, cwd, responder, answer, cx).await
+            }
+            Err(error) => responder.respond_with_error(error),
+        }
+    }
+
+    /// `session/list`: the stored root Sessions of `cwd`, or of every Project, in the Daemon's
+    /// order. The question opens no Session.
+    pub(super) async fn list_sessions(
+        self,
+        request: ListSessionsRequest,
+        responder: Responder<ListSessionsResponse>,
+    ) -> Result<(), Error> {
+        let cwd = request.cwd;
+        if let Some(cwd) = cwd.as_deref().filter(|cwd| !cwd.is_absolute()) {
+            return responder.respond_with_error(not_absolute(cwd));
+        }
+        let target = self.target.clone();
+        let listed = off_thread(move || client::Client::list_sessions(&target, cwd))
+            .await
+            .and_then(|listed| listed.map_err(|error| refused(&error)));
+        match listed {
+            Ok(entries) => responder.respond(ListSessionsResponse::new(
+                entries.into_iter().map(info).collect(),
+            )),
+            Err(error) => responder.respond_with_error(error),
+        }
+    }
+
+    /// Opens the thread `opening` names, registers it, answers with `answer` and starts it. A
+    /// thread already open on the same id is ended: it is replaced, so no connection is left
+    /// behind and its prompts are answered. Nothing the Daemon runs is stopped by that.
+    async fn open_thread<R: JsonRpcResponse>(
+        self,
+        opening: Opening,
+        cwd: PathBuf,
+        responder: Responder<R>,
+        answer: impl FnOnce(&SessionId) -> R,
+        cx: ConnectionTo<Client>,
+    ) -> Result<(), Error> {
+        let target = self.target.clone();
+        let start = opening.start();
+        let seated = off_thread(move || open(&target, start, cwd))
+            .await
+            .and_then(|seated| seated);
+        let mut owner = match seated.and_then(|seated| seat(cx, seated, &opening)) {
+            Ok((thread, owner)) => {
+                let replaced = self.open().insert(owner.id.clone(), thread);
+                if let Some(replaced) = replaced {
+                    replaced.replaced();
+                }
+                owner
+            }
+            Err(error) => return responder.respond_with_error(error),
+        };
+        if opening.replays() {
+            owner.replay()?;
+        }
+        responder.respond(answer(&owner.id))?;
+        owner.start()
+    }
+}
+
+/// What a thread is opened on.
+enum Opening {
+    New,
+    /// A stored Session, by the id the editor wrote, which is the thread's id.
+    Stored {
+        asked: SessionId,
+        id: Uuid,
+        history: History,
+    },
+}
+
+/// Whether the editor is sent a stored Session's content when it opens it.
+#[derive(Clone, Copy)]
+enum History {
+    Replay,
+    Skip,
+}
+
+impl Opening {
+    /// A stored Session; its id must be a UUID.
+    fn stored(asked: SessionId, history: History) -> Result<Self, Error> {
+        let id = asked
+            .to_string()
+            .parse()
+            .map_err(|_| invalid_params(format!("session id must be a UUID: {asked}")))?;
+        Ok(Self::Stored { asked, id, history })
+    }
+
+    fn start(&self) -> OpenStart {
+        match self {
+            Self::New => OpenStart::New,
+            Self::Stored { id, .. } => OpenStart::Resume { id: *id },
+        }
+    }
+
+    fn replays(&self) -> bool {
+        matches!(
+            self,
+            Self::Stored {
+                history: History::Replay,
+                ..
+            }
+        )
+    }
+}
+
+/// Refuses a `cwd` that is not absolute, and says what is not used of the editor's request.
+fn check(cwd: &Path, mcp_servers: &[McpServer]) -> Result<(), Error> {
+    if !cwd.is_absolute() {
+        return Err(not_absolute(cwd));
+    }
+    if !mcp_servers.is_empty() {
+        tracing::warn!(
+            count = mcp_servers.len(),
+            "ignoring the editor's MCP servers"
+        );
+    }
+    Ok(())
+}
+
+fn not_absolute(cwd: &Path) -> Error {
+    invalid_params(format!("cwd must be an absolute path: {}", cwd.display()))
+}
+
+/// A listed Session as ACP shows it, its title on one line.
+fn info(entry: SessionEntry) -> SessionInfo {
+    SessionInfo::new(entry.id.to_string(), entry.launch_directory)
+        .title(
+            entry
+                .title
+                .and_then(|title| convert::one_line(&title, TITLE_CHARS)),
+        )
+        .updated_at(entry.updated_at.to_rfc3339())
+}
+
+/// Opens the Session `start` names at `cwd` as a plain `miso` launched there would, with this
+/// process's environment.
+fn open(target: &Target, start: OpenStart, cwd: PathBuf) -> Result<Seated, Error> {
+    let cwd = cwd
+        .canonicalize()
+        .map_err(|error| invalid_params(format!("cannot use cwd {}: {error}", cwd.display())))?;
+    let env = ClientEnv::capture()
+        .iter()
+        .filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value.to_str()?.to_owned())))
+        .collect();
+    let open = OpenParams { start, cwd, env };
+    client::Client::open_session(target, &open).map_err(|error| refused(&error))
+}
+
+/// What the editor is told of a call to the Daemon that failed: a Session the Daemon does not
+/// hold is a resource that was not found.
+fn refused(error: &ConnectError) -> Error {
+    let code = match error {
+        ConnectError::NotFound(_) => ErrorCode::RESOURCE_NOT_FOUND,
+        _ => ErrorCode::INTERNAL_ERROR,
+    };
+    Error::new(code, describe(error))
+}
+
+/// What the editor is told of a connect that failed. A Daemon that cannot start is mostly one with
+/// no credential, and only its log says.
+fn describe(error: &ConnectError) -> String {
+    const AUTH: &str =
+        "if no provider is signed in, run `miso auth openai` or `miso auth openrouter`";
+    match error {
+        ConnectError::NotStarted { .. } => format!("{error}; {AUTH}"),
+        ConnectError::Launch(_) => format!(
+            "{error}; {AUTH}; the log is {}",
+            crate::config::log_path().display()
+        ),
+        _ => error.to_string(),
+    }
+}
+
+/// A thread on `seated`, and the owner that runs it once the editor has its id. What the editor
+/// has been sent starts empty, except for a Session it resumed, which counts as sent.
+fn seat(
+    cx: ConnectionTo<Client>,
+    seated: Seated,
+    opening: &Opening,
+) -> Result<(Thread, Owner), Error> {
+    let Seated {
+        client,
+        standing,
+        opened,
+        snapshot,
+    } = seated;
+    if let Standing::Other(version) = standing {
+        tracing::warn!(%version, "the daemon is from another miso");
+    }
+    let replicas = Replicas::new(*snapshot);
+    let root = opened.origin.workspace_root().to_path_buf();
+    let (id, sent) = match opening {
+        Opening::New => (
+            SessionId::new(opened.session_id.to_string()),
+            Sent::new(root),
+        ),
+        Opening::Stored { asked, history, .. } => (
+            asked.clone(),
+            match history {
+                History::Replay => Sent::new(root),
+                History::Skip => Sent::primed(root, replicas.root()),
+            },
+        ),
+    };
+    Owner::new(id, cx, client, replicas, sent)
+}
+
+/// The text of a prompt's blocks, one after the other: an editor that splits a sentence around a
+/// mention puts the spaces in the text. Any other block is refused. The full mapping replaces this.
+fn prompt_text(blocks: &[ContentBlock]) -> Result<String, Error> {
+    blocks
+        .iter()
+        .map(|block| match block {
+            ContentBlock::Text(text) => Ok(text.text.as_str()),
+            _ => Err(invalid_params("only text content is supported".into())),
+        })
+        .collect()
+}
+
+/// Runs the blocking `work` on a thread of its own, not a runtime's.
+async fn off_thread<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Error> {
+    let (done, result) = oneshot::channel();
+    thread::Builder::new()
+        .name("miso-acp-open".into())
+        .spawn(move || {
+            let _ = done.send(work());
+        })
+        .map_err(Error::into_internal_error)?;
+    result
+        .await
+        .map_err(|_| Error::new(ErrorCode::INTERNAL_ERROR, "opening the session failed"))
+}

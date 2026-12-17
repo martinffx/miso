@@ -6,7 +6,7 @@ use std::thread;
 use std::time::Instant;
 
 use super::harness::{Daemon, Editor, WAIT};
-use crate::acp::thread::Threads;
+use crate::acp::threads::Threads;
 
 #[tokio::test]
 async fn hanging_up_closes_every_threads_connection_and_cancels_nothing() {
