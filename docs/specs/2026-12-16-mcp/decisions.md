@@ -74,6 +74,12 @@ Choices made by the unattended run where the plan, the design and the code disag
 - **Why:** The default version has no `initialize`. A server that echoes it makes `rmcp` drop the session id, and an HTTP server with sessions then refuses every later request.
 - **Source:** Follow-up pass
 
+## T4: the deny rule for MCP calls in the review rubric
+
+- **Answer:** Deny covers MCP calls that create, change or delete data, or send secrets or workspace contents to a service, "without the user asking for it". No live model was checked.
+- **Why:** The old text also matched an overwrite the user asked for, and a deny settles the call without asking. One side effect is for the user to judge: sending secrets was denied before whatever the request said. In a Subagent, the request the reviewer sees is written by the root's model.
+- **Source:** Follow-up pass
+
 ## Follow-up items left as they are
 
 - **The gap between a server's start and its process group (stdio):** leave; only the comment names it. It needs the Daemon to exit in that moment and a server that ignores end of input. Holding the lock would make the exit wait for a blocked start.
