@@ -79,6 +79,7 @@ A Daemon connection holds one root, so each ACP thread gets its own connection.
 |---|---|---|
 | `agent` | Register the ACP handlers, negotiate v1, and route by session id | yes |
 | `thread` | Own one connection, its Replicas and its open editor requests; match prompts to their replies | yes |
+| `prompt` | Given what a thread has seen, decide whether a prompt has ended and how | pure |
 | `sent` | Given a Session and the record of what was sent, return the ACP updates and the new record | pure |
 | `convert` | Map single values: tool item, approval, question, config options, prompt blocks | pure |
 
@@ -108,21 +109,26 @@ The agent loop and `src/ui` do not change. `src/acp` imports neither `ui` nor `p
 ### Prompt lifetime
 
 1. `session/prompt` sends `SubmitComposer`. Its `Accepted` seqs name the User Turn.
-2. That User Turn is not echoed to the editor. User Turns from other Clients are sent as `user_message_chunk`. Since lines can arrive before their reply, unexplained User Turns are held until the reply is in.
+2. A user item is ours when its log line carries our `request_id`, whether the line arrives before or after the reply. Ours are not echoed to the editor; the others, from other Clients, are sent as `user_message_chunk`. This is decided per item. After a fresh Snapshot, an unmatched prompt is matched by its item text.
 3. The prompt answers when its User Turn has been taken up and everything has settled: the root has no queued turn, open turn or open tool item, no Subagent is unfinished, and no Delegated Result is waiting to be answered. A call parked on an approval or question keeps it open, so `Session::is_executing` alone is not the test. A Delegated Result that will not be delivered without new input does not hold it open.
    - Finished: `end_turn`.
-   - Interrupted or cancelled, by any Client: `cancelled`.
+   - Interrupted or cancelled, by any Client: `cancelled`. The outcome is read from the last Assistant Turn once settled, because steering also leaves Interrupted turns.
    - Live error, or a `Rejected` or `Failed` reply: a JSON-RPC error with its message.
+   - A file or Skill that cannot be loaded, seen as our item in the Pending Restorations: an error with the `PreparationFailed` reasons.
 4. A prompt sent while work is running is queued as steering, as in the TUI.
-5. If a Cancel restores queued text, the thread acknowledges the restoration so that it does not reappear in a TUI.
+5. `session/cancel` sends `Cancel` for the latest turn. Once it is accepted, the prompts it stopped answer `cancelled` without waiting for the settle test. A prompt still queued runs on, as in the TUI.
+6. A User Turn or Delegated Result that falls back from Submitting to Ready or Pending no longer holds the prompt. It ends as `cancelled` after a Cancel by any Client, else as an error.
+7. If a Cancel restores queued text, the thread acknowledges the restoration so that it does not reappear in a TUI, but only when every item in it is ours.
+
+These rules are a pure state machine in `src/acp/prompt.rs`.
 
 ## API Design
 
 | ACP | Miso |
 |---|---|
 | `initialize` | v1; advertises `loadSession` and session `list` and `resume`; no auth methods. `close` is not advertised: v1 says it MUST cancel running work, which could be a TUI's turn (ADR-0015) |
-| `session/new {cwd}` | `open{New}` and `attach`, then the trust step; returns config options |
-| `session/load`, `session/resume` | `open{Resume}` with the given `cwd`, `attach`, then the trust step; `load` sends the replay before it answers |
+| `session/new {cwd}` | the trust step, then `open{New}` and `attach`; returns config options |
+| `session/load`, `session/resume` | the trust step, then `open{Resume}` with the given `cwd` and `attach`; `load` sends the replay before it answers |
 | `session/list {cwd?}` | new `sessions` call; newest first |
 | `session/cancel` | `Cancel{latest turn}` |
 | `session/set_config_option` | `model` → `SetModel`, `mode` → `SetMode`, `yolo` → `SetYolo`, `auto_approval` → `SetAutoApproval` |
@@ -159,19 +165,19 @@ The agent loop and `src/ui` do not change. `src/acp` imports neither `ui` nor `p
 
 ### Trust step
 
-It runs only when the Sandbox is active and the folder is `Undecided`:
-1. Open and attach, which brings the saved decisions (the Live Config), then ask with a form attached to the `session/new`, `load` or `resume` request. If it is dismissed, stop here: the thread continues untrusted.
-2. Send `SetSetting(ProjectTrust(key, answer))`. An answer of Don't trust needs no reopening.
+It runs only when the Sandbox is active and the folder is `Undecided`. The question is asked before the stored Session is first opened, on a temporary new Session:
+1. Open and attach a new Session, which brings the saved decisions (the Live Config), then ask with a form attached to the `session/new`, `load` or `resume` request. If it is dismissed, or the editor has no forms, stop here: nothing is saved and the thread continues untrusted. For `session/new` the Session just opened is the thread's.
+2. Send `SetSetting(ProjectTrust(key, answer))`.
 3. Wait until the Live Config shows the decision, because a save is accepted before it is written.
-4. Open and attach again, so the new root is built with the decision.
+4. On the same connection, open and attach the Session the editor asked for: for `load` and `resume`, the stored one for the first time; for `session/new`, a fresh one if the answer was Trust. A Don't trust answer needs no reopening.
 
-If the save fails, the thread continues untrusted and says so. A reopened Session that another Client already holds live keeps its old sandbox until it next starts.
+If the save fails, the thread continues untrusted and says so. If the stored Session is already live in another Client, or has another Workspace Root, the thread says the answer applies when it next starts. HOME and its ancestors are never asked about.
 
-**Fallback.** If Zed does not show a form attached to an unanswered request (Open Questions, 4), none of the steps above are built. An undecided folder opens untrusted, and the thread says to run `/trust` in the miso TUI and then start a new thread.
+**Fallback.** If Zed does not show a form attached to an unanswered request (Spike answers, 4), none of the steps above are built. An undecided folder opens untrusted, and the thread says to run `/trust` in the miso TUI and then start a new thread.
 
 ### Failures
 
-- **Daemon lost:** reconnect once, as the TUI does, and compare against the new Snapshot. A running prompt fails with an error, and nothing is resent. If the reconnect fails, the thread's later calls fail.
+- **Daemon lost:** reconnect once, as the TUI does, and compare against the new Snapshot. A running prompt fails with an error, and nothing is resent. A lost Session with no turns is not reopened under a new id; the thread's later calls fail. If the reconnect fails, they fail too.
 - **Daemon cannot start** (no credential, for example): the error names `miso auth` and the log path.
 - **Stdout carries only ACP.** Logs go to `miso.log`.
 
@@ -216,12 +222,19 @@ Until the second PR, a Subagent's approval is answered in the TUI, an undecided 
 - **By hand in Zed:** add `miso acp` as a custom agent, then run a prompt, an edit diff, a Shell approval, a question and a subagent; share one Session with the TUI and import threads.
 - `make lint` and `make test`.
 
-## Open Questions
+## Spike answers
 
-None need a decision from the user. A short spike comes first in the plan.
+Run with a throwaway agent over `Channel::duplex()` and over real stdio (SDK 5.9.0, `stdio` feature). The code is not in the repo.
 
-These come from documentation and source, and have not been tried here:
-1. A v1 agent runs over `Channel::duplex()` and over stdio.
-2. An outstanding `request_permission` can be cancelled from the agent side. If not, US-2's late answer is still ignored, but the prompt stays on screen.
-3. Updates sent before the `session/load` response arrive before it.
-4. Zed shows a form attached to a `session/new` that has not been answered yet. If not, the Trust step uses its fallback; no other work waits for this.
+1. **Yes.** A v1 agent built with `Agent.v1()` runs over `Channel::duplex()` and over `Stdio::new()`; `initialize` answers `protocolVersion` 1 on both.
+2. **Yes, with `SentRequest::cancel()`.** On the wire it is a plain `$/cancel_request` notification with the request's id, sent right after the request. The request is still answered once: an SDK client sees its `Responder::cancellation()` fire and answers `cancelled` (permission) or `cancel` (form); a client that answers `-32800` reaches the agent as an error. Whether Zed dismisses its dialog was not tried. If it does not, US-2's late answer is still ignored but the prompt stays on screen. Dropping a `SentRequest` sends the same cancel.
+3. **Yes.** Notifications sent before `responder.respond` reach the editor before the response, whether sent from the handler or from one spawned task: they share one outgoing queue. Sending from another task is not ordered against the response.
+4. **Pending, by hand in Zed.** Only T18 depends on it. The wire half is proved: with a client that advertises forms, the agent sends `elicitation/create` with `mode: form` and `requestId` equal to the unanswered `session/new` id, then answers `session/new` once the form is answered. To check Zed, run the spike agent at `~/.cache/miso-acp-spike` (its `README.md` says how). If no form appears, T18 builds the fallback in Trust step.
+
+### SDK facts for later tasks
+
+- **Handlers.** `Agent.v1().on_receive_request(async move |req: T, responder, cx| ..., agent_client_protocol::on_receive_request!())`, likewise `on_receive_notification`, then `.connect_to(transport)`. `Agent.v1()` selects v1; handlers take `v1::schema` types. Handlers are `AsyncFnMut`, so they can own state.
+- **Sending.** `cx.send_notification(SessionNotification::new(session_id, update))`; `cx.send_request(req)` returns a `SentRequest`.
+- **Long work.** A handler holds the dispatch loop: no other message is processed until it returns, and `block_task()` inside one deadlocks. Move the `Responder` into `cx.spawn(async move { .. })` and answer from there; a spawned task that returns `Err` closes the connection.
+- **Cancel and being cancelled.** `SentRequest::cancel()` (or `cancellation_handle()`); `responder.cancellation().cancelled().await` on the receiving side. A dropped responder of a cancelled request answers `-32800`.
+- **Types.** None needs an unstable feature in this SDK: forms (`CreateElicitationRequest`, `ElicitationFormMode`, `ElicitationScope::{Session, Request}`, capability `client_capabilities.elicitation.form`), subagents (`SessionUpdate::SubagentUpdate`, capability `subagents`), boolean config options (`SessionConfigKind::Boolean`, capability `session.config_options.boolean`), plans (`SessionUpdate::Plan`, capability `plan`), and list, load and resume. The `unstable_*` features gate only fork, archive, rewind, cursors, `session/options`, prompt suggestions, status, quota, LLM providers, MCP over ACP, skills and end-turn usage; none is used. The `unstable` feature stays off.
