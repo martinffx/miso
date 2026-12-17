@@ -271,7 +271,7 @@ Agent Definition is missing.
 
 ## Documents to Update with the Code
 
-- ADR-0018: Subagents are lasting Sessions with one loop per Assignment. It amends ADR-0016's note on what
+- ADR-0020: Subagents are lasting Sessions with one loop per Assignment. It amends ADR-0016's note on what
   a review of a Subagent's call sees.
 - `src/agent/CONTEXT.md`, `src/ui/CONTEXT.md`, `docs/usage.md`, the tool lists in ADR-0007 and ADR-0016, and the
   miso-development skill references.

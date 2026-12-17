@@ -136,7 +136,7 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 
 ## `delivery.rs`: a failed write of main's log lets an Assignment start before main has the previous result
 
-- **Answer:** The behaviour stays and ADR-0018 records the exception. Held messages are refused, the Subagent becomes
+- **Answer:** The behaviour stays and ADR-0020 records the exception. Held messages are refused, the Subagent becomes
   idle, and a later message can open the next Assignment. After a restart of Miso, main may lack that one result and its
   usage; the Subagent's own log keeps both.
 - **Why:** Main's log has already failed and the user has been told. Refusing every message until a restart needs a new
@@ -156,9 +156,10 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 
 - **Answer:** In the recent conversation a User Turn is again one entry of the 20, and counts as at most 4,000 of the
   8,000 characters, but all its messages are shown. So a review grows by up to 4,000 characters for each message in a
-  turn; one too large for the Decision Model goes to the user. Also in this round: the read for a Client's snapshot of
-  a finished Subagent makes its log private again (ADR-0002), and ADR-0018 names a second result main cannot record:
-  one whose outcome the Subagent's loop could not save.
+  turn; one too large for the Decision Model goes to the user. The exception is OpenRouter, which by default shortens
+  a prompt too large for a model of 8k context or less; that is older than this PR and filed. Also in this round: the
+  read for a Client's snapshot of a finished Subagent makes its log private again (ADR-0002), and ADR-0020 names a
+  second result main cannot record: one whose outcome the Subagent's loop could not save.
 - **Why:** A review now shows at least what it showed before messages were bounded one by one; 20,000 random Sessions
   were compared. Skipping what does not fit, the suggested fix, still lost a turn's long first message and, behind 20
   short messages, everything older. It would also leave gaps the Decision Model is not told of.

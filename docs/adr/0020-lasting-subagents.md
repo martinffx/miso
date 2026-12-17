@@ -1,4 +1,4 @@
-# ADR-0018: Lasting Subagents, One Loop per Assignment
+# ADR-0020: Lasting Subagents, One Loop per Assignment
 
 ## Status
 
@@ -16,7 +16,7 @@ A Subagent is a lasting Session: its saved Session Log is the Subagent, and runn
 
 **The Assignment is a type.** A delegation is either open (its number, and the Session's usage and count of Assistant Turns when it began) or settled (the same, and its outcome). An open Assignment with an outcome cannot be built. The state is parsed once from the stored shape: a log saved before this change has no number, no starting usage and no count of the Assistant Turns before it, and reads as Assignment 0 from zero usage and turn 0. Each is written only when it differs from that default, so such a log reads and writes unchanged and needs no migration. A new Session Event opens the next Assignment and is refused while one is open.
 
-**Delegated Results count once.** A result carries its Assignment number. The Delegating Session imports at most one result per Subagent and number, and absorbs only the usage the Subagent gained since that Assignment began, so usage is counted once over any number of Assignments. A Subagent never starts an Assignment before its previous result is in the Delegating Session's log. The exception is a result main cannot record, because main's log cannot be written or the Subagent's loop could not save its outcome. Messages held for the Subagent are then refused, but it becomes idle, so a later message can open its next Assignment, and main's log may never hold that result or its usage.
+**Delegated Results count once.** A result carries its Assignment number. The Delegating Session imports at most one result per Subagent and number, and absorbs only the usage the Subagent gained since that Assignment began, so usage is counted once over any number of Assignments. A Subagent never starts an Assignment before its previous result is in the Delegating Session's log. The exception is a result main cannot record, because main's log cannot be written or the Subagent's loop could not save its outcome. Messages held for the Subagent are then refused, and it becomes idle. After a failed write of main's log, a later message can open its next Assignment, and main's log may never hold that result or its usage. After an unsaved outcome, the Subagent's own log can still hold the old Assignment open; messages are then refused until main's Session is resumed, which settles it.
 
 ## Considered Options
 
