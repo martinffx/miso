@@ -1,13 +1,13 @@
 //! Saving one setting to `miso.toml` without disturbing its comments or layout.
 
 use super::{
-    ConfigError, ModelNames, ProviderTable, SavedDefaults, Setting, default_config_toml,
+    ConfigError, ModelNames, ProviderTable, SavedDefaults, Setting, TrustKey, default_config_toml,
     known_model_provider,
 };
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use toml_edit::{Decor, DocumentMut, Item, Table, value};
+use toml_edit::{Decor, DocumentMut, InlineTable, Item, Table, value};
 
 /// Re-reads the file at `path`, applies `setting`, replaces the file atomically and returns the
 /// Saved Defaults read back from the new text. A symlink is resolved first so the link survives,
@@ -196,6 +196,22 @@ fn replace_value(item: &mut Item, new: impl Into<toml_edit::Value>) {
     *item = Item::Value(new);
 }
 
+/// Sets `key` in a root's `[projects."<root>"]` table. `projects` stays implicit so only that
+/// table is written.
+fn assign_in_project(
+    root: &mut Table,
+    project: &TrustKey,
+    key: &str,
+    new: impl Into<toml_edit::Value>,
+) -> Result<(), ConfigError> {
+    if root.get("projects").is_none() {
+        let mut projects = Table::new();
+        projects.set_implicit(true);
+        root.insert("projects", Item::Table(projects));
+    }
+    assign_in(root, &["projects", project.as_str()], key, new)
+}
+
 /// Applies `setting` to the TOML text `doc`, keeping comments and key order. The error's path is
 /// empty; `save` fills it in.
 pub fn set(doc: &str, setting: &Setting) -> Result<String, ConfigError> {
@@ -231,13 +247,13 @@ pub fn set(doc: &str, setting: &Setting) -> Result<String, ConfigError> {
         Setting::AutoApproval(enabled) => assign(root, "auto_approval", *enabled),
         Setting::SandboxMode(mode) => assign_in(root, &["sandbox"], "mode", mode.as_str())?,
         Setting::ProjectTrust(key, trust) => {
-            // `projects` stays implicit so only `[projects."<root>"]` is written.
-            if root.get("projects").is_none() {
-                let mut projects = Table::new();
-                projects.set_implicit(true);
-                root.insert("projects", Item::Table(projects));
-            }
-            assign_in(root, &["projects", key.as_str()], "trust", trust.as_str())?;
+            assign_in_project(root, key, "trust", trust.as_str())?;
+        }
+        Setting::ProjectServers(key, decision) => {
+            let mut entry = InlineTable::new();
+            entry.insert("decision", decision.answer.as_str().into());
+            entry.insert("sha256", String::from(decision.hash).into());
+            assign_in_project(root, key, "mcp_json", entry)?;
         }
     }
     Ok(parsed.to_string())

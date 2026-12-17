@@ -181,6 +181,7 @@ fn saved(model: &str, effort: Option<Effort>) -> Arc<ConfigState> {
         auto_approval: false,
         sandbox_mode: Default::default(),
         projects: Default::default(),
+        project_servers: Default::default(),
     };
     Arc::new(ConfigState::new(
         saved,
