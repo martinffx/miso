@@ -1,3 +1,4 @@
+pub mod claude_agent;
 pub mod factory;
 pub mod openai;
 pub mod openrouter;
