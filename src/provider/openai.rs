@@ -9,7 +9,7 @@ use crate::auth::openai_oauth;
 use crate::prompt::SystemContext;
 use crate::provider::responses_client::{self, ResponsesBackendPolicy, ResponsesClient};
 use crate::provider::trait_def::Provider;
-use crate::provider::types::{ProviderError, ProviderEvent};
+use crate::provider::types::{CallScope, ProviderError, ProviderEvent};
 use async_stream::stream;
 use futures::{Stream, StreamExt};
 use http::Extensions;
@@ -518,11 +518,12 @@ fn process_sse_messages(
 impl Provider for OpenAiProvider {
     fn stream(
         &self,
-        session_id: Uuid,
+        scope: &CallScope,
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> impl std::future::Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send
     {
+        let session_id = scope.session_id;
         let request = self.responses_client.build_request(projection, settings);
         let credentials = self.credentials.clone();
         let auth_mode = self.credentials.label();

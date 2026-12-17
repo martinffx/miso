@@ -43,7 +43,7 @@ struct HoldToolCallProvider(std::sync::atomic::AtomicUsize);
 impl Provider for HoldToolCallProvider {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &crate::agent::projection::PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {

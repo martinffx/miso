@@ -35,6 +35,37 @@ pub enum ProviderEvent {
     Error(ProviderError),
 }
 
+/// What a Provider Call is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallPurpose {
+    /// A turn of the Session's own conversation.
+    Conversation,
+    /// An Auto Approval review of a waiting call, which must not touch the conversation.
+    Review,
+}
+
+/// Where a Provider Call comes from: the Session it serves and the place it runs in. A review
+/// carries the id of the Session under review. `env` is a Client Environment, so `Debug` prints
+/// only variable names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallScope {
+    pub session_id: uuid::Uuid,
+    pub workspace_root: std::path::PathBuf,
+    pub env: crate::project::ClientEnv,
+    pub purpose: CallPurpose,
+}
+
+impl CallScope {
+    /// The same place for another Session or purpose.
+    pub fn with(&self, session_id: uuid::Uuid, purpose: CallPurpose) -> Self {
+        Self {
+            session_id,
+            purpose,
+            ..self.clone()
+        }
+    }
+}
+
 /// Tokens used by one Provider Call. `input` includes `cached`; `output`
 /// includes reasoning. Defined here, serde unconditionally, because the Session
 /// embeds it.

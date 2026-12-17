@@ -1,5 +1,6 @@
 mod approvals;
 mod call_id_reuse;
+mod call_scope;
 mod common;
 mod file_refs_and_skills;
 mod materialization;

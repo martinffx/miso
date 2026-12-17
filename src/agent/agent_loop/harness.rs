@@ -500,6 +500,7 @@ impl LoopHarness {
                 let models = child_models.clone();
                 SubagentCoordinator::start_with(
                     CoordinatorConfig {
+                        env: crate::project::ClientEnv::default(),
                         delegating_session_id: id,
                         store: factory_store.clone(),
                         catalog: factory_catalog.clone(),
@@ -768,7 +769,7 @@ pub(super) struct ChannelProvider(
 impl Provider for ChannelProvider {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &crate::agent::projection::PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {

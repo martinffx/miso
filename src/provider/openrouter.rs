@@ -8,7 +8,7 @@ use crate::provider::responses_client::{
 };
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{
-    DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
+    CallScope, DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
 };
 use futures::{Stream, StreamExt};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
@@ -112,10 +112,11 @@ fn responses_client() -> ResponsesClient {
 impl Provider for OpenRouterProvider {
     async fn stream(
         &self,
-        session_id: Uuid,
+        scope: &CallScope,
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
+        let session_id = scope.session_id;
         let client = self.client.clone();
         let responses_client = self.responses_client.clone();
         let request = responses_client.build_request(projection, settings);

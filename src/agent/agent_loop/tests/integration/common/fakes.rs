@@ -55,7 +55,7 @@ impl Provider for BlockingStartupProvider {
     #[allow(clippy::manual_async_fn)]
     fn stream(
         &self,
-        _session_id: Uuid,
+        _: &crate::provider::types::CallScope,
         _projection: &PromptProjection,
         _settings: &CallSettings,
     ) -> impl std::future::Future<
@@ -74,7 +74,7 @@ impl Provider for ImmediatePendingStreamProvider {
     #[allow(clippy::manual_async_fn)]
     fn stream(
         &self,
-        session_id: Uuid,
+        scope: &crate::provider::types::CallScope,
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> impl std::future::Future<
@@ -99,7 +99,7 @@ impl Provider for ImmediatePendingStreamProvider {
             .session_ids
             .lock()
             .unwrap()
-            .push(session_id);
+            .push(scope.session_id);
         self.observations
             .settings
             .lock()
@@ -119,7 +119,7 @@ impl Provider for DelayedDoneProvider {
     #[allow(clippy::manual_async_fn)]
     fn stream(
         &self,
-        session_id: Uuid,
+        scope: &crate::provider::types::CallScope,
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> impl std::future::Future<
@@ -144,7 +144,7 @@ impl Provider for DelayedDoneProvider {
             .session_ids
             .lock()
             .unwrap()
-            .push(session_id);
+            .push(scope.session_id);
         self.observations
             .settings
             .lock()
@@ -188,7 +188,7 @@ impl Provider for GatedEventProvider {
     #[allow(clippy::manual_async_fn)]
     fn stream(
         &self,
-        _session_id: Uuid,
+        _: &crate::provider::types::CallScope,
         _projection: &PromptProjection,
         _settings: &CallSettings,
     ) -> impl std::future::Future<
@@ -213,7 +213,7 @@ impl Provider for ScriptedProvider {
     #[allow(clippy::manual_async_fn)]
     fn stream(
         &self,
-        session_id: Uuid,
+        scope: &crate::provider::types::CallScope,
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> impl std::future::Future<
@@ -243,7 +243,7 @@ impl Provider for ScriptedProvider {
             .session_ids
             .lock()
             .unwrap()
-            .push(session_id);
+            .push(scope.session_id);
         self.observations
             .settings
             .lock()

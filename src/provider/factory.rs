@@ -5,7 +5,7 @@ use crate::provider::openai::OpenAiProvider;
 use crate::provider::openrouter::OpenRouterProvider;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{
-    DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
+    CallScope, DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
 };
 use futures::Stream;
 use std::collections::HashMap;
@@ -152,17 +152,22 @@ pub fn build_provider(
 impl Provider for ActiveProvider {
     async fn stream(
         &self,
-        session_id: Uuid,
+        scope: &CallScope,
         projection: &PromptProjection,
         settings: &crate::agent::types::CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
         match self {
-            ActiveProvider::OpenAi(provider) => {
-                provider.stream(session_id, projection, settings).await
-            }
+            ActiveProvider::OpenAi(provider) => provider.stream(scope, projection, settings).await,
             ActiveProvider::OpenRouter(provider) => {
-                provider.stream(session_id, projection, settings).await
+                provider.stream(scope, projection, settings).await
             }
+        }
+    }
+
+    fn end_session(&self, session_id: Uuid) {
+        match self {
+            ActiveProvider::OpenAi(provider) => provider.end_session(session_id),
+            ActiveProvider::OpenRouter(provider) => provider.end_session(session_id),
         }
     }
 

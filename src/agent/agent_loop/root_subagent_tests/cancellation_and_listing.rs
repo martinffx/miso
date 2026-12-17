@@ -22,7 +22,7 @@ impl Drop for ObservedStream {
 impl Provider for ObservedChild {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
@@ -51,6 +51,7 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
             let provider = child_provider.clone();
             SubagentCoordinator::start_with(
                 CoordinatorConfig {
+                    env: crate::project::ClientEnv::default(),
                     models: crate::model_catalog::ModelCatalog::empty(),
                     delegating_session_id: id,
                     store: store.clone(),
@@ -235,6 +236,7 @@ fn start_delegating_root<P: Provider + Send + Sync + 'static>(provider: P) -> Ru
             let provider = child_provider.clone();
             SubagentCoordinator::start_with(
                 CoordinatorConfig {
+                    env: crate::project::ClientEnv::default(),
                     models: crate::model_catalog::ModelCatalog::empty(),
                     delegating_session_id: id,
                     store: factory_store.clone(),
@@ -326,13 +328,13 @@ struct CountedRoot(Arc<AtomicUsize>);
 impl Provider for CountedRoot {
     async fn stream(
         &self,
-        id: uuid::Uuid,
+        scope: &crate::provider::types::CallScope,
         prompt: &PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
         if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
             RootProvider(AtomicUsize::new(0), false)
-                .stream(id, prompt, settings)
+                .stream(scope, prompt, settings)
                 .await
         } else {
             Box::pin(futures::stream::pending())
@@ -386,14 +388,14 @@ struct IdleRoot(Arc<AtomicUsize>, mpsc::UnboundedSender<PromptProjection>);
 impl Provider for IdleRoot {
     async fn stream(
         &self,
-        id: uuid::Uuid,
+        scope: &crate::provider::types::CallScope,
         prompt: &PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
         match self.0.fetch_add(1, Ordering::SeqCst) {
             0 => {
                 RootProvider(AtomicUsize::new(0), false)
-                    .stream(id, prompt, settings)
+                    .stream(scope, prompt, settings)
                     .await
             }
             1 => Box::pin(futures::stream::iter([

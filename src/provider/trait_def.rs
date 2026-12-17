@@ -5,7 +5,9 @@ use std::future::Future;
 use std::pin::Pin;
 use uuid::Uuid;
 
-use super::types::{DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent};
+use super::types::{
+    CallScope, DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
+};
 
 /// Abstraction over LLM provider wire formats.
 ///
@@ -19,6 +21,7 @@ pub trait Provider {
     /// Start a new streaming completion from the provider.
     ///
     /// # Arguments
+    /// * `scope` — the Session the call serves and where it runs
     /// * `prompt` — the provider-facing prompt projection for this call
     /// * `settings` — per-call model and reasoning-effort configuration
     ///
@@ -28,10 +31,14 @@ pub trait Provider {
     /// sends a `Cancel` command.
     fn stream(
         &self,
-        session_id: Uuid,
+        scope: &CallScope,
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> impl Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send;
+
+    /// The Session ended (closed, replaced by `/clear`, or left for another provider): drop
+    /// anything held for it. Sync, so a drop-based clean-up fits; does nothing by default.
+    fn end_session(&self, _session_id: Uuid) {}
 
     /// Which API family serves `model` (the model name without its provider profile).
     /// Defaults to `Responses`; a provider that cannot tell keeps that behaviour.
@@ -57,11 +64,15 @@ pub trait Provider {
 impl<P: Provider + Send + Sync> Provider for std::sync::Arc<P> {
     async fn stream(
         &self,
-        session_id: Uuid,
+        scope: &CallScope,
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
-        self.as_ref().stream(session_id, projection, settings).await
+        self.as_ref().stream(scope, projection, settings).await
+    }
+
+    fn end_session(&self, session_id: Uuid) {
+        self.as_ref().end_session(session_id);
     }
 
     async fn model_endpoint(&self, model: &str) -> ModelEndpoint {

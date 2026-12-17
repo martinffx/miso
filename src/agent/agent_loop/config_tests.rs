@@ -193,7 +193,7 @@ struct EffortProvider(Arc<std::sync::Mutex<Vec<Option<crate::agent::types::Effor
 impl Provider for EffortProvider {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &crate::agent::projection::PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = crate::provider::types::ProviderEvent> + Send>> {

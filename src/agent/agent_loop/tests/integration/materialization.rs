@@ -336,7 +336,7 @@ async fn set_model_while_streaming_does_not_affect_the_current_stream() {
         #[allow(clippy::manual_async_fn)]
         fn stream(
             &self,
-            _session_id: Uuid,
+            _: &crate::provider::types::CallScope,
             _projection: &PromptProjection,
             settings: &CallSettings,
         ) -> impl std::future::Future<
@@ -587,7 +587,7 @@ struct GatedStartupProvider {
 impl Provider for GatedStartupProvider {
     async fn stream(
         &self,
-        _session_id: Uuid,
+        _: &crate::provider::types::CallScope,
         projection: &PromptProjection,
         _settings: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {

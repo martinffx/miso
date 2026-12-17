@@ -577,7 +577,7 @@ struct StalledStartup(mpsc::UnboundedSender<()>);
 impl Provider for StalledStartup {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &crate::agent::projection::PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {

@@ -14,7 +14,7 @@ struct ShellCallChild(std::sync::atomic::AtomicUsize);
 impl Provider for ShellCallChild {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &crate::agent::projection::PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
@@ -44,7 +44,7 @@ struct FinishingShellChild(std::sync::atomic::AtomicUsize);
 impl Provider for FinishingShellChild {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &crate::agent::projection::PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {

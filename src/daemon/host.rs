@@ -285,6 +285,7 @@ impl Root {
             let mut wiring = LoopWiring::default();
             wiring.config = Some(self.config);
             wiring.models = self.models;
+            wiring.env = self.context.env.clone();
             {
                 wiring.close = self.close;
             }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::projection::PromptTurn;
 use crate::agent::types::Effort;
-use crate::provider::types::StopReason;
+use crate::provider::types::{CallPurpose, CallScope, StopReason};
 use base64::Engine;
 use std::io;
 
@@ -121,6 +121,15 @@ fn empty_openai_credentials_fail_during_provider_construction() {
     assert_eq!(err.to_string(), "OpenAI credentials must not be empty");
 }
 
+fn scope() -> CallScope {
+    CallScope {
+        session_id: Uuid::new_v4(),
+        workspace_root: std::path::PathBuf::from("/work"),
+        env: crate::project::ClientEnv::default(),
+        purpose: CallPurpose::Conversation,
+    }
+}
+
 #[tokio::test]
 async fn stale_unauthorized_streams_reuse_new_credentials_and_retry_only_once() {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::header};
@@ -179,10 +188,11 @@ async fn stale_unauthorized_streams_reuse_new_credentials_and_retry_only_once() 
                 .await
                 .unwrap();
         };
+        let (first_scope, second_scope) = (scope(), scope());
         let (mut first, mut second, ()) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
-                provider.stream(Uuid::new_v4(), &projection, &settings),
-                provider.stream(Uuid::new_v4(), &projection, &settings),
+                provider.stream(&first_scope, &projection, &settings),
+                provider.stream(&second_scope, &projection, &settings),
                 refresh
             )
         })

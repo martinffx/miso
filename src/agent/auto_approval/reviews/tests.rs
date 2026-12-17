@@ -4,7 +4,10 @@ use crate::agent::types::{
     AssistantTurn, Item, ResponseItem, ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurn,
     UserTurnStatus, apply_decider,
 };
-use crate::provider::types::{DecisionAnswers, DecisionRequest, ProviderError, StopReason};
+use crate::project::ClientEnv;
+use crate::provider::types::{
+    CallPurpose, CallScope, DecisionAnswers, DecisionRequest, ProviderError, StopReason,
+};
 use crate::tool::{ApprovalRequest, ShellApproval};
 use chrono::Utc;
 use futures::stream;
@@ -76,6 +79,7 @@ fn reviewing_session(commands: &[&str]) -> (Session, Vec<ItemId>) {
 
 #[derive(Debug, Clone)]
 struct RecordedCall {
+    scope: CallScope,
     session_id: Uuid,
     settings: CallSettings,
     has_tools: bool,
@@ -165,13 +169,14 @@ impl Provider for FakeProvider {
 
     async fn stream(
         &self,
-        session_id: Uuid,
+        scope: &CallScope,
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
         let prompt_text = format!("{:?}", projection.turns());
         self.calls.lock().unwrap().push(RecordedCall {
-            session_id,
+            scope: scope.clone(),
+            session_id: scope.session_id,
             settings: settings.clone(),
             has_tools: !projection.tool_definitions().is_empty(),
             prompt_text,
@@ -629,3 +634,33 @@ async fn sync_ignores_non_reviewing_calls_and_runs_reviewing_calls_concurrently(
 }
 
 mod decisions;
+
+#[tokio::test]
+async fn a_review_call_is_a_review_in_the_sessions_workspace_and_environment() {
+    let provider = FakeProvider::with_events(vec![vec![
+        ProviderEvent::TextDelta(r#"{"ruling":"approve"}"#.into()),
+        ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        },
+    ]]);
+    let resolver = FakeResolver::ok(model_id("openai/gpt-6-luna"), provider.clone());
+    let env = ClientEnv::from_vars([("MISO_SCOPE_TEST", "set")]);
+    let root = std::path::PathBuf::from("/work/repo");
+    let mut reviews = Reviews::for_workspace(root.clone(), env.clone());
+    let (session, _) = reviewing_session(&["cargo test"]);
+
+    reviews.sync_with_permissions(&session, None, &resolver);
+    tokio::time::timeout(TEST_TIMEOUT, reviews.next())
+        .await
+        .expect("review should complete");
+
+    assert_eq!(
+        provider.calls()[0].scope,
+        CallScope {
+            session_id: session.id(),
+            workspace_root: root,
+            env,
+            purpose: CallPurpose::Review,
+        }
+    );
+}

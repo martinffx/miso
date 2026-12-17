@@ -24,7 +24,7 @@ struct Scripted {
 impl Provider for Scripted {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         prompt: &crate::agent::projection::PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
@@ -469,7 +469,7 @@ async fn child_cancel_during_startup_or_stream_is_terminal() {
     impl Provider for WaitingProvider {
         async fn stream(
             &self,
-            _: uuid::Uuid,
+            _: &crate::provider::types::CallScope,
             _: &crate::agent::projection::PromptProjection,
             _: &CallSettings,
         ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {

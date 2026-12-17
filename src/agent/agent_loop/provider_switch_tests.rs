@@ -4,7 +4,7 @@ use super::root_subagent_tests::ChildProvider;
 use super::submission_tests::{finished_call, pending_approval};
 use super::tests::rejection_of;
 use super::*;
-use crate::agent::protocol::Decision;
+use crate::agent::protocol::{Decision, Outcome};
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{Turn, TurnStatus};
 use crate::auth::CredentialStatus;
@@ -58,7 +58,7 @@ impl Tagged {
 impl Provider for Tagged {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &crate::agent::projection::PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {

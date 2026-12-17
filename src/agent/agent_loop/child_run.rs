@@ -12,6 +12,7 @@ use crate::agent::shell_permissions::{LoopRules, RememberSink, ShellPermissions}
 use crate::agent::types::{RunOutcome, Session, Turn, TurnStatus};
 use crate::config::ToolLimits;
 use crate::model_catalog::ModelCatalog;
+use crate::project::ClientEnv;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::trait_def::Provider;
 use crate::tool::SharedAdmission;
@@ -45,6 +46,7 @@ pub(crate) async fn child_task<P: Provider + Send + Sync + 'static>(
         remember,
         None,
         None,
+        ClientEnv::default(),
     )
     .await
 }
@@ -65,6 +67,7 @@ pub(crate) async fn child_task_with_handoff<P: Provider + Send + Sync + 'static>
     remember: Option<RememberSink>,
     handoff: Option<crate::agent::subagents::ChildHandoff>,
     auto_approval: Option<AutoApproval<P>>,
+    env: ClientEnv,
 ) -> Result<Session, AgentError> {
     if !fresh_child_assignment(live.session()) {
         return Err(AgentError::Config(
@@ -89,6 +92,7 @@ pub(crate) async fn child_task_with_handoff<P: Provider + Send + Sync + 'static>
             handoff,
             models,
             auto_approval,
+            env,
             ..LoopWiring::default()
         },
     })

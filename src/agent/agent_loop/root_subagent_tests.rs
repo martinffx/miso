@@ -19,7 +19,7 @@ pub(super) struct RootProvider(pub(super) AtomicUsize, pub(super) bool);
 impl Provider for RootProvider {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
@@ -60,11 +60,13 @@ pub(super) struct ChildProvider(
 impl Provider for ChildProvider {
     async fn stream(
         &self,
-        id: uuid::Uuid,
+        scope: &crate::provider::types::CallScope,
         prompt: &PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
-        self.0.send((id, settings.clone(), prompt.clone())).unwrap();
+        self.0
+            .send((scope.session_id, settings.clone(), prompt.clone()))
+            .unwrap();
         Box::pin(
             futures::stream::iter(vec![ProviderEvent::TextDelta("child partial".into())])
                 .chain(futures::stream::pending()),
@@ -77,7 +79,7 @@ pub(super) struct CompletingChild;
 impl Provider for CompletingChild {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
@@ -96,7 +98,7 @@ struct DeliveryProvider(
 impl Provider for DeliveryProvider {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         prompt: &PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
@@ -148,7 +150,7 @@ struct UnusedProvider;
 impl Provider for UnusedProvider {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
