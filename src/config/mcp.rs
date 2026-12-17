@@ -23,6 +23,7 @@ const STDIO_KEYS: [&str; 3] = ["command", "args", "env"];
 const HTTP_KEYS: [&str; 2] = ["url", "headers"];
 
 /// The servers `miso.toml` defines and what was wrong with the rest.
+/// Servers are sorted by name: a TOML table has no order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct McpConfig {
     pub servers: Vec<McpServer>,
@@ -110,7 +111,7 @@ pub enum ResolvedTransport {
     Stdio {
         command: String,
         args: Vec<String>,
-        /// In definition order; a later entry of the same name wins.
+        /// Sorted by the name as written; a later entry that expands to the same name wins.
         env: Vec<(String, String)>,
     },
     Http {
@@ -301,6 +302,8 @@ enum TemplateError {
     Unclosed,
     #[error("has a `${{...}}` whose name is not letters, digits and `_`")]
     BadName,
+    #[error("has a `${{` inside a default, which is not supported")]
+    NestedDefault,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -325,6 +328,9 @@ impl Template {
                 Some((name, default)) => (name, Some(default.to_owned())),
                 None => (&after[..end], None),
             };
+            if default.as_deref().is_some_and(|d| d.contains("${")) {
+                return Err(TemplateError::NestedDefault);
+            }
             if !is_variable_name(name) {
                 return Err(TemplateError::BadName);
             }

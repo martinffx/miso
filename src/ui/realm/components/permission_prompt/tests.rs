@@ -5,7 +5,7 @@ use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::ApprovalNote;
 use crate::agent::types::Session;
 use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assistant_turn};
-use crate::tool::{ApprovalRequest, ShellApproval};
+use crate::tool::{ApprovalRequest, ApprovalSubject, ShellApproval};
 use crate::ui::realm::components::prompt::test_support::{self, shows};
 use crate::ui::realm::interrupt::Interrupter;
 use crate::ui::store::test_support::{LiveFixture, waiting_child};
@@ -694,7 +694,9 @@ fn the_body_shows_the_calls_timeout_workspace_and_shell_but_no_startup_warning()
 
 fn unsandboxed_call(command: &str, reason: &str) -> ApprovalCall {
     let mut call = shell_call(command, &[]);
-    let shell = call.request.subject.shell_mut().unwrap();
+    let ApprovalSubject::Shell(shell) = &mut call.request.subject else {
+        panic!("a shell call");
+    };
     shell.justification = Some(Box::new(reason.to_owned().try_into().unwrap()));
     call.request.title = "Run unsandboxed".into();
     call
@@ -716,7 +718,10 @@ fn an_unsandboxed_request_shows_the_reason_above_the_command_and_never_offers_al
 #[test]
 fn an_unsandboxed_request_offers_only_run_and_deny_even_when_rules_are_offered() {
     let mut call = unsandboxed_call("cat Cargo.toml", "needs the network");
-    call.request.subject.shell_mut().unwrap().offer = vec![rule("cat *")];
+    let ApprovalSubject::Shell(shell) = &mut call.request.subject else {
+        panic!("a shell call");
+    };
+    shell.offer = vec![rule("cat *")];
     let mut waiting = waiting(&[call]);
     let screen = draw(&mut waiting.prompt, 80, 30);
     assert!(shows(&screen, "2. Deny"), "{screen:#?}");

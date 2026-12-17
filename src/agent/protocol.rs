@@ -232,8 +232,9 @@ pub enum Decision {
     Deny {
         note: Option<ApprovalNote>,
     },
-    /// Approve, and also allow the rules the call offers (`request.shell.offer`) for this
-    /// session and its Subagents. The rules travel with the call, not with the command.
+    /// Approve, and also allow the rules the call stands for in this session and its Subagent
+    /// Runs: a shell call's offered rules (`ShellApproval::offer`), or for an MCP call exactly its
+    /// `server/tool`. The rules travel with the call, not with the command.
     Remember {
         note: Option<ApprovalNote>,
     },
