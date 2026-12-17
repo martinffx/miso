@@ -20,6 +20,13 @@ const PANEL_PADDING: u16 = 2;
 /// The most rows an open note takes; a longer note scrolls inside them.
 const MAX_NOTE_ROWS: u16 = 3;
 
+/// Cells a body row has for text in a panel `width` wide, after the padding and the bar.
+pub(in crate::ui::realm::components) fn body_text_width(width: u16) -> usize {
+    usize::from(width.saturating_sub(2 * PANEL_PADDING))
+        .saturating_sub(BAR_WIDTH)
+        .max(1)
+}
+
 /// Like [`wrapped_lines`], but every row, the first included, starts with [`DETAIL_INDENT`], so a
 /// description or note hangs under its option's label.
 fn hanging_lines(text: &str, width: u16, style: ratatui::style::Style) -> Vec<Line<'static>> {
