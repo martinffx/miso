@@ -3,7 +3,7 @@
 use super::matching::{child_of, project};
 use super::*;
 use crate::agent::protocol::Decision;
-use crate::agent::types::{RunOutcome, apply_certain_decider, apply_decider};
+use crate::agent::types::{RunOutcome, UserMessage, apply_certain_decider, apply_decider};
 use crate::provider::types::ProviderError;
 
 const COMMAND: &str = r#"{"command":"sleep 30"}"#;
@@ -195,6 +195,39 @@ async fn a_delegated_result_a_call_submits_is_new_after_a_stopped_reply() {
 }
 
 #[tokio::test]
+async fn a_message_and_a_delegated_result_submitted_together_are_both_new() {
+    let mut chat = Chat::start();
+    chat.submit("look around");
+    chat.call().await;
+    ask_to_run(&mut chat, "toolu_1").await;
+    chat.cancel_waiting().await;
+    let mut session = chat.idle().await;
+    let mut child = child_of(&session);
+    apply_decider(&mut child, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "all clear".into(),
+        })
+    })
+    .unwrap();
+    apply_certain_decider(&mut session, |s| s.import_child_result(&child));
+    apply_certain_decider(&mut session, |s| s.select_child_results(false));
+    let id = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("and check the tests"))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(id)).unwrap();
+    apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
+
+    let (text, _) = replay(&project(&session));
+
+    let (history, new) = split(&text);
+    assert_stopped_the_command(history);
+    assert!(!history.contains("all clear"), "{history}");
+    assert!(new.contains("all clear"), "{new}");
+    assert!(new.ends_with("and check the tests"), "{new}");
+}
+
+#[tokio::test]
 async fn a_turn_ended_by_steering_has_no_stopped_reply() {
     let mut chat = Chat::start();
     chat.submit("read it");
@@ -248,7 +281,7 @@ async fn a_process_matches_after_a_stopped_reply() {
 }
 
 #[tokio::test]
-async fn a_failed_reply_then_try_again() {
+async fn an_errored_turn_then_try_again() {
     let mut chat = Chat::start();
     chat.submit("do the long thing");
     chat.call().await;

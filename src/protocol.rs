@@ -35,8 +35,9 @@ pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BU
 /// once prompt without its reason (the offer is empty, so it offers no always-allow, and the
 /// Daemon refuses a Remember). The same release must cover `Setting::ProjectTrust` and
 /// `SavedDefaults::projects`: an older Client cannot decode the setting, and never asks the
-/// Directory Trust question. It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in
-/// dev builds.
+/// Directory Trust question. It must also cover the `claude-agent` provider kind: an older Client
+/// cannot decode `ProviderStatus.kind` "claude-agent". It is kept at `"0.1.0"` while
+/// `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
 pub const MIN_SUPPORTED: &str = "0.1.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, Writer};

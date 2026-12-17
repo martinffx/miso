@@ -597,7 +597,8 @@ Skipped permission rules and read roots are logged there as warnings.
 At `trace` level (`log_level = "trace"` or `RUST_LOG=miso=trace`) the log also holds
 the body of every provider request, which is the whole conversation and the
 system prompt. Headers and credentials are never logged. Turn it on to see
-exactly what the model was sent.
+exactly what the model was sent. Calls to `claude-agent` are not logged: its prompts go
+to `claude` over stdin and are not recorded.
 
 Prompt files, agent definitions and skills that Miso skips are reported as
 warnings in the startup banner and in the log. Skipped Instruction Files are

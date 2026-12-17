@@ -61,6 +61,40 @@ fn model_id_from_legacy_pair_accepts_already_prefixed_models() {
 }
 
 #[test]
+fn model_id_from_legacy_strips_the_claude_agent_prefix() {
+    let opus = ModelId::from_legacy(ProviderKind::ClaudeAgent, "claude-agent/opus");
+    assert_eq!(opus.to_string(), "claude-agent/opus");
+    assert_eq!(opus.model(), "opus");
+}
+
+#[test]
+fn claude_agent_prefix_is_not_doubled_by_env_or_legacy_keys() {
+    let config = load_with_env(
+        "model = \"claude-agent/opus\"",
+        &[("MISO_PROVIDER", "claude-agent")],
+    )
+    .unwrap();
+    assert_eq!(config.model.to_string(), "claude-agent/opus");
+
+    let config = load_with_env(
+        "",
+        &[
+            ("MISO_PROVIDER", "claude-agent"),
+            ("MISO_MODEL", "claude-agent/sonnet"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(config.model.to_string(), "claude-agent/sonnet");
+
+    let config = load_with_env(
+        "provider = \"claude-agent\"\nmodel = \"claude-agent/haiku\"",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(config.model.to_string(), "claude-agent/haiku");
+}
+
+#[test]
 fn model_id_from_legacy_keeps_openrouter_models_named_openrouter() {
     let auto = ModelId::from_legacy(ProviderKind::OpenRouter, "openrouter/auto");
     assert_eq!(auto.model(), "openrouter/auto");

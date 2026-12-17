@@ -136,18 +136,19 @@ impl ModelId {
 
     /// Builds a `ModelId` from a separate provider and model, as older configs
     /// stored them. The model may already carry the provider's own prefix
-    /// (`openai` + `openai/gpt-6.1-sol`), which is not doubled. OpenRouter
-    /// models are kept as typed.
+    /// (`openai` + `openai/gpt-6.1-sol`, `claude-agent` + `claude-agent/opus`),
+    /// which is not doubled. OpenRouter models are kept as typed.
     pub fn from_legacy(provider: ProviderKind, model: &str) -> Self {
-        // Only OpenAI models were ever stored with their own provider prefix;
-        // an OpenRouter model such as `openrouter/auto` is a real model id.
-        let model = match provider {
-            ProviderKind::OpenAi => model
-                .strip_prefix("openai/")
-                .filter(|rest| !rest.is_empty())
-                .unwrap_or(model),
-            ProviderKind::OpenRouter | ProviderKind::ClaudeAgent => model,
+        // An OpenRouter model such as `openrouter/auto` is a real model id.
+        let own_prefix = match provider {
+            ProviderKind::OpenAi => "openai/",
+            ProviderKind::ClaudeAgent => "claude-agent/",
+            ProviderKind::OpenRouter => "",
         };
+        let model = model
+            .strip_prefix(own_prefix)
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(model);
         Self {
             provider,
             model: model.into(),

@@ -836,8 +836,14 @@ fn only_a_missing_credential_blocks_a_provider() {
 fn logging_out_of_claude_agent_names_claude_and_leaves_the_auth_store_alone() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
+    let mut store = AuthStore::default();
+    store.insert(OPENAI_OAUTH_PROVIDER, oauth_record());
+    store.insert(OPENROUTER_PROVIDER, api_key_record());
+    store.write_to(&path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
     let err = remove_auth_records(&path, ProviderKind::ClaudeAgent).unwrap_err();
 
     assert!(err.to_string().contains("claude auth logout"), "{err}");
-    assert!(!path.exists());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }
