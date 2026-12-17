@@ -7,6 +7,9 @@ use crate::tool::ToolRegistry;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+// Nothing builds these tools until the Host connects servers; remove the allow then.
+#[allow(dead_code)]
+pub(crate) mod mcp;
 pub mod question;
 pub(crate) mod sandbox;
 pub mod shell;
