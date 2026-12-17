@@ -271,7 +271,7 @@ async fn shutdown_cancels_pending_credentials_without_waiting_for_resolution() {
             .await
             .unwrap_err()
             .to_string()
-            .contains("maximum")
+            .contains("agents.max_concurrent")
     );
     tokio::time::timeout(std::time::Duration::from_secs(2), owner.shutdown())
         .await

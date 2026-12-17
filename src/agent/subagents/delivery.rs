@@ -125,11 +125,7 @@ pub(super) enum Awaiting {
     /// The caller of `deliver`, still waiting for its answer.
     Caller(oneshot::Sender<Delivery>),
     /// Messages that were held: each settles through a Child Event.
-    Events {
-        parent: Uuid,
-        events: mpsc::UnboundedSender<ChildEvent>,
-        ids: Vec<RequestId>,
-    },
+    Events(HeldMessages),
 }
 
 impl Awaiting {
@@ -138,7 +134,7 @@ impl Awaiting {
         matches!(self, Self::Caller(reply) if reply.is_closed())
     }
 
-    pub(super) fn settle(self, child: Uuid, outcome: Settlement) {
+    pub(super) fn settle(self, outcome: Settlement) {
         match self {
             Self::Caller(reply) => {
                 let _ = reply.send(match outcome {
@@ -146,21 +142,43 @@ impl Awaiting {
                     Err(reason) => Delivery::Refused(reason),
                 });
             }
-            Self::Events {
-                parent,
-                events,
-                ids,
-            } => {
-                for message_id in ids {
-                    let _ = events.send(ChildEvent::MessageSettled {
-                        delegating_session_id: parent,
-                        child_session_id: child,
-                        message_id,
-                        outcome: outcome.clone(),
-                    });
-                }
-            }
+            Self::Events(held) => held.settle(outcome),
         }
+    }
+}
+
+/// Held messages whose settlement is still owed. One dropped unsettled, as when a restart panics,
+/// is refused, so a call waiting on it never hangs. A dropped `Caller` needs no such care: its
+/// closed reply already reads as a refusal.
+pub(super) struct HeldMessages {
+    parent: Uuid,
+    child: Uuid,
+    events: mpsc::UnboundedSender<ChildEvent>,
+    ids: Vec<RequestId>,
+}
+
+impl HeldMessages {
+    fn settle(mut self, outcome: Settlement) {
+        self.send(&outcome);
+    }
+
+    fn send(&mut self, outcome: &Settlement) {
+        for message_id in std::mem::take(&mut self.ids) {
+            let _ = self.events.send(ChildEvent::MessageSettled {
+                delegating_session_id: self.parent,
+                child_session_id: self.child,
+                message_id,
+                outcome: outcome.clone(),
+            });
+        }
+    }
+}
+
+impl Drop for HeldMessages {
+    fn drop(&mut self) {
+        self.send(&Err(Rejection::DeliveryFailed(
+            "the Subagent's restart failed".into(),
+        )));
     }
 }
 
@@ -214,18 +232,19 @@ impl Deliveries {
         }
     }
 
-    fn awaiting_events(&self, messages: &[Message]) -> Awaiting {
-        Awaiting::Events {
+    fn awaiting_events(&self, child: Uuid, messages: &[Message]) -> Awaiting {
+        Awaiting::Events(HeldMessages {
             parent: self.parent,
+            child,
             events: self.events.clone(),
             ids: messages.iter().map(|message| message.id).collect(),
-        }
+        })
     }
 
     /// Refuses every message held for `id`.
     pub(super) fn refuse_held(&mut self, id: Uuid, reason: Rejection) {
         if let Some(messages) = self.held.remove(&id) {
-            self.awaiting_events(&messages).settle(id, Err(reason));
+            self.awaiting_events(id, &messages).settle(Err(reason));
         }
     }
 
@@ -286,7 +305,7 @@ impl Deliveries {
                 match self.begin_restart(states, config, id, vec![message], awaiting) {
                     Ok(restart) => Step::Restart(restart),
                     Err((reason, awaiting)) => {
-                        awaiting.settle(id, Err(reason));
+                        awaiting.settle(Err(reason));
                         Step::Done
                     }
                 }
@@ -319,11 +338,11 @@ impl Deliveries {
             return None;
         }
         let messages = self.held.remove(&id).filter(|held| !held.is_empty())?;
-        let awaiting = self.awaiting_events(&messages);
+        let awaiting = self.awaiting_events(id, &messages);
         match self.begin_restart(states, config, id, messages, awaiting) {
             Ok(restart) => Some(restart),
             Err((reason, awaiting)) => {
-                awaiting.settle(id, Err(reason));
+                awaiting.settle(Err(reason));
                 None
             }
         }
@@ -410,28 +429,38 @@ impl Deliveries {
     }
 }
 
-/// How a child's task ended: its result, the messages it handed back unread, and, for a restart
-/// that opened no Assignment, what the Subagent still is.
+/// How a child's task ended.
+pub(super) enum End {
+    /// Its loop ran and ended with this result.
+    Ended(Box<Result<Session, AgentError>>),
+    /// A restart opened no Assignment: the Subagent is as it was.
+    Unchanged(Settled),
+    /// It never started, or was stopped before it did: nothing of it remains.
+    Gone,
+}
+
+/// A child's task, ended, and the messages it handed back unread.
 pub(super) struct TaskEnd {
     pub(super) id: Uuid,
-    pub(super) result: Option<Result<Session, AgentError>>,
+    pub(super) end: End,
     pub(super) handed_back: Vec<Message>,
-    pub(super) unchanged: Option<Settled>,
 }
 
 impl TaskEnd {
-    /// A launch's end; a panic is a failed child.
+    /// A task's end; a panic is a failed child.
     pub(super) fn ended(
         id: Uuid,
-        result: Result<Option<Result<Session, AgentError>>, Box<dyn std::any::Any + Send>>,
+        end: Result<End, Box<dyn std::any::Any + Send>>,
         handed_back: &HandedBack,
     ) -> Self {
         Self {
             id,
-            result: result
-                .unwrap_or_else(|_| Some(Err(AgentError::Other("child task panicked".into())))),
+            end: end.unwrap_or_else(|_| {
+                End::Ended(Box::new(Err(AgentError::Other(
+                    "child task panicked".into(),
+                ))))
+            }),
             handed_back: take_handed_back(handed_back),
-            unchanged: None,
         }
     }
 }

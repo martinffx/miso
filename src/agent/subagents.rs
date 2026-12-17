@@ -23,10 +23,8 @@ use crate::provider::trait_def::Provider;
 use crate::session_store::SessionStore;
 use crate::tool::{SharedAdmission, ToolRegistry};
 pub(crate) use delivery::{Confirmation, Delivery, Received, Settlement};
-use delivery::{
-    Deliveries, Lookup, Restart, TaskEnd, Waiting, follow, read_settled, take_handed_back,
-};
-use launch::{LaunchWiring, RestartEnd, launch};
+use delivery::{Deliveries, End, Lookup, Restart, TaskEnd, Waiting, follow, read_settled};
+use launch::{LaunchWiring, launch};
 pub(crate) use state::ChildHandoff;
 pub(crate) use state::HandedBack;
 use state::{ActiveChild, Settled, SubagentState, deliver_child_command};
@@ -478,13 +476,15 @@ async fn coordinate<P, F, Fut>(
         tokio::select! {
             biased;
             Some(completion) = tasks.join_next(), if !tasks.is_empty() => {
-                let TaskEnd { id, result, handed_back, unchanged } = completion.expect("child wrapper catches panics");
+                let TaskEnd { id, end, handed_back } = completion.expect("child wrapper catches panics");
                 let ended = states.remove(&id);
                 feeds.remove(id);
                 deliveries.hold_all(id, handed_back);
-                if let Some(settled) = unchanged {
-                    states.insert(id, SubagentState::Idle(settled));
-                } else if let Some(result) = result {
+                match end {
+                    End::Unchanged(settled) => { states.insert(id, SubagentState::Idle(settled)); }
+                    End::Gone => {}
+                    End::Ended(result) => {
+                    let result = *result;
                     let outcome = match &result {
                         Ok(session) => session.delegation().and_then(|metadata| metadata.outcome().cloned()),
                         Err(error) => Some(RunOutcome::Failed { error: error.to_string(), incomplete_response: String::new() }),
@@ -496,6 +496,7 @@ async fn coordinate<P, F, Fut>(
                         states.insert(id, SubagentState::Ending(Settled { outcome, replies, definition }));
                     }
                     let _ = events.send(ChildEvent::Finished { delegating_session_id: config.delegating_session_id, child_session_id: id, result });
+                    }
                 }
                 // A Subagent that is not coming back takes no more messages.
                 if !matches!(states.get(&id), Some(SubagentState::Ending(_))) {
@@ -527,7 +528,7 @@ async fn coordinate<P, F, Fut>(
                         continue;
                     }
                     if states.values().filter(|state| state.holds_slot()).count() >= config.max_concurrent {
-                        let _ = reply.send(Err(AgentError::Other("maximum concurrent subagents reached".into())));
+                        let _ = reply.send(Err(AgentError::Other(Rejection::SubagentLimit(config.max_concurrent).to_string())));
                         continue;
                     }
                     let Some(definition) = config.catalog.get(&request.definition) else {
@@ -654,15 +655,7 @@ async fn coordinate<P, F, Fut>(
                 let ended = std::panic::AssertUnwindSafe(launch::restart(restart, wiring))
                     .catch_unwind()
                     .await;
-                match ended {
-                    Ok(RestartEnd { result, unchanged }) => TaskEnd {
-                        id,
-                        result,
-                        handed_back: take_handed_back(&handed_back),
-                        unchanged,
-                    },
-                    Err(_) => TaskEnd::ended(id, Err(Box::new(())), &handed_back),
-                }
+                TaskEnd::ended(id, ended, &handed_back)
             });
         }
     }

@@ -730,6 +730,65 @@ async fn a_message_to_a_stored_idle_subagent_starts_it_and_a_stranger_is_refused
 }
 
 #[tokio::test]
+async fn a_message_to_a_stored_idle_subagent_whose_log_is_held_is_refused_and_frees_its_slot() {
+    let rig = rig(1, vec![says("fresh")]);
+    let parent = rig.owner.delegating_session_id;
+    let id = stored_idle(&rig.store, parent, "general");
+    rig.handle.set_context(context());
+    let (_held, _) = crate::session_store::log::SessionLog::open_writer(
+        &rig.store.child_log_path(parent, id),
+        id,
+        rig.store.origin(),
+    )
+    .unwrap();
+
+    let delivery = rig.handle.deliver(id, message("MSG-LOCKED")).await;
+    let spawned = rig.handle.spawn(spawn_request(), context()).await;
+
+    let Delivery::Refused(Rejection::DeliveryFailed(reason)) = delivery else {
+        panic!("{delivery:?}");
+    };
+    assert!(!reason.is_empty());
+    assert!(spawned.is_ok(), "the refused restart gave its slot back");
+}
+
+#[tokio::test]
+async fn a_restart_that_panics_refuses_the_held_message_and_frees_the_slot() {
+    // The second provider is the restart's: resolving it panics.
+    let mut rig = rig_resolving(
+        1,
+        vec![says("first"), says("second")],
+        |number| async move {
+            assert_ne!(number, 1, "the restart's provider cannot be resolved");
+        },
+    );
+    let id = rig.spawn().await;
+    rig.finished().await;
+    let held = message("MSG-HELD");
+    assert_eq!(rig.handle.deliver(id, held.clone()).await, Delivery::Held);
+
+    rig.handle.confirm(id, Confirmation::Imported);
+    let settled = rig.settled(id, &held).await;
+    let ended = rig
+        .event(|event| match event {
+            ChildEvent::Finished { result, .. } => Some(result),
+            _ => None,
+        })
+        .await;
+    // The failed restart is a Subagent that ended, to be confirmed like any other.
+    rig.handle.confirm(id, Confirmation::Imported);
+    let again = rig.handle.deliver(id, message("MSG-AGAIN")).await;
+
+    assert!(
+        matches!(settled, Err(Rejection::DeliveryFailed(_))),
+        "{settled:?}"
+    );
+    assert!(ended.is_err(), "the panic ended the Subagent as failed");
+    assert_eq!(again, Delivery::Started, "it can be messaged again");
+    assert_eq!(response(&rig.finished().await), "second");
+}
+
+#[tokio::test]
 async fn a_blank_or_oversized_message_is_refused() {
     let rig = rig(4, vec![]);
     let id = Uuid::new_v4();

@@ -2,8 +2,7 @@
 
 #[cfg(test)]
 use super::ChildFlushers;
-use super::delivery::{Awaiting, Restart};
-use super::state::Settled;
+use super::delivery::{Awaiting, End, Restart};
 use super::{ChildEvent, ChildHandoff, Reply, SpawnReceipt};
 use crate::agent::agent_loop::ChildAutoApproval;
 use crate::agent::live_session::LiveSession;
@@ -70,7 +69,7 @@ pub(super) async fn launch<P, F, Fut>(
     mut reply: Reply<SpawnReceipt>,
     handoff: ChildHandoff,
     wiring: LaunchWiring<F>,
-) -> Option<Result<Session, AgentError>>
+) -> End
 where
     P: Provider + Send + Sync + 'static,
     F: Fn(String) -> Fut + Send + Sync + 'static,
@@ -78,9 +77,9 @@ where
 {
     let provider = tokio::select! {
         biased;
-        _ = reply.closed() => return None,
-        _ = commands.recv() => { let _ = reply.send(Err(AgentError::Other("child launch cancelled".into()))); return None; }
-        result = (wiring.resolve)(settings.call_settings.model.provider().to_string()) => match result { Ok(provider) => provider, Err(error) => { let _ = reply.send(Err(error)); return None; } }
+        _ = reply.closed() => return End::Gone,
+        _ = commands.recv() => { let _ = reply.send(Err(AgentError::Other("child launch cancelled".into()))); return End::Gone; }
+        result = (wiring.resolve)(settings.call_settings.model.provider().to_string()) => match result { Ok(provider) => provider, Err(error) => { let _ = reply.send(Err(error)); return End::Gone; } }
     };
     // Session creation and the first persist are blocking std::fs calls; this task
     // already runs off the coordinator's own loop, but still shouldn't tie up a
@@ -93,11 +92,11 @@ where
         Ok(Ok(started)) => started,
         Ok(Err(error)) => {
             let _ = reply.send(Err(AgentError::Other(error.to_string())));
-            return None;
+            return End::Gone;
         }
         Err(join_error) => {
             let _ = reply.send(Err(AgentError::Other(join_error.to_string())));
-            return None;
+            return End::Gone;
         }
     };
     let feed = wiring.register(&live);
@@ -113,19 +112,21 @@ where
             })
         });
         if let Err(error) = settled {
-            return Some(Err(AgentError::Other(error.to_string())));
+            return End::Ended(Box::new(Err(AgentError::Other(error.to_string()))));
         }
         let session = live.session().clone();
-        return Some(
+        return End::Ended(Box::new(
             tokio::task::spawn_blocking(move || {
                 drop(live);
                 session
             })
             .await
             .map_err(|join_error| AgentError::Other(join_error.to_string())),
-        );
+        ));
     }
-    Some(run_loop(live, feed, provider, settings, commands, handoff, &wiring).await)
+    End::Ended(Box::new(
+        run_loop(live, feed, provider, settings, commands, handoff, &wiring).await,
+    ))
 }
 
 impl<F> LaunchWiring<F> {
@@ -139,17 +140,10 @@ impl<F> LaunchWiring<F> {
     }
 }
 
-/// How a restart ended.
-pub(super) struct RestartEnd {
-    pub(super) result: Option<Result<Session, AgentError>>,
-    /// Set when no Assignment opened: the Subagent is as it was before.
-    pub(super) unchanged: Option<Settled>,
-}
-
 /// Opens the idle Subagent's next Assignment on `restart.messages` and runs its loop. Everything
 /// that can refuse the message happens before the Assignment opens, so a refusal leaves the
 /// Subagent as it was.
-pub(super) async fn restart<P, F, Fut>(restart: Restart, wiring: LaunchWiring<F>) -> RestartEnd
+pub(super) async fn restart<P, F, Fut>(restart: Restart, wiring: LaunchWiring<F>) -> End
 where
     P: Provider + Send + Sync + 'static,
     F: Fn(String) -> Fut + Send + Sync + 'static,
@@ -165,11 +159,8 @@ where
         handoff,
     } = restart;
     let unchanged = |awaiting: Awaiting, settled, reason| {
-        awaiting.settle(id, Err(reason));
-        RestartEnd {
-            result: None,
-            unchanged: Some(settled),
-        }
+        awaiting.settle(Err(reason));
+        End::Unchanged(settled)
     };
     let (store, parent) = (wiring.store.clone(), wiring.parent);
     let reopened =
@@ -228,12 +219,10 @@ where
     live.commit_or_report(draft);
     let feed = wiring.register(&live);
     handoff.servicing.store(true, Ordering::SeqCst);
-    awaiting.settle(id, Ok(()));
-    let result = run_loop(live, feed, provider, settings, commands, handoff, &wiring).await;
-    RestartEnd {
-        result: Some(result),
-        unchanged: None,
-    }
+    awaiting.settle(Ok(()));
+    End::Ended(Box::new(
+        run_loop(live, feed, provider, settings, commands, handoff, &wiring).await,
+    ))
 }
 
 /// Opens the next Assignment with one Pending User Turn that holds every message, so the loop
