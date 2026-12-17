@@ -17,6 +17,7 @@ A Claude plan is usable only through the user's own Claude Code. `claude` is not
 - **A lost process is replaced once.** If a kept process fails before it has replied, the same call starts a new one and replays. This covers a process that died between calls and a tool call Claude Code gave up on (its limit is about 28 hours). Once any reply has come out, or if a new process fails to start, the call ends with the error.
 - **Reviews never touch it.** An Auto Approval review gets a process of its own for one call.
 - **The process ends with its Session.** A call that finishes later has nowhere to leave one.
+- **An idle process is closed after 5 minutes.** One waiting on tools is never closed by time, since its tool call may wait for the user as long as they like.
 
 ### Git reads in an untrusted folder
 
