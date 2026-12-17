@@ -9,7 +9,7 @@ use crate::agent::types::event::Rejection;
 use crate::agent::types::{Turn, TurnStatus};
 use crate::auth::CredentialStatus;
 use crate::config::ModelId;
-use crate::config::ProviderKind;
+use crate::config::{ProviderId, ProviderKind};
 use crate::provider::types::{ProviderEvent, StopReason};
 use crate::tool::Tool;
 use futures::StreamExt;
@@ -106,10 +106,10 @@ pub(super) fn model(id: &str) -> ModelId {
     id.parse().unwrap()
 }
 
-fn statuses() -> Vec<(ProviderKind, CredentialStatus)> {
+fn statuses() -> Vec<(ProviderId, CredentialStatus)> {
     vec![
-        (ProviderKind::OpenAi, CredentialStatus::Available),
-        (ProviderKind::OpenRouter, CredentialStatus::Available),
+        (ProviderKind::OpenAi.into(), CredentialStatus::Available),
+        (ProviderKind::OpenRouter.into(), CredentialStatus::Available),
     ]
 }
 

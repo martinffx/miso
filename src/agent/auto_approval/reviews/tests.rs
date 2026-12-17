@@ -213,7 +213,7 @@ impl Provider for FakeProvider {
 
 struct FakeResolver {
     model: Option<ModelId>,
-    resolve_fn: Box<dyn Fn(ProviderKind) -> ResolveProviderFuture<FakeProvider> + Send + Sync>,
+    resolve_fn: Box<dyn Fn(ProviderId) -> ResolveProviderFuture<FakeProvider> + Send + Sync>,
 }
 
 impl FakeResolver {
@@ -256,8 +256,8 @@ impl ReviewResolver for FakeResolver {
         self.model.clone()
     }
 
-    fn resolve_provider(&self, kind: ProviderKind) -> ResolveProviderFuture<FakeProvider> {
-        (self.resolve_fn)(kind)
+    fn resolve_provider(&self, provider: ProviderId) -> ResolveProviderFuture<FakeProvider> {
+        (self.resolve_fn)(provider)
     }
 }
 

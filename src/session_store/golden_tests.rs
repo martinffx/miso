@@ -454,6 +454,48 @@ fn root_session_with_model_round_trips() {
 }
 
 #[test]
+fn a_log_with_a_reasoning_tag_naming_an_unknown_provider_loads() {
+    let mut record: serde_json::Value = serde_json::from_str(ROOT_SESSION_WITH_MODEL).unwrap();
+    record["session"]["turns"][1]["Assistant"]["items"][0]["Reasoning"]["provider"] =
+        serde_json::json!("acme");
+    let line = serde_json::json!({
+        "seq": 1,
+        "at": record["created_at"],
+        "event": {
+            "type": "Created",
+            "id": record["session"]["id"],
+            "kind": record["session"]["kind"],
+            "origin": record["origin"],
+            "branch": record["branch"],
+            "created_at": record["created_at"],
+            "session": record["session"],
+        },
+        "end": true,
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    std::fs::write(&path, format!("{line}\n")).unwrap();
+
+    let session = crate::session_store::log::replay_log(&path)
+        .expect("a log naming an unknown provider must load")
+        .expect("the log holds a session");
+
+    let durable = serde_json::to_value(&session).unwrap();
+    assert_eq!(
+        durable["turns"][1]["Assistant"]["items"][0]["Reasoning"]["provider"],
+        "acme"
+    );
+    let replayed = crate::agent::projection::prompt_turns_for_pending_call(&session)
+        .into_iter()
+        .filter(|turn| matches!(turn, crate::agent::projection::PromptTurn::Reasoning { .. }))
+        .count();
+    assert_eq!(
+        replayed, 0,
+        "reasoning tagged with another provider is not replayed"
+    );
+}
+
+#[test]
 fn root_session_with_usage_round_trips() {
     let record = assert_round_trips(ROOT_SESSION_WITH_USAGE);
 

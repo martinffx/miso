@@ -79,12 +79,12 @@ impl Fixture {
 fn providers(openrouter: CredentialStatus) -> Vec<ProviderStatus> {
     vec![
         ProviderStatus {
-            kind: ProviderKind::OpenAi,
+            kind: ProviderKind::OpenAi.into(),
             status: CredentialStatus::Available,
             current: true,
         },
         ProviderStatus {
-            kind: ProviderKind::OpenRouter,
+            kind: ProviderKind::OpenRouter.into(),
             status: openrouter,
             current: false,
         },
@@ -619,7 +619,7 @@ fn claude_agent_without_claude_shows_the_hint_and_still_opens_its_models() {
         let mut fixture = fixture();
         let mut entries = providers(CredentialStatus::Available);
         entries.push(ProviderStatus {
-            kind: ProviderKind::ClaudeAgent,
+            kind: ProviderKind::ClaudeAgent.into(),
             status,
             current: false,
         });

@@ -107,11 +107,10 @@ fn model_option(session: &Session, offer: &Offer) -> SessionConfigOption {
 }
 
 fn signed_in(offer: &Offer, kind: ProviderKind) -> bool {
-    offer
-        .providers
-        .iter()
-        .flatten()
-        .any(|status| status.kind == kind && matches!(status.status, CredentialStatus::Available))
+    offer.providers.iter().flatten().any(|status| {
+        status.kind.as_str() == kind.as_str()
+            && matches!(status.status, CredentialStatus::Available)
+    })
 }
 
 fn mode_option(session: &Session, offer: &Offer) -> SessionConfigOption {

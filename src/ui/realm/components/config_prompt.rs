@@ -581,15 +581,15 @@ impl ConfigPrompt {
     }
 
     fn provider_description(&self, kind: ProviderKind, current: ProviderKind) -> Option<String> {
-        let status =
-            self.providers
-                .iter()
-                .find(|entry| entry.kind == kind)
-                .map(|entry| match entry.status.readiness(kind) {
-                    Readiness::Ready => "signed in".to_owned(),
-                    Readiness::Blocked(hint) => format!("Missing: {hint}"),
-                    Readiness::Unchecked(note) => note.to_owned(),
-                });
+        let status = self
+            .providers
+            .iter()
+            .find(|entry| entry.kind.as_str() == kind.as_str())
+            .map(|entry| match entry.status.readiness(kind.as_str()) {
+                Readiness::Ready => "signed in".to_owned(),
+                Readiness::Blocked(hint) => format!("Missing: {hint}"),
+                Readiness::Unchecked(note) => note.to_owned(),
+            });
         match (kind == current, status) {
             (true, Some(status)) => Some(format!("Current · {status}")),
             (true, None) => Some("Current".to_owned()),

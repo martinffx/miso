@@ -1,9 +1,9 @@
 pub mod openai_oauth;
 
+use crate::config::{CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, ProviderKind};
 pub use crate::config::{
     CLOUDFLARE_PROVIDER, OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER,
 };
-use crate::config::{LEGACY_OPENAI_PROVIDER, ProviderKind};
 use crate::fs_private::absolute;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -447,14 +447,12 @@ pub enum Readiness<'a> {
 }
 
 impl CredentialStatus {
-    pub fn readiness(&self, kind: ProviderKind) -> Readiness<'_> {
-        match (kind, self) {
-            (ProviderKind::ClaudeAgent, Self::Available) => {
-                Readiness::Unchecked("Claude Code found")
-            }
-            (ProviderKind::ClaudeAgent, Self::Missing { hint }) => Readiness::Unchecked(hint),
-            (_, Self::Available) => Readiness::Ready,
-            (_, Self::Missing { hint }) => Readiness::Blocked(hint),
+    pub fn readiness(&self, provider: &str) -> Readiness<'_> {
+        match (provider == CLAUDE_AGENT_PROVIDER, self) {
+            (true, Self::Available) => Readiness::Unchecked("Claude Code found"),
+            (true, Self::Missing { hint }) => Readiness::Unchecked(hint),
+            (false, Self::Available) => Readiness::Ready,
+            (false, Self::Missing { hint }) => Readiness::Blocked(hint),
         }
     }
 }

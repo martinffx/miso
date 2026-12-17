@@ -15,7 +15,7 @@ use crate::agent::projection::PromptProjection;
 use crate::agent::protocol::AgentError;
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{CallSettings, ItemId, ReviewReason, Session};
-use crate::config::{ModelId, ProviderKind};
+use crate::config::{ModelId, ProviderId};
 use crate::project::ClientEnv;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{CallPurpose, CallScope, ModelEndpoint, ProviderEvent};
@@ -30,7 +30,7 @@ pub(crate) struct ReviewTicket(u64);
 /// Result yielded by a completed automated-review task.
 pub(crate) type ReviewOutcome = (ItemId, ReviewTicket, Ruling);
 
-/// Future returned when resolving a `ProviderKind` for automated review.
+/// Future returned when resolving a `ProviderId` for automated review.
 pub(crate) type ResolveProviderFuture<P> =
     Pin<Box<dyn Future<Output = Result<Arc<P>, AgentError>> + Send>>;
 
@@ -40,7 +40,7 @@ pub(crate) trait ReviewResolver {
 
     fn decision_model(&self) -> Option<ModelId>;
 
-    fn resolve_provider(&self, kind: ProviderKind) -> ResolveProviderFuture<Self::Provider>;
+    fn resolve_provider(&self, provider: ProviderId) -> ResolveProviderFuture<Self::Provider>;
 }
 
 struct ActiveReview {
@@ -138,7 +138,7 @@ impl Reviews {
             let projection = review_projection(&request);
             let ticket = self.allocate_ticket();
             let decision = resolver.decision_model().map(|model| {
-                let resolve_provider = resolver.resolve_provider(model.provider());
+                let resolve_provider = resolver.resolve_provider(model.provider().into());
                 (model, resolve_provider)
             });
             let timeout = self.timeout;

@@ -22,22 +22,30 @@ use crate::agent::shell_permissions::LoopRules;
 use crate::agent::types::event::{Rejection, SessionDraft};
 use crate::agent::types::{Approver, ItemId, ReviewReason, Session, ToolItem, ToolItemStatus};
 use crate::auth::{CredentialStatus, Readiness, credential_status};
-use crate::config::{ConfigState, ModelId, ProviderKind, SavedDefaults};
+use crate::config::{ConfigState, ModelId, ProviderId, ProviderKind, SavedDefaults};
 use crate::identity::Same;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
 
-/// Checks current local or environment credential status for `kind`.
-fn provider_credential_status(auth_path: &std::path::Path, kind: ProviderKind) -> CredentialStatus {
+/// Checks current local or environment credential status for `provider`.
+fn provider_credential_status(
+    auth_path: &std::path::Path,
+    provider: &ProviderId,
+) -> CredentialStatus {
     let store = load_auth_store_or_default(auth_path);
-    credential_status(kind, &store, |name| std::env::var(name).ok())
+    match ProviderKind::parse(provider.as_str()) {
+        Ok(kind) => credential_status(kind, &store, |name| std::env::var(name).ok()),
+        Err(err) => CredentialStatus::Missing {
+            hint: err.to_string(),
+        },
+    }
 }
 
 /// Resolves initial `(auto_approval, error)` for a fresh root Session from `saved` and a
 /// credential-status lookup for the configured `decision_model` provider.
 fn resolve_initial_auto_approval(
     saved: &SavedDefaults,
-    credential_status: impl FnOnce(ProviderKind) -> CredentialStatus,
+    credential_status: impl FnOnce(ProviderId) -> CredentialStatus,
 ) -> (bool, Option<AgentError>) {
     if !saved.auto_approval {
         return (false, None);
@@ -50,8 +58,8 @@ fn resolve_initial_auto_approval(
             )),
         );
     };
-    let status = credential_status(model.provider());
-    match status.readiness(model.provider()) {
+    let status = credential_status(model.provider().into());
+    match status.readiness(model.provider().as_str()) {
         Readiness::Blocked(hint) => (
             false,
             Some(AgentError::Config(format!(
@@ -67,20 +75,27 @@ pub(crate) fn initial_auto_approval(
     saved: &SavedDefaults,
     auth_path: &std::path::Path,
 ) -> (bool, Option<AgentError>) {
-    resolve_initial_auto_approval(saved, |kind| provider_credential_status(auth_path, kind))
+    resolve_initial_auto_approval(saved, |provider| {
+        provider_credential_status(auth_path, &provider)
+    })
 }
 
 #[cfg(test)]
-fn missing_credential_status(kind: ProviderKind) -> CredentialStatus {
-    credential_status(kind, &Default::default(), |_| None)
+fn missing_credential_status(provider: &ProviderId) -> CredentialStatus {
+    match ProviderKind::parse(provider.as_str()) {
+        Ok(kind) => credential_status(kind, &Default::default(), |_| None),
+        Err(err) => CredentialStatus::Missing {
+            hint: err.to_string(),
+        },
+    }
 }
 
 /// Cloneable handle providing live toggle state, `decision_model` resolution, credential checks,
 /// and provider building for automated call reviews.
 pub(crate) struct AutoApproval<P> {
     enabled: watch::Receiver<bool>,
-    resolve: Arc<dyn Fn(ProviderKind) -> ResolveProviderFuture<P> + Send + Sync>,
-    credential_status: Arc<dyn Fn(ProviderKind) -> CredentialStatus + Send + Sync>,
+    resolve: Arc<dyn Fn(ProviderId) -> ResolveProviderFuture<P> + Send + Sync>,
+    credential_status: Arc<dyn Fn(ProviderId) -> CredentialStatus + Send + Sync>,
     config: watch::Receiver<Arc<ConfigState>>,
 }
 
@@ -89,7 +104,7 @@ pub(crate) struct AutoApproval<P> {
 #[derive(Clone)]
 pub(crate) struct ChildAutoApproval {
     enabled: watch::Receiver<bool>,
-    credential_status: Arc<dyn Fn(ProviderKind) -> CredentialStatus + Send + Sync>,
+    credential_status: Arc<dyn Fn(ProviderId) -> CredentialStatus + Send + Sync>,
     config: watch::Receiver<Arc<ConfigState>>,
 }
 
@@ -97,7 +112,7 @@ impl ChildAutoApproval {
     /// Reattaches a provider resolver for a child loop.
     pub(crate) fn into_auto_approval<P>(
         self,
-        resolve: impl Fn(ProviderKind) -> ResolveProviderFuture<P> + Send + Sync + 'static,
+        resolve: impl Fn(ProviderId) -> ResolveProviderFuture<P> + Send + Sync + 'static,
     ) -> AutoApproval<P> {
         AutoApproval {
             enabled: self.enabled,
@@ -130,18 +145,18 @@ impl AutoApproval<Arc<ActiveProvider>> {
         let (toggle_tx, toggle_rx) = watch::channel(false);
         let handle = Self {
             enabled: toggle_rx,
-            resolve: Arc::new(move |kind| {
+            resolve: Arc::new(move |provider| {
                 let providers = providers.clone();
                 Box::pin(async move {
                     providers
-                        .get(kind.as_str())
+                        .get(provider.as_str())
                         .await
                         .map(Arc::new)
                         .map_err(AgentError::from)
                 })
             }),
-            credential_status: Arc::new(move |kind| {
-                provider_credential_status(&cred_auth_path, kind)
+            credential_status: Arc::new(move |provider| {
+                provider_credential_status(&cred_auth_path, &provider)
             }),
             config: config.watch(),
         };
@@ -154,18 +169,18 @@ impl<P> AutoApproval<P> {
     #[cfg(test)]
     pub(crate) fn new(
         config: &ConfigOwner,
-        resolve: impl Fn(ProviderKind) -> ResolveProviderFuture<P> + Send + Sync + 'static,
-        has_credentials: impl Fn(ProviderKind) -> bool + Send + Sync + 'static,
+        resolve: impl Fn(ProviderId) -> ResolveProviderFuture<P> + Send + Sync + 'static,
+        has_credentials: impl Fn(ProviderId) -> bool + Send + Sync + 'static,
     ) -> (Self, watch::Sender<bool>) {
         let (toggle_tx, toggle_rx) = watch::channel(false);
         let handle = Self {
             enabled: toggle_rx,
             resolve: Arc::new(resolve),
-            credential_status: Arc::new(move |kind| {
-                if has_credentials(kind) {
+            credential_status: Arc::new(move |provider| {
+                if has_credentials(provider.clone()) {
                     CredentialStatus::Available
                 } else {
-                    missing_credential_status(kind)
+                    missing_credential_status(&provider)
                 }
             }),
             config: config.watch(),
@@ -185,14 +200,14 @@ impl<P> AutoApproval<P> {
         *self.enabled.borrow()
     }
 
-    pub(crate) fn credential_status(&self, kind: ProviderKind) -> CredentialStatus {
-        (self.credential_status)(kind)
+    pub(crate) fn credential_status(&self, provider: ProviderId) -> CredentialStatus {
+        (self.credential_status)(provider)
     }
 
     /// Computes initial `(auto_approval, error)` for `/clear` from the live config.
     pub(super) fn initial_for_live(&self) -> (bool, Option<AgentError>) {
         let state = self.config.borrow().clone();
-        resolve_initial_auto_approval(&state.saved, |kind| self.credential_status(kind))
+        resolve_initial_auto_approval(&state.saved, |provider| self.credential_status(provider))
     }
 
     fn current_decision_model(&self) -> Option<ModelId> {
@@ -207,8 +222,8 @@ impl<P: Provider + Send + Sync + 'static> ReviewResolver for AutoApproval<P> {
         self.current_decision_model()
     }
 
-    fn resolve_provider(&self, kind: ProviderKind) -> ResolveProviderFuture<Self::Provider> {
-        (self.resolve)(kind)
+    fn resolve_provider(&self, provider: ProviderId) -> ResolveProviderFuture<Self::Provider> {
+        (self.resolve)(provider)
     }
 }
 
@@ -342,8 +357,8 @@ pub(super) fn set_auto_approval<P>(
             ));
             return false;
         };
-        let status = auto.credential_status(model.provider());
-        if let Readiness::Blocked(hint) = status.readiness(model.provider()) {
+        let status = auto.credential_status(model.provider().into());
+        if let Readiness::Blocked(hint) = status.readiness(model.provider().as_str()) {
             live.record_rejection(Rejection::AutoApprovalUnavailable(hint.to_owned()));
             return false;
         }

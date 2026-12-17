@@ -39,12 +39,12 @@ fn saved(state: &mut ConfigState, mutate: impl FnOnce(&mut crate::config::SavedD
 fn providers() -> Vec<ProviderStatus> {
     vec![
         ProviderStatus {
-            kind: ProviderKind::OpenAi,
+            kind: ProviderKind::OpenAi.into(),
             status: CredentialStatus::Available,
             current: true,
         },
         ProviderStatus {
-            kind: ProviderKind::OpenRouter,
+            kind: ProviderKind::OpenRouter.into(),
             status: CredentialStatus::Missing {
                 hint: "set OPENROUTER_API_KEY".into(),
             },
@@ -648,7 +648,7 @@ fn config_shows_the_claude_hint_without_claiming_signed_in() {
         let mut rig = rig(Some(state(|_| {})));
         let mut entries = providers();
         entries.push(ProviderStatus {
-            kind: ProviderKind::ClaudeAgent,
+            kind: ProviderKind::ClaudeAgent.into(),
             status,
             current: false,
         });

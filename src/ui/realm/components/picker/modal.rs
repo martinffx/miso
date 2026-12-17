@@ -241,8 +241,8 @@ impl Picker {
         let Some(entry) = entries.iter().find(|entry| entry.kind.as_str() == value) else {
             return;
         };
-        let provider = entry.kind;
-        match entry.status.readiness(provider) {
+        let provider = entry.kind.clone();
+        match entry.status.readiness(provider.as_str()) {
             Readiness::Blocked(hint) => {
                 let message = format!("{provider} has no credential: {hint}");
                 self.close();
@@ -250,7 +250,10 @@ impl Picker {
             }
             Readiness::Ready | Readiness::Unchecked(_) => {
                 // Another provider's current model is not in this catalog.
-                let current = if self.current_provider() == Some(provider) {
+                let current = if self
+                    .current_provider()
+                    .is_some_and(|current| current.as_str() == provider.as_str())
+                {
                     self.picker_model_name()
                 } else {
                     String::new()
@@ -316,7 +319,7 @@ fn provider_rows(entries: &[ProviderStatus]) -> Vec<PickerItem> {
     entries
         .iter()
         .map(|entry| {
-            let description = match entry.status.readiness(entry.kind) {
+            let description = match entry.status.readiness(entry.kind.as_str()) {
                 Readiness::Ready => "Credential available".to_string(),
                 Readiness::Blocked(hint) => format!("No credential: {hint}"),
                 Readiness::Unchecked(note) => note.to_string(),

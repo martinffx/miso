@@ -1,4 +1,4 @@
-use crate::config::{ProviderKind, ToolLimits};
+use crate::config::{ProviderId, ToolLimits};
 use std::collections::{HashMap, HashSet};
 
 use crate::agent::file_reference::normalize_path;
@@ -282,7 +282,7 @@ fn project_turns(session: &Session, limits: &ToolLimits) -> (Vec<PromptTurn>, Ha
                 turn_open |= assistant.status() == TurnStatus::AwaitingToolResponse;
                 prompt.extend(prompt_assistant_turns(
                     assistant,
-                    session.settings().model.provider(),
+                    session.settings().model.provider().into(),
                     &mut skill_bodies,
                 ));
                 for item in assistant.items() {
@@ -347,7 +347,7 @@ fn mutation_path(tool: &ToolItem) -> Option<String> {
 
 fn prompt_assistant_turns(
     assistant: &AssistantTurn,
-    active_provider: ProviderKind,
+    active_provider: ProviderId,
     skill_bodies: &mut HashMap<(String, String), String>,
 ) -> Vec<PromptTurn> {
     let mut turns = Vec::new();
@@ -375,8 +375,8 @@ fn prompt_assistant_turns(
                 // item predates tagging and replays as before.
                 if reasoning.status() == crate::agent::types::ReasoningItemStatus::Completed
                     && reasoning
-                        .provider()
-                        .is_none_or(|tag| tag == active_provider)
+                        .provider_profile()
+                        .is_none_or(|tag| tag == &active_provider)
                 {
                     turns.push(PromptTurn::Reasoning {
                         provider_id: reasoning.provider_id().map(str::to_string),

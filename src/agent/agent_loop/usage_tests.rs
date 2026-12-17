@@ -237,7 +237,7 @@ async fn a_same_provider_model_switch_mid_stream_prices_at_the_calls_original_mo
 fn root_with_children() -> (LoopHarness, Streams) {
     let (streams_tx, streams) = mpsc::unbounded_channel();
     let harness = LoopHarness::root_with_providers(
-        vec![(ProviderKind::OpenAi, CredentialStatus::Available)],
+        vec![(ProviderKind::OpenAi.into(), CredentialStatus::Available)],
         ChannelProvider(streams_tx),
         unused_provider(),
         Vec::new(),

@@ -6,7 +6,7 @@ use super::*;
 use crate::agent::live_session::{FlushHandle, StartupSessionMode};
 use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
 use crate::auth::CredentialStatus;
-use crate::config::ProviderKind;
+use crate::config::{ProviderId, ProviderKind};
 use crate::provider::types::{ProviderEvent, ProviderUsage, StopReason, TokenCounts};
 use crate::session_store::SessionStore;
 use crate::tool::{
@@ -238,7 +238,7 @@ impl LoopHarness {
 
     /// A fresh root loop with a provider switch that reports `statuses`.
     pub(super) fn root_with_providers<P, C>(
-        statuses: Vec<(ProviderKind, CredentialStatus)>,
+        statuses: Vec<(ProviderId, CredentialStatus)>,
         provider: P,
         child_provider: Arc<C>,
         tools: Vec<Arc<dyn Tool>>,

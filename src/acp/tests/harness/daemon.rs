@@ -263,7 +263,7 @@ impl Conn {
             lines: BufReader::new(stream.try_clone().unwrap()),
             stream,
             statuses: vec![ProviderStatus {
-                kind: state.catalogs.model.provider(),
+                kind: state.catalogs.model.provider().into(),
                 status: CredentialStatus::Available,
                 current: true,
             }],
@@ -376,7 +376,7 @@ impl Conn {
             .iter()
             .enumerate()
             .map(|(index, kind)| ProviderStatus {
-                kind: *kind,
+                kind: (*kind).into(),
                 status: CredentialStatus::Available,
                 current: index == 0,
             })
