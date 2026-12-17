@@ -200,6 +200,14 @@ async fn prompts_travel_over_stdin_not_argv() {
 }
 
 #[tokio::test]
+async fn an_unset_effort_leaves_the_flag_out() {
+    let mut fake = Fake::new("ok");
+    fake.options.effort = None;
+    fake.start().await.expect("start");
+    assert!(!fake.record("argv").contains("--effort"));
+}
+
+#[tokio::test]
 async fn the_environment_is_exactly_the_given_one_with_the_recipe_applied() {
     let fake = [
         ("CLAUDECODE", "1"),
@@ -327,7 +335,7 @@ fn assert_gone(pid: &str) {
 #[tokio::test]
 async fn a_handshake_that_times_out_leaves_no_process() {
     let mut fake = Fake::new("hang");
-    fake.options.handshake_timeout = Duration::from_secs(1);
+    fake.options.handshake_timeout = Duration::from_secs(5);
     assert!(fake.start().await.is_err());
     assert_gone(&pid_of(&fake));
 }
