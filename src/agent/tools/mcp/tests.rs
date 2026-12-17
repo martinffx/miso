@@ -719,8 +719,19 @@ async fn structured_data_is_used_only_when_there_is_no_text() {
     only.structured = Some(json!({"n": 1}));
     let output = outcome(Ok(only)).await;
     let output = output.output().unwrap();
-    assert_eq!(output.data.as_deref(), Some(&json!({"n": 1})));
-    assert_eq!(output.model_content(), r#"{"n":1}"#);
+    assert_eq!(output.text, r#"{"n":1}"#);
+    assert!(output.data.is_none());
+}
+
+#[tokio::test]
+async fn a_deeply_nested_structured_result_survives_the_session_log() {
+    let deep = (0..200).fold(json!(1), |inner, _| json!({ "n": inner }));
+    let mut only = result(vec![]);
+    only.structured = Some(deep);
+    let outcome = outcome(Ok(only)).await;
+    let written = serde_json::to_string(&outcome).unwrap();
+    let read: ToolResult = serde_json::from_str(&written).expect("the log line reads back");
+    assert_eq!(read.model_content(), outcome.model_content());
 }
 
 #[tokio::test]
@@ -800,7 +811,12 @@ async fn each_call_failure_maps_to_a_code() {
 
     let gone = outcome(Err(CallFailure::Unavailable)).await;
     assert_eq!(gone.code(), Some("mcp_unavailable"));
-    assert!(gone.message().unwrap().contains("start a new Session"));
+    assert_eq!(
+        gone.message(),
+        Some(
+            "the MCP server `docs` gave no usable answer, and the call may still have run; if its next call fails too, start a new Session to connect again"
+        )
+    );
 
     for failure in [CallFailure::Rejected, CallFailure::BadAnswer] {
         let outcome = outcome(Err(failure)).await;

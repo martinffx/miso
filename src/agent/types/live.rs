@@ -48,8 +48,8 @@ pub(crate) enum LiveChange {
 }
 
 /// What a root's MCP servers are doing: a status per server, in the order their tools register,
-/// and the faults that belong to no server. Live only. Every text is fixed or names a setting, and
-/// none quotes a configured value.
+/// and the faults that belong to no server. Live only. A text may name a server, a setting, or a
+/// tool the server lists (cleaned and bounded), and none quotes a configured value.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct McpState {
     pub servers: Vec<McpServerState>,

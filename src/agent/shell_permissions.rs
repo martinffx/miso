@@ -167,12 +167,6 @@ impl<R: Clone + PartialEq> TryFrom<Vec<R>> for RuleSet<R> {
     }
 }
 
-impl<R: Clone> From<RuleSet<R>> for Vec<R> {
-    fn from(rules: RuleSet<R>) -> Self {
-        rules.0.into_iter().collect()
-    }
-}
-
 impl<R: Clone + PartialEq> RuleSet<R> {
     /// The valid, distinct rules among `stored`, up to the bound. Everything else is dropped with
     /// a warning naming the rule, so a typo narrows permissions visibly in `miso.log` instead of

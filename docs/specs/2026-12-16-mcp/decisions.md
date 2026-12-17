@@ -49,3 +49,37 @@ Choices made by the unattended run where the plan, the design and the code disag
 - **Answer:** `miso daemon` handles SIGINT like SIGTERM and exits with code 130.
 - **Why:** Servers sit in their own process groups, so they miss the terminal's signal and would be left running.
 - **Source:** Loop batch 2
+
+## T11: approval prompts show characters that have no width
+
+- **Answer:** A character that the terminal would not draw at all (bidi overrides and isolates, zero-width space, U+FEFF) is shown as an escape such as `\u{202E}`. This is the code that already escapes what cannot be drawn, so Shell, Question and Trust prompts show it too. Otherwise Shell prompts draw as before.
+- **Why:** These characters were silently left out, so the user could approve text with something missing. Invisible characters attached to a visible one (joiners, variation selectors) still do not show; that is a tracker issue.
+- **Source:** Follow-up pass
+
+## T3: `*` in an MCP rule is only allowed alone
+
+- **Answer:** `github/get_*` is refused with a warning, like a misplaced `*` in a shell rule. Only `server/*` is a wildcard. A tool whose own name holds a `*` gets no "always allow".
+- **Why:** The rule was accepted as a literal name, never matched, and `/permissions` listed it as in force.
+- **Source:** Follow-up pass
+
+## T8, T9: an HTTP call with no readable answer does not say that the connection is gone
+
+- **Answer:** The code stays `mcp_unavailable`. The text says that the server gave no usable answer, that the call may still have run, and to start a new Session if the next call fails too.
+- **Why:** `rmcp` fails one request and keeps running, so the old text was false for HTTP. A new error mapping is more code than the wording problem needs.
+- **Source:** Follow-up pass
+
+## T6, T8: Miso asks for the newest protocol version that has an `initialize` handshake
+
+- **Answer:** The client announces `LATEST_WITH_INITIALIZE`, not `rmcp`'s default version.
+- **Why:** The default version has no `initialize`. A server that echoes it makes `rmcp` drop the session id, and an HTTP server with sessions then refuses every later request.
+- **Source:** Follow-up pass
+
+## Follow-up items left as they are
+
+- **The gap between a server's start and its process group (stdio):** leave; only the comment names it. It needs the Daemon to exit in that moment and a server that ignores end of input. Holding the lock would make the exit wait for a blocked start.
+- **`RuleSet` in `shell_permissions.rs`:** leave; moving it is part of the existing file-split issue (miso-d041.17).
+- **The counter in tool-name hashes:** leave; it makes a clash impossible, and the shorter version would only report one.
+- **One review rubric for Shell and MCP calls:** leave; plan T4 asks for it, and the shell clauses are unchanged.
+- **Reserved header names are refused at connect, not at config load:** leave; a header name may hold `${VAR}`, and `rmcp` does not publish its list.
+- **`agent_loop.rs` at 993 lines:** leave; it is under the limit and tracked in miso-d041.17.
+- **Source:** Follow-up pass

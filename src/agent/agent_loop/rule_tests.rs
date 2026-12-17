@@ -265,19 +265,14 @@ fn decisions(event: &Session) -> Option<Vec<(String, ApprovalDecision)>> {
         .iter()
         .filter_map(|item| match &**item {
             crate::agent::types::Item::Tool(tool) => {
-                let approval = tool.approval()?;
+                tool.approval()?;
                 let decision = match tool.status() {
                     ToolItemStatus::AwaitingApproval => ApprovalDecision::Awaiting,
                     ToolItemStatus::Denied => ApprovalDecision::Denied,
                     _ => ApprovalDecision::Approved,
                 };
-                Some((
-                    approval.details["command"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    decision,
-                ))
+                let command = tool.canonical_arguments()?["command"].as_str();
+                Some((command.unwrap_or_default().to_owned(), decision))
             }
             _ => None,
         })

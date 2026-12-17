@@ -53,7 +53,7 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         id: SlashCommandId::Permissions,
         name: "permissions",
         aliases: &[],
-        description: "View and edit shell permission rules",
+        description: "View and edit permission rules",
     },
     SlashCommand {
         id: SlashCommandId::Auto,

@@ -78,6 +78,8 @@ pub enum McpRuleError {
     MissingSlash,
     #[error("MCP rule names no tool")]
     EmptyTool,
+    #[error("MCP rule may use `*` only alone, as `server/*`")]
+    MisplacedStar,
     #[error(transparent)]
     Server(#[from] ServerNameError),
 }
@@ -110,6 +112,7 @@ impl TryFrom<String> for McpRule {
         let tool = match tool {
             "" => return Err(McpRuleError::EmptyTool),
             "*" => RuleTool::Any,
+            named if named.contains('*') => return Err(McpRuleError::MisplacedStar),
             named => RuleTool::Named(named.to_owned()),
         };
         Ok(Self { server, tool })
@@ -133,8 +136,7 @@ impl From<McpRule> for String {
 
 impl McpRule {
     /// The rule that allows exactly `tool` of `server`, as "always allow" stores it. `None` when
-    /// no such rule exists: the tool is named `*` (written down it would allow the whole server),
-    /// or the name is empty or too long.
+    /// the name holds a `*`, is empty or is too long.
     pub fn exact(server: &ServerName, tool: &str) -> Option<Self> {
         Self::try_from(format!("{server}/{tool}"))
             .ok()
@@ -229,6 +231,7 @@ mod tests {
         );
         // Written down, `docs/*` would allow every tool of the server.
         assert_eq!(McpRule::exact(&docs, "*"), None);
+        assert_eq!(McpRule::exact(&docs, "get_*"), None);
         assert_eq!(McpRule::exact(&docs, ""), None);
         assert_eq!(McpRule::exact(&docs, &"t".repeat(600)), None);
     }
@@ -247,6 +250,7 @@ mod tests {
         let err = |raw: &str| McpRule::try_from(raw.to_owned()).unwrap_err();
         assert_eq!(err("docs"), McpRuleError::MissingSlash);
         assert_eq!(err("docs/"), McpRuleError::EmptyTool);
+        assert_eq!(err("github/get_*"), McpRuleError::MisplacedStar);
         assert_eq!(err("/tool"), McpRuleError::Server(ServerNameError::Empty));
         assert_eq!(
             err("a__b/tool"),
