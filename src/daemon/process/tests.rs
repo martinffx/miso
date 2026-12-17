@@ -151,13 +151,14 @@ async fn a_connected_client_keeps_the_daemon_alive_until_it_leaves() {
 #[tokio::test]
 async fn a_live_root_keeps_the_daemon_alive_until_it_stops() {
     let fixture = Fixture::new(instant("hi")).await;
-    let daemon = start(&fixture, GRACE);
     let env = ClientEnv::from_vars([("SHELL", "/bin/sh")]);
     let attached = fixture
         .registry
         .open(OpenStart::New, fixture.launch(), env)
         .await
         .unwrap();
+    // Started once the root is live: a slow open must not use up the grace.
+    let daemon = start(&fixture, GRACE);
 
     tokio::time::sleep(GRACE * 3).await;
     assert!(!daemon.is_finished());
