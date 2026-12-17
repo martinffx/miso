@@ -255,6 +255,10 @@ _Avoid_: Permission Rule (the shell glob), allowlist, wildcard rule.
 An external program or endpoint that offers tools to the model, defined by one named entry in `miso.toml`. Its definition may name environment variables, which are read from each Session's Client Environment, never from the Daemon's. A bad definition belongs to no running server and is reported as an MCP Problem.
 _Avoid_: Plugin, extension, Server (the Protocol's).
 
+**MCP Tool**:
+One tool an MCP Server offers, run as a Miso tool named `mcp__<server>__<tool>`. The model sees the cleaned name, while calls, approvals and MCP Rules use the server's own. Eligible in Plan Mode only when the server marks it read-only, a claim that never affects approval. Its description and results come from the server and are bounded before the model sees them.
+_Avoid_: Plugin tool, remote tool.
+
 **MCP Problem**:
 A label and a reason for a fault that belongs to no running MCP Server, such as a bad definition. It names the server and the setting, and never quotes a configured value.
 _Avoid_: Error, diagnostic.

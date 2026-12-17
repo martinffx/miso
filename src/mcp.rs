@@ -81,7 +81,7 @@ pub enum CallFailure {
 
 /// One tool a server offers, as the server named it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct McpTool {
+pub struct ListedTool {
     pub name: String,
     pub description: Option<String>,
     /// A JSON object. It is not yet checked as a JSON Schema.
@@ -123,7 +123,7 @@ pub struct McpConnection {
     // reached over HTTP has no process.
     _group: Option<GroupGuard>,
     service: RunningService<RoleClient, ClientConfig>,
-    tools: Vec<McpTool>,
+    tools: Vec<ListedTool>,
     tool_timeout: Duration,
 }
 
@@ -154,7 +154,7 @@ impl McpConnection {
         }
     }
 
-    pub fn tools(&self) -> &[McpTool] {
+    pub fn tools(&self) -> &[ListedTool] {
         &self.tools
     }
 
@@ -194,7 +194,7 @@ async fn start(
     (
         Option<GroupGuard>,
         RunningService<RoleClient, ClientConfig>,
-        Vec<McpTool>,
+        Vec<ListedTool>,
     ),
     McpFailure,
 > {
@@ -229,8 +229,8 @@ async fn start(
     Ok((group, service, tools))
 }
 
-fn tool(tool: rmcp::model::Tool) -> McpTool {
-    McpTool {
+fn tool(tool: rmcp::model::Tool) -> ListedTool {
+    ListedTool {
         name: tool.name.into_owned(),
         description: tool
             .description
