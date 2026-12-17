@@ -6,6 +6,7 @@ use super::{
     AgentError, AutoApproval, CallStage, LoopRole, StopPoint, Work, activate_session_rules,
     send_error,
 };
+use crate::agent::auto_approval::Reviews;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::Outcome;
 use crate::agent::shell_permissions::LoopRules;
@@ -13,14 +14,14 @@ use crate::provider::trait_def::Provider;
 use tokio::sync::watch;
 
 /// Replaces the Session for `/clear` arriving in `stage`: cancels and drains work, recovers the
-/// old Session (its final state is saved as the switch happens), tells the provider the old
-/// Session ended, then starts the new one and replies to `requester` once the new Session is
+/// old Session (its final state is saved as the switch happens), ends its reviews, tells the
+/// provider the old Session ended, then starts the new one and replies to `requester` once the new Session is
 /// published.
 pub(super) async fn begin_fresh_session<P: Provider>(
     role: &mut LoopRole,
     live: &mut LiveSession,
     work: &mut Work,
-    choice: &ActiveChoice<P>,
+    (choice, reviews): (&ActiveChoice<P>, &mut Reviews),
     rules: &LoopRules,
     auto: (Option<&AutoApproval<P>>, Option<&watch::Sender<bool>>),
     stage: CallStage,
@@ -32,6 +33,7 @@ pub(super) async fn begin_fresh_session<P: Provider>(
     cancel_children(role.root_subagents_mut(), live);
     work.stop(live, StopPoint::NewSession(stage)).await?;
     drain_children(role.root_subagents_mut(), live, rules).await?;
+    reviews.stop().await;
     choice.end_session(live.session().id());
     live.resume_request(suspended);
     // Beginning the new Session settles the request, so its outcome is recorded first.

@@ -28,6 +28,8 @@ struct Open {
     blocks: BTreeMap<u32, Block>,
     /// From `message_start`, replaced by the final counts of `message_delta`.
     usage: Usage,
+    /// Whether a `message_delta` came: a message without one reports no usage.
+    counted: bool,
     tool_calls: bool,
 }
 
@@ -42,13 +44,22 @@ enum Phase {
     Finished,
 }
 
-#[derive(Default)]
 pub struct EventMapper {
     phase: Phase,
     /// The `error` of an `assistant` message, which comes before the failing result.
     error_kind: Option<String>,
-    /// The latest message stopped at its output limit.
-    truncated: bool,
+    /// Why the latest message stopped.
+    stop: StopReason,
+}
+
+impl Default for EventMapper {
+    fn default() -> Self {
+        Self {
+            phase: Phase::default(),
+            error_kind: None,
+            stop: StopReason::EndTurn,
+        }
+    }
 }
 
 impl EventMapper {
@@ -95,16 +106,28 @@ impl EventMapper {
             StreamEvent::Delta { index, delta } => open.delta(index, delta),
             StreamEvent::BlockStop { index } => open.stop(index),
             StreamEvent::MessageDelta { stop_reason, usage } => {
-                self.truncated = stop_reason.as_deref() == Some("max_tokens");
+                self.stop = match stop_reason.as_deref() {
+                    Some("max_tokens") => StopReason::Length,
+                    Some("end_turn" | "tool_use" | "stop_sequence") | None => StopReason::EndTurn,
+                    Some(_) => StopReason::Other,
+                };
                 open.usage = usage.unwrap_or(open.usage);
-                vec![usage_event(open.usage)]
-            }
-            StreamEvent::MessageStop if open.tool_calls => self.finish(ProviderEvent::Done {
-                stop_reason: self.stop_reason(),
-            }),
-            StreamEvent::MessageStop => {
-                self.phase = Phase::Between;
+                open.counted = true;
                 Vec::new()
+            }
+            // Usage is reported once per message, with its latest counts. A message cut off
+            // before this reports none, as the Responses client does for a mid-stream error.
+            StreamEvent::MessageStop if open.tool_calls => {
+                let mut events = open.usage_events();
+                events.extend(self.finish(ProviderEvent::Done {
+                    stop_reason: self.stop,
+                }));
+                events
+            }
+            StreamEvent::MessageStop => {
+                let events = open.usage_events();
+                self.phase = Phase::Between;
+                events
             }
             StreamEvent::MessageStart { .. } | StreamEvent::Other => Vec::new(),
         }
@@ -116,16 +139,8 @@ impl EventMapper {
             return self.finish(ProviderEvent::Error(error));
         }
         self.finish(ProviderEvent::Done {
-            stop_reason: self.stop_reason(),
+            stop_reason: self.stop,
         })
-    }
-
-    fn stop_reason(&self) -> StopReason {
-        if self.truncated {
-            StopReason::Length
-        } else {
-            StopReason::EndTurn
-        }
     }
 
     fn finish(&mut self, last: ProviderEvent) -> Vec<ProviderEvent> {
@@ -135,6 +150,13 @@ impl EventMapper {
 }
 
 impl Open {
+    fn usage_events(&self) -> Vec<ProviderEvent> {
+        self.counted
+            .then(|| usage_event(self.usage))
+            .into_iter()
+            .collect()
+    }
+
     fn start(&mut self, index: u32, block: BlockStart) -> Vec<ProviderEvent> {
         match block {
             BlockStart::Text => {
