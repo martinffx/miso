@@ -22,7 +22,7 @@ pub use providers::{
     ProviderIdError, ProviderTable,
 };
 pub use mcp::{
-    McpConfig, McpProblem, McpServer, McpTimeouts, McpTransport, ResolvedMcpServer,
+    MAX_ECHO_CHARS, McpConfig, McpProblem, McpServer, McpTimeouts, McpTransport, ResolvedMcpServer,
     ResolvedTransport,
 };
 pub use sandbox::SandboxMode;

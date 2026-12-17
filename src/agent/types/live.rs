@@ -56,13 +56,6 @@ pub struct McpState {
     pub problems: Vec<McpProblem>,
 }
 
-impl McpState {
-    /// Nothing to show: no server was configured and nothing was wrong with the configuration.
-    pub fn is_empty(&self) -> bool {
-        self.servers.is_empty() && self.problems.is_empty()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct McpServerState {
     pub name: ServerName,

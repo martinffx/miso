@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::mcp_permissions::McpRules;
 use crate::agent::types::apply_decider;
 
 #[test]
@@ -327,8 +328,8 @@ fn the_panel_lists_session_and_config_mcp_rules_and_removing_one_sends_its_actio
         },
         fake.clock(),
         |mut opts| {
-            opts.selection_metadata.permissions =
-                PermissionsOverview::default().with_config_mcp(&["docs/search".to_owned()]);
+            opts.selection_metadata.permissions = PermissionsOverview::default()
+                .with_config_mcp(&McpRules::lenient(vec!["docs/search".to_owned()]));
             opts
         },
     );

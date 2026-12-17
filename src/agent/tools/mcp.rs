@@ -6,8 +6,8 @@
 
 use crate::agent::mcp_permissions::ServerName;
 use crate::agent::shell_permissions::{McpVerdict, ShellPermissions};
-use crate::config::McpProblem;
-use crate::mcp::{BinaryKind, CallFailure, CallResult, ListedTool, McpContent, cut};
+use crate::config::{MAX_ECHO_CHARS, McpProblem};
+use crate::mcp::{BinaryKind, CallFailure, CallResult, ListedTool, McpContent};
 use crate::tool::{
     ApprovalRequest, ApprovalSubject, GateRequest, McpApproval, Tool, ToolContext, ToolDefinition,
     ToolEligibility, ToolError, ToolOutput, ToolScope,
@@ -29,9 +29,6 @@ const MAX_SCHEMA_BYTES: usize = 64 * 1024;
 const CHOICE_KEYWORDS: [&str; 6] = ["anyOf", "oneOf", "allOf", "enum", "not", "$ref"];
 /// Longest result kept, in bytes.
 const MAX_RESULT_BYTES: usize = 100 * 1024;
-/// Longest part of a server's or a user's tool name echoed in a title or a problem.
-const MAX_ECHO_CHARS: usize = 64;
-
 /// Calls the tools of one connected server. Implemented by the root's handle on its connection
 /// and by test fakes.
 #[async_trait::async_trait]
@@ -439,8 +436,7 @@ fn cut_with_note(text: &mut String) -> String {
     if text.len() <= MAX_RESULT_BYTES {
         return std::mem::take(text);
     }
-    let kept = cut(text, MAX_RESULT_BYTES).len();
-    text.truncate(kept);
+    text.truncate(text.floor_char_boundary(MAX_RESULT_BYTES));
     text.push_str("\n[output cut at 100 KiB]");
     std::mem::take(text)
 }
