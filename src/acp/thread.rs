@@ -13,194 +13,45 @@
 //! Until a lost connection is recovered, a lag, a closed feed, an update that does not fold and a
 //! lost Daemon each end the thread. It keeps the reason and answers later calls with it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
+use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
 
 use agent_client_protocol::v1::schema::{
-    NewSessionRequest, NewSessionResponse, SessionId, SessionNotification,
+    ContentBlock, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionId,
+    SessionNotification, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+use super::prompt::{Answer, Prompts};
+pub(super) use super::replicas::{Failure, Replicas};
 use super::sent::Sent;
-use crate::agent::live_session::attach::SessionUpdate;
-use crate::agent::replica::{NeedsAttach, Replica};
-use crate::agent::types::event::SessionDraft;
-use crate::agent::types::{LiveChange, RunOutcome, Session};
+use crate::agent::protocol::{Action, RequestId};
 use crate::client::hello::{Standing, Target};
 use crate::client::{self, ConnectError, Inbound, Receiving, Seated};
 use crate::identity::Same;
 use crate::project::ClientEnv;
 use crate::protocol::{
-    ChildSnapshot, OpenParams, OpenStart, ServerMessage, Snapshot, Unfollowable, Update,
+    ClientCall, ClientMessage, OpenParams, OpenStart, RequestParams, ServerMessage, ServerResult,
+    Update,
 };
-
-/// Why a thread ended.
-#[derive(Debug, thiserror::Error)]
-pub(super) enum Failure {
-    #[error("the daemon closed this session")]
-    Closed,
-    #[error("this thread fell behind the daemon's updates")]
-    Lagged,
-    #[error("lost the connection to the daemon")]
-    Lost,
-    #[error(transparent)]
-    Fold(#[from] NeedsAttach),
-}
-
-/// A followed Subagent: its updates fold until the root announces its end.
-enum Child {
-    Following(Replica),
-    Ended(Replica),
-}
-
-impl Child {
-    fn replica(&self) -> &Replica {
-        match self {
-            Self::Following(replica) | Self::Ended(replica) => replica,
-        }
-    }
-}
-
-/// The Sessions a thread follows: the root and each Subagent, folded from the Daemon's updates.
-/// No IO: what a failure means is the owner's.
-pub(super) struct Replicas {
-    root_id: Uuid,
-    root: Replica,
-    children: HashMap<Uuid, Child>,
-}
-
-impl Replicas {
-    /// The Sessions of a Snapshot, with its Live Changes applied.
-    pub(super) fn new(snapshot: Snapshot) -> Self {
-        let Snapshot {
-            seq,
-            session,
-            live,
-            children,
-        } = snapshot;
-        let session = live
-            .iter()
-            .fold(session, |session, change| session.apply_live(change));
-        let children = children
-            .into_iter()
-            .map(|child| {
-                let ChildSnapshot {
-                    session_id,
-                    seq,
-                    session,
-                    live,
-                } = child;
-                let session = live
-                    .iter()
-                    .fold(session, |session, change| session.apply_live(change));
-                (session_id, Child::Following(Replica::new(seq, session)))
-            })
-            .collect();
-        Self {
-            root_id: session.id(),
-            root: Replica::new(seq, session),
-            children,
-        }
-    }
-
-    pub(super) fn root(&self) -> &Session {
-        self.root.session()
-    }
-
-    /// The copy of Subagent `id`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by prompt and subagent updates in later tasks"
-        )
-    )]
-    pub(super) fn child(&self, id: Uuid) -> Option<&Session> {
-        self.children
-            .get(&id)
-            .map(|child| child.replica().session())
-    }
-
-    /// Folds an update of Session `id` into its copy. A feed this thread does not follow is
-    /// ignored.
-    pub(super) fn apply(&mut self, id: Uuid, update: Update) -> Result<(), Failure> {
-        if id != self.root_id {
-            return self.apply_to_child(id, update);
-        }
-        let update =
-            SessionUpdate::try_from(update).map_err(|unfollowable| match unfollowable {
-                Unfollowable::Closed => Failure::Closed,
-                Unfollowable::Lagged => Failure::Lagged,
-            })?;
-        self.root.apply(&update)?;
-        if let SessionUpdate::Live { change, .. } = &update {
-            self.announced(change);
-        }
-        Ok(())
-    }
-
-    /// The root announced or ended a Subagent.
-    fn announced(&mut self, change: &LiveChange) {
-        match change {
-            // Its lines follow: its `Created` line fills the copy in whole.
-            LiveChange::ChildStarted { session_id, .. } => {
-                self.children
-                    .entry(*session_id)
-                    .or_insert_with(|| Child::Following(Replica::new(0, Session::default())));
-            }
-            LiveChange::ChildEnded {
-                session_id,
-                outcome,
-            } => self.end(*session_id, outcome),
-            LiveChange::Mode(_)
-            | LiveChange::Config(_)
-            | LiveChange::Error(_)
-            | LiveChange::PreparationFailed { .. }
-            | LiveChange::TurnOutput(_) => {}
-        }
-    }
-
-    /// Settles Subagent `id` with `outcome` and stops following it. One that settled in its own
-    /// log keeps its outcome.
-    fn end(&mut self, id: Uuid, outcome: &RunOutcome) {
-        let Some(Child::Following(replica)) = self.children.get(&id) else {
-            return;
-        };
-        let mut draft = SessionDraft::new(replica.session().clone());
-        let ended = match draft.apply_decider(|child| child.settle_delegation(outcome.clone())) {
-            Ok(()) => Replica::new(replica.seq(), draft.into_parts().0),
-            Err(_) => Replica::new(replica.seq(), replica.session().clone()),
-        };
-        self.children.insert(id, Child::Ended(ended));
-    }
-
-    fn apply_to_child(&mut self, id: Uuid, update: Update) -> Result<(), Failure> {
-        let Some(Child::Following(replica)) = self.children.get_mut(&id) else {
-            return Ok(());
-        };
-        // A Subagent's feed ending is told by the root's `ChildEnded`; a lag names the root.
-        let Ok(update) = SessionUpdate::try_from(update) else {
-            return Ok(());
-        };
-        // Changes that come before its `Created` line have nothing to change.
-        if !matches!(update, SessionUpdate::Committed(_))
-            && replica.session().delegation().is_none()
-        {
-            return Ok(());
-        }
-        Ok(replica.apply(&update)?)
-    }
-}
 
 /// What the owner of a thread is told.
 enum Input {
     Daemon(Inbound),
+    Prompt(PromptCall),
+}
+
+/// A `session/prompt`: its text, and where the answer goes.
+struct PromptCall {
+    text: String,
+    responder: Responder<PromptResponse>,
 }
 
 /// Why the owner stopped.
@@ -220,19 +71,29 @@ impl From<Failure> for Stop {
 #[derive(Clone)]
 pub(super) struct Thread {
     failure: Arc<OnceLock<String>>,
+    inputs: mpsc::UnboundedSender<Input>,
 }
 
 impl Thread {
     /// Why the thread ended, once it has.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the editor's calls on a thread land in later tasks"
-        )
-    )]
     pub(super) fn failure(&self) -> Option<&str> {
         self.failure.get().map(String::as_str)
+    }
+
+    /// `session/prompt`: the owner answers `responder` once the prompt has ended. A thread that
+    /// has ended answers at once, with why.
+    fn prompt(&self, text: String, responder: Responder<PromptResponse>) -> Result<(), Error> {
+        if let Some(reason) = self.failure() {
+            return responder.respond_with_error(internal(reason));
+        }
+        let call = PromptCall { text, responder };
+        let Err(mpsc::error::SendError(Input::Prompt(call))) =
+            self.inputs.send(Input::Prompt(call))
+        else {
+            return Ok(());
+        };
+        let reason = self.failure().unwrap_or("this session has ended");
+        call.responder.respond_with_error(internal(reason))
     }
 }
 
@@ -240,11 +101,16 @@ impl Thread {
 struct Owner {
     id: SessionId,
     cx: ConnectionTo<Client>,
-    /// Held so the connection closes with the owner, which releases the read of the Daemon.
-    _sending: client::Sending,
+    /// Calls for the Daemon, written in order by a thread of its own so that the owner never waits
+    /// on the socket. Dropping it ends that thread and closes the connection, which releases the
+    /// read of the Daemon.
+    outbox: std_mpsc::Sender<ClientMessage>,
     inputs: mpsc::UnboundedReceiver<Input>,
     replicas: Replicas,
     sent: Sent,
+    prompts: Prompts,
+    /// The editor's open `session/prompt` calls, by the request that submitted each.
+    answers: HashMap<RequestId, Responder<PromptResponse>>,
     failure: Arc<OnceLock<String>>,
 }
 
@@ -258,7 +124,9 @@ impl Owner {
         // An error returned here would close the editor's connection: this thread's end is its own.
         if let Err(Stop::Failed(failure)) = self.follow().await {
             tracing::warn!(%failure, session = %self.id, "ending the thread");
-            let _ = self.failure.set(failure.to_string());
+            let reason = failure.to_string();
+            let _ = self.failure.set(reason.clone());
+            self.fail_prompts(&reason);
         }
         Ok(())
     }
@@ -268,6 +136,7 @@ impl Owner {
         loop {
             match self.inputs.recv().await {
                 Some(Input::Daemon(inbound)) => self.daemon(inbound)?,
+                Some(Input::Prompt(call)) => self.prompt(call)?,
                 None => return Ok(()),
             }
         }
@@ -276,13 +145,25 @@ impl Owner {
     fn daemon(&mut self, inbound: Inbound) -> Result<(), Stop> {
         match inbound {
             Inbound::Message(ServerMessage::SessionUpdate { session_id, update }) => {
+                if let Update::Committed { lines } = &update
+                    && session_id == self.replicas.root().id()
+                {
+                    self.prompts.lines(lines, self.replicas.root());
+                }
                 let before = self.replicas.root().clone();
                 self.replicas.apply(session_id, update)?;
                 if !self.replicas.root().same(&before) {
                     self.send_updates()?;
                 }
             }
-            // Nothing is asked of the Daemon yet, so no answer is due.
+            Inbound::Message(ServerMessage::Result {
+                id,
+                result: ServerResult::Reply(reply),
+            }) => self.prompts.replied(id, &reply),
+            Inbound::Message(ServerMessage::Error {
+                id: Some(id),
+                error,
+            }) => self.prompts.refused(id, error.to_string()),
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
@@ -292,17 +173,72 @@ impl Owner {
                 return Err(Failure::Lost.into());
             }
         }
+        self.answer()
+    }
+
+    /// Submits the editor's text as a Composer Submission, as the TUI does.
+    fn prompt(&mut self, PromptCall { text, responder }: PromptCall) -> Result<(), Stop> {
+        let id = RequestId::new_v4();
+        self.prompts.begin(id, self.replicas.root());
+        self.answers.insert(id, responder);
+        let call = ClientCall::Request(RequestParams {
+            session_id: self.replicas.root().id(),
+            action: Action::SubmitComposer {
+                submission_id: Uuid::new_v4(),
+                text,
+            },
+        });
+        if self.outbox.send(ClientMessage { id, call }).is_err() {
+            self.prompts.refused(id, Failure::Lost.to_string());
+        }
+        self.answer()
+    }
+
+    /// Answers the prompts that have ended. The updates that belong to them were sent by this task
+    /// before, so they reach the editor first.
+    fn answer(&mut self) -> Result<(), Stop> {
+        let ended = self
+            .prompts
+            .settle(self.replicas.root(), self.replicas.subagents_unfinished());
+        for (id, answer) in ended {
+            if let Some(responder) = self.answers.remove(&id) {
+                respond(responder, answer).map_err(|_| Stop::Quiet)?;
+            }
+        }
         Ok(())
+    }
+
+    /// Ends every prompt, open or still on its way, with the reason the thread ended.
+    fn fail_prompts(&mut self, reason: &str) {
+        for (id, _) in self.prompts.fail_all(reason) {
+            if let Some(responder) = self.answers.remove(&id) {
+                let _ = responder.respond_with_error(internal(reason));
+            }
+        }
+        self.inputs.close();
+        while let Ok(input) = self.inputs.try_recv() {
+            if let Input::Prompt(call) = input {
+                let _ = call.responder.respond_with_error(internal(reason));
+            }
+        }
     }
 
     /// Sends the editor what it lacks of the root.
     fn send_updates(&mut self) -> Result<(), Stop> {
-        for update in self.sent.compare(self.replicas.root(), &HashSet::new()) {
+        for update in self.sent.compare(self.replicas.root(), self.prompts.ours()) {
             self.cx
                 .send_notification(SessionNotification::new(self.id.clone(), update))
                 .map_err(|_| Stop::Quiet)?;
         }
         Ok(())
+    }
+}
+
+/// Answers `responder` as `answer` says.
+fn respond(responder: Responder<PromptResponse>, answer: Answer) -> Result<(), Error> {
+    match answer {
+        Answer::Finished => responder.respond(PromptResponse::new(StopReason::EndTurn)),
+        Answer::Failed(message) => responder.respond_with_error(internal(&message)),
     }
 }
 
@@ -322,19 +258,29 @@ impl Threads {
     }
 
     /// The thread with ACP session id `id`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the editor's calls on a thread land in later tasks"
-        )
-    )]
     pub(super) fn get(&self, id: &SessionId) -> Option<Thread> {
         self.open().get(id).cloned()
     }
 
     fn open(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Thread>> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `session/prompt`: sends the text to the thread's root. The thread answers `responder`
+    /// when the prompt has ended.
+    pub(super) fn prompt(
+        &self,
+        request: PromptRequest,
+        responder: Responder<PromptResponse>,
+    ) -> Result<(), Error> {
+        let Some(thread) = self.get(&request.session_id) else {
+            let message = format!("unknown session {}", request.session_id);
+            return responder.respond_with_error(invalid_params(message));
+        };
+        match prompt_text(&request.prompt) {
+            Ok(text) => thread.prompt(text, responder),
+            Err(error) => responder.respond_with_error(error),
+        }
     }
 
     /// `session/new`: opens a new Session on a connection of its own, answers with its id, then
@@ -423,19 +369,25 @@ fn seat(cx: ConnectionTo<Client>, seated: Seated) -> Result<(Thread, Owner), Err
     }
     let (sending, receiving) = client.split();
     let (feed, inputs) = mpsc::unbounded_channel();
-    read_daemon(receiving, feed).map_err(Error::into_internal_error)?;
+    read_daemon(receiving, feed.clone()).map_err(Error::into_internal_error)?;
+    let outbox = write_daemon(sending).map_err(Error::into_internal_error)?;
     let failure = Arc::new(OnceLock::new());
     let replicas = Replicas::new(*snapshot);
     let owner = Owner {
         id: SessionId::new(replicas.root().id().to_string()),
         cx,
-        _sending: sending,
+        outbox,
         inputs,
         sent: Sent::new(opened.origin.workspace_root().to_path_buf()),
         replicas,
+        prompts: Prompts::default(),
+        answers: HashMap::new(),
         failure: failure.clone(),
     };
-    let thread = Thread { failure };
+    let thread = Thread {
+        failure,
+        inputs: feed,
+    };
     Ok((thread, owner))
 }
 
@@ -452,6 +404,35 @@ fn read_daemon(mut receiving: Receiving, feed: mpsc::UnboundedSender<Input>) -> 
             }
         })
         .map(drop)
+}
+
+/// Writes what the owner sends to the Daemon, in order, from a thread of its own. It ends when
+/// the owner drops its end or a write fails, and the connection closes with it.
+fn write_daemon(sending: client::Sending) -> io::Result<std_mpsc::Sender<ClientMessage>> {
+    let (outbox, calls) = std_mpsc::channel::<ClientMessage>();
+    thread::Builder::new()
+        .name("miso-acp-writer".into())
+        .spawn(move || {
+            while let Ok(call) = calls.recv() {
+                if let Err(error) = sending.send(&call) {
+                    tracing::warn!(%error, "could not write to the daemon");
+                    break;
+                }
+            }
+        })
+        .map(|_| outbox)
+}
+
+/// The text of a prompt's blocks, one after the other: an editor that splits a sentence around a
+/// mention puts the spaces in the text. Any other block is refused. The full mapping replaces this.
+fn prompt_text(blocks: &[ContentBlock]) -> Result<String, Error> {
+    blocks
+        .iter()
+        .map(|block| match block {
+            ContentBlock::Text(text) => Ok(text.text.as_str()),
+            _ => Err(invalid_params("only text content is supported".into())),
+        })
+        .collect()
 }
 
 /// Runs the blocking `work` on a thread of its own, not a runtime's.
@@ -472,4 +453,8 @@ async fn off_thread<T: Send + 'static>(
 
 fn invalid_params(message: String) -> Error {
     Error::new(ErrorCode::INVALID_PARAMS, message)
+}
+
+fn internal(message: &str) -> Error {
+    Error::new(ErrorCode::INTERNAL_ERROR, message)
 }

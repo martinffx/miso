@@ -55,6 +55,14 @@ impl TurnHeader {
         }
     }
 
+    /// The id of a User Turn header and the number of items it holds.
+    pub(crate) fn user_items(&self) -> Option<(TurnId, usize)> {
+        match self {
+            Self::User(h) => Some((h.id, h.items.len())),
+            Self::Assistant(_) | Self::DelegatedResult(_) | Self::Summary(_) => None,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn as_assistant(&self) -> Option<&AssistantTurnHeader> {
         match self {

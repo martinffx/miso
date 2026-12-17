@@ -7,4 +7,5 @@ mod failure;
 mod follow;
 mod harness;
 mod new_session;
+mod prompt;
 mod streaming;
