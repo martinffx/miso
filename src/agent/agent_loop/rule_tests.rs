@@ -336,6 +336,7 @@ fn shell_item<'a>(
 }
 
 mod child_session_rules;
+mod mcp_calls;
 mod mixed_shell_calls;
 mod remember_decisions;
 mod rule_commands_and_resync;

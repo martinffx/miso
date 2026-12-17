@@ -10,6 +10,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use super::mcp_permissions::{McpRule, McpRules, ServerName};
 use super::shell_segments::{self, ParseOutcome, Segment};
 use super::types::Session;
 use super::workspace_scope::WorkspaceScope;
@@ -335,15 +336,17 @@ pub(crate) struct ShellPermissions {
     read_defaults: Arc<[PermissionRule]>,
     repo_defaults: Arc<[PermissionRule]>,
     config_rules: Arc<ShellRules>,
+    config_mcp: Arc<McpRules>,
     scope: Arc<WorkspaceScope>,
     session: watch::Receiver<Arc<SessionPermissions>>,
 }
 
-/// What the root Session says about shell permissions: its Session Rules and whether Yolo Mode is
-/// on. One value, so a toggle wakes the same watchers a rule change does.
+/// What the root Session says about permissions: its Session Rules (shell and MCP) and whether
+/// Yolo Mode is on. One value, so a toggle wakes the same watchers a rule change does.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SessionPermissions {
     pub(crate) rules: ShellRules,
+    pub(crate) mcp: McpRules,
     pub(crate) yolo: bool,
 }
 
@@ -383,6 +386,13 @@ pub(crate) enum Verdict {
     },
 }
 
+/// Whether an MCP call may skip the approval prompt. There is no refusal: Yolo Mode permits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum McpVerdict {
+    Permitted,
+    Prompt,
+}
+
 /// Write handle on the Session Rules and Yolo Mode. Root loop only; a child loop is handed a
 /// [`ShellPermissions`] and no writer.
 #[derive(Clone)]
@@ -398,12 +408,14 @@ impl ShellPermissions {
     ) -> (Self, SessionRuleWriter) {
         let (session_tx, session_rx) = watch::channel(Arc::new(SessionPermissions {
             rules: session,
+            mcp: McpRules::default(),
             yolo: false,
         }));
         let permissions = Self {
             read_defaults: defaults(READ_DEFAULTS),
             repo_defaults: defaults(REPO_DEFAULTS),
             config_rules: Arc::new(config),
+            config_mcp: Arc::default(),
             scope: Arc::new(scope),
             session: session_rx,
         };
@@ -422,6 +434,7 @@ impl ShellPermissions {
             read_defaults: Arc::from([]),
             repo_defaults: Arc::from([]),
             config_rules: Arc::default(),
+            config_mcp: Arc::default(),
             scope: Arc::new(WorkspaceScope::new(std::path::PathBuf::from("/"))),
             session: watch::channel(Arc::default()).1,
         }
@@ -464,6 +477,30 @@ impl ShellPermissions {
         }
     }
 
+    /// These permissions with `config` as the Config MCP Rules (`[permissions] mcp`).
+    pub(crate) fn with_config_mcp(mut self, config: McpRules) -> Self {
+        self.config_mcp = Arc::new(config);
+        self
+    }
+
+    /// Decides whether a call to `tool` of `server` may skip approval: Yolo Mode permits, then a
+    /// Config or Session MCP Rule that matches; otherwise the user decides. `tool` is the name the
+    /// server uses.
+    pub(crate) fn evaluate_mcp(&self, server: &ServerName, tool: &str) -> McpVerdict {
+        let session = self.session.borrow().clone();
+        let allowed = session.yolo
+            || self
+                .config_mcp
+                .iter()
+                .chain(session.mcp.iter())
+                .any(|rule| rule.matches(server, tool));
+        if allowed {
+            McpVerdict::Permitted
+        } else {
+            McpVerdict::Prompt
+        }
+    }
+
     fn rules<'a>(
         &'a self,
         session: &'a ShellRules,
@@ -493,14 +530,18 @@ fn defaults(texts: &[&str]) -> Arc<[PermissionRule]> {
 
 impl SessionRuleWriter {
     /// Publishes `session`'s rules and yolo flag (loop start, new session, every rule or yolo
-    /// change). Readers are only woken when either differs.
+    /// change). Readers are only woken when any differs.
     pub(crate) fn sync(&self, session: &Session) {
         self.session.send_if_modified(|current| {
-            if current.rules == *session.shell_rules() && current.yolo == session.yolo() {
+            if current.rules == *session.shell_rules()
+                && current.mcp == *session.mcp_rules()
+                && current.yolo == session.yolo()
+            {
                 return false;
             }
             *current = Arc::new(SessionPermissions {
                 rules: session.shell_rules().clone(),
+                mcp: session.mcp_rules().clone(),
                 yolo: session.yolo(),
             });
             true
@@ -549,8 +590,15 @@ impl LoopRules {
     }
 }
 
+/// The rules a user-approved call asked to remember: those of one kind, never mixed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RememberedRules {
+    Shell(Vec<PermissionRule>),
+    Mcp(Vec<McpRule>),
+}
+
 /// A child loop's line to its coordinator for "always allow" rules. Internal: the UI never sees it.
-pub(crate) type RememberSink = tokio::sync::mpsc::UnboundedSender<Vec<PermissionRule>>;
+pub(crate) type RememberSink = tokio::sync::mpsc::UnboundedSender<RememberedRules>;
 
 #[cfg(test)]
 mod tests;

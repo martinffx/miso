@@ -129,7 +129,7 @@ pub(crate) enum ChildEvent {
     /// only session that stores rules; the UI never sees this.
     RememberRules {
         delegating_session_id: Uuid,
-        rules: Vec<crate::agent::shell_permissions::PermissionRule>,
+        rules: crate::agent::shell_permissions::RememberedRules,
     },
     /// What became of a message nobody waits for in the coordinator: `Ok` once a new Assignment
     /// opened on it, `Err` with why it never will. Main's loop settles the user's message with it.
