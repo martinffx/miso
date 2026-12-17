@@ -9,7 +9,7 @@ A startup-loaded name, description, prompt, optional identity color, and setting
 _Avoid_: Session, live configuration.
 
 **Subagent**:
-A lasting child Session of a Delegating Session, with inspectable history. It is running, ending (its last result is not yet in its Delegating Session's log) or idle, and works through Assignments one at a time. It can be stopped, and cannot delegate.
+A lasting child Session of a Delegating Session, with inspectable history. It is running, ending (main has not confirmed its last result) or idle, and works through Assignments one at a time. It can be stopped, and cannot delegate.
 _Avoid_: Subagent Run, Parent Session, background shell task.
 
 **Assignment**:
@@ -21,10 +21,10 @@ How a message reaches a Subagent, answered at once as steered (a running Subagen
 _Avoid_: send, post, forward.
 
 **Held Message**:
-A message waiting for a Subagent's next Assignment, because the Subagent is ending. It later settles: a new Assignment opens on it, or it is refused. A drain, or a result main could not record, refuses it.
+A message waiting for a Subagent's next Assignment, because the Subagent is ending or starting again. It later settles: a new Assignment opens on it, or it is refused. A drain, or a result main could not record, refuses it.
 
 **Confirmation**:
-Main's word that a finished Subagent's result is in its own log, imported and flushed. Until it comes the Subagent is ending and still holds a slot of the limit, and it opens no further Assignment.
+Main's word that a finished Subagent's result is in its own log, imported and flushed, or that main could not record it. Until it comes the Subagent is ending and still holds a slot of the limit, and it opens no further Assignment.
 
 **Delegated Result**:
 The outcome of one Assignment delivered to its Delegating Session: completed, failed, cancelled or interrupted, with any response text. A Subagent returns one per Assignment, so it can return many, and each adds only its own Assignment's usage to the Delegating Session's.

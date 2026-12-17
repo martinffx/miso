@@ -2,7 +2,9 @@
 //! through `read_log`, never taking a writer's lock. A v4/v5 `<id>.json` with no log beside it is
 //! still found and read as a record; opening it for writing imports it (`SessionLog::open_writer`).
 
-use super::log::{ListingProbe, LogError, LogLine, latest_origin, probe_log, read_log, replay};
+use super::log::{
+    ListingProbe, LogError, LogLine, Seq, latest_origin, probe_log, read_log, replay,
+};
 use super::{
     FormatProbe, RawV5Record, SessionFormat, SessionStore, SessionStoreError, StoredSession,
     check_persistable, into_record, parse_record, repair_private_directory, repair_private_file,
@@ -291,11 +293,12 @@ impl SessionStore {
         repair_private_file(path).map_err(missing)
     }
 
+    /// The Session the log at `path` holds and the seq of its last line.
     fn read_log_at(
         &self,
         path: &Path,
         session_id: Uuid,
-    ) -> Result<StoredSession, SessionStoreError> {
+    ) -> Result<(Seq, StoredSession), SessionStoreError> {
         self.repair_for_read(path, session_id)?;
         let lines = read_log(path).map_err(|error| match error {
             LogError::Io(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -303,10 +306,11 @@ impl SessionStore {
             }
             other => other.into(),
         })?;
-        self.stored_from_lines(&lines, session_id)
+        let record = self.stored_from_lines(&lines, session_id)?;
+        Ok((lines.last().map_or(0, |line| line.seq), record))
     }
 
-    pub(crate) fn stored_from_lines(
+    fn stored_from_lines(
         &self,
         lines: &[LogLine],
         session_id: Uuid,
@@ -329,11 +333,17 @@ impl SessionStore {
         Ok(record)
     }
 
-    /// The Session `log` holds, or the unimported record beside it when there is no log.
-    fn read_at(&self, log: &Path, session_id: Uuid) -> Result<StoredSession, SessionStoreError> {
+    /// The Session `log` holds and the seq of its last line, or, when there is no log, the
+    /// unimported record beside it, which has no line (0).
+    fn read_at(
+        &self,
+        log: &Path,
+        session_id: Uuid,
+    ) -> Result<(Seq, StoredSession), SessionStoreError> {
         match self.read_log_at(log, session_id) {
             Err(SessionStoreError::NotFound { .. }) => {
-                self.read_unimported(&log.with_extension("json"), session_id)
+                let record = self.read_unimported(&log.with_extension("json"), session_id)?;
+                Ok((0, record))
             }
             result => result,
         }
@@ -341,7 +351,7 @@ impl SessionStore {
 
     /// A root Session replayed from its log (or read from its v4/v5 record, if not imported yet).
     pub fn read(&self, session_id: Uuid) -> Result<StoredSession, SessionStoreError> {
-        self.read_at(&self.log_path(session_id), session_id)
+        Ok(self.read_at(&self.log_path(session_id), session_id)?.1)
     }
 
     /// A child Session read from its own root's `children` directory.
@@ -350,6 +360,16 @@ impl SessionStore {
         delegating_session_id: Uuid,
         child_id: Uuid,
     ) -> Result<StoredSession, SessionStoreError> {
+        Ok(self.read_child_with_seq(delegating_session_id, child_id)?.1)
+    }
+
+    /// As `read_child`, with the seq of the log's last line from the same read: the Subagent may
+    /// start again and write between two.
+    pub(crate) fn read_child_with_seq(
+        &self,
+        delegating_session_id: Uuid,
+        child_id: Uuid,
+    ) -> Result<(Seq, StoredSession), SessionStoreError> {
         self.read_at(
             &self.child_log_path(delegating_session_id, child_id),
             child_id,
@@ -400,7 +420,7 @@ impl SessionStore {
             match candidate {
                 Candidate::Record(record) => return Ok(Some(*record)),
                 Candidate::Log(id, path) => match self.read_log_at(&path, id) {
-                    Ok(record) => return Ok(Some(record)),
+                    Ok((_, record)) => return Ok(Some(record)),
                     Err(error) => {
                         tracing::warn!(path = %path.display(), %error, "skipping a session log that does not replay");
                         failure.get_or_insert(error);
@@ -474,7 +494,7 @@ impl SessionStore {
         }
         for (id, path) in files {
             match self.read_at(&path, id) {
-                Ok(record)
+                Ok((_, record))
                     if matches!(
                         record.session.kind(),
                         SessionKind::Delegated(metadata)

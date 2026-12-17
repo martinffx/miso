@@ -134,8 +134,7 @@ fn user_request(session: &Session) -> (Option<usize>, String) {
                         UserTurnStatus::Done | UserTurnStatus::Submitting
                     ) && !user.text().trim().is_empty() =>
                 {
-                    let messages: Vec<String> = bounded_messages(user).collect();
-                    Some((idx, messages.join("\n\n")))
+                    Some((idx, bounded_messages(user)))
                 }
                 _ => None,
             });
@@ -157,11 +156,14 @@ fn user_request(session: &Session) -> (Option<usize>, String) {
 }
 
 /// A User Turn's messages, each bounded on its own, so a long one never hides a later "do not".
-fn bounded_messages(user: &UserTurn) -> impl Iterator<Item = String> + '_ {
-    user.items()
+fn bounded_messages(user: &UserTurn) -> String {
+    let messages: Vec<String> = user
+        .items()
         .iter()
         .filter(|item| !item.text().trim().is_empty())
         .map(|item| bound_chars(item.text(), MAX_TEXT_CHARS))
+        .collect();
+    messages.join("\n\n")
 }
 
 /// Recent entries, leaving out the turn at `request_turn` (shown as the user request).
@@ -178,7 +180,10 @@ fn extract_recent_conversation(session: &Session, request_turn: Option<usize>) -
                     UserTurnStatus::Done | UserTurnStatus::Submitting
                 ) =>
             {
-                entries.extend(bounded_messages(user).map(|text| format!("User: {text}")));
+                let text = bounded_messages(user);
+                if !text.is_empty() {
+                    entries.push(format!("User: {text}"));
+                }
             }
             Turn::User(user)
                 if matches!(
@@ -186,8 +191,10 @@ fn extract_recent_conversation(session: &Session, request_turn: Option<usize>) -
                     UserTurnStatus::Pending | UserTurnStatus::Materializing | UserTurnStatus::Ready
                 ) =>
             {
-                entries
-                    .extend(bounded_messages(user).map(|text| format!("User [steering]: {text}")));
+                let text = bounded_messages(user);
+                if !text.is_empty() {
+                    entries.push(format!("User [steering]: {text}"));
+                }
             }
             Turn::Assistant(assistant) => {
                 // `response_text` collects `Item::Response` items only, never tools or reasoning.
@@ -214,11 +221,10 @@ fn extract_recent_conversation(session: &Session, request_turn: Option<usize>) -
     let mut used_chars = 0usize;
     for entry in window.into_iter().rev() {
         let sep = if kept.is_empty() { 0 } else { 2 };
-        let entry_chars = entry.chars().count();
+        // An entry counts as one bounded text at most, so a User Turn of many messages is shown
+        // whole without pushing out what came before it.
+        let entry_chars = entry.chars().count().min(MAX_TEXT_CHARS);
         if used_chars + sep + entry_chars > MAX_CONVERSATION_CHARS {
-            if kept.is_empty() {
-                kept.push(bound_chars(&entry, MAX_CONVERSATION_CHARS));
-            }
             break;
         }
         used_chars += sep + entry_chars;

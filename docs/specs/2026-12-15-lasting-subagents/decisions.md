@@ -111,8 +111,8 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 
 ## PR 2 follow-up: which non-blocking findings to fix
 
-- **Answer:** Fixed: a tool-call-limit overflow now ends the Assignment though a message is queued; a review sees each
-  message of a User Turn, each bounded on its own; a stop answers from the Subagent's current state; `/config` accepts
+- **Answer:** Fixed: a tool-call-limit overflow now ends the Assignment though a message is queued; a review bounds each
+  message of a User Turn on its own; a stop answers from the Subagent's current state; `/config` accepts
   any limit above 0; a Client's snapshot of a child takes its Session and last seq from one read; a Delegated Result
   names its Assignment. Code that could not run or only repeated something is deleted, the missing restart, usage and
   stored-name tests are added, and the docs match the code. Left: the entries below; a Follow that attaches late to a
@@ -151,3 +151,15 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Why:** Telling it needs a second answer for a finished tool call. A drain is the user's own stop or the end of
   the Session, and a failed log is reported already.
 - **Source:** Finish follow-up pass (PR 2)
+
+## `auto_approval.rs`: bounding each message of a User Turn pushed older text out of a review
+
+- **Answer:** In the recent conversation a User Turn is again one entry of the 20, and counts as at most 4,000 of the
+  8,000 characters, but all its messages are shown. So a review grows by up to 4,000 characters for each message in a
+  turn; one too large for the Decision Model goes to the user. Also in this round: the read for a Client's snapshot of
+  a finished Subagent makes its log private again (ADR-0002), and ADR-0018 names a second result main cannot record:
+  one whose outcome the Subagent's loop could not save.
+- **Why:** A review now shows at least what it showed before messages were bounded one by one; 20,000 random Sessions
+  were compared. Skipping what does not fit, the suggested fix, still lost a turn's long first message and, behind 20
+  short messages, everything older. It would also leave gaps the Decision Model is not told of.
+- **Source:** Finish review round 3 (PR 2)
