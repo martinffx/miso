@@ -88,7 +88,7 @@ fn successful_result_cannot_bypass_approval() {
             crate::tool::GateRequest {
                 arguments: serde_json::from_str(&input).unwrap(),
                 approval: Some(crate::tool::ApprovalRequest {
-                    shell: None,
+                    subject: crate::tool::ApprovalSubject::Other,
                     title: "Run shell command".into(),
                     details: serde_json::json!({}),
                 }),
@@ -130,7 +130,7 @@ fn a_denial_is_refused_once_the_call_is_approved() {
                 crate::tool::GateRequest {
                     arguments: serde_json::json!({"command":"pwd"}),
                     approval: Some(crate::tool::ApprovalRequest {
-                        shell: None,
+                        subject: crate::tool::ApprovalSubject::Other,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
                     }),

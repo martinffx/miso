@@ -15,8 +15,8 @@ use crate::agent::tools::sandbox::plan::{ActiveMode, CallPlan, Gate, Run};
 use crate::config::ToolLimits;
 use crate::tool::context::ToolOrigin;
 use crate::tool::{
-    ApprovalRequest, GateRequest, ShellApproval, Tool, ToolContext, ToolDefinition,
-    ToolEligibility, ToolError, ToolOutput, ToolScope,
+    ApprovalRequest, ApprovalSubject, GateRequest, ShellApproval, Tool, ToolContext,
+    ToolDefinition, ToolEligibility, ToolError, ToolOutput, ToolScope,
 };
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
 use serde_json::{Value, json};
@@ -143,7 +143,7 @@ impl ShellTool {
         ApprovalRequest {
             title: title.into(),
             details,
-            shell: Some(ShellApproval {
+            subject: ApprovalSubject::Shell(ShellApproval {
                 command: input.command.clone(),
                 offer,
                 justification,

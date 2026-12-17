@@ -140,7 +140,7 @@ fn gate_request() -> crate::tool::GateRequest {
     crate::tool::GateRequest {
         arguments: serde_json::json!({"command":"pwd"}),
         approval: Some(crate::tool::ApprovalRequest {
-            shell: None,
+            subject: crate::tool::ApprovalSubject::Other,
             title: "Run shell command".into(),
             details: serde_json::json!({}),
         }),

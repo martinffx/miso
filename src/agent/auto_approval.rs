@@ -15,7 +15,7 @@ use crate::agent::types::{
 };
 use crate::instructions::InstructionSet;
 use crate::prompt::SystemContext;
-use crate::tool::ApprovalRequest;
+use crate::tool::{ApprovalRequest, ApprovalSubject};
 
 /// The start of the text a user's denial gives the model, which the review reads back.
 pub(crate) const DENIED_BY_USER: &str = "denied by user";
@@ -71,6 +71,10 @@ impl ReviewRequest {
             .into_iter()
             .find(|tool| tool.id() == item_id)?;
         let approval = tool.approval()?;
+        // An MCP call is not a command: it is not sent for review until its review exists.
+        if matches!(approval.subject, ApprovalSubject::Mcp(_)) {
+            return None;
+        }
 
         let raw_command = approval_command(approval);
         let raw_interpreter = approval
@@ -213,12 +217,16 @@ fn extract_recent_conversation(session: &Session, request_turn: Option<usize>) -
 }
 
 fn approval_command(approval: &ApprovalRequest) -> &str {
-    approval
-        .shell
-        .as_ref()
-        .map(|shell| shell.command.as_str())
-        .or_else(|| approval.details.get("command").and_then(Value::as_str))
-        .unwrap_or_default()
+    match &approval.subject {
+        ApprovalSubject::Shell(shell) => shell.command.as_str(),
+        ApprovalSubject::Other => approval
+            .details
+            .get("command")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        // An MCP call is no command. Its review lands with Auto Approval for MCP.
+        ApprovalSubject::Mcp(_) => "",
+    }
 }
 
 fn manual_override_entry(tool: &ToolItem) -> Option<String> {

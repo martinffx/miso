@@ -195,15 +195,19 @@ impl Tool for GatedTool {
         context
             .permission(GateRequest {
                 approval: Some(ApprovalRequest {
-                    shell: (self.definition.name == "shell").then(|| ShellApproval {
-                        command: command.clone(),
-                        offer: if justification.is_some() {
-                            Vec::new()
-                        } else {
-                            self.offer.clone()
-                        },
-                        justification,
-                    }),
+                    subject: if self.definition.name == "shell" {
+                        crate::tool::ApprovalSubject::Shell(ShellApproval {
+                            command: command.clone(),
+                            offer: if justification.is_some() {
+                                Vec::new()
+                            } else {
+                                self.offer.clone()
+                            },
+                            justification,
+                        })
+                    } else {
+                        crate::tool::ApprovalSubject::Other
+                    },
                     title: "Run".into(),
                     details: serde_json::json!({"command": command}),
                 }),

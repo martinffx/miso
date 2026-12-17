@@ -90,7 +90,7 @@ async fn prompt_mode_applies_the_rules() {
         .unwrap()
         .expect("prompts");
     assert_eq!(prompted.title, "Run shell command");
-    assert!(prompted.shell.unwrap().justification.is_none());
+    assert!(prompted.subject.shell().unwrap().justification.is_none());
     let permitted = gate_of(tool, json!({"command": "touch a"})).await.unwrap();
     assert_eq!(permitted, None);
 }
@@ -110,9 +110,12 @@ async fn an_unsandboxed_request_always_reaches_the_user_with_no_offer() {
         .expect("always prompts");
         assert_eq!(approval.title, "Run unsandboxed");
         assert_eq!(approval.details["justification"], "needs network");
-        let shell = approval.shell.unwrap();
+        let shell = approval.subject.shell().unwrap();
         assert!(shell.offer.is_empty());
-        assert_eq!(shell.justification.unwrap().as_str(), "needs network");
+        assert_eq!(
+            shell.justification.as_ref().unwrap().as_str(),
+            "needs network"
+        );
         assert!(shell.command == "touch a");
     }
 }
@@ -150,7 +153,7 @@ async fn an_off_sandbox_gates_exactly_as_before() {
         .unwrap()
         .expect("prompts");
     assert_eq!(approval.title, "Run shell command");
-    assert!(approval.shell.unwrap().justification.is_none());
+    assert!(approval.subject.shell().unwrap().justification.is_none());
     assert_eq!(
         gate_of(tool, json!({"command": "touch a"})).await.unwrap(),
         None

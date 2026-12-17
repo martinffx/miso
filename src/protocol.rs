@@ -33,7 +33,9 @@ pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BU
 /// `ShellApproval::justification` (an Unsandboxed Request, which only the user may approve) must
 /// raise it too: an older Client would ignore the field and show the request as an ordinary Run
 /// once prompt without its reason (the offer is empty, so it offers no always-allow, and the
-/// Daemon refuses a Remember). The same release must cover `Setting::ProjectTrust` and
+/// Daemon refuses a Remember). The same release must cover an MCP subject on an approval
+/// (`ApprovalRequest`'s `mcp` key): an older Client would not find the `shell` key and would draw
+/// the call from its title and details. The same release must cover `Setting::ProjectTrust` and
 /// `SavedDefaults::projects`: an older Client cannot decode the setting, and never asks the
 /// Directory Trust question. It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in
 /// dev builds.

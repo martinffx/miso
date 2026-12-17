@@ -59,8 +59,8 @@ async fn permitted_and_prompted_calls_are_offered_separately_without_blocking() 
     assert_eq!(
         waiting[0]
             .request
-            .shell
-            .as_ref()
+            .subject
+            .shell()
             .map(|shell| shell.offer.clone()),
         Some(vec![rule("cargo publish")])
     );
@@ -138,8 +138,8 @@ async fn one_unmatched_segment_prompts_whole_call() {
     assert_eq!(
         waiting[0]
             .request
-            .shell
-            .as_ref()
+            .subject
+            .shell()
             .map(|shell| shell.offer.clone()),
         Some(vec![rule("rm -rf x")])
     );
