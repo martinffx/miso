@@ -172,6 +172,7 @@ fn outline(prompt: &[PromptTurn]) -> Vec<String> {
                 format!("output: {}", printed.trim())
             }
             PromptTurn::Reasoning { .. } => "reasoning".to_string(),
+            PromptTurn::Stopped { .. } => "stopped".to_string(),
         })
         .collect()
 }

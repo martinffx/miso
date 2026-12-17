@@ -435,3 +435,30 @@ fn shared_client_non_success_error_uses_policy_label() {
         }
     );
 }
+
+#[test]
+fn a_stopped_reply_is_not_sent() {
+    use crate::agent::projection::StoppedCall;
+    let user = |content: &str| PromptTurn::User {
+        content: content.into(),
+    };
+    let stopped = PromptTurn::Stopped {
+        calls: vec![StoppedCall {
+            name: "shell".into(),
+            arguments: "{}".into(),
+            output: "cancelled".into(),
+        }],
+    };
+    let request = |turns| {
+        build_request(
+            &projection("mode", turns),
+            &CallSettings::default(),
+            test_policy(),
+        )
+    };
+
+    assert_eq!(
+        request(vec![user("one"), stopped, user("two")]),
+        request(vec![user("one"), user("two")])
+    );
+}

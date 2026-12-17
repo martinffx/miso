@@ -57,8 +57,8 @@ The provider-facing input assembled from System Context, Session Turns, and nati
 _Avoid_: Transcript, Session history, request body when the domain boundary matters.
 
 Settled Tool Items project their correlated call and common result in history order,
-independently of execution order. Open and interrupted calls do not enter Prompt
-Projection. Results include model-facing text and structured data, excluding
+independently of execution order. Open calls do not enter Prompt Projection, and
+cancelled or interrupted ones enter it only in a Stopped Reply. Results include model-facing text and structured data, excluding
 UI-only metadata. Domain error codes are owned by implementations.
 
 The Agent snapshots eligible definitions from its Tool Registry for each Provider
@@ -79,8 +79,12 @@ A running Claude Code that makes Claude's model calls for one Session, or for on
 _Avoid_: Claude session, Agent, Subagent, server.
 
 **History Replay**:
-The conversation so far, given as text to a Claude Process that has not seen it.
+The conversation so far, given as text to a Claude Process that has not seen it. What the current Provider Call submits follows it as new; everything else, a Stopped Reply included, is history.
 _Avoid_: Resume, restore, transcript, Compaction.
+
+**Stopped Reply**:
+What an Interrupted Assistant Turn leaves out of the conversation: its cancelled or interrupted calls, or that it had said nothing yet. It tells Claude which work was cut off, so that it is not taken for a new request. Other Providers are not sent it.
+_Avoid_: Cancelled turn, failed reply, partial reply (text that did come out is ordinary Assistant text).
 
 ## Diagram
 

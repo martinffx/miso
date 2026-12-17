@@ -474,7 +474,7 @@ async fn a_long_session_matches_on_every_call() {
     assert_eq!(notes, "round 5");
 }
 
-fn project(session: &Session) -> PromptProjection {
+pub(super) fn project(session: &Session) -> PromptProjection {
     prompt_projection_with_limits(
         PromptModeRegistry::built_in().get("code").unwrap(),
         &InstructionSet::default(),
@@ -485,7 +485,7 @@ fn project(session: &Session) -> PromptProjection {
 }
 
 /// A child of `parent`, not yet run.
-fn child_of(parent: &Session) -> Session {
+pub(super) fn child_of(parent: &Session) -> Session {
     Session::delegated_from(
         Session::default(),
         DelegationMetadata::new(

@@ -77,3 +77,10 @@
 - **Answer:** Merge `origin/main` into the branch and accept the deletion. The crate stays `publish = false` and needs nothing from the new release flow, so its `dist` setting goes too. Before a rebase merge the maintainer must rebase the branch locally and drop `release-plz.toml` at `d77e514d`.
 - **Why:** The PR would conflict otherwise, and rewriting history is not authorized for this run.
 - **Source:** Loop batch 5
+
+## T11: After a cancel, Claude ran the cancelled request again
+
+- **Answer:** The projection now says which entries a call submits (`PromptProjection::submits`) and what an interrupted reply left out (`PromptTurn::Stopped`). A History Replay treats only the submitted entries as new, and records a stopped reply in the history with a note to leave its work alone unless asked. The Responses client drops `Stopped`, so other providers' requests stay the same.
+- **Why:** The replay guessed what was new from position, and the projection leaves out cancelled calls, so a cancelled request looked like a new one. It ran again in all 5 hand checks, which breaks US-4.
+- **Not covered:** A message cancelled before the first event goes back to `Ready` and is sent with the next one, on every provider. That is existing, tested behaviour, so it is filed in `bd`, not changed here.
+- **Source:** Loop batch 5

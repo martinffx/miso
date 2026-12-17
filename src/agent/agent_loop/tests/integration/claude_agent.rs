@@ -4,7 +4,7 @@ use crate::agent::agent_loop::LoopWiring;
 use crate::agent::live_session::StartupSessionMode;
 use crate::agent::protocol::{Action, AgentError, Decision};
 use crate::agent::types::Session;
-use crate::agent::types::TurnStatus;
+use crate::agent::types::{ToolItemStatus, TurnStatus};
 use crate::config::ToolLimits;
 use crate::project::SessionOrigin;
 use crate::provider::claude_agent::ClaudeAgentProvider;
@@ -157,6 +157,69 @@ async fn a_cancel_while_calls_wait_is_followed_by_a_replay_in_a_new_process() {
         "{replay}"
     );
     first.gone().await;
+
+    drop(commands);
+    run.await.unwrap().unwrap();
+    second.gone().await;
+}
+
+/// The bug this pins: the stopped request was sent as a new one, so Claude ran it again.
+#[tokio::test]
+async fn a_request_stopped_while_its_command_ran_reaches_the_new_process_only_as_history() {
+    let claude = FakeClaude::new();
+    claude.reply(shell("sleep 30"));
+    claude.reply(says("4"));
+    let Run {
+        commands,
+        run,
+        root: _,
+        _dirs,
+    } = run_loop(&claude);
+
+    submit(&commands, "run it");
+    let waiting = wait_for_awaiting_approvals().await;
+    let tool_item_id = waiting.calls[0].tool_item_id;
+    commands
+        .send(Action::ToolApproval {
+            tool_item_id,
+            decision: Decision::Approve { note: None },
+        })
+        .unwrap();
+    wait_for_snapshot(5_000, |session| {
+        session.tool_item_status(tool_item_id) == Some(ToolItemStatus::Running)
+    })
+    .await;
+    commands.send(cancel_current()).unwrap();
+    wait_for_snapshot(5_000, |session| {
+        session
+            .turns()
+            .last()
+            .and_then(|turn| assistant_turn_status(turn))
+            == Some(TurnStatus::Interrupted)
+    })
+    .await;
+    submit(&commands, "What is 2+2?");
+    wait_for_snapshot(5_000, |session| {
+        session
+            .turns()
+            .last()
+            .and_then(|turn| assistant_turn_text(turn))
+            .as_deref()
+            == Some("4")
+    })
+    .await;
+
+    let [_, second] = claude.starts().try_into().ok().expect("two starts");
+    let (history, new) = second
+        .only_text()
+        .split_once("\n</miso_history>\n\n")
+        .expect("a history");
+    assert_eq!(new, "What is 2+2?");
+    assert!(history.contains("<user>\"run it\"</user>"), "{history}");
+    assert!(
+        history.contains("<stopped_reply>{") && history.contains("sleep 30"),
+        "{history}"
+    );
 
     drop(commands);
     run.await.unwrap().unwrap();
