@@ -328,6 +328,60 @@ mod tests {
         assert_eq!(fs::read_dir(workspace.path()).unwrap().count(), 0);
     }
 
+    #[tokio::test]
+    async fn the_root_mcp_json_is_refused_missing_present_and_in_any_case() {
+        let workspace = tempdir().unwrap();
+        for path in [".mcp.json", ".MCP.JSON", "./.Mcp.json"] {
+            let error = call(workspace.path(), json!({"path": path, "content": "x"}))
+                .await
+                .unwrap_err();
+            assert!(refused(error), "{path}");
+        }
+        assert_eq!(fs::read_dir(workspace.path()).unwrap().count(), 0);
+
+        fs::write(workspace.path().join(".mcp.json"), "old").unwrap();
+        let error = call(
+            workspace.path(),
+            json!({"path": ".mcp.json", "content": "x"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(refused(error));
+        assert_eq!(
+            fs::read_to_string(workspace.path().join(".mcp.json")).unwrap(),
+            "old"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_root_mcp_json_is_refused_through_a_symlinked_directory() {
+        let workspace = tempdir().unwrap();
+        std::os::unix::fs::symlink(".", workspace.path().join("here")).unwrap();
+
+        let error = call(
+            workspace.path(),
+            json!({"path": "here/.mcp.json", "content": "x"}),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(refused(error));
+        assert!(!workspace.path().join(".mcp.json").exists());
+    }
+
+    #[tokio::test]
+    async fn a_nested_mcp_json_still_writes() {
+        let workspace = tempdir().unwrap();
+
+        for path in ["sub/.mcp.json", ".mcp.json.bak"] {
+            call(workspace.path(), json!({"path": path, "content": "x"}))
+                .await
+                .unwrap();
+            assert!(workspace.path().join(path).exists());
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_symlink_into_the_git_dir_is_refused() {

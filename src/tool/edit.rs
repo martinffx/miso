@@ -478,6 +478,38 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_edit_of_the_root_mcp_json_is_refused_in_any_case() {
+        let workspace = tempdir().unwrap();
+        fs::write(workspace.path().join(".mcp.json"), "old").unwrap();
+
+        for path in [".mcp.json", ".MCP.JSON"] {
+            let error = call(workspace.path(), args(path)).await.unwrap_err();
+            assert!(
+                matches!(&error, ToolError::Failure { code, .. } if code == "protected_path"),
+                "{path}: {error:?}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(workspace.path().join(".mcp.json")).unwrap(),
+            "old"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_edit_of_a_nested_mcp_json_still_works() {
+        let workspace = tempdir().unwrap();
+        fs::create_dir(workspace.path().join("sub")).unwrap();
+        fs::write(workspace.path().join("sub/.mcp.json"), "old").unwrap();
+
+        call(workspace.path(), args("sub/.mcp.json")).await.unwrap();
+
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("sub/.mcp.json")).unwrap(),
+            "new"
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn an_edit_through_a_symlink_into_the_git_dir_is_refused() {
