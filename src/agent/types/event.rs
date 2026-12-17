@@ -161,7 +161,7 @@ pub enum ApplyError {
     #[error("a delegated session has no shell or MCP rules, stored model, or auto-approval")]
     NotRoot,
     #[error("invalid MCP rules: {0}")]
-    InvalidMcpRules(#[from] RuleSetError),
+    InvalidMcpRules(#[source] RuleSetError),
     #[error(transparent)]
     Settle(#[from] SettleError),
     #[error("the event would break a session rule: {0}")]

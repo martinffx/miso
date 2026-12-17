@@ -182,7 +182,7 @@ The viewport-only line above the Composer that shows generic in-flight assistant
 _Avoid_: Thought content, status metadata.
 
 **MCP Status Rows**:
-The viewport-only rows above the Composer that show the root's MCP Status (see the Agent glossary): `Connecting to MCP servers…` while any MCP Server connects, then one row for each server that failed and each MCP Problem, with its name and reason. They stay while the root lives, take at most five rows with the last saying how many more were left out, and give way before the Composer, a prompt and the Agent Rows. A root with no MCP Servers and no problems, or whose servers are all connected, has none, and a Viewed Agent's inspector shows none.
+The viewport-only rows above the Composer that show the root's MCP Status (see the Agent glossary): `Connecting to MCP servers…` while any MCP Server connects, then one row for each server that failed and each MCP Problem, with its name and reason. They stay while the root lives, take at most five rows with the last saying how many more were left out, and give way before the Composer, a prompt and the Agent Rows. A root with no MCP Problems has none when it has no MCP Servers or all of them are connected, and a Viewed Agent's inspector shows none.
 _Avoid_: Notice, toast, banner.
 
 **Status Bar**:

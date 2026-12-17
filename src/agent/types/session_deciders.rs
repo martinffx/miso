@@ -295,7 +295,7 @@ impl Session {
         let SessionKind::Root { mcp, .. } = &self.kind else {
             return Err(ApplyError::NotRoot);
         };
-        let added = mcp.with_added(rules)?;
+        let added = mcp.with_added(rules).map_err(ApplyError::InvalidMcpRules)?;
         let events = if *mcp == added {
             Vec::new()
         } else {

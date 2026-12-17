@@ -86,7 +86,8 @@ impl Drop for GroupGuard {
 
 /// Signals the group of every live server and refuses new ones. It does not wait, so the
 /// Daemon's exit is not delayed by servers. The Daemon calls it on every way out it handles;
-/// `kill -9` and SIGQUIT can leave servers running.
+/// `kill -9` and SIGQUIT can leave servers running. So can an exit in the moment a server is being
+/// spawned, if that server ignores the end of its input.
 pub fn stop_all_servers() {
     let swept = std::mem::replace(&mut *groups(), Groups::Swept);
     if let Groups::Live(live) = swept {

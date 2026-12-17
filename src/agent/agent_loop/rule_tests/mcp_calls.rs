@@ -2,8 +2,9 @@ use super::*;
 use crate::agent::mcp_permissions::{McpRule, McpRules, ServerName};
 use crate::agent::protocol::Decision;
 use crate::agent::shell_permissions::McpVerdict;
+use crate::agent::tools::mcp::{McpCaller, ServerTools, adapt_tools};
 use crate::agent::types::event::Rejection;
-use crate::tool::{ApprovalSubject, McpApproval};
+use crate::mcp::{CallFailure, CallResult, ListedTool, McpContent};
 
 // --- MCP calls: the verdict, "always allow" and the rules shared with Subagents ---------------
 
@@ -41,74 +42,64 @@ fn stored_mcp_rules(session: &Session) -> Vec<String> {
         .collect()
 }
 
-/// A stand-in for the MCP tool: it asks the verdict the real one will, gates on it and records
-/// what ran. `command` is the call's identity in the Session, as with `GatedTool`.
-struct FakeMcpTool {
-    definition: ToolDefinition,
-    permissions: ShellPermissions,
-    server: ServerName,
-    tool: String,
-    executed: Arc<Mutex<Vec<String>>>,
-}
-
-impl FakeMcpTool {
-    /// The model sees `name`; the server knows the tool as `tool`.
-    fn new(
-        permissions: &ShellPermissions,
-        name: &str,
-        server_name: &str,
-        tool: &str,
-    ) -> (Arc<Self>, Arc<Mutex<Vec<String>>>) {
-        let executed = Arc::new(Mutex::new(Vec::new()));
-        let fake = Arc::new(Self {
-            definition: ToolDefinition {
-                name: name.into(),
-                description: "test".into(),
-                parameters: serde_json::json!({"type": "object"}),
-                eligibility: ToolEligibility::AllModes,
-                scope: ToolScope::AllSessions,
-            },
-            permissions: permissions.clone(),
-            server: server(server_name),
-            tool: tool.into(),
-            executed: Arc::clone(&executed),
-        });
-        (fake, executed)
-    }
+/// A server connection that records the `command` argument of each call and answers `ran`.
+#[derive(Default)]
+struct RecordingCaller {
+    ran: Arc<Mutex<Vec<String>>>,
 }
 
 #[async_trait::async_trait]
-impl Tool for FakeMcpTool {
-    fn definition(&self) -> &ToolDefinition {
-        &self.definition
-    }
-
-    async fn execute(
+impl McpCaller for RecordingCaller {
+    async fn call(
         &self,
-        arguments: serde_json::Value,
-        mut context: ToolContext,
-    ) -> Result<ToolOutput, ToolError> {
-        let command = arguments["command"].as_str().unwrap_or_default().to_owned();
-        let approval = (self.permissions.evaluate_mcp(&self.server, &self.tool)
-            == McpVerdict::Prompt)
-            .then(|| ApprovalRequest {
-                title: "Call MCP tool".into(),
-                details: serde_json::json!({"command": command}),
-                subject: ApprovalSubject::Mcp(Box::new(McpApproval {
-                    server: self.server.clone(),
-                    tool: self.tool.clone(),
-                    arguments: arguments.clone(),
-                })),
-            });
-        context
-            .permission(GateRequest {
-                approval,
-                ..GateRequest::new(arguments)
-            })
-            .await?;
-        self.executed.lock().unwrap().push(command);
-        Ok("ran".into())
+        _tool: &str,
+        arguments: serde_json::Map<String, serde_json::Value>,
+        _cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<CallResult, CallFailure> {
+        let command = arguments["command"].as_str().unwrap_or_default();
+        self.ran.lock().unwrap().push(command.to_owned());
+        Ok(CallResult {
+            content: vec![McpContent::Text("ran".into())],
+            structured: None,
+            is_error: false,
+        })
     }
+}
+
+/// The `command` of each call that reached the server.
+type CallRecord = Arc<Mutex<Vec<String>>>;
+
+/// The tools of the server `docs`, built by the real adapter: `search`, `fetch` and `get_*`
+/// (offered as `mcp__docs__get__`). They are read-only, so every Mode offers them. The record
+/// holds the `command` of each call that reached the server.
+fn docs_tools(permissions: &ShellPermissions) -> (Vec<Arc<dyn Tool>>, CallRecord) {
+    let caller = Arc::new(RecordingCaller::default());
+    let ran = Arc::clone(&caller.ran);
+    let listed: Vec<_> = ["search", "fetch", "get_*"]
+        .into_iter()
+        .map(|name| ListedTool {
+            name: name.into(),
+            description: None,
+            input_schema: serde_json::json!({"type": "object"}),
+            read_only: true,
+        })
+        .collect();
+    let adapted = adapt_tools(
+        &[ServerTools {
+            server: server("docs"),
+            only: None,
+            listed: &listed,
+            caller: Arc::clone(&caller) as Arc<dyn McpCaller>,
+        }],
+        permissions,
+    );
+    assert!(adapted.problems.is_empty());
+    let tools = adapted
+        .tools
+        .into_iter()
+        .map(|tool| Arc::new(tool) as Arc<dyn Tool>)
+        .collect();
+    (tools, ran)
 }
 
 /// Whether the call whose `command` argument is `command` has left the approval wait approved.
@@ -200,8 +191,8 @@ fn an_invalid_config_rule_is_skipped_and_the_rest_still_apply() {
 }
 
 /// A root loop whose model has called the tools `calls` (`(tool name, command)`) and finished,
-/// so every call waits for the user. The tools are `docs/search`, `docs/fetch` and `docs/*`
-/// (a tool the server names `*`).
+/// so every call waits for the user. The tools are those of `docs_tools`: `search`, `fetch` and
+/// `get_*`, a tool name that cannot be remembered.
 async fn root_with_waiting_mcp_calls(
     calls: &[(&str, &str)],
 ) -> (LoopHarness, ShellPermissions, Arc<Mutex<Vec<String>>>) {
@@ -214,14 +205,12 @@ async fn root_with_waiting_mcp_calls_under(
     calls: &[(&str, &str)],
 ) -> (LoopHarness, ShellPermissions, Arc<Mutex<Vec<String>>>) {
     let (permissions, writer) = permissions_with(config);
-    let (search, ran) = FakeMcpTool::new(&permissions, "mcp__docs__search", "docs", "search");
-    let (fetch, _) = FakeMcpTool::new(&permissions, "mcp__docs__fetch", "docs", "fetch");
-    let (star, _) = FakeMcpTool::new(&permissions, "mcp__docs__star", "docs", "*");
+    let (tools, ran) = docs_tools(&permissions);
     let (provider, mut streams) = inert();
     let mut harness = LoopHarness::root_with_rules(
         provider,
         Arc::new(inert().0),
-        vec![search as Arc<dyn Tool>, fetch, star],
+        tools,
         LoopRules::Root {
             reader: permissions.clone(),
             writer,
@@ -284,9 +273,9 @@ async fn always_allow_releases_waiting_calls_to_the_same_tool_and_not_another_to
 }
 
 #[tokio::test]
-async fn always_allow_on_a_tool_named_star_stores_nothing_and_the_call_keeps_waiting() {
+async fn always_allow_on_a_tool_name_with_a_star_stores_nothing_and_the_call_keeps_waiting() {
     let (mut harness, permissions, _ran) =
-        root_with_waiting_mcp_calls(&[("mcp__docs__star", "starred")]).await;
+        root_with_waiting_mcp_calls(&[("mcp__docs__get__", "starred")]).await;
     let waiting = offered(&harness.session()).unwrap()[0].tool_item_id;
 
     let reply = harness.request(Action::ToolApproval {
@@ -337,11 +326,11 @@ impl Provider for McpCallProvider {
 #[tokio::test]
 async fn a_rule_remembered_by_a_subagent_is_stored_on_the_root_and_read_by_its_siblings() {
     let (permissions, writer) = permissions_with(McpRules::default());
-    let (search, _ran) = FakeMcpTool::new(&permissions, "mcp__docs__search", "docs", "search");
+    let (tools, _ran) = docs_tools(&permissions);
     let mut harness = LoopHarness::root_with_rules(
         RootProvider(std::sync::atomic::AtomicUsize::new(0), false),
         Arc::new(McpCallProvider),
-        vec![search.clone() as Arc<dyn Tool>],
+        tools.clone(),
         LoopRules::Root {
             reader: permissions.clone(),
             writer,
@@ -390,7 +379,7 @@ async fn a_rule_remembered_by_a_subagent_is_stored_on_the_root_and_read_by_its_s
     let mut sibling = LoopHarness::child_with_rules(
         "inspect",
         sibling_provider,
-        vec![search as Arc<dyn Tool>],
+        tools,
         ToolLimits::default(),
         permissions.clone(),
     );
@@ -413,13 +402,12 @@ async fn a_rule_remembered_by_a_subagent_is_stored_on_the_root_and_read_by_its_s
 #[tokio::test]
 async fn a_config_rule_reaches_a_subagent_and_only_covers_what_it_names() {
     let (permissions, _writer) = permissions_with(mcp_rules(&["docs/search"]));
-    let (search, ran) = FakeMcpTool::new(&permissions, "mcp__docs__search", "docs", "search");
-    let (fetch, _) = FakeMcpTool::new(&permissions, "mcp__docs__fetch", "docs", "fetch");
+    let (tools, ran) = docs_tools(&permissions);
     let (provider, mut streams) = inert();
     let mut child = LoopHarness::child_with_rules(
         "inspect",
         provider,
-        vec![search as Arc<dyn Tool>, fetch],
+        tools,
         ToolLimits::default(),
         permissions,
     );
@@ -441,7 +429,7 @@ async fn a_config_rule_reaches_a_subagent_and_only_covers_what_it_names() {
         .await;
     assert_eq!(*ran.lock().unwrap(), ["allowed"]);
     assert_eq!(
-        offered(&event).unwrap()[0].request.details["command"],
+        offered(&event).unwrap()[0].request.details["arguments"]["command"],
         "asked"
     );
 }
@@ -455,7 +443,7 @@ fn waiting_call(session: &Session, command: &str) -> uuid::Uuid {
     offered(session)
         .unwrap()
         .iter()
-        .find(|call| call.request.details["command"] == command)
+        .find(|call| call.request.details["arguments"]["command"] == command)
         .unwrap_or_else(|| panic!("no call {command} waits"))
         .tool_item_id
 }
@@ -465,7 +453,7 @@ async fn removing_a_session_mcp_rule_removes_only_that_rule_and_leaves_a_waiting
     let (mut harness, permissions, _ran) = root_with_waiting_mcp_calls(&[
         ("mcp__docs__search", "first"),
         ("mcp__docs__fetch", "second"),
-        ("mcp__docs__star", "third"),
+        ("mcp__docs__get__", "third"),
     ])
     .await;
     let first = waiting_call(&harness.session(), "first");

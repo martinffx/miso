@@ -17,7 +17,7 @@ use crate::project::ClientEnv;
 use rmcp::ServiceExt;
 use rmcp::model::{
     CallToolRequestParams, ClientCapabilities, ClientConfig, ContentBlock, Implementation,
-    ResourceContents,
+    ProtocolVersion, ResourceContents,
 };
 use rmcp::service::{RoleClient, RunningService, ServiceError};
 use serde_json::{Map, Value};
@@ -70,7 +70,7 @@ pub enum CallFailure {
     TimedOut,
     #[error("the call was cancelled")]
     Cancelled,
-    #[error("the connection to the server is gone")]
+    #[error("the server gave no usable answer")]
     Unavailable,
     #[error("the server rejected the call")]
     Rejected,
@@ -194,7 +194,8 @@ async fn start(
     let info = ClientConfig::new(
         ClientCapabilities::default(),
         Implementation::new("miso", env!("CARGO_PKG_VERSION")),
-    );
+    )
+    .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE);
     let service = match &server.transport {
         ResolvedTransport::Stdio {
             command,

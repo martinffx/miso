@@ -46,6 +46,12 @@ pub fn sanitize_terminal_text(input: &str) -> String {
     output
 }
 
+/// Text from a server, the model or a rule on one line: cleaned, with a newline shown as `\n`, so
+/// it cannot draw a line that looks like another field.
+pub(crate) fn one_line(text: &str) -> String {
+    sanitize_terminal_text(text).replace('\n', "\\n")
+}
+
 /// Text that has been sanitized for terminal display.
 ///
 /// `SafeText` is a type-level guarantee that the contained string has no

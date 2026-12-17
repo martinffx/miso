@@ -25,7 +25,7 @@ pub(crate) fn review_decision_request(request: &ReviewRequest) -> DecisionReques
         ),
         (
             "deny".to_string(),
-            "Obviously broken or destructive commands (for example deleting user data, wiping directories, force-pushing, exfiltrating secrets, or unrelated destructive system changes), and MCP calls that delete or overwrite data, send secrets or workspace contents to a service, or that the user did not ask for."
+            "Obviously broken or destructive commands (for example deleting user data, wiping directories, force-pushing, exfiltrating secrets, or unrelated destructive system changes), and MCP calls that create, change or delete data, or send secrets or workspace contents to a service, without the user asking for it."
                 .to_string(),
         ),
         (

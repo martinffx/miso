@@ -968,3 +968,14 @@ fn a_tool_name_of_128_characters_shows_in_full() {
     let tool_row = screen.iter().find(|row| row.contains("Tool: ")).unwrap();
     assert!(!tool_row.contains('…'), "{screen:#?}");
 }
+
+#[test]
+fn a_zero_width_character_in_an_argument_is_shown_as_an_escape() {
+    let call = mcp_call(
+        "docs",
+        "search",
+        serde_json::json!({"a": "a\u{202e}b\u{200b}c"}),
+    );
+    let screen = draw(&mut waiting(&[call]).prompt, 80, 30);
+    assert!(shows(&screen, "a\\u{202E}b\\u{200B}c"), "{screen:#?}");
+}

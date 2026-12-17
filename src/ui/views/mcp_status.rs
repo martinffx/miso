@@ -254,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_are_rebuilt_only_when_the_state_changes() {
+    fn drawing_twice_gives_the_same_rows_and_a_new_state_gives_new_ones() {
         let mut view = McpStatusView::default();
         let first = state(
             vec![server("git", McpStatus::Failed("down".into()))],

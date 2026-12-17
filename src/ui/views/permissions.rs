@@ -11,7 +11,7 @@ use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::identity::{Same, same_by_eq};
 use crate::ui::component::Memo;
 use crate::ui::theme::UiTheme;
-use crate::ui::views::text::{sanitize_terminal_text, wrapped_rows};
+use crate::ui::views::text::{one_line, sanitize_terminal_text, wrapped_rows};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -309,12 +309,6 @@ pub(crate) fn lines(props: &PermissionsProps) -> (Vec<Line<'static>>, Option<usi
     };
     lines.push(Line::styled(footer, theme.secondary));
     (lines, selected_line)
-}
-
-/// `text` cleaned of terminal control characters, with a newline shown as `\n` so the rule stays
-/// on one row.
-fn one_line(text: &str) -> String {
-    sanitize_terminal_text(text).replace('\n', "\\n")
 }
 
 /// One row per Session rule of a set. Each item is the rule's index among all the Session rules,

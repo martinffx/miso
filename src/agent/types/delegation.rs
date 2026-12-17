@@ -66,8 +66,8 @@ pub(crate) enum SessionKind {
         model: Option<ModelId>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         auto_approval: bool,
-        /// Yolo Mode: the Session runs shell commands without asking. Only a root carries it: a
-        /// Delegated Session follows its Delegating Session's.
+        /// Yolo Mode: the Session runs shell commands and MCP calls without asking. Only a root
+        /// carries it: a Delegated Session follows its Delegating Session's.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         yolo: bool,
     },

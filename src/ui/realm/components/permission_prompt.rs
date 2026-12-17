@@ -22,7 +22,7 @@ use crate::ui::store::agent::{ApprovalCall, ItemState, Owner};
 use crate::ui::store::agent::{prompt_head, session_label, sessions_waiting};
 use crate::ui::store::ui::{active_theme, keymap};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::text::sanitize_terminal_text;
+use crate::ui::views::text::{one_line, sanitize_terminal_text};
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -72,12 +72,6 @@ fn command(call: &ApprovalCall) -> Option<&str> {
         .subject
         .shell()
         .map(|shell| shell.command.as_str())
-}
-
-/// Text from a server or the model on one line: cleaned, with a newline shown as `\n`, so it
-/// cannot draw a line that looks like another field.
-fn one_line(text: &str) -> String {
-    sanitize_terminal_text(text).replace('\n', "\\n")
 }
 
 /// The most characters of a tool name the prompt shows. The server chooses the name, so a long
