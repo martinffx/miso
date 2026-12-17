@@ -13,6 +13,12 @@ use url::Url;
 
 use super::thread::invalid_params;
 
+mod approval;
+mod text;
+
+pub(in crate::acp) use approval::{approval_decision, approval_request};
+use text::fenced;
+
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::file_reference::{is_agent_reference, normalize_path};
 use crate::agent::shell::ShellOutputChunk;
@@ -45,11 +51,14 @@ pub(super) fn tool_call(tool: &ToolItem, root: &Path, progress: Option<&ToolProg
             call.content.push(ToolCallContent::Diff(diff));
             // The diff is the change asked for; a call that ended unapplied says why.
             if status == ToolCallStatus::Failed {
-                call.content.extend(output.map(ToolCallContent::from));
+                call.content
+                    .extend(output.map(|text| ToolCallContent::from(fenced(&text))));
             }
         }
         (ToolKind::Todo, _) => {}
-        _ => call.content.extend(output.map(ToolCallContent::from)),
+        _ => call
+            .content
+            .extend(output.map(|text| ToolCallContent::from(fenced(&text)))),
     }
     if tool.kind() == ToolKind::Shell {
         call = call.raw_input(arguments.cloned());

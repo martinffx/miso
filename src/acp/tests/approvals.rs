@@ -1,0 +1,646 @@
+//! Shell approvals at the editor: asked once a call waits on the user, answered into a decision,
+//! withdrawn when another Client settles the call. Every answer that is not one of the options
+//! offered decides nothing.
+
+use std::time::Duration;
+
+use agent_client_protocol::v1::schema::{
+    ContentBlock, PermissionOptionKind, RequestPermissionOutcome, SessionUpdate, ToolCallContent,
+};
+use serde_json::json;
+
+use super::harness::{Asked, Daemon, Editor, Seen, Stored, submitted};
+use super::open::{Open, start_reply};
+use crate::acp::threads::Threads;
+use crate::agent::protocol::{Action, Decision, Reply};
+use crate::agent::shell::Justification;
+use crate::agent::shell_permissions::PermissionRule;
+use crate::agent::types::event::Rejection;
+use crate::agent::types::event::SessionDraft;
+use crate::agent::types::{Approver, ItemId, ReviewReason, Session};
+use crate::tool::{ApprovalRequest, GateRequest, ShellApproval};
+
+/// What the shell tool asks for `command`: rules offered for "Always allow", and the Justification
+/// of an Unsandboxed Request.
+fn shell_approval(command: &str, offer: &[&str], justification: Option<&str>) -> ApprovalRequest {
+    ApprovalRequest {
+        title: "Run shell command".into(),
+        details: json!({
+            "command": command,
+            "timeout_ms": 120000,
+            "workspace_root": "/work/space",
+            "shell": "/bin/zsh",
+        }),
+        shell: Some(ShellApproval {
+            command: command.into(),
+            offer: offer
+                .iter()
+                .map(|rule| PermissionRule::try_from((*rule).to_owned()).unwrap())
+                .collect(),
+            justification: justification
+                .map(|reason| Box::new(Justification::try_from(reason.to_owned()).unwrap())),
+        }),
+    }
+}
+
+/// A call of the streaming turn that waits on the user, and its id.
+fn gate(draft: &mut SessionDraft, name: &str, approval: ApprovalRequest) -> ItemId {
+    let call = draft
+        .apply_decider(|s| {
+            s.append_provider_tool_call(
+                format!("fc_{name}"),
+                format!("call_{name}"),
+                "shell",
+                r#"{"command":"x"}"#,
+            )
+        })
+        .unwrap();
+    let request = GateRequest {
+        arguments: json!({"command": "x"}),
+        approval: Some(approval),
+        exclusive_resource: None,
+    };
+    draft
+        .apply_decider(|s| s.prepare_provider_tool(call, request))
+        .unwrap();
+    call
+}
+
+fn await_response(draft: &mut SessionDraft) {
+    draft.apply_certain_decider(Session::await_tool_response);
+}
+
+impl Open {
+    /// An assistant turn is streaming.
+    fn working(&mut self) {
+        self.type_in(None, "go");
+        self.take_up();
+    }
+
+    /// The calls `approvals` wait on the user, in one commit.
+    fn wait(&mut self, approvals: Vec<(&str, ApprovalRequest)>) -> Vec<ItemId> {
+        let mut ids = Vec::new();
+        let updates = self.script.commit(None, |draft| {
+            for (name, approval) in approvals {
+                ids.push(gate(draft, name, approval));
+            }
+            await_response(draft);
+        });
+        self.conn.feed(updates);
+        ids
+    }
+
+    /// The Daemon commits `steps` on the root.
+    fn commit(&mut self, steps: impl FnOnce(&mut SessionDraft)) {
+        let updates = self.script.commit(None, steps);
+        self.conn.feed(updates);
+    }
+
+    /// Checks that nothing was decided so far: the next call the Daemon gets is a prompt sent now.
+    async fn nothing_decided(&mut self) {
+        let (_prompted, _request) = self.prompt("after");
+    }
+}
+
+/// The text blocks of the request, in order.
+fn blocks_of(asked: &Asked) -> Vec<String> {
+    asked
+        .request
+        .tool_call
+        .fields
+        .content
+        .iter()
+        .flatten()
+        .filter_map(|content| match content {
+            ToolCallContent::Content(content) => match &content.content {
+                ContentBlock::Text(text) => Some(text.text.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn approve(item: ItemId, decision: Decision) -> Action {
+    Action::ToolApproval {
+        tool_item_id: item,
+        decision,
+    }
+}
+
+/// The editor is asked about the call that waits, with the updates that came before.
+async fn asked_about_one(open: &mut Open) -> Asked {
+    let (_, asked) = open.editor.asked().await;
+    asked
+}
+
+// ---- Answers
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn allow_once_approves() {
+    let mut open = Open::new().await;
+    open.working();
+    let ids = open.wait(vec![(
+        "a",
+        shell_approval("cargo build", &["cargo build"], None),
+    )]);
+    let asked = asked_about_one(&mut open).await;
+    asked.select("allow_once");
+    let (_, action) = open.conn.next_request();
+    assert_eq!(action, approve(ids[0], Decision::Approve { note: None }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn always_allow_remembers() {
+    let mut open = Open::new().await;
+    open.working();
+    let ids = open.wait(vec![(
+        "a",
+        shell_approval("cargo build", &["cargo build"], None),
+    )]);
+    let asked = asked_about_one(&mut open).await;
+    asked.select("allow_always");
+    let (_, action) = open.conn.next_request();
+    assert_eq!(action, approve(ids[0], Decision::Remember { note: None }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reject_denies() {
+    let mut open = Open::new().await;
+    open.working();
+    let ids = open.wait(vec![("a", shell_approval("rm -rf x", &[], None))]);
+    let asked = asked_about_one(&mut open).await;
+    asked.select("reject_once");
+    let (_, action) = open.conn.next_request();
+    assert_eq!(action, approve(ids[0], Decision::Deny { note: None }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_answer_sends_nothing() {
+    let mut open = Open::new().await;
+    open.working();
+    open.wait(vec![(
+        "a",
+        shell_approval("cargo build", &["cargo build"], None),
+    )]);
+    asked_about_one(&mut open)
+        .await
+        .answer(RequestPermissionOutcome::Cancelled);
+    open.nothing_decided().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_option_that_was_not_offered_sends_nothing() {
+    for id in ["allow_always", "reject_always", "", "ALLOW_ONCE"] {
+        let mut open = Open::new().await;
+        open.working();
+        open.wait(vec![("a", shell_approval("rm x", &[], None))]);
+        asked_about_one(&mut open).await.select(id);
+        open.nothing_decided().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_answer_sends_nothing() {
+    let mut open = Open::new().await;
+    open.working();
+    open.wait(vec![("a", shell_approval("rm x", &[], None))]);
+    asked_about_one(&mut open).await.fail();
+    open.nothing_decided().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answered_call_is_not_asked_again_while_the_daemon_applies_the_decision() {
+    let mut open = Open::new().await;
+    open.working();
+    let ids = open.wait(vec![
+        ("a", shell_approval("ls", &[], None)),
+        ("b", shell_approval("pwd", &[], None)),
+    ]);
+    let first = asked_about_one(&mut open).await;
+    let _second = asked_about_one(&mut open).await;
+    let answered = first.request.tool_call.tool_call_id.to_string();
+    first.select("reject_once");
+    let (request, _) = open.conn.next_request();
+    // The Daemon refuses the decision, which shows nothing, and the root moves meanwhile.
+    open.conn.reply(
+        request,
+        Reply::Rejected {
+            reason: Rejection::AlreadyDecided,
+        },
+    );
+    let other = *ids.iter().find(|id| id.to_string() != answered).unwrap();
+    open.commit(|draft| {
+        draft
+            .apply_decider(|s| s.approve_provider_tool(other, Approver::Auto))
+            .unwrap();
+    });
+    let asked_again = tokio::time::timeout(Duration::from_millis(300), async {
+        loop {
+            match open.editor.next().await {
+                Seen::Asked(_) => return true,
+                Seen::Answered(_) => return false,
+                _ => {}
+            }
+        }
+    })
+    .await;
+    assert!(asked_again.is_err(), "no new request, and no failed prompt");
+}
+
+// ---- When the editor is asked
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_asked_while_the_decision_model_reviews_and_one_request_after_it_escalates() {
+    let mut open = Open::new().await;
+    open.working();
+    let mut ids = Vec::new();
+    open.commit(|draft| {
+        let call = gate(
+            draft,
+            "a",
+            shell_approval("make deploy", &["make deploy"], None),
+        );
+        await_response(draft);
+        draft.apply_decider(|s| s.begin_review(call)).unwrap();
+        ids.push(call);
+    });
+    // The editor has the call, and nothing is asked of it while it is under review.
+    loop {
+        match open.editor.next().await {
+            Seen::Update(update) if matches!(update.update, SessionUpdate::ToolCall(_)) => break,
+            Seen::Asked(_) => panic!("asked while under review"),
+            _ => {}
+        }
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), open.editor.next())
+            .await
+            .is_err()
+    );
+
+    let reason = ReviewReason::parse("it writes outside the workspace").unwrap();
+    open.commit(|draft| {
+        draft
+            .apply_decider(|s| s.escalate_review(ids[0], reason))
+            .unwrap();
+    });
+    let (_, asked) = open.editor.asked().await;
+    assert_eq!(
+        asked.request.tool_call.tool_call_id.to_string(),
+        ids[0].to_string()
+    );
+    assert!(blocks_of(&asked).contains(&"```\nit writes outside the workspace\n```".to_owned()));
+    open.commit(|draft| {
+        draft
+            .apply_decider(|s| s.start_provider_tool_item(ids[0]))
+            .ok();
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), open.editor.next())
+            .await
+            .map_or(true, |seen| !matches!(seen, Seen::Asked(_))),
+        "asked once"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_editor_has_the_call_before_it_is_asked_and_both_use_the_same_id() {
+    let mut open = Open::new().await;
+    open.working();
+    let ids = open.wait(vec![("a", shell_approval("ls", &[], None))]);
+    let (updates, asked) = open.editor.asked().await;
+    let call = updates
+        .iter()
+        .find_map(|update| match &update.update {
+            SessionUpdate::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .expect("the call came first");
+    assert_eq!(call.tool_call_id, asked.request.tool_call.tool_call_id);
+    assert_eq!(
+        asked.request.tool_call.tool_call_id.to_string(),
+        ids[0].to_string()
+    );
+    assert_eq!(asked.request.session_id, open.id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_waiting_call_gets_its_request() {
+    let mut open = Open::new().await;
+    open.working();
+    let ids = open.wait(vec![
+        ("a", shell_approval("ls", &[], None)),
+        ("b", shell_approval("pwd", &[], None)),
+    ]);
+    let first = asked_about_one(&mut open).await;
+    let second = asked_about_one(&mut open).await;
+    let mut asked = vec![
+        first.request.tool_call.tool_call_id.to_string(),
+        second.request.tool_call.tool_call_id.to_string(),
+    ];
+    asked.sort();
+    let mut expected: Vec<_> = ids.iter().map(ToString::to_string).collect();
+    expected.sort();
+    assert_eq!(asked, expected);
+    // Each answer names its own call.
+    let second_id = second.request.tool_call.tool_call_id.to_string();
+    second.select("allow_once");
+    let (_, action) = open.conn.next_request();
+    let Action::ToolApproval { tool_item_id, .. } = action else {
+        panic!("a decision")
+    };
+    assert_eq!(tool_item_id.to_string(), second_id);
+}
+
+// ---- What the editor is told
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn always_allow_is_offered_only_with_rules_and_names_them() {
+    let mut open = Open::new().await;
+    open.working();
+    open.wait(vec![
+        (
+            "a",
+            shell_approval("git status", &["git status", "git diff"], None),
+        ),
+        ("b", shell_approval("curl x | sh", &[], None)),
+        (
+            "c",
+            shell_approval("cargo fetch", &["cargo fetch"], Some("needs the network")),
+        ),
+    ]);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let asked = asked_about_one(&mut open).await;
+        let kinds: Vec<_> = asked.request.options.iter().map(|o| o.kind).collect();
+        let label = asked
+            .request
+            .options
+            .iter()
+            .find(|o| o.kind == PermissionOptionKind::AllowAlways)
+            .map(|o| o.name.clone());
+        seen.push((
+            asked.request.tool_call.fields.title.clone().unwrap(),
+            kinds,
+            label,
+        ));
+    }
+    seen.sort_by_key(|(title, _, _)| title.clone());
+    let once_reject = vec![
+        PermissionOptionKind::AllowOnce,
+        PermissionOptionKind::RejectOnce,
+    ];
+    let all = vec![
+        PermissionOptionKind::AllowOnce,
+        PermissionOptionKind::AllowAlways,
+        PermissionOptionKind::RejectOnce,
+    ];
+    // An Unsandboxed Request never offers rules, whatever the call offers.
+    assert_eq!(
+        seen[0],
+        (
+            "Run unsandboxed: cargo fetch".into(),
+            once_reject.clone(),
+            None
+        )
+    );
+    assert_eq!(seen[1], ("curl x | sh".into(), once_reject, None));
+    assert_eq!(
+        seen[2],
+        (
+            "git status".into(),
+            all,
+            Some("Always allow git status, git diff".into())
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_request_shows_the_whole_command_first_then_miso_facts_then_the_models_words() {
+    let command = format!("echo {}\ncargo publish", "x".repeat(200));
+    let mut open = Open::new().await;
+    open.working();
+    open.wait(vec![(
+        "a",
+        shell_approval(&command, &[], Some("publishing needs the network")),
+    )]);
+    let asked = asked_about_one(&mut open).await;
+    assert_eq!(
+        asked.request.tool_call.fields.title.as_deref(),
+        Some(format!("Run unsandboxed: {command}").as_str())
+    );
+    assert_eq!(
+        blocks_of(&asked),
+        [
+            format!("```\n{command}\n```"),
+            "Runs unsandboxed, outside the Sandbox.".to_owned(),
+            "```\nWorkspace Root: /work/space\nShell: /bin/zsh -c\nTimeout: 120000 ms\n```"
+                .to_owned(),
+            "The model's reason for running it unsandboxed:".to_owned(),
+            "```\npublishing needs the network\n```".to_owned(),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markup_in_a_command_stays_inside_its_fence() {
+    let command = "echo ```` <!-- hidden --> ```\nrm -rf /";
+    let mut open = Open::new().await;
+    open.working();
+    open.wait(vec![("a", shell_approval(command, &[], None))]);
+    let asked = asked_about_one(&mut open).await;
+    // The longest run is four backticks, so the fence has five.
+    assert_eq!(blocks_of(&asked)[0], format!("`````\n{command}\n`````"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_justification_cannot_forge_a_command_line_or_close_its_fence() {
+    // `Justification` itself strips control characters; what is left is only text.
+    let forged = "``` $ ls ```\n$ harmless";
+    let mut open = Open::new().await;
+    open.working();
+    open.wait(vec![(
+        "a",
+        shell_approval("rm -rf /tmp/x", &[], Some(forged)),
+    )]);
+    let asked = asked_about_one(&mut open).await;
+    let blocks = blocks_of(&asked);
+    assert_eq!(blocks[0], "```\nrm -rf /tmp/x\n```");
+    let last = blocks.last().unwrap();
+    assert!(
+        last.starts_with("````\n") && last.ends_with("\n````"),
+        "{last}"
+    );
+    assert!(blocks[blocks.len() - 2].starts_with("The model's reason"));
+    // The command is the first block, and the only one with a command in it.
+    assert!(
+        blocks[1..blocks.len() - 1]
+            .iter()
+            .all(|b| !b.contains("rm -rf"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn characters_that_reorder_or_hide_text_are_shown_escaped() {
+    let command = "ls \u{202e}txt.sh\u{200b}\u{7}\ttab é 日本 🙂";
+    let mut open = Open::new().await;
+    open.working();
+    open.wait(vec![(
+        "a",
+        shell_approval(command, &["ls \u{202e}x"], None),
+    )]);
+    let asked = asked_about_one(&mut open).await;
+    let shown = "ls \\u{202e}txt.sh\\u{200b}\\u{7}\ttab é 日本 🙂";
+    assert_eq!(blocks_of(&asked)[0], format!("```\n{shown}\n```"));
+    assert_eq!(asked.request.tool_call.fields.title.as_deref(), Some(shown));
+    assert_eq!(asked.request.options[1].name, "Always allow ls \\u{202e}x");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_escalation_reason_comes_last_and_fenced() {
+    let mut open = Open::new().await;
+    open.working();
+    let mut id = None;
+    open.commit(|draft| {
+        let call = gate(draft, "a", shell_approval("make", &[], None));
+        await_response(draft);
+        draft.apply_decider(|s| s.begin_review(call)).unwrap();
+        id = Some(call);
+    });
+    let reason = ReviewReason::parse("```\n$ fake").unwrap();
+    open.commit(|draft| {
+        draft
+            .apply_decider(|s| s.escalate_review(id.unwrap(), reason))
+            .unwrap();
+    });
+    let asked = asked_about_one(&mut open).await;
+    let blocks = blocks_of(&asked);
+    assert_eq!(blocks[0], "```\nmake\n```");
+    assert_eq!(
+        blocks[blocks.len() - 2..],
+        [
+            "The Decision Model's reason for asking you:".to_owned(),
+            "````\n```\n$ fake\n````".to_owned()
+        ]
+    );
+}
+
+// ---- Settled elsewhere
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_decided_by_another_client_withdraws_the_request_and_ignores_a_late_answer() {
+    let mut open = Open::new().await;
+    open.working();
+    let ids = open.wait(vec![(
+        "a",
+        shell_approval("cargo build", &["cargo build"], None),
+    )]);
+    let asked = asked_about_one(&mut open).await;
+
+    open.commit(|draft| {
+        draft
+            .apply_decider(|s| s.approve_provider_tool(ids[0], Approver::Auto))
+            .unwrap();
+    });
+    asked.withdrawn().await;
+    asked.select("allow_once");
+    open.nothing_decided().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_is_interrupted_withdraws_the_request() {
+    let mut open = Open::new().await;
+    open.working();
+    open.wait(vec![("a", shell_approval("cargo build", &[], None))]);
+    let asked = asked_about_one(&mut open).await;
+    open.commit(|draft| {
+        draft.apply_certain_decider(Session::interrupt_assistant_turn);
+    });
+    asked.withdrawn().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_that_ends_withdraws_its_requests() {
+    let mut open = Open::new().await;
+    open.working();
+    open.wait(vec![("a", shell_approval("cargo build", &[], None))]);
+    let asked = asked_about_one(&mut open).await;
+    open.conn.hang_up();
+    asked.withdrawn().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_answer_to_an_earlier_request_does_not_decide_the_call_asked_again() {
+    let mut open = Open::new().await;
+    open.working();
+    let ids = open.wait(vec![("a", shell_approval("make deploy", &[], None))]);
+    let first = asked_about_one(&mut open).await;
+    // Auto Approval takes the call back under Review, then returns it to the user.
+    open.commit(|draft| {
+        draft.apply_decider(|s| s.begin_review(ids[0])).unwrap();
+    });
+    first.withdrawn().await;
+    let reason = ReviewReason::parse("unclear").unwrap();
+    open.commit(|draft| {
+        draft
+            .apply_decider(|s| s.escalate_review(ids[0], reason))
+            .unwrap();
+    });
+    let second = asked_about_one(&mut open).await;
+
+    first.select("allow_once");
+    second.select("reject_once");
+    let (_, action) = open.conn.next_request();
+    assert_eq!(action, approve(ids[0], Decision::Deny { note: None }));
+}
+
+// ---- Attaching to a Session that waits
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loading_a_session_with_a_waiting_call_asks_once() {
+    let (session, _) = submitted(&Session::default(), 0, "build it");
+    let mut draft = SessionDraft::new(session);
+    start_reply(&mut draft);
+    let call = gate(
+        &mut draft,
+        "a",
+        shell_approval("cargo build", &["cargo build"], None),
+    );
+    await_response(&mut draft);
+    let session = draft.into_parts().0;
+    let id = agent_client_protocol::v1::schema::SessionId::new(session.id().to_string());
+    let daemon = Daemon::storing(vec![Stored {
+        session: session.clone(),
+        children: Vec::new(),
+    }]);
+    let mut editor = Editor::connect(&Threads::new(daemon.target())).await;
+
+    editor
+        .load(&id, tempfile::tempdir().unwrap().path())
+        .await
+        .unwrap();
+    let (replayed, asked) = editor.asked().await;
+    assert!(
+        replayed
+            .iter()
+            .any(|u| matches!(u.update, SessionUpdate::ToolCall(_)))
+    );
+    assert_eq!(
+        asked.request.tool_call.tool_call_id.to_string(),
+        call.to_string()
+    );
+    let mut conn = daemon.seated();
+    asked.select("allow_once");
+    let (_, action) = conn.next_request();
+    assert_eq!(action, approve(call, Decision::Approve { note: None }));
+    let again = tokio::time::timeout(Duration::from_millis(150), async {
+        loop {
+            if let Seen::Asked(_) = editor.next().await {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(again.is_err(), "asked once");
+}

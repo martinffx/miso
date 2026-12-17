@@ -9,6 +9,7 @@ use threads::Threads;
 mod agent;
 mod prompt;
 mod replicas;
+mod requests;
 
 mod convert;
 mod sent;
