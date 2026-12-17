@@ -6,18 +6,22 @@
 //! decision through the Agent Store, which marks the call sent once it leaves.
 
 use crate::ui::realm::layout::Measure;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use super::prompt::{BodyLine, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState};
+use super::prompt::{
+    BodyLine, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState, body_text_width,
+};
+use crate::agent::mcp_permissions::McpRule;
 use crate::agent::protocol::Decision;
 use crate::agent::types::{ApprovalNote, ItemId};
+use crate::tool::{ApprovalSubject, McpApproval};
 use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{ApprovalCall, ItemState, Owner};
 use crate::ui::store::agent::{prompt_head, session_label, sessions_waiting};
 use crate::ui::store::ui::{active_theme, keymap};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::text::sanitize_terminal_text;
+use crate::ui::views::text::{sanitize_terminal_text, wrap_words};
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -32,6 +36,9 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 /// on viewing the rest.
 const COMMAND_CLIP_LINES: usize = 12;
 
+/// The width assumed until a draw has measured the prompt.
+const DEFAULT_WIDTH: u16 = 80;
+
 /// Widest tab label, in cells, before it is cut with `…`.
 const TAB_LABEL_CELLS: usize = 24;
 
@@ -44,12 +51,13 @@ enum Choice {
 }
 
 fn choices(call: &ApprovalCall) -> Vec<Choice> {
-    // An Unsandboxed Request is the user's alone to approve, once: it never offers a rule.
-    let offers_rules = call
-        .request
-        .subject
-        .shell()
-        .is_some_and(|shell| !shell.user_only() && !shell.offer.is_empty());
+    // An Unsandboxed Request is the user's alone to approve, once: it never offers a rule. An MCP
+    // call offers one only when the exact rule can be made.
+    let offers_rules = match &call.request.subject {
+        ApprovalSubject::Shell(shell) => !shell.user_only() && !shell.offer.is_empty(),
+        ApprovalSubject::Mcp(mcp) => McpRule::exact(&mcp.server, &mcp.tool).is_some(),
+        ApprovalSubject::Other => false,
+    };
     let mut choices = vec![Choice::RunOnce];
     if offers_rules {
         choices.push(Choice::AlwaysAllow);
@@ -65,6 +73,21 @@ fn command(call: &ApprovalCall) -> Option<&str> {
         .map(|shell| shell.command.as_str())
 }
 
+/// Text from a server or the model on one line: cleaned, with a newline shown as `\n`, so it
+/// cannot draw a line that looks like another field.
+fn one_line(text: &str) -> String {
+    sanitize_terminal_text(text).replace('\n', "\\n")
+}
+
+/// The pretty JSON of a call's arguments, cleaned, as logical lines. JSON escapes a newline or a
+/// control character inside a string, so one value stays on its line.
+fn argument_lines(arguments: &serde_json::Value) -> Vec<String> {
+    sanitize_terminal_text(&format!("{arguments:#}"))
+        .split('\n')
+        .map(str::to_owned)
+        .collect()
+}
+
 /// What the prompt last turned into tabs: the head's owner and calls and the waiting count.
 type Pushed = (Owner, Vec<(ApprovalCall, ItemState)>, usize);
 
@@ -77,8 +100,12 @@ pub(crate) struct PermissionPrompt {
     pushed: Option<Pushed>,
     chip: String,
     calls: Vec<(ApprovalCall, ItemState)>,
-    /// Calls whose full command the user chose to view.
+    /// Calls whose full command or arguments the user chose to view.
     expanded: HashSet<ItemId>,
+    /// The cleaned argument lines of each waiting MCP call, built once when the call arrives.
+    arguments: HashMap<ItemId, Vec<String>>,
+    /// The width the prompt was last measured at, which decides where arguments fold.
+    width: u16,
 }
 
 impl PermissionPrompt {
@@ -101,6 +128,8 @@ impl PermissionPrompt {
             chip: String::new(),
             calls: Vec::new(),
             expanded: HashSet::new(),
+            arguments: HashMap::new(),
+            width: DEFAULT_WIDTH,
         }
     }
 
@@ -151,6 +180,14 @@ impl PermissionPrompt {
             .map(|(call, _)| call.tool_item_id)
             .collect();
         self.expanded.retain(|id| ids.contains(id));
+        self.arguments.retain(|id, _| ids.contains(id));
+        for (call, _) in &self.calls {
+            if let ApprovalSubject::Mcp(mcp) = &call.request.subject {
+                self.arguments
+                    .entry(call.tool_item_id)
+                    .or_insert_with(|| argument_lines(&mcp.arguments));
+            }
+        }
         self.refresh();
     }
 
@@ -163,14 +200,20 @@ impl PermissionPrompt {
         self.panel.set_tabs(self.chip.clone(), tabs);
     }
 
-    /// The tab label: the command's first line, so the tabs tell calls apart; a non-shell call
-    /// keeps its title.
+    /// The tab label: the command's first line, or an MCP call's `server/tool`, so the tabs tell
+    /// calls apart; any other call keeps its title.
     fn label(call: &ApprovalCall) -> String {
+        if let ApprovalSubject::Mcp(mcp) = &call.request.subject {
+            return Self::cut_label(&one_line(&format!("{}/{}", mcp.server, mcp.tool)));
+        }
         let Some(command) = command(call) else {
             return sanitize_terminal_text(&call.request.title);
         };
         let sanitized = sanitize_terminal_text(command);
-        let first = sanitized.split('\n').next().unwrap_or_default();
+        Self::cut_label(sanitized.split('\n').next().unwrap_or_default())
+    }
+
+    fn cut_label(first: &str) -> String {
         if first.width() <= TAB_LABEL_CELLS {
             return first.to_owned();
         }
@@ -240,13 +283,18 @@ impl PermissionPrompt {
 
     /// The rules "Run and always allow" stores, shown beside that option.
     fn offered_rules(call: &ApprovalCall) -> Vec<String> {
-        call.request
-            .subject
-            .shell()
-            .into_iter()
-            .flat_map(|shell| shell.offer.iter())
-            .map(|rule| sanitize_terminal_text(&rule.to_string()))
-            .collect()
+        match &call.request.subject {
+            ApprovalSubject::Shell(shell) => shell
+                .offer
+                .iter()
+                .map(|rule| sanitize_terminal_text(&rule.to_string()))
+                .collect(),
+            ApprovalSubject::Mcp(mcp) => McpRule::exact(&mcp.server, &mcp.tool)
+                .iter()
+                .map(|rule| one_line(&rule.to_string()))
+                .collect(),
+            ApprovalSubject::Other => Vec::new(),
+        }
     }
 
     /// The body lines and how many of its leading lines identify the call: the escalation reason
@@ -258,6 +306,10 @@ impl PermissionPrompt {
             let text = format!("Escalated: {}", sanitize_terminal_text(reason.as_str()));
             required_lines += text.split('\n').count();
             lines.push(BodyLine::muted(text));
+        }
+        if let ApprovalSubject::Mcp(mcp) = &call.request.subject {
+            self.push_mcp_body(call.tool_item_id, mcp, &mut lines, &mut required_lines);
+            return (lines, required_lines);
         }
         let Some(command) = command(call) else {
             let title = sanitize_terminal_text(&call.request.title);
@@ -321,15 +373,85 @@ impl PermissionPrompt {
         (lines, required_lines)
     }
 
-    /// The call whose command `V` would fold or unfold, if it is long enough to be clipped.
+    /// The server, the tool and the arguments of an MCP call. The arguments are clipped to
+    /// [`COMMAND_CLIP_LINES`] drawn rows, so one long value cannot push the rest off the prompt.
+    /// Like a command, the rows past the clip are announced but not required reading.
+    fn push_mcp_body(
+        &self,
+        id: ItemId,
+        mcp: &McpApproval,
+        lines: &mut Vec<BodyLine>,
+        required_lines: &mut usize,
+    ) {
+        lines.push(BodyLine::strong(format!("Server: {}", mcp.server)));
+        lines.push(BodyLine::strong(format!("Tool: {}", one_line(&mcp.tool))));
+        lines.push(BodyLine::muted("Arguments:"));
+        *required_lines += 3;
+        let all = self.arguments.get(&id).map_or(&[][..], Vec::as_slice);
+        let rows = self.argument_rows(id);
+        let long = rows.len() > COMMAND_CLIP_LINES;
+        let clipped = long && !self.expanded.contains(&id);
+        if clipped {
+            lines.extend(
+                rows[..COMMAND_CLIP_LINES]
+                    .iter()
+                    .cloned()
+                    .map(BodyLine::strong),
+            );
+            *required_lines += COMMAND_CLIP_LINES;
+        } else {
+            lines.extend(all.iter().cloned().map(BodyLine::strong));
+            *required_lines += all.len();
+        }
+        if long {
+            lines.push(BodyLine::muted(if clipped {
+                format!(
+                    "  {} more rows · V to view all",
+                    rows.len() - COMMAND_CLIP_LINES
+                )
+            } else {
+                "  showing all rows · V to collapse".to_owned()
+            }));
+            *required_lines += 1;
+        }
+    }
+
+    /// The argument lines of call `id` as drawn at the measured width.
+    fn argument_rows(&self, id: ItemId) -> Vec<String> {
+        let width = body_text_width(self.width);
+        self.arguments
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .flat_map(|line| wrap_words(line, width))
+            .collect()
+    }
+
+    /// Follows the width the prompt is drawn at: an MCP call's arguments fold by drawn rows, so
+    /// a new width can move the fold.
+    fn fit_width(&mut self, width: u16) {
+        if width == self.width {
+            return;
+        }
+        self.width = width;
+        if !self.arguments.is_empty() {
+            self.refresh();
+        }
+    }
+
+    /// The call whose command or arguments `V` would fold or unfold, if long enough to be clipped.
     fn foldable(&self) -> Option<ItemId> {
         let id = self.panel.selected()?;
         let (call, _) = self
             .calls
             .iter()
             .find(|(call, _)| call.tool_item_id == id)?;
-        let lines = sanitize_terminal_text(command(call)?).split('\n').count();
-        (lines > COMMAND_CLIP_LINES).then_some(id)
+        let long = if matches!(call.request.subject, ApprovalSubject::Mcp(_)) {
+            self.argument_rows(id).len() > COMMAND_CLIP_LINES
+        } else {
+            sanitize_terminal_text(command(call)?).split('\n').count() > COMMAND_CLIP_LINES
+        };
+        long.then_some(id)
     }
 
     pub(crate) fn on_key(&mut self, key: &KeyEvent) {
@@ -397,6 +519,7 @@ impl Measure for PermissionPrompt {
     /// A prompt opened since the last call is rebuilt first, so the frame it opens in measures
     /// the fresh panel.
     fn desired_height(&mut self, width: u16) -> u16 {
+        self.fit_width(width);
         self.sync();
         self.panel.desired_height(width)
     }
@@ -404,6 +527,7 @@ impl Measure for PermissionPrompt {
 
 impl Component for PermissionPrompt {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
+        self.fit_width(area.width);
         self.sync();
         self.panel.view(frame, area);
     }

@@ -205,3 +205,35 @@ fn delegated_assignment_and_imported_failure_show_their_origin() {
     assert!(!root_text.contains("provider unavailable"), "{root_text}");
     assert!(!root_text.contains("partial findings"), "{root_text}");
 }
+
+#[test]
+fn an_mcp_tool_card_names_the_call_waiting_done_and_failed() {
+    use crate::agent::types::ToolItemStatus;
+    let card = |status: ToolItemStatus, text: Option<crate::tool::ToolResult>| {
+        let mut session = Session::default();
+        session.turns_mut_for_test().push(assistant_turn_with_items(
+            TurnStatus::Finalized,
+            vec![Item::Tool(
+                ToolItem::fixture("mcp__docs__search", r#"{"query":"rust"}"#, status, text)
+                    .with_origin(ToolItemOrigin::provider("fc", "call")),
+            )],
+        ));
+        line_texts(&render_session_lines(&session).to_vec())
+    };
+    let done =
+        crate::agent::types::fixture_tool_result(ToolItemStatus::Completed, "found 3".into());
+    let failed = crate::tool::ToolResult::from_execution(
+        Err(crate::tool::ToolError::failure(
+            "mcp_tool_error",
+            "server said no",
+        )),
+        true,
+    );
+    let waiting = card(ToolItemStatus::AwaitingApproval, None);
+    let done = card(ToolItemStatus::Completed, Some(done));
+    let failed = card(ToolItemStatus::Failed, Some(failed));
+    for lines in [&waiting, &done, &failed] {
+        assert!(lines.join("\n").contains("mcp__docs__search"), "{lines:#?}");
+    }
+    assert!(failed.join("\n").contains("mcp_tool_error"), "{failed:#?}");
+}

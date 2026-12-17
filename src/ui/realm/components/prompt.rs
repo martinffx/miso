@@ -16,6 +16,7 @@ use crate::ui::store::ui::ActiveTheme;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
 mod render;
+pub(super) use render::body_text_width;
 mod wrap;
 
 /// Source of the current time. `Model` hands its own to the panels, so tests move time for all of them at once.
