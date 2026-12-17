@@ -191,6 +191,7 @@ set     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1
 set     DISABLE_AUTO_COMPACT=1
 set     CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0
 set     CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1
+set     CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1
 ```
 
 `CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1` *(fake API, 2.1.340 and 2.1.351)*: after an `error` event mid-stream or a stall, Claude Code otherwise asks again without streaming and the reply comes only as an `assistant` message; with it the turn ends in an error `result`.

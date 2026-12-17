@@ -100,3 +100,10 @@
 - **Reviews in parallel** each start their own `claude`. A slow review goes to the user, so it fails safe.
 - **The `Recorder` test fake** stays: its tests assert the order of calls and `end_session`.
 - **Source:** Branch review, rounds 1 and 2
+
+## After the run: no model switch on a flagged message
+
+- **Answer:** Set `CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1`, a seventh variable. The user decided this.
+- **Why:** Measured on 2.1.352 against a fake API: Claude Code asks a flagged message once more on the same model, then switches (Opus 5.5 to Opus 4.8), and Miso showed nothing. With the variable the turn ends with Claude Code's own error. The single retry on the same model stays.
+- **Not checked:** the minimum version, 2.1.340, and a real refusal.
+- **Source:** PR review
