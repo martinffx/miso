@@ -55,17 +55,6 @@ pub struct CallScope {
     pub purpose: CallPurpose,
 }
 
-impl CallScope {
-    /// The same place for another Session or purpose.
-    pub fn with(&self, session_id: uuid::Uuid, purpose: CallPurpose) -> Self {
-        Self {
-            session_id,
-            purpose,
-            ..self.clone()
-        }
-    }
-}
-
 /// Tokens used by one Provider Call. `input` includes `cached`; `output`
 /// includes reasoning. Defined here, serde unconditionally, because the Session
 /// embeds it.

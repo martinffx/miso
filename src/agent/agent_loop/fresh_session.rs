@@ -15,8 +15,8 @@ use tokio::sync::watch;
 
 /// Replaces the Session for `/clear` arriving in `stage`: cancels and drains work, recovers the
 /// old Session (its final state is saved as the switch happens), ends its reviews, tells the
-/// provider the old Session ended, then starts the new one and replies to `requester` once the new Session is
-/// published.
+/// provider the old Session ended, then starts the new one; the request is answered once the new
+/// Session is published.
 pub(super) async fn begin_fresh_session<P: Provider>(
     role: &mut LoopRole,
     live: &mut LiveSession,
@@ -50,18 +50,4 @@ pub(super) async fn begin_fresh_session<P: Provider>(
     }
     activate_session_rules(rules, live.session());
     Ok(())
-}
-
-/// Records the restorations a Cancel queued (those past the first `before`) as its reply's outcome.
-pub(super) fn record_restored(live: &mut LiveSession, before: usize) {
-    let turn_ids: Vec<crate::agent::types::TurnId> = live
-        .session()
-        .pending_restorations()
-        .iter()
-        .skip(before)
-        .map(|turn| turn.turn_id)
-        .collect();
-    if !turn_ids.is_empty() {
-        live.record_outcome(Outcome::Restored { turn_ids });
-    }
 }

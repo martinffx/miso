@@ -126,12 +126,6 @@ impl Reviews {
             }
         });
 
-        let scope = CallScope {
-            session_id: session.id(),
-            workspace_root: self.workspace_root.clone(),
-            env: self.env.clone(),
-            purpose: CallPurpose::Review,
-        };
         for id in reviewing_ids {
             if self.active.contains_key(&id) {
                 continue;
@@ -148,7 +142,12 @@ impl Reviews {
                 (model, resolve_provider)
             });
             let timeout = self.timeout;
-            let scope = scope.clone();
+            let scope = CallScope {
+                session_id: session.id(),
+                workspace_root: self.workspace_root.clone(),
+                env: self.env.clone(),
+                purpose: CallPurpose::Review,
+            };
             let abort_handle = self.tasks.spawn(async move {
                 let ruling = evaluate_review(scope, request, projection, decision, timeout).await;
                 (id, ticket, ruling)

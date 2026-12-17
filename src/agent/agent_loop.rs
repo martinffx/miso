@@ -1,6 +1,6 @@
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::projection::prompt_projection_with_limits;
-use crate::agent::protocol::{Action, AgentError, Command};
+use crate::agent::protocol::{Action, AgentError, Command, Outcome};
 mod active_choice;
 mod assistant_turns;
 mod child_run;
@@ -43,7 +43,7 @@ use child_run::ChildRun;
 pub(crate) use child_run::child_task;
 pub(crate) use child_run::child_task_with_handoff;
 use config_saves::SaveQueue;
-use fresh_session::{begin_fresh_session, record_restored};
+use fresh_session::begin_fresh_session;
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
 pub(crate) use review_outcomes::{AutoApproval, ChildAutoApproval, initial_auto_approval};
@@ -81,8 +81,9 @@ pub struct LoopConfig<P> {
 }
 
 /// What distinguishes a root loop or a child loop from a bare one: its place in the delegation
-/// tree and its shell rules. Opaque outside the loop except `config` and (with the daemon) `close`, which the
-/// Host sets for a root; `Default` is a loop with no children, no config and no close.
+/// tree and its shell rules. Opaque outside the loop except `config`, `models`, `env` and (with
+/// the daemon) `close`, which the Host sets; `Default` is a loop with no children, no config and
+/// no close.
 pub struct LoopWiring<P> {
     admission: Option<crate::tool::SharedAdmission>,
     catalog: Option<Arc<AgentCatalog>>,
@@ -695,9 +696,10 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
         tool_limits,
     );
     let tool_names = startup_prompt.tool_names();
-    let scope = state
-        .scope
-        .with(live.session().id(), CallPurpose::Conversation);
+    let scope = CallScope {
+        session_id: live.session().id(),
+        ..state.scope.clone()
+    };
     let settings = state.choice.settings().clone();
     let model = settings.model.clone();
     let provider = state.choice.provider();
@@ -713,6 +715,20 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
         tool_limits.clone(),
         continuation_start,
     );
+}
+
+/// Records the restorations a Cancel queued (those past the first `before`) as its reply's outcome.
+fn record_restored(live: &mut LiveSession, before: usize) {
+    let turn_ids: Vec<crate::agent::types::TurnId> = live
+        .session()
+        .pending_restorations()
+        .iter()
+        .skip(before)
+        .map(|turn| turn.turn_id)
+        .collect();
+    if !turn_ids.is_empty() {
+        live.record_outcome(Outcome::Restored { turn_ids });
+    }
 }
 
 /// What the loop does after a command.
