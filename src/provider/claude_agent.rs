@@ -25,7 +25,6 @@ use uuid::Uuid;
 pub mod events;
 pub mod history;
 
-const EXECUTABLE: &str = "claude";
 /// The in-process MCP server that offers Miso's tools.
 const MCP_SERVER: &str = "miso";
 /// Well under the 30 s an Auto Approval review has in all; a start takes under a second.
@@ -86,7 +85,6 @@ impl ClaudeAgentProvider {
     ) -> StartOptions {
         let prompt = system_prompt(projection);
         StartOptions {
-            executable: EXECUTABLE.into(),
             env: scope
                 .env
                 .iter()
@@ -279,7 +277,7 @@ fn system_prompt(projection: &PromptProjection) -> String {
         .map(|tool| {
             format!(
                 "The description of the tool `{}{}` is cut short where it is defined. In full:\n{}",
-                tool_prefix(),
+                claude_agent::tool_prefix(MCP_SERVER),
                 tool.name,
                 tool.description
             )
@@ -292,11 +290,6 @@ fn system_prompt(projection: &PromptProjection) -> String {
         .chain(cut)
         .collect::<Vec<_>>()
         .join("\n\n")
-}
-
-/// What Claude Code puts before the names of Miso's tools.
-fn tool_prefix() -> String {
-    format!("mcp__{MCP_SERVER}__")
 }
 
 /// Never held across an await.

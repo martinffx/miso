@@ -1,15 +1,17 @@
 //! Turns the messages of one Provider Call into `ProviderEvent`s.
 //!
-//! A call ends at `message_stop` when the message had tool calls (Claude Code serves them inside
+//! A call ends at `message_stop` when the message called Miso's tools (Claude Code serves them inside
 //! the crate and carries on in a new message, which is the next call) and otherwise at the turn
 //! `result`. Nothing is emitted after the end. A mapper serves one call, so the provider makes a
 //! fresh one for each call on the same process.
 
-use super::tool_prefix;
+use super::MCP_SERVER;
 use crate::provider::types::{
     ProviderError, ProviderEvent, ProviderReasoningItem, ProviderUsage, StopReason, TokenCounts,
 };
-use claude_agent::{BlockStart, Delta, Error, Message, StreamEvent, TurnResult, Usage};
+use claude_agent::{
+    BlockStart, Delta, Error, Message, StreamEvent, TurnResult, Usage, tool_prefix,
+};
 use std::collections::BTreeMap;
 
 const LOGIN_HINT: &str = "run `claude auth login`";
@@ -34,12 +36,10 @@ struct Open {
 
 #[derive(Default)]
 enum Phase {
-    /// No message yet.
+    /// No message is open: none has come yet, or the last ended without a call to Miso's tools.
     #[default]
-    Idle,
+    Closed,
     Open(Open),
-    /// A message ended without tool calls: the result, or another message, follows.
-    Between,
     Finished,
 }
 
@@ -125,7 +125,7 @@ impl EventMapper {
             }
             StreamEvent::MessageStop => {
                 let events = open.usage_events();
-                self.phase = Phase::Between;
+                self.phase = Phase::Closed;
                 events
             }
             StreamEvent::MessageStart { .. } | StreamEvent::Other => Vec::new(),
@@ -168,7 +168,7 @@ impl Open {
             }
             BlockStart::ToolUse { id, name } => {
                 // Claude Code refuses a bare name itself and Claude calls again, so it is not Miso's.
-                let Some(name) = name.strip_prefix(&tool_prefix()) else {
+                let Some(name) = name.strip_prefix(&tool_prefix(MCP_SERVER)) else {
                     return Vec::new();
                 };
                 self.tool_calls = true;
@@ -283,25 +283,20 @@ fn result_error(kind: Option<&str>, result: &TurnResult) -> ProviderError {
 pub fn provider_error(error: &Error) -> ProviderError {
     let text = error.to_string();
     match error {
-        Error::ExecutableNotFound(_) => {
+        Error::ExecutableNotFound => {
             ProviderError::Configuration(format!("{text}; install Claude Code"))
         }
         Error::LoggedOut => ProviderError::Credential(format!("{text}; {LOGIN_HINT}")),
         Error::TooOld { .. } => {
             ProviderError::Configuration(format!("{text}; run `claude update`"))
         }
-        Error::HandshakeTimeout => ProviderError::Network {
-            message: text,
-            retryable: true,
-        },
-        Error::Exited { .. } | Error::Closed => ProviderError::Network {
-            message: text,
-            retryable: false,
-        },
         Error::Parse(_) => ProviderError::Parse(text),
-        Error::Spawn(_) | Error::Rejected(_) | Error::CallCancelled(_) => {
-            ProviderError::Internal(text)
-        }
+        Error::HandshakeTimeout
+        | Error::Exited { .. }
+        | Error::Closed
+        | Error::Spawn(_)
+        | Error::Rejected(_)
+        | Error::CallCancelled(_) => ProviderError::Internal(text),
     }
 }
 

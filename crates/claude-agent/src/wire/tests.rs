@@ -1,9 +1,6 @@
 //! Parsing through the public interface, over recorded sessions and hand-written lines.
 
-use claude_agent::{
-    BlockStart, ControlBody, Delta, Login, Message, ParseError, StreamEvent, Unknown,
-};
-use serde_json::Value;
+use super::*;
 use std::path::Path;
 
 /// Every line Claude Code wrote in a recording (the rest is Miso's side and notes).
@@ -121,7 +118,7 @@ fn tool_requests_carry_the_request_id_and_mcp_message() {
     }
 }
 
-fn initialized(file: &str) -> claude_agent::Initialized {
+fn initialized(file: &str) -> Initialized {
     recorded(file)
         .into_iter()
         .find_map(|m| match m {
@@ -134,18 +131,18 @@ fn initialized(file: &str) -> claude_agent::Initialized {
 #[test]
 fn login_state_comes_from_the_account() {
     let plan = initialized("text-thinking.jsonl");
-    assert_eq!(plan.login, Login::Plan);
+    assert_eq!(plan.login, Login::LoggedIn);
     assert_eq!(plan.version.as_deref(), Some("2.1.350"));
-    assert_eq!(plan.request_id, "init-1");
     assert_eq!(initialized("logged-out.jsonl").login, Login::LoggedOut);
-    assert_eq!(initialized("error-429.jsonl").login, Login::ApiKey);
+    // An API key in the environment counts as logged in.
+    assert_eq!(initialized("error-429.jsonl").login, Login::LoggedIn);
 }
 
 #[test]
 fn initialized_debug_cannot_leak_the_email() {
     let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"i","response":{"account":{"email":"secret@example.com","subscriptionType":"Claude Max"},"claude_code_version":"2.1.350"}}}"#;
     let msg = Message::parse(line).unwrap();
-    assert!(matches!(&msg, Message::Initialized(i) if i.login == Login::Plan));
+    assert!(matches!(&msg, Message::Initialized(i) if i.login == Login::LoggedIn));
     assert!(!format!("{msg:?}").contains("secret"));
 }
 
@@ -183,6 +180,29 @@ fn turn_results_report_api_failures() {
             _ => None,
         });
     assert!(!ok.expect("a result").is_error);
+}
+
+#[test]
+fn a_failed_turn_without_a_result_text_reports_its_errors() {
+    let text = |line: &str| match Message::parse(line).unwrap() {
+        Message::Result(r) => r.result,
+        other => panic!("{other:?}"),
+    };
+    let result = |extra: &str| format!(r#"{{"type":"result","is_error":true{extra}}}"#);
+    assert_eq!(
+        text(&result(r#","errors":["bad","worse"]"#)),
+        Some("bad\nworse".into())
+    );
+    assert_eq!(
+        text(&result(r#","result":"","errors":["bad"]"#)),
+        Some("bad".into())
+    );
+    assert_eq!(
+        text(&result(r#","result":"said","errors":["bad"]"#)),
+        Some("said".into())
+    );
+    assert_eq!(text(&result(r#","errors":null"#)), None);
+    assert_eq!(text(&result("")), None);
 }
 
 #[test]
@@ -236,12 +256,7 @@ fn an_unknown_control_request_keeps_its_request_id() {
         panic!()
     };
     assert_eq!(r.request_id, "R9");
-    assert_eq!(
-        r.body,
-        ControlBody::Other {
-            subtype: "can_use_tool".into()
-        }
-    );
+    assert_eq!(r.body, ControlBody::Other);
 }
 
 #[test]

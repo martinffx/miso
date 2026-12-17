@@ -442,7 +442,7 @@ async fn a_replacement_that_dies_too_is_an_error() {
     assert!(
         matches!(
             events[..],
-            [ProviderEvent::Error(ProviderError::Network { .. })]
+            [ProviderEvent::Error(ProviderError::Internal(_))]
         ),
         "{events:?}"
     );

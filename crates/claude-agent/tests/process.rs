@@ -56,6 +56,32 @@ async fn too_old_and_logged_out_are_distinct() {
 }
 
 #[tokio::test]
+async fn claude_code_refusing_to_start_gives_its_reason() {
+    for mode in ["rejected", "broken_config"] {
+        let Err(error) = Fake::new(mode).start().await else {
+            panic!("{mode} started")
+        };
+        assert!(matches!(&error, Error::Rejected(reason) if reason == "Invalid settings"));
+        assert_eq!(
+            error.to_string(),
+            "claude refused to start: Invalid settings"
+        );
+    }
+}
+
+#[test]
+fn an_exit_says_its_code_or_that_a_signal_stopped_it() {
+    assert_eq!(
+        Error::Exited { code: Some(127) }.to_string(),
+        "claude exited with code 127"
+    );
+    assert_eq!(
+        Error::Exited { code: None }.to_string(),
+        "claude was stopped by a signal"
+    );
+}
+
+#[tokio::test]
 async fn a_missing_executable_is_its_own_error() {
     let mut fake = Fake::new("ok");
     fake.options.env.retain(|(k, _)| k != "PATH");
@@ -63,7 +89,7 @@ async fn a_missing_executable_is_its_own_error() {
         .env
         .push(("PATH".into(), "/nonexistent".into()));
     let result = fake.start().await;
-    assert!(matches!(result, Err(Error::ExecutableNotFound(name)) if name == "claude"));
+    assert!(matches!(result, Err(Error::ExecutableNotFound)));
 }
 
 #[tokio::test]
@@ -89,7 +115,7 @@ async fn only_absolute_path_entries_are_searched() {
         .env
         .push(("PATH".into(), format!(":.:{relative}").into()));
     let result = fake.start().await;
-    assert!(matches!(result, Err(Error::ExecutableNotFound(_))));
+    assert!(matches!(result, Err(Error::ExecutableNotFound)));
 }
 
 #[tokio::test]
@@ -300,16 +326,6 @@ async fn a_missing_directory_is_a_spawn_error_not_a_missing_executable() {
     assert!(matches!(fake.start().await, Err(Error::Spawn(_))));
 }
 
-#[tokio::test]
-async fn a_missing_executable_given_as_a_path_is_not_found() {
-    let mut fake = Fake::new("ok");
-    fake.options.executable = fake.records.path().join("claude").display().to_string();
-    assert!(matches!(
-        fake.start().await,
-        Err(Error::ExecutableNotFound(_))
-    ));
-}
-
 /// Waits (blocking: no event to wait on) for the child to record its pid.
 fn pid_of(fake: &Fake) -> String {
     for _ in 0..500 {
@@ -372,20 +388,20 @@ async fn dropping_after_the_exit_was_reported_is_harmless() {
 }
 
 #[test]
-fn find_executable_reads_file_metadata_on_the_given_path_only() {
-    use claude_agent::find_executable;
+fn find_claude_reads_file_metadata_on_the_given_path_only() {
+    use claude_agent::find_claude;
     use std::ffi::OsString;
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().expect("dir");
     let env = |path: &std::path::Path| vec![(OsString::from("PATH"), path.as_os_str().to_owned())];
-    assert_eq!(find_executable("claude", &env(dir.path())), None);
+    assert_eq!(find_claude(&env(dir.path())), None);
 
     let script = dir.path().join("claude");
     std::fs::write(&script, "not run").expect("file");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).expect("chmod");
-    assert_eq!(find_executable("claude", &env(dir.path())), None);
+    assert_eq!(find_claude(&env(dir.path())), None);
 
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    assert_eq!(find_executable("claude", &env(dir.path())), Some(script));
-    assert_eq!(find_executable("claude", &[]), None);
+    assert_eq!(find_claude(&env(dir.path())), Some(script));
+    assert_eq!(find_claude(&[]), None);
 }

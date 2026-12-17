@@ -7,7 +7,7 @@
 //! Messages queue without a bound, so serving never waits on a caller that is not polling: a
 //! long wait adds only a heartbeat every 30 s.
 
-use crate::tools::{ToolDef, Tools};
+use crate::tools::{ToolDef, Tools, tool_prefix};
 use crate::wire::{Initialized, Login, Message, ParseError};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
 use semver::Version;
@@ -56,8 +56,6 @@ pub enum SystemPrompt {
 /// No `Debug`: it would print the environment, which can hold `ANTHROPIC_API_KEY`.
 #[derive(Clone, PartialEq)]
 pub struct StartOptions {
-    /// A name looked up on the PATH in `env`, or a path.
-    pub executable: String,
     /// The whole environment of the child, before the removals and settings of the launch recipe.
     pub env: Vec<(OsString, OsString)>,
     pub directory: PathBuf,
@@ -74,8 +72,8 @@ pub struct StartOptions {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("`{0}` not found on the PATH")]
-    ExecutableNotFound(String),
+    #[error("`claude` not found on the PATH")]
+    ExecutableNotFound,
     #[error("could not start claude: {0}")]
     Spawn(#[source] io::Error),
     #[error("claude did not answer the handshake in time")]
@@ -84,10 +82,10 @@ pub enum Error {
     TooOld { found: Option<String> },
     #[error("claude is not logged in")]
     LoggedOut,
-    #[error("claude refused the handshake: {0}")]
+    #[error("claude refused to start: {0}")]
     Rejected(String),
     /// `code` is `None` when a signal ended it.
-    #[error("claude exited early ({code:?})")]
+    #[error("{}", exited(*.code))]
     Exited { code: Option<i32> },
     #[error(transparent)]
     Parse(#[from] ParseError),
@@ -96,6 +94,13 @@ pub enum Error {
     /// Claude Code gave up on the call, so a result would go nowhere.
     #[error("claude gave up on tool call `{0}`")]
     CallCancelled(String),
+}
+
+fn exited(code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!("claude exited with code {code}"),
+        None => "claude was stopped by a signal".to_owned(),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -158,8 +163,7 @@ impl ClaudeProcess {
     }
 
     fn spawn(options: &StartOptions) -> Result<Self, Error> {
-        let program = find_executable(&options.executable, &options.env)
-            .ok_or_else(|| Error::ExecutableNotFound(options.executable.clone()))?;
+        let program = find_claude(&options.env).ok_or(Error::ExecutableNotFound)?;
         let mut command = Command::new(program);
         command
             .args(arguments(options))
@@ -229,6 +233,13 @@ impl ClaudeProcess {
                 Err(exit) => return Err(Error::Exited { code: exit.code }),
                 Ok(Err(error)) => return Err(error.into()),
                 Ok(Ok(Message::Initialized(init))) => return check(&init),
+                // Claude Code's own failure, such as an invalid setting.
+                Ok(Ok(Message::Result(result))) if result.is_error => {
+                    let reason = result.result.filter(|text| !text.is_empty());
+                    return Err(Error::Rejected(
+                        reason.unwrap_or_else(|| "no reason given".into()),
+                    ));
+                }
                 // The reply carries no account: a Claude Code from before the account.
                 Ok(Ok(Message::ControlResponse(reply))) if reply.request_id == INIT_ID => {
                     return Err(match reply.result {
@@ -302,7 +313,7 @@ fn check(init: &Initialized) -> Result<(), Error> {
     }
     match init.login {
         Login::LoggedOut => Err(Error::LoggedOut),
-        Login::Plan | Login::ApiKey => Ok(()),
+        Login::LoggedIn => Ok(()),
     }
 }
 
@@ -324,7 +335,10 @@ fn arguments(options: &StartOptions) -> Vec<String> {
     ]
     .map(String::from)
     .into();
-    args.push(format!("--allowedTools=mcp__{}__*", options.mcp_server));
+    args.push(format!(
+        "--allowedTools={}*",
+        tool_prefix(&options.mcp_server)
+    ));
     args.push(format!("--model={}", options.model));
     args.extend(
         options
@@ -335,16 +349,13 @@ fn arguments(options: &StartOptions) -> Vec<String> {
     args
 }
 
-/// A path must itself be executable; a name is looked up on the PATH in `env`, never the parent's. Only absolute entries
-/// count: an empty or relative one would resolve against the parent's directory.
-pub fn find_executable(executable: &str, env: &[(OsString, OsString)]) -> Option<PathBuf> {
-    if executable.contains('/') {
-        return Some(PathBuf::from(executable)).filter(|path| is_executable(path));
-    }
+/// Looks `claude` up on the PATH in `env`, never the parent's. Only absolute entries count: an empty
+/// or relative one would resolve against the parent's directory.
+pub fn find_claude(env: &[(OsString, OsString)]) -> Option<PathBuf> {
     let path = env.iter().rev().find(|(key, _)| key == "PATH")?;
     std::env::split_paths(&path.1)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(executable))
+        .map(|dir| dir.join("claude"))
         .find(|candidate| is_executable(candidate))
 }
 
