@@ -10,6 +10,7 @@ Tool Item and shown to the user or assistant.
 Amended by [ADR-0017](0017-yolo-mode.md): Yolo Mode skips rule matching, except for a program run by a path outside the workspace, which follows the rules.
 Amended by [ADR-0018](0018-os-native-shell-sandbox.md): Permission Rules apply only to gated
 calls, and never approve an Unsandboxed Request.
+Amended by [ADR-0022](0022-mcp-servers.md): MCP calls have MCP Rules of their own (`server/tool`, `server/*`), with the same purpose and the same union of Config and Session sources, no deny and no precedence. They are not shell globs and they are not a security boundary either.
 
 ## Context
 

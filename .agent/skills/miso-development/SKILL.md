@@ -13,6 +13,7 @@ Miso is a minimal, terminal-only, plugin-free coding agent (ADR-0007). Binding d
 2. UI (`src/ui/`): a 16 ms frame tick over tuirealm components. `component/` miso-free kit (`Memo`, `ScrollList`), `store/` Agent Store, UI Store, Screen, `views/` typed props, `realm/` Runtime, App view, steps and components.
 3. Provider and Auth (`src/provider/`, `src/auth/`): models behind `trait Provider`; credentials and OAuth.
 4. Tools and storage (`src/tool/`, `src/agent/tools/`, `src/session_store.rs`): `trait Tool`, scheduler, Session Logs.
+   MCP servers: `src/config/mcp.rs` parses definitions, `src/mcp/` is the only code that imports `rmcp` (connections), `src/agent/tools/mcp.rs` is the tool adapter, `src/agent/mcp_permissions.rs` the MCP Rules, `src/daemon/host/mcp.rs` starts a root's servers.
 5. `src/main.rs` and `src/cli.rs` are the entry points: `miso daemon` runs the Agent daemon (`src/daemon/`), `miso acp` serves an editor over ACP v1 as another Client (`src/acp/`, design in `docs/specs/2026-12-16-miso-acp/`; imports neither `ui` nor `provider`, SDK types stay inside it), every other launch runs the UI as its Client (`src/app/remote.rs`, `src/app.rs`).
 
 ## Commands

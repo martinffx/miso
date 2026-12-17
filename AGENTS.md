@@ -152,7 +152,7 @@ If the config file is missing or the theme is unrecognized, the `default` theme 
 Miso is one bounded context; its glossary is split across the files below by owning module. A term is defined once, in the file that owns it.
 
 - `README.md` - human-facing project overview, commands, and configuration
-- `docs/adr/` - binding design decisions: type-driven modelling and testing (0003), shell permissions (0004, 0005), scope (0007), architecture (0008), inline viewport (0009), stateless provider calls (0010), session as shared state (0011), change detection by structural sharing (0012), typed views over the published Session (0013), React-style components, stores and a frame tick (0014), Agent daemon, client protocol and `miso acp` (0015), auto approval by a decision model (0016), yolo mode (0017), OS-native shell sandbox (0018), Claude process as a cache (0019), lasting Subagents with one loop per Assignment (0020), providers are configuration (0021)
+- `docs/adr/` - binding design decisions: type-driven modelling and testing (0003), shell permissions (0004, 0005), scope (0007), architecture (0008), inline viewport (0009), stateless provider calls (0010), session as shared state (0011), change detection by structural sharing (0012), typed views over the published Session (0013), React-style components, stores and a frame tick (0014), Agent daemon, client protocol and `miso acp` (0015), auto approval by a decision model (0016), yolo mode (0017), OS-native shell sandbox (0018), Claude process as a cache (0019), lasting Subagents with one loop per Assignment (0020), providers are configuration (0021), MCP servers from `miso.toml` (0022)
 - `docs/ui-architecture.md` - UI architecture guide: layers and data flow, component anatomy, the React mapping, rules and testing
 - `CONTEXT.md` - canonical product language and session model
 - `src/agent/CONTEXT.md` - session, turn, item, and event language
@@ -163,4 +163,4 @@ Miso is one bounded context; its glossary is split across the files below by own
 
 ## Scope
 
-- Product scope is minimal, terminal-only and plugin-free; extend through subagents, skills, system prompts and (later) MCP. See [ADR-0007](docs/adr/0007-minimal-terminal-only-scope.md).
+- Product scope is minimal, terminal-only and plugin-free; extend through subagents, skills, system prompts and MCP servers defined in `miso.toml` (repo-defined servers are not supported yet). See [ADR-0007](docs/adr/0007-minimal-terminal-only-scope.md) and [ADR-0022](docs/adr/0022-mcp-servers.md).
