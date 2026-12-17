@@ -112,16 +112,22 @@ impl Home {
         command
     }
 
-    /// Writes `contents` as this home's `auth.json`, where `miso auth` looks for it.
-    pub fn write_auth_file(&self, contents: &str) {
+    /// This home's `auth.json`, where `miso auth` looks for it without `XDG_DATA_HOME`.
+    pub fn auth_file(&self) -> PathBuf {
         let data = if cfg!(target_os = "macos") {
             self.home.join("Library").join("Application Support")
         } else {
             self.home.join(".local").join("share")
         };
-        let dir = data.join("miso");
-        std::fs::create_dir_all(&dir).expect("create the auth directory");
-        std::fs::write(dir.join("auth.json"), contents).expect("write auth.json");
+        data.join("miso").join("auth.json")
+    }
+
+    /// Writes `contents` as this home's `auth.json`.
+    pub fn write_auth_file(&self, contents: &str) {
+        let file = self.auth_file();
+        std::fs::create_dir_all(file.parent().expect("a parent"))
+            .expect("create the auth directory");
+        std::fs::write(file, contents).expect("write auth.json");
     }
 
     /// Starts `miso daemon` in the foreground on this home.

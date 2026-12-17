@@ -82,7 +82,7 @@ pub(crate) fn reject_symlink(path: &Path) -> io::Result<()> {
 
 /// An XDG base directory value, only when it is absolute; an empty or relative one is ignored, as
 /// the XDG spec says.
-fn absolute(path: Option<PathBuf>) -> Option<PathBuf> {
+pub(crate) fn absolute(path: Option<PathBuf>) -> Option<PathBuf> {
     path.filter(|path| path.is_absolute())
 }
 

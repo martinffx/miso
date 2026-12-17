@@ -2,6 +2,7 @@ pub mod openai_oauth;
 
 use crate::config::{LEGACY_OPENAI_PROVIDER, ProviderKind};
 pub use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
+use crate::fs_private::absolute;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -345,8 +346,11 @@ pub(crate) fn auth_store_path_from(base_dir: Option<PathBuf>) -> Result<PathBuf,
         })
 }
 
+/// `$XDG_DATA_HOME/miso/auth.json` on every OS, else under the OS's data directory. `dirs` reads the
+/// variable on Linux only.
 pub fn auth_store_path() -> Result<PathBuf, AuthError> {
-    auth_store_path_from(dirs::data_local_dir())
+    let xdg_data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    auth_store_path_from(absolute(xdg_data_home).or_else(dirs::data_local_dir))
 }
 
 pub fn load_auth_store<P: AsRef<Path>>(path: P) -> Result<AuthStore, AuthError> {
