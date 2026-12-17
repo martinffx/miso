@@ -51,7 +51,7 @@ fn start_test_child() -> (Arc<tempfile::TempDir>, SessionStore, LiveSession, Fol
 fn hold_registry() -> (Arc<HoldTool>, ToolRegistry) {
     let details =
         serde_json::json!({"command": "echo ok", "shell": "/bin/sh", "workspace_root": "/tmp"});
-    let shell = Some(ShellApproval {
+    let shell = crate::tool::ApprovalSubject::Shell(ShellApproval {
         command: "echo ok".into(),
         offer: Vec::new(),
         justification: None,
@@ -59,7 +59,7 @@ fn hold_registry() -> (Arc<HoldTool>, ToolRegistry) {
     let hold = Arc::new(HoldTool::new("shell").approval(ApprovalRequest {
         title: "Run shell command".into(),
         details,
-        shell,
+        subject: shell,
     }));
     let mut reg = ToolRegistry::default();
     reg.register_all(vec![hold.clone() as Arc<dyn Tool>])

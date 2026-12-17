@@ -312,7 +312,7 @@ async fn configured_shell_rules_reach_runtime_tools() {
     });
     let gate = runtime.requests.recv().await.unwrap();
     let approval = gate.request.approval.as_ref().expect("prompts");
-    let shell = approval.shell.as_ref().expect("shell approval");
+    let shell = approval.subject.shell().expect("shell approval");
     assert_eq!(shell.command, "rm made");
     assert_eq!(
         shell

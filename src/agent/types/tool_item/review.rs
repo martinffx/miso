@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{ToolItem, ToolItemLifecycle, ToolItemUpdateError};
-use crate::tool::ShellApproval;
+use crate::tool::ApprovalSubject;
 
 pub const MAX_REVIEW_REASON_CHARS: usize = 500;
 const DEFAULT_MODEL_REASON: &str = "no reason given";
@@ -85,10 +85,11 @@ impl ToolItem {
     /// an Unsandboxed Request, which the Decision Model never rules on.
     pub fn awaits_review(&self) -> bool {
         self.review().is_some_and(GateReview::is_manual)
-            && !self
-                .approval()
-                .and_then(|approval| approval.shell.as_ref())
-                .is_some_and(ShellApproval::user_only)
+            && !self.approval().is_some_and(|approval| match &approval.subject {
+                ApprovalSubject::Shell(shell) => shell.user_only(),
+                ApprovalSubject::Mcp(_) => true,
+                ApprovalSubject::Other => false,
+            })
     }
 }
 

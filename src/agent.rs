@@ -6,6 +6,7 @@ pub mod definitions;
 pub mod file_reference;
 pub mod live_session;
 pub(crate) mod materialization;
+pub(crate) mod mcp_permissions;
 pub mod projection;
 pub mod protocol;
 pub mod question;
