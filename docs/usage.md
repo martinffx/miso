@@ -36,7 +36,9 @@ see the [release notes](https://github.com/martinffx/miso/releases).
 ### Slash commands
 
 Type `/` in an empty Composer to pick a command. Arrow keys preview each one and
-Enter runs it. Esc restores your draft.
+Enter runs it. Esc restores your draft. Typing narrows the list to commands whose
+name or description contains the text, with an exact name first, then names that start
+with it, then the rest.
 
 | Command | What it does |
 | --- | --- |

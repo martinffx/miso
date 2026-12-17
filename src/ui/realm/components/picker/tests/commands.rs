@@ -1,4 +1,7 @@
 use super::*;
+use crate::ui::realm::submit::send_submission;
+use crate::ui::store::agent::SubmissionSource;
+use crate::ui::store::ui::{permissions_open, quit, trust_open};
 
 #[test]
 fn typing_after_the_slash_filters_the_rows_by_the_draft_token() {
@@ -33,8 +36,9 @@ fn the_query_follows_a_deleted_character_back_to_a_wider_list() {
 fn enter_on_a_skill_writes_it_into_the_draft_with_its_hint_and_closes() {
     let mut fixture = fixture();
     fixture.opens_after("/");
-    // `/skill:help` also matches "review" through its description; the hint tells them apart.
-    fixture.edits("/review <path>", 14);
+    for (text, cursor) in [("/r", 2), ("/re", 3), ("/rev", 4), ("/review", 7)] {
+        fixture.edits(text, cursor);
+    }
 
     fixture.forwards(PickerKey::Select);
 
@@ -302,4 +306,88 @@ fn it_ignores_keys_forwarded_before_a_picker_is_asked_for() {
     fixture.edits("/zzz", 4);
     assert_eq!(fixture.draft(), "/zzz");
     assert!(fixture.sent.try_recv().is_err());
+}
+
+/// Everything running `/name` does that a test can see: the picker or panel it opens, a quit,
+/// a shutdown request and the Actions sent.
+fn effects(fixture: &mut Fixture) -> String {
+    let (picker, permissions, trust, quit) = {
+        let ui = fixture.ui.borrow();
+        (
+            ui.select(picker_open),
+            ui.select(permissions_open),
+            ui.select(trust_open),
+            ui.select(quit),
+        )
+    };
+    let mut sent = Vec::new();
+    while let Ok(action) = fixture.sent.try_recv() {
+        sent.push(match action {
+            Action::SubmitComposer { text, .. } => format!("submit {text}"),
+            other => format!("{other:?}"),
+        });
+    }
+    let shutdown = fixture.sent.shutdown_asked();
+    format!("{picker:?} {permissions} {trust} {quit} {shutdown} {sent:?}")
+}
+
+/// What running `text` outright does, as the Client resolves it.
+fn effects_of_running(text: &str) -> String {
+    let mut fixture = fixture();
+    send_submission(
+        &fixture.agent,
+        &fixture.ui,
+        &Shared::default(),
+        &fixture.composer,
+        text.to_string(),
+        SubmissionSource::Picker,
+    );
+    effects(&mut fixture)
+}
+
+/// The user types `/` and then `typed` and presses Enter; what that did.
+fn effects_of_typing(typed: &str) -> String {
+    let mut fixture = fixture();
+    fixture.opens_after("/");
+    let mut text = String::from("/");
+    for ch in typed.chars() {
+        text.push(ch);
+        fixture.edits(&text, text.chars().count());
+    }
+    fixture.forwards(PickerKey::Select);
+    effects(&mut fixture)
+}
+
+#[test]
+fn typing_a_built_ins_full_name_and_enter_runs_that_built_in() {
+    let idle = effects_of_running("/nothing-here");
+    for command in crate::command::registry::commands() {
+        let ran = effects_of_typing(command.name);
+        assert_eq!(
+            ran,
+            effects_of_running(&format!("/{}", command.name)),
+            "/{}",
+            command.name
+        );
+        assert_ne!(ran, idle, "/{} did something", command.name);
+    }
+}
+
+#[test]
+fn a_prefix_runs_the_first_built_in_that_starts_with_it() {
+    assert_eq!(effects_of_typing("ex"), effects_of_running("/exit"));
+    // `/reload` takes `re`, so `/restart` needs `res`; it still comes before `/review`, the Skill.
+    assert_eq!(effects_of_typing("res"), effects_of_running("/restart"));
+}
+
+#[test]
+fn a_name_ranks_before_a_row_that_only_mentions_it() {
+    let mut fixture = fixture();
+    fixture.opens_after("/");
+    for (text, cursor) in [("/m", 2), ("/mo", 3), ("/mod", 4), ("/mode", 5)] {
+        fixture.edits(text, cursor);
+    }
+    let rows = fixture.drawn();
+    let (mode, model) = (rows.find("/mode"), rows.find("/model"));
+    assert!(mode < model && model.is_some(), "{rows}");
 }
