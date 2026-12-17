@@ -18,6 +18,7 @@ use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 mod render;
 pub(super) use render::body_text_width;
 mod wrap;
+pub(super) use wrap::wrap_to_width;
 
 /// Source of the current time. `Model` hands its own to the panels, so tests move time for all of them at once.
 pub(crate) type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;

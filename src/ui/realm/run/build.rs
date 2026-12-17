@@ -233,7 +233,7 @@ impl<T: MisoTerminal> Runtime<T> {
             Vec::new(),
         )?;
         self.app.mount(
-            Id::McpStatus,
+            Id::McpStatusRows,
             Box::new(McpStatusRows::new(self.agent.clone(), self.ui.clone())),
             Vec::new(),
         )?;
