@@ -25,6 +25,7 @@ mod harness;
 
 use harness::{Home, session_id};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::time::Duration;
 
 /// A negative assertion waits this long for a message that must not come.
@@ -307,4 +308,37 @@ fn miso_auth_logout_shuts_a_running_daemon_down_so_the_next_one_reads_the_creden
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Restarted the Miso daemon"), "{stdout}");
     daemon.wait_exit();
+}
+
+/// An empty or relative `XDG_DATA_HOME` is ignored, as the XDG spec says.
+#[test]
+fn the_login_store_follows_an_absolute_xdg_data_home_on_every_os() {
+    const LOGIN: &str = r#"{"openrouter": {"type": "api_key", "key": "sk-or-1"}}"#;
+    for (xdg, follows) in [(None, true), (Some(""), false), (Some("relative"), false)] {
+        let home = Home::new();
+        home.write_auth_file(LOGIN);
+        let data = tempfile::tempdir().expect("tempdir");
+        let file = data.path().join("miso").join("auth.json");
+        std::fs::create_dir(data.path().join("miso")).expect("create the store");
+        std::fs::write(&file, LOGIN).expect("write auth.json");
+
+        let output = home
+            .miso_command()
+            .env("XDG_DATA_HOME", xdg.map_or(data.path(), Path::new))
+            .args(["auth", "logout", "openrouter"])
+            .output()
+            .expect("run miso auth");
+
+        assert!(output.status.success(), "{output:?}");
+        let logged_in = |file: &Path| {
+            let stored = std::fs::read_to_string(file).expect("read auth.json");
+            stored.contains("sk-or-1")
+        };
+        assert_eq!(logged_in(&file), !follows, "XDG_DATA_HOME={xdg:?}");
+        assert_eq!(
+            logged_in(&home.auth_file()),
+            follows,
+            "XDG_DATA_HOME={xdg:?}"
+        );
+    }
 }
