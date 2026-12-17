@@ -1,6 +1,6 @@
 # Tools and permissions
 
-Decisions: ADR-0001 (approved, unsandboxed shell), ADR-0004 (rules are not a security boundary), ADR-0005 (workspace boundary), ADR-0017 (yolo mode), ADR-0018 (OS-native shell sandbox), ADR-0007 (minimal scope), ADR-0002 (store permissions).
+Decisions: ADR-0001 (approved, unsandboxed shell), ADR-0004 (rules are not a security boundary), ADR-0005 (workspace boundary), ADR-0017 (yolo mode), ADR-0018 (OS-native shell sandbox), ADR-0007 (minimal scope), ADR-0019 (MCP servers), ADR-0002 (store permissions).
 
 ## Tool layer
 
@@ -16,6 +16,7 @@ Decisions: ADR-0001 (approved, unsandboxed shell), ADR-0004 (rules are not a sec
 - Workspace boundary (`src/agent/workspace_scope.rs`, `WorkspaceScope`, `ReadRoot`): a path outside the Workspace Root always prompts, whichever rule matches (Yolo Mode does not bypass it; it refuses instead). It is lexical and is not a sandbox. `[permissions] read_roots` are read-only extras.
 - Sandbox (`src/agent/tools/sandbox/`, ADR-0018): `[sandbox] mode` (`SandboxMode`: `on`, `prompt`, `off`) decides whether a Shell Call runs sandboxed and gated. An Unsandboxed Request (`unsandboxed` input, a `Justification`) is user-only: no rule, review or Remember applies (`ShellApproval::user_only`).
 - Decisions travel as `Command::ToolApproval { decision: Decision }`; `Remember` adds the offered rules. Rule edits are `AddSessionShellRules` and `RemoveSessionShellRule` (see `agent.md`). Yolo Mode is `Action::SetYolo(bool)`, sent only by the user (`/yolo`, `--yolo`); a child-addressed `SetYolo` is rejected `ChildNotWaiting`.
+- MCP (ADR-0019): `src/mcp/` is the only code that imports `rmcp`; `McpTool` (`src/agent/tools/mcp.rs`) is an ordinary `Tool` named `mcp__<server>__<tool>` that asks `ShellPermissions::evaluate_mcp` for an `McpVerdict` (Yolo Mode, then Config and Session `McpRule`s from `src/agent/mcp_permissions.rs`) and attaches an `ApprovalSubject::Mcp` only on `Prompt`. `ApprovalSubject` is `Shell`, `Mcp` or `Other`. "Always allow" stores exactly `McpRule::exact(server, tool)`. Session MCP Rules are `SessionField::McpRules` on the root Session (added by `Decision::Remember`, removed by `Action::RemoveSessionMcpRule`). `Root::spawn` starts the servers before the loop (`src/daemon/host/mcp.rs`), so the registry stays immutable. Tool schemas from a server are repaired or dropped in `offered_schema`. Never put a configured value in a failure reason or a log line.
 - Do not add flag denylists, deny rules or rule precedence: ADR-0004 rejects them.
 
 ## Scope (ADR-0007)

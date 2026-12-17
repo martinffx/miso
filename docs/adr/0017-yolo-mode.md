@@ -7,6 +7,7 @@ shell call; recovery never restores execution authority), [ADR-0004](0004-shell-
 (rules decide what skips approval) and [ADR-0005](0005-workspace-boundary-guard.md) (the guard
 prompts). Builds on [ADR-0016](0016-auto-approval-by-a-decision-model.md) (Auto Approval). The
 guard and the fail-closed lexer themselves are unchanged.
+Amended by [ADR-0019](0019-mcp-servers.md): with Yolo Mode on, an MCP call is permitted without a prompt. It is never refused, because the guard and the lexer do not apply to it.
 
 ## Context
 

@@ -3,6 +3,7 @@
 ## Status
 
 Accepted. Amends [ADR-0001](0001-approved-unsandboxed-shell-execution.md) (Shell Calls are sandboxed by default; an approved call no longer always runs with Miso's full authority), [ADR-0004](0004-shell-permission-rules.md) (Permission Rules apply only to gated calls and never approve an Unsandboxed Request) and [ADR-0005](0005-workspace-boundary-guard.md) (the Workspace Guard is skipped for sandboxed calls in `on` mode). Builds on [ADR-0003](0003-type-driven-simplification-and-file-size.md), [ADR-0008](0008-event-driven-layered-architecture.md) and [ADR-0016](0016-auto-approval-by-a-decision-model.md).
+Amended by [ADR-0019](0019-mcp-servers.md): MCP servers and their calls are outside the Sandbox, whatever the Sandbox Mode, and an MCP call is gated by MCP Rules, Yolo Mode and approval in every mode. Like the `read`, `write` and `edit` tools, they are not covered by it.
 
 ## Context
 

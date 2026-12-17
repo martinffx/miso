@@ -26,6 +26,7 @@ the session format; see [CHANGELOG.md](../CHANGELOG.md).
   - [Providers and models](#providers-and-models)
   - [Shell permission rules](#shell-permission-rules)
   - [Yolo Mode](#yolo-mode)
+  - [MCP servers](#mcp-servers)
   - [Themes](#themes)
 
 # Using Miso
@@ -50,7 +51,7 @@ Enter runs it. Esc restores your draft.
 | `/config` | Open the Config Prompt: view and save settings |
 | `/trust` | Trust or distrust this folder for the shell Sandbox (applies from the next Session) |
 | `/agents` | View child agents |
-| `/permissions` | View and edit shell permission rules |
+| `/permissions` | View and edit shell permission rules and [MCP rules](#mcp-servers) |
 | `/auto` | Toggle automated approval review for this Session |
 | `/yolo` | Toggle [Yolo Mode](#yolo-mode) for this Session |
 
@@ -233,6 +234,10 @@ not rewritten or deleted.
 | `todo` | Replace or clear the Session checklist | All |
 | `question` | Ask you structured questions | All |
 | `spawn_agent`, `stop_agent` | Delegate to child agents (root only) | All |
+| `mcp__<server>__<tool>` | A tool of an [MCP server](#mcp-servers) you configured | Code and custom; Plan only for tools the server marks read-only |
+
+MCP tools exist only when you configure [MCP servers](#mcp-servers). Every MCP call needs approval
+unless an MCP rule or [Yolo Mode](#yolo-mode) allows it, in every Sandbox mode.
 
 File tools use the **Workspace Root**: the Git worktree root, or the launch
 directory outside Git. Paths that escape it, including through symlinks, are
@@ -334,6 +339,10 @@ is always the last option, so it is option 2 when the call offers no rule. Each
 choice takes effect at once, and approving starts the call. A call shows
 `Sent; waiting for the agent` until the agent confirms. A command over 12 lines is
 clipped; `V` unfolds it.
+
+An [MCP](#mcp-servers) call shows its server, its tool and its arguments as formatted JSON, clipped
+the same way, and its tab reads `server/tool`. **Run and always allow** for it allows that one tool for the
+rest of the Session, never the whole server.
 
 While the panel is shown it has the keyboard and the Composer is hidden; any open
 picker closes. Your draft is kept and comes back when the panel goes. The panel also
@@ -522,6 +531,7 @@ spinner_verbs = ["Cooking", "Hyperspacing"]  # see below
 [permissions]
 shell = ["cargo test *", "npm run *"]
 read_roots = ["~/code/other-repo"]
+mcp = ["docs/*", "github/get_issue"]   # see MCP servers
 
 [keybinds]
 leader = "ctrl+x"               # see Keybindings
@@ -537,6 +547,16 @@ max_concurrent = 4
 
 [tools.limits]
 read_output_bytes = 51200        # every limit is optional; see below
+
+[mcp.servers.docs]               # an HTTP server; see MCP servers
+url = "https://mcp.example.com/mcp"
+headers = { Authorization = "Bearer ${DOCS_TOKEN}" }
+
+[mcp.servers.github]             # a stdio server
+command = "github-mcp-server"
+args = ["stdio"]
+env = { GITHUB_TOKEN = "${GITHUB_TOKEN}" }
+tools = ["get_issue", "search_code"]
 ```
 
 **Projects.** `[projects."<absolute path>"] trust` records the Directory Trust decision
@@ -590,7 +610,8 @@ the error "auto_approval disabled: set decision_model".
 ### Warnings and logs
 
 **Logs** go to `$XDG_STATE_HOME/miso/miso.log`, or `~/.local/state/miso/miso.log`.
-Skipped permission rules and read roots are logged there as warnings.
+Skipped permission rules and read roots are logged there as warnings. An [MCP server's](#mcp-servers)
+stderr is logged there too, one line at a time, tagged with the server's name.
 
 At `trace` level (`log_level = "trace"` or `RUST_LOG=miso=trace`) the log also holds
 the body of every provider request, which is the whole conversation and the
@@ -691,7 +712,8 @@ A Mode chooses the system prompt for future provider calls. The active Mode is
 runtime state and is not stored in the Session.
 
 - `code` (default): coding behavior.
-- `plan`: planning only. File mutations and `shell` are unavailable.
+- `plan`: planning only. File mutations and `shell` are unavailable. An MCP tool is offered only
+  when its server marks it read-only, and its calls still need approval.
 
 Set the startup Mode with `mode = "plan"`; use `/mode` to pick one at runtime, or
 Shift+Tab to cycle.
@@ -932,11 +954,171 @@ The workspace guard is lexical, not a sandbox. It does not see flag values (`--o
 `$HOME`) or symlinks, and those run unprompted under Yolo Mode. For real isolation, run Miso in
 a container or VM.
 
+MCP calls are not shell calls: with Yolo Mode on they run without a prompt and are never refused.
+
 Delegated agents follow the root Session's setting, so toggling it applies to their next
 shell call. Only you can change it; no tool or agent can. It is saved with the Session, and
 `--continue` or `--resume` restores it. `/clear` starts a new Session with Yolo Mode off.
 The `question` tool still pauses a run until you answer. A Session log that records Yolo Mode
 cannot be read by a Miso build that predates it. See [ADR-0017](adr/0017-yolo-mode.md).
+
+## MCP servers
+
+An [MCP](https://modelcontextprotocol.io) server gives the model more tools, such as a
+documentation search or an issue tracker. Miso supports servers you define in `miso.toml`,
+over stdio (a program Miso starts) or Streamable HTTP. Servers that a repository defines (an
+`.mcp.json`) are not supported yet.
+
+### Setup
+
+An HTTP server needs a `url`, and usually a header with a credential:
+
+```toml
+[mcp.servers.docs]
+url = "https://mcp.example.com/mcp"
+headers = { Authorization = "Bearer ${DOCS_TOKEN}" }
+```
+
+A stdio server needs a `command`:
+
+```toml
+[mcp.servers.github]
+command = "github-mcp-server"
+args = ["stdio"]
+env = { GITHUB_TOKEN = "${GITHUB_TOKEN}" }
+tools = ["get_issue", "search_code"]
+```
+
+Set the variables in the environment you start Miso from (`export DOCS_TOKEN=...`) and keep
+credentials out of `miso.toml`. The server name is 1 to 32 letters, digits, `_` or `-`, and it
+may not contain `__`.
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `command` | The program of a stdio server, looked up on your `PATH` | required for stdio |
+| `args` | Its arguments, a list of strings | none |
+| `env` | Extra environment variables for it, a table of strings | none |
+| `url` | The `http` or `https` URL of an HTTP server | required for HTTP |
+| `headers` | Headers sent with every request, a table of strings | none |
+| `tools` | The tools to offer, by the server's own names | every tool |
+| `startup_timeout_ms` | How long the handshake and the tool list may take | `10000` |
+| `tool_timeout_ms` | How long one call may take | `300000` |
+
+Set `command` or `url`, not both. `args` and `env` belong to stdio servers, `headers` to HTTP ones;
+a key that does not fit the kind makes the server fail. The two timeouts are whole numbers of
+milliseconds above zero.
+
+A stdio server runs in the Workspace Root, in its own process group, with a minimal environment:
+`HOME`, `LOGNAME`, `PATH`, `SHELL`, `USER`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `TZ` from your
+environment, plus its `env`. Other variables, such as credentials, are not passed on. Its stderr goes
+to `miso.log`. An HTTP server is reached without following redirects, so a header never reaches
+another host.
+
+### Variables
+
+`${VAR}` in `command`, `args`, `env`, `url` and `headers` (names and values) is replaced from the
+environment of the Miso you launched. `${VAR:-default}` uses `default` when the variable is unset
+or empty. A variable that is unset, with no default, fails that server and the message names the
+variable. A `${` inside a default, as in `${A:-${B}}`, is refused, and so is a `${` with no closing
+`}` or a name that is not letters, digits and `_`.
+
+### Tools
+
+A server's tools reach the model as `mcp__<server>__<tool>`. A character other than a letter, digit,
+`_` or `-` becomes `_`, names are cut at 64 characters, and a name that is too long or clashes with
+another gets a short hash at the end. Servers are taken in name order, so a name does not depend on
+which server answered first. Rules and approvals use the server's own tool name.
+
+`tools` limits the server to the tools it names. A name the server does not have is reported. A tool
+named `*` is never offered. Subagents get the same MCP tools, and the `tools` list of an agent
+definition can narrow them by their `mcp__<server>__<tool>` names.
+
+In Plan Mode only a tool its server marks read-only is offered. That mark is the server's own
+claim: it never lets a call skip approval.
+
+### Approval
+
+Every MCP call needs your approval, unless one of these applies:
+
+- **An MCP rule** allows it. `[permissions] mcp` takes rules written `server/tool` for one tool
+  or `server/*` for every tool of a server:
+
+  ```toml
+  [permissions]
+  mcp = ["docs/*", "github/get_issue"]
+  ```
+
+  A rule splits at the first `/`, so a tool name may contain one. A rule that does not parse is skipped
+  with a warning in the log. Rules only reduce prompts. There are no deny rules.
+- **Run and always allow** at the [prompt](#approval-prompts) adds `server/tool` for the rest of the
+  Session, subagents included, and releases calls already waiting for that tool. It never adds a
+  wildcard; write `server/*` in `miso.toml`.
+- **[Yolo Mode](#yolo-mode)** is on: MCP calls run without a prompt.
+
+`/permissions` lists the Config and Session MCP rules apart from the shell rules, and removes
+Session ones. `/config` does not edit MCP settings. With `/auto` on, the Decision Model reviews a waiting
+call before you see it. It is shown the server, the tool, the full arguments, the rules in force, your
+request and the recent conversation, but not the tool's description, which the server wrote. Calls
+that a rule allows are never reviewed.
+
+The shell sandbox does not apply. Calls to a server are approved the same way in every
+[sandbox mode](#the-shell-sandbox).
+
+### Results
+
+A result's text blocks are joined. Structured data is used only when there is no text. Images, audio
+and binary resources become a short note and their bytes are dropped. A result the tool marks as an
+error fails the call. Text is cut at 100 KiB. Cancelling a call, or the tool timeout, tells the server
+to stop.
+
+### When a server fails
+
+A server that has a bad definition, does not start, or does not answer in time never stops the Session.
+Miso starts without its tools and shows one row above the Composer, such as
+`MCP github: did not finish starting in time`. While servers connect the row reads
+`Connecting to MCP servers…`, and a prompt you send waits and runs afterwards. At most five rows show,
+the last saying how many more there were. A rejected tool, such as one whose schema Providers would
+refuse, is a row too. Reasons never quote what you wrote, so a header or a variable's value does not
+reach the screen or the log.
+
+If a server dies later, its calls fail with `mcp_unavailable` and tell the model to start a new
+Session.
+
+### When changes apply
+
+The Daemon reads `miso.toml` when it starts, so a change to `[mcp.servers]` or `[permissions] mcp`
+applies after `/restart`. Servers belong to one root Session: they start with it, and `/clear` ends
+them and starts them again. A slow server therefore delays the first answer of every Session by up
+to its startup timeout. A first run of `npx` that downloads a package can take longer than 10
+seconds and be reported as failed: raise `startup_timeout_ms`.
+
+Closing a server ends its input, then sends SIGTERM to its process group after 3 seconds and kills
+the group after at most 4. Nothing waits for it, so `/clear` is not delayed. A server that ignores
+the end of its input can outlive its Session by that long, and a force-killed Daemon (`kill -9`) can
+leave servers running.
+
+### Limits
+
+- No OAuth (a 401 fails the server: set `headers`), no legacy SSE transport, and no MCP resources,
+  prompts, sampling or elicitation. A server's tool list is read once and never refreshed, and a dead
+  server is not reconnected.
+- A server's tools are read in at most 64 pages, and at most 512 of them are offered after `tools`
+  applies; the rest are one reported problem, so name the ones you need in `tools`. A description
+  is cut at 2 KiB.
+- Some Providers refuse a whole request over one tool schema they cannot take. Miso fills in a missing
+  object `type`, `properties` and array `items`, and removes `anyOf`, `oneOf`, `allOf`, `enum`, `not`
+  and `$ref` from the root (the server still checks them). A tool is not offered, and a row says
+  so, when its schema is not for an object, is only a choice or a reference at its root, or is larger
+  than 64 KiB.
+- A server can list a small schema whose nested references take very long to check. The check runs
+  on the Session's loop before approval, so Cancel cannot stop it; `/restart` does. Configure only
+  servers you trust.
+- **MCP servers run outside the sandbox, with your full authority.** A stdio server is a program you
+  chose to run, and an approved call can do what the server can do. MCP rules, `/auto` and Yolo Mode only
+  reduce prompts; none is a security boundary.
+
+A Session log that records MCP rules cannot be read by a Miso build that predates them. See
+[ADR-0019](adr/0019-mcp-servers.md).
 
 ## Themes
 

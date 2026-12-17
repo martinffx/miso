@@ -32,7 +32,9 @@ Read the ADR itself before changing the area. One line each:
 | 0014-react-style-components-stores-and-a-frame-tick | tuirealm components with local state, Agent and UI Stores, a 16 ms frame tick with named steps. |
 | 0015-agent-daemon-and-client-protocol | One Agent daemon serves many Clients over an ACP-shaped protocol. |
 | 0016-auto-approval-by-a-decision-model | Opt-in Decision Model reviews waiting calls (approve, deny, escalate); not a security boundary. |
+| 0017-yolo-mode | Yolo Mode refuses instead of prompting; readable in-workspace shell calls run. |
 | 0018-os-native-shell-sandbox | Shell calls run in an OS sandbox (Seatbelt, bwrap) by default; an Unsandboxed Request is user-only. |
+| 0019-mcp-servers | MCP servers from `miso.toml` (stdio, HTTP); every call gated by MCP Rules, Yolo Mode or approval; servers run outside the Sandbox. |
 
 ## CONTEXT.md rules
 
