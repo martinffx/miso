@@ -816,56 +816,6 @@
       "name": "PR 2: servers from .mcp.json",
       "tasks": [
         {
-          "id": "T15",
-          "name": ".mcp.json is a Protected Path",
-          "depends_on": [
-            "T10"
-          ],
-          "inputs": [
-            "design.md Protecting .mcp.json",
-            "ProtectedPaths (src/agent/tools/sandbox/policy.rs)",
-            "resolve_for_mutation (src/tool/workspace.rs)",
-            "ADR-0018"
-          ],
-          "description": "Protect .mcp.json at the Workspace Root, present or missing, in any letter case, in the write and edit tools and both Sandbox backends. A missing file on Linux is covered by an empty read-only file, not the directory used for .git and .miso.",
-          "files": {
-            "reuse": [],
-            "create": [],
-            "modify": [
-              "src/agent/tools/sandbox/policy.rs",
-              "src/agent/tools/sandbox/bwrap.rs",
-              "src/agent/tools/sandbox/seatbelt.rs",
-              "src/agent/tools/sandbox/policy/tests.rs",
-              "src/agent/tools/sandbox/bwrap/tests.rs",
-              "src/agent/tools/sandbox/seatbelt/tests.rs",
-              "src/agent/tools/shell/os_sandbox_tests.rs",
-              "src/tool/workspace.rs",
-              "src/tool/write.rs",
-              "src/tool/edit.rs",
-              "src/agent/CONTEXT.md"
-            ],
-            "delete": []
-          },
-          "new_abstractions": [],
-          "grown_modules": [
-            {
-              "module": "src/agent/tools/sandbox/policy.rs",
-              "gains": "a list of missing files to protect",
-              "why_here": "it already owns Protected Paths for both backends and the file tools"
-            }
-          ],
-          "validation": {
-            "tests": [
-              "write and edit are refused, present and missing, in another letter case",
-              "a sandboxed create, change, rename and delete fail on each backend",
-              "a nested .mcp.json stays writable"
-            ],
-            "acceptance": [
-              "All existing .git and .miso tests pass"
-            ]
-          }
-        },
-        {
           "id": "T16",
           "name": "A root's Project Server Decision is saved with the file's hash",
           "depends_on": [
@@ -923,7 +873,6 @@
           "id": "T17",
           "name": "Approved repo servers start",
           "depends_on": [
-            "T15",
             "T16"
           ],
           "inputs": [
@@ -1038,7 +987,6 @@
           "id": "T19",
           "name": "Extend the ADR and docs for repo servers",
           "depends_on": [
-            "T15",
             "T16",
             "T17",
             "T18"
@@ -1046,13 +994,12 @@
           "inputs": [
             "design.md Documentation and Known limitations"
           ],
-          "description": "Extend ADR-0019 with the Project Server Decision and why Directory Trust was not widened. Amend ADR-0018's Protected Paths. Document .mcp.json, the prompt, undoing a decline and the limits.",
+          "description": "Extend ADR-0019 with the Project Server Decision and why Directory Trust was not widened. Document .mcp.json, the prompt, undoing a decline and the limits.",
           "files": {
             "reuse": [],
             "create": [],
             "modify": [
               "docs/adr/0019-mcp-servers.md",
-              "docs/adr/0018-os-native-shell-sandbox.md",
               "README.md",
               "docs/usage.md"
             ],
