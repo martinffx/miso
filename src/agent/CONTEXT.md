@@ -214,7 +214,7 @@ The `[sandbox] mode` setting: `on` (Shell Calls run in the Sandbox with no promp
 _Avoid_: Mode (which selects a Mode Prompt), Auto Approval.
 
 **Protected Path**:
-The workspace `.git`, its git directory, the git common dir and `.miso/`: read-only to a Sandboxed Shell Call and refused by the write and edit tools, so changing them takes an Unsandboxed Request.
+The workspace `.git`, its git directory, the git common dir, `.miso/` and the Workspace Root's `.mcp.json` (present or missing, in any letter case; a nested one is not protected): read-only to a Sandboxed Shell Call and refused by the write and edit tools, so changing them takes an Unsandboxed Request.
 _Avoid_: Blocked path, deny list.
 
 **Directory Trust**:

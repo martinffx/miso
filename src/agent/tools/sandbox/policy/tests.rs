@@ -435,3 +435,48 @@ fn miso_credential_files_at_the_default_locations_are_secrets() {
         );
     }
 }
+#[test]
+fn a_missing_mcp_json_is_an_absent_file_and_an_existing_one_is_present() {
+    let (_guard, root) = canonical_dir();
+    let missing = ProtectedPaths::of(&root);
+    assert_eq!(missing.absent_files(), [root.join(".mcp.json")]);
+    assert!(!missing.present().contains(&root.join(".mcp.json")));
+
+    std::fs::write(root.join(".mcp.json"), "{}").unwrap();
+    let present = ProtectedPaths::of(&root);
+    assert!(present.absent_files().is_empty());
+    assert!(present.present().contains(&root.join(".mcp.json")));
+}
+
+#[test]
+fn only_the_mcp_json_at_the_root_is_protected() {
+    let (_guard, root) = canonical_dir();
+    let protected = ProtectedPaths::of(&root);
+
+    assert!(protected.contains(&root.join(".mcp.json")));
+    assert!(!protected.contains(&root.join("sub/.mcp.json")));
+    assert!(!protected.contains(&root.join(".mcp.json.bak")));
+    for name in [".mcp.json", ".MCP.JSON", ".Mcp.Json"] {
+        assert!(ProtectedPaths::names_protected(Path::new(name)), "{name}");
+    }
+    for name in [
+        "sub/.mcp.json",
+        ".mcp.json.bak",
+        "x.mcp.json",
+        ".mcp.json/x",
+    ] {
+        assert!(!ProtectedPaths::names_protected(Path::new(name)), "{name}");
+    }
+}
+
+#[test]
+fn a_symlinked_mcp_json_protects_the_link_and_its_target() {
+    let (_guard, root) = canonical_dir();
+    std::fs::write(root.join("real.json"), "{}").unwrap();
+    std::os::unix::fs::symlink(root.join("real.json"), root.join(".mcp.json")).unwrap();
+
+    let protected = ProtectedPaths::of(&root);
+
+    assert!(protected.present().contains(&root.join(".mcp.json")));
+    assert!(protected.present().contains(&root.join("real.json")));
+}
