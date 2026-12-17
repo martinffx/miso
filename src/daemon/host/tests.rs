@@ -884,3 +884,53 @@ fn a_trusted_child_of_home_is_trusted() {
     let text = shell_description(&f, &child, env, projects);
     assert!(text.contains(TRUSTED_TEXT), "{text}");
 }
+
+#[tokio::test]
+async fn the_host_gives_claude_agent_the_configured_claude_code_prompt() {
+    use crate::agent::projection::{PromptProjection, PromptTurn};
+    use crate::provider::claude_agent::tests::fake_claude::{FakeClaude, says};
+    use crate::provider::trait_def::Provider;
+    use crate::provider::types::{CallPurpose, CallScope, ProviderEvent};
+    use futures::StreamExt;
+
+    let f = Fixture::new();
+    let (host, _) = f.host(&Config {
+        claude_code_prompt: false,
+        ..Config::default()
+    });
+    let provider = host.providers().get("claude-agent").await.unwrap();
+    let claude = FakeClaude::new();
+    claude.reply(says("hi"));
+    let scope = CallScope {
+        session_id: uuid::Uuid::new_v4(),
+        workspace_root: f.launch("work"),
+        env: claude.env(&[]),
+        purpose: CallPurpose::Conversation,
+    };
+    let projection = PromptProjection::new(
+        crate::prompt::SystemContext::from_prompt_body("Be Miso."),
+        vec![PromptTurn::User {
+            content: "hello".into(),
+        }],
+    );
+    let settings = CallSettings {
+        model: "claude-agent/opus".parse().unwrap(),
+        reasoning_effort: None,
+    };
+    let mut stream = provider.stream(&scope, &projection, &settings).await;
+    while let Some(event) = stream.next().await {
+        if matches!(event, ProviderEvent::Done { .. } | ProviderEvent::Error(_)) {
+            break;
+        }
+    }
+
+    // `false` replaces Claude Code's prompt; the default would append to it.
+    let request = &claude.starts()[0].handshake["request"];
+    assert!(request["appendSystemPrompt"].is_null(), "{request}");
+    assert!(
+        request["systemPrompt"][0]
+            .as_str()
+            .is_some_and(|prompt| prompt.starts_with("Be Miso.")),
+        "{request}"
+    );
+}

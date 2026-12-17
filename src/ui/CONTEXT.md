@@ -254,7 +254,7 @@ The Modal that lists the models of one Provider Profile, the current one for `/m
 _Avoid_: Config editor, provider discovery.
 
 **Provider Picker**:
-The Modal opened by `/provider` that lists each Provider Profile, marks the current one, and says whether it has a Credential. Choosing one with a Credential opens the Model Picker for it; choosing one without closes the picker and shows the error in the Activity Row. It only filters the Model Picker: no provider changes until a model is chosen.
+The Modal opened by `/provider` that lists each Provider Profile, marks the current one, and says whether it is ready (see Readiness in the Auth glossary). Choosing one opens the Model Picker for it, unless its Readiness is blocked, which closes the picker and shows the error in the Activity Row. It only filters the Model Picker: no provider changes until a model is chosen.
 _Avoid_: Config editor, credential manager.
 
 **Config Prompt**:

@@ -496,6 +496,25 @@ mod tests {
     }
 
     #[test]
+    fn claude_agent_provider_with_its_own_prefixed_model_is_not_doubled() {
+        let definition = AgentDefinition::parse(
+            "review",
+            "---\ndescription: d\nprovider: claude-agent\nmodel: claude-agent/opus\n---\nbody",
+        )
+        .unwrap();
+        let child = definition.resolve(
+            &CallSettings {
+                model: "openai/parent-model".parse().unwrap(),
+                reasoning_effort: None,
+            },
+            &PromptMode::new("code", "Code", "p").unwrap(),
+            &InstructionSet::default(),
+            &ToolRegistry::default(),
+        );
+        assert_eq!(child.call_settings.model.to_string(), "claude-agent/opus");
+    }
+
+    #[test]
     fn openrouter_model_named_openrouter_auto_is_kept_whole() {
         let definition = AgentDefinition::parse(
             "review",
