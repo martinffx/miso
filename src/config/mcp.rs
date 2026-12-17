@@ -30,9 +30,10 @@ pub struct McpConfig {
     pub problems: Vec<McpProblem>,
 }
 
-/// A label and a reason for something that belongs to no running server. The label is a server
-/// name or a table path, cut to a bounded length; neither field holds a configured value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A label and a reason for a fault that is not a server's own status. The label is a server
+/// name, a tool name or a table path, cut to a bounded length; neither field holds a configured
+/// value.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct McpProblem {
     pub label: String,
     pub reason: String,

@@ -4,7 +4,7 @@
 //! Servers connect in parallel, each within its own startup timeout. Their tools are then
 //! registered one at a time in the order of the definitions, so a tool's name never depends on
 //! which server answered first. The connections belong to the root's loop: `Connections` is held
-//! until the loop ends and kills every server when it drops, whether the loop ended, panicked or
+//! until the loop ends and closes every server when it drops, whether the loop ended, panicked or
 //! was aborted. A Subagent's registry copy holds only a weak handle, so it cannot keep a server
 //! alive past the root.
 
@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::tools::mcp::{McpCaller, ServerTools, adapt_tools};
-use crate::agent::types::{McpProblemEntry, McpServerState, McpState, McpStatus};
+use crate::agent::types::{McpServerState, McpState, McpStatus};
 use crate::config::{McpConfig, McpProblem};
 use crate::mcp::{CallFailure, CallResult, McpConnection};
 use crate::project::ClientEnv;
@@ -42,7 +42,7 @@ pub(super) async fn start(
     if config.servers.is_empty() && config.problems.is_empty() {
         return Connections::default();
     }
-    let mut problems: Vec<McpProblemEntry> = config.problems.iter().map(entry).collect();
+    let mut problems = config.problems.clone();
     // A server whose variables do not resolve fails with that reason and is never connected.
     let resolved: Vec<_> = config
         .servers
@@ -98,7 +98,7 @@ pub(super) async fn start(
         })
         .collect();
     let adapted = adapt_tools(&servers, permissions);
-    problems.extend(adapted.problems.iter().map(entry));
+    problems.extend(adapted.problems);
     for tool in adapted.tools {
         if let Err(error) = registry.register(Arc::new(tool)) {
             problems.push(not_registered(&error));
@@ -108,7 +108,7 @@ pub(super) async fn start(
     connections
 }
 
-fn state(config: &McpConfig, statuses: &[McpStatus], problems: &[McpProblemEntry]) -> McpState {
+fn state(config: &McpConfig, statuses: &[McpStatus], problems: &[McpProblem]) -> McpState {
     McpState {
         servers: config
             .servers
@@ -123,16 +123,9 @@ fn state(config: &McpConfig, statuses: &[McpStatus], problems: &[McpProblemEntry
     }
 }
 
-fn entry(problem: &McpProblem) -> McpProblemEntry {
-    McpProblemEntry {
-        label: problem.label.clone(),
-        reason: problem.reason.clone(),
-    }
-}
-
 /// A tool the registry refused. The library's text can quote the server's schema, so the reason is
 /// fixed and the label is the cleaned tool name.
-fn not_registered(error: &ToolRegistryError) -> McpProblemEntry {
+fn not_registered(error: &ToolRegistryError) -> McpProblem {
     let (label, reason) = match error {
         ToolRegistryError::InvalidSchema { tool, .. } => (
             tool,
@@ -143,7 +136,7 @@ fn not_registered(error: &ToolRegistryError) -> McpProblemEntry {
         }
     };
     tracing::warn!(tool = %label, "an MCP tool was dropped: {reason}");
-    McpProblemEntry {
+    McpProblem {
         label: label.clone(),
         reason: reason.to_owned(),
     }

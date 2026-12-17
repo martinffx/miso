@@ -1,13 +1,16 @@
-//! Starting a stdio server and keeping its stderr in `miso.log`.
+//! Starting a stdio server, ending it, and keeping its stderr in `miso.log`.
 
 use super::process_group::GroupGuard;
 use crate::agent::mcp_permissions::ServerName;
 use crate::project::ClientEnv;
 use process_wrap::tokio::{CommandWrap, KillOnDrop, ProcessGroup};
-use rmcp::transport::TokioChildProcess;
+use rmcp::service::{RoleClient, RxJsonRpcMessage, TxJsonRpcMessage};
+use rmcp::transport::{TokioChildProcess, Transport};
+use std::future::Future;
 use std::io;
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
@@ -16,12 +19,45 @@ use tokio::process::Command;
 const INHERITED_VARIABLES: [&str; 10] = [
     "HOME", "LOGNAME", "PATH", "SHELL", "USER", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ",
 ];
+/// How long closing waits for the server to leave by itself. `rmcp` ends the server's input, waits
+/// 3 s, sends SIGTERM to its group and waits again, which leaves 1 s before the kill.
+const CLOSE_GRACE: Duration = Duration::from_secs(4);
 /// Longest stderr line logged, in bytes; the rest of a longer line is dropped.
 const MAX_STDERR_LINE_BYTES: usize = 4096;
 
+/// A server's process and the guard of its process group, as one transport. Closing it gives the
+/// server its grace, then kills what is left of its group; dropping it unclosed kills the group.
+pub(super) struct ServerProcess {
+    // First, so a transport dropped unclosed has its group killed before its leader is reaped.
+    group: Option<GroupGuard>,
+    process: TokioChildProcess,
+}
+
+impl Transport<RoleClient> for ServerProcess {
+    type Error = io::Error;
+
+    fn send(
+        &mut self,
+        item: TxJsonRpcMessage<RoleClient>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
+        self.process.send(item)
+    }
+
+    fn receive(&mut self) -> impl Future<Output = Option<RxJsonRpcMessage<RoleClient>>> + Send {
+        self.process.receive()
+    }
+
+    async fn close(&mut self) -> Result<(), Self::Error> {
+        let closed = tokio::time::timeout(CLOSE_GRACE, self.process.close()).await;
+        // Kills what is left of the group: a helper that outlived its server, or a server that
+        // ignored its grace.
+        self.group = None;
+        closed.unwrap_or(Ok(()))
+    }
+}
+
 /// Starts the server in `workspace_root` and in its own process group. The child gets only the
 /// inherited variables of `env`, then `vars`, and `command` is looked up on the `PATH` of `env`.
-/// The guard kills the group when it is dropped, so the caller keeps it as long as the transport.
 /// Its stderr is logged under `name` until it ends.
 pub(super) fn spawn(
     name: &ServerName,
@@ -30,7 +66,7 @@ pub(super) fn spawn(
     vars: &[(String, String)],
     workspace_root: &Path,
     env: &ClientEnv,
-) -> io::Result<(TokioChildProcess, GroupGuard)> {
+) -> io::Result<ServerProcess> {
     let mut process = Command::new(command);
     process
         .args(args)
@@ -49,7 +85,7 @@ pub(super) fn spawn(
         .spawn()?;
     // The guard comes first, so every way out from here kills the group. If it is refused, the
     // transport is dropped and `rmcp` cleans up the leader too.
-    let guard = GroupGuard::new(
+    let group = GroupGuard::new(
         transport
             .id()
             .ok_or_else(|| io::Error::other("no process id"))?,
@@ -57,7 +93,10 @@ pub(super) fn spawn(
     if let Some(stderr) = stderr {
         tokio::spawn(log_stderr(name.clone(), stderr));
     }
-    Ok((transport, guard))
+    Ok(ServerProcess {
+        group: Some(group),
+        process: transport,
+    })
 }
 
 /// Logs each stderr line, cut to `MAX_STDERR_LINE_BYTES`, until the stream ends. It always reads,

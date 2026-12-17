@@ -211,9 +211,18 @@ impl Daemon {
 
     /// Stops it as a crash would: SIGTERM, which it does not drain for.
     pub fn terminate(&mut self) -> ExitStatus {
+        self.signal(libc::SIGTERM)
+    }
+
+    /// Stops it as Ctrl-C does on a foreground Daemon.
+    pub fn interrupt(&mut self) -> ExitStatus {
+        self.signal(libc::SIGINT)
+    }
+
+    fn signal(&mut self, signal: i32) -> ExitStatus {
         // SAFETY: `kill` takes a pid and a signal number and touches no memory.
-        let sent = unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
-        assert_eq!(sent, 0, "SIGTERM");
+        let sent = unsafe { libc::kill(self.child.id() as i32, signal) };
+        assert_eq!(sent, 0, "signal {signal}");
         self.wait_exit()
     }
 }
