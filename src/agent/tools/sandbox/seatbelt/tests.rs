@@ -336,3 +336,26 @@ fn a_trusted_profile_keeps_the_localhost_rules() {
 
     assert!(profile.contains(r#"(allow network-outbound (remote ip "localhost:*"))"#));
 }
+
+#[test]
+fn a_missing_mcp_json_is_denied_creation_rename_and_write() {
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None)
+        .with_protected_for_test(
+            ProtectedPaths::for_test(&["/r/.git"], &[]).with_absent_file_for_test("/r/.mcp.json"),
+        );
+
+    let profile = profile(&policy);
+
+    assert!(profile.contains(
+        r#"(deny file-write*
+  (regex #"^/r/\.git(/.*)?$") (regex #"^/r/\.mcp\.json(/.*)?$"))"#
+    ));
+}
+
+#[test]
+fn an_existing_mcp_json_is_denied_like_a_present_path() {
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None)
+        .with_protected_for_test(ProtectedPaths::for_test(&["/r/.mcp.json"], &[]));
+
+    assert!(profile(&policy).contains(r#"(regex #"^/r/\.mcp\.json(/.*)?$")"#));
+}

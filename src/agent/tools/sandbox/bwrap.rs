@@ -41,7 +41,7 @@ pub(crate) fn argv(
 
     // Protected Paths are read-only over the binds above. `-try`: one removed since the policy
     // was built must not abort every call. A missing one gets an empty read-only directory, so
-    // creating it fails.
+    // creating it fails; a missing file gets an empty read-only file, not a directory.
     let protected = policy.protected();
     for path in protected.present() {
         push(&["--ro-bind-try".as_ref(), path.as_os_str(), path.as_os_str()]);
@@ -55,6 +55,9 @@ pub(crate) fn argv(
             "--remount-ro".as_ref(),
             path.as_os_str(),
         ]);
+    }
+    for path in protected.absent_files() {
+        push(&["--ro-bind".as_ref(), "/dev/null".as_ref(), path.as_os_str()]);
     }
 
     // Masks come after every bind so they win.
