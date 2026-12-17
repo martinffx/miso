@@ -307,7 +307,7 @@ async fn a_call_claude_gave_up_on_makes_its_answer_an_error() {
 }
 
 #[tokio::test]
-async fn a_call_that_comes_again_after_a_cancellation_is_live_again() {
+async fn a_call_that_comes_again_after_a_cancellation_stays_cancelled() {
     let fake = fake();
     let mut process = fake.start().await.expect("start");
     let cancel = json!({"type": "control_cancel_request", "request_id": "R4"});
@@ -316,18 +316,17 @@ async fn a_call_that_comes_again_after_a_cancellation_is_live_again() {
     script(&fake, "d", &[call("R7", 5, "lookup", "toolu_1")]);
     emit(&mut process, "c").await;
     emit(&mut process, "x").await;
+    emit(&mut process, "d").await;
+    // The answer is refused, not held for a call nobody waits on: the caller replaces the process.
     assert!(matches!(
-        process.answer_tool("toolu_1", "out"),
+        process.answer_tool("toolu_1", "again"),
         Err(Error::CallCancelled(_))
     ));
-    emit(&mut process, "d").await;
-    process.answer_tool("toolu_1", "again").expect("answer");
-    replied(&mut process, "R7").await;
-    assert_eq!(text_of(reply(&stdin(&fake), "R7")), "again");
+    assert!(stdin(&fake).iter().all(|l| l["type"] != "control_response"));
 }
 
 #[tokio::test]
-async fn a_second_call_for_a_held_id_refuses_the_first() {
+async fn a_second_call_for_a_held_id_takes_over_and_the_first_is_not_answered() {
     let fake = fake();
     let mut process = fake.start().await.expect("start");
     script(
@@ -340,10 +339,13 @@ async fn a_second_call_for_a_held_id_refuses_the_first() {
     );
     emit(&mut process, "c").await;
     process.answer_tool("toolu_1", "out").expect("answer");
-    replied_all(&mut process, &["R4", "R5"]).await;
+    replied(&mut process, "R5").await;
     let lines = stdin(&fake);
-    let first = &reply(&lines, "R4")["response"]["response"]["mcp_response"];
-    assert_eq!(first["id"], 2);
-    assert!(first.get("result").is_none() && first["error"]["code"].is_i64());
     assert_eq!(text_of(reply(&lines, "R5")), "out");
+    assert!(lines.iter().all(|l| l["response"]["request_id"] != "R4"));
+}
+
+#[test]
+fn tool_names_are_prefixed_with_their_server() {
+    assert_eq!(claude_agent::tool_prefix("miso"), "mcp__miso__");
 }

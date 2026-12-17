@@ -58,9 +58,10 @@ impl Message {
                 let raw = RawAssistant::deserialize(value).map_err(shape)?;
                 Ok(Self::Assistant { error: raw.error })
             }
-            "result" => TurnResult::deserialize(value)
-                .map(Self::Result)
-                .map_err(shape),
+            "result" => {
+                let raw = RawResult::deserialize(value).map_err(shape)?;
+                Ok(Self::Result(raw.into()))
+            }
             "control_request" => {
                 let raw = RawControlRequest::deserialize(value).map_err(shape)?;
                 let body = ControlBody::from_request(raw.request).map_err(shape)?;
@@ -100,17 +101,14 @@ pub struct Unknown {
 /// Whether `claude` can make model calls, from the account in the `initialize` reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Login {
-    /// A Claude plan login.
-    Plan,
+    /// A plan login, or an API key in the environment.
+    LoggedIn,
     LoggedOut,
-    /// No login, but an API key in the environment.
-    ApiKey,
 }
 
 /// The `initialize` reply. It holds no account detail beyond [`Login`]: the email is dropped.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Initialized {
-    pub request_id: String,
     pub login: Login,
     pub version: Option<String>,
 }
@@ -126,7 +124,7 @@ pub enum ControlBody {
     /// A JSON-RPC message for an in-process MCP server, to be answered with the same request id.
     McpMessage { server_name: String, message: Value },
     /// Any other subtype: answer it with an error.
-    Other { subtype: String },
+    Other,
 }
 
 /// A reply to one of the caller's control requests (other than `initialize`).
@@ -146,15 +144,13 @@ pub struct Usage {
     pub output_tokens: u64,
 }
 
-/// The end of a turn. An API failure is `is_error` with the message in `result`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+/// The end of a turn. A failure is `is_error`, with its message in `result`.
+#[derive(Debug, Clone, PartialEq)]
 pub struct TurnResult {
     pub is_error: bool,
-    #[serde(default)]
     pub api_error_status: Option<u16>,
-    #[serde(default)]
-    pub stop_reason: Option<String>,
-    #[serde(default)]
+    /// The `result` text, or when that is empty the `errors` of Claude Code's own failures
+    /// (such as a settings error), one per line.
     pub result: Option<String>,
 }
 
@@ -281,6 +277,31 @@ impl From<RawEvent> for StreamEvent {
 }
 
 #[derive(Deserialize)]
+struct RawResult {
+    is_error: bool,
+    #[serde(default)]
+    api_error_status: Option<u16>,
+    #[serde(default)]
+    result: Option<String>,
+    #[serde(default)]
+    errors: Option<Vec<String>>,
+}
+
+impl From<RawResult> for TurnResult {
+    fn from(raw: RawResult) -> Self {
+        let result = raw
+            .result
+            .filter(|text| !text.is_empty())
+            .or_else(|| raw.errors.map(|errors| errors.join("\n")));
+        Self {
+            is_error: raw.is_error,
+            api_error_status: raw.api_error_status,
+            result,
+        }
+    }
+}
+
+#[derive(Deserialize)]
 struct RawAssistant {
     #[serde(default)]
     error: Option<String>,
@@ -305,11 +326,7 @@ struct RawMcp {
 
 impl ControlBody {
     fn from_request(request: Value) -> Result<Self, serde_json::Error> {
-        let subtype = request
-            .get("subtype")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if subtype == "mcp_message" {
+        if request.get("subtype").and_then(Value::as_str) == Some("mcp_message") {
             let RawMcp {
                 server_name,
                 message,
@@ -319,9 +336,7 @@ impl ControlBody {
                 message,
             });
         }
-        Ok(Self::Other {
-            subtype: subtype.to_owned(),
-        })
+        Ok(Self::Other)
     }
 }
 
@@ -357,7 +372,6 @@ impl RawOutcome {
                 Some(body) if body.get("account").is_some() => {
                     let init = RawInitialize::deserialize(body)?;
                     Ok(Message::Initialized(Initialized {
-                        request_id,
                         login: init.account.into(),
                         version: init.claude_code_version,
                     }))
@@ -391,8 +405,10 @@ impl From<RawAccount> for Login {
     fn from(account: RawAccount) -> Self {
         match (account.token_source.as_deref(), account.api_key_source) {
             (Some("none"), None) => Self::LoggedOut,
-            (Some("none"), Some(_)) => Self::ApiKey,
-            _ => Self::Plan,
+            _ => Self::LoggedIn,
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

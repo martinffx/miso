@@ -27,6 +27,8 @@ case "$FAKE_MODE" in
   noisy_exit) echo "STDERR-SECRET-TEXT" >&2; exit 3 ;;
   noisy_after) reply "$PLAN" 2.1.350; echo "STDERR-SECRET-TEXT" >&2; exit 4 ;;
   exit) exit 3 ;;
+  rejected) printf '{"type":"control_response","response":{"subtype":"error","request_id":"init-1","error":"Invalid settings"}}\n' ;;
+  broken_config) printf '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["Invalid settings"]}\n'; exit 1 ;;
   unknown_flag) echo "error: unknown option '--thinking-display'" >&2; exit 1 ;;
   old) reply "$PLAN" 2.1.100 ;;
   no_version) printf '{"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{"account":%s}}}\n' "$PLAN" ;;
@@ -99,7 +101,6 @@ impl Fake {
         .map(|(k, v)| (OsString::from(k), OsString::from(v)))
         .into();
         let options = StartOptions {
-            executable: "claude".into(),
             env,
             directory: records.path().to_path_buf(),
             model: "haiku".into(),

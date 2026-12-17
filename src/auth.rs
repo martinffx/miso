@@ -461,7 +461,7 @@ where
 {
     if kind == ProviderKind::ClaudeAgent {
         let path = get_env("PATH").map(|path| vec![("PATH".into(), path.into())]);
-        return match claude_agent::find_executable("claude", &path.unwrap_or_default()) {
+        return match claude_agent::find_claude(&path.unwrap_or_default()) {
             Some(_) => CredentialStatus::Available,
             None => CredentialStatus::Missing {
                 hint: "`claude` not found on the Daemon's PATH; install Claude Code".into(),

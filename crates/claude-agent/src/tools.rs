@@ -17,6 +17,11 @@ const DEFAULT_PROTOCOL: &str = "2025-11-25";
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
+/// What Claude Code puts before the names of the tools of the MCP server `server`.
+pub fn tool_prefix(server: &str) -> String {
+    format!("mcp__{server}__")
+}
+
 /// A tool offered to Claude Code. Its name is shown as `mcp__<server>__<name>`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolDef {
@@ -67,7 +72,7 @@ impl Tools {
                 message,
             } if server_name == self.server => self.mcp(id, &message),
             ControlBody::McpMessage { .. } => self.refuse(id, "unknown server"),
-            ControlBody::Other { .. } => self.refuse(id, "unsupported"),
+            ControlBody::Other => self.refuse(id, "unsupported"),
         }
     }
 
@@ -137,8 +142,6 @@ impl Tools {
             return;
         }
         let mut state = self.state();
-        // A call that comes again after a cancellation is live again.
-        state.cancelled.remove(tool_use_id);
         match state.answers.remove(tool_use_id) {
             Some(output) => {
                 let _ = self.send(request_id, rpc_id, Ok(output_of(&output)));
@@ -148,14 +151,8 @@ impl Tools {
                     request_id: request_id.to_owned(),
                     rpc_id: rpc_id.clone(),
                 };
-                // The same id again: the old request would never be answered.
-                if let Some(old) = state.held.insert(tool_use_id.to_owned(), held) {
-                    let _ = self.send(
-                        &old.request_id,
-                        &old.rpc_id,
-                        Err((INVALID_PARAMS, "superseded")),
-                    );
-                }
+                // The same id again: the newest request is the one answered.
+                state.held.insert(tool_use_id.to_owned(), held);
             }
         }
     }
