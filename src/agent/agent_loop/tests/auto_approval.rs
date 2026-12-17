@@ -868,12 +868,13 @@ fn host_start_root_initializes_auto_approval_and_writes_no_log_for_empty_session
         let host = Host::new(HostInputs {
             config: &Config::default(),
             prompt_modes: PromptModeRegistry::built_in(),
-            auth_path: auth,
+            auth_path: auth.clone(),
             config_state: cfg_state,
-            providers: crate::provider::factory::ProviderPool::seeded(
+            providers: crate::provider::factory::ProviderPool::new(
                 &Config::default().model.provider().to_string(),
                 provider.clone(),
-                "unused".into(),
+                auth,
+                &Config::default(),
             ),
             models: crate::model_catalog::ModelCatalog::empty(),
         });

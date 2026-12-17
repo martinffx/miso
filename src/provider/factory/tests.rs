@@ -705,7 +705,6 @@ async fn an_unavailable_provider_fails_its_one_call_with_the_reason() {
     );
 }
 
-
 #[tokio::test]
 async fn a_stored_login_that_cannot_be_used_is_unavailable_with_the_fix() {
     let dir = tempfile::tempdir().unwrap();

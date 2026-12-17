@@ -88,13 +88,14 @@ pub(crate) struct Host {
 impl Host {
     pub(crate) fn new(inputs: HostInputs<'_>) -> Self {
         let HostInputs {
-            config: _,
+            config,
             prompt_modes,
             auth_path,
             config_state,
             providers,
             models,
         } = inputs;
+        let _ = config;
         Self {
             providers,
             prompt_modes: Arc::new(RwLock::new(prompt_modes)),

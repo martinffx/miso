@@ -63,7 +63,10 @@ impl ProviderPool {
         // `set` cannot fail on a freshly constructed cell.
         let _ = cell.set(root);
         Self {
-            providers: Arc::new(Mutex::new(HashMap::from([(provider.to_string(), Arc::new(cell))]))),
+            providers: Arc::new(Mutex::new(HashMap::from([(
+                provider.to_string(),
+                Arc::new(cell),
+            )]))),
             auth_path,
             config: Arc::new(config.clone()),
         }
