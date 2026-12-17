@@ -27,8 +27,9 @@ use crate::agent::tools::sandbox::probe;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{
-    Config, ConfigState, DirectoryTrust, LoadedConfig, McpConfig, ModelNames, ProviderId,
-    SandboxMode, ToolLimits, TrustStanding, home_of,
+    Config, ConfigState, DirectoryTrust, LoadedConfig, McpConfig, ModelNames,
+    ProjectServersSummary, ProviderId, SandboxMode, ToolLimits, TrustStanding, home_of,
+    load_project_servers,
 };
 use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;
@@ -295,12 +296,14 @@ impl Host {
         let root_path = workspace_root
             .canonicalize()
             .unwrap_or_else(|_| workspace_root.to_path_buf());
-        let trust = TrustStanding::of(
+        let standing = TrustStanding::of(
             &root_path,
             home_of(&context.env).as_deref(),
             &saved.projects,
-        )
-        .effective();
+        );
+        let trust = standing.effective();
+        let project_servers =
+            load_project_servers(&root_path, &standing, &saved.project_servers, &self.mcp);
         let shell_sandbox = Arc::new(probe::shell_sandbox(
             saved.sandbox_mode,
             context.origin.workspace_root(),
@@ -326,7 +329,8 @@ impl Host {
             max_children: saved.max_concurrent_agents.get(),
             config,
             models: self.models.clone(),
-            mcp: self.mcp.clone(),
+            mcp: project_servers.mcp,
+            project_servers_summary: project_servers.summary,
             close: None,
         })
     }
@@ -357,6 +361,8 @@ pub(crate) struct Root {
     models: ModelCatalog,
     /// The MCP servers to start before the loop does.
     mcp: McpConfig,
+    /// What the user is to be asked about the root's `.mcp.json`, when the question applies.
+    pub(crate) project_servers_summary: Option<ProjectServersSummary>,
     /// How the root's loop closes itself; the daemon's registry sets it; a root spawned
     /// outside the registry (host tests) has none.
     pub(crate) close: Option<RootClose>,
@@ -395,6 +401,12 @@ impl Root {
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
     ) -> JoinHandle<Result<(), AgentError>> {
         let registry = self.tool_registry();
+        if let Some(summary) = &self.project_servers_summary {
+            tracing::info!(
+                servers = summary.servers.len(),
+                "a `.mcp.json` waits for the user's answer, so none of its servers start"
+            );
+        }
         tokio::spawn(async move {
             let mut registry = registry?;
             let live_session = &mut self.live_session;

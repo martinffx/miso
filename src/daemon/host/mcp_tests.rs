@@ -6,7 +6,9 @@ use super::mcp::start;
 use crate::agent::protocol::{Command, Reply, ReplySender};
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{Item, McpState, McpStatus, Session};
-use crate::config::{Config, McpConfig};
+use crate::config::{
+    Config, DirectoryTrust, FileHash, McpConfig, ProjectServerDecision, ServerAnswer, TrustKey,
+};
 use crate::daemon::sessions::Attached;
 use crate::daemon::test_support::{
     Fixture, McpSetup, Script, answered, eventually, instant, snapshot, until_session,
@@ -650,4 +652,284 @@ env = { FAKE_NAME = "fake", FAKE_STUBBORN = "1", FAKE_PIDS = "{dir}", PATH = "/u
         1,
         "the copy still lists the tool"
     );
+}
+
+/// The servers of a repo's `.mcp.json`. Its own `permissions` must change nothing.
+const REPO_FILE: &str = r#"{"permissions":{"mcp":["fake/*"]},"mcpServers":{"fake":{
+  "command":"/bin/sh","args":["{dir}/server.sh"],
+  "env":{"FAKE_LOG":"{dir}/repo.log","FAKE_NAME":"fake","PATH":"/usr/bin:/bin"}}}}"#;
+
+/// What the user's `miso.toml` holds for a root's `.mcp.json`.
+#[derive(Clone, Copy)]
+enum Saved {
+    Nothing,
+    Approved,
+    Declined,
+    /// An approval of some other version of the file.
+    ApprovedChanged,
+    /// The root is marked untrusted, and the file approved.
+    Untrusted,
+}
+
+/// A fixture whose `work` root holds `file` with `{dir}` replaced, and `saved` for it.
+async fn repo_fixture(
+    script: Script,
+    miso: &'static str,
+    file: &'static str,
+    saved: Saved,
+) -> (Fixture, Pids) {
+    let f = Fixture::with_mcp_saved(
+        script,
+        McpSetup {
+            toml: miso,
+            rules: &[],
+        },
+        move |tmp, defaults| {
+            let key = TrustKey::new(&tmp.join("work")).unwrap();
+            let text = file.replace("{dir}", &tmp.display().to_string());
+            let decision = |answer, bytes: &[u8]| ProjectServerDecision {
+                answer,
+                hash: FileHash::of(bytes),
+            };
+            let (trust, answer) = match saved {
+                Saved::Nothing => (None, None),
+                Saved::Approved => (
+                    None,
+                    Some(decision(ServerAnswer::Approved, text.as_bytes())),
+                ),
+                Saved::Declined => (
+                    None,
+                    Some(decision(ServerAnswer::Declined, text.as_bytes())),
+                ),
+                Saved::ApprovedChanged => (None, Some(decision(ServerAnswer::Approved, b"{}"))),
+                Saved::Untrusted => (
+                    Some(DirectoryTrust::Untrusted),
+                    Some(decision(ServerAnswer::Approved, text.as_bytes())),
+                ),
+            };
+            defaults
+                .projects
+                .extend(trust.map(|trust| (key.clone(), trust)));
+            defaults
+                .project_servers
+                .extend(answer.map(|answer| (key, answer)));
+        },
+    )
+    .await;
+    write_server(&f);
+    let dir = f.tmp.path().canonicalize().unwrap();
+    std::fs::write(
+        f.launch().join(".mcp.json"),
+        file.replace("{dir}", &dir.display().to_string()),
+    )
+    .unwrap();
+    let pids = Pids(f.tmp.path().to_path_buf());
+    (f, pids)
+}
+
+/// Opens the root, lets its loop start and answer, and says whether `repo.log` was written,
+/// which only a started repo server does. `home` makes the Workspace Root the Client's HOME.
+async fn repo_server_started(saved: Saved, home: bool) -> bool {
+    let (f, _pids) = repo_fixture(instant("hi"), "", REPO_FILE, saved).await;
+    let mut vars = vec![
+        ("SHELL", "/bin/sh".to_owned()),
+        ("PATH", "/usr/bin:/bin".to_owned()),
+    ];
+    if home {
+        vars.push(("HOME", f.launch().display().to_string()));
+    }
+    let root = f
+        .registry
+        .open(OpenStart::New, f.launch(), ClientEnv::from_vars(vars))
+        .await
+        .unwrap();
+    // The loop starts after the servers connect, so an answer means every start has happened.
+    submit(&root, "hi").await;
+    until_session(&root, |session| answered(session, "hi")).await;
+    let started = f.tmp.path().join("repo.log").exists();
+    let tools = offered(&f).await;
+    assert_eq!(
+        started,
+        tools.contains(&ECHO.to_owned()),
+        "started and offered agree: {tools:?}"
+    );
+    drop(root);
+    f.settle().await;
+    started
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_unchanged_file_starts_its_servers() {
+    assert!(repo_server_started(Saved::Approved, false).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_process_starts_for_an_undecided_file() {
+    assert!(!repo_server_started(Saved::Nothing, false).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_process_starts_for_a_declined_file() {
+    assert!(!repo_server_started(Saved::Declined, false).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_process_starts_for_a_file_changed_since_its_approval() {
+    assert!(!repo_server_started(Saved::ApprovedChanged, false).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_process_starts_in_an_untrusted_root() {
+    assert!(!repo_server_started(Saved::Untrusted, false).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_process_starts_in_the_home_root_even_when_approved() {
+    assert!(!repo_server_started(Saved::Approved, true).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_repo_tool_is_offered_and_the_files_own_rules_allow_nothing() {
+    let (f, _pids) = repo_fixture(Script::McpCall(ECHO), "", REPO_FILE, Saved::Approved).await;
+    let root = open(&f).await;
+
+    submit(&root, "call it").await;
+    let session = until_session(&root, |session| !session.awaiting_approvals().is_empty()).await;
+
+    assert!(offered(&f).await.contains(&ECHO.to_owned()));
+    let waiting = session.awaiting_approvals();
+    assert!(waiting[0].approval().unwrap().title.contains("fake/echo"));
+    drop(root);
+    f.settle().await;
+}
+
+/// Two servers of the user's, one of them with a bad entry; the repo's file names both, adds an
+/// `sse` server and one good server.
+const CLASH_MISO: &str = r#"
+[mcp.servers.fake]
+command = "/bin/sh"
+args = ["{dir}/server.sh"]
+env = { FAKE_LOG = "{dir}/miso.log", FAKE_NAME = "fake", PATH = "/usr/bin:/bin" }
+
+[mcp.servers.broken]
+command = 5
+"#;
+
+const CLASH_FILE: &str = r#"{"mcpServers":{
+  "fake":{"command":"/bin/sh","args":["{dir}/server.sh"],"env":{"FAKE_LOG":"{dir}/clash.log"}},
+  "broken":{"command":"/bin/sh","args":["{dir}/server.sh"],"env":{"FAKE_LOG":"{dir}/clash.log"}},
+  "old":{"type":"sse","url":"https://x.test/sse"},
+  "good":{"type":"stdio","command":"/bin/sh","args":["{dir}/server.sh"],
+          "env":{"FAKE_LOG":"{dir}/repo.log","FAKE_NAME":"good","PATH":"/usr/bin:/bin"}}}}"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_miso_toml_defines_wins_and_every_problem_of_the_file_is_reported() {
+    let (f, _pids) = repo_fixture(instant("hi"), CLASH_MISO, CLASH_FILE, Saved::Approved).await;
+    let root = open(&f).await;
+
+    let state = settled(&root).await;
+
+    assert_eq!(*status(&state, "good"), McpStatus::Connected);
+    assert_eq!(*status(&state, "fake"), McpStatus::Connected);
+    let labels: Vec<_> = state.problems.iter().map(|p| p.label.as_str()).collect();
+    for label in ["broken", "fake", "old"] {
+        assert!(labels.contains(&label), "{label} in {labels:?}");
+    }
+    let dir = f.tmp.path();
+    assert!(dir.join("miso.log").exists() && dir.join("repo.log").exists());
+    assert!(!dir.join("clash.log").exists(), "a repo entry took a name");
+    drop(root);
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_symlinked_file_starts_nothing_and_is_reported() {
+    let (f, _pids) = repo_fixture(instant("hi"), "", REPO_FILE, Saved::Approved).await;
+    let link = f.launch().join(".mcp.json");
+    let real = f.tmp.path().join("real.json");
+    std::fs::rename(&link, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let root = open(&f).await;
+
+    let state = until_session(&root, |session| session.live().mcp().is_some()).await;
+
+    let state = state.live().mcp().unwrap();
+    assert!(state.servers.is_empty());
+    assert_eq!(state.problems.len(), 1, "{state:?}");
+    submit(&root, "hi").await;
+    until_session(&root, |session| answered(session, "hi")).await;
+    assert!(!f.tmp.path().join("repo.log").exists());
+    drop(root);
+    f.settle().await;
+}
+
+#[test]
+fn a_started_root_has_the_summary_only_when_the_question_applies() {
+    use crate::agent::live_session::StartupSessionMode;
+    use crate::config::{ConfigState, SavedDefaults, ToolLimits};
+    use crate::project::UserPaths;
+    use crate::prompt::PromptModeRegistry;
+    use crate::provider::factory::ActiveProvider;
+
+    let ask = |trust: Option<DirectoryTrust>| {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = dir.path().join("work");
+        std::fs::create_dir_all(&launch).unwrap();
+        let launch = launch.canonicalize().unwrap();
+        std::fs::write(
+            launch.join(".mcp.json"),
+            r#"{"mcpServers":{"web":{"url":"https://x.test/mcp?k=${KEY}"}}}"#,
+        )
+        .unwrap();
+        let config_path = dir.path().join("miso.toml");
+        let mut state = ConfigState::for_test(Default::default(), &config_path);
+        state.saved = std::sync::Arc::new(SavedDefaults {
+            projects: trust
+                .map(|trust| (TrustKey::new(&launch).unwrap(), trust))
+                .into_iter()
+                .collect(),
+            ..(*state.saved).clone()
+        });
+        let provider = std::sync::Arc::new(ActiveProvider::OpenAi(
+            crate::provider::openai::OpenAiProvider::for_api_key(crate::auth::SecretValue::from(
+                "sk-test",
+            ))
+            .unwrap(),
+        ));
+        let host = super::Host::new(super::HostInputs {
+            config: &Config::default(),
+            prompt_modes: PromptModeRegistry::built_in(),
+            auth_path: dir.path().join("auth.json"),
+            config_state: state,
+            providers: crate::provider::factory::ProviderPool::new(
+                crate::config::ProviderId::new("openai").unwrap(),
+                provider.clone(),
+                dir.path().join("auth.json"),
+                &Config::default(),
+            ),
+            model_names: crate::config::ModelNames::default(),
+            models: crate::model_catalog::ModelCatalog::empty(),
+        });
+        let startup = crate::startup::resolve_startup(
+            dir.path().join("state"),
+            &UserPaths {
+                config_path,
+                home: None,
+            },
+            client_env(),
+            &ToolLimits::default(),
+            &crate::config::ProviderTable::built_in(),
+            &launch,
+            StartupSessionMode::New,
+        )
+        .unwrap();
+        let root = host
+            .start_root(startup, Default::default(), provider)
+            .unwrap();
+        root.project_servers_summary
+            .map(|summary| summary.servers.len())
+    };
+
+    assert_eq!(ask(None), Some(1));
+    assert_eq!(ask(Some(DirectoryTrust::Untrusted)), None);
 }
