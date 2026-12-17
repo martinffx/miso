@@ -23,12 +23,14 @@ const FOREVER: Duration = Duration::from_secs(60);
 
 /// Answers like a small MCP server with sessions. A `tools/call` for `unauthorized`, `expired`,
 /// `busy` and `slow` plays a server that stops accepting the client, forgets its session, answers
-/// 503 and never answers.
+/// 503 and never answers. `streamed` answers as an event stream.
 struct FakeMcp {
     /// The standalone GET stream answers `200` and ends at once instead of `405`.
     stream_ends: bool,
     /// The session DELETE hangs.
     slow_delete: bool,
+    /// `initialize` answers with the version the client asked for.
+    echoes_version: bool,
 }
 
 impl FakeMcp {
@@ -36,6 +38,7 @@ impl FakeMcp {
         Self {
             stream_ends: false,
             slow_delete: false,
+            echoes_version: false,
         }
     }
 }
@@ -53,12 +56,12 @@ impl Respond for FakeMcp {
             "GET" => ResponseTemplate::new(405),
             "DELETE" if self.slow_delete => ResponseTemplate::new(200).set_delay(FOREVER),
             "DELETE" => ResponseTemplate::new(200),
-            _ => post(request),
+            _ => post(self, request),
         }
     }
 }
 
-fn post(request: &Request) -> ResponseTemplate {
+fn post(fake: &FakeMcp, request: &Request) -> ResponseTemplate {
     let body: Value = request.body_json().unwrap();
     let id = &body["id"];
     match body["method"].as_str().unwrap_or_default() {
@@ -66,7 +69,11 @@ fn post(request: &Request) -> ResponseTemplate {
             id,
             json!({
                 // The last version that has sessions, and so the standalone GET stream.
-                "protocolVersion": "2025-06-18",
+                "protocolVersion": if fake.echoes_version {
+                    body["params"]["protocolVersion"].clone()
+                } else {
+                    json!("2025-06-18")
+                },
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "fake", "version": "1"},
             }),
@@ -93,6 +100,15 @@ fn post(request: &Request) -> ResponseTemplate {
             "busy" => ResponseTemplate::new(503),
             "moved" => ResponseTemplate::new(302).insert_header("location", "http://127.0.0.1:1/"),
             "slow" => answer(id, json!({"content": []})).set_delay(FOREVER),
+            "streamed" => {
+                let result = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {"content": [{"type": "text", "text": "from a stream"}]},
+                });
+                ResponseTemplate::new(200)
+                    .set_body_raw(format!("data: {result}\n\n"), "text/event-stream")
+            }
             "reject" => ResponseTemplate::new(200).set_body_json(
                 json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "no"}}),
             ),
@@ -188,6 +204,44 @@ async fn it_lists_tools_and_calls_one() {
     assert_eq!(connection.tools()[0].name, "alpha");
     let result = call(&connection, "alpha").await.unwrap();
     assert_eq!(result.content, [McpContent::Text("hello".into())]);
+}
+
+#[tokio::test]
+async fn a_call_answered_as_an_event_stream_returns_its_result() {
+    let server = serving(FakeMcp::new()).await;
+    let connection = connect(&server.uri(), &[]).await;
+
+    let result = call(&connection, "streamed").await.unwrap();
+
+    assert_eq!(result.content, [McpContent::Text("from a stream".into())]);
+}
+
+#[tokio::test]
+async fn a_server_that_echoes_the_requested_version_keeps_its_session() {
+    let server = serving(FakeMcp {
+        echoes_version: true,
+        ..FakeMcp::new()
+    })
+    .await;
+    let connection = connect(&server.uri(), &[]).await;
+    call(&connection, "alpha").await.unwrap();
+
+    let requests = server.received_requests().await.unwrap();
+
+    let posts: Vec<_> = requests
+        .iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .collect();
+    assert!(posts.len() >= 4, "{} POSTs", posts.len());
+    for request in &posts[1..] {
+        let session = request.headers.get("mcp-session-id");
+        assert_eq!(
+            session.map(|value| value.to_str().unwrap()),
+            Some("session-1"),
+            "{}",
+            String::from_utf8_lossy(&request.body)
+        );
+    }
 }
 
 #[tokio::test]

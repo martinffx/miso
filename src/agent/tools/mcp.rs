@@ -236,9 +236,10 @@ fn offered_schema(listed: &ListedTool) -> Result<Value, String> {
     Ok(schema)
 }
 
-/// Gives every array schema without `items` an empty one, which some Providers require. It looks
-/// only where a schema can be, never into a default, a constant, an enum or an example. Its depth
-/// is that of the parsed JSON.
+/// Gives an array schema without `items` an empty one, which some Providers require. It visits the
+/// common keywords only, not `if`, `then`, `else` or `contains`. It looks only where a schema can
+/// be, never into a default, a constant, an enum or an example. Its depth is that of the parsed
+/// JSON.
 fn fill_items(schema: &mut Value) {
     let Value::Object(map) = schema else {
         return;
@@ -390,7 +391,7 @@ impl McpTool {
             CallFailure::Unavailable => ToolError::failure(
                 "mcp_unavailable",
                 format!(
-                    "the connection to the MCP server `{}` is gone; start a new Session to connect again",
+                    "the MCP server `{}` gave no usable answer, and the call may still have run; if its next call fails too, start a new Session to connect again",
                     self.server
                 ),
             ),
@@ -410,15 +411,7 @@ fn tool_output(result: &CallResult) -> ToolOutput {
         .iter()
         .any(|block| matches!(block, McpContent::Text(_)));
     if !has_text && let Some(structured) = &result.structured {
-        let mut text = structured.to_string();
-        // A result too large to keep whole becomes cut text, so the cut is on a boundary.
-        if text.len() > MAX_RESULT_BYTES {
-            return ToolOutput::from(cut_with_note(&mut text));
-        }
-        return ToolOutput {
-            data: Some(Box::new(structured.clone())),
-            ..ToolOutput::default()
-        };
+        return ToolOutput::from(cut_with_note(structured.to_string()));
     }
     let mut text = result
         .content
@@ -429,16 +422,16 @@ fn tool_output(result: &CallResult) -> ToolOutput {
     if text.is_empty() {
         text = "(the tool returned no content)".into();
     }
-    ToolOutput::from(cut_with_note(&mut text))
+    ToolOutput::from(cut_with_note(text))
 }
 
-fn cut_with_note(text: &mut String) -> String {
+fn cut_with_note(mut text: String) -> String {
     if text.len() <= MAX_RESULT_BYTES {
-        return std::mem::take(text);
+        return text;
     }
     text.truncate(text.floor_char_boundary(MAX_RESULT_BYTES));
     text.push_str("\n[output cut at 100 KiB]");
-    std::mem::take(text)
+    text
 }
 
 fn block_text(block: &McpContent) -> String {

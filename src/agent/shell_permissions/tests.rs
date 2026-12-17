@@ -555,7 +555,10 @@ fn with_added_dedupes_and_is_bounded() {
     let added = ShellRules::default()
         .with_added(&[rule("make *"), rule("make  *"), rule("just *")])
         .expect("within bounds");
-    assert_eq!(texts(&Vec::from(added.clone())), ["make *", "just *"]);
+    assert_eq!(
+        texts(&added.iter().cloned().collect::<Vec<_>>()),
+        ["make *", "just *"]
+    );
     assert_eq!(added.with_added(&[rule("make *")]).as_ref(), Ok(&added));
 
     let full = ShellRules::try_from(

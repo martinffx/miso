@@ -47,6 +47,7 @@ with it, then the rest.
 | `/clear` | Start a fresh Session |
 | `/quit` | Exit Miso |
 | `/exit` | Exit Miso and stop the daemon (daemon build; `/quit` alias otherwise) |
+| `/restart` | Restart the daemon on this build (daemon build only) |
 | `/model` | Choose the active model for this run |
 | `/provider` | Choose the active provider, then a model for it |
 | `/theme` | Choose the theme for this run |
@@ -922,9 +923,10 @@ Frontmatter keys are exactly `name`, `color`, `description`, `provider`, `model`
   - The legacy `provider` key plus a bare `model` also pins that provider;
     overriding `provider` requires `model`.
   - `tools` is a YAML list of Miso tool names from the [Tools](#tools) table:
-    `read`, `write`, `edit`, `shell`, `skill`, `todo`, `question`. It can only narrow
-    the root's permissions, and a child is never offered `subagent`, so naming it, or
-    the earlier `spawn_agent` and `stop_agent`, changes nothing.
+    `read`, `write`, `edit`, `shell`, `skill`, `todo`, `question`. MCP tools are listed by their
+    `mcp__<server>__<tool>` names; a list that names none leaves them all out. It can only narrow
+    the root's permissions, and a child is never offered `subagent`, so naming it, or the earlier
+    `spawn_agent` and `stop_agent`, changes nothing.
 - The body replaces the Mode Prompt but keeps loaded `AGENTS.md` and Plan Mode
   restrictions. Later changes to the root's settings do not affect a running child.
 
@@ -1135,7 +1137,7 @@ a container or VM.
 MCP calls are not shell calls: with Yolo Mode on they run without a prompt and are never refused.
 
 Delegated agents follow the root Session's setting, so toggling it applies to their next
-shell call. Only you can change it; no tool or agent can. It is saved with the Session, and
+shell or MCP call. Only you can change it; no tool or agent can. It is saved with the Session, and
 `--continue` or `--resume` restores it. `/clear` starts a new Session with Yolo Mode off.
 The `question` tool still pauses a run until you answer. A Session log that records Yolo Mode
 cannot be read by a Miso build that predates it. See [ADR-0017](adr/0017-yolo-mode.md).
@@ -1198,7 +1200,8 @@ another host.
 environment of the Miso you launched. `${VAR:-default}` uses `default` when the variable is unset
 or empty. A variable that is unset, with no default, fails that server and the message names the
 variable. A `${` inside a default, as in `${A:-${B}}`, is refused, and so is a `${` with no closing
-`}` or a name that is not letters, digits and `_`.
+`}` or a name that is not letters, digits and `_`. A literal `${` cannot be written; put such a
+command in a script file.
 
 ### Tools
 
@@ -1227,10 +1230,12 @@ Every MCP call needs your approval, unless one of these applies:
   ```
 
   A rule splits at the first `/`, so a tool name may contain one. A rule that does not parse is skipped
-  with a warning in the log. Rules only reduce prompts. There are no deny rules.
+  with a warning in the log. `*` is only allowed alone, as `server/*`. Rules only reduce prompts.
+  There are no deny rules.
 - **Run and always allow** at the [prompt](#approval-prompts) adds `server/tool` for the rest of the
   Session, subagents included, and releases calls already waiting for that tool. It never adds a
-  wildcard; write `server/*` in `miso.toml`.
+  wildcard; write `server/*` in `miso.toml`. A tool whose name holds a `*` cannot be remembered, so
+  it is not offered there.
 - **[Yolo Mode](#yolo-mode)** is on: MCP calls run without a prompt.
 
 `/permissions` lists the Config and Session MCP rules apart from the shell rules, and removes
@@ -1258,10 +1263,12 @@ Miso starts without its tools and shows one row above the Composer, such as
 the last saying how many more there were. A rejected tool, such as one whose schema Providers would
 refuse, is a row too. Reasons may name a server, variable, key or `tools` entry you wrote, but
 never quote a configured value, so a header or a variable's value does not reach the screen or the
-log.
+log. What a server itself prints on stderr is logged as it is, so a server that prints its arguments
+or headers puts them in the log.
 
 If a server dies later, its calls fail with `mcp_unavailable` and tell the model to start a new
-Session.
+Session. An HTTP request that got no readable answer fails with the same code; the next call may
+work.
 
 ### When changes apply
 
@@ -1272,9 +1279,11 @@ to its startup timeout. A first run of `npx` that downloads a package can take l
 seconds and be reported as failed: raise `startup_timeout_ms`.
 
 Closing a server ends its input, then sends SIGTERM to its process group after 3 seconds and kills
-the group after at most 4. Nothing waits for it, so `/clear` is not delayed. A server that ignores
-the end of its input can outlive its Session by that long, and a force-killed Daemon (`kill -9`) can
-leave servers running.
+the group after at most 4, or about 6 when a send was stuck. Nothing waits for it, so `/clear` is
+not delayed. A root closed while its servers are still connecting starts closing them once
+connecting finishes, at most the longest startup timeout later. A server that ignores the end of its
+input can stay alive until it is killed, and a force-killed Daemon (`kill -9`) can leave servers
+running.
 
 ### Limits
 

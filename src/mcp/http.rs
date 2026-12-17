@@ -38,7 +38,9 @@ pub(super) async fn serve(
     let mut config = StreamableHttpClientTransportConfig::with_uri(url.as_str())
         .custom_headers(headers.iter().cloned().collect::<HashMap<_, _>>())
         .reinit_on_expired_session(false);
-    // By default a stream that ends is opened again after a growing wait, for ever.
+    // By default a stream that ends is opened again after a growing wait, for ever. The same
+    // policy covers the stream that carries a call's answer, so a call whose stream closes early
+    // fails and is not resumed.
     let mut never = ExponentialBackoff::default();
     never.max_times = Some(0);
     config.retry_config = Arc::new(never);
