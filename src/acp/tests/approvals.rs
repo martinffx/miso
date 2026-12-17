@@ -2,8 +2,6 @@
 //! withdrawn when another Client settles the call. Every answer that is not one of the options
 //! offered decides nothing.
 
-use std::time::Duration;
-
 use agent_client_protocol::v1::schema::{
     ContentBlock, PermissionOptionKind, RequestPermissionOutcome, SessionUpdate, ToolCallContent,
 };
@@ -239,17 +237,9 @@ async fn an_answered_call_is_not_asked_again_while_the_daemon_applies_the_decisi
             .apply_decider(|s| s.approve_provider_tool(other, Approver::Auto))
             .unwrap();
     });
-    let asked_again = tokio::time::timeout(Duration::from_millis(300), async {
-        loop {
-            match open.editor.next().await {
-                Seen::Asked(_) => return true,
-                Seen::Answered(_) => return false,
-                _ => {}
-            }
-        }
-    })
-    .await;
-    assert!(asked_again.is_err(), "no new request, and no failed prompt");
+    // No new request, and no failed prompt.
+    open.tell("marker");
+    open.editor.nothing_before("marker").await;
 }
 
 // ---- When the editor is asked
@@ -277,11 +267,8 @@ async fn nothing_is_asked_while_the_decision_model_reviews_and_one_request_after
             _ => {}
         }
     }
-    assert!(
-        tokio::time::timeout(Duration::from_millis(150), open.editor.next())
-            .await
-            .is_err()
-    );
+    open.tell("while reviewing");
+    open.editor.nothing_before("while reviewing").await;
 
     let reason = ReviewReason::parse("it writes outside the workspace").unwrap();
     open.commit(|draft| {
@@ -300,12 +287,8 @@ async fn nothing_is_asked_while_the_decision_model_reviews_and_one_request_after
             .apply_decider(|s| s.start_provider_tool_item(ids[0]))
             .ok();
     });
-    assert!(
-        tokio::time::timeout(Duration::from_millis(150), open.editor.next())
-            .await
-            .map_or(true, |seen| !matches!(seen, Seen::Asked(_))),
-        "asked once"
-    );
+    open.tell("once");
+    open.editor.nothing_before("once").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -638,13 +621,6 @@ async fn loading_a_session_with_a_waiting_call_asks_once() {
     asked.select("allow_once");
     let (_, action) = conn.next_request();
     assert_eq!(action, approve(call, Decision::Approve { note: None }));
-    let again = tokio::time::timeout(Duration::from_millis(150), async {
-        loop {
-            if let Seen::Asked(_) = editor.next().await {
-                break;
-            }
-        }
-    })
-    .await;
-    assert!(again.is_err(), "asked once");
+    conn.tell("once");
+    editor.nothing_before("once").await;
 }

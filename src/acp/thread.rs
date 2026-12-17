@@ -27,22 +27,23 @@ use std::thread;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    AvailableCommandsUpdate, ClientCapabilities, ContentBlock, ElicitationAction, PromptResponse,
-    RequestPermissionOutcome, SessionId, SessionNotification, SessionUpdate, StopReason,
+    AvailableCommandsUpdate, ClientCapabilities, ContentBlock, PromptResponse, SessionId,
+    SessionNotification, SessionUpdate, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
-use agent_client_protocol::{Client, Error, ErrorCode};
+use agent_client_protocol::{Client, Error};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use self::editor::Response;
 use super::convert;
+use super::error::internal;
 use super::prompt::{Answer, Prompts, running};
 use super::replicas::{Failure, Replicas};
-use super::requests::{Kind, Requests};
+use super::requests::Requests;
 use super::sent::Sent;
 use crate::agent::definitions::AgentCatalog;
-use crate::agent::protocol::{Action, QuestionId, QuestionResponse, RequestId};
-use crate::agent::question::{QuestionReply, ValidatedQuestionRequest};
+use crate::agent::protocol::{Action, RequestId};
 use crate::agent::types::{ItemId, TurnId};
 use crate::client::{self, Client as Daemon, Inbound, Receiving};
 use crate::identity::Same;
@@ -58,6 +59,8 @@ const REASON_GRACE: Duration = Duration::from_millis(300);
 /// Why a thread that the editor opened again has ended.
 const REPLACED: &str = "this session was opened again";
 
+mod editor;
+
 /// What the owner of a thread is told.
 enum Input {
     Daemon(Inbound),
@@ -69,13 +72,7 @@ enum Input {
     Answered {
         item: ItemId,
         ticket: Uuid,
-        outcome: Option<RequestPermissionOutcome>,
-    },
-    /// The editor answered the form request `ticket` about `item`; `None` when it failed.
-    Form {
-        item: ItemId,
-        ticket: Uuid,
-        action: Option<ElicitationAction>,
+        answer: Option<Response>,
     },
 }
 
@@ -325,13 +322,8 @@ impl Owner {
                 Some(Input::Answered {
                     item,
                     ticket,
-                    outcome,
-                }) => self.decide(item, ticket, outcome.as_ref()),
-                Some(Input::Form {
-                    item,
-                    ticket,
-                    action,
-                }) => self.answer_form(item, ticket, action.as_ref()),
+                    answer,
+                }) => self.answered(item, ticket, answer),
                 None => return Ok(()),
             }
         }
@@ -436,152 +428,6 @@ impl Owner {
         }
     }
 
-    /// Asks the editor about each call or set of questions that waits on the user and that it was
-    /// not asked about, and withdraws what it was asked about one that no longer waits as it was.
-    /// Called after the updates, which share the editor's queue, so it has seen a call before it
-    /// is asked.
-    fn sync_requests(&mut self) {
-        let root = self.replicas.root();
-        self.requests.withdraw_settled(root);
-        let Some(feed) = self.feed.upgrade() else {
-            return;
-        };
-        for (tool, approval) in self.requests.unasked(root) {
-            let (item, ticket) = (tool.id(), Uuid::new_v4());
-            let request = convert::approval_request(&self.id, tool, approval);
-            let prepared = self.cx.prepare_request(request);
-            let handle = prepared.cancellation_handle();
-            let feed = feed.clone();
-            let sent = prepared.on_receiving_result(async move |response| {
-                let outcome = response
-                    .inspect_err(|error| tracing::warn!(%error, "the editor's answer failed"))
-                    .ok()
-                    .map(|response| response.outcome);
-                let _ = feed.send(Input::Answered {
-                    item,
-                    ticket,
-                    outcome,
-                });
-                Ok(())
-            });
-            match sent {
-                Ok(()) => {
-                    let kind = Kind::Approval(Box::new(approval.clone()));
-                    self.requests.asked(item, ticket, kind, handle);
-                }
-                Err(error) => tracing::warn!(%error, "could not ask the editor"),
-            }
-        }
-        for (item, request) in self.requests.unasked_questions(self.replicas.root()) {
-            match self.forms {
-                Forms::Supported => self.ask_form(item, request, &feed),
-                Forms::Unsupported => self.leave_or_decline(item, request),
-            }
-        }
-    }
-
-    /// Shows the editor the questions `item` asks as one form.
-    fn ask_form(
-        &mut self,
-        item: ItemId,
-        request: ValidatedQuestionRequest,
-        feed: &mpsc::UnboundedSender<Input>,
-    ) {
-        let ticket = Uuid::new_v4();
-        let prepared = self
-            .cx
-            .prepare_request(convert::question_form(&self.id, item, &request));
-        let handle = prepared.cancellation_handle();
-        let feed = feed.clone();
-        let sent = prepared.on_receiving_result(async move |response| {
-            let action = response
-                .inspect_err(|error| tracing::warn!(%error, "the editor's answer failed"))
-                .ok()
-                .map(|response| response.action);
-            let _ = feed.send(Input::Form {
-                item,
-                ticket,
-                action,
-            });
-            Ok(())
-        });
-        match sent {
-            Ok(()) => {
-                let kind = Kind::Questions(Box::new(request));
-                self.requests.asked(item, ticket, kind, handle);
-            }
-            Err(error) => tracing::warn!(%error, "could not ask the editor"),
-        }
-    }
-
-    /// An editor with no forms cannot answer. The questions a prompt of this thread waits on are
-    /// declined, so that the turn goes on and the model is told. Any other, such as one a TUI's
-    /// turn asked and a loaded Session still holds, is left for whoever shows it: declining it
-    /// would take the answer from them. Decided once, when the questions are first seen.
-    fn leave_or_decline(&mut self, item: ItemId, request: ValidatedQuestionRequest) {
-        if self.prompts.is_open() {
-            self.send_reply(item, QuestionReply::Declined {});
-        }
-        self.requests.dealt_with(item, request);
-    }
-
-    /// Sends the decision the editor's answer names for the call it was asked about, if the call
-    /// still waits as it was asked. A cancelled, failed or unknown answer sends nothing.
-    fn decide(&mut self, item: ItemId, ticket: Uuid, outcome: Option<&RequestPermissionOutcome>) {
-        let Some(Kind::Approval(approval)) =
-            self.requests.answered(self.replicas.root(), item, ticket)
-        else {
-            tracing::info!(%item, "ignoring an answer to a request that is gone");
-            return;
-        };
-        let Some(decision) = outcome.and_then(|o| convert::approval_decision(o, &approval)) else {
-            tracing::info!(%item, "the editor decided nothing");
-            return;
-        };
-        let id = RequestId::new_v4();
-        self.requests.deciding(id);
-        let action = Action::ToolApproval {
-            tool_item_id: item,
-            decision,
-        };
-        if !self.send(id, action) {
-            tracing::warn!(session = %self.id, "could not send the decision");
-        }
-    }
-
-    /// Sends the reply the editor's form answer makes to the questions it was asked, if they
-    /// still wait as they were asked. A reply of `None` is a failed answer or an action this
-    /// version does not know: it sends nothing, so that a Client that may still answer is not cut
-    /// off. A form we withdrew comes back cancelled and finds its request gone, so it is ignored.
-    fn answer_form(&mut self, item: ItemId, ticket: Uuid, action: Option<&ElicitationAction>) {
-        let Some(Kind::Questions(request)) =
-            self.requests.answered(self.replicas.root(), item, ticket)
-        else {
-            tracing::info!(%item, "ignoring an answer to a request that is gone");
-            return;
-        };
-        match action.and_then(|action| convert::question_reply(action, &request)) {
-            Some(reply) => self.send_reply(item, reply),
-            None => tracing::info!(%item, "the editor answered nothing"),
-        }
-    }
-
-    /// Answers the questions `item` asks.
-    fn send_reply(&mut self, item: ItemId, reply: QuestionReply) {
-        let id = RequestId::new_v4();
-        self.requests.deciding(id);
-        let response = QuestionResponse {
-            id: QuestionId {
-                session_id: self.replicas.root().id(),
-                tool_item_id: item,
-            },
-            reply,
-        };
-        if !self.send(id, Action::QuestionResponse(response)) {
-            tracing::warn!(session = %self.id, "could not send the answer");
-        }
-    }
-
     /// Sends `action` for the root as request `id`; whether the writer is still there.
     fn send(&self, id: RequestId, action: Action) -> bool {
         let call = ClientCall::Request(RequestParams {
@@ -621,11 +467,18 @@ impl Owner {
         }
     }
 
+    /// The id of the Session this thread follows.
+    pub(super) fn session(&self) -> Uuid {
+        self.replicas.root().id()
+    }
+
     /// Sends the editor all it lacks of the root, before the call that opened this thread is
     /// answered. Notifications sent before a response reach the editor before it.
     pub(super) fn replay(&mut self) -> Result<(), Error> {
-        self.send_updates()
-            .map_err(|_| internal("the editor closed its connection"))
+        self.send_updates().map_err(|stop| match stop {
+            Stop::Replaced => internal(REPLACED),
+            Stop::Failed(_) | Stop::Quiet => internal("the editor closed its connection"),
+        })
     }
 
     /// Sends the editor what it lacks of the root, unless the editor opened the session again: the
@@ -682,12 +535,4 @@ fn write_daemon(sending: client::Sending) -> io::Result<std_mpsc::Sender<ClientM
             }
         })
         .map(|_| outbox)
-}
-
-pub(super) fn invalid_params(message: String) -> Error {
-    Error::new(ErrorCode::INVALID_PARAMS, message)
-}
-
-pub(super) fn internal(message: &str) -> Error {
-    Error::new(ErrorCode::INTERNAL_ERROR, message)
 }

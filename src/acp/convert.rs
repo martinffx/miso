@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use url::Url;
 
-use super::thread::invalid_params;
+use super::error::invalid_params;
 
 mod approval;
 mod question;
@@ -231,8 +231,8 @@ const REFERENCE_ENDS: &[char] = &[',', ';', ':', '!', '?', ')', ']', '}'];
 /// the words around it so that the Agent finds it; any other link becomes its URI. `file` says
 /// how a file link resolves: the workspace-relative path of an absolute path that names a file
 /// inside the root, else `None`. A path that `agents` would read as an agent mention is written
-/// `./path`, which the Agent takes as the file. Other blocks are refused, as is a built-in the
-/// user typed, which is never submitted.
+/// `./path`, which the Agent takes as the file. Other blocks are refused, as is text the Agent would run as a
+/// built-in, which is never submitted.
 pub(super) fn prompt_text(
     blocks: &[ContentBlock],
     file: &dyn Fn(&Path) -> Option<PathBuf>,
@@ -268,17 +268,16 @@ pub(super) fn prompt_text(
                     open = true;
                 }
                 None => {
-                    text.push_str(&link.uri);
+                    let uri = defused(&link.uri, text.chars().next_back());
+                    text.push_str(&uri);
                     open = false;
                 }
             },
             other => return Err(unsupported(other)),
         }
     }
-    // A prompt that starts with a link was not typed as a command, whatever the link says.
-    if matches!(blocks.first(), Some(ContentBlock::Text(_))) {
-        refuse_builtin(&text)?;
-    }
+    // The Agent reads the whole text, whichever blocks made it.
+    refuse_builtin(&text)?;
     Ok(text)
 }
 
@@ -313,9 +312,26 @@ fn reference(
         format!("@{written}")
     };
     Some(match url.fragment() {
-        Some(range) => format!("{token} (#{range})"),
+        Some(range) => format!("{token} (#{})", defused(range, Some('#'))),
         None => token,
     })
+}
+
+/// `text` with each `@` that the Agent would read as the start of a File Reference written `%40`,
+/// so that only the links turned into references are read as references. `before` is the
+/// character that comes before `text`. An `@` inside a word, as in `user@host`, stays.
+fn defused(text: &str, mut before: Option<char>) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let starts = before.is_none_or(|b| b.is_whitespace() || matches!(b, '(' | '[' | '{'));
+        if c == '@' && starts {
+            out.push_str("%40");
+        } else {
+            out.push(c);
+        }
+        before = Some(c);
+    }
+    out
 }
 
 fn unsupported(block: &ContentBlock) -> Error {

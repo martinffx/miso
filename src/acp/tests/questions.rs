@@ -4,7 +4,6 @@
 //! know) decides nothing, so a Client that may still answer is not cut off.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     ClientCapabilities, ElicitationAction, ElicitationCapabilities, ElicitationMode,
@@ -13,7 +12,7 @@ use agent_client_protocol::v1::schema::{
 use serde_json::json;
 
 use super::approvals::{await_response, gate, shell_approval};
-use super::harness::{Daemon, Editor, Script, Seen, Stored, submitted};
+use super::harness::{Daemon, Editor, Seen, Stored, submitted};
 use super::open::{Open, start_reply};
 use crate::acp::threads::Threads;
 use crate::agent::protocol::{Action, QuestionId, QuestionResponse};
@@ -54,6 +53,24 @@ impl Open {
             await_response(draft);
         });
         id.unwrap()
+    }
+
+    /// Waits until the editor has been sent a tool call, so that what the thread does about a
+    /// question has been done before the next thing the Daemon hears.
+    async fn call_shown(&mut self) {
+        loop {
+            if let Seen::Update(update) = self.editor.next().await
+                && matches!(update.update, SessionUpdate::ToolCall(_))
+            {
+                break;
+            }
+        }
+    }
+
+    /// Checks that the editor is sent no form: another Client's message comes after any.
+    async fn no_form(&mut self) {
+        self.tell("marker");
+        self.editor.nothing_before("marker").await;
     }
 
     /// The question set `item` is settled, as when another Client answers it.
@@ -317,54 +334,64 @@ async fn an_outcome_that_is_not_the_users_decides_nothing() {
     open.nothing_decided().await;
 }
 
+impl Open {
+    /// The editor's own prompt is sent, written, and taken up by the loop.
+    fn prompt_taken_up(&mut self) {
+        let (_prompted, request) = self.prompt("go on");
+        self.accept(request);
+        self.type_in(Some(request), "go on");
+        self.take_up();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_editor_without_forms_declines_a_question_asked_while_its_prompt_runs() {
     let mut open = Open::new().await;
-    open.working();
-    let (_prompted, _request) = open.prompt("go on");
+    open.prompt_taken_up();
     let item = open.asks(ONE);
     let response = open.response();
     assert_eq!(response.id, open.id(item));
     assert_eq!(response.reply, QuestionReply::Declined {});
     // Nothing was asked of the editor.
-    assert!(
-        tokio::time::timeout(Duration::from_millis(150), async {
-            loop {
-                if let Seen::Form(_) = open.editor.next().await {
-                    break;
-                }
-            }
-        })
-        .await
-        .is_err()
-    );
+    open.no_form().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_queued_behind_another_clients_turn_does_not_make_its_question_ours_to_decline() {
+    let mut open = Open::new().await;
+    open.working();
+    // The editor's prompt waits behind the turn that is running; that turn then asks.
+    let (_prompted, request) = open.prompt("mine");
+    open.accept(request);
+    open.type_in(Some(request), "mine");
+    open.asks(ONE);
+    open.call_shown().await;
+    open.nothing_decided().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_prompt_that_is_taken_up_declines_a_question_asked_after_it() {
+    let mut open = Open::new().await;
+    open.working();
+    let (_prompted, request) = open.prompt("mine");
+    open.accept(request);
+    open.type_in(Some(request), "mine");
+    open.finish();
+    open.take_up();
+    let item = open.asks(ONE);
+    let response = open.response();
+    assert_eq!(response.id, open.id(item));
+    assert_eq!(response.reply, QuestionReply::Declined {});
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_editor_that_advertises_elicitation_without_forms_gets_no_form() {
-    let daemon = Daemon::start();
-    let threads = Threads::new(daemon.target());
     let capabilities = ClientCapabilities::new().elicitation(ElicitationCapabilities::new());
-    let editor = Editor::connect_with(&threads, capabilities).await;
-    let id = editor
-        .new_session(tempfile::tempdir().unwrap().path())
-        .await;
-    let mut conn = daemon.seated();
-    let _prompted = editor.prompt(&id, "go");
-    let (_, _) = conn.next_prompt();
-    // The prompt is open and a question is asked: it is declined, not shown.
-    let mut script = Script::new(conn.session());
-    let updates = script.commit(None, |draft| {
-        start_reply(draft);
-        ask(draft, "a", ONE);
-        await_response(draft);
-    });
-    conn.feed(updates);
-    let (_, action) = conn.next_request();
-    let Action::QuestionResponse(response) = action else {
-        panic!("a question response");
-    };
-    assert_eq!(response.reply, QuestionReply::Declined {});
+    let mut open = Open::with_capabilities(capabilities).await;
+    open.prompt_taken_up();
+    open.asks(ONE);
+    assert_eq!(open.response().reply, QuestionReply::Declined {});
+    open.no_form().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -385,17 +412,8 @@ async fn an_editor_without_forms_leaves_a_question_another_client_asked() {
     let _prompted = editor.prompt(&id, "after");
     let (_, text) = conn.next_prompt();
     assert_eq!(text, "after");
-    assert!(
-        tokio::time::timeout(Duration::from_millis(150), async {
-            loop {
-                if let Seen::Form(_) = editor.next().await {
-                    break;
-                }
-            }
-        })
-        .await
-        .is_err()
-    );
+    conn.tell("marker");
+    editor.nothing_before("marker").await;
 }
 
 /// A Session whose open turn waits on the question `input`.
@@ -520,13 +538,6 @@ async fn loading_a_session_with_a_waiting_question_asks_once() {
         panic!("a question response");
     };
     assert_eq!(response.id.tool_item_id, item);
-    let again = tokio::time::timeout(Duration::from_millis(150), async {
-        loop {
-            if let Seen::Form(_) = editor.next().await {
-                break;
-            }
-        }
-    })
-    .await;
-    assert!(again.is_err(), "asked once");
+    conn.tell("marker");
+    editor.nothing_before("marker").await;
 }
