@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 
 mod cloudflare;
 mod edit;
+mod providers;
 mod sandbox;
 mod settings;
 mod spinner_verbs;
 mod trust;
 pub use cloudflare::CloudflareConfig;
 pub use edit::save;
+pub use providers::{CredentialHeader, Endpoint, ProviderDefinition};
 pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
 pub use spinner_verbs::SpinnerVerbs;

@@ -397,8 +397,8 @@ fn codex_request_headers(session_id: Uuid) -> Result<HeaderMap, ProviderError> {
 fn responses_policy(backend: OpenAiBackend) -> ResponsesBackendPolicy {
     match backend {
         OpenAiBackend::PublicApi => ResponsesBackendPolicy {
-            provider_label: "OpenAI",
-            backend_label: backend.label(),
+            provider_label: "OpenAI".to_string(),
+            backend_label: backend.label().to_string(),
             responses_url: OPENAI_API_RESPONSES_URL.to_string(),
             normalize_model,
             default_instructions: no_default_instructions,
@@ -407,8 +407,8 @@ fn responses_policy(backend: OpenAiBackend) -> ResponsesBackendPolicy {
             model_not_found: None,
         },
         OpenAiBackend::ChatGptCodex => ResponsesBackendPolicy {
-            provider_label: "OpenAI",
-            backend_label: backend.label(),
+            provider_label: "OpenAI".to_string(),
+            backend_label: backend.label().to_string(),
             responses_url: OPENAI_CODEX_RESPONSES_URL.to_string(),
             normalize_model,
             default_instructions: codex_default_instructions,

@@ -31,3 +31,27 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
 - **Why:** T13 is manual and needs a real Cloudflare API token. No Cloudflare variable is set in
   the environment the run uses.
 - **Source:** Start authorization
+
+## T12: the decision record's planned number is taken on main
+
+- **Answer:** T12 creates `docs/adr/0020-providers-are-configuration.md`, not 0019. T12 also
+  edits `AGENTS.md` (the ADR list in the Documentation Map) and
+  `.agent/skills/miso-development/references/layers-and-adrs.md` (the skill's ADR index), which
+  are the two places every ADR is registered.
+- **Why:** `origin/main` holds `docs/adr/0019-claude-process-as-a-cache.md`, and this branch is
+  not rebased onto main during the run. The commit that added ADR-0018 (`bd60b10`) changed those
+  same two files. No other file enumerates ADRs.
+- **Source:** Loop batch 1
+
+## T1: owned labels reach files T1 did not list
+
+- **Answer:** T1 also owns `src/provider/openai.rs`, `src/provider/openrouter.rs`,
+  `src/provider/responses_client/tests.rs`, `src/provider/responses_client/events.rs` and
+  `src/provider/responses_client/tests/response_event_parsing.rs`, for the edits that owned
+  labels force. The labels are parameters of the build function, not fields of the Provider
+  Definition. A provider built from a definition uses an HTTP client that does not follow
+  redirects and that carries the credential as a default header.
+- **Why:** `ResponsesBackendPolicy` is built in the two built-in providers and read in the
+  Responses decoder. The design keeps a profile's identity out of its definition. reqwest follows
+  redirects unless the client is told not to.
+- **Source:** Loop batch 1

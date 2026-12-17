@@ -1,6 +1,13 @@
 use super::*;
+use crate::agent::projection::PromptTurn;
+use crate::agent::types::CallSettings;
 use crate::auth::SecretValue;
+use crate::prompt::SystemContext;
+use crate::provider::types::StopReason;
+use futures::StreamExt;
 use std::sync::Arc;
+use wiremock::matchers::{header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
 async fn pool_shares_seeded_provider_and_lazily_resolves_alternates() {
@@ -728,4 +735,278 @@ async fn a_stored_login_that_cannot_be_used_is_unavailable_with_the_fix() {
     let reason = provider.unavailable().expect("unusable, so unavailable");
     assert!(reason.contains("miso auth openrouter"), "{reason}");
     assert!(reason.contains("/provider"), "{reason}");
+}
+const TEST_PROVIDER_LABEL: &str = "Gateway";
+const TEST_BACKEND_LABEL: &str = "gateway";
+const TEST_TOKEN: &str = "gateway-token";
+const TEST_AUTH: &str = "Bearer gateway-token";
+const BASE_PATH: &str = "/v1";
+
+const CHAT_OK: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n\
+                       data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+const RESPONSES_OK: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n\
+                            data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+
+fn definition(server: &MockServer, endpoint: Endpoint) -> ProviderDefinition {
+    ProviderDefinition::new(format!("{}{BASE_PATH}", server.uri()), endpoint)
+}
+
+fn definition_provider(server: &MockServer, endpoint: Endpoint) -> ActiveProvider {
+    build_provider_from_definition(
+        &definition(server, endpoint),
+        SecretValue::from(TEST_TOKEN),
+        TEST_PROVIDER_LABEL,
+        TEST_BACKEND_LABEL,
+    )
+    .unwrap()
+}
+
+fn nil_scope() -> CallScope {
+    CallScope {
+        session_id: Uuid::nil(),
+        workspace_root: PathBuf::from("/work"),
+        env: crate::project::ClientEnv::default(),
+        purpose: crate::provider::types::CallPurpose::Conversation,
+    }
+}
+
+fn projection() -> PromptProjection {
+    PromptProjection::new(
+        SystemContext::from_prompt_body(""),
+        vec![PromptTurn::User {
+            content: "hi".to_string(),
+        }],
+    )
+}
+
+async fn collect_stream(
+    server: &MockServer,
+    endpoint: Endpoint,
+    model: &str,
+) -> Vec<ProviderEvent> {
+    let id: crate::config::ModelId = format!("openrouter/{model}").parse().unwrap();
+    definition_provider(server, endpoint)
+        .stream(&nil_scope(), &projection(), &CallSettings::with_model(id))
+        .await
+        .collect()
+        .await
+}
+
+async fn mount(server: &MockServer, route: &str, response: ResponseTemplate) {
+    Mock::given(method("POST"))
+        .and(path(format!("{BASE_PATH}/{route}")))
+        .and(header("authorization", TEST_AUTH))
+        .and(header("accept", "text/event-stream"))
+        .respond_with(response)
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn responses_definition_posts_to_responses_with_bearer() {
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        "responses",
+        ResponseTemplate::new(200).set_body_string(RESPONSES_OK),
+    )
+    .await;
+
+    let events = collect_stream(&server, Endpoint::Responses, "openai/gpt-6-luna").await;
+
+    assert_eq!(
+        events.last(),
+        Some(&ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn
+        })
+    );
+    assert!(events.contains(&ProviderEvent::TextDelta("hi".into())));
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests[0].headers.get("cf-aig-gateway-id").is_none());
+}
+
+#[tokio::test]
+async fn chat_completions_definition_posts_to_chat_completions_with_bearer() {
+    for model in ["moonshotai/kimi-k3", "someone/unknown-model"] {
+        let server = MockServer::start().await;
+        mount(
+            &server,
+            "chat/completions",
+            ResponseTemplate::new(200).set_body_string(CHAT_OK),
+        )
+        .await;
+
+        assert_eq!(
+            collect_stream(&server, Endpoint::ChatCompletions, model).await,
+            vec![
+                ProviderEvent::TextDelta("hello".into()),
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn
+                },
+            ],
+            "{model}"
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests[0].headers.get("cf-aig-gateway-id").is_none());
+    }
+}
+
+#[test]
+fn configured_providers_mark_the_bearer_token_sensitive_in_debug_output() {
+    for endpoint in [Endpoint::Responses, Endpoint::ChatCompletions] {
+        let provider = build_provider_from_definition(
+            &ProviderDefinition::new("https://gateway.example.com/v1", endpoint),
+            SecretValue::from("secret-token"),
+            TEST_PROVIDER_LABEL,
+            TEST_BACKEND_LABEL,
+        )
+        .unwrap();
+        let debug = format!("{provider:?}");
+        assert!(!debug.contains("secret-token"), "{endpoint:?}: {debug}");
+        assert!(debug.contains("Sensitive"), "{endpoint:?}: {debug}");
+    }
+}
+
+#[tokio::test]
+async fn named_credential_header_sends_the_raw_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(format!("{BASE_PATH}/responses")))
+        .and(header("x-api-key", TEST_TOKEN))
+        .and(header("accept", "text/event-stream"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(RESPONSES_OK))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let definition = definition(&server, Endpoint::Responses)
+        .with_credential_header(CredentialHeader::Named("x-api-key".to_string()));
+    let provider = build_provider_from_definition(
+        &definition,
+        SecretValue::from(TEST_TOKEN),
+        TEST_PROVIDER_LABEL,
+        TEST_BACKEND_LABEL,
+    )
+    .unwrap();
+    let id: crate::config::ModelId = "openrouter/openai/gpt-6-luna".parse().unwrap();
+    let events: Vec<_> = provider
+        .stream(&nil_scope(), &projection(), &CallSettings::with_model(id))
+        .await
+        .collect()
+        .await;
+
+    assert_eq!(
+        events.last(),
+        Some(&ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn
+        })
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests[0].headers.get("authorization").is_none());
+}
+
+#[tokio::test]
+async fn responses_failures_become_error_events() {
+    let server = MockServer::start().await;
+    mount(&server, "responses", ResponseTemplate::new(500)).await;
+    let events = collect_stream(&server, Endpoint::Responses, "openai/gpt-6-luna").await;
+    assert!(matches!(
+        events.as_slice(),
+        [ProviderEvent::Error(ProviderError::Api { .. })]
+    ));
+
+    let server = MockServer::start().await;
+    mount(
+        &server,
+        "responses",
+        ResponseTemplate::new(200).set_body_string(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
+        ),
+    )
+    .await;
+    let events = collect_stream(&server, Endpoint::Responses, "openai/gpt-6-luna").await;
+    assert!(matches!(events.last(), Some(ProviderEvent::Error(_))));
+}
+
+#[tokio::test]
+async fn unauthorized_replies_are_api_errors_on_both_endpoints() {
+    for endpoint in [Endpoint::Responses, Endpoint::ChatCompletions] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("nope"))
+            .mount(&server)
+            .await;
+
+        let events = collect_stream(&server, endpoint, "openai/gpt-6-luna").await;
+
+        let [
+            ProviderEvent::Error(ProviderError::Api {
+                message,
+                status_code: Some(401),
+                ..
+            }),
+        ] = events.as_slice()
+        else {
+            panic!("{endpoint:?}: expected one 401 Api error, got {events:?}");
+        };
+        assert!(
+            message.contains(TEST_PROVIDER_LABEL),
+            "{endpoint:?}: {message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn redirects_are_not_followed_and_become_api_errors() {
+    for endpoint in [Endpoint::Responses, Endpoint::ChatCompletions] {
+        let origin = MockServer::start().await;
+        let target = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&target)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&target)
+            .await;
+        let target_uri = target.uri();
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", target_uri.as_str()))
+            .expect(1)
+            .mount(&origin)
+            .await;
+
+        let events = collect_stream(&origin, endpoint, "openai/gpt-6-luna").await;
+
+        let [
+            ProviderEvent::Error(ProviderError::Api {
+                status_code: Some(302),
+                ..
+            }),
+        ] = events.as_slice()
+        else {
+            panic!("{endpoint:?}: expected one redirect Api error, got {events:?}");
+        };
+        assert!(
+            target.received_requests().await.unwrap().is_empty(),
+            "{endpoint:?} followed the redirect"
+        );
+    }
+}
+
+#[test]
+fn empty_token_is_a_credential_error() {
+    for token in ["", "   "] {
+        let err = build_provider_from_definition(
+            &ProviderDefinition::new("https://gateway.example.com/v1", Endpoint::Responses),
+            SecretValue::from(token),
+            TEST_PROVIDER_LABEL,
+            TEST_BACKEND_LABEL,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ProviderError::Credential(_)),
+            "{token:?}: {err:?}"
+        );
+    }
 }

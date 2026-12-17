@@ -1,19 +1,25 @@
 use crate::agent::projection::PromptProjection;
-use crate::auth::{CredentialStatus, Readiness, ResolvedAuth, credential_status};
-use crate::config::{Config, ProviderKind};
+use crate::auth::{CredentialStatus, Readiness, ResolvedAuth, SecretValue, credential_status};
+use crate::config::{Config, CredentialHeader, Endpoint, ProviderDefinition, ProviderKind};
+use crate::provider::chat_client::ChatClient;
 use crate::provider::claude_agent::ClaudeAgentProvider;
 use crate::provider::cloudflare::CloudflareProvider;
 use crate::provider::openai::OpenAiProvider;
 use crate::provider::openrouter::OpenRouterProvider;
+use crate::provider::responses_client::{ResponsesBackendPolicy, ResponsesClient};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{
     CallScope, DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
 };
 use futures::Stream;
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
+use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
+use reqwest_tracing::TracingMiddleware;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{Mutex, OnceCell};
 use uuid::Uuid;
 
@@ -27,7 +33,48 @@ pub enum ActiveProvider {
     /// and switch away. Its one call fails with this reason, which names the fix. The pool never
     /// holds one, so a login made later is picked up.
     Unavailable(String),
+    Configured(ConfiguredProvider),
 }
+
+/// A provider for one Provider Definition: one HTTP client and the ProviderClient
+/// for its Endpoint.
+#[derive(Debug)]
+pub struct ConfiguredProvider {
+    client: ClientWithMiddleware,
+    provider_client: ProviderClient,
+}
+
+#[derive(Debug)]
+enum ProviderClient {
+    Responses(ResponsesClient),
+    Chat(ChatClient),
+}
+
+impl Provider for ConfiguredProvider {
+    async fn stream(
+        &self,
+        scope: &CallScope,
+        projection: &PromptProjection,
+        settings: &crate::agent::types::CallSettings,
+    ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
+        let session_id = scope.session_id;
+        match &self.provider_client {
+            ProviderClient::Responses(client) => {
+                client
+                    .stream(&self.client, session_id, projection, settings)
+                    .await
+            }
+            ProviderClient::Chat(client) => {
+                client
+                    .stream(&self.client, session_id, projection, settings)
+                    .await
+            }
+        }
+    }
+}
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Providers resolve in well under this even for a full network OAuth refresh
 /// (which carries its own shorter internal timeout); it exists only as an
@@ -219,6 +266,116 @@ impl ProviderPool {
     }
 }
 
+/// Builds a provider from one Provider Definition, `token` for the credential, and the labels
+/// used in logs and error text.
+///
+/// The HTTP client does not follow redirects: a redirect could carry a custom credential
+/// header to another server, so a 3xx reply stays an API error.
+pub fn build_provider_from_definition(
+    definition: &ProviderDefinition,
+    token: SecretValue,
+    provider_label: &str,
+    backend_label: &str,
+) -> Result<ActiveProvider, ProviderError> {
+    Ok(ActiveProvider::Configured(build_configured_provider(
+        definition,
+        token,
+        provider_label,
+        backend_label,
+    )?))
+}
+
+/// The provider behind [`ActiveProvider::Configured`]; `CloudflareProvider` holds one per Endpoint.
+pub(crate) fn build_configured_provider(
+    definition: &ProviderDefinition,
+    token: SecretValue,
+    provider_label: &str,
+    backend_label: &str,
+) -> Result<ConfiguredProvider, ProviderError> {
+    if token.expose_secret().trim().is_empty() {
+        return Err(ProviderError::Credential(format!(
+            "{provider_label} credentials must not be empty"
+        )));
+    }
+    let client =
+        build_definition_http_client(&token, definition.credential_header(), provider_label)?;
+    let base_url = definition.base_url();
+    let provider_client = match definition.endpoint() {
+        Endpoint::Responses => {
+            ProviderClient::Responses(ResponsesClient::new(ResponsesBackendPolicy {
+                provider_label: provider_label.to_string(),
+                backend_label: backend_label.to_string(),
+                responses_url: format!("{base_url}/responses"),
+                normalize_model: passthrough_model,
+                default_instructions: no_default_instructions,
+                request_headers: no_request_headers,
+                auto_reasoning_continuity: false,
+                model_not_found: None,
+            }))
+        }
+        Endpoint::ChatCompletions => ProviderClient::Chat(ChatClient::new(
+            provider_label,
+            backend_label,
+            format!("{base_url}/chat/completions"),
+        )),
+    };
+    Ok(ConfiguredProvider {
+        client,
+        provider_client,
+    })
+}
+
+fn build_definition_http_client(
+    token: &SecretValue,
+    credential_header: &CredentialHeader,
+    provider_label: &str,
+) -> Result<ClientWithMiddleware, ProviderError> {
+    let token = token.expose_secret();
+    let (name, value) = match credential_header {
+        CredentialHeader::Bearer => (AUTHORIZATION, format!("Bearer {token}")),
+        CredentialHeader::Named(name) => (
+            HeaderName::from_bytes(name.as_bytes()).map_err(|err| {
+                ProviderError::Configuration(format!(
+                    "invalid {provider_label} credential header name: {err}"
+                ))
+            })?,
+            token.to_string(),
+        ),
+    };
+    let mut value = HeaderValue::from_str(&value).map_err(|err| {
+        ProviderError::Credential(format!("invalid {provider_label} credential header: {err}"))
+    })?;
+    value.set_sensitive(true);
+    let mut headers = HeaderMap::new();
+    headers.insert(name, value);
+    let http_client = reqwest::Client::builder()
+        .default_headers(headers)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        .build()
+        .map_err(|err| {
+            ProviderError::Internal(format!(
+                "failed to build {provider_label} HTTP client: {err}"
+            ))
+        })?;
+    Ok(ClientBuilder::new(http_client)
+        .with(TracingMiddleware::default())
+        .build())
+}
+
+fn passthrough_model(model: &str) -> String {
+    model.to_string()
+}
+
+fn no_default_instructions() -> Option<String> {
+    None
+}
+
+fn no_request_headers(_session_id: Uuid) -> Result<HeaderMap, ProviderError> {
+    Ok(HeaderMap::new())
+}
+
 pub fn build_provider(
     config: &Config,
     auth: &ResolvedAuth,
@@ -288,6 +445,9 @@ impl Provider for ActiveProvider {
             ActiveProvider::Cloudflare(provider) => {
                 provider.stream(scope, projection, settings).await
             }
+            ActiveProvider::Configured(provider) => {
+                provider.stream(scope, projection, settings).await
+            }
             ActiveProvider::Unavailable(reason) => {
                 Box::pin(futures::stream::once(std::future::ready(
                     ProviderEvent::Error(ProviderError::Credential(reason.clone())),
@@ -309,6 +469,7 @@ impl Provider for ActiveProvider {
             ActiveProvider::OpenRouter(provider) => provider.end_session(session_id),
             ActiveProvider::ClaudeAgent(provider) => provider.end_session(session_id),
             ActiveProvider::Cloudflare(provider) => provider.end_session(session_id),
+            ActiveProvider::Configured(provider) => provider.end_session(session_id),
             ActiveProvider::Unavailable(_) => {}
         }
     }
@@ -319,6 +480,7 @@ impl Provider for ActiveProvider {
             ActiveProvider::OpenRouter(provider) => provider.model_endpoint(model).await,
             ActiveProvider::ClaudeAgent(provider) => provider.model_endpoint(model).await,
             ActiveProvider::Cloudflare(provider) => provider.model_endpoint(model).await,
+            ActiveProvider::Configured(provider) => provider.model_endpoint(model).await,
             ActiveProvider::Unavailable(_) => ModelEndpoint::Responses,
         }
     }
@@ -333,6 +495,7 @@ impl Provider for ActiveProvider {
             ActiveProvider::OpenRouter(provider) => provider.decide(model, request).await,
             ActiveProvider::ClaudeAgent(provider) => provider.decide(model, request).await,
             ActiveProvider::Cloudflare(provider) => provider.decide(model, request).await,
+            ActiveProvider::Configured(provider) => provider.decide(model, request).await,
             ActiveProvider::Unavailable(reason) => Err(ProviderError::Credential(reason.clone())),
         }
     }

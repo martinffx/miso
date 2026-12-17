@@ -4,7 +4,7 @@ use crate::provider::types::{MicroUsd, ProviderUsage, TokenCounts};
 #[test]
 fn parse_response_event_maps_text_delta() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.output_text.delta","delta":"hello"}"#,
     )
     .unwrap();
@@ -15,7 +15,7 @@ fn parse_response_event_maps_text_delta() {
 #[test]
 fn parse_response_event_maps_reasoning_summary_delta() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.reasoning_summary_text.delta","item_id":"rs_1","delta":"checking"}"#,
     )
     .unwrap();
@@ -32,7 +32,7 @@ fn parse_response_event_maps_reasoning_summary_delta() {
 #[test]
 fn parse_response_event_maps_raw_reasoning_delta() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.reasoning.delta","item_id":"rs_1","delta":"checking inputs"}"#,
     )
     .unwrap();
@@ -49,7 +49,7 @@ fn parse_response_event_maps_raw_reasoning_delta() {
 #[test]
 fn parse_response_event_rejects_raw_reasoning_delta_without_delta() {
     let err = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.reasoning.delta","item_id":"rs_1"}"#,
     )
     .unwrap_err();
@@ -60,7 +60,7 @@ fn parse_response_event_rejects_raw_reasoning_delta_without_delta() {
 #[test]
 fn parse_response_event_maps_reasoning_summary_text_done() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.reasoning_summary_text.done","item_id":"rs_1","output_index":0,"summary_index":0,"text":"checked"}"#,
     )
     .unwrap();
@@ -77,7 +77,7 @@ fn parse_response_event_maps_reasoning_summary_text_done() {
 #[test]
 fn parse_response_event_maps_reasoning_summary_text_done_delta_fallback() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.reasoning_summary_text.done","item_id":"rs_1","delta":"checked"}"#,
     )
     .unwrap();
@@ -94,7 +94,7 @@ fn parse_response_event_maps_reasoning_summary_text_done_delta_fallback() {
 #[test]
 fn parse_response_event_maps_started_reasoning_item() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.output_item.added","item":{"id":"rs_1","type":"reasoning","summary":[],"content":[]}}"#,
     )
     .unwrap();
@@ -110,7 +110,7 @@ fn parse_response_event_maps_started_reasoning_item() {
 #[test]
 fn parse_response_event_maps_completed_reasoning_item() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.output_item.done","item":{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"checked"}],"content":[{"type":"reasoning_text","text":"visible"}],"encrypted_content":"encrypted"}}"#,
     )
     .unwrap();
@@ -129,7 +129,7 @@ fn parse_response_event_maps_completed_reasoning_item() {
 #[test]
 fn parse_response_event_maps_completed_function_call_item() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call","arguments":"{\"path\":\"README.md\"}"}}"#,
     )
     .unwrap();
@@ -146,7 +146,7 @@ fn parse_response_event_maps_completed_function_call_item() {
 #[test]
 fn parse_response_event_maps_function_call_start() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"read_file"}}"#,
     )
     .unwrap();
@@ -164,7 +164,7 @@ fn parse_response_event_maps_function_call_start() {
 #[test]
 fn parse_response_event_ignores_non_function_call_output_item() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.output_item.added","item":{"type":"message"}}"#,
     )
     .unwrap();
@@ -175,7 +175,7 @@ fn parse_response_event_ignores_non_function_call_output_item() {
 #[test]
 fn parse_response_event_rejects_output_item_added_without_item() {
     let err = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.output_item.added"}"#,
     )
     .unwrap_err();
@@ -186,7 +186,7 @@ fn parse_response_event_rejects_output_item_added_without_item() {
 #[test]
 fn parse_response_event_rejects_function_call_start_without_call_id() {
     let err = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","name":"read_file"}}"#,
     )
     .unwrap_err();
@@ -197,7 +197,7 @@ fn parse_response_event_rejects_function_call_start_without_call_id() {
 #[test]
 fn parse_response_event_rejects_function_call_start_without_item_id() {
     let err = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1","name":"read_file"}}"#,
     )
     .unwrap_err();
@@ -208,7 +208,7 @@ fn parse_response_event_rejects_function_call_start_without_item_id() {
 #[test]
 fn parse_response_event_rejects_function_call_start_without_name() {
     let err = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","call_id":"call_1"}}"#,
     )
     .unwrap_err();
@@ -222,7 +222,7 @@ fn parse_response_event_rejects_function_call_start_with_empty_correlation_ids()
         r#"{"type":"response.output_item.added","item":{"id":"","type":"function_call","call_id":"call_1","name":"read_file"}}"#,
         r#"{"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","call_id":"","name":"read_file"}}"#,
     ] {
-        let err = parse_response_event(test_policy().provider_label, event).unwrap_err();
+        let err = parse_response_event(test_policy().provider_label.as_str(), event).unwrap_err();
 
         assert!(matches!(err, ProviderError::Parse(_)));
     }
@@ -231,7 +231,7 @@ fn parse_response_event_rejects_function_call_start_with_empty_correlation_ids()
 #[test]
 fn parse_response_event_maps_function_call_arguments_delta() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"path\":\""}"#,
     )
     .unwrap();
@@ -248,7 +248,7 @@ fn parse_response_event_maps_function_call_arguments_delta() {
 #[test]
 fn parse_response_event_rejects_function_call_arguments_delta_without_item_id() {
     let err = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.function_call_arguments.delta","delta":"{}"}"#,
     )
     .unwrap_err();
@@ -259,7 +259,7 @@ fn parse_response_event_rejects_function_call_arguments_delta_without_item_id() 
 #[test]
 fn parse_response_event_rejects_function_call_arguments_delta_without_delta() {
     let err = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.function_call_arguments.delta","item_id":"fc_1"}"#,
     )
     .unwrap_err();
@@ -270,7 +270,7 @@ fn parse_response_event_rejects_function_call_arguments_delta_without_delta() {
 #[test]
 fn parse_response_event_rejects_function_call_arguments_delta_with_empty_item_id() {
     let err = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.function_call_arguments.delta","item_id":"","delta":"{}"}"#,
     )
     .unwrap_err();
@@ -281,7 +281,7 @@ fn parse_response_event_rejects_function_call_arguments_delta_with_empty_item_id
 #[test]
 fn parse_response_event_maps_function_call_arguments_done() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.function_call_arguments.done","item_id":"fc_1","name":"read_file","arguments":"{\"path\":\"README.md\"}"}"#,
     )
     .unwrap();
@@ -298,7 +298,7 @@ fn parse_response_event_maps_function_call_arguments_done() {
 #[test]
 fn parse_response_event_rejects_function_call_arguments_done_without_item_id() {
     let err = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.function_call_arguments.done","arguments":"{}"}"#,
     )
     .unwrap_err();
@@ -309,7 +309,7 @@ fn parse_response_event_rejects_function_call_arguments_done_without_item_id() {
 #[test]
 fn parse_response_event_rejects_function_call_arguments_done_without_arguments() {
     let err = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.function_call_arguments.done","item_id":"fc_1"}"#,
     )
     .unwrap_err();
@@ -320,7 +320,7 @@ fn parse_response_event_rejects_function_call_arguments_done_without_arguments()
 #[test]
 fn parse_response_event_rejects_function_call_arguments_done_with_empty_item_id() {
     let err = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.function_call_arguments.done","item_id":"","arguments":"{}"}"#,
     )
     .unwrap_err();
@@ -331,7 +331,7 @@ fn parse_response_event_rejects_function_call_arguments_done_with_empty_item_id(
 #[test]
 fn parse_response_event_maps_completed() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.completed","response":{"id":"resp_1"}}"#,
     )
     .unwrap();
@@ -347,7 +347,7 @@ fn parse_response_event_maps_completed() {
 #[test]
 fn parse_response_event_maps_failed() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.failed","response":{"error":{"message":"denied","code":"nope"}}}"#,
     )
     .unwrap();
@@ -375,7 +375,7 @@ fn parse_response_event_keeps_message_when_failed_code_is_numeric() {
     // Proxied upstreams (OpenRouter) send numeric error codes; the upstream
     // message must survive instead of becoming a serde type error.
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.failed","response":{"error":{"message":"upstream","code":502}}}"#,
     )
     .unwrap();
@@ -386,7 +386,7 @@ fn parse_response_event_keeps_message_when_failed_code_is_numeric() {
 #[test]
 fn parse_response_event_accepts_bare_string_error() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.failed","error":"boom"}"#,
     )
     .unwrap();
@@ -407,7 +407,7 @@ fn parse_response_event_maps_stream_error_event() {
         ),
     ] {
         assert_eq!(
-            parse_response_event(test_policy().provider_label, data).unwrap(),
+            parse_response_event(test_policy().provider_label.as_str(), data).unwrap(),
             expected,
             "{data}"
         );
@@ -417,7 +417,7 @@ fn parse_response_event_maps_stream_error_event() {
 #[test]
 fn parse_response_event_ignores_loosely_typed_diagnostic_fields() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.reasoning_summary_text.delta","item_id":"rs_1","output_index":"0","summary_index":-1,"delta":"thinking"}"#,
     )
     .unwrap();
@@ -434,7 +434,7 @@ fn parse_response_event_ignores_loosely_typed_diagnostic_fields() {
 #[test]
 fn parse_response_event_skips_text_delta_with_non_string_delta() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.output_text.delta","delta":7}"#,
     )
     .unwrap();
@@ -445,7 +445,7 @@ fn parse_response_event_skips_text_delta_with_non_string_delta() {
 #[test]
 fn parse_response_event_maps_max_output_truncation_to_length_stop() {
     let event = parse_response_event(
-        test_policy().provider_label,
+        test_policy().provider_label.as_str(),
         r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#,
     )
     .unwrap();

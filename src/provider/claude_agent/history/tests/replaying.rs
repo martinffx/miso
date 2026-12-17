@@ -132,8 +132,8 @@ async fn the_checklist_reads_as_it_does_for_the_other_providers() {
     let text = chat.exchange("go", "ok").await.rebuilt();
 
     let policy = ResponsesBackendPolicy {
-        provider_label: "",
-        backend_label: "",
+        provider_label: String::new(),
+        backend_label: String::new(),
         responses_url: String::new(),
         normalize_model: str::to_owned,
         default_instructions: || None,

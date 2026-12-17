@@ -93,8 +93,8 @@ fn no_request_headers(_session_id: Uuid) -> Result<HeaderMap, ProviderError> {
 
 fn responses_policy() -> ResponsesBackendPolicy {
     ResponsesBackendPolicy {
-        provider_label: "OpenRouter",
-        backend_label: "openrouter",
+        provider_label: "OpenRouter".to_string(),
+        backend_label: "openrouter".to_string(),
         responses_url: OPENROUTER_RESPONSES_URL.to_string(),
         normalize_model: passthrough_model,
         default_instructions: no_default_instructions,
