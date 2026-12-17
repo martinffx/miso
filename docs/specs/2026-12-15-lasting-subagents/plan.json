@@ -150,10 +150,10 @@
             "import_child_result dedupes by child id and absorbs the child's whole usage: src/agent/types/session_deciders.rs",
             "ADR-0003 and ADR-0011"
           ],
-          "description": "Replace the delegation's optional outcome with an enum: open (number, usage at its start) or settled (number, outcome). Parse it once from the stored shape, so old logs become Assignment 0 with a zero baseline. Add a Session Event that opens the next Assignment, refused while one is open. Delegated Results carry the Assignment number. Importing dedupes on Subagent and number, and absorbs only usage since that Assignment began. In the UI, a delivered outcome must not override a newer open Assignment. Write ADR-0018: Subagents are lasting Sessions with one loop per Assignment. Add it to the ADR list in AGENTS.md.",
+          "description": "Replace the delegation's optional outcome with an enum: open (number, usage at its start) or settled (number, outcome). Parse it once from the stored shape, so old logs become Assignment 0 with a zero baseline. Add a Session Event that opens the next Assignment, refused while one is open. Delegated Results carry the Assignment number. Importing dedupes on Subagent and number, and absorbs only usage since that Assignment began. In the UI, a delivered outcome must not override a newer open Assignment. Write ADR-0020: Subagents are lasting Sessions with one loop per Assignment. Add it to the ADR list in AGENTS.md.",
           "files": {
             "reuse": ["src/agent/types/usage.rs", "src/agent/types/durable.rs"],
-            "create": ["docs/adr/0018-lasting-subagents.md"],
+            "create": ["docs/adr/0020-lasting-subagents.md"],
             "modify": [
               "src/agent/types/delegation.rs",
               "src/agent/types/delegation_tests.rs",
