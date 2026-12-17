@@ -1,0 +1,558 @@
+//! `session/cancel` and the ways a prompt ends when its work is stopped, failed or taken back:
+//! the editor's prompt always gets an answer.
+
+use agent_client_protocol::ErrorCode;
+use agent_client_protocol::v1::schema::{SessionId, StopReason};
+use uuid::Uuid;
+
+use super::harness::{Seen, chunk_text};
+use super::open::Open;
+use crate::agent::protocol::{
+    AgentError, PreparationFailure, PreparationFailureReason, Reply, RequestId,
+};
+use crate::agent::types::event::Rejection;
+use crate::agent::types::{LiveChange, Session, TurnId, UserMessage};
+use agent_client_protocol::v1::schema::SessionUpdate;
+
+impl Open {
+    /// Waits until the editor has been sent the agent's `text`, so that the thread has folded
+    /// everything the Daemon wrote before it.
+    async fn heard(&mut self, text: &str) {
+        loop {
+            if let Seen::Update(update) = self.editor.next().await
+                && matches!(update.update, SessionUpdate::AgentMessageChunk(_))
+                && chunk_text(&update.update) == Some(text)
+            {
+                return;
+            }
+        }
+    }
+
+    /// A call of the open turn settles, so the turn waits for the model: only a decision or
+    /// steering ends it from here.
+    fn settle_a_call(&mut self) {
+        let updates = self.script.commit(None, |draft| {
+            let call = draft
+                .apply_decider(|s| {
+                    s.append_provider_tool_call("fc_1", "call_1", "shell", r#"{"command":"pwd"}"#)
+                })
+                .unwrap();
+            let gate = crate::tool::GateRequest::new(serde_json::json!({"command": "pwd"}));
+            draft
+                .apply_decider(|s| s.prepare_provider_tool(call, gate))
+                .unwrap();
+            draft.apply_certain_decider(Session::await_tool_response);
+            draft
+                .apply_decider(|s| s.start_provider_tool_item(call))
+                .unwrap();
+            let result = crate::tool::ToolResult::from_execution(Ok("/work".into()), true);
+            draft
+                .apply_decider(|s| s.settle_provider_tool(call, result))
+                .unwrap();
+        });
+        self.conn.feed(updates);
+    }
+
+    /// The turn finishes and another Client's turn queues behind it, in one commit, so that
+    /// nothing is settled in between.
+    fn moves_on(&mut self) {
+        let updates = self.script.commit(None, |draft| {
+            draft
+                .apply_decider(Session::finalize_assistant_turn)
+                .unwrap();
+            draft
+                .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("from a tui")))
+                .unwrap();
+        });
+        self.conn.feed(updates);
+    }
+
+    fn latest_turn(&self) -> TurnId {
+        self.script.session().turns().last().unwrap().id()
+    }
+
+    /// The Daemon accepts Cancel `cancel`.
+    fn accept_cancel(&mut self, cancel: RequestId) {
+        self.conn.reply(
+            cancel,
+            Reply::Accepted {
+                seqs: 1..=1,
+                outcome: None,
+            },
+        );
+    }
+
+    /// The Daemon sends the commit of a Cancel, or of any other request, that interrupts the turn.
+    fn interrupt(&mut self, request: Option<RequestId>) {
+        let updates = self.script.commit(request, |draft| {
+            draft.apply_certain_decider(Session::interrupt_assistant_turn);
+        });
+        self.conn.feed(updates);
+    }
+
+    /// The Daemon puts the Submitting turns back in the queue, as a failure or a Cancel does.
+    fn revert(&mut self, request: Option<RequestId>) {
+        let updates = self.script.commit(request, |draft| {
+            let submitting = draft.session().submitting_user_turn_ids();
+            draft
+                .apply_decider(|s| s.revert_submitting_user_turns_to_ready(&submitting))
+                .unwrap();
+        });
+        self.conn.feed(updates);
+    }
+}
+
+fn failed_with(answer: Result<StopReason, agent_client_protocol::Error>, text: &str) {
+    let error = answer.expect_err("the prompt failed");
+    assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
+    assert!(error.message.contains(text), "{}", error.message);
+}
+
+// ---- Stop
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_before_the_first_token_answers_cancelled() {
+    let mut open = Open::new().await;
+    let (mut prompted, request) = open.prompt("hi");
+    open.accept(request);
+    open.type_in(Some(request), "hi");
+    open.submit();
+    assert!(prompted.still_open().await, "and the thread has folded it");
+
+    open.editor.cancel(&open.id);
+    let (cancel, named) = open.conn.next_cancel();
+    assert_eq!(named, open.latest_turn(), "the latest turn it knows");
+    open.accept_cancel(cancel);
+    open.revert(Some(cancel));
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_mid_stream_answers_cancelled_after_the_updates_it_belongs_to() {
+    let mut open = Open::new().await;
+    let (prompted, request) = open.prompt("hi");
+    open.accept(request);
+    open.type_in(Some(request), "hi");
+    open.take_up();
+    open.say("partial");
+    open.heard("partial").await;
+
+    open.editor.cancel(&open.id);
+    let (cancel, _) = open.conn.next_cancel();
+    open.interrupt(Some(cancel));
+    open.accept_cancel(cancel);
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_sent_with_the_prompt_is_not_lost() {
+    let mut open = Open::new().await;
+    let prompted = open.editor.prompt(&open.id, "hi");
+    open.editor.cancel(&open.id);
+
+    let (request, _) = open.conn.next_prompt();
+    let (cancel, named) = open.conn.next_cancel();
+
+    assert_eq!(named, Uuid::nil(), "no turn is known yet, so it names none");
+    open.accept(request);
+    open.type_in(Some(request), "hi");
+    open.submit();
+    open.accept_cancel(cancel);
+    open.revert(Some(cancel));
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_during_result_delivery_answers_cancelled() {
+    let mut open = Open::new().await;
+    let (prompted, request) = open.prompt("look around");
+    open.accept(request);
+    open.type_in(Some(request), "look around");
+    open.take_up();
+    open.say("launched");
+    let child = super::prompt::subagent(open.script.session());
+    open.conn.update(crate::protocol::Update::Live {
+        after_seq: 0,
+        change: LiveChange::ChildStarted {
+            session_id: child.id(),
+            delegation: child.delegation().unwrap().clone(),
+        },
+    });
+    open.finish();
+    // The Subagent's result is imported, and is being sent to the model.
+    let mut settled = child.clone();
+    crate::agent::types::apply_decider(&mut settled, |s| {
+        s.settle_delegation(crate::agent::types::RunOutcome::Completed {
+            response: "all quiet".into(),
+        })
+    })
+    .unwrap();
+    let ended = open.script.commit(None, |draft| {
+        draft.apply_certain_decider(|s| s.import_child_result(&settled));
+        draft.emit(LiveChange::ChildEnded {
+            session_id: settled.id(),
+            outcome: settled.delegation().unwrap().outcome().unwrap().clone(),
+        });
+        draft.apply_certain_decider(|s| s.select_child_results(false));
+    });
+    open.conn.feed(ended);
+    open.heard("launched").await;
+
+    open.editor.cancel(&open.id);
+    let (cancel, _) = open.conn.next_cancel();
+    let reverted = open.script.commit(Some(cancel), |draft| {
+        draft.apply_certain_decider(Session::revert_child_results);
+    });
+    open.conn.feed(reverted);
+    open.accept_cancel(cancel);
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_with_a_queued_prompt_leaves_it_running() {
+    let mut open = Open::new().await;
+    let (first, one) = open.prompt("start the tests");
+    open.accept(one);
+    open.type_in(Some(one), "start the tests");
+    open.take_up();
+    open.say("running");
+    open.heard("running").await;
+    let (second, two) = open.prompt("and then lint");
+    open.accept(two);
+    open.type_in(Some(two), "and then lint");
+
+    open.editor.cancel(&open.id);
+    let (cancel, _) = open.conn.next_cancel();
+    open.interrupt(Some(cancel));
+    open.accept_cancel(cancel);
+    assert_eq!(first.answer().await.unwrap(), StopReason::Cancelled);
+
+    // The queued prompt goes on, as in the TUI, and is answered by its own turn.
+    open.take_up();
+    open.say("linting");
+    open.finish();
+    assert_eq!(second.answer().await.unwrap(), StopReason::EndTurn);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_clients_cancel_ends_the_prompt_as_cancelled() {
+    let mut open = Open::new().await;
+    let (prompted, request) = open.prompt("hi");
+    open.accept(request);
+    open.type_in(Some(request), "hi");
+    open.take_up();
+    open.say("partial");
+
+    open.interrupt(Some(Uuid::new_v4()));
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_with_nothing_running_does_nothing() {
+    let mut open = Open::new().await;
+    open.editor.cancel(&open.id);
+    open.editor.cancel(&SessionId::new("no such thread"));
+
+    // The first call the Daemon gets is the prompt: no Cancel was sent before it.
+    let prompted = open.editor.prompt(&open.id, "hi");
+    let (request, _) = open.conn.next_prompt();
+    open.accept(request);
+    open.type_in(Some(request), "hi");
+    open.take_up();
+    open.finish();
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_for_a_thread_that_has_ended_does_nothing() {
+    let mut open = Open::new().await;
+    open.conn.hang_up();
+    let prompted = open.editor.prompt(&open.id, "hi");
+    failed_with(prompted.answer().await, "lost the connection");
+
+    open.editor.cancel(&open.id);
+
+    let again = open.editor.prompt(&open.id, "hi again");
+    failed_with(again.answer().await, "lost the connection");
+}
+
+// ---- failure and steering
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_that_ends_empty_fails_the_prompt() {
+    let mut open = Open::new().await;
+    let (prompted, request) = open.prompt("hi");
+    open.accept(request);
+    open.type_in(Some(request), "hi");
+    open.submit();
+
+    open.revert(None);
+
+    failed_with(prompted.answer().await, "failed before it started");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_that_fails_after_acceptance_fails_the_prompt_with_the_error_that_follows() {
+    let mut open = Open::new().await;
+    let (prompted, request) = open.prompt("hi");
+    open.accept(request);
+    open.type_in(Some(request), "hi");
+    open.take_up();
+    open.say("partial");
+
+    open.interrupt(None);
+    open.conn.update(crate::protocol::Update::Live {
+        after_seq: 0,
+        change: LiveChange::Error(Some(AgentError::Other("503 overloaded".into()))),
+    });
+
+    failed_with(prompted.answer().await, "503 overloaded");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn steering_is_not_reported_as_cancelled() {
+    let mut open = Open::new().await;
+    let (first, one) = open.prompt("start the tests");
+    open.accept(one);
+    open.type_in(Some(one), "start the tests");
+    open.take_up();
+    open.say("running");
+    open.settle_a_call();
+    let (second, two) = open.prompt("and then lint");
+    open.accept(two);
+    open.type_in(Some(two), "and then lint");
+
+    // A decision's request can be the one that ends the turn at a tool boundary.
+    open.interrupt(Some(Uuid::new_v4()));
+    open.take_up();
+    open.say("linting");
+    open.finish();
+
+    assert_eq!(first.answer().await.unwrap(), StopReason::EndTurn);
+    assert_eq!(second.answer().await.unwrap(), StopReason::EndTurn);
+}
+
+// ---- a turn taken back
+
+/// The Daemon takes the Pending turn of `request` back, because `@missing.txt` cannot be read.
+fn taken_back(open: &mut Open, request: RequestId) -> TurnId {
+    let turn = open
+        .script
+        .session()
+        .turns()
+        .iter()
+        .find_map(|turn| turn.as_user().map(|user| user.id()))
+        .unwrap();
+    let updates = open.script.commit(Some(request), |draft| {
+        draft.apply_decider(|s| s.reject_user_turn(turn)).unwrap();
+        draft.emit(LiveChange::PreparationFailed {
+            submission_id: Uuid::new_v4(),
+            failures: vec![PreparationFailure {
+                token: "@missing.txt".into(),
+                reason: PreparationFailureReason::MissingFile,
+            }],
+        });
+    });
+    open.conn.feed(updates);
+    turn
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_file_fails_the_prompt_with_the_reasons_and_its_text_is_acknowledged() {
+    let mut open = Open::new().await;
+    let (prompted, request) = open.prompt("read @missing.txt");
+    open.accept(request);
+    open.type_in(Some(request), "read @missing.txt");
+
+    let turn = taken_back(&mut open, request);
+
+    failed_with(
+        prompted.answer().await,
+        "could not load @missing.txt: file not found",
+    );
+    assert_eq!(open.conn.next_acknowledgement(), vec![turn]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tuis_restored_text_is_not_acknowledged() {
+    let mut open = Open::new().await;
+    // Another Client's Pending turn is echoed to the editor, then taken back.
+    let theirs = open.script.commit(None, |draft| {
+        draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("theirs")))
+            .unwrap();
+    });
+    open.conn.feed(theirs);
+    let turn = open.script.session().turns().last().unwrap().id();
+    let restored = open.script.commit(None, |draft| {
+        draft.apply_decider(|s| s.reject_user_turn(turn)).unwrap();
+    });
+    open.conn.feed(restored);
+    // The thread has folded all of it once it has sent the editor what comes after.
+    open.type_in(None, "more");
+    open.take_up();
+    open.say("synced");
+    open.heard("synced").await;
+    open.finish();
+
+    // The next call the Daemon gets is the prompt, not an acknowledgement.
+    let prompted = open.editor.prompt(&open.id, "hi");
+    let (request, text) = open.conn.next_prompt();
+    assert_eq!(text, "hi");
+    open.accept(request);
+    open.type_in(Some(request), "hi");
+    open.take_up();
+    open.finish();
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restoration_that_mixes_our_text_with_a_tuis_is_not_acknowledged() {
+    let mut open = Open::new().await;
+    let (prompted, request) = open.prompt("mine");
+    open.accept(request);
+    let theirs = open.script.commit(None, |draft| {
+        draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("theirs")))
+            .unwrap();
+    });
+    open.conn.feed(theirs);
+    let turn = open.script.session().turns().last().unwrap().id();
+    let appended = open.script.commit(Some(request), |draft| {
+        draft
+            .apply_decider(|s| s.append_to_user_turn(turn, UserMessage::new("mine")))
+            .unwrap();
+    });
+    open.conn.feed(appended);
+    let restored = open.script.commit(None, |draft| {
+        draft.apply_decider(|s| s.reject_user_turn(turn)).unwrap();
+    });
+    open.conn.feed(restored);
+    assert!(prompted.answer().await.is_err(), "its turn was taken back");
+
+    let later = open.editor.prompt(&open.id, "later");
+    let (_, text) = open.conn.next_prompt();
+    assert_eq!(text, "later", "nothing was acknowledged before it");
+    drop(later);
+}
+
+// ---- a Stop that is refused, and another Client's Stop with a prompt queued
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_refused_because_the_turn_moved_is_sent_again_naming_the_latest_turn() {
+    let mut open = Open::new().await;
+    let (prompted, request) = open.prompt("hi");
+    open.accept(request);
+    open.type_in(Some(request), "hi");
+    open.take_up();
+    open.say("running");
+    open.heard("running").await;
+
+    open.editor.cancel(&open.id);
+    let (first, named) = open.conn.next_cancel();
+    // Work this thread had not seen moved the turn on before the Cancel arrived.
+    open.moves_on();
+    open.take_up();
+    open.say("again");
+    open.conn.reply(
+        first,
+        Reply::Rejected {
+            reason: Rejection::TurnMoved,
+        },
+    );
+
+    let (second, renamed) = open.conn.next_cancel();
+    assert_ne!(named, renamed);
+    assert_eq!(renamed, open.latest_turn());
+    open.interrupt(Some(second));
+    open.accept_cancel(second);
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_refused_again_with_nothing_new_is_not_repeated_and_the_prompt_settles() {
+    let mut open = Open::new().await;
+    let (prompted, request) = open.prompt("hi");
+    open.accept(request);
+    open.type_in(Some(request), "hi");
+    open.take_up();
+    open.say("running");
+    open.heard("running").await;
+    let moved = || Reply::Rejected {
+        reason: Rejection::TurnMoved,
+    };
+
+    open.editor.cancel(&open.id);
+    let (first, _) = open.conn.next_cancel();
+    open.moves_on();
+    open.take_up();
+    open.say("again");
+    open.conn.reply(first, moved());
+    let (second, _) = open.conn.next_cancel();
+    open.conn.reply(second, moved());
+
+    // No third Cancel: the next call is the next prompt, and the first one settles on its own.
+    open.finish();
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
+    let next = open.editor.prompt(&open.id, "next");
+    let (_, text) = open.conn.next_prompt();
+    assert_eq!(text, "next");
+    drop(next);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_is_not_repeated_for_a_prompt_sent_after_it() {
+    let mut open = Open::new().await;
+    let (first, request) = open.prompt("hi");
+    open.accept(request);
+    open.type_in(Some(request), "hi");
+    open.take_up();
+    open.say("running");
+    open.heard("running").await;
+
+    open.editor.cancel(&open.id);
+    let (cancel, _) = open.conn.next_cancel();
+    let (second, two) = open.prompt("after the stop");
+    open.accept(two);
+    open.moves_on();
+    open.take_up();
+    open.say("again");
+    open.conn.reply(
+        cancel,
+        Reply::Rejected {
+            reason: Rejection::TurnMoved,
+        },
+    );
+
+    // The prompt sent after the Stop is not stopped by it: the next call is a prompt, not a Cancel.
+    let third = open.editor.prompt(&open.id, "third");
+    let (_, text) = open.conn.next_prompt();
+    assert_eq!(text, "third");
+    drop((first, second, third));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_clients_stop_answers_cancelled_while_our_second_prompt_runs_on() {
+    let mut open = Open::new().await;
+    let (first, one) = open.prompt("start the tests");
+    open.accept(one);
+    open.type_in(Some(one), "start the tests");
+    open.take_up();
+    open.say("running");
+    open.heard("running").await;
+    let (second, two) = open.prompt("and then lint");
+    open.accept(two);
+    open.type_in(Some(two), "and then lint");
+
+    open.interrupt(Some(Uuid::new_v4()));
+    assert_eq!(first.answer().await.unwrap(), StopReason::Cancelled);
+
+    open.take_up();
+    open.say("linting");
+    open.finish();
+    assert_eq!(second.answer().await.unwrap(), StopReason::EndTurn);
+}

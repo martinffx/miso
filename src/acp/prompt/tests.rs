@@ -9,27 +9,31 @@ use uuid::Uuid;
 
 /// A thread's Session as the Daemon writes it, and the prompts that follow it. Each `commit`
 /// does what the owner does: the lines first, then the fold.
-struct Scene {
-    session: Session,
-    prompts: Prompts,
+pub(super) struct Scene {
+    pub(super) session: Session,
+    pub(super) prompts: Prompts,
 }
 
 impl Scene {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             session: Session::default(),
             prompts: Prompts::default(),
         }
     }
 
-    fn begin(&mut self) -> RequestId {
+    pub(super) fn begin(&mut self) -> RequestId {
         let id = Uuid::new_v4();
         self.prompts.begin(id, &self.session);
         id
     }
 
     /// One commit of `steps`, as lines carrying `request`, in one piece.
-    fn commit(&mut self, request: Option<RequestId>, steps: impl FnOnce(&mut SessionDraft)) {
+    pub(super) fn commit(
+        &mut self,
+        request: Option<RequestId>,
+        steps: impl FnOnce(&mut SessionDraft),
+    ) {
         let mut draft = SessionDraft::new(self.session.clone());
         steps(&mut draft);
         let (after, events, _deltas): (_, _, Vec<DraftDelta>) = draft.into_parts();
@@ -45,12 +49,12 @@ impl Scene {
                 end: index == last,
             })
             .collect();
-        self.prompts.lines(&lines, &self.session);
+        self.prompts.committed(&lines, &self.session, &after);
         self.session = after;
     }
 
     /// A User Turn typed by `request`, still Pending.
-    fn type_in(&mut self, request: Option<RequestId>, text: &str) -> TurnId {
+    pub(super) fn type_in(&mut self, request: Option<RequestId>, text: &str) -> TurnId {
         let mut turn = None;
         self.commit(request, |draft| {
             turn = draft
@@ -61,7 +65,7 @@ impl Scene {
     }
 
     /// The loop takes every queued turn up: Ready, Submitting, then Done with the first event.
-    fn take_up(&mut self, turn: TurnId) {
+    pub(super) fn take_up(&mut self, turn: TurnId) {
         self.commit(None, |draft| {
             draft
                 .apply_decider(|s| s.mark_user_turn_ready(turn))
@@ -76,12 +80,12 @@ impl Scene {
     }
 
     /// The Assistant Turn starts, which is a delta and no line.
-    fn start_reply(&mut self) {
+    pub(super) fn start_reply(&mut self) {
         apply_start_assistant_turn(&mut self.session).unwrap();
         apply_response_text(&mut self.session, "working").unwrap();
     }
 
-    fn finish_reply(&mut self) {
+    pub(super) fn finish_reply(&mut self) {
         self.commit(None, |draft| {
             draft
                 .apply_decider(Session::finalize_assistant_turn)
@@ -89,16 +93,16 @@ impl Scene {
         });
     }
 
-    fn settle(&mut self) -> Vec<(RequestId, Answer)> {
-        self.prompts.settle(&self.session, false)
+    pub(super) fn settle(&mut self) -> Vec<(RequestId, Answer)> {
+        self.prompts.settle(&self.session, || false)
     }
 
-    fn settle_with_subagents(&mut self) -> Vec<(RequestId, Answer)> {
-        self.prompts.settle(&self.session, true)
+    pub(super) fn settle_with_subagents(&mut self) -> Vec<(RequestId, Answer)> {
+        self.prompts.settle(&self.session, || true)
     }
 
     /// Runs one prompt's turn from its lines to the end of the reply.
-    fn run(&mut self, request: RequestId, text: &str) {
+    pub(super) fn run(&mut self, request: RequestId, text: &str) {
         let turn = self.type_in(Some(request), text);
         self.take_up(turn);
         self.start_reply();
@@ -106,15 +110,15 @@ impl Scene {
     }
 }
 
-fn finished(id: RequestId) -> Vec<(RequestId, Answer)> {
+pub(super) fn finished(id: RequestId) -> Vec<(RequestId, Answer)> {
     vec![(id, Answer::Finished)]
 }
 
-fn failed(id: RequestId, message: &str) -> Vec<(RequestId, Answer)> {
+pub(super) fn failed(id: RequestId, message: &str) -> Vec<(RequestId, Answer)> {
     vec![(id, Answer::Failed(message.into()))]
 }
 
-fn accepted() -> Reply {
+pub(super) fn accepted() -> Reply {
     Reply::Accepted {
         seqs: 1..=1,
         outcome: Some(Outcome::UserTurn),
@@ -173,10 +177,11 @@ fn a_commit_that_is_only_partly_in_holds_it() {
         end,
     };
 
-    scene.prompts.lines(&[line(false)], &scene.session);
+    let session = scene.session.clone();
+    scene.prompts.committed(&[line(false)], &session, &session);
     assert!(scene.settle().is_empty(), "the rest of the commit follows");
 
-    scene.prompts.lines(&[line(true)], &scene.session);
+    scene.prompts.committed(&[line(true)], &session, &session);
     assert_eq!(scene.settle(), finished(id));
 }
 
@@ -243,7 +248,7 @@ fn an_unfinished_subagent_holds_it_until_the_root_ends_it() {
 // ---- Delegated Results
 
 /// A Delegated Result of `outcome` in `delivery`, after what the Session holds.
-fn push_result(scene: &mut Scene, outcome: RunOutcome, delivery: ResultDeliveryState) {
+pub(super) fn push_result(scene: &mut Scene, outcome: RunOutcome, delivery: ResultDeliveryState) {
     let result = ResultAttribution {
         child_session_id: Uuid::new_v4(),
         definition: "general".into(),
@@ -262,7 +267,7 @@ fn push_result(scene: &mut Scene, outcome: RunOutcome, delivery: ResultDeliveryS
         )));
 }
 
-fn completed() -> RunOutcome {
+pub(super) fn completed() -> RunOutcome {
     RunOutcome::Completed {
         response: "done".into(),
     }
@@ -501,7 +506,10 @@ fn a_turn_that_was_taken_back_fails_it_naming_what_could_not_load() {
         failures: vec![failure],
     });
 
-    assert_eq!(scene.settle(), failed(id, "could not load @missing.txt"));
+    assert_eq!(
+        scene.settle(),
+        failed(id, "could not load @missing.txt: file not found")
+    );
 }
 
 #[test]
