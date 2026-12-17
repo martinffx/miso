@@ -6,10 +6,14 @@
 //! values and environment values. For the same reason `rmcp`'s own log events are never written
 //! (`without_library_logs`).
 
+mod process_group;
 mod stdio;
+
+pub use process_group::stop_all_servers;
 
 use crate::config::{ResolvedMcpServer, ResolvedTransport};
 use crate::project::ClientEnv;
+use process_group::GroupGuard;
 use rmcp::ServiceExt;
 use rmcp::model::{
     CallToolRequestParams, ClientCapabilities, ClientConfig, ContentBlock, Implementation,
@@ -102,8 +106,10 @@ pub enum BinaryKind {
 }
 
 /// A started server with its handshake done and its tools listed. Dropping it closes the
-/// connection.
+/// connection and kills the server's whole process group.
 pub struct McpConnection {
+    // First, so the group is killed before `service` is dropped and its leader reaped.
+    _group: GroupGuard,
     service: RunningService<RoleClient, ClientConfig>,
     tools: Vec<McpTool>,
     tool_timeout: Duration,
@@ -125,7 +131,8 @@ impl McpConnection {
     ) -> Result<Self, McpFailure> {
         let start = start(server, workspace_root, env);
         match tokio::time::timeout(server.timeouts.startup, start).await {
-            Ok(Ok((service, tools))) => Ok(Self {
+            Ok(Ok((group, service, tools))) => Ok(Self {
+                _group: group,
                 service,
                 tools,
                 tool_timeout: server.timeouts.tool,
@@ -171,8 +178,15 @@ async fn start(
     server: &ResolvedMcpServer,
     workspace_root: &Path,
     env: &ClientEnv,
-) -> Result<(RunningService<RoleClient, ClientConfig>, Vec<McpTool>), McpFailure> {
-    let transport = match &server.transport {
+) -> Result<
+    (
+        GroupGuard,
+        RunningService<RoleClient, ClientConfig>,
+        Vec<McpTool>,
+    ),
+    McpFailure,
+> {
+    let (transport, group) = match &server.transport {
         ResolvedTransport::Stdio {
             command,
             args,
@@ -197,7 +211,7 @@ async fn start(
         .await
         .map_err(|_| McpFailure::ToolListFailed)?;
     let tools = listed.items.into_iter().map(tool).collect();
-    Ok((service, tools))
+    Ok((group, service, tools))
 }
 
 fn tool(tool: rmcp::model::Tool) -> McpTool {
