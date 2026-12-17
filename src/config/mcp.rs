@@ -15,7 +15,8 @@ const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_millis(10_000);
 const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_millis(300_000);
 /// Longest label or key echoed in a problem, in characters. Server names that fail validation
 /// are still user text.
-const MAX_ECHO_CHARS: usize = 64;
+/// The most characters of a configured or server-supplied text a problem may echo.
+pub const MAX_ECHO_CHARS: usize = 64;
 const MAX_VARIABLE_NAME_CHARS: usize = 128;
 
 const COMMON_KEYS: [&str; 3] = ["tools", "startup_timeout_ms", "tool_timeout_ms"];

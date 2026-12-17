@@ -273,16 +273,8 @@ fn call_failure(error: &ServiceError) -> CallFailure {
 }
 
 /// `text` cut to at most `max` bytes at a character boundary.
-pub(crate) fn cut(text: &str, max: usize) -> &str {
-    let mut end = text.len().min(max);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 fn clip(mut text: String, max: usize) -> String {
-    text.truncate(cut(&text, max).len());
+    text.truncate(text.floor_char_boundary(max));
     text
 }
 
