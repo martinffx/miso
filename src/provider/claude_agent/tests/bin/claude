@@ -1,0 +1,40 @@
+#!/bin/sh
+# A scripted `claude` for Miso's tests. A checked-in file, never written by a test, so a start
+# cannot fail with ETXTBSY.
+#
+# Each start records into its own $FAKE_DIR/start-N: `argv`, `cwd`, `pid`, `first` (the first stdin
+# line) and `stdin` (the lines after it). A user message, or the answer to the last waiting tool call,
+# makes it play the next $FAKE_DIR/reply-N; the count is shared by all starts. A reply holding a
+# `die` line ends the process once it is played.
+n=1
+until mkdir "$FAKE_DIR/start-$n" 2>/dev/null; do n=$((n + 1)); done
+dir="$FAKE_DIR/start-$n"
+printf '%s\n' "$@" > "$dir/argv"
+pwd > "$dir/cwd"
+echo $$ > "$dir/pid"
+: > "$dir/stdin"
+IFS= read -r first
+printf '%s\n' "$first" > "$dir/first"
+[ -z "$FAKE_LOGGED_OUT" ] || account='"tokenSource":"none"'
+printf '{"type":"control_request","request_id":"list","request":{"subtype":"mcp_message","server_name":"miso","message":{"jsonrpc":"2.0","id":1,"method":"tools/list"}}}\n'
+printf '{"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{"account":{%s},"claude_code_version":"2.1.350"}}}\n' "$account"
+
+waiting=0
+play() {
+  turn=$(($(cat "$FAKE_DIR/turn" 2>/dev/null || echo 0) + 1))
+  echo "$turn" > "$FAKE_DIR/turn"
+  reply="$FAKE_DIR/reply-$turn"
+  [ -f "$reply" ] || return 0
+  waiting=$(grep -c '"method":"tools/call"' "$reply")
+  cat "$reply"
+  ! grep -q '"type":"die"' "$reply" || exit 7
+}
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$dir/stdin"
+  case "$line" in
+    *'"request_id":"call-'*)
+      waiting=$((waiting - 1))
+      [ "$waiting" -gt 0 ] || play ;;
+    *'"type":"user"'*) [ "$waiting" -gt 0 ] || play ;;
+  esac
+done

@@ -19,7 +19,7 @@ Each item names the rule it breaks. Fuller explanations: `docs/ui-architecture.m
 
 - **The UI importing a provider, or the Agent importing the UI.**
 - **The UI writing the Session.** Send a `Command`.
-- **Server-held conversation state in a provider.** ADR-0010 requires stateless calls.
+- **Server-held conversation state in a provider.** ADR-0010 requires stateless calls. The one exception is the Claude Process (ADR-0019), and only as a cache: compare it with the whole Prompt Projection on every call, replay when in doubt, keep nothing in it that the Session lacks, and never let a review use it. Do not extend it to another provider.
 
 ## Types and tests
 

@@ -43,7 +43,7 @@ const SET: [(&str, &str); 5] = [
 ];
 
 /// The system prompt sent in `initialize`. No `Debug`: it would print the prompt.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum SystemPrompt {
     /// Added after Claude Code's own prompt.
     Append(String),
@@ -52,7 +52,7 @@ pub enum SystemPrompt {
 }
 
 /// No `Debug`: it would print the environment, which can hold `ANTHROPIC_API_KEY`.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct StartOptions {
     /// A name looked up on the PATH in `env`, or a path.
     pub executable: String,
@@ -60,7 +60,8 @@ pub struct StartOptions {
     pub env: Vec<(OsString, OsString)>,
     pub directory: PathBuf,
     pub model: String,
-    pub effort: String,
+    /// `None` leaves it to Claude Code.
+    pub effort: Option<String>,
     /// Names the in-process MCP server (`mcp__<name>__*`).
     pub mcp_server: String,
     /// The tools that server offers.
@@ -323,7 +324,12 @@ fn arguments(options: &StartOptions) -> Vec<String> {
     .into();
     args.push(format!("--allowedTools=mcp__{}__*", options.mcp_server));
     args.push(format!("--model={}", options.model));
-    args.push(format!("--effort={}", options.effort));
+    args.extend(
+        options
+            .effort
+            .iter()
+            .map(|effort| format!("--effort={effort}")),
+    );
     args
 }
 

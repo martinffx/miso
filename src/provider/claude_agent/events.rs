@@ -5,14 +5,13 @@
 //! `result`. Nothing is emitted after the end. A mapper serves one call, so the provider makes a
 //! fresh one for each call on the same process.
 
+use super::tool_prefix;
 use crate::provider::types::{
     ProviderError, ProviderEvent, ProviderReasoningItem, ProviderUsage, StopReason, TokenCounts,
 };
 use claude_agent::{BlockStart, Delta, Error, Message, StreamEvent, TurnResult, Usage};
 use std::collections::BTreeMap;
 
-/// Claude Code shows the tools of the in-process server `miso` under this prefix.
-const TOOL_PREFIX: &str = "mcp__miso__";
 const LOGIN_HINT: &str = "run `claude auth login`";
 
 /// One content block, by the `index` it streams under.
@@ -172,7 +171,10 @@ impl Open {
                 let started = ProviderEvent::ToolCallStarted {
                     item_id: id.clone(),
                     call_id: id.clone(),
-                    name: name.strip_prefix(TOOL_PREFIX).unwrap_or(&name).to_owned(),
+                    name: name
+                        .strip_prefix(&tool_prefix())
+                        .unwrap_or(&name)
+                        .to_owned(),
                 };
                 self.blocks.insert(
                     index,

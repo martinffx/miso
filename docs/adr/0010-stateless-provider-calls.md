@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. Amended by [ADR-0019](0019-claude-process-as-a-cache.md): the Claude provider keeps a process between calls, as a cache only. Every call still carries the whole Prompt Projection, and the Session stays the only source of truth.
 
 ## Context
 

@@ -18,7 +18,7 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
 /// A tool offered to Claude Code. Its name is shown as `mcp__<server>__<name>`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ToolDef {
     pub name: String,
     pub description: String,
