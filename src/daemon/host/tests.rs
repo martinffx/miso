@@ -119,10 +119,11 @@ impl Fixture {
 
 /// A pool that already holds `provider` as the one `config` starts on.
 fn seeded(config: &Config, provider: &Arc<ActiveProvider>) -> ProviderPool {
-    ProviderPool::seeded(
+    ProviderPool::new(
         &config.model.provider().to_string(),
         provider.clone(),
         "unused".into(),
+        config,
     )
 }
 
