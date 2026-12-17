@@ -65,3 +65,15 @@
 - **Answer:** Keep the behaviour and state it in ADR-0019. The process is unused from then on and goes at the next message or the Session's end; there is at most one per Session.
 - **Why:** The stream already ended at `Done`, so the provider gets no signal (`design.md`, "Cancelling drops the stream. The provider gets no other signal"), and a process waiting on tools is never closed by time. The next message still replays, as the design asks.
 - **Source:** Loop batch 4
+
+## T10: A missing `claude` must not block choosing it, but `Missing` blocks
+
+- **Answer:** `CredentialStatus` stays as it is on the wire. `CredentialStatus::readiness(kind)` in `src/auth.rs` is the one rule: `claude-agent` is always `Unchecked` with a note, and only `Blocked` refuses, in the pickers and for Auto Approval. `claude-agent` always resolves to `ResolvedAuth::ClaudeCode`, so Miso starts without `claude` and the first message explains what to install. The pickers, the config prompt, `review_outcomes.rs`, the crate's lookup and `src/auth/CONTEXT.md` change beyond T10's file list.
+- **Why:** The status crosses the Protocol (`src/agent/protocol.rs`), and the design allows no change there. Calls use the Session's PATH, so the Daemon's PATH cannot justify a refusal.
+- **Source:** Loop batch 5
+
+## T2: `main` deleted `release-plz.toml`
+
+- **Answer:** Merge `origin/main` into the branch and accept the deletion. The crate stays `publish = false` and needs nothing from the new release flow, so its `dist` setting goes too. Before a rebase merge the maintainer must rebase the branch locally and drop `release-plz.toml` at `d77e514d`.
+- **Why:** The PR would conflict otherwise, and rewriting history is not authorized for this run.
+- **Source:** Loop batch 5

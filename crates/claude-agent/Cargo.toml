@@ -6,10 +6,6 @@ description = "Speaks Claude Code's stream-json protocol. Knows nothing about Mi
 license = "MIT"
 publish = false
 
-# Never ship this crate as an app of its own.
-[package.metadata.dist]
-dist = false
-
 [dependencies]
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "process-group", "kill-on-drop"] }
 semver = "1"
