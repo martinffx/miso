@@ -292,7 +292,8 @@ impl From<RawResult> for TurnResult {
         let result = raw
             .result
             .filter(|text| !text.is_empty())
-            .or_else(|| raw.errors.map(|errors| errors.join("\n")));
+            .or_else(|| raw.errors.map(|errors| errors.join("\n")))
+            .filter(|text| !text.is_empty());
         Self {
             is_error: raw.is_error,
             api_error_status: raw.api_error_status,

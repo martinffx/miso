@@ -235,9 +235,8 @@ impl ClaudeProcess {
                 Ok(Ok(Message::Initialized(init))) => return check(&init),
                 // Claude Code's own failure, such as an invalid setting.
                 Ok(Ok(Message::Result(result))) if result.is_error => {
-                    let reason = result.result.filter(|text| !text.is_empty());
                     return Err(Error::Rejected(
-                        reason.unwrap_or_else(|| "no reason given".into()),
+                        result.result.unwrap_or_else(|| "no reason given".into()),
                     ));
                 }
                 // The reply carries no account: a Claude Code from before the account.
