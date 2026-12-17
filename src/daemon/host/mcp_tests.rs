@@ -404,11 +404,18 @@ async fn a_subagent_uses_the_same_connection() {
     let root = open(&f).await;
 
     submit(&root, "delegate").await;
-    let session = until_session(&root, |session| answered(session, "root answer")).await;
+    // The child runs in the background, so the root can answer before the child's call ends.
+    let session = until_session(&root, |session| {
+        session.live().children().front().is_some_and(|(_, child)| {
+            tool_results(child)
+                .iter()
+                .any(|(_, result)| !result.is_empty())
+        })
+    })
+    .await;
 
-    let child = &session.live().children()[0].1;
     assert_eq!(
-        tool_results(child),
+        tool_results(&session.live().children()[0].1),
         [(ECHO.to_owned(), "echoed by fake".to_owned())]
     );
     let starts = std::fs::read_to_string(f.tmp.path().join("fake.log")).unwrap();

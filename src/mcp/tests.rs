@@ -41,6 +41,10 @@ while IFS= read -r line; do
     *'"method":"tools/list"'*)
       if [ "$FAKE_MODE" = loop ]; then
         reply "$id" '{"tools":[],"nextCursor":"again"}'
+      elif [ "$FAKE_MODE" = long ]; then
+        # 5001 bytes: an `a`, then 2500 two-byte characters.
+        text=$(printf a; i=0; while [ $i -lt 2500 ]; do printf 'é'; i=$((i+1)); done)
+        reply "$id" "{\"tools\":[{\"name\":\"alpha\",\"description\":\"$text\",\"inputSchema\":{\"type\":\"object\"}}]}"
       else
         case "$line" in
           *'"cursor":"two"'*) reply "$id" '{"tools":[{"name":"beta","inputSchema":{"type":"object"}}]}' ;;
@@ -61,6 +65,8 @@ while IFS= read -r line; do
     *'"method":"notifications/cancelled"'*) echo "$line" >> "$FAKE_LOG" ;;
   esac
 done
+# Written once the input has ended, which only a server that is not killed first gets to do.
+if [ -n "$FAKE_SAVED" ]; then echo saved > "$FAKE_SAVED"; fi
 if [ -n "$FAKE_STUBBORN" ]; then stubborn; fi
 "#;
 
@@ -249,15 +255,27 @@ async fn startup_times_out_when_the_server_never_answers() {
 }
 
 #[tokio::test]
-async fn a_cursor_that_never_ends_stops_at_the_startup_timeout() {
+async fn a_cursor_that_never_ends_stops_at_the_page_limit() {
     let fixture = Fixture::new();
-    let server = fixture.server(&[("FAKE_MODE", "loop")], 1_000, 20_000);
+    let server = fixture.server(&[("FAKE_MODE", "loop")], 20_000, 20_000);
 
     let failure = McpConnection::connect(&server, &fixture.root(), &client_env())
         .await
         .unwrap_err();
 
-    assert_eq!(failure, McpFailure::StartupTimedOut);
+    assert_eq!(failure, McpFailure::ToolListFailed);
+}
+
+#[tokio::test]
+async fn a_long_description_is_cut_to_2_kib_at_a_character_boundary() {
+    let fixture = Fixture::new();
+
+    let connection = fixture.connect(&[("FAKE_MODE", "long")]).await;
+
+    let description = connection.tools()[0].description.as_deref().unwrap();
+    // The limit falls inside a character, so the cut is one byte short of it.
+    assert_eq!(description.len(), 2047);
+    assert!(description.starts_with("aé") && description.ends_with('é'));
 }
 
 #[tokio::test]
@@ -458,13 +476,26 @@ impl<'a> MakeWriter<'a> for LogBuffer {
 /// Logs at the most verbose level, as `init_tracing` does when a user asks for `trace`, through
 /// the filter `init_tracing` uses on its output layer.
 fn trace_logs(buffer: &LogBuffer) -> tracing::subscriber::DefaultGuard {
+    trace_logs_with_control(buffer, &LogBuffer::default())
+}
+
+/// Like `trace_logs`, with a second output layer that has no filter: `control` holds every event
+/// that reached the subscriber, `rmcp`'s included, whatever the filter keeps out of `buffer`.
+fn trace_logs_with_control(
+    buffer: &LogBuffer,
+    control: &LogBuffer,
+) -> tracing::subscriber::DefaultGuard {
     let output = tracing_subscriber::fmt::layer()
         .with_writer(buffer.clone())
         .with_ansi(false)
         .with_filter(without_library_logs());
+    let everything = tracing_subscriber::fmt::layer()
+        .with_writer(control.clone())
+        .with_ansi(false);
     let subscriber = tracing_subscriber::registry()
         .with(tracing_subscriber::EnvFilter::new("trace"))
-        .with(output);
+        .with(output)
+        .with(everything);
     tracing::subscriber::set_default(subscriber)
 }
 
@@ -503,27 +534,47 @@ async fn stderr_lines_are_logged_with_the_server_name_and_a_long_line_is_cut() {
 async fn rmcp_log_events_are_never_written() {
     let fixture = Fixture::new();
 
-    // With no filter the same run does write them, so the check below can fail.
+    // With no filter the same run does write them, so the check below can fail. A test running in
+    // parallel can leave `tracing` with a stale answer about which events are wanted, so the run
+    // is repeated until they show.
     let unfiltered = LogBuffer::default();
-    let guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(unfiltered.clone())
-            .with_max_level(tracing::Level::TRACE)
-            .finish(),
-    );
-    drop(fixture.connect(&[]).await);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    drop(guard);
+    for _ in 0..20 {
+        let guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(unfiltered.clone())
+                .with_max_level(tracing::Level::TRACE)
+                .finish(),
+        );
+        drop(fixture.connect(&[]).await);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(guard);
+        if unfiltered.text().contains("rmcp::") {
+            break;
+        }
+    }
     assert!(
         unfiltered.text().contains("rmcp::"),
         "{}",
         unfiltered.text()
     );
 
+    // The filtered half runs until the control layer of the same subscriber holds `rmcp`'s
+    // events. Then they were emitted and reached it, so a buffer without them is the filter's
+    // doing and not a stale answer's.
     let filtered = LogBuffer::default();
-    let _guard = trace_logs(&filtered);
-    drop(fixture.connect(&[]).await);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let control = LogBuffer::default();
+    let _guard = trace_logs_with_control(&filtered, &control);
+    for _ in 0..20 {
+        drop(fixture.connect(&[]).await);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if control.text().contains("rmcp::") {
+            break;
+        }
+    }
+    assert!(
+        control.text().contains("rmcp::"),
+        "the control saw no event"
+    );
     assert!(!filtered.text().contains("rmcp"), "{}", filtered.text());
 }
 
@@ -690,6 +741,64 @@ fn a_failed_handshake_kills_the_helper_of_a_server_that_exited() {
 
     assert_eq!(failure, McpFailure::HandshakeFailed);
     assert_gone(stubborn_pids(&fixture.root()));
+}
+
+#[tokio::test]
+async fn closing_a_connection_lets_the_server_save_after_its_input_ends() {
+    let fixture = Fixture::new();
+    let saved = fixture.root().join("saved");
+    let connection = fixture
+        .connect(&[("FAKE_SAVED", &saved.display().to_string())])
+        .await;
+
+    drop(connection);
+
+    for _ in 0..500 {
+        if saved.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the server was killed before it saved");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_exits_during_a_call_loses_its_helper_while_the_connection_is_held() {
+    let fixture = Fixture::new();
+    let server = stubborn(&fixture, "", 20_000);
+    let connection = McpConnection::connect(&server, &fixture.root(), &client_env())
+        .await
+        .unwrap();
+    let pids = stubborn_pids(&fixture.root());
+    assert!(alive(pids.1));
+
+    let failure = connection
+        .call("die", no_args(), &CancellationToken::new())
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure, CallFailure::Unavailable);
+    assert_gone(pids);
+    drop(connection);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stubborn_server_is_killed_with_its_helper_after_its_grace_on_a_live_runtime() {
+    let fixture = Fixture::new();
+    let server = stubborn(&fixture, "", 20_000);
+    let connection = McpConnection::connect(&server, &fixture.root(), &client_env())
+        .await
+        .unwrap();
+    let pids = stubborn_pids(&fixture.root());
+
+    drop(connection);
+
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        alive(pids.0) && alive(pids.1),
+        "closing waits for the server to leave by itself"
+    );
+    assert_gone(pids);
 }
 
 /// Plays the Daemon's last moments in a process of its own: it holds a connection, stops every

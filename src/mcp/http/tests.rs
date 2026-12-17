@@ -21,9 +21,9 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 const SECRET: &str = "s3cr3t-key-91c4";
 const FOREVER: Duration = Duration::from_secs(60);
 
-/// Answers like a small MCP server with sessions. A `tools/call` for `unauthorized`, `expired`
-/// and `slow` plays a server that stops accepting the client, forgets its session and never
-/// answers.
+/// Answers like a small MCP server with sessions. A `tools/call` for `unauthorized`, `expired`,
+/// `busy` and `slow` plays a server that stops accepting the client, forgets its session, answers
+/// 503 and never answers.
 struct FakeMcp {
     /// The standalone GET stream answers `200` and ends at once instead of `405`.
     stream_ends: bool,
@@ -90,6 +90,8 @@ fn post(request: &Request) -> ResponseTemplate {
         "tools/call" => match body["params"]["name"].as_str().unwrap_or_default() {
             "unauthorized" => ResponseTemplate::new(401),
             "expired" => ResponseTemplate::new(404),
+            "busy" => ResponseTemplate::new(503),
+            "moved" => ResponseTemplate::new(302).insert_header("location", "http://127.0.0.1:1/"),
             "slow" => answer(id, json!({"content": []})).set_delay(FOREVER),
             "reject" => ResponseTemplate::new(200).set_body_json(
                 json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "no"}}),
@@ -349,6 +351,38 @@ async fn an_expired_session_fails_the_call_and_is_not_started_again() {
 }
 
 #[tokio::test]
+async fn a_503_fails_only_the_call_that_met_it() {
+    let server = serving(FakeMcp::new()).await;
+    let connection = connect(&server.uri(), &[]).await;
+
+    let failure = call(&connection, "busy").await.unwrap_err();
+    let next = call(&connection, "alpha").await.unwrap();
+
+    assert_eq!(failure, CallFailure::HttpStatus(503));
+    assert_eq!(
+        failure.to_string(),
+        "the server answered with HTTP status 503"
+    );
+    assert_eq!(next.content, [McpContent::Text("hello".into())]);
+}
+
+#[tokio::test]
+async fn a_redirect_fails_only_the_call_that_met_it() {
+    let server = serving(FakeMcp::new()).await;
+    let connection = connect(&server.uri(), &[]).await;
+
+    let failure = call(&connection, "moved").await.unwrap_err();
+    let next = call(&connection, "alpha").await.unwrap();
+
+    assert_eq!(failure, CallFailure::Redirected);
+    assert_eq!(
+        failure.to_string(),
+        "the server answered with a redirect, which is never followed"
+    );
+    assert_eq!(next.content, [McpContent::Text("hello".into())]);
+}
+
+#[tokio::test]
 async fn a_dead_host_after_connecting_makes_the_call_unavailable() {
     let server = serving(FakeMcp::new()).await;
     let connection = connect(&server.uri(), &[]).await;
@@ -472,14 +506,20 @@ impl<'a> MakeWriter<'a> for LogBuffer {
 }
 
 /// Logs at the most verbose level through the filter `init_tracing` puts on its output layer.
-fn trace_logs(buffer: &LogBuffer) -> tracing::subscriber::DefaultGuard {
+/// `control` is written by a second layer with no filter, so it holds every event that reached the
+/// subscriber, `rmcp`'s included, whatever the filter keeps out of `buffer`.
+fn trace_logs(buffer: &LogBuffer, control: &LogBuffer) -> tracing::subscriber::DefaultGuard {
     let output = tracing_subscriber::fmt::layer()
         .with_writer(buffer.clone())
         .with_ansi(false)
         .with_filter(without_library_logs());
+    let everything = tracing_subscriber::fmt::layer()
+        .with_writer(control.clone())
+        .with_ansi(false);
     let subscriber = tracing_subscriber::registry()
         .with(tracing_subscriber::EnvFilter::new("trace"))
-        .with(output);
+        .with(output)
+        .with(everything);
     tracing::subscriber::set_default(subscriber)
 }
 
@@ -531,28 +571,46 @@ async fn a_key_in_the_url_is_in_no_reason_and_no_log_line() {
     urls.push(format!("http://127.0.0.1:{closed}/mcp?key={SECRET}"));
     urls.push(format!("{}/mcp?key={SECRET}", silent.uri()));
 
-    // Without the filter the same run does write the key, so the check below can fail.
+    // Without the filter the same run does write the key, so the check below can fail. A test
+    // running in parallel can leave `tracing` with a stale answer about which events are wanted,
+    // so the run is repeated until the key shows.
     let unfiltered = LogBuffer::default();
-    let guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(unfiltered.clone())
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .finish(),
-    );
-    exercise(&urls[urls.len() - 2..urls.len() - 1]).await;
-    drop(guard);
+    for _ in 0..20 {
+        let guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(unfiltered.clone())
+                .with_max_level(tracing::Level::TRACE)
+                .with_ansi(false)
+                .finish(),
+        );
+        exercise(&urls[urls.len() - 2..urls.len() - 1]).await;
+        drop(guard);
+        if unfiltered.text().contains(SECRET) {
+            break;
+        }
+    }
     assert!(unfiltered.text().contains(SECRET), "{}", unfiltered.text());
 
+    // The filtered half runs until the control layer of the same subscriber holds the key. Then
+    // the events were emitted and reached it, so a buffer without the key is the filter's doing
+    // and not a stale answer's.
     let buffer = LogBuffer::default();
-    let _guard = trace_logs(&buffer);
-    let mut seen = exercise(&urls[..urls.len() - 1]).await;
+    let control = LogBuffer::default();
+    let _guard = trace_logs(&buffer, &control);
     let silent = definition(&urls[urls.len() - 1], &[], 300, 300);
-    let failure = connect_to(&silent).await.unwrap_err();
-    seen.push(format!("{failure} {failure:?} {silent:?}"));
-    // Closing sends the session DELETE after the connection is gone.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        seen.extend(exercise(&urls[..urls.len() - 1]).await);
+        let failure = connect_to(&silent).await.unwrap_err();
+        seen.push(format!("{failure} {failure:?} {silent:?}"));
+        // Closing sends the session DELETE after the connection is gone.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if control.text().contains(SECRET) {
+            break;
+        }
+    }
 
+    assert!(control.text().contains(SECRET), "the control saw no event");
     assert!(seen.len() > 10);
     for text in seen.iter().chain([&buffer.text()]) {
         assert!(!text.contains(SECRET), "{text}");

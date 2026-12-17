@@ -14,7 +14,6 @@ pub use process_group::stop_all_servers;
 
 use crate::config::{ResolvedMcpServer, ResolvedTransport};
 use crate::project::ClientEnv;
-use process_group::GroupGuard;
 use rmcp::ServiceExt;
 use rmcp::model::{
     CallToolRequestParams, ClientCapabilities, ClientConfig, ContentBlock, Implementation,
@@ -27,8 +26,8 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::filter::{FilterFn, filter_fn};
 
-/// Longest tool description kept, in bytes.
-const MAX_DESCRIPTION_BYTES: usize = 8 * 1024;
+/// Longest tool description kept, in bytes. The server wrote it, so it is bounded.
+const MAX_DESCRIPTION_BYTES: usize = 2 * 1024;
 /// Longest MIME type kept, in bytes.
 const MAX_MIME_BYTES: usize = 128;
 
@@ -77,6 +76,10 @@ pub enum CallFailure {
     Rejected,
     #[error("the server sent an answer that could not be read")]
     BadAnswer,
+    #[error("the server answered with HTTP status {0}")]
+    HttpStatus(u16),
+    #[error("the server answered with a redirect, which is never followed")]
+    Redirected,
 }
 
 /// One tool a server offers, as the server named it.
@@ -117,11 +120,9 @@ pub enum BinaryKind {
 }
 
 /// A started server with its handshake done and its tools listed. Dropping it closes the
-/// connection and kills the server's whole process group.
+/// connection: the server's input ends, and after at most 4 s its whole process group is killed.
+/// Nothing waits for that.
 pub struct McpConnection {
-    // First, so the group is killed before `service` is dropped and its leader reaped. A server
-    // reached over HTTP has no process.
-    _group: Option<GroupGuard>,
     service: RunningService<RoleClient, ClientConfig>,
     tools: Vec<ListedTool>,
     tool_timeout: Duration,
@@ -143,8 +144,7 @@ impl McpConnection {
     ) -> Result<Self, McpFailure> {
         let start = start(server, workspace_root, env);
         match tokio::time::timeout(server.timeouts.startup, start).await {
-            Ok(Ok((group, service, tools))) => Ok(Self {
-                _group: group,
+            Ok(Ok((service, tools))) => Ok(Self {
                 service,
                 tools,
                 tool_timeout: server.timeouts.tool,
@@ -190,43 +190,32 @@ async fn start(
     server: &ResolvedMcpServer,
     workspace_root: &Path,
     env: &ClientEnv,
-) -> Result<
-    (
-        Option<GroupGuard>,
-        RunningService<RoleClient, ClientConfig>,
-        Vec<ListedTool>,
-    ),
-    McpFailure,
-> {
+) -> Result<(RunningService<RoleClient, ClientConfig>, Vec<ListedTool>), McpFailure> {
     let info = ClientConfig::new(
         ClientCapabilities::default(),
         Implementation::new("miso", env!("CARGO_PKG_VERSION")),
     );
-    let (group, service) = match &server.transport {
+    let service = match &server.transport {
         ResolvedTransport::Stdio {
             command,
             args,
             env: vars,
         } => {
-            let (transport, group) =
-                stdio::spawn(&server.name, command, args, vars, workspace_root, env)
-                    .map_err(|_| McpFailure::NotStarted)?;
-            let service = info
-                .serve(transport)
+            let transport = stdio::spawn(&server.name, command, args, vars, workspace_root, env)
+                .map_err(|_| McpFailure::NotStarted)?;
+            info.serve(transport)
                 .await
-                .map_err(|_| McpFailure::HandshakeFailed)?;
-            (Some(group), service)
+                .map_err(|_| McpFailure::HandshakeFailed)?
         }
-        ResolvedTransport::Http { url, headers } => (None, http::serve(info, url, headers).await?),
+        ResolvedTransport::Http { url, headers } => http::serve(info, url, headers).await?,
     };
-    // The startup timeout is the only bound on the pages a server may keep offering.
     let listed = service
         .peer()
-        .list_all_tools_with_max_pages(usize::MAX)
+        .list_all_tools()
         .await
         .map_err(|error| http::request_failure(&error).unwrap_or(McpFailure::ToolListFailed))?;
-    let tools = listed.items.into_iter().map(tool).collect();
-    Ok((group, service, tools))
+    let tools = listed.into_iter().map(tool).collect();
+    Ok((service, tools))
 }
 
 fn tool(tool: rmcp::model::Tool) -> ListedTool {
@@ -271,23 +260,29 @@ fn binary(kind: BinaryKind, mime_type: Option<&String>) -> McpContent {
 fn call_failure(error: &ServiceError) -> CallFailure {
     match error {
         ServiceError::McpError(_) => CallFailure::Rejected,
-        ServiceError::TransportSend(_)
-        | ServiceError::TransportClosed
-        | ServiceError::Cancelled { .. } => CallFailure::Unavailable,
+        // A status that is not a lost session or a refusal of credentials fails this call only.
+        ServiceError::TransportSend(_) => match http::request_failure(error) {
+            Some(McpFailure::HttpStatus(code)) if code != 404 => CallFailure::HttpStatus(code),
+            Some(McpFailure::Redirected) => CallFailure::Redirected,
+            _ => CallFailure::Unavailable,
+        },
+        ServiceError::TransportClosed | ServiceError::Cancelled { .. } => CallFailure::Unavailable,
         ServiceError::Timeout { .. } => CallFailure::TimedOut,
         _ => CallFailure::BadAnswer,
     }
 }
 
-/// Cuts `text` to at most `max` bytes at a character boundary.
-fn clip(mut text: String, max: usize) -> String {
-    if text.len() > max {
-        let mut end = max;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
+/// `text` cut to at most `max` bytes at a character boundary.
+pub(crate) fn cut(text: &str, max: usize) -> &str {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
     }
+    &text[..end]
+}
+
+fn clip(mut text: String, max: usize) -> String {
+    text.truncate(cut(&text, max).len());
     text
 }
 

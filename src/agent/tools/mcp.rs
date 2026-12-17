@@ -7,7 +7,7 @@
 use crate::agent::mcp_permissions::ServerName;
 use crate::agent::shell_permissions::{McpVerdict, ShellPermissions};
 use crate::config::McpProblem;
-use crate::mcp::{BinaryKind, CallFailure, CallResult, ListedTool, McpConnection, McpContent};
+use crate::mcp::{BinaryKind, CallFailure, CallResult, ListedTool, McpContent, cut};
 use crate::tool::{
     ApprovalRequest, ApprovalSubject, GateRequest, McpApproval, Tool, ToolContext, ToolDefinition,
     ToolEligibility, ToolError, ToolOutput, ToolScope,
@@ -21,14 +21,19 @@ use tokio_util::sync::CancellationToken;
 /// Longest tool name a Provider accepts.
 const MAX_NAME_CHARS: usize = 64;
 const HASH_CHARS: usize = 8;
-/// Longest server description sent to the model, in bytes. The server wrote it, so it is bounded.
-const MAX_DESCRIPTION_BYTES: usize = 2 * 1024;
+/// Most tools of one server that are offered.
+const MAX_SERVER_TOOLS: usize = 512;
+/// Largest input schema offered, serialised, in bytes.
+const MAX_SCHEMA_BYTES: usize = 64 * 1024;
+/// Keywords that make a schema a choice or a reference.
+const CHOICE_KEYWORDS: [&str; 6] = ["anyOf", "oneOf", "allOf", "enum", "not", "$ref"];
 /// Longest result kept, in bytes.
 const MAX_RESULT_BYTES: usize = 100 * 1024;
 /// Longest part of a server's or a user's tool name echoed in a title or a problem.
 const MAX_ECHO_CHARS: usize = 64;
 
-/// Calls the tools of one connected server. Implemented by the real connection and by test fakes.
+/// Calls the tools of one connected server. Implemented by the root's handle on its connection
+/// and by test fakes.
 #[async_trait::async_trait]
 pub(crate) trait McpCaller: Send + Sync {
     /// Calls `tool` by the name the server uses. Gives up, telling the server, when the tool
@@ -39,18 +44,6 @@ pub(crate) trait McpCaller: Send + Sync {
         arguments: Map<String, Value>,
         cancel: &CancellationToken,
     ) -> Result<CallResult, CallFailure>;
-}
-
-#[async_trait::async_trait]
-impl McpCaller for McpConnection {
-    async fn call(
-        &self,
-        tool: &str,
-        arguments: Map<String, Value>,
-        cancel: &CancellationToken,
-    ) -> Result<CallResult, CallFailure> {
-        McpConnection::call(self, tool, arguments, cancel).await
-    }
 }
 
 /// What the adapter needs from one connected server.
@@ -100,10 +93,21 @@ pub(crate) fn adapt_tools(
                 ),
             ));
         }
-        for listed in server.listed {
-            if !server.only.is_none_or(|only| only.contains(&listed.name)) {
-                continue;
-            }
+        let wanted: Vec<_> = server
+            .listed
+            .iter()
+            .filter(|listed| server.only.is_none_or(|only| only.contains(&listed.name)))
+            .collect();
+        if wanted.len() > MAX_SERVER_TOOLS {
+            adapted.problems.push(problem(
+                &server.server,
+                format!(
+                    "offers {} tools; only the first {MAX_SERVER_TOOLS} are offered. Name the ones you need in `tools`",
+                    wanted.len()
+                ),
+            ));
+        }
+        for listed in wanted.into_iter().take(MAX_SERVER_TOOLS) {
             if listed.name == "*" {
                 adapted.problems.push(problem(
                     &server.server,
@@ -118,10 +122,17 @@ pub(crate) fn adapt_tools(
                 ));
                 continue;
             }
+            let parameters = match offered_schema(listed) {
+                Ok(parameters) => parameters,
+                Err(reason) => {
+                    adapted.problems.push(problem(&server.server, reason));
+                    continue;
+                }
+            };
             let name = tool_name(&server.server, &listed.name, &taken);
             taken.insert(name.clone());
             adapted.tools.push(McpTool {
-                definition: definition(name, &server.server, listed),
+                definition: definition(name, &server.server, listed, parameters),
                 server: server.server.clone(),
                 tool: listed.name.clone(),
                 caller: Arc::clone(&server.caller),
@@ -148,26 +159,116 @@ fn problem(server: &ServerName, reason: String) -> McpProblem {
     }
 }
 
-fn definition(name: String, server: &ServerName, listed: &ListedTool) -> ToolDefinition {
+fn definition(
+    name: String,
+    server: &ServerName,
+    listed: &ListedTool,
+    parameters: Value,
+) -> ToolDefinition {
     let origin = format!("MCP tool of the server `{server}`.");
     let description = match listed
         .description
         .as_deref()
         .filter(|text| !text.is_empty())
     {
-        Some(text) => format!("{origin} {}", cut(text, MAX_DESCRIPTION_BYTES)),
+        Some(text) => format!("{origin} {text}"),
         None => origin,
     };
     ToolDefinition {
         name,
         description,
-        parameters: listed.input_schema.clone(),
+        parameters,
         eligibility: if listed.read_only {
             ToolEligibility::AllModes
         } else {
             ToolEligibility::NonPlanModes
         },
         scope: ToolScope::AllSessions,
+    }
+}
+
+/// The input schema to offer for `listed`, or why the tool is not offered. Providers refuse a whole
+/// request over one schema they cannot take, so a schema they cannot take is repaired or dropped
+/// here, and the registry validates the repaired one that the model is sent.
+fn offered_schema(listed: &ListedTool) -> Result<Value, String> {
+    let shown = shown(&listed.name);
+    if listed.input_schema.to_string().len() > MAX_SCHEMA_BYTES {
+        return Err(format!(
+            "the tool `{shown}` has an input schema larger than 64 KiB, so it is not offered"
+        ));
+    }
+    let mut schema = listed.input_schema.clone();
+    let not_an_object = || {
+        format!(
+            "the tool `{shown}` has an input schema that is not for an object, so it is not offered"
+        )
+    };
+    let Value::Object(root) = &mut schema else {
+        return Err(not_an_object());
+    };
+    match root.get("type") {
+        None => {
+            root.insert("type".into(), "object".into());
+        }
+        Some(Value::String(kind)) if kind == "object" => {}
+        Some(Value::Array(kinds)) if kinds.iter().any(|kind| kind == "object") => {
+            root.insert("type".into(), "object".into());
+        }
+        Some(_) => return Err(not_an_object()),
+    }
+    if root.get("properties").is_none_or(Value::is_null) {
+        root.insert("properties".into(), Value::Object(Map::new()));
+    }
+    if CHOICE_KEYWORDS
+        .iter()
+        .any(|keyword| root.contains_key(*keyword))
+    {
+        if matches!(root.get("properties"), Some(Value::Object(map)) if map.is_empty()) {
+            return Err(format!(
+                "the tool `{shown}` has an input schema that is a choice or a reference at its root, which Providers refuse, so it is not offered"
+            ));
+        }
+        // The server still checks these rules; the model is not told them.
+        for keyword in CHOICE_KEYWORDS {
+            root.remove(keyword);
+        }
+        // It only has meaning next to the rules that were removed.
+        root.remove("unevaluatedProperties");
+    }
+    fill_items(&mut schema);
+    Ok(schema)
+}
+
+/// Gives every array schema without `items` an empty one, which some Providers require. It looks
+/// only where a schema can be, never into a default, a constant, an enum or an example. Its depth
+/// is that of the parsed JSON.
+fn fill_items(schema: &mut Value) {
+    let Value::Object(map) = schema else {
+        return;
+    };
+    let is_array = match map.get("type") {
+        Some(Value::String(kind)) => kind == "array",
+        Some(Value::Array(kinds)) => kinds.iter().any(|kind| kind == "array"),
+        _ => false,
+    };
+    // A list of schemas is the old tuple form, which Providers refuse.
+    if (is_array && !map.contains_key("items")) || map.get("items").is_some_and(Value::is_array) {
+        map.insert("items".into(), Value::Object(Map::new()));
+    }
+    for keyword in ["properties", "patternProperties", "$defs", "definitions"] {
+        if let Some(Value::Object(named)) = map.get_mut(keyword) {
+            named.values_mut().for_each(fill_items);
+        }
+    }
+    for keyword in ["items", "additionalProperties", "not"] {
+        if let Some(inner) = map.get_mut(keyword) {
+            fill_items(inner);
+        }
+    }
+    for keyword in ["anyOf", "oneOf", "allOf", "prefixItems"] {
+        if let Some(Value::Array(members)) = map.get_mut(keyword) {
+            members.iter_mut().for_each(fill_items);
+        }
     }
 }
 
@@ -217,15 +318,6 @@ fn short_hash(server: &ServerName, original: &str, attempt: u32) -> String {
         .take(HASH_CHARS / 2)
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-/// `text` cut to at most `max` bytes at a character boundary.
-fn cut(text: &str, max: usize) -> &str {
-    let mut end = text.len().min(max);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
 #[async_trait::async_trait]
@@ -305,9 +397,10 @@ impl McpTool {
                     self.server
                 ),
             ),
-            CallFailure::Rejected | CallFailure::BadAnswer => {
-                ToolError::failure("mcp_tool_error", failure.to_string())
-            }
+            CallFailure::Rejected
+            | CallFailure::BadAnswer
+            | CallFailure::HttpStatus(_)
+            | CallFailure::Redirected => ToolError::failure("mcp_tool_error", failure.to_string()),
         }
     }
 }

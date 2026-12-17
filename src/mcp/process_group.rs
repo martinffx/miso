@@ -11,9 +11,10 @@
 //! signalled at most once, by its guard or by the sweep, never both. A group with any live member
 //! (a helper outliving its leader) keeps its id from being reused by the kernel. Only a group
 //! that was already empty and reaped could be hit by mistake, and its id would have to wrap
-//! around the pid space in the moment between the reaping and the guard's drop. That moment is
-//! empty for a closed connection, whose guard drops before its leader can be reaped, and a few
-//! instructions long when `rmcp` drops the transport itself after a failed handshake.
+//! around the pid space in the moment between the reaping and the guard's drop. The guard belongs
+//! to the transport. A transport that is dropped unclosed kills the group before its leader can
+//! be reaped. After a close, the leader is reaped and the guard drops in the same step, so that
+//! moment is a few instructions long.
 
 use libc::pid_t;
 use std::collections::BTreeSet;
@@ -84,7 +85,8 @@ impl Drop for GroupGuard {
 }
 
 /// Signals the group of every live server and refuses new ones. It does not wait, so the
-/// Daemon's exit is not delayed by servers. The Daemon calls it on every way out.
+/// Daemon's exit is not delayed by servers. The Daemon calls it on every way out it handles;
+/// `kill -9` and SIGQUIT can leave servers running.
 pub fn stop_all_servers() {
     let swept = std::mem::replace(&mut *groups(), Groups::Swept);
     if let Groups::Live(live) = swept {

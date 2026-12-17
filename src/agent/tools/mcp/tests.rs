@@ -290,7 +290,7 @@ fn the_registry_validates_arguments_against_the_servers_schema() {
 #[test]
 fn an_invalid_schema_is_refused_by_the_registry_naming_the_tool() {
     let mut tool = listed("bad");
-    tool.input_schema = json!({"type": "not-a-type"});
+    tool.input_schema = json!({"type": "object", "properties": {"x": {"type": "not-a-type"}}});
     let adapted = adapt_one(&[tool]);
     let mut registry = ToolRegistry::default();
     let error = registry
@@ -300,14 +300,251 @@ fn an_invalid_schema_is_refused_by_the_registry_naming_the_tool() {
 }
 
 #[test]
-fn the_description_is_marked_as_from_a_server_and_bounded() {
+fn the_description_is_marked_as_from_a_server() {
     let mut tool = listed("search");
-    tool.description = Some("é".repeat(5000));
+    tool.description = Some("Finds things".into());
     let adapted = adapt_one(&[tool, listed("plain")]);
-    let long = &adapted.tools[0].definition().description;
-    assert!(long.starts_with("MCP tool of the server `docs`."));
-    assert!(long.len() < 2200);
+    assert_eq!(
+        adapted.tools[0].definition().description,
+        "MCP tool of the server `docs`. Finds things"
+    );
     assert!(adapted.tools[1].definition().description.contains("`docs`"));
+}
+
+// --- schemas ----------------------------------------------------------------------------------
+
+/// The schema the model is sent for a tool `t` with `schema`, which the registry must accept, or
+/// the reason the tool is not offered.
+fn offered(schema: Value) -> Result<Value, String> {
+    let mut tool = listed("t");
+    tool.input_schema = schema;
+    let mut adapted = adapt_one(&[tool]);
+    match adapted.tools.pop() {
+        Some(tool) => {
+            assert!(adapted.problems.is_empty());
+            let parameters = tool.definition().parameters.clone();
+            ToolRegistry::default()
+                .register(Arc::new(tool))
+                .expect("the registry accepts what is offered");
+            Ok(parameters)
+        }
+        None => {
+            assert_eq!(adapted.problems.len(), 1);
+            assert_eq!(adapted.problems[0].label, "docs");
+            Err(adapted.problems.remove(0).reason)
+        }
+    }
+}
+
+fn not_offered(schema: Value, why: &str) {
+    let reason = offered(schema).unwrap_err();
+    assert!(reason.starts_with("the tool `t` has "), "{reason}");
+    assert!(reason.contains(why), "{reason}");
+    assert!(reason.ends_with("so it is not offered"), "{reason}");
+}
+
+#[test]
+fn a_schema_over_64_kib_is_not_offered() {
+    let big =
+        json!({"type": "object", "properties": {"x": {"description": "a".repeat(70 * 1024)}}});
+    not_offered(big, "larger than 64 KiB");
+}
+
+#[test]
+fn a_root_with_no_type_is_an_object() {
+    let schema = offered(json!({"properties": {"q": {"type": "string"}}})).unwrap();
+    assert_eq!(
+        schema,
+        json!({"type": "object", "properties": {"q": {"type": "string"}}})
+    );
+}
+
+#[test]
+fn a_root_type_that_includes_object_becomes_object() {
+    let schema = offered(json!({"type": ["object", "null"], "properties": {}})).unwrap();
+    assert_eq!(schema["type"], "object");
+}
+
+#[test]
+fn a_root_that_is_not_for_an_object_is_not_offered() {
+    not_offered(json!({"type": "string"}), "not for an object");
+    not_offered(json!({"type": ["string", "null"]}), "not for an object");
+}
+
+#[test]
+fn a_root_with_no_properties_gets_none() {
+    assert_eq!(
+        offered(json!({"type": "object"})).unwrap(),
+        json!({"type": "object", "properties": {}})
+    );
+    assert_eq!(
+        offered(json!({"type": "object", "properties": null})).unwrap(),
+        json!({"type": "object", "properties": {}})
+    );
+}
+
+#[test]
+fn choices_at_the_root_are_removed_when_there_are_properties() {
+    let schema = offered(json!({
+        "type": "object",
+        "properties": {"a": {"type": "string"}},
+        "anyOf": [{"required": ["a"]}],
+        "oneOf": [{"required": ["a"]}],
+        "allOf": [{"required": ["a"]}],
+        "enum": [{}],
+        "not": {"required": ["b"]},
+        "$ref": "#/$defs/x",
+        "$defs": {"x": {"type": "object"}},
+        "required": ["a"],
+    }))
+    .unwrap();
+    assert_eq!(
+        schema,
+        json!({
+            "type": "object",
+            "properties": {"a": {"type": "string"}},
+            "$defs": {"x": {"type": "object"}},
+            "required": ["a"],
+        })
+    );
+}
+
+#[test]
+fn unevaluated_properties_go_with_the_choices_at_the_root_and_only_then() {
+    let mut tool = listed("t");
+    tool.input_schema = json!({
+        "type": "object",
+        "properties": {"a": {"type": "string"}},
+        "allOf": [{"$ref": "#/$defs/base"}],
+        "$defs": {"base": {"required": ["b"]}},
+        "unevaluatedProperties": false,
+    });
+    let tool = adapt_one(&[tool]).tools.pop().unwrap();
+    assert!(
+        tool.definition()
+            .parameters
+            .get("unevaluatedProperties")
+            .is_none()
+    );
+    let mut registry = ToolRegistry::default();
+    registry.register(Arc::new(tool)).unwrap();
+    assert!(
+        registry
+            .lookup("mcp__docs__t", &json!({"a": "x", "b": 1}), "code")
+            .is_ok()
+    );
+
+    let kept = offered(json!({
+        "type": "object",
+        "properties": {"a": {"type": "string"}},
+        "unevaluatedProperties": false,
+    }))
+    .unwrap();
+    assert_eq!(kept["unevaluatedProperties"], json!(false));
+}
+
+#[test]
+fn a_tuple_style_items_list_becomes_empty_items() {
+    let mut tool = listed("t");
+    tool.input_schema = json!({
+        "type": "object",
+        "properties": {"pair": {"type": "array", "items": [{"type": "string"}, {"type": "number"}]}},
+    });
+    let tool = adapt_one(&[tool]).tools.pop().unwrap();
+    assert_eq!(
+        tool.definition().parameters["properties"]["pair"]["items"],
+        json!({})
+    );
+    let mut registry = ToolRegistry::default();
+    registry.register(Arc::new(tool)).unwrap();
+    assert!(
+        registry
+            .lookup("mcp__docs__t", &json!({"pair": [1, 2]}), "code")
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_choice_or_a_reference_alone_at_the_root_is_not_offered() {
+    let why = "a choice or a reference at its root";
+    not_offered(json!({"anyOf": [{"type": "object"}]}), why);
+    not_offered(
+        json!({"type": "object", "properties": {}, "$ref": "#/$defs/x", "$defs": {"x": {}}}),
+        why,
+    );
+}
+
+#[test]
+fn an_array_without_items_gets_empty_items_wherever_a_schema_can_be() {
+    let schema = offered(json!({
+        "type": "object",
+        "properties": {
+            "list": {"type": "array"},
+            "maybe": {"type": ["array", "null"]},
+            "kept": {"type": "array", "items": {"type": "string"}},
+            "nested": {"type": "object", "properties": {"inner": {"type": "array"}}},
+            "choice": {"anyOf": [{"type": "array"}]},
+            "lists": {"type": "array", "items": {"type": "array"}},
+            "not_a_schema": {"type": "string", "default": {"type": "array"}, "enum": ["array"]},
+        },
+        "$defs": {"d": {"type": "array"}},
+    }))
+    .unwrap();
+    let properties = &schema["properties"];
+    assert_eq!(properties["list"]["items"], json!({}));
+    assert_eq!(properties["maybe"]["items"], json!({}));
+    assert_eq!(properties["kept"]["items"], json!({"type": "string"}));
+    assert_eq!(
+        properties["nested"]["properties"]["inner"]["items"],
+        json!({})
+    );
+    assert_eq!(properties["choice"]["anyOf"][0]["items"], json!({}));
+    assert_eq!(properties["lists"]["items"]["items"], json!({}));
+    assert_eq!(
+        properties["not_a_schema"],
+        json!({"type": "string", "default": {"type": "array"}, "enum": ["array"]})
+    );
+    assert_eq!(schema["$defs"]["d"]["items"], json!({}));
+}
+
+#[test]
+fn a_tool_that_is_not_offered_takes_no_name() {
+    let mut bad = listed("a b");
+    bad.input_schema = json!({"type": "string"});
+    let adapted = adapt_one(&[bad, listed("a_b")]);
+    assert_eq!(names(&adapted), ["mcp__docs__a_b"]);
+}
+
+// --- limits -----------------------------------------------------------------------------------
+
+fn many(count: usize) -> Vec<ListedTool> {
+    (0..count).map(|n| listed(&format!("tool{n}"))).collect()
+}
+
+#[test]
+fn only_the_first_512_tools_of_a_server_are_offered_with_one_problem() {
+    let adapted = adapt_one(&many(513));
+    assert_eq!(adapted.tools.len(), 512);
+    assert_eq!(names(&adapted)[511], "mcp__docs__tool511");
+    assert_eq!(adapted.problems.len(), 1);
+    assert_eq!(adapted.problems[0].label, "docs");
+    assert_eq!(
+        adapted.problems[0].reason,
+        "offers 513 tools; only the first 512 are offered. Name the ones you need in `tools`"
+    );
+}
+
+#[test]
+fn the_cap_counts_the_tools_the_tools_list_leaves_in() {
+    let caller = FakeCaller::answering(Vec::new());
+    let all = many(513);
+    let only = ["tool512".to_owned()];
+    let adapted = adapt_tools(
+        &[one_server("docs", Some(&only), &all, &caller)],
+        &prompting(),
+    );
+    assert_eq!(names(&adapted), ["mcp__docs__tool512"]);
+    assert!(adapted.problems.is_empty());
 }
 
 // --- execution --------------------------------------------------------------------------------

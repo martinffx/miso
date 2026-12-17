@@ -260,11 +260,11 @@ One tool an MCP Server offers, run as a Miso tool named `mcp__<server>__<tool>`.
 _Avoid_: Plugin tool, remote tool.
 
 **MCP Problem**:
-A label and a reason for a fault that belongs to no running MCP Server, such as a bad definition. It names the server and the setting, and never quotes a configured value.
+A label and a reason for a fault that is not a server's own status, such as a bad definition or a tool of a connected MCP Server that is not offered. The label is a server, a tool or a setting, and a reason never quotes a configured value.
 _Avoid_: Error, diagnostic.
 
 **MCP Status**:
-What a root shows of its MCP Servers: for each, connecting, connected, or failed with a reason, and the MCP Problems that belong to no server. The root's Agent loop starts after its servers have connected, so a prompt sent meanwhile waits and runs afterwards. It belongs to the root Session's loop, so a new Session keeps it, and it is never written to a Session Log. A root with no MCP Servers and no MCP Problems has none. The servers end when the loop does.
+What a root shows of its MCP Servers: for each, connecting, connected, or failed with a reason, and the MCP Problems. The root's Agent loop starts after its servers have connected, so a prompt sent meanwhile waits and runs afterwards. It belongs to the root Session's loop, so a new Session keeps it, and it is never written to a Session Log. A root with no MCP Servers and no MCP Problems has none. The servers end when the loop does.
 _Avoid_: Server state, health.
 
 **Session Rules**:
