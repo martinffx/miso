@@ -31,6 +31,7 @@ impl World {
                 session: root.clone(),
                 live: Vec::new(),
                 children,
+                mcp: None,
             },
         );
         let world = Self {
@@ -398,6 +399,7 @@ fn a_snapshot_with_children_replaces_the_copies() {
                 ),
                 snapshot_of(&added, Vec::new()),
             ],
+            mcp: None,
         })),
     ));
     world.frame();

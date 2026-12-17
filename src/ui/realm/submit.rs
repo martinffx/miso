@@ -453,6 +453,7 @@ mod tests {
             session: crate::agent::types::Session::default(),
             live: Vec::new(),
             children: Vec::new(),
+            mcp: None,
         };
         let open = OpenParams {
             start: OpenStart::New,
@@ -489,6 +490,7 @@ mod tests {
             session: crate::agent::types::Session::default(),
             live: Vec::new(),
             children: Vec::new(),
+            mcp: None,
         };
         let open = OpenParams {
             start: OpenStart::New,

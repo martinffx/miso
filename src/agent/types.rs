@@ -53,7 +53,7 @@ pub(crate) use decider::{
 #[cfg(test)]
 pub(crate) use decider::{apply_response_text, apply_start_assistant_turn};
 pub(crate) use live::LiveChange;
-pub use live::LiveState;
+pub use live::{LiveState, McpProblemEntry, McpServerState, McpState, McpStatus};
 pub use settings::{CallSettings, Effort};
 pub use text::Text;
 pub use usage::{CallCost, CallUsage, ContextFill, SessionUsage, TurnOutput};

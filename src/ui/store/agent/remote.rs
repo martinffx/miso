@@ -625,9 +625,13 @@ impl Remote {
             mut session,
             live,
             children,
+            mcp,
         } = snapshot;
         for change in &live {
             session = session.apply_live(change);
+        }
+        if let Some(mcp) = mcp {
+            session = session.apply_live(&LiveChange::Mcp(mcp));
         }
         // The children it lists replace the copies held.
         self.children = children::install(&mut session, children);
