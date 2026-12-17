@@ -1,6 +1,7 @@
 //! Delivering a message to a Subagent through the coordinator: each test drives it with the
 //! handle and reads what comes back as events and as what the model was asked.
 
+use super::tests::{context, request};
 use super::*;
 use crate::agent::projection::PromptProjection;
 use crate::agent::types::event::Rejection;
@@ -14,6 +15,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 mod queueing;
+mod restarting;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -169,27 +171,6 @@ impl Provider for Script {
     }
 }
 
-fn context() -> LaunchContext {
-    LaunchContext {
-        settings: CallSettings::default(),
-        mode: crate::prompt::PromptModeRegistry::built_in()
-            .get("code")
-            .unwrap()
-            .clone(),
-        instructions: InstructionSet::default(),
-        tools: Arc::new(ToolRegistry::default()),
-    }
-}
-
-fn spawn_request() -> SpawnRequest {
-    SpawnRequest {
-        definition: "general".into(),
-        assignment: "inspect".into(),
-        label: "inspection".into(),
-        spawn_tool_call_id: Uuid::new_v4().to_string(),
-    }
-}
-
 fn message(text: &str) -> Message {
     Message {
         id: Uuid::new_v4(),
@@ -271,7 +252,7 @@ where
 impl Rig {
     async fn spawn(&self) -> Uuid {
         self.handle
-            .spawn(spawn_request(), context())
+            .spawn(request(), context())
             .await
             .unwrap()
             .child_session_id
@@ -342,20 +323,22 @@ fn response(session: &Session) -> String {
 }
 
 #[tokio::test]
-async fn a_message_to_a_running_subagent_steers_it() {
+async fn a_message_to_a_running_subagent_steers_it_as_plain_text() {
     let (first, open) = says_after("first");
     let mut rig = rig(4, vec![first, says("second")]);
     let id = rig.spawn().await;
     rig.call_started().await;
 
-    let delivery = rig.handle.deliver(id, message("MSG-STEER")).await;
+    // Neither `@` names a file: main's message is never read for File References.
+    let text = "upgrade @types/node to @latest";
+    let delivery = rig.handle.deliver(id, message(text)).await;
     open.send(()).unwrap();
     let ended = rig.finished().await;
 
     assert_eq!(delivery, Delivery::Steered);
     assert_eq!(response(&ended), "second");
     assert_eq!(rig.calls_made(), 2);
-    assert!(rig.prompt(1).contains("MSG-STEER"));
+    assert!(rig.prompt(1).contains(text), "{}", rig.prompt(1));
     assert_eq!(ended.delegation().unwrap().assignment_number(), 0);
 }
 
@@ -479,49 +462,6 @@ async fn a_message_to_an_idle_subagent_starts_an_assignment_with_its_earlier_con
 }
 
 #[tokio::test]
-async fn a_message_held_while_a_restart_starts_opens_the_next_assignment_once() {
-    let (entered_tx, mut entered) = mpsc::unbounded_channel();
-    let (hold_tx, hold) = oneshot::channel::<()>();
-    let hold = Arc::new(Mutex::new(Some(hold)));
-    let mut rig = rig_resolving(4, vec![says("a"), says("b"), says("c")], move |number| {
-        let (entered_tx, hold) = (entered_tx.clone(), hold.clone());
-        async move {
-            // The second provider is the restart's: it waits where the test can see it.
-            if number == 1 {
-                let _ = entered_tx.send(());
-                let gate = hold.lock().unwrap().take().unwrap();
-                let _ = gate.await;
-            }
-        }
-    });
-    let id = rig.spawn().await;
-    rig.finished().await;
-    rig.handle.confirm(id, Confirmation::Imported);
-    let (first, second) = (message("MSG-ONE"), message("MSG-TWO"));
-    let starting = tokio::spawn({
-        let (handle, first) = (rig.handle.clone(), first.clone());
-        async move { handle.deliver(id, first).await }
-    });
-    tokio::time::timeout(WAIT, entered.recv()).await.unwrap();
-
-    // The restart has not opened its Assignment: nothing reads the Subagent's queue yet.
-    let held = rig.handle.deliver(id, second.clone()).await;
-    hold_tx.send(()).unwrap();
-    let started = tokio::time::timeout(WAIT, starting).await.unwrap().unwrap();
-    rig.finished().await;
-    rig.handle.confirm(id, Confirmation::Imported);
-    let settled = rig.settled(id, &second).await;
-    let ended = rig.finished().await;
-
-    assert_eq!((held, started), (Delivery::Held, Delivery::Started));
-    assert_eq!(settled, Ok(()));
-    assert_eq!(response(&ended), "c");
-    assert_eq!(rig.calls_made(), 3, "each message opened one Assignment");
-    assert!(rig.prompt(1).contains("MSG-ONE") && !rig.prompt(1).contains("MSG-TWO"));
-    assert_eq!(rig.prompt(2).matches("MSG-TWO").count(), 1);
-}
-
-#[tokio::test]
 async fn a_failed_finish_refuses_the_held_message_and_nothing_hangs() {
     let mut rig = rig(4, vec![says("first")]);
     let id = rig.spawn().await;
@@ -619,21 +559,6 @@ async fn a_message_sent_as_the_loop_stops_reading_starts_the_next_assignment_onc
 }
 
 #[tokio::test]
-async fn after_a_drain_a_message_to_an_idle_subagent_still_works() {
-    let mut rig = rig(4, vec![says("first"), says("second")]);
-    let id = rig.spawn().await;
-    rig.finished().await;
-    rig.handle.confirm(id, Confirmation::Imported);
-    rig.owner.cancel_all().await.unwrap();
-
-    let delivery = rig.handle.deliver(id, message("MSG-AFTER")).await;
-    let ended = rig.finished().await;
-
-    assert_eq!(delivery, Delivery::Started);
-    assert_eq!(response(&ended), "second");
-}
-
-#[tokio::test]
 async fn a_message_over_the_limit_is_refused_naming_the_limit() {
     let (running, _open) = says_after("busy");
     let mut rig = rig(1, vec![says("first"), running]);
@@ -659,135 +584,12 @@ async fn a_slot_is_held_by_a_subagent_that_has_ended_but_is_not_confirmed() {
     let mut rig = rig;
     rig.finished().await;
 
-    let refused = rig.handle.spawn(spawn_request(), context()).await;
+    let refused = rig.handle.spawn(request(), context()).await;
     rig.handle.confirm(id, Confirmation::Imported);
-    let accepted = rig.handle.spawn(spawn_request(), context()).await;
+    let accepted = rig.handle.spawn(request(), context()).await;
 
     assert!(refused.is_err(), "its result is not in main's log yet");
     assert!(accepted.is_ok(), "an idle Subagent holds no slot");
-}
-
-/// A Subagent that ran under `definition`, ended and stored, that this coordinator never held.
-fn stored_idle(store: &SessionStore, parent: Uuid, definition: &str) -> Uuid {
-    let mut session = Session::delegated(
-        CallSettings::default(),
-        DelegationMetadata::new(
-            parent,
-            "spawn-1".into(),
-            definition.into(),
-            None,
-            DelegatedAssignment {
-                provenance: AssignmentProvenance::DelegatingAssistant,
-                text: "inspect".into(),
-            },
-            "inspection".into(),
-        ),
-    );
-    crate::agent::types::apply_decider(&mut session, |s| {
-        s.settle_delegation(RunOutcome::Completed {
-            response: "stored answer".into(),
-        })
-    })
-    .unwrap();
-    crate::session_store::log::seed_log(store, &session);
-    session.id()
-}
-
-#[tokio::test]
-async fn a_message_to_a_definition_that_is_gone_is_refused_naming_it() {
-    let rig = rig(4, vec![]);
-    let id = stored_idle(&rig.store, rig.owner.delegating_session_id, "ghost");
-    rig.handle.set_context(context());
-
-    let delivery = rig.handle.deliver(id, message("MSG-GONE")).await;
-
-    assert_eq!(
-        delivery,
-        Delivery::Refused(Rejection::DefinitionMissing("ghost".into()))
-    );
-    assert!(
-        Rejection::DefinitionMissing("ghost".into())
-            .to_string()
-            .contains("ghost")
-    );
-}
-
-#[tokio::test]
-async fn a_message_to_a_stored_idle_subagent_starts_it_and_a_stranger_is_refused() {
-    let mut rig = rig(4, vec![says("resumed")]);
-    let id = stored_idle(&rig.store, rig.owner.delegating_session_id, "general");
-    rig.handle.set_context(context());
-
-    let stranger = rig
-        .handle
-        .deliver(Uuid::new_v4(), message("MSG-NOBODY"))
-        .await;
-    let delivery = rig.handle.deliver(id, message("MSG-STORED")).await;
-    let ended = rig.finished().await;
-
-    assert_eq!(stranger, Delivery::Refused(Rejection::UnknownSession));
-    assert_eq!(delivery, Delivery::Started);
-    assert_eq!(response(&ended), "resumed");
-    assert_eq!(ended.delegation().unwrap().assignment_number(), 1);
-}
-
-#[tokio::test]
-async fn a_message_to_a_stored_idle_subagent_whose_log_is_held_is_refused_and_frees_its_slot() {
-    let rig = rig(1, vec![says("fresh")]);
-    let parent = rig.owner.delegating_session_id;
-    let id = stored_idle(&rig.store, parent, "general");
-    rig.handle.set_context(context());
-    let (_held, _) = crate::session_store::log::SessionLog::open_writer(
-        &rig.store.child_log_path(parent, id),
-        id,
-        rig.store.origin(),
-    )
-    .unwrap();
-
-    let delivery = rig.handle.deliver(id, message("MSG-LOCKED")).await;
-    let spawned = rig.handle.spawn(spawn_request(), context()).await;
-
-    let Delivery::Refused(Rejection::DeliveryFailed(reason)) = delivery else {
-        panic!("{delivery:?}");
-    };
-    assert!(!reason.is_empty());
-    assert!(spawned.is_ok(), "the refused restart gave its slot back");
-}
-
-#[tokio::test]
-async fn a_restart_that_panics_refuses_the_held_message_and_frees_the_slot() {
-    // The second provider is the restart's: resolving it panics.
-    let mut rig = rig_resolving(
-        1,
-        vec![says("first"), says("second")],
-        |number| async move {
-            assert_ne!(number, 1, "the restart's provider cannot be resolved");
-        },
-    );
-    let id = rig.spawn().await;
-    rig.finished().await;
-    let held = message("MSG-HELD");
-    assert_eq!(rig.handle.deliver(id, held.clone()).await, Delivery::Held);
-
-    rig.handle.confirm(id, Confirmation::Imported);
-    let settled = rig.settled(id, &held).await;
-    let ended = rig
-        .event(|event| match event {
-            ChildEvent::Finished { result, .. } => Some(result),
-            _ => None,
-        })
-        .await;
-    // The failed restart is a Subagent that ended, to be confirmed like any other.
-    rig.handle.confirm(id, Confirmation::Imported);
-    let again = rig.handle.deliver(id, message("MSG-AGAIN")).await;
-
-    assert!(
-        matches!(settled, Err(Rejection::DeliveryFailed(_))),
-        "{settled:?}"
-    );
-    assert!(ended.is_err(), "the panic ended the Subagent as failed");
-    assert_eq!(again, Delivery::Started, "it can be messaged again");
-    assert_eq!(response(&rig.finished().await), "second");
 }
 
 #[tokio::test]
@@ -880,7 +682,7 @@ async fn turning_yolo_mode_on_or_off_while_a_subagent_is_idle_applies_to_its_nex
     );
     let id = rig
         .handle
-        .spawn(spawn_request(), context)
+        .spawn(request(), context)
         .await
         .unwrap()
         .child_session_id;

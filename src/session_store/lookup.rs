@@ -306,7 +306,7 @@ impl SessionStore {
         self.stored_from_lines(&lines, session_id)
     }
 
-    fn stored_from_lines(
+    pub(crate) fn stored_from_lines(
         &self,
         lines: &[LogLine],
         session_id: Uuid,

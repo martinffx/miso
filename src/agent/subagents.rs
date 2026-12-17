@@ -63,7 +63,8 @@ pub(crate) struct SpawnReceipt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StopStatus {
     Cancelling,
-    Terminal(RunOutcome),
+    /// No loop is running: its last outcome.
+    Idle(RunOutcome),
 }
 
 /// A Cancel the coordinator sends to a child's loop. It names no turn: whoever asked (the root
@@ -76,6 +77,19 @@ fn cancel_child(id: Uuid) -> Command {
             turn_id: Uuid::nil(),
         },
     )
+}
+
+/// Asks Subagent `id` to stop if a loop runs, and answers with the state it found.
+fn stop_child(id: Uuid, state: &SubagentState) -> StopStatus {
+    match state {
+        SubagentState::Running(child) => {
+            let _ = child.commands.send(cancel_child(id));
+            StopStatus::Cancelling
+        }
+        SubagentState::Ending(settled) | SubagentState::Idle(settled) => {
+            StopStatus::Idle(settled.outcome.clone())
+        }
+    }
 }
 
 /// Asks every running child to stop.
@@ -127,6 +141,7 @@ pub(crate) enum ChildEvent {
     },
 }
 
+#[derive(Clone)]
 pub(crate) struct CoordinatorConfig {
     pub delegating_session_id: Uuid,
     /// The root's Client Environment, handed to every child loop.
@@ -265,7 +280,7 @@ impl SubagentCoordinator {
         #[cfg(test)]
         let flushers = ChildFlushers::default();
         let task = tokio::spawn(coordinate(
-            config,
+            Arc::new(config),
             Arc::new(resolve),
             rx,
             events,
@@ -424,7 +439,7 @@ impl CoordinatorLifecycle {
 }
 
 async fn coordinate<P, F, Fut>(
-    mut config: CoordinatorConfig,
+    mut config: Arc<CoordinatorConfig>,
     resolve: Arc<F>,
     mut requests: mpsc::UnboundedReceiver<Request>,
     events: mpsc::UnboundedSender<ChildEvent>,
@@ -445,21 +460,14 @@ async fn coordinate<P, F, Fut>(
     let mut lifecycle = CoordinatorLifecycle::Active;
     let mut waiters = Vec::<Reply<()>>::new();
     let mut deliveries = Deliveries::new(config.delegating_session_id, events.clone());
-    let mut wiring = LaunchWiring {
-        parent: config.delegating_session_id,
-        resolve: resolve.clone(),
-        store: config.store.clone(),
-        limits: config.limits.clone(),
-        admission: config.admission.clone(),
-        shell_rules: config.shell_rules.clone(),
-        models: config.models.clone(),
-        auto_approval: config.auto_approval.clone(),
-        env: config.env.clone(),
+    let mut wiring = Arc::new(LaunchWiring {
+        config: config.clone(),
+        resolve,
         events: events.clone(),
         feeds: feeds.clone(),
         #[cfg(test)]
         flushers,
-    };
+    });
     loop {
         if lifecycle.is_draining() && !states.values().any(SubagentState::is_running) {
             // What ended stays ending until main confirms it, drain or not.
@@ -506,17 +514,20 @@ async fn coordinate<P, F, Fut>(
             Some(completion) = lookups.join_next(), if !lookups.is_empty() => {
                 match completion.expect("lookup task panicked") {
                     Lookup::Stop(id, reply, settled) => {
-                        let outcome = settled.as_ref().map(|settled| StopStatus::Terminal(settled.outcome.clone())).ok_or_else(unknown);
                         // Nothing that appeared while the store was read is replaced.
                         if let Some(settled) = settled { states.entry(id).or_insert(SubagentState::Idle(settled)); }
-                        let _ = reply.send(outcome);
+                        let _ = reply.send(states.get(&id).map(|state| stop_child(id, state)).ok_or_else(unknown));
                     }
                     Lookup::Deliver(_, _, reply, _) if lifecycle.is_draining() => {
                         let _ = reply.send(Delivery::Refused(Rejection::ChildNotWaiting));
                     }
                     Lookup::Deliver(id, message, reply, settled) => {
                         if let Some(settled) = settled { states.entry(id).or_insert(SubagentState::Idle(settled)); }
-                        let step = deliveries.deliver(&mut states, &config, id, message, reply, true);
+                        if !states.contains_key(&id) {
+                            let _ = reply.send(Delivery::Refused(Rejection::UnknownSession));
+                            continue;
+                        }
+                        let step = deliveries.deliver(&mut states, &config, id, message, reply);
                         follow(step, id, &config, &mut lookups, &mut restarts);
                     }
                 }
@@ -584,13 +595,7 @@ async fn coordinate<P, F, Fut>(
                 }
                 Some(Request::Stop(id, reply)) => {
                     match states.get(&id) {
-                        Some(SubagentState::Running(child)) => {
-                            let _ = child.commands.send(cancel_child(id));
-                            let _ = reply.send(Ok(StopStatus::Cancelling));
-                        }
-                        Some(SubagentState::Ending(settled) | SubagentState::Idle(settled)) => {
-                            let _ = reply.send(Ok(StopStatus::Terminal(settled.outcome.clone())));
-                        }
+                        Some(state) => { let _ = reply.send(Ok(stop_child(id, state))); }
                         None => {
                             let store = config.store.clone();
                             let parent = config.delegating_session_id;
@@ -612,12 +617,20 @@ async fn coordinate<P, F, Fut>(
                     let _ = reply.send(Ok(outcome));
                 }
                 Some(Request::Update(update, reply)) => {
-                    config.catalog = update.catalog;
-                    config.limits = update.limits;
-                    config.max_concurrent = update.max_concurrent;
-                    config.shell_rules = update.shell_rules;
-                    wiring.limits = config.limits.clone();
-                    wiring.shell_rules = config.shell_rules.clone();
+                    let mut next = (*config).clone();
+                    next.catalog = update.catalog;
+                    next.limits = update.limits;
+                    next.max_concurrent = update.max_concurrent;
+                    next.shell_rules = update.shell_rules;
+                    config = Arc::new(next);
+                    wiring = Arc::new(LaunchWiring {
+                        config: config.clone(),
+                        resolve: wiring.resolve.clone(),
+                        events: wiring.events.clone(),
+                        feeds: wiring.feeds.clone(),
+                        #[cfg(test)]
+                        flushers: wiring.flushers.clone(),
+                    });
                     let _ = reply.send(Ok(()));
                 }
                 Some(Request::Deliver(id, message, reply)) => {
@@ -625,7 +638,7 @@ async fn coordinate<P, F, Fut>(
                         let _ = reply.send(Delivery::Refused(Rejection::ChildNotWaiting));
                         continue;
                     }
-                    let step = deliveries.deliver(&mut states, &config, id, message, reply, false);
+                    let step = deliveries.deliver(&mut states, &config, id, message, reply);
                     follow(step, id, &config, &mut lookups, &mut restarts);
                 }
                 Some(Request::Confirm(id, confirmation)) => {

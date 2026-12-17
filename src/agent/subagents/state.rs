@@ -18,7 +18,8 @@ pub(super) enum SubagentState {
     Running(ActiveChild),
     /// Its loop is joined and its result is sent to main, which may not have it in its log yet.
     Ending(Settled),
-    /// Its last result is in main's log, and no loop runs.
+    /// No loop runs. Its last result is in main's log, or main could not record it
+    /// (`Confirmation::Failed`).
     Idle(Settled),
 }
 

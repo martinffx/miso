@@ -14,14 +14,20 @@ use uuid::Uuid;
 
 const ASSIGNMENT: &str = "Inspect src/agent and run cargo test";
 
-/// A Subagent that answered its assignment, was sent `message`, and now waits on a gated shell call.
-fn messaged_subagent(message: Option<&str>) -> (Session, crate::agent::types::ItemId) {
+/// A Subagent that answered its assignment, was sent `messages` in one User Turn, and now waits on a gated shell call.
+fn messaged_subagent(messages: &[&str]) -> (Session, crate::agent::types::ItemId) {
     let mut session = Session::default();
-    if let Some(message) = message {
+    if let Some((first, more)) = messages.split_first() {
         let turn = apply_decider(&mut session, |s| {
-            s.create_pending_user_turn(UserMessage::new(message))
+            s.create_pending_user_turn(UserMessage::new(*first))
         })
         .unwrap();
+        for message in more {
+            apply_decider(&mut session, |s| {
+                s.append_to_user_turn(turn, UserMessage::new(*message))
+            })
+            .unwrap();
+        }
         apply_decider(&mut session, |s| s.mark_user_turn_ready(turn)).unwrap();
         let ids = apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
         apply_decider(&mut session, |s| s.mark_submitting_user_turns_done(&ids)).unwrap();
@@ -72,7 +78,7 @@ fn messaged_subagent(message: Option<&str>) -> (Session, crate::agent::types::It
 
 #[test]
 fn a_review_after_a_follow_up_message_sees_the_message_and_the_original_assignment_once() {
-    let (session, gated) = messaged_subagent(Some("Now only the unit tests"));
+    let (session, gated) = messaged_subagent(&["Now only the unit tests"]);
 
     let request = ReviewRequest::from_session(&session, gated).unwrap();
 
@@ -86,7 +92,7 @@ fn a_review_after_a_follow_up_message_sees_the_message_and_the_original_assignme
 
 #[test]
 fn a_review_before_any_message_still_sees_the_assignment_alone() {
-    let (session, gated) = messaged_subagent(None);
+    let (session, gated) = messaged_subagent(&[]);
 
     let request = ReviewRequest::from_session(&session, gated).unwrap();
 
@@ -95,7 +101,7 @@ fn a_review_before_any_message_still_sees_the_assignment_alone() {
 
 #[test]
 fn a_long_message_and_a_long_assignment_are_each_bounded() {
-    let (mut session, gated) = messaged_subagent(Some(&"m".repeat(MAX_TEXT_CHARS * 2)));
+    let (mut session, gated) = messaged_subagent(&[&"m".repeat(MAX_TEXT_CHARS * 2)]);
     let long = "a".repeat(MAX_TEXT_CHARS * 2);
     let mut metadata = session.delegation().unwrap().clone();
     metadata.assignment.text = long;
@@ -105,4 +111,39 @@ fn a_long_message_and_a_long_assignment_are_each_bounded() {
 
     assert!(request.user_request.chars().count() <= 2 * MAX_TEXT_CHARS + 30);
     assert!(request.user_request.contains("Original assignment:"));
+}
+
+#[test]
+fn a_long_message_does_not_hide_a_later_one_in_the_same_turn() {
+    let long = "m".repeat(MAX_TEXT_CHARS * 2);
+    let (session, gated) = messaged_subagent(&[&long, "Do not run make migrate"]);
+
+    let request = ReviewRequest::from_session(&session, gated).unwrap();
+
+    assert!(request.user_request.contains("Do not run make migrate"));
+    assert!(!request.user_request.contains(&long), "the long one is cut");
+}
+
+#[test]
+fn a_queued_message_behind_long_ones_is_in_the_recent_conversation() {
+    let (mut session, gated) = messaged_subagent(&[]);
+    let long = "m".repeat(MAX_TEXT_CHARS * 2);
+    let turn = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new(long.clone()))
+    })
+    .unwrap();
+    for message in [long.as_str(), "Do not run make migrate"] {
+        apply_decider(&mut session, |s| {
+            s.append_to_user_turn(turn, UserMessage::new(message))
+        })
+        .unwrap();
+    }
+
+    let request = ReviewRequest::from_session(&session, gated).unwrap();
+
+    assert!(
+        request
+            .recent_conversation
+            .ends_with("User [steering]: Do not run make migrate")
+    );
 }

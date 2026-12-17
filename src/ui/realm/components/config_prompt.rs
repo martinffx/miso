@@ -35,8 +35,6 @@ use tuirealm::event::{Event, Key, KeyEvent, NoUserEvent};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::state::State;
 
-/// The most agents the editor accepts.
-const MAX_CONCURRENT_AGENTS: usize = 64;
 const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 const RESTART: &str = "Applies on restart.";
 const FOOTER: &str = "←/→ tab · Enter edit · Esc back";
@@ -890,10 +888,8 @@ fn parse_number(key: SettingKey, text: &str) -> Result<Setting, String> {
     match key {
         SettingKey::MaxConcurrentAgents => text
             .parse::<NonZeroUsize>()
-            .ok()
-            .filter(|count| count.get() <= MAX_CONCURRENT_AGENTS)
             .map(Setting::MaxConcurrentAgents)
-            .ok_or_else(|| format!("Enter a whole number from 1 to {MAX_CONCURRENT_AGENTS}.")),
+            .map_err(|_| above_zero()),
         SettingKey::GitTimeout => text
             .parse::<NonZeroU64>()
             .map(Setting::GitTimeout)

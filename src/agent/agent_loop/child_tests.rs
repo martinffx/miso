@@ -703,6 +703,58 @@ async fn tool_call_limit_overflow_settles_the_delegation_as_failed() {
     assert_eq!(error, TOOL_CALL_LIMIT_ERROR);
 }
 
+/// The same overflow with a message queued behind it: the failure still ends the Assignment, and
+/// the message waits for the next one.
+#[tokio::test]
+async fn a_tool_call_limit_overflow_ends_the_assignment_though_a_message_is_queued() {
+    let hold = Arc::new(HoldTool::new("hold"));
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::child(
+        "inspect",
+        ChannelProvider(calls_tx),
+        vec![hold.clone() as Arc<dyn crate::tool::Tool>],
+        ToolLimits {
+            calls_per_turn: NonZeroUsize::new(1).unwrap(),
+            ..ToolLimits::default()
+        },
+    );
+    let call = tokio::time::timeout(std::time::Duration::from_secs(2), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut events = tool_events("hold", "{}");
+    let done = events.pop().unwrap();
+    events.push(ProviderEvent::ToolCallStarted {
+        item_id: "tool-2".into(),
+        call_id: "call-2".into(),
+        name: "hold".into(),
+    });
+    for event in events {
+        call.send(event).unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(2), hold.entered.notified())
+        .await
+        .unwrap();
+    harness.send_command(Command::Deliver(crate::agent::protocol::Message {
+        id: uuid::Uuid::new_v4(),
+        text: "and then?".into(),
+    }));
+    harness
+        .session_until(|session| session.has_ready_user_turn())
+        .await;
+
+    call.send(done).unwrap();
+    hold.release.notify_one();
+    let ended = harness.run_ended().await.unwrap();
+
+    assert!(matches!(
+        ended.delegation().unwrap().outcome(),
+        Some(RunOutcome::Failed { error, .. }) if error == TOOL_CALL_LIMIT_ERROR
+    ));
+    assert!(calls.try_recv().is_err(), "no call answers the message");
+    assert!(ended.has_ready_user_turn(), "it waits for the next one");
+}
+
 #[test]
 fn child_task_receives_reader_but_no_writer() {
     use crate::agent::shell_permissions::{

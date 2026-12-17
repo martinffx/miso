@@ -477,7 +477,7 @@ change. Root output continues while you view and appears once on return. Approva
 requests name their owner and queue.
 
 A child that finishes while you are not viewing it leaves the rows. A child you
-are viewing keeps its row until you leave. Each finished child adds one line to
+are viewing keeps its row until you leave. Each finished assignment adds one line to
 the scrollback with its outcome (green completed, red failed, muted canceled or
 interrupted).
 
@@ -828,9 +828,8 @@ The `subagent` tool takes an `action`:
   its context: `/clear`, `!ls` or `@file` in it is just text. A running child takes it at its
   next safe point (`steered`); an idle one, including one from a resumed Session,
   begins a new assignment on it (`started`). If the child has just finished, the call
-  waits for main to record that result first. It is refused, with the reason, when
-  the `agents.max_concurrent` limit is reached, the child is unknown, or its agent
-  definition no longer exists.
+  waits for main to record that result first. A message that cannot be delivered is
+  refused with the reason.
 - `stop` (`agent_id`) ends a running child's current assignment and keeps its context
   (`stopping`); an idle child is left as it is (`idle`).
 

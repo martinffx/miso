@@ -156,12 +156,12 @@ async fn a_late_child_version_from_a_root_the_loop_has_left_is_not_listed() {
             },
         ),
     };
-    forward_child_event(current, &mut live, &LoopRules::None).unwrap();
+    forward_child_event(current, &mut live, &LoopRules::None);
     assert_eq!(live.session().live().children().len(), 1);
 
     live.begin_new_session(CallSettings::default(), false).await;
     assert!(live.session().live().children().is_empty());
-    forward_child_event(late, &mut live, &LoopRules::None).unwrap();
+    forward_child_event(late, &mut live, &LoopRules::None);
 
     assert!(live.session().live().children().is_empty());
     assert_ne!(live.session().id(), first);
@@ -185,8 +185,8 @@ async fn a_finished_child_is_listed_and_its_result_imported_exactly_once() {
         result: Ok(child.clone()),
     };
 
-    let first = forward_child_event(finished(), &mut live, &LoopRules::None).unwrap();
-    let again = forward_child_event(finished(), &mut live, &LoopRules::None).unwrap();
+    let first = forward_child_event(finished(), &mut live, &LoopRules::None);
+    let again = forward_child_event(finished(), &mut live, &LoopRules::None);
 
     assert!(first, "the first delivery wakes the root");
     assert!(!again, "a repeated delivery does not");

@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::types::apply_certain_decider;
+use crate::agent::types::event::{SessionEvent, SessionField};
 
 fn child(parent: &Session, outcome: RunOutcome) -> Session {
     child_with(parent, None, Some(outcome))
@@ -578,6 +579,39 @@ fn a_later_assignment_keeps_its_number_and_baseline_in_the_stored_shape() {
         parent.usage().tokens.input,
         50,
         "only the usage since the Assignment began"
+    );
+}
+
+/// Logs hold these names, so a rename would silently read every Assignment as the first.
+#[test]
+fn a_later_assignment_is_read_by_its_stored_names() {
+    let metadata: DelegationMetadata = serde_json::from_value(serde_json::json!({
+        "delegating_session_id": "00000000-0000-0000-0000-000000000000",
+        "spawn_tool_call_id": "spawn-1",
+        "definition": "general",
+        "assignment": {"provenance": "DelegatingAssistant", "text": "Inspect"},
+        "label": "Inspection",
+        "outcome": null,
+        "assignment_number": 4,
+        "usage_at_start": {
+            "tokens": {"input": 100, "cached": 0, "output": 10},
+            "cost": 7,
+            "cost_incomplete": false,
+            "last_call": null
+        },
+        "assistant_turns_at_start": 3
+    }))
+    .unwrap();
+    let AssignmentState::Open { start } = metadata.state() else {
+        panic!("{metadata:?}");
+    };
+    assert_eq!((start.number, start.assistant_turns), (4, 3));
+    assert_eq!((start.usage.tokens.input, start.usage.cost.0), (100, 7));
+
+    let opened = serde_json::json!({"type": "SessionSet", "AssignmentOpened": null});
+    assert_eq!(
+        serde_json::from_value::<SessionEvent>(opened).unwrap(),
+        SessionEvent::SessionSet(SessionField::AssignmentOpened)
     );
 }
 

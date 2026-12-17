@@ -11,7 +11,8 @@ use serde_json::Value;
 use crate::agent::projection::{PromptProjection, PromptTurn};
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{
-    Approver, Item, ItemId, ReviewReason, Session, ToolItem, ToolItemStatus, Turn, UserTurnStatus,
+    Approver, Item, ItemId, ReviewReason, Session, ToolItem, ToolItemStatus, Turn, UserTurn,
+    UserTurnStatus,
 };
 use crate::instructions::InstructionSet;
 use crate::prompt::SystemContext;
@@ -47,7 +48,8 @@ pub(crate) struct ReviewRequest {
     pub(crate) interpreter: String,
     pub(crate) workspace_root: String,
     pub(crate) session_permissions: String,
-    /// The request the call serves: the latest submitted User Turn, else the delegation assignment.
+    /// The request the call serves: the latest submitted User Turn. In a Subagent the original
+    /// assignment follows it, or stands alone when no message was sent.
     pub(crate) user_request: String,
     pub(crate) recent_conversation: String,
 }
@@ -132,7 +134,8 @@ fn user_request(session: &Session) -> (Option<usize>, String) {
                         UserTurnStatus::Done | UserTurnStatus::Submitting
                     ) && !user.text().trim().is_empty() =>
                 {
-                    Some((idx, user.text()))
+                    let messages: Vec<String> = bounded_messages(user).collect();
+                    Some((idx, messages.join("\n\n")))
                 }
                 _ => None,
             });
@@ -141,16 +144,24 @@ fn user_request(session: &Session) -> (Option<usize>, String) {
             Some(idx),
             format!(
                 "{}\n\nOriginal assignment:\n{}",
-                bound_chars(&text, MAX_TEXT_CHARS),
+                text,
                 bound_chars(assignment, MAX_TEXT_CHARS)
             ),
         ),
-        (Some((idx, text)), None) => (Some(idx), bound_chars(&text, MAX_TEXT_CHARS)),
+        (Some((idx, text)), None) => (Some(idx), text),
         (None, assignment) => (
             None,
             bound_chars(assignment.unwrap_or_default(), MAX_TEXT_CHARS),
         ),
     }
+}
+
+/// A User Turn's messages, each bounded on its own, so a long one never hides a later "do not".
+fn bounded_messages(user: &UserTurn) -> impl Iterator<Item = String> + '_ {
+    user.items()
+        .iter()
+        .filter(|item| !item.text().trim().is_empty())
+        .map(|item| bound_chars(item.text(), MAX_TEXT_CHARS))
 }
 
 /// Recent entries, leaving out the turn at `request_turn` (shown as the user request).
@@ -167,10 +178,7 @@ fn extract_recent_conversation(session: &Session, request_turn: Option<usize>) -
                     UserTurnStatus::Done | UserTurnStatus::Submitting
                 ) =>
             {
-                let text = user.text();
-                if !text.trim().is_empty() {
-                    entries.push(format!("User: {}", bound_chars(&text, MAX_TEXT_CHARS)));
-                }
+                entries.extend(bounded_messages(user).map(|text| format!("User: {text}")));
             }
             Turn::User(user)
                 if matches!(
@@ -178,13 +186,8 @@ fn extract_recent_conversation(session: &Session, request_turn: Option<usize>) -
                     UserTurnStatus::Pending | UserTurnStatus::Materializing | UserTurnStatus::Ready
                 ) =>
             {
-                let text = user.text();
-                if !text.trim().is_empty() {
-                    entries.push(format!(
-                        "User [steering]: {}",
-                        bound_chars(&text, MAX_TEXT_CHARS)
-                    ));
-                }
+                entries
+                    .extend(bounded_messages(user).map(|text| format!("User [steering]: {text}")));
             }
             Turn::Assistant(assistant) => {
                 // `response_text` collects `Item::Response` items only, never tools or reasoning.

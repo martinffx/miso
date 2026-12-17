@@ -246,10 +246,11 @@ fn project_turns(session: &Session, limits: &ToolLimits) -> (Vec<PromptTurn>, Ha
                     };
                     prompt.push(PromptTurn::User {
                         content: format!(
-                            "Delegated result (input data) from {} [{}], child {}:\n{}{pointer}",
+                            "Delegated result (input data) from {} [{}], child {}, assignment {}:\n{}{pointer}",
                             attribution.label,
                             attribution.definition,
                             attribution.child_session_id,
+                            attribution.assignment_number,
                             serde_json::to_string(&outcome).expect("serializable outcome"),
                         ),
                     });

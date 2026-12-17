@@ -7,7 +7,8 @@ use crate::agent::live_session::{FlushHandle, StartupSessionMode};
 use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
 use crate::auth::CredentialStatus;
 use crate::config::ProviderKind;
-use crate::provider::types::ProviderEvent;
+use crate::project::Project;
+use crate::provider::types::{ProviderEvent, ProviderUsage, StopReason, TokenCounts};
 use crate::session_store::SessionStore;
 use crate::tool::{
     ApprovalRequest, GateRequest, SharedAdmission, Tool, ToolContext, ToolDefinition,
@@ -770,6 +771,36 @@ impl Provider for ChannelProvider {
         Box::pin(futures::stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|event| (event, rx))
         }))
+    }
+}
+
+/// Answers every call with the same text and usage at once, and counts the calls.
+pub(super) struct CountingProvider(pub(super) Arc<AtomicUsize>);
+impl CountingProvider {
+    /// The input tokens each call reports.
+    pub(super) const INPUT: u64 = 100;
+}
+impl Provider for CountingProvider {
+    async fn stream(
+        &self,
+        _: uuid::Uuid,
+        _: &crate::agent::projection::PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(futures::stream::iter([
+            ProviderEvent::TextDelta("answer".into()),
+            ProviderEvent::Usage(ProviderUsage {
+                tokens: TokenCounts {
+                    input: Self::INPUT,
+                    ..TokenCounts::default()
+                },
+                billed: None,
+            }),
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ]))
     }
 }
 

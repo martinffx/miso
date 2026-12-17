@@ -198,8 +198,7 @@ async fn a_new_child_emits_started_once_and_a_finishing_child_emits_ended_not_cl
         },
         &mut live,
         &rules,
-    )
-    .unwrap();
+    );
     forward_child_event(
         ChildEvent::Session {
             delegating_session_id: root,
@@ -207,15 +206,14 @@ async fn a_new_child_emits_started_once_and_a_finishing_child_emits_ended_not_cl
         },
         &mut live,
         &rules,
-    )
-    .unwrap();
+    );
     crate::agent::types::apply_decider(&mut child, |s| {
         s.settle_delegation(crate::agent::types::RunOutcome::Completed {
             response: "done".into(),
         })
     })
     .unwrap();
-    forward_child_event(finished(root, &child, Ok(child.clone())), &mut live, &rules).unwrap();
+    forward_child_event(finished(root, &child, Ok(child.clone())), &mut live, &rules);
 
     let changes = live_changes(&mut attached).await;
     assert_eq!(changes.len(), 2, "started once, then ended: {changes:?}");
@@ -252,19 +250,19 @@ async fn a_restarted_child_is_announced_again_once_and_listed_running() {
         delegating_session_id: root,
         session: child.clone(),
     };
-    forward_child_event(session(&child), &mut live, &rules).unwrap();
+    forward_child_event(session(&child), &mut live, &rules);
     apply_decider(&mut child, |s| {
         s.settle_delegation(RunOutcome::Completed {
             response: "done".into(),
         })
     })
     .unwrap();
-    forward_child_event(finished(root, &child, Ok(child.clone())), &mut live, &rules).unwrap();
+    forward_child_event(finished(root, &child, Ok(child.clone())), &mut live, &rules);
 
     // The Subagent is messaged: its next Assignment opens and its Sessions are published again.
     apply_decider(&mut child, |s| s.open_assignment()).unwrap();
-    forward_child_event(session(&child), &mut live, &rules).unwrap();
-    forward_child_event(session(&child), &mut live, &rules).unwrap();
+    forward_child_event(session(&child), &mut live, &rules);
+    forward_child_event(session(&child), &mut live, &rules);
 
     let changes = live_changes(&mut attached).await;
     let [
@@ -311,8 +309,7 @@ async fn only_a_finished_event_settles_a_listed_child() {
         },
         &mut live,
         &rules,
-    )
-    .unwrap();
+    );
     crate::agent::types::apply_decider(&mut child, |s| {
         s.settle_delegation(RunOutcome::Completed {
             response: "done".into(),
@@ -328,8 +325,7 @@ async fn only_a_finished_event_settles_a_listed_child() {
         },
         &mut live,
         &rules,
-    )
-    .unwrap();
+    );
 
     assert!(
         !listed_child_settled(&live, child.id()),
@@ -341,8 +337,7 @@ async fn only_a_finished_event_settles_a_listed_child() {
     );
     assert!(live.session().turns().is_empty(), "nothing is imported yet");
 
-    let wake =
-        forward_child_event(finished(root, &child, Ok(child.clone())), &mut live, &rules).unwrap();
+    let wake = forward_child_event(finished(root, &child, Ok(child.clone())), &mut live, &rules);
 
     assert!(wake, "the result is waiting for the root");
     assert!(listed_child_settled(&live, child.id()));
@@ -371,8 +366,7 @@ async fn a_child_that_finishes_with_an_error_settles_failed_and_stops_holding_th
         },
         &mut live,
         &rules,
-    )
-    .unwrap();
+    );
     assert!(
         live.session().is_executing(),
         "the unsettled child holds the root"
@@ -382,8 +376,7 @@ async fn a_child_that_finishes_with_an_error_settles_failed_and_stops_holding_th
         finished(root, &child, Err(AgentError::Other("loop broke".into()))),
         &mut live,
         &rules,
-    )
-    .unwrap();
+    );
 
     let session = live.session();
     let listed = &session.live().children()[0].1;
@@ -410,8 +403,7 @@ async fn a_child_returned_without_an_outcome_is_tolerated_and_imports_nothing() 
         finished(root, &child, Ok(child.clone())),
         &mut live,
         &LoopRules::None,
-    )
-    .unwrap();
+    );
 
     assert!(!wake, "no wake");
     assert_eq!(
@@ -433,8 +425,7 @@ async fn a_child_returned_without_an_outcome_emits_no_end() {
         finished(root, &child, Ok(child.clone())),
         &mut live,
         &LoopRules::None,
-    )
-    .unwrap();
+    );
 
     let changes = live_changes(&mut attached).await;
     assert!(
@@ -459,15 +450,13 @@ async fn a_child_loop_that_ends_with_an_error_ends_as_failed_with_that_error() {
         },
         &mut live,
         &LoopRules::None,
-    )
-    .unwrap();
+    );
 
     forward_child_event(
         finished(root, &child, Err(AgentError::Other("loop broke".into()))),
         &mut live,
         &LoopRules::None,
-    )
-    .unwrap();
+    );
 
     let changes = live_changes(&mut attached).await;
     let [
@@ -495,8 +484,7 @@ async fn a_child_loop_error_for_a_child_never_listed_ends_nothing() {
         finished(root, &child, Err(AgentError::Other("loop broke".into()))),
         &mut live,
         &LoopRules::None,
-    )
-    .unwrap();
+    );
 
     assert!(live_changes(&mut attached).await.is_empty());
 }
@@ -515,8 +503,7 @@ async fn a_finished_child_of_another_session_ends_nothing() {
         ),
         &mut live,
         &LoopRules::None,
-    )
-    .unwrap();
+    );
 
     assert!(live_changes(&mut attached).await.is_empty());
 }

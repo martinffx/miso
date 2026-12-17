@@ -128,8 +128,8 @@ pub enum Command {
     Shutdown,
 }
 
-/// A message delivered to a Subagent: plain text that main's loop never parses as a command.
-/// Named fields leave room for who sent it and for a User Shell Call to travel the same way.
+/// A message main sends to a Subagent: plain text, so nothing in it is read as a command or a
+/// File Reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     pub id: RequestId,
@@ -218,7 +218,7 @@ pub enum Decision {
         note: Option<ApprovalNote>,
     },
     /// Approve, and also allow the rules the call offers (`request.shell.offer`) for this
-    /// session and its Subagent Runs. The rules travel with the call, not with the command.
+    /// session and its Subagents. The rules travel with the call, not with the command.
     Remember {
         note: Option<ApprovalNote>,
     },
@@ -379,6 +379,10 @@ mod tests {
                 turn_id: Uuid::nil(),
             },
         };
+        let _ = Command::Deliver(Message {
+            id: Uuid::nil(),
+            text: "hello".into(),
+        });
         let _ = Command::Shutdown;
     }
 
