@@ -1,0 +1,10 @@
+//! `miso acp` end to end: an editor (an SDK client over `Channel::duplex()`) against the agent, with
+//! a scripted Daemon on a temporary Unix socket. One file per behaviour; `harness` is what they
+//! share.
+
+mod exit;
+mod failure;
+mod follow;
+mod harness;
+mod new_session;
+mod streaming;

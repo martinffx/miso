@@ -1,16 +1,22 @@
 //! The ACP end of `miso acp`: registers the handlers and negotiates v1.
 //!
-//! Session methods are not registered yet, so the SDK answers them method-not-found.
+//! Only `session/new` is a session method so far: the SDK answers the others method-not-found.
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, Implementation, InitializeRequest, InitializeResponse, SessionCapabilities,
-    SessionListCapabilities, SessionResumeCapabilities,
+    AgentCapabilities, Implementation, InitializeRequest, InitializeResponse, NewSessionRequest,
+    SessionCapabilities, SessionListCapabilities, SessionResumeCapabilities,
 };
 use agent_client_protocol::{Agent, ConnectTo, Result};
 
-/// Serves ACP v1 over `transport` until the peer hangs up.
-pub(super) async fn serve(transport: impl ConnectTo<Agent> + 'static) -> Result<()> {
+use super::thread::Threads;
+
+/// Serves ACP v1 over `transport` until the peer hangs up. The threads end with the connection and
+/// let go of theirs; the Daemon finishes whatever they were running.
+pub(super) async fn serve(
+    transport: impl ConnectTo<Agent> + 'static,
+    threads: Threads,
+) -> Result<()> {
     Agent
         .v1()
         .name("miso")
@@ -30,6 +36,13 @@ pub(super) async fn serve(transport: impl ConnectTo<Agent> + 'static) -> Result<
                         )
                         .agent_info(Implementation::new("miso", env!("CARGO_PKG_VERSION"))),
                 )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            // The open waits for the Daemon, so it runs off the dispatch loop.
+            async move |request: NewSessionRequest, responder, cx| {
+                cx.spawn(threads.clone().new_session(request, responder, cx.clone()))
             },
             agent_client_protocol::on_receive_request!(),
         )
