@@ -89,3 +89,35 @@ Choices made by the unattended run where the plan, the design and the code disag
 - **Reserved header names are refused at connect, not at config load:** leave; a header name may hold `${VAR}`, and `rmcp` does not publish its list.
 - **`agent_loop.rs` at 993 lines:** leave; it is under the limit and tracked in miso-d041.17.
 - **Source:** Follow-up pass
+
+# PR 2: servers from `.mcp.json`
+
+## T16: errors share the Directory Trust setting key
+
+- **Answer:** `Setting::ProjectServers` reports `SettingKey::ProjectTrust`.
+- **Why:** Both write the root's `[projects]` entry, and only one of the two prompts is open at a time.
+- **Source:** T16
+
+## T17: what the summary shows of `env` and `headers`
+
+- **Answer:** The names of the `env` and `headers` entries a server sets, next to the `${VAR}` names it reads. Never a literal value.
+- **Why:** The design lists commands, URLs and variable names. An entry such as `NODE_OPTIONS` can change what a command runs, so its name must be visible, and a literal value can be a secret.
+- **Source:** T17 brief
+
+## T17: which problems are reported
+
+- **Answer:** Problems in `.mcp.json` are reported when the standing is ask or approved. A blocked or declined root reports none.
+- **Why:** There the user has already said no, so a row about the file would only be noise.
+- **Source:** T17 brief
+
+## T17: no protection code of its own
+
+- **Answer:** Loading `.mcp.json` reuses Miso's existing file reader or a plain regular-file check. It adds no size, FIFO or other handling.
+- **Why:** The user asked for the standard protections instead of special ones for this file. The saved answer with the file's hash is what stops a changed file from starting anything.
+- **Source:** The user, during T17
+
+## T15: `.mcp.json` is not a Protected Path
+
+- **Answer:** T15 was built and then reverted. The design and plan no longer have it.
+- **Why:** The saved answer belongs to the file's exact contents, so a changed file starts nothing until the user approves it. Protecting the file as well added code for little gain.
+- **Source:** The user
