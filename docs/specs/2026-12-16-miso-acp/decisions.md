@@ -33,3 +33,19 @@ The plan's file list for T7 has no Agent file, and `ResponseItem` and `Reasoning
 - **Answer:** Add a public `id()` to both in `src/agent/types/assistant_turn.rs`, as `ToolItem` already has.
 - **Why:** The design makes Miso's item ids the ACP ids, so that live updates and replays agree. Reading the id back through serde would copy every text.
 - **Source:** Loop batch 2 (settled by the driver: a missing path in the plan, no design choice)
+
+## T10: matching a prompt by its text has no caller until T19
+
+T10 says that after a fresh Snapshot an unmatched prompt is matched by its item text. A thread attaches only once, before any prompt, until T19 (PR 2) adds attaching again.
+
+- **Answer:** Build and test that rule in T19, where a fresh Snapshot can arrive during a prompt. T10 matches by `request_id` only.
+- **Why:** T19 already owns `src/acp/prompt.rs`. The repository's anti-patterns forbid handling a state that cannot occur yet, and none of T10's listed tests covers it.
+- **Source:** Loop batch 2 (settled by the driver)
+
+## T9-T15: the Session-following code gets its own file
+
+The plan puts the Replicas in `src/acp/thread.rs`, which reached 475 lines in T9, with four more tasks adding to it.
+
+- **Answer:** `Replicas` moves to `src/acp/replicas.rs`. It is pure, so the split follows the design's line between IO and pure units.
+- **Why:** ADR-0003 aims for under 500 lines a file.
+- **Source:** Loop batch 2 (settled by the driver)

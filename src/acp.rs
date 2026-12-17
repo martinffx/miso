@@ -7,6 +7,8 @@ use crate::client::hello::Target;
 use thread::Threads;
 
 mod agent;
+mod prompt;
+mod replicas;
 
 // Consumed by `sent`; the approval, question and option conversions land with their tasks.
 #[cfg_attr(

@@ -341,22 +341,8 @@ impl Client {
 /// The sending half of a split `Client`. Clones share one connection and write whole lines: the
 /// socket closes when the last clone drops, whether or not the `Receiving` half is still waiting.
 #[derive(Clone)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "src/acp sends from T10 on; until then it only holds it"
-    )
-)]
 pub struct Sending(Arc<Mutex<Socket>>);
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "src/acp sends from T10 on; until then it only holds it"
-    )
-)]
 impl Sending {
     /// Writes `message` as one line. Sending after the `Receiving` half is gone still works.
     pub fn send(&self, message: &ClientMessage) -> io::Result<()> {

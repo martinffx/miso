@@ -14,7 +14,8 @@ use std::time::Duration;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    InitializeRequest, NewSessionRequest, SessionId, SessionNotification, SessionUpdate,
+    ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest, SessionId,
+    SessionNotification, SessionUpdate, StopReason,
 };
 use agent_client_protocol::{Agent, Channel, Client, Error};
 use chrono::Utc;
@@ -24,13 +25,14 @@ use uuid::Uuid;
 
 use crate::acp::agent;
 use crate::acp::thread::Threads;
-use crate::agent::types::event::SessionDraft;
+use crate::agent::protocol::{Reply, RequestId};
+use crate::agent::types::event::{DraftUpdate, SessionDraft};
 use crate::agent::types::{Session, UserMessage};
 use crate::client::Launcher;
 use crate::client::hello::Target;
 use crate::protocol::{
-    Catalogs, ClientCall, ClientMessage, HelloResult, Incoming, OpenParams, Opened, ServerMessage,
-    ServerResult, Snapshot, Update,
+    Catalogs, ClientCall, ClientMessage, HelloResult, Incoming, OpenParams, Opened, RpcError,
+    ServerMessage, ServerResult, Snapshot, Update,
 };
 use crate::session_store::log::LogLine;
 
@@ -241,6 +243,48 @@ impl Conn {
         self.send(&ServerMessage::SessionUpdate { session_id, update });
     }
 
+    /// The next call the Client sends, which the Daemon has to answer. It waits on the socket, so
+    /// the test must run on the multi-thread runtime, where the agent goes on meanwhile.
+    pub(super) fn next_call(&mut self) -> ClientMessage {
+        let mut line = String::new();
+        tokio::task::block_in_place(|| self.lines.read_line(&mut line))
+            .expect("the Client sent a call");
+        ClientMessage::parse(&line).unwrap_or_else(|fault| panic!("{fault}: {line}"))
+    }
+
+    /// The next call, which must be a request, as its Request Id and the text it submits.
+    pub(super) fn next_prompt(&mut self) -> (RequestId, String) {
+        use crate::agent::protocol::Action;
+        let ClientMessage {
+            id,
+            call: ClientCall::Request(request),
+        } = self.next_call()
+        else {
+            panic!("the Client sends a request");
+        };
+        assert_eq!(request.session_id, self.session.id());
+        let Action::SubmitComposer { text, .. } = request.action else {
+            panic!("the Client submits the Composer");
+        };
+        (id, text)
+    }
+
+    pub(super) fn reply(&mut self, id: RequestId, reply: Reply) {
+        self.send(&ServerMessage::ok(id, ServerResult::Reply(reply)));
+    }
+
+    /// Refuses call `id`.
+    pub(super) fn refuse(&mut self, id: RequestId, error: RpcError) {
+        self.send(&ServerMessage::error(Some(id), error));
+    }
+
+    /// Sends `updates` of the root's feed in order.
+    pub(super) fn feed(&mut self, updates: Vec<Update>) {
+        for update in updates {
+            self.update(update);
+        }
+    }
+
     /// Ends the connection from the Daemon's side.
     pub(super) fn hang_up(&mut self) {
         self.stream.shutdown(std::net::Shutdown::Both).unwrap();
@@ -290,6 +334,80 @@ pub(super) fn submitted(session: &Session, after: u64, text: &str) -> (Session, 
     (draft.into_parts().0, lines)
 }
 
+/// What a Daemon's root writes, built through the real deciders. Each commit is sent as the Feed
+/// sends one: its lines in pieces around the deltas it streamed, the last carrying `end`.
+pub(super) struct Script {
+    session: Session,
+    seq: u64,
+}
+
+impl Script {
+    pub(super) fn new(session: &Session) -> Self {
+        Self {
+            session: session.clone(),
+            seq: 0,
+        }
+    }
+
+    pub(super) fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// Runs `steps` on a draft and returns what the Feed sends for them; their lines carry
+    /// `request`.
+    pub(super) fn commit(
+        &mut self,
+        request: Option<RequestId>,
+        steps: impl FnOnce(&mut SessionDraft),
+    ) -> Vec<Update> {
+        let mut draft = SessionDraft::new(self.session.clone());
+        steps(&mut draft);
+        let (after, events, deltas) = draft.into_parts();
+        self.session = after;
+        let last = events.len().saturating_sub(1);
+        let lines: Vec<LogLine> = events
+            .into_iter()
+            .enumerate()
+            .map(|(index, event)| LogLine {
+                seq: self.seq + 1 + index as u64,
+                at: Utc::now(),
+                request_id: request,
+                event,
+                end: index == last,
+            })
+            .collect();
+        let after_seq = |sent: usize| self.seq + sent as u64;
+        let mut out = Vec::new();
+        let mut sent = 0;
+        for delta in deltas {
+            let upto = delta.after_events.min(lines.len());
+            if upto > sent {
+                out.push(Update::Committed {
+                    lines: lines[sent..upto].to_vec(),
+                });
+                sent = upto;
+            }
+            out.push(match delta.update {
+                DraftUpdate::Delta(delta) => Update::Delta {
+                    after_seq: after_seq(sent),
+                    delta,
+                },
+                DraftUpdate::Live(change) => Update::Live {
+                    after_seq: after_seq(sent),
+                    change,
+                },
+            });
+        }
+        if sent < lines.len() {
+            out.push(Update::Committed {
+                lines: lines[sent..].to_vec(),
+            });
+        }
+        self.seq += lines.len() as u64;
+        out
+    }
+}
+
 // ---- the editor
 
 /// What the editor sees, in the order it arrives.
@@ -298,6 +416,8 @@ pub(super) enum Seen {
     /// The answer to `session/new`.
     Created(SessionId),
     Update(Box<SessionNotification>),
+    /// The answer to `session/prompt`.
+    Answered(Result<StopReason, Error>),
 }
 
 /// An editor: an SDK client on one end of `Channel::duplex()`, the agent on the other.
@@ -385,6 +505,27 @@ impl Editor {
             .map(drop)
     }
 
+    /// `session/prompt` with `text` as one block, sent without waiting for its answer, which is
+    /// logged among the updates, in the order the editor reads it.
+    pub(super) fn prompt(&self, session: &SessionId, text: &str) -> Prompted {
+        self.prompt_blocks(session, vec![ContentBlock::from(text)])
+    }
+
+    pub(super) fn prompt_blocks(&self, session: &SessionId, blocks: Vec<ContentBlock>) -> Prompted {
+        let (answer, answered) = oneshot::channel();
+        let log = self.log.clone();
+        self.cx
+            .prepare_request(PromptRequest::new(session.clone(), blocks))
+            .on_receiving_result(move |result| async move {
+                let result = result.map(|response| response.stop_reason);
+                let _ = log.send(Seen::Answered(result.clone()));
+                let _ = answer.send(result);
+                Ok(())
+            })
+            .unwrap();
+        Prompted(answered)
+    }
+
     pub(super) async fn next(&mut self) -> Seen {
         within("the editor to be sent something", self.seen.recv())
             .await
@@ -413,6 +554,23 @@ impl Editor {
         drop(hang_up);
         within("the editor to end", editor).await.unwrap().unwrap();
         within("the agent to end", agent).await.unwrap()
+    }
+}
+
+/// A `session/prompt` that has been sent.
+pub(super) struct Prompted(oneshot::Receiver<Result<StopReason, Error>>);
+
+impl Prompted {
+    /// The answer, which must come.
+    pub(super) async fn answer(self) -> Result<StopReason, Error> {
+        within("the prompt to be answered", self.0).await.unwrap()
+    }
+
+    /// Whether the prompt is still unanswered after a moment.
+    pub(super) async fn still_open(&mut self) -> bool {
+        tokio::time::timeout(Duration::from_millis(150), &mut self.0)
+            .await
+            .is_err()
     }
 }
 

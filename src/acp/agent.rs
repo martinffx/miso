@@ -1,11 +1,12 @@
 //! The ACP end of `miso acp`: registers the handlers and negotiates v1.
 //!
-//! Only `session/new` is a session method so far: the SDK answers the others method-not-found.
+//! Only `session/new` and `session/prompt` are session methods so far: the SDK answers the others
+//! method-not-found.
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, Implementation, InitializeRequest, InitializeResponse, NewSessionRequest,
-    SessionCapabilities, SessionListCapabilities, SessionResumeCapabilities,
+    PromptRequest, SessionCapabilities, SessionListCapabilities, SessionResumeCapabilities,
 };
 use agent_client_protocol::{Agent, ConnectTo, Result};
 
@@ -17,6 +18,7 @@ pub(super) async fn serve(
     transport: impl ConnectTo<Agent> + 'static,
     threads: Threads,
 ) -> Result<()> {
+    let prompts = threads.clone();
     Agent
         .v1()
         .name("miso")
@@ -44,6 +46,11 @@ pub(super) async fn serve(
             async move |request: NewSessionRequest, responder, cx| {
                 cx.spawn(threads.clone().new_session(request, responder, cx.clone()))
             },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            // The thread answers when the prompt has ended, so nothing here waits.
+            async move |request: PromptRequest, responder, _| prompts.prompt(request, responder),
             agent_client_protocol::on_receive_request!(),
         )
         .connect_to(transport)
