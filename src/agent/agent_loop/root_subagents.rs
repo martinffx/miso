@@ -249,6 +249,23 @@ impl RootSubagents {
         });
     }
 
+    /// Hands the settlement of a held message to the tool call waiting for it, if one waits. A
+    /// message of a Session the root has left has no call waiting in this one.
+    fn hand_settlement(&self, event: &ChildEvent, root: uuid::Uuid) {
+        if let ChildEvent::MessageSettled {
+            delegating_session_id,
+            child_session_id,
+            message_id,
+            outcome,
+        } = event
+            && *delegating_session_id == root
+        {
+            self.owner
+                .handle()
+                .message_settled(*child_session_id, *message_id, outcome.clone());
+        }
+    }
+
     pub(super) async fn drain(&mut self) -> Result<(), AgentError> {
         *self
             .binding
@@ -279,6 +296,7 @@ pub(super) async fn drain_children(
         let mut failure = None;
         while let Ok(event) = children.events.try_recv() {
             let ended = finished_child(&event, live);
+            children.hand_settlement(&event, live.session().id());
             // The Wake signal `forward_child_event` reports here is intentionally
             // discarded: the signal was just reset above as part of quiescing
             // after a cancellation, and re-raising Wake for an event flushed
@@ -613,7 +631,8 @@ pub(super) fn forward_child_event(
             }
             Ok(false)
         }
-        // Settles a message `deliver` held; nothing in main acts on it yet.
+        // Settles a message `deliver` held. A call waiting for it was handed the outcome before
+        // this, by `hand_settlement`; nothing else in main acts on it yet.
         ChildEvent::MessageSettled { .. } => Ok(false),
         // A child asking the root to store the rules its user-approved call offered. The root is
         // the only session that stores rules, and the UI never sees the request. A refused add
@@ -704,6 +723,9 @@ pub(super) fn forward_and_wake(
     rules: &LoopRules,
 ) -> Result<(), AgentError> {
     let finished = finished_child(&event, live);
+    if let Some(children) = role.root_subagents() {
+        children.hand_settlement(&event, live.session().id());
+    }
     let forwarded = forward_child_event(event, live, rules);
     if let Some((child, imported)) = finished
         && let Some(children) = role.root_subagents_mut()

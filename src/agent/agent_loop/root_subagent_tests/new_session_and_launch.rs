@@ -32,11 +32,12 @@ impl Provider for RootScript {
             let _ = tx.send(ProviderEvent::ToolCallStarted {
                 item_id: "spawn-item".into(),
                 call_id: "spawn-call".into(),
-                name: "spawn_agent".into(),
+                name: "subagent".into(),
             });
             let _ = tx.send(ProviderEvent::ToolCallArgumentsDone {
                 item_id: "spawn-item".into(),
-                arguments: r#"{"description":"inspection","prompt":"inspect"}"#.into(),
+                arguments: r#"{"action":"start","description":"inspection","prompt":"inspect"}"#
+                    .into(),
             });
             if self.hold_root {
                 let _ = tx.send(ProviderEvent::ToolCallStarted {

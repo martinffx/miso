@@ -709,8 +709,8 @@ async fn provider_command_is_accepted_while_only_background_children_run() {
     submit(&harness, "delegate");
     let stream = streams.recv().await.unwrap();
     for event in finished_call(
-        "spawn_agent",
-        r#"{"description":"inspection","prompt":"inspect"}"#,
+        "subagent",
+        r#"{"action":"start","description":"inspection","prompt":"inspect"}"#,
     ) {
         stream.send(event).unwrap();
     }

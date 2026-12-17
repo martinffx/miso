@@ -68,11 +68,11 @@ pub(super) enum Script {
     /// The first request spawns a child; every later one, the child's included, answers once the
     /// gate opens, so the child is running until the test lets it end.
     SpawnChild(Gate),
-    /// The first request holds two `spawn_agent` calls; every later one answers once the gate
+    /// The first request holds two `subagent` start calls; every later one answers once the gate
     /// opens, so the first child is still running when the second spawn is judged.
     SpawnTwo(Gate),
     /// The root's first request spawns a child; the child (the request whose tools lack
-    /// `spawn_agent`) answers after `child`; the root's next request answers "root answer" after
+    /// `subagent`) answers after `child`; the root's next request answers "root answer" after
     /// `continuation`, and every later one after 300 ms. Every wait is the mock server's own
     /// delay, so nothing blocks and a test chooses where the child ends relative to the root.
     BackgroundChild {
@@ -87,12 +87,12 @@ pub(super) enum Script {
     Flood,
 }
 
-/// Whether `request` is a child's: a child's tools never include `spawn_agent`.
+/// Whether `request` is a child's: a child's tools never include `subagent`.
 fn is_child_request(request: &wiremock::Request) -> bool {
     let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
     !body["tools"]
         .as_array()
-        .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "spawn_agent"))
+        .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "subagent"))
 }
 
 pub(super) fn instant(text: &'static str) -> Script {
@@ -142,8 +142,8 @@ async fn model(script: Script) -> MockServer {
                         0 => (
                             function_call(
                                 "spawn",
-                                "spawn_agent",
-                                json!({"description": "look", "prompt": "look around"}),
+                                "subagent",
+                                json!({"action": "start", "description": "look", "prompt": "look around"}),
                             ),
                             Duration::ZERO,
                         ),
@@ -159,8 +159,8 @@ async fn model(script: Script) -> MockServer {
                         0 => (
                             function_call(
                                 "spawn",
-                                "spawn_agent",
-                                json!({"description": "look", "prompt": "look around"}),
+                                "subagent",
+                                json!({"action": "start", "description": "look", "prompt": "look around"}),
                             ),
                             Duration::ZERO,
                         ),
@@ -190,8 +190,8 @@ async fn model(script: Script) -> MockServer {
                 Script::SpawnChild(_) if first => (
                     function_call(
                         "spawn",
-                        "spawn_agent",
-                        json!({"description": "look", "prompt": "look around"}),
+                        "subagent",
+                        json!({"action": "start", "description": "look", "prompt": "look around"}),
                     ),
                     Duration::ZERO,
                 ),
@@ -201,8 +201,8 @@ async fn model(script: Script) -> MockServer {
                         .flat_map(|id| {
                             let mut call = function_call(
                                 id,
-                                "spawn_agent",
-                                json!({"description": id, "prompt": "look around"}),
+                                "subagent",
+                                json!({"action": "start", "description": id, "prompt": "look around"}),
                             );
                             call.pop();
                             call

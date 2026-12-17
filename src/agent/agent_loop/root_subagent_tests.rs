@@ -30,11 +30,13 @@ impl Provider for RootProvider {
             ProviderEvent::ToolCallStarted {
                 item_id: "spawn-item".into(),
                 call_id: "actual-spawn-call".into(),
-                name: "spawn_agent".into(),
+                name: "subagent".into(),
             },
             ProviderEvent::ToolCallArgumentsDone {
                 item_id: "spawn-item".into(),
-                arguments: r#"{"description":"inspection","prompt":"inspect @literal"}"#.into(),
+                arguments:
+                    r#"{"action":"start","description":"inspection","prompt":"inspect @literal"}"#
+                        .into(),
             },
         ];
         if self.1 {
@@ -186,5 +188,6 @@ impl crate::tool::Tool for CommitTool {
 mod cancellation_and_listing;
 mod child_delivery;
 mod held_commits;
+mod messaging;
 mod new_session_and_launch;
 mod root_runtime_lifecycle;

@@ -131,12 +131,7 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
                 .unwrap()
                 .unwrap();
         assert_eq!(settings.model.model(), "launch-model");
-        assert!(
-            !prompt
-                .tool_names()
-                .iter()
-                .any(|name| name == "spawn_agent" || name == "stop_agent")
-        );
+        assert!(!prompt.tool_names().iter().any(|name| name == "subagent"));
         let saved = store.read_child(root, child).unwrap().session;
         assert_eq!(
             saved.delegation().unwrap().spawn_tool_call_id,

@@ -312,7 +312,7 @@ Known limits:
 | `skill` | Load a skill's instructions | All |
 | `todo` | Replace or clear the Session checklist | All |
 | `question` | Ask you structured questions | All |
-| `spawn_agent`, `stop_agent` | Delegate to child agents (root only) | All |
+| `subagent` | Start, message and stop child agents (root only) | All |
 
 File tools use the **Workspace Root**: the Git worktree root, or the launch
 directory outside Git. Paths that escape it, including through symlinks, are
@@ -486,13 +486,15 @@ interrupted).
 Completed and failed runs deliver a result to the root. An idle root continues
 automatically; a busy root receives it at its next safe model-call boundary.
 "Completed" means the run ended normally, not that the assignment succeeded.
-`stop_agent` requests cancellation and returns immediately; cleanup may still be
+`subagent` with the action `stop` requests cancellation and returns at once
+(`stopping`, or `idle` when the child was not running); cleanup may still be
 running, and file changes are not undone. Cancelling the root stops all children
 and suppresses automatic continuation. Starting or switching Sessions, and exiting,
 also stops children.
 
 Child transcripts stay inspectable after completion or restart. Recovery marks
-unfinished children interrupted and never restarts one.
+unfinished children interrupted and never restarts one by itself; a message from
+the assistant does.
 
 ## File references
 
@@ -808,7 +810,7 @@ Review the code for correctness, maintainability, and missing tests.
 
 Ask the assistant to delegate independent work, or mention a definition with
 `@general` or `@reviewer`. The assistant writes each assignment and launches it
-with `spawn_agent`; mentioning a name does not launch anything by itself. Children
+with the `subagent` tool; mentioning a name does not launch anything by itself. Children
 share the workspace and can change files. Same-file mutations are serialized, but
 logically conflicting edits are not prevented.
 
@@ -816,8 +818,24 @@ logically conflicting edits are not prevented.
 Further launches fail rather than queue. The built-in `general` inherits the
 current provider, model, reasoning effort, Mode, allowed tools, and loaded
 `AGENTS.md`. Each child starts with fresh context and one assignment, without the
-root's conversation. Children cannot launch children, use `question`, or receive
-follow-ups.
+root's conversation. Children cannot launch children or use `question`.
+
+The `subagent` tool takes an `action`:
+
+- `start` (`agent`, `description`, `prompt`) begins an assignment and returns the
+  child's `agent_id` at once. The result arrives on its own.
+- `message` (`agent_id`, `prompt`) sends plain text to an existing child, so it keeps
+  its context: `/clear` or `!ls` in it is just text. A running child takes it at its
+  next safe point (`steered`); an idle one, including one from a resumed Session,
+  begins a new assignment on it (`started`). If the child has just finished, the call
+  waits for main to record that result first. It is refused, with the reason, when
+  the `agents.max_concurrent` limit is reached, the child is unknown, or its agent
+  definition no longer exists.
+- `stop` (`agent_id`) ends a running child's current assignment and keeps its context
+  (`stopping`); an idle child is left as it is (`idle`).
+
+An input that belongs to another action is an error naming it. A child is never
+offered the tool. You cannot message a child yourself yet.
 
 ### Custom agents
 
@@ -858,8 +876,9 @@ Frontmatter keys are exactly `name`, `color`, `description`, `provider`, `model`
   - The legacy `provider` key plus a bare `model` also pins that provider;
     overriding `provider` requires `model`.
   - `tools` is a YAML list of Miso tool names from the [Tools](#tools) table:
-    `read`, `write`, `edit`, `shell`, `skill`, `todo`, `question`, `spawn_agent`,
-    `stop_agent`. It can only narrow the root's permissions.
+    `read`, `write`, `edit`, `shell`, `skill`, `todo`, `question`. It can only narrow
+    the root's permissions, and a child is never offered `subagent`, so naming it, or
+    the earlier `spawn_agent` and `stop_agent`, changes nothing.
 - The body replaces the Mode Prompt but keeps loaded `AGENTS.md` and Plan Mode
   restrictions. Later changes to the root's settings do not affect a running child.
 

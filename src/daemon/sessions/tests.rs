@@ -382,14 +382,14 @@ async fn a_running_childs_feed_is_reachable_through_the_roots_feed_until_it_ends
     f.settle().await;
 }
 
-/// The id of the child the root's `spawn_agent` call started.
+/// The id of the child the root's `subagent` start call started.
 fn spawned_child(session: &Session) -> Option<Uuid> {
     session.turns().iter().find_map(|turn| {
         turn.as_assistant()?
             .items()
             .iter()
             .find_map(|item| match &**item {
-                crate::agent::types::Item::Tool(tool) if tool.name() == "spawn_agent" => {
+                crate::agent::types::Item::Tool(tool) if tool.name() == "subagent" => {
                     let output: serde_json::Value =
                         serde_json::from_str(&tool.model_output()?).ok()?;
                     output["agent_id"].as_str()?.parse().ok()
@@ -664,7 +664,7 @@ async fn a_saved_concurrency_limit_caps_the_next_new_roots_children() {
     f.settle().await;
 }
 
-/// The model output of each `spawn_agent` call, in order.
+/// The model output of each `subagent` start call, in order.
 fn spawn_outputs(session: &Session) -> Vec<Option<String>> {
     session
         .turns()
@@ -672,7 +672,7 @@ fn spawn_outputs(session: &Session) -> Vec<Option<String>> {
         .filter_map(|turn| turn.as_assistant())
         .flat_map(|turn| turn.items().iter())
         .filter_map(|item| match &**item {
-            crate::agent::types::Item::Tool(tool) if tool.name() == "spawn_agent" => {
+            crate::agent::types::Item::Tool(tool) if tool.name() == "subagent" => {
                 Some(tool.model_output())
             }
             _ => None,

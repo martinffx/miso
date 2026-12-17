@@ -20,7 +20,7 @@ Decisions: ADR-0001 (approved, unsandboxed shell), ADR-0004 (rules are not a sec
 
 ## Scope (ADR-0007)
 
-The built-in set is `read`, `write`, `edit`, `shell`, `skill`, `todo`, `question`, plus `spawn_agent` and `stop_agent` for the root. A new tool must be essential and not expressible as a skill or a subagent; otherwise write a skill under `.agents/skills`.
+The built-in set is `read`, `write`, `edit`, `shell`, `skill`, `todo`, `question`, plus `subagent` for the root (its actions are `start`, `message` and `stop`; a Subagent is never offered it). A new tool must be essential and not expressible as a skill or a subagent; otherwise write a skill under `.agents/skills`.
 
 ## Add a tool
 
