@@ -1,6 +1,6 @@
 //! `miso acp` as the real binary, driven over its stdin and stdout like an editor would.
 
-use super::harness::{Home, WAIT};
+use super::harness::{Home, WAIT, eventually};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ExitStatus, Stdio};
@@ -71,6 +71,30 @@ impl Acp {
             assert!(started.elapsed() < WAIT, "miso acp exits when stdin closes");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Reads until the answer to request `id`: the notifications that came before it, and it.
+    fn until_answer(&mut self, id: u64) -> (Vec<Value>, Value) {
+        let mut before = Vec::new();
+        loop {
+            let line = self.next_line().expect("stdout stays open");
+            if line["id"] == json!(id) {
+                return (before, line);
+            }
+            before.push(line);
+        }
+    }
+
+    /// Sends a request and reads until its answer.
+    fn ask(&mut self, id: u64, method: &str, params: Value) -> (Vec<Value>, Value) {
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        self.until_answer(id)
+    }
+
+    /// Sends `initialize` and reads its answer.
+    fn start(&mut self) {
+        self.send(initialize(1));
+        self.until_answer(1);
     }
 
     fn stderr_text(&self) -> String {
@@ -205,4 +229,85 @@ fn a_bad_config_fails_on_stderr_with_nothing_on_stdout() {
     assert!(!status.success());
     assert_eq!(acp.next_line(), None, "stdout stays empty");
     assert!(acp.stderr_text().contains("Error:"));
+}
+
+/// The ids of the Sessions `session/list` shows, for `params`.
+fn listed(acp: &mut Acp, id: u64, params: Value) -> Vec<Value> {
+    let (_, answer) = acp.ask(id, "session/list", params);
+    answer["result"]["sessions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a list: {answer}"))
+        .clone()
+}
+
+#[test]
+fn a_session_created_over_acp_is_listed_and_loaded_by_another_editor() {
+    let home = Home::new();
+    // The Daemon is the harness's, so it is stopped with it. Wait until it listens, so that no
+    // `miso acp` starts one of its own.
+    let _daemon = home.spawn_daemon();
+    drop(home.client());
+    let workspace = json!(home.workspace);
+
+    let mut editor = Acp::spawn(home.miso_command());
+    editor.start();
+    let (_, created) = editor.ask(
+        2,
+        "session/new",
+        json!({ "cwd": workspace, "mcpServers": [] }),
+    );
+    let session = created["result"]["sessionId"].clone();
+    assert!(session.is_string(), "{created}");
+    // The model never answers, so the prompt stays open; its message is what the Session holds.
+    editor.send(
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "session/prompt",
+        "params": { "sessionId": session, "prompt": [{ "type": "text", "text": "hello" }] } }),
+    );
+    home.proxy.wait_for_connections(1);
+
+    // A Session with no turn is not listed, so the prompt has to have reached the Daemon.
+    let mut next_id = 10;
+    let mut find = |acp: &mut Acp, params: Value| {
+        eventually("the Session is listed", || {
+            next_id += 1;
+            listed(acp, next_id, params.clone())
+                .into_iter()
+                .find(|info| info["sessionId"] == session)
+        })
+    };
+    let everywhere = find(&mut editor, json!({}));
+    let here = find(&mut editor, json!({ "cwd": workspace }));
+    for info in [&everywhere, &here] {
+        assert_eq!(info["cwd"], workspace, "{info}");
+        assert_eq!(info["title"], json!("hello"), "{info}");
+        assert!(info["updatedAt"].is_string(), "{info}");
+    }
+
+    // Another editor, another `miso acp`, opens it from the list.
+    let mut other = Acp::spawn(home.miso_command());
+    other.start();
+    let (replay, loaded) = other.ask(
+        2,
+        "session/load",
+        json!({ "sessionId": session, "cwd": workspace, "mcpServers": [] }),
+    );
+    assert!(loaded["error"].is_null(), "{loaded}");
+    let said: Vec<_> = replay
+        .iter()
+        .filter(|message| {
+            message["params"]["update"]["sessionUpdate"] == json!("user_message_chunk")
+        })
+        .map(|message| message["params"]["update"]["content"]["text"].clone())
+        .collect();
+    assert_eq!(
+        said,
+        [json!("hello")],
+        "the replay comes before the answer: {replay:?}"
+    );
+    assert!(
+        replay
+            .iter()
+            .all(|message| message["params"]["sessionId"] == session),
+        "{replay:?}"
+    );
 }

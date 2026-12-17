@@ -1,7 +1,7 @@
 use super::*;
 use crate::protocol::{
-    ClientCall, HelloParams, HelloResult, RpcError, ServerError, ServerResult, SessionEntry,
-    SessionsParams, Update,
+    ClientCall, HelloParams, HelloResult, OpenParams, OpenStart, RpcError, ServerError,
+    ServerResult, SessionEntry, SessionsParams, Update,
 };
 use std::cell::Cell;
 use std::io::{BufRead, BufReader, Write};
@@ -385,6 +385,59 @@ fn another_refusal_of_sessions_is_not_taken_for_an_old_daemon() {
         assert!(error.contains(&refusal.to_string()), "{error}");
         assert!(!error.contains("/restart"), "{error}");
     }
+}
+
+#[test]
+fn a_daemon_lost_while_listing_says_it_could_not_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = socket_in(&dir);
+    let listener = UnixListener::bind(&socket).unwrap();
+    // Greets its Client, reads the question and hangs up without answering.
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap());
+        let mut stream = stream;
+        let mut line = String::new();
+        lines.read_line(&mut line).unwrap();
+        let hello = ClientMessage::parse(&line).unwrap();
+        let greeting = ServerMessage::ok(hello.id, ServerResult::Hello(HelloResult::ours()));
+        writeln!(stream, "{}", serde_json::to_string(&greeting).unwrap()).unwrap();
+        lines.read_line(&mut line).unwrap();
+    });
+    let target = Target {
+        socket,
+        launcher: Arc::new(Untouched),
+        patience: PATIENCE,
+    };
+
+    let error = Client::list_sessions(&target, None)
+        .unwrap_err()
+        .to_string();
+
+    assert!(error.starts_with("could not list the sessions"), "{error}");
+    assert!(!error.contains("open"), "{error}");
+}
+
+#[test]
+fn a_session_the_daemon_does_not_have_is_not_found_and_reads_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = RpcError::Server(ServerError::NotFound {
+        message: "session 1 not found in project p".into(),
+    });
+    let (target, _daemon) = daemon_answering(&dir, Err(missing));
+    let open = OpenParams {
+        start: OpenStart::Resume { id: Uuid::new_v4() },
+        cwd: "/work".into(),
+        env: Default::default(),
+    };
+
+    let error = Client::open_session(&target, &open).err().unwrap();
+
+    assert!(matches!(error, ConnectError::NotFound(_)), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        "could not open the session: session 1 not found in project p"
+    );
 }
 
 /// Runs `receiving.recv()` on a thread, handing the answer back with the receiver.

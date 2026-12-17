@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::client::DetachedDaemon;
 use crate::client::hello::Target;
-use thread::Threads;
+use threads::Threads;
 
 mod agent;
 mod prompt;
@@ -15,6 +15,7 @@ mod sent;
 #[cfg(test)]
 mod tests;
 mod thread;
+mod threads;
 
 /// Runs the ACP agent on stdin and stdout. Returns when stdin closes.
 pub async fn run_stdio() -> std::io::Result<()> {

@@ -12,47 +12,52 @@
 //!
 //! Until a lost connection is recovered, a lag, a closed feed, an update that does not fold and a
 //! lost Daemon each end the thread. It keeps the reason and answers later calls with it.
+//!
+//! The editor can open a session it has open already (`session/load` after `session/new`, or a
+//! thread reopened). The new thread takes the id and the old one ends the same way, with the reason
+//! `REPLACED`: its connection closes and its open prompts get that error. It cancels nothing, so
+//! what the Daemon runs goes on, and the new thread, attached first, keeps the root alive.
 
 use std::collections::HashMap;
 use std::io;
-use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionId,
-    SessionNotification, StopReason,
+    PromptResponse, SessionId, SessionNotification, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::prompt::{Answer, Prompts, running};
-pub(super) use super::replicas::{Failure, Replicas};
+use super::replicas::{Failure, Replicas};
 use super::sent::Sent;
 use crate::agent::protocol::{Action, RequestId};
 use crate::agent::types::TurnId;
-use crate::client::hello::{Standing, Target};
-use crate::client::{self, ConnectError, Inbound, Receiving, Seated};
+use crate::client::{self, Client as Daemon, Inbound, Receiving};
 use crate::identity::Same;
-use crate::project::ClientEnv;
 use crate::protocol::{
-    ClientCall, ClientMessage, OpenParams, OpenStart, RequestParams, ServerMessage, ServerResult,
-    Update,
+    ClientCall, ClientMessage, RequestParams, ServerMessage, ServerResult, Update,
 };
 
 /// How long a stopped prompt waits for the reason the Daemon gives right after: an error is sent
 /// in the commit that follows the one that interrupted the turn.
 const REASON_GRACE: Duration = Duration::from_millis(300);
 
+/// Why a thread that the editor opened again has ended.
+const REPLACED: &str = "this session was opened again";
+
 /// What the owner of a thread is told.
 enum Input {
     Daemon(Inbound),
     Prompt(PromptCall),
     Cancel,
+    /// The editor opened this session again: wakes an owner that waits.
+    Replaced,
 }
 
 /// A `session/prompt`: its text, and where the answer goes.
@@ -64,6 +69,8 @@ struct PromptCall {
 /// Why the owner stopped.
 enum Stop {
     Failed(Failure),
+    /// The editor opened the session again: a thread of the same id took its place.
+    Replaced,
     /// The editor is gone: there is no one to tell.
     Quiet,
 }
@@ -87,9 +94,21 @@ impl Thread {
         self.failure.get().map(String::as_str)
     }
 
+    /// The editor opened this session again, so this thread has ended: later calls to it are
+    /// answered with why, and its owner sends nothing more, answers its open prompts and lets go of
+    /// its connection. The Daemon goes on with what it runs.
+    pub(super) fn replaced(&self) {
+        let _ = self.failure.set(REPLACED.to_owned());
+        let _ = self.inputs.send(Input::Replaced);
+    }
+
     /// `session/prompt`: the owner answers `responder` once the prompt has ended. A thread that
     /// has ended answers at once, with why.
-    fn prompt(&self, text: String, responder: Responder<PromptResponse>) -> Result<(), Error> {
+    pub(super) fn prompt(
+        &self,
+        text: String,
+        responder: Responder<PromptResponse>,
+    ) -> Result<(), Error> {
         if let Some(reason) = self.failure() {
             return responder.respond_with_error(internal(reason));
         }
@@ -104,7 +123,7 @@ impl Thread {
     }
 
     /// `session/cancel`, a notification: nobody is told if there is nothing to stop.
-    fn cancel(&self) {
+    pub(super) fn cancel(&self) {
         if let Some(reason) = self.failure() {
             tracing::info!(reason, "cancel for a thread that has ended");
         } else if self.inputs.send(Input::Cancel).is_err() {
@@ -114,8 +133,8 @@ impl Thread {
 }
 
 /// The task that owns one thread's state.
-struct Owner {
-    id: SessionId,
+pub(super) struct Owner {
+    pub(super) id: SessionId,
     cx: ConnectionTo<Client>,
     /// Calls for the Daemon, written in order by a thread of its own so that the owner never waits
     /// on the socket. Dropping it ends that thread and closes the connection, which releases the
@@ -131,18 +150,54 @@ struct Owner {
 }
 
 impl Owner {
+    /// A thread on the Daemon connection `client`, which follows `replicas`, and the owner that
+    /// runs it once the editor has its id. `sent` is what the editor already has.
+    pub(super) fn new(
+        id: SessionId,
+        cx: ConnectionTo<Client>,
+        client: Daemon,
+        replicas: Replicas,
+        sent: Sent,
+    ) -> Result<(Thread, Self), Error> {
+        let (sending, receiving) = client.split();
+        let (feed, inputs) = mpsc::unbounded_channel();
+        read_daemon(receiving, feed.clone()).map_err(Error::into_internal_error)?;
+        let outbox = write_daemon(sending).map_err(Error::into_internal_error)?;
+        let failure = Arc::new(OnceLock::new());
+        let owner = Self {
+            id,
+            cx,
+            outbox,
+            inputs,
+            replicas,
+            sent,
+            prompts: Prompts::default(),
+            answers: HashMap::new(),
+            failure: failure.clone(),
+        };
+        let thread = Thread {
+            failure,
+            inputs: feed,
+        };
+        Ok((thread, owner))
+    }
+
     /// Runs the owner on the editor's connection, ending with it.
-    fn start(self) -> Result<(), Error> {
+    pub(super) fn start(self) -> Result<(), Error> {
         self.cx.clone().spawn(self.run())
     }
 
     async fn run(mut self) -> Result<(), Error> {
         // An error returned here would close the editor's connection: this thread's end is its own.
-        if let Err(Stop::Failed(failure)) = self.follow().await {
-            tracing::warn!(%failure, session = %self.id, "ending the thread");
-            let reason = failure.to_string();
-            let _ = self.failure.set(reason.clone());
-            self.fail_prompts(&reason);
+        match self.follow().await {
+            Err(Stop::Failed(failure)) => {
+                tracing::warn!(%failure, session = %self.id, "ending the thread");
+                let reason = failure.to_string();
+                let _ = self.failure.set(reason.clone());
+                self.fail_prompts(&reason);
+            }
+            Err(Stop::Replaced) => self.fail_prompts(REPLACED),
+            Ok(()) | Err(Stop::Quiet) => {}
         }
         Ok(())
     }
@@ -164,6 +219,7 @@ impl Owner {
                 Some(Input::Daemon(inbound)) => self.daemon(inbound)?,
                 Some(Input::Prompt(call)) => self.prompt(call)?,
                 Some(Input::Cancel) => self.cancel(),
+                Some(Input::Replaced) => return Err(Stop::Replaced),
                 None => return Ok(()),
             }
         }
@@ -302,8 +358,19 @@ impl Owner {
         }
     }
 
-    /// Sends the editor what it lacks of the root.
+    /// Sends the editor all it lacks of the root, before the call that opened this thread is
+    /// answered. Notifications sent before a response reach the editor before it.
+    pub(super) fn replay(&mut self) -> Result<(), Error> {
+        self.send_updates()
+            .map_err(|_| internal("the editor closed its connection"))
+    }
+
+    /// Sends the editor what it lacks of the root, unless the editor opened the session again: the
+    /// thread that took its place sends from now on.
     fn send_updates(&mut self) -> Result<(), Stop> {
+        if self.failure.get().is_some() {
+            return Err(Stop::Replaced);
+        }
         for update in self.sent.compare(self.replicas.root(), self.prompts.ours()) {
             self.cx
                 .send_notification(SessionNotification::new(self.id.clone(), update))
@@ -320,164 +387,6 @@ fn respond(responder: Responder<PromptResponse>, answer: Answer) -> Result<(), E
         Answer::Cancelled => responder.respond(PromptResponse::new(StopReason::Cancelled)),
         Answer::Failed(message) => responder.respond_with_error(internal(&message)),
     }
-}
-
-/// The open threads of one editor connection, by ACP session id.
-#[derive(Clone)]
-pub(super) struct Threads {
-    target: Arc<Target>,
-    open: Arc<Mutex<HashMap<SessionId, Thread>>>,
-}
-
-impl Threads {
-    pub(super) fn new(target: Target) -> Self {
-        Self {
-            target: Arc::new(target),
-            open: Arc::default(),
-        }
-    }
-
-    /// The thread with ACP session id `id`.
-    pub(super) fn get(&self, id: &SessionId) -> Option<Thread> {
-        self.open().get(id).cloned()
-    }
-
-    fn open(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Thread>> {
-        self.open.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// `session/prompt`: sends the text to the thread's root. The thread answers `responder`
-    /// when the prompt has ended.
-    pub(super) fn prompt(
-        &self,
-        request: PromptRequest,
-        responder: Responder<PromptResponse>,
-    ) -> Result<(), Error> {
-        let Some(thread) = self.get(&request.session_id) else {
-            let message = format!("unknown session {}", request.session_id);
-            return responder.respond_with_error(invalid_params(message));
-        };
-        match prompt_text(&request.prompt) {
-            Ok(text) => thread.prompt(text, responder),
-            Err(error) => responder.respond_with_error(error),
-        }
-    }
-
-    /// `session/cancel`: stops what the thread's root is running. A thread that is unknown, has
-    /// ended or has nothing running is only logged: a notification has no answer.
-    pub(super) fn cancel(&self, id: &SessionId) {
-        match self.get(id) {
-            Some(thread) => thread.cancel(),
-            None => tracing::info!(session = %id, "cancel for an unknown session"),
-        }
-    }
-
-    /// `session/new`: opens a new Session on a connection of its own, answers with its id, then
-    /// starts the thread, so the editor has the id before the first update.
-    pub(super) async fn new_session(
-        self,
-        request: NewSessionRequest,
-        responder: Responder<NewSessionResponse>,
-        cx: ConnectionTo<Client>,
-    ) -> Result<(), Error> {
-        let NewSessionRequest {
-            cwd, mcp_servers, ..
-        } = request;
-        if !cwd.is_absolute() {
-            return responder.respond_with_error(invalid_params(format!(
-                "cwd must be an absolute path: {}",
-                cwd.display()
-            )));
-        }
-        if !mcp_servers.is_empty() {
-            tracing::warn!(
-                count = mcp_servers.len(),
-                "ignoring the editor's MCP servers"
-            );
-        }
-        let target = self.target.clone();
-        let seated = off_thread(move || open(&target, cwd))
-            .await
-            .and_then(|seated| seated);
-        let owner = match seated.and_then(|seated| seat(cx, seated)) {
-            Ok((thread, owner)) => {
-                self.open().insert(owner.id.clone(), thread);
-                owner
-            }
-            Err(error) => return responder.respond_with_error(error),
-        };
-        responder.respond(NewSessionResponse::new(owner.id.clone()))?;
-        owner.start()
-    }
-}
-
-/// Opens a new Session at `cwd` as a plain `miso` launched there would, with this process's
-/// environment.
-fn open(target: &Target, cwd: PathBuf) -> Result<Seated, Error> {
-    let cwd = cwd
-        .canonicalize()
-        .map_err(|error| invalid_params(format!("cannot use cwd {}: {error}", cwd.display())))?;
-    let env = ClientEnv::capture()
-        .iter()
-        .filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value.to_str()?.to_owned())))
-        .collect();
-    let open = OpenParams {
-        start: OpenStart::New,
-        cwd,
-        env,
-    };
-    client::Client::open_session(target, &open)
-        .map_err(|error| Error::new(ErrorCode::INTERNAL_ERROR, describe(&error)))
-}
-
-/// What the editor is told of a connect that failed. A Daemon that cannot start is mostly one with
-/// no credential, and only its log says.
-fn describe(error: &ConnectError) -> String {
-    const AUTH: &str =
-        "if no provider is signed in, run `miso auth openai` or `miso auth openrouter`";
-    match error {
-        ConnectError::NotStarted { .. } => format!("{error}; {AUTH}"),
-        ConnectError::Launch(_) => format!(
-            "{error}; {AUTH}; the log is {}",
-            crate::config::log_path().display()
-        ),
-        _ => error.to_string(),
-    }
-}
-
-/// A thread on `seated`, and the owner that runs it once the editor has its id.
-fn seat(cx: ConnectionTo<Client>, seated: Seated) -> Result<(Thread, Owner), Error> {
-    let Seated {
-        client,
-        standing,
-        opened,
-        snapshot,
-    } = seated;
-    if let Standing::Other(version) = standing {
-        tracing::warn!(%version, "the daemon is from another miso");
-    }
-    let (sending, receiving) = client.split();
-    let (feed, inputs) = mpsc::unbounded_channel();
-    read_daemon(receiving, feed.clone()).map_err(Error::into_internal_error)?;
-    let outbox = write_daemon(sending).map_err(Error::into_internal_error)?;
-    let failure = Arc::new(OnceLock::new());
-    let replicas = Replicas::new(*snapshot);
-    let owner = Owner {
-        id: SessionId::new(replicas.root().id().to_string()),
-        cx,
-        outbox,
-        inputs,
-        sent: Sent::new(opened.origin.workspace_root().to_path_buf()),
-        replicas,
-        prompts: Prompts::default(),
-        answers: HashMap::new(),
-        failure: failure.clone(),
-    };
-    let thread = Thread {
-        failure,
-        inputs: feed,
-    };
-    Ok((thread, owner))
 }
 
 /// Feeds what the Daemon sends to `feed` from a thread of its own. It ends with the connection,
@@ -512,38 +421,10 @@ fn write_daemon(sending: client::Sending) -> io::Result<std_mpsc::Sender<ClientM
         .map(|_| outbox)
 }
 
-/// The text of a prompt's blocks, one after the other: an editor that splits a sentence around a
-/// mention puts the spaces in the text. Any other block is refused. The full mapping replaces this.
-fn prompt_text(blocks: &[ContentBlock]) -> Result<String, Error> {
-    blocks
-        .iter()
-        .map(|block| match block {
-            ContentBlock::Text(text) => Ok(text.text.as_str()),
-            _ => Err(invalid_params("only text content is supported".into())),
-        })
-        .collect()
-}
-
-/// Runs the blocking `work` on a thread of its own, not a runtime's.
-async fn off_thread<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, Error> {
-    let (done, result) = oneshot::channel();
-    thread::Builder::new()
-        .name("miso-acp-open".into())
-        .spawn(move || {
-            let _ = done.send(work());
-        })
-        .map_err(Error::into_internal_error)?;
-    result
-        .await
-        .map_err(|_| Error::new(ErrorCode::INTERNAL_ERROR, "opening the session failed"))
-}
-
-fn invalid_params(message: String) -> Error {
+pub(super) fn invalid_params(message: String) -> Error {
     Error::new(ErrorCode::INVALID_PARAMS, message)
 }
 
-fn internal(message: &str) -> Error {
+pub(super) fn internal(message: &str) -> Error {
     Error::new(ErrorCode::INTERNAL_ERROR, message)
 }

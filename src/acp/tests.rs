@@ -10,6 +10,7 @@ mod new_session;
 mod open;
 mod prompt;
 mod real_loop;
+mod sessions;
 mod stop;
 mod streaming;
 mod unfinished;

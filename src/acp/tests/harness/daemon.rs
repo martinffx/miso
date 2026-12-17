@@ -1,0 +1,387 @@
+//! The scripted Daemon. Each Client that connects is greeted and asked what it wants: `sessions`
+//! is answered with what the test listed, an `open` with the Session the test stored or queued
+//! (an unknown stored one is refused), and an `attach` with its Snapshot, Subagents included. A
+//! Client that attached is then the test's, as a `Conn`.
+
+use std::collections::VecDeque;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
+
+use uuid::Uuid;
+
+use super::WAIT;
+use crate::agent::protocol::{Action, Reply, RequestId};
+use crate::agent::types::{Session, TurnId};
+use crate::client::Launcher;
+use crate::client::hello::Target;
+use crate::protocol::{
+    Catalogs, ChildSnapshot, ClientCall, ClientMessage, HelloResult, Incoming, OpenParams,
+    OpenStart, Opened, RpcError, ServerError, ServerMessage, ServerResult, SessionEntry, Snapshot,
+    Update,
+};
+
+/// Starts nothing, as a Daemon that cannot come up.
+pub(crate) struct Silent;
+
+impl Launcher for Silent {
+    fn launch(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The scripted Daemon is already listening, so nothing is started.
+struct Listening;
+
+impl Launcher for Listening {
+    fn launch(&self) -> io::Result<()> {
+        Err(io::Error::other("the scripted daemon is always listening"))
+    }
+}
+
+/// A Session the Daemon stores, with the Subagents its Snapshot lists.
+#[derive(Clone)]
+pub(crate) struct Stored {
+    pub(crate) session: Session,
+    pub(crate) children: Vec<ChildSnapshot>,
+}
+
+/// What the Daemon holds, which the test sets and the connections read.
+struct State {
+    /// The Sessions a new or continued `open` is given, in turn; else an empty root.
+    next: Mutex<VecDeque<Session>>,
+    /// What a `resume` opens: any other id is refused as not found.
+    stored: Mutex<Vec<Stored>>,
+    sessions: Mutex<Result<Vec<SessionEntry>, RpcError>>,
+    /// Every call but `hello`, in the order they arrived.
+    asked: Mutex<Vec<ClientCall>>,
+}
+
+fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A Daemon on a temporary socket. A Client that opens and attaches a Session is handed to the
+/// test as a `Conn`.
+pub(crate) struct Daemon {
+    dir: tempfile::TempDir,
+    state: Arc<State>,
+    seated: mpsc::Receiver<Conn>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Daemon {
+    pub(crate) fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = UnixListener::bind(dir.path().join("daemon.sock")).unwrap();
+        let state = Arc::new(State {
+            next: Mutex::default(),
+            stored: Mutex::default(),
+            sessions: Mutex::new(Ok(Vec::new())),
+            asked: Mutex::default(),
+        });
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (seat, seated) = mpsc::channel();
+        thread::spawn({
+            let (state, stopped) = (state.clone(), stopped.clone());
+            move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { break };
+                    if stopped.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let (state, seat) = (state.clone(), seat.clone());
+                    thread::spawn(move || {
+                        if let Some(conn) = Conn::seat(stream, &state) {
+                            let _ = seat.send(conn);
+                        }
+                    });
+                }
+            }
+        });
+        Self {
+            dir,
+            state,
+            seated,
+            stopped,
+        }
+    }
+
+    /// A Daemon that stores `stored`.
+    pub(crate) fn storing(stored: Vec<Stored>) -> Self {
+        let daemon = Self::start();
+        *held(&daemon.state.stored) = stored;
+        daemon
+    }
+
+    /// A Daemon that lists `entries`.
+    pub(crate) fn listing(entries: Vec<SessionEntry>) -> Self {
+        Self::answering_sessions(Ok(entries))
+    }
+
+    /// A Daemon that answers `sessions` with `answer`.
+    pub(crate) fn answering_sessions(answer: Result<Vec<SessionEntry>, RpcError>) -> Self {
+        let daemon = Self::start();
+        *held(&daemon.state.sessions) = answer;
+        daemon
+    }
+
+    /// Where the agent finds this Daemon, and never starts one.
+    pub(crate) fn target(&self) -> Target {
+        Target {
+            socket: self.socket(),
+            launcher: Arc::new(Listening),
+            patience: WAIT,
+        }
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.dir.path().join("daemon.sock")
+    }
+
+    /// The Session the next Client that opens a new one is given.
+    pub(crate) fn seat_next(&self, session: Session) {
+        held(&self.state.next).push_back(session);
+    }
+
+    /// Every call the Daemon was asked, `hello` aside, in order.
+    pub(crate) fn asked(&self) -> Vec<ClientCall> {
+        held(&self.state.asked).clone()
+    }
+
+    /// Whether no Client has opened a Session that the test has not taken.
+    pub(crate) fn none_seated(&self) -> bool {
+        self.seated.try_recv().is_err()
+    }
+
+    /// The connection of the next Client that has been seated.
+    pub(crate) fn seated(&self) -> Conn {
+        self.seated
+            .recv_timeout(WAIT)
+            .expect("a Client opened a Session")
+    }
+}
+
+impl Drop for Daemon {
+    /// Wakes the thread that waits for Clients, so it ends.
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let _ = UnixStream::connect(self.socket());
+    }
+}
+
+/// The Daemon's end of one Client's connection, after it opened and attached its Session.
+pub(crate) struct Conn {
+    session: Session,
+    /// What the Client asked to open.
+    pub(crate) opened_with: OpenParams,
+    lines: BufReader<UnixStream>,
+    stream: UnixStream,
+}
+
+impl Conn {
+    /// Greets the Client and answers what it asks until it attaches; `None` if it leaves first,
+    /// as a Client that only listed does.
+    fn seat(stream: UnixStream, state: &State) -> Option<Self> {
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        let mut conn = Self {
+            session: Session::default(),
+            opened_with: OpenParams {
+                start: OpenStart::New,
+                cwd: PathBuf::new(),
+                env: Default::default(),
+            },
+            lines: BufReader::new(stream.try_clone().unwrap()),
+            stream,
+        };
+        let mut children = Vec::new();
+        loop {
+            let mut line = String::new();
+            if conn.lines.read_line(&mut line).unwrap_or(0) == 0 {
+                return None;
+            }
+            let ClientMessage { id, call } =
+                ClientMessage::parse(&line).unwrap_or_else(|fault| panic!("{fault}: {line}"));
+            if !matches!(call, ClientCall::Hello(_)) {
+                held(&state.asked).push(call.clone());
+            }
+            let answer = match call {
+                ClientCall::Hello(_) => Ok(ServerResult::Hello(HelloResult::ours())),
+                ClientCall::Sessions(_) => {
+                    held(&state.sessions).clone().map(ServerResult::Sessions)
+                }
+                ClientCall::Open(params) => match state.open(&params.start) {
+                    Some(stored) => {
+                        conn.session = stored.session;
+                        children = stored.children;
+                        conn.opened_with = params;
+                        Ok(ServerResult::Opened(Opened {
+                            session_id: conn.session.id(),
+                            origin: crate::session_store::test_origin(),
+                            catalogs: Box::new(Catalogs::default()),
+                        }))
+                    }
+                    None => Err(RpcError::Server(ServerError::NotFound {
+                        message: format!("session {:?} not found in project test", params.start),
+                    })),
+                },
+                ClientCall::Attach(_) => {
+                    let snapshot = Snapshot {
+                        seq: 0,
+                        session: conn.session.clone(),
+                        live: Vec::new(),
+                        children,
+                    };
+                    conn.send(&ServerMessage::ok(
+                        id,
+                        ServerResult::Snapshot(Box::new(snapshot)),
+                    ));
+                    return Some(conn);
+                }
+                _ => Err(RpcError::MethodNotFound("not scripted".into())),
+            };
+            conn.send(&match answer {
+                Ok(result) => ServerMessage::ok(id, result),
+                Err(error) => ServerMessage::error(Some(id), error),
+            });
+        }
+    }
+
+    /// The Session the Client was given, for building what comes next.
+    pub(crate) fn session(&self) -> &Session {
+        &self.session
+    }
+
+    pub(crate) fn send(&mut self, message: &ServerMessage) {
+        let mut line = serde_json::to_vec(message).unwrap();
+        line.push(b'\n');
+        self.stream.write_all(&line).unwrap();
+    }
+
+    /// An update of the root's feed.
+    pub(crate) fn update(&mut self, update: Update) {
+        self.update_of(self.session.id(), update);
+    }
+
+    pub(crate) fn update_of(&mut self, session_id: Uuid, update: Update) {
+        self.send(&ServerMessage::SessionUpdate { session_id, update });
+    }
+
+    /// The next call the Client sends, which the Daemon has to answer. It waits on the socket, so
+    /// the test must run on the multi-thread runtime, where the agent goes on meanwhile.
+    pub(crate) fn next_call(&mut self) -> ClientMessage {
+        let mut line = String::new();
+        tokio::task::block_in_place(|| self.lines.read_line(&mut line))
+            .expect("the Client sent a call");
+        ClientMessage::parse(&line).unwrap_or_else(|fault| panic!("{fault}: {line}"))
+    }
+
+    /// The next call, which must be a request, as its Request Id and the Action it asks for.
+    pub(crate) fn next_request(&mut self) -> (RequestId, Action) {
+        let ClientMessage {
+            id,
+            call: ClientCall::Request(request),
+        } = self.next_call()
+        else {
+            panic!("the Client sends a request");
+        };
+        assert_eq!(request.session_id, self.session.id());
+        (id, request.action)
+    }
+
+    /// The next call, which must be a request, as its Request Id and the text it submits.
+    pub(crate) fn next_prompt(&mut self) -> (RequestId, String) {
+        let ClientMessage {
+            id,
+            call: ClientCall::Request(request),
+        } = self.next_call()
+        else {
+            panic!("the Client sends a request");
+        };
+        assert_eq!(request.session_id, self.session.id());
+        let Action::SubmitComposer { text, .. } = request.action else {
+            panic!("the Client submits the Composer");
+        };
+        (id, text)
+    }
+
+    /// The next call, which must be a Cancel, as its Request Id and the turn it names.
+    pub(crate) fn next_cancel(&mut self) -> (RequestId, TurnId) {
+        let ClientMessage {
+            id,
+            call: ClientCall::Request(request),
+        } = self.next_call()
+        else {
+            panic!("the Client sends a request");
+        };
+        let Action::Cancel { turn_id } = request.action else {
+            panic!("the Client cancels");
+        };
+        (id, turn_id)
+    }
+
+    /// The next call, which must acknowledge restorations, as the turns it names.
+    pub(crate) fn next_acknowledgement(&mut self) -> Vec<TurnId> {
+        let ClientCall::Request(request) = self.next_call().call else {
+            panic!("the Client sends a request");
+        };
+        let Action::AcknowledgeRestoration { turn_ids, .. } = request.action else {
+            panic!("the Client acknowledges restorations");
+        };
+        turn_ids
+    }
+
+    pub(crate) fn reply(&mut self, id: RequestId, reply: Reply) {
+        self.send(&ServerMessage::ok(id, ServerResult::Reply(reply)));
+    }
+
+    /// Refuses call `id`.
+    pub(crate) fn refuse(&mut self, id: RequestId, error: RpcError) {
+        self.send(&ServerMessage::error(Some(id), error));
+    }
+
+    /// Sends `updates` of the root's feed in order.
+    pub(crate) fn feed(&mut self, updates: Vec<Update>) {
+        for update in updates {
+            self.update(update);
+        }
+    }
+
+    /// Ends the connection from the Daemon's side.
+    pub(crate) fn hang_up(&mut self) {
+        self.stream.shutdown(std::net::Shutdown::Both).unwrap();
+    }
+
+    /// Reads until the Client closes the connection, and returns what it sent meanwhile.
+    pub(crate) fn until_closed(&mut self) -> Vec<ClientMessage> {
+        let mut sent = Vec::new();
+        loop {
+            let mut line = String::new();
+            match self.lines.read_line(&mut line) {
+                Ok(0) => return sent,
+                Ok(_) => sent.push(ClientMessage::parse(&line).unwrap()),
+                Err(error) => panic!("the Client did not close the connection: {error}"),
+            }
+        }
+    }
+}
+
+impl State {
+    /// What an `open` of `start` gives: the stored Session a `resume` names, else the next one
+    /// queued (an empty root when none is) for a new or continued one.
+    fn open(&self, start: &OpenStart) -> Option<Stored> {
+        match start {
+            OpenStart::Resume { id } => held(&self.stored)
+                .iter()
+                .find(|stored| stored.session.id() == *id)
+                .cloned(),
+            OpenStart::New | OpenStart::Continue => Some(Stored {
+                session: held(&self.next).pop_front().unwrap_or_default(),
+                children: Vec::new(),
+            }),
+        }
+    }
+}

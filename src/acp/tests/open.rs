@@ -3,7 +3,7 @@
 use agent_client_protocol::v1::schema::{SessionId, SessionNotification, StopReason};
 
 use super::harness::{Conn, Daemon, Editor, Prompted, Script, Seen};
-use crate::acp::thread::Threads;
+use crate::acp::threads::Threads;
 use crate::agent::protocol::{Reply, RequestId};
 use crate::agent::types::{UserMessage, UserTurnStatus};
 
@@ -129,7 +129,7 @@ impl Open {
             match self.editor.next().await {
                 Seen::Update(update) => updates.push(*update),
                 Seen::Answered(answer) => return (updates, answer),
-                Seen::Created(_) => {}
+                Seen::Opened(_) => {}
             }
         }
     }

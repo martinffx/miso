@@ -3,7 +3,7 @@
 use chrono::Utc;
 use uuid::Uuid;
 
-use crate::acp::thread::{Failure, Replicas};
+use crate::acp::replicas::{Failure, Replicas};
 use crate::agent::types::event::{LiveDelta, SessionEvent};
 use crate::agent::types::{
     AssignmentProvenance, DelegatedAssignment, DelegationMetadata, Item, LiveChange, RunOutcome,

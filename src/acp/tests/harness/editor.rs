@@ -1,0 +1,260 @@
+//! The editor: an SDK client on one end of `Channel::duplex()`, the agent on the other.
+
+use std::path::Path;
+use std::time::Duration;
+
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
+    CancelNotification, ContentBlock, InitializeRequest, ListSessionsRequest, LoadSessionRequest,
+    NewSessionRequest, PromptRequest, ResumeSessionRequest, SessionId, SessionInfo,
+    SessionNotification, SessionUpdate, StopReason,
+};
+use agent_client_protocol::{Agent, Channel, Client, Error};
+use tokio::sync::{mpsc as tokio_mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use super::within;
+use crate::acp::agent;
+use crate::acp::threads::Threads;
+
+/// What the editor sees, in the order it arrives.
+#[derive(Debug)]
+pub(crate) enum Seen {
+    /// The answer to a call that opened a thread: `session/new`, `session/load` or
+    /// `session/resume`, with the session id it opened.
+    Opened(SessionId),
+    Update(Box<SessionNotification>),
+    /// The answer to `session/prompt`.
+    Answered(Result<StopReason, Error>),
+}
+
+/// An editor: an SDK client on one end of `Channel::duplex()`, the agent on the other.
+pub(crate) struct Editor {
+    cx: ConnectionTo<Agent>,
+    seen: tokio_mpsc::UnboundedReceiver<Seen>,
+    log: tokio_mpsc::UnboundedSender<Seen>,
+    hang_up: oneshot::Sender<()>,
+    editor: JoinHandle<Result<(), Error>>,
+    agent: JoinHandle<Result<(), Error>>,
+}
+
+impl Editor {
+    pub(crate) async fn connect(threads: &Threads) -> Self {
+        let (agent_end, editor_end) = Channel::duplex();
+        let agent = tokio::spawn(agent::serve(agent_end, threads.clone()));
+        let (log, seen) = tokio_mpsc::unbounded_channel();
+        let (ready, cx) = oneshot::channel();
+        let (hang_up, hung_up) = oneshot::channel::<()>();
+        let updates = log.clone();
+        let editor = tokio::spawn(
+            Client
+                .v1()
+                .on_receive_notification(
+                    async move |notification: SessionNotification, _cx| {
+                        let _ = updates.send(Seen::Update(Box::new(notification)));
+                        Ok(())
+                    },
+                    agent_client_protocol::on_receive_notification!(),
+                )
+                .connect_with(editor_end, async move |cx: ConnectionTo<Agent>| {
+                    let _ = ready.send(cx);
+                    let _ = hung_up.await;
+                    Ok(())
+                }),
+        );
+        let cx = within("the editor to connect", cx).await.unwrap();
+        let initialize = InitializeRequest::new(ProtocolVersion::V1);
+        within("initialize", cx.send_request(initialize).block_task())
+            .await
+            .unwrap();
+        Self {
+            cx,
+            seen,
+            log,
+            hang_up,
+            editor,
+            agent,
+        }
+    }
+
+    /// `session/new`, which must be answered.
+    pub(crate) async fn new_session(&self, cwd: &Path) -> SessionId {
+        self.try_new_session(NewSessionRequest::new(cwd))
+            .await
+            .expect("session/new is answered")
+    }
+
+    /// `session/new` as a call that may be refused. The answer is logged among the updates, in the
+    /// order the editor reads it.
+    pub(crate) async fn try_new_session(
+        &self,
+        request: NewSessionRequest,
+    ) -> Result<SessionId, Error> {
+        let (answer, answered) = oneshot::channel();
+        let log = self.log.clone();
+        self.cx
+            .prepare_request(request)
+            .on_receiving_result(move |result| async move {
+                if let Ok(response) = &result {
+                    let _ = log.send(Seen::Opened(response.session_id.clone()));
+                }
+                let _ = answer.send(result.map(|response| response.session_id));
+                Ok(())
+            })
+            .unwrap();
+        within("session/new", answered).await.unwrap()
+    }
+
+    /// `session/new` with `params` as they are, which may not be a request at all.
+    pub(crate) async fn new_session_with(&self, params: serde_json::Value) -> Result<(), Error> {
+        let request = agent_client_protocol::UntypedMessage::new("session/new", params)?;
+        within("session/new", self.cx.send_request(request).block_task())
+            .await
+            .map(drop)
+    }
+
+    /// `session/load`, which may be refused.
+    pub(crate) async fn load(&self, id: &SessionId, cwd: &Path) -> Result<(), Error> {
+        let (answer, answered) = oneshot::channel();
+        let (log, opened) = (self.log.clone(), id.clone());
+        self.cx
+            .prepare_request(LoadSessionRequest::new(id.clone(), cwd))
+            .on_receiving_result(move |result| async move {
+                if result.is_ok() {
+                    let _ = log.send(Seen::Opened(opened));
+                }
+                let _ = answer.send(result.map(drop));
+                Ok(())
+            })
+            .unwrap();
+        within("session/load", answered).await.unwrap()
+    }
+
+    /// `session/resume`, which may be refused.
+    pub(crate) async fn resume(&self, id: &SessionId, cwd: &Path) -> Result<(), Error> {
+        let (answer, answered) = oneshot::channel();
+        let (log, opened) = (self.log.clone(), id.clone());
+        self.cx
+            .prepare_request(ResumeSessionRequest::new(id.clone(), cwd))
+            .on_receiving_result(move |result| async move {
+                if result.is_ok() {
+                    let _ = log.send(Seen::Opened(opened));
+                }
+                let _ = answer.send(result.map(drop));
+                Ok(())
+            })
+            .unwrap();
+        within("session/resume", answered).await.unwrap()
+    }
+
+    /// `session/list`, for `cwd` or for every Project; it may be refused.
+    pub(crate) async fn list(&self, cwd: Option<&Path>) -> Result<Vec<SessionInfo>, Error> {
+        let request = ListSessionsRequest::new().cwd(cwd.map(Path::to_path_buf));
+        within("session/list", self.cx.send_request(request).block_task())
+            .await
+            .map(|response| response.sessions)
+    }
+
+    /// `session/prompt` with `text` as one block, sent without waiting for its answer, which is
+    /// logged among the updates, in the order the editor reads it.
+    pub(crate) fn prompt(&self, session: &SessionId, text: &str) -> Prompted {
+        self.prompt_blocks(session, vec![ContentBlock::from(text)])
+    }
+
+    pub(crate) fn prompt_blocks(&self, session: &SessionId, blocks: Vec<ContentBlock>) -> Prompted {
+        let (answer, answered) = oneshot::channel();
+        let log = self.log.clone();
+        self.cx
+            .prepare_request(PromptRequest::new(session.clone(), blocks))
+            .on_receiving_result(move |result| async move {
+                let result = result.map(|response| response.stop_reason);
+                let _ = log.send(Seen::Answered(result.clone()));
+                let _ = answer.send(result);
+                Ok(())
+            })
+            .unwrap();
+        Prompted(answered)
+    }
+
+    /// `session/cancel`, a notification.
+    pub(crate) fn cancel(&self, session: &SessionId) {
+        self.cx
+            .send_notification(CancelNotification::new(session.clone()))
+            .unwrap();
+    }
+
+    pub(crate) async fn next(&mut self) -> Seen {
+        within("the editor to be sent something", self.seen.recv())
+            .await
+            .expect("the editor's log is open")
+    }
+
+    /// The next `n` updates, passing over the answers to `session/new`.
+    pub(crate) async fn updates(&mut self, n: usize) -> Vec<SessionNotification> {
+        let mut updates = Vec::new();
+        while updates.len() < n {
+            if let Seen::Update(notification) = self.next().await {
+                updates.push(*notification);
+            }
+        }
+        updates
+    }
+
+    /// What the editor reads up to its next answer to an opening call or a prompt: the updates
+    /// before it, and it.
+    pub(crate) async fn until_answer(&mut self) -> (Vec<SessionNotification>, Seen) {
+        let mut updates = Vec::new();
+        loop {
+            match self.next().await {
+                Seen::Update(update) => updates.push(*update),
+                answer => return (updates, answer),
+            }
+        }
+    }
+
+    /// Hangs up as an editor does when it exits, and returns how the agent's connection ended.
+    pub(crate) async fn hang_up(self) -> Result<(), Error> {
+        let Self {
+            hang_up,
+            editor,
+            agent,
+            ..
+        } = self;
+        drop(hang_up);
+        within("the editor to end", editor).await.unwrap().unwrap();
+        within("the agent to end", agent).await.unwrap()
+    }
+}
+
+/// A `session/prompt` that has been sent.
+pub(crate) struct Prompted(oneshot::Receiver<Result<StopReason, Error>>);
+
+impl Prompted {
+    /// The answer, which must come.
+    pub(crate) async fn answer(self) -> Result<StopReason, Error> {
+        within("the prompt to be answered", self.0).await.unwrap()
+    }
+
+    /// Whether the prompt is still unanswered after a moment.
+    pub(crate) async fn still_open(&mut self) -> bool {
+        tokio::time::timeout(Duration::from_millis(150), &mut self.0)
+            .await
+            .is_err()
+    }
+}
+
+/// The text of a chunk update.
+pub(crate) fn chunk_text(update: &SessionUpdate) -> Option<&str> {
+    use agent_client_protocol::v1::schema::ContentBlock;
+    let (SessionUpdate::UserMessageChunk(chunk)
+    | SessionUpdate::AgentMessageChunk(chunk)
+    | SessionUpdate::AgentThoughtChunk(chunk)) = update
+    else {
+        return None;
+    };
+    match &chunk.content {
+        ContentBlock::Text(text) => Some(&text.text),
+        _ => None,
+    }
+}
