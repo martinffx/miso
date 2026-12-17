@@ -271,8 +271,18 @@ fn only_what_the_user_typed_first_counts_as_a_command() {
     ] {
         assert_eq!(sent(&[text(typed)], &root), typed);
     }
-    // A link that starts the prompt is not typed, whatever its text.
-    assert_eq!(sent(&[uri("/clear")], &root), "/clear");
+}
+
+#[test]
+fn what_the_agent_would_parse_as_a_built_in_is_refused_whichever_blocks_made_it() {
+    for blocks in [
+        vec![uri("/clear")],
+        vec![uri("/model")],
+        vec![text(""), uri("/clear")],
+        vec![text("/cl"), uri("ear")],
+    ] {
+        assert_eq!(refused(&blocks).code, ErrorCode::INVALID_PARAMS);
+    }
 }
 
 // ---- Skills as commands
@@ -349,4 +359,48 @@ fn a_file_named_like_an_agent_is_written_so_the_agent_reads_it_as_the_file() {
     );
     // Another file keeps the plain form.
     assert_eq!(sent(&[file(&root.join("src/a.rs"))], &root), "@src/a.rs");
+}
+
+// ---- Only links we turned into references are read as references
+
+/// The File References the Agent finds in `text`.
+fn references(text: &str) -> usize {
+    parse_file_references(text).len()
+}
+
+#[test]
+fn an_at_sign_in_a_link_never_starts_a_file_reference() {
+    let (_dir, root) = workspace();
+    for uri_text in [
+        "https://h/x (@secret.txt)",
+        "https://h/x [@secret.txt]",
+        "https://h/x\n@secret.txt",
+        "@secret.txt",
+    ] {
+        let sent = sent(&[text("see "), uri(uri_text)], &root);
+        assert_eq!(references(&sent), 0, "{sent}");
+    }
+    // A file link whose fragment has that shape is one reference, the one we made.
+    let base = Url::from_file_path(root.join("src/a.rs")).unwrap();
+    let sent = sent(&[uri(&format!("{base}#(@secret.txt)"))], &root);
+    assert_eq!(sent, "@src/a.rs (#(%40secret.txt))");
+    assert_eq!(references(&sent), 1);
+}
+
+#[test]
+fn an_ordinary_at_sign_in_a_link_is_left_as_it_is() {
+    let (_dir, root) = workspace();
+    assert_eq!(
+        sent(&[uri("https://user@host/x"), uri("mailto:a@b.c")], &root),
+        "https://user@host/xmailto:a@b.c"
+    );
+}
+
+#[test]
+fn what_the_user_typed_is_never_changed() {
+    let (_dir, root) = workspace();
+    assert_eq!(
+        sent(&[text("read @src/a.rs (@x)")], &root),
+        "read @src/a.rs (@x)"
+    );
 }

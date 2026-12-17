@@ -257,13 +257,9 @@ impl Prompts {
         }
     }
 
-    /// Our Cancel `id` is being sent, naming the latest turn `root` has, which is returned. If it
-    /// is accepted, it stops the prompts whose turn the loop has taken up, and not those still
-    /// queued behind.
-    pub(super) fn cancelling(&mut self, id: RequestId, root: &Session) -> TurnId {
-        let named = latest_turn(root);
-        let stopped = self
-            .open
+    /// The open prompts whose turn the loop has taken up, and not those still queued behind.
+    fn taken_up<'a>(&'a self, root: &'a Session) -> impl Iterator<Item = &'a Prompt> {
+        self.open
             .iter()
             .filter(|prompt| prompt.ended.is_none())
             .filter(|prompt| {
@@ -273,8 +269,19 @@ impl Prompts {
                     .and_then(|key| user_turn(root, key.turn))
                     .is_some_and(|turn| taken_up(turn.status()))
             })
-            .map(|prompt| prompt.id)
-            .collect();
+    }
+
+    /// Whether the loop is working on a prompt of this thread.
+    pub(super) fn running_ours(&self, root: &Session) -> bool {
+        self.taken_up(root).next().is_some()
+    }
+
+    /// Our Cancel `id` is being sent, naming the latest turn `root` has, which is returned. If it
+    /// is accepted, it stops the prompts whose turn the loop has taken up, and not those still
+    /// queued behind.
+    pub(super) fn cancelling(&mut self, id: RequestId, root: &Session) -> TurnId {
+        let named = latest_turn(root);
+        let stopped = self.taken_up(root).map(|prompt| prompt.id).collect();
         self.cancels.insert(
             id,
             Cancel {

@@ -360,6 +360,14 @@ impl Conn {
         self.send(&ServerMessage::error(Some(id), error));
     }
 
+    /// Another Client's message `text` is taken up by the root, which the editor is told.
+    pub(crate) fn tell(&mut self, text: &str) {
+        let updates = super::Script::new(&self.session).commit(None, |draft| {
+            super::script::take_up(draft, text);
+        });
+        self.feed(updates);
+    }
+
     /// Sends `updates` of the root's feed in order.
     pub(crate) fn feed(&mut self, updates: Vec<Update>) {
         for update in updates {

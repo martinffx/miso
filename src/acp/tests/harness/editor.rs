@@ -155,8 +155,7 @@ impl Editor {
 
     /// An editor that shows forms.
     pub(crate) async fn connect_with_forms(threads: &Threads) -> Self {
-        let forms = ElicitationCapabilities::new().form(ElicitationFormCapabilities::new());
-        Self::connect_with(threads, ClientCapabilities::new().elicitation(forms)).await
+        Self::connect_with(threads, with_forms()).await
     }
 
     /// An editor that says it has `capabilities` when it initializes.
@@ -379,6 +378,19 @@ impl Editor {
         }
     }
 
+    /// Reads what the editor is sent until an update says `marker`, and fails if a request or an
+    /// answer comes first: whatever the agent would have sent before it has been sent by then,
+    /// so this needs no wait.
+    pub(crate) async fn nothing_before(&mut self, marker: &str) {
+        loop {
+            match self.next().await {
+                Seen::Update(update) if chunk_text(&update.update) == Some(marker) => return,
+                Seen::Update(_) | Seen::Opened(_) => {}
+                other => panic!("{other:?} came before {marker:?}"),
+            }
+        }
+    }
+
     /// Hangs up as an editor does when it exits, and returns how the agent's connection ended.
     pub(crate) async fn hang_up(self) -> Result<(), Error> {
         let Self {
@@ -408,6 +420,12 @@ impl Prompted {
             .await
             .is_err()
     }
+}
+
+/// Capabilities that include forms.
+pub(crate) fn with_forms() -> ClientCapabilities {
+    let forms = ElicitationCapabilities::new().form(ElicitationFormCapabilities::new());
+    ClientCapabilities::new().elicitation(forms)
 }
 
 /// The text of a chunk update.

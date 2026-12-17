@@ -1,8 +1,10 @@
 //! One editor with one thread open on a scripted Daemon, which the prompt tests share.
 
-use agent_client_protocol::v1::schema::{SessionId, SessionNotification, StopReason};
+use agent_client_protocol::v1::schema::{
+    ClientCapabilities, SessionId, SessionNotification, StopReason,
+};
 
-use super::harness::{Conn, Daemon, Editor, Prompted, Script, Seen};
+use super::harness::{Conn, Daemon, Editor, Prompted, Script, Seen, take_up, with_forms};
 use crate::acp::threads::Threads;
 use crate::agent::protocol::{Reply, RequestId};
 use crate::agent::types::{UserMessage, UserTurnStatus};
@@ -19,22 +21,19 @@ pub(super) struct Open {
 
 impl Open {
     pub(super) async fn new() -> Self {
-        Self::on(false).await
+        Self::with_capabilities(ClientCapabilities::new()).await
     }
 
     /// As `new`, with an editor that shows forms.
     pub(super) async fn with_forms() -> Self {
-        Self::on(true).await
+        Self::with_capabilities(with_forms()).await
     }
 
-    async fn on(forms: bool) -> Self {
+    /// As `new`, with an editor that says it has `capabilities`.
+    pub(super) async fn with_capabilities(capabilities: ClientCapabilities) -> Self {
         let daemon = Daemon::start();
         let threads = Threads::new(daemon.target());
-        let editor = if forms {
-            Editor::connect_with_forms(&threads).await
-        } else {
-            Editor::connect(&threads).await
-        };
+        let editor = Editor::connect_with(&threads, capabilities).await;
         let id = editor
             .new_session(tempfile::tempdir().unwrap().path())
             .await;
@@ -75,6 +74,12 @@ impl Open {
                 .apply_decider(|s| s.create_pending_user_turn(UserMessage::new(text)))
                 .unwrap();
         });
+        self.conn.feed(updates);
+    }
+
+    /// Another Client's message `text` is taken up by the root, which the editor is told.
+    pub(super) fn tell(&mut self, text: &str) {
+        let updates = self.script.commit(None, |draft| take_up(draft, text));
         self.conn.feed(updates);
     }
 

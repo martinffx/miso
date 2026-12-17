@@ -490,3 +490,44 @@ async fn a_refused_listing_says_it_could_not_list() {
         "{error:?}"
     );
 }
+
+// ---- Two spellings of one id, and loads that overlap
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_spellings_of_one_id_are_one_thread_and_the_editors_spelling_is_kept() {
+    let session = conversation();
+    let upper = SessionId::new(session.id().to_string().to_uppercase());
+    let lower = asked_with(&session);
+    let stub = stored(&session);
+    let mut editor = Editor::connect(&Threads::new(stub.target())).await;
+    editor.load(&upper, cwd().path()).await.unwrap();
+    let (updates, _) = editor.until_answer().await;
+    assert!(updates.iter().all(|update| update.session_id == upper));
+    let mut seat = stub.seated();
+    // A prompt that spells it the other way reaches the same thread.
+    let _prompted = editor.prompt(&lower, "same one");
+    let (_, text) = seat.next_prompt();
+    assert_eq!(text, "same one");
+    // Opening it again in that spelling replaces the thread rather than adding a second.
+    editor.load(&lower, cwd().path()).await.unwrap();
+    let mut second = stub.seated();
+    let _prompted = editor.prompt(&upper, "to the new one");
+    let (_, text) = second.next_prompt();
+    assert_eq!(text, "to the new one");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn loads_of_one_id_that_overlap_never_close_the_editors_connection() {
+    let session = conversation();
+    let id = asked_with(&session);
+    let stub = stored(&session);
+    let editor = Editor::connect(&Threads::new(stub.target())).await;
+    let dir = cwd();
+    for _ in 0..5 {
+        let (first, second) =
+            tokio::join!(editor.load(&id, dir.path()), editor.load(&id, dir.path()));
+        // Whichever was replaced says so with an error of its own.
+        assert!(first.is_ok() || second.is_ok());
+    }
+    editor.list(None).await.unwrap();
+}

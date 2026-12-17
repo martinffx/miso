@@ -17,9 +17,10 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::convert;
+use super::error::invalid_params;
 use super::replicas::Replicas;
 use super::sent::Sent;
-use super::thread::{Editor, Forms, Owner, Thread, Workspace, invalid_params};
+use super::thread::{Editor, Forms, Owner, Thread, Workspace};
 use crate::client::hello::{Standing, Target};
 use crate::client::{self, ConnectError, Seated};
 use crate::project::ClientEnv;
@@ -28,11 +29,12 @@ use crate::protocol::{OpenParams, OpenStart, SessionEntry};
 /// The longest title in a listing, in characters, as `sent` cuts the title it sends.
 const TITLE_CHARS: usize = 256;
 
-/// The open threads of one editor connection, by ACP session id.
+/// The open threads of one editor connection, by the id of the Session each follows: two spellings
+/// of one id are one thread. The thread keeps the id the editor wrote.
 #[derive(Clone)]
 pub(super) struct Threads {
     target: Arc<Target>,
-    open: Arc<Mutex<HashMap<SessionId, Thread>>>,
+    open: Arc<Mutex<HashMap<Uuid, Thread>>>,
     /// What the editor said it shows, when it initialized.
     forms: Arc<OnceLock<Forms>>,
 }
@@ -53,10 +55,11 @@ impl Threads {
 
     /// The thread with ACP session id `id`.
     pub(super) fn get(&self, id: &SessionId) -> Option<Thread> {
-        self.open().get(id).cloned()
+        let key = Uuid::parse_str(&id.0).ok()?;
+        self.open().get(&key).cloned()
     }
 
-    fn open(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Thread>> {
+    fn open(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Thread>> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -194,7 +197,7 @@ impl Threads {
         let forms = self.forms.get().copied().unwrap_or_default();
         let mut owner = match seated.and_then(|seated| seat(cx, seated, &opening, forms)) {
             Ok((thread, owner)) => {
-                let replaced = self.open().insert(owner.id.clone(), thread);
+                let replaced = self.open().insert(owner.session(), thread);
                 if let Some(replaced) = replaced {
                     replaced.replaced();
                 }
@@ -202,8 +205,12 @@ impl Threads {
             }
             Err(error) => return responder.respond_with_error(error),
         };
-        if opening.replays() {
-            owner.replay()?;
+        // A thread opened again meanwhile has ended: that is this request's error, not the
+        // connection's.
+        if opening.replays()
+            && let Err(error) = owner.replay()
+        {
+            return responder.respond_with_error(error);
         }
         responder.respond(answer(&owner.id))?;
         owner.start()

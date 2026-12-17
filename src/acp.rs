@@ -7,6 +7,7 @@ use crate::client::hello::Target;
 use threads::Threads;
 
 mod agent;
+mod error;
 mod prompt;
 mod replicas;
 mod requests;

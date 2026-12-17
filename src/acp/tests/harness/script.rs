@@ -12,16 +12,7 @@ use crate::session_store::log::LogLine;
 /// leave.
 pub(crate) fn submitted(session: &Session, after: u64, text: &str) -> (Session, Vec<LogLine>) {
     let mut draft = SessionDraft::new(session.clone());
-    let turn = draft
-        .apply_decider(|s| s.create_pending_user_turn(UserMessage::new(text)))
-        .unwrap();
-    draft
-        .apply_decider(|s| s.mark_user_turn_ready(turn))
-        .unwrap();
-    draft.apply_certain_decider(|s| s.select_ready_user_turns());
-    draft
-        .apply_decider(|s| s.mark_submitting_user_turns_done(&[turn]))
-        .unwrap();
+    take_up(&mut draft, text);
     let events = draft.events().to_vec();
     let last = events.len() - 1;
     let lines = events
@@ -36,6 +27,20 @@ pub(crate) fn submitted(session: &Session, after: u64, text: &str) -> (Session, 
         })
         .collect();
     (draft.into_parts().0, lines)
+}
+
+/// The root takes up a User Turn from another Client with `text`, in one commit.
+pub(crate) fn take_up(draft: &mut SessionDraft, text: &str) {
+    let turn = draft
+        .apply_decider(|s| s.create_pending_user_turn(UserMessage::new(text)))
+        .unwrap();
+    draft
+        .apply_decider(|s| s.mark_user_turn_ready(turn))
+        .unwrap();
+    draft.apply_certain_decider(|s| s.select_ready_user_turns());
+    draft
+        .apply_decider(|s| s.mark_submitting_user_turns_done(&[turn]))
+        .unwrap();
 }
 
 /// What a Daemon's root writes, built through the real deciders. Each commit is sent as the Feed
