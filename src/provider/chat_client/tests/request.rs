@@ -295,5 +295,12 @@ fn sends_the_model_without_its_profile_and_no_reasoning_effort() {
     assert_eq!(body["model"], "moonshotai/kimi-k3");
     let mut keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
     keys.sort();
-    assert_eq!(keys, ["messages", "model", "stream"]);
+    assert_eq!(keys, ["messages", "model", "stream", "stream_options"]);
+}
+
+#[test]
+fn stream_options_ask_for_usage() {
+    let body = body("", vec![user("hello")]);
+
+    assert_eq!(body["stream_options"], json!({"include_usage": true}));
 }

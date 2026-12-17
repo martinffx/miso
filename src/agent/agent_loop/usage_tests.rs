@@ -134,6 +134,33 @@ async fn an_unbilled_call_with_a_catalog_price_is_estimated_with_its_context_win
 }
 
 #[tokio::test]
+async fn a_usage_event_with_a_catalog_price_records_an_estimated_cost() {
+    // 1000 fresh at 2 + 100 output at 8 micro-USD per token.
+    let usage = usage_of_one_call(
+        "openai/gpt-test",
+        catalog(),
+        usage_event(tokens(1000, 0, 100), None),
+    )
+    .await;
+
+    assert_eq!(usage.cost, MicroUsd(2800));
+    assert!(!usage.cost_incomplete);
+}
+
+#[tokio::test]
+async fn a_usage_event_without_a_price_marks_the_cost_incomplete() {
+    let usage = usage_of_one_call(
+        "openai/not-in-catalog",
+        catalog(),
+        usage_event(tokens(1000, 0, 100), None),
+    )
+    .await;
+
+    assert_eq!(usage.cost, MicroUsd(0));
+    assert!(usage.cost_incomplete);
+}
+
+#[tokio::test]
 async fn context_fill_measures_the_prompt_against_the_input_limit_when_the_catalog_has_one() {
     let capped = usage_of_one_call(
         "openai/gpt-capped",

@@ -503,3 +503,5 @@ impl Provider for ActiveProvider {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unavailable_tests;
