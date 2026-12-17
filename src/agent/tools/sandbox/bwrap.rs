@@ -72,6 +72,7 @@ pub(crate) fn argv(
         push(&["--tmpfs".as_ref(), runtime_dir.as_os_str()]);
     }
 
+    let seccomp_fd = super::seccomp::SECCOMP_FD.to_string();
     push(&[
         "--new-session".as_ref(),
         "--unshare-net".as_ref(),
@@ -80,7 +81,7 @@ pub(crate) fn argv(
         "--chdir".as_ref(),
         policy.root().as_os_str(),
         "--seccomp".as_ref(),
-        "3".as_ref(),
+        seccomp_fd.as_ref(),
         "--".as_ref(),
         shell,
         "-c".as_ref(),
