@@ -37,8 +37,9 @@ pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BU
 /// (`ApprovalRequest`'s `mcp` key): an older Client would not find the `shell` key and would draw
 /// the call from its title and details. The same release must cover `Setting::ProjectTrust` and
 /// `SavedDefaults::projects`: an older Client cannot decode the setting, and never asks the
-/// Directory Trust question. It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in
-/// dev builds.
+/// Directory Trust question. The same release must cover `SessionField::McpRules`: a
+/// Session Log that holds it cannot be read by an older build. It is kept at `"0.1.0"` while
+/// `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
 pub const MIN_SUPPORTED: &str = "0.1.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, Writer};

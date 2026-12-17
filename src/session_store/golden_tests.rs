@@ -26,6 +26,7 @@ const ROOT_SESSION_WITH_SHELL_RULES: &str =
 const ROOT_SESSION_WITH_MODEL: &str = include_str!("fixtures/root_session_with_model.json");
 const ROOT_SESSION_WITH_USAGE: &str = include_str!("fixtures/root_session_with_usage.json");
 const ROOT_SESSION_WITH_YOLO: &str = include_str!("fixtures/root_session_with_yolo.json");
+const ROOT_SESSION_WITH_MCP_RULES: &str = include_str!("fixtures/root_session_with_mcp_rules.json");
 
 /// Loads a fixture, deserializes it into `StoredSession`, and asserts that
 /// re-serializing produces the exact same JSON structure (proving a lossless
@@ -415,6 +416,71 @@ fn a_log_with_a_yolo_event_replays_with_yolo_on() {
 
     let session = replay(&lines).unwrap().unwrap();
     assert!(session.yolo());
+}
+
+#[test]
+fn root_session_with_mcp_rules_round_trips() {
+    let record = assert_round_trips(ROOT_SESSION_WITH_MCP_RULES);
+    let rules: Vec<String> = record
+        .session
+        .mcp_rules()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(rules, ["context7/*", "github/get_issue"]);
+}
+
+/// `mcp` is additive: a record that never had MCP rules loads with none and writes no key.
+#[test]
+fn existing_fixtures_load_with_no_mcp_rules_and_write_no_mcp_key() {
+    for fixture in [
+        MINIMAL_ROOT_SESSION,
+        ROOT_SESSION_WITH_TURNS,
+        ROOT_SESSION_WITH_SHELL_RULES,
+        ROOT_SESSION_WITH_YOLO,
+    ] {
+        let record = assert_round_trips(fixture);
+        assert!(record.session.mcp_rules().is_empty());
+        let json = serde_json::to_value(&record).expect("serializes");
+        assert!(json["session"]["kind"]["Root"].get("mcp").is_none());
+    }
+}
+
+#[test]
+fn a_log_with_an_mcp_rules_event_replays_with_the_rules() {
+    use crate::agent::mcp_permissions::McpRules;
+    use crate::agent::types::event::{SessionEvent, SessionField};
+    use crate::session_store::log::{LogLine, replay};
+
+    let record: StoredSession = serde_json::from_str(MINIMAL_ROOT_SESSION).unwrap();
+    let line = |seq, event| LogLine {
+        seq,
+        at: record.created_at,
+        request_id: None,
+        event,
+        end: true,
+    };
+    let created = SessionEvent::Created {
+        id: record.session.id(),
+        kind: record.session.kind().clone(),
+        origin: crate::session_store::test_origin(),
+        branch: None,
+        created_at: record.created_at,
+        session: Box::new(record.session.clone()),
+    };
+    let rules = McpRules::lenient(vec!["docs/*".into(), "github/get_issue".into()]);
+    let lines = [
+        line(1, created),
+        line(2, SessionEvent::SessionSet(SessionField::McpRules(rules))),
+    ];
+
+    let session = replay(&lines).unwrap().unwrap();
+    let texts: Vec<String> = session
+        .mcp_rules()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(texts, ["docs/*", "github/get_issue"]);
 }
 
 #[test]

@@ -7,6 +7,7 @@ mod asked_questions;
 mod assistant_turn_deciders;
 mod assistant_turns;
 mod delegation_transitions;
+mod mcp_rules;
 mod reasoning_settling;
 mod session_basics;
 mod session_deciders;
