@@ -18,6 +18,7 @@ use crate::agent::agent_loop::{
 };
 use crate::agent::config_owner::{ConfigFollow, ConfigOwner};
 use crate::agent::live_session::{LiveSession, StartupSession};
+use crate::agent::mcp_permissions::McpRules;
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::tools::sandbox::launch::ShellSandbox;
@@ -78,6 +79,9 @@ pub(crate) struct Host {
     auth_path: PathBuf,
     config_owner: ConfigOwner,
     models: ModelCatalog,
+    /// `[permissions] mcp` as written. It applies from the start of the process, so a change to
+    /// `miso.toml` takes effect after `/restart`.
+    config_mcp_rules: Vec<String>,
 }
 
 impl Host {
@@ -100,6 +104,7 @@ impl Host {
             auth_path,
             config_owner: ConfigOwner::new(config_state),
             models,
+            config_mcp_rules: config.permissions.mcp.clone(),
         }
     }
 
@@ -180,6 +185,8 @@ impl Host {
             WorkspaceScope::new(context.origin.workspace_root().to_path_buf())
                 .with_read_roots(&read_roots),
         );
+        let shell_permissions =
+            shell_permissions.with_config_mcp(McpRules::lenient(self.config_mcp_rules.clone()));
         let workspace_root = context.origin.workspace_root();
         let root_path = workspace_root
             .canonicalize()

@@ -277,13 +277,15 @@ pub struct ToolsConfig {
 }
 
 /// User-configured Permission Rules, kept as text. They are resolved where the app is wired
-/// (`ShellRules::lenient`, `ReadRoot::resolve_all`), after logging has started, so a rule that
+/// (`ShellRules::lenient`, `McpRules::lenient`, `ReadRoot::resolve_all`), after logging has started, so a rule that
 /// does not parse or a directory that is gone is skipped with a warning in `miso.log`.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct PermissionsConfig {
     /// Shell globs that may skip the approval prompt, e.g. `"cargo test *"`.
     pub shell: Vec<String>,
+    /// MCP Rules that may skip the approval prompt, `server/tool` or `server/*`.
+    pub mcp: Vec<String>,
     /// Extra directories the agent may read but not change, e.g. `"~/code/other-repo"`.
     pub read_roots: Vec<String>,
 }

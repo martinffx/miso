@@ -1,8 +1,9 @@
 use super::provider_call::ProviderCall;
 use super::{LoopEnv, LoopRole, SessionRuleChange, apply_session_rule_change, send_error};
 use crate::agent::live_session::LiveSession;
+use crate::agent::mcp_permissions::McpRule;
 use crate::agent::protocol::{Action, AgentError, Command, Reply};
-use crate::agent::shell_permissions::LoopRules;
+use crate::agent::shell_permissions::{LoopRules, RememberedRules};
 use crate::agent::subagents::{
     ChildCommand, ChildEvent, ChildHandoff, LaunchContext, SubagentCoordinator,
 };
@@ -484,16 +485,21 @@ pub(super) fn forward_child_event(
             }
             Ok(false)
         }
-        // A child asking the root to store the rules its user-approved call offered. The root is
-        // the only session that stores rules, and the UI never sees the request. A refused add
-        // is reported as an error; the child's call stays approved.
+        // A child asking the root to store the rules its user-approved call offered, shell or
+        // MCP. The root is the only session that stores rules, and the UI never sees the request.
+        // A refused add is reported as an error; the child's call stays approved.
         ChildEvent::RememberRules {
             delegating_session_id,
             rules: added,
         } => {
             // Rules from a child of a Session the root has left are not stored in the new one.
             if delegating_session_id == live.session().id() {
-                apply_session_rule_change(rules, live, SessionRuleChange::Add(added));
+                match added {
+                    RememberedRules::Shell(added) => {
+                        apply_session_rule_change(rules, live, SessionRuleChange::Add(added));
+                    }
+                    RememberedRules::Mcp(added) => remember_mcp_rules(rules, live, &added),
+                }
             }
             Ok(false)
         }
@@ -562,6 +568,28 @@ pub(super) fn forward_child_event(
             }
         }
     }
+}
+
+/// Stores the MCP Rules a child asked to remember, as `apply_session_rule_change` does shell
+/// ones: a refused add reports an error and leaves the Session and the live rules as they were.
+fn remember_mcp_rules(rules: &LoopRules, live: &mut LiveSession, added: &[McpRule]) {
+    let Some(writer) = rules.writer() else {
+        send_error(
+            live,
+            AgentError::Other("MCP rules are not available here".to_string()),
+        );
+        return live.record_rejection(Rejection::RulesRefused);
+    };
+    let mut draft = live.draft();
+    if let Err(error) = draft.apply_decider(|s| s.add_mcp_rules(added)) {
+        send_error(live, AgentError::Other(error.request_message()));
+        return live.record_rejection(Rejection::RulesRefused);
+    }
+    if draft.events().is_empty() {
+        return;
+    }
+    live.commit_or_report(draft);
+    writer.sync(live.session());
 }
 
 /// Applies a child event to the root's Live Session and, if the child

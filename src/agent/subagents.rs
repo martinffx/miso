@@ -182,7 +182,7 @@ pub(crate) enum ChildEvent {
     /// only session that stores rules; the UI never sees this.
     RememberRules {
         delegating_session_id: Uuid,
-        rules: Vec<crate::agent::shell_permissions::PermissionRule>,
+        rules: crate::agent::shell_permissions::RememberedRules,
     },
 }
 
