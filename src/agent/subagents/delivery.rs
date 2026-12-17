@@ -2,7 +2,8 @@
 //! loop, started a new Assignment, is held for one, or is refused. A held message settles later
 //! through a `ChildEvent::MessageSettled`, so a caller that is main's own loop never waits on a
 //! confirmation it sends itself. A caller that is a tool call in its own task uses
-//! `deliver_waiting`, and main's loop hands it the settlement.
+//! `deliver_waiting`: each held message owns who waits for it, and the coordinator answers that
+//! call directly, or drops the message if the call is gone.
 
 use super::state::{ActiveChild, ChildHandoff, HandedBack, Settled, SubagentState};
 use super::{
@@ -17,8 +18,8 @@ use crate::agent::types::Session;
 use crate::agent::types::event::Rejection;
 use crate::session_store::SessionStore;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -57,8 +58,42 @@ pub(crate) enum Confirmation {
 /// How a held message ended: `Ok` when a new Assignment opened on it.
 pub(crate) type Settlement = Result<(), Rejection>;
 
-/// Calls of `deliver_waiting` still waiting for a held message, by Subagent and message.
-pub(super) type Waiting = Arc<Mutex<HashMap<(Uuid, RequestId), oneshot::Sender<Settlement>>>>;
+/// Where the answer to a message goes.
+pub(super) enum Answer {
+    /// `deliver` hears at once, `Held` included: a `MessageSettled` event follows.
+    AtOnce(oneshot::Sender<Delivery>),
+    /// `deliver_waiting` hears once the message is taken or refused.
+    OnceSettled(oneshot::Sender<Result<Received, Rejection>>),
+}
+
+impl Answer {
+    fn send(self, received: Result<Received, Rejection>) {
+        match self {
+            Self::AtOnce(reply) => {
+                let _ = reply.send(match received {
+                    Ok(Received::Steered) => Delivery::Steered,
+                    Ok(Received::Started) => Delivery::Started,
+                    Err(reason) => Delivery::Refused(reason),
+                });
+            }
+            Self::OnceSettled(reply) => {
+                let _ = reply.send(received);
+            }
+        }
+    }
+
+    pub(super) fn refuse(self, reason: Rejection) {
+        self.send(Err(reason));
+    }
+
+    /// Whether its caller has stopped waiting.
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::AtOnce(reply) => reply.is_closed(),
+            Self::OnceSettled(reply) => reply.is_closed(),
+        }
+    }
+}
 
 impl Delivery {
     /// How a delivery ends, or `None` for a held message: the coordinator reports that one itself.
@@ -74,6 +109,7 @@ impl Delivery {
 impl SubagentHandle {
     /// Delivers `message` to Subagent `id` and answers at once: it steered a running loop, started
     /// the next Assignment, is held for one (a `MessageSettled` event follows) or is refused.
+    #[cfg(test)]
     pub async fn deliver(&self, id: Uuid, message: Message) -> Delivery {
         answered(self.send_delivery(id, message)).await
     }
@@ -83,70 +119,41 @@ impl SubagentHandle {
     pub fn send_delivery(&self, id: Uuid, message: Message) -> oneshot::Receiver<Delivery> {
         let (tx, rx) = oneshot::channel();
         // A coordinator that is gone drops the request and its sender: the answer reads as closed.
-        let _ = self.tx.send(Request::Deliver(id, message, tx));
+        let _ = self
+            .tx
+            .send(Request::Deliver(id, message, Answer::AtOnce(tx)));
         rx
     }
 
     /// Waits for the answer to a `send_delivery` and reports how the message settled. A held
     /// message is reported by the coordinator when it settles.
-    pub async fn report_answer(
-        &self,
-        child: Uuid,
-        message_id: RequestId,
-        answer: oneshot::Receiver<Delivery>,
-    ) {
+    pub async fn report_answer(&self, message_id: RequestId, answer: oneshot::Receiver<Delivery>) {
         if let Some(outcome) = answered(answer).await.settlement() {
-            self.report(child, message_id, outcome);
+            self.report(message_id, outcome);
         }
     }
 
-    /// Tells main's loop, through the Child Event channel, what became of a message it delivered
-    /// to Subagent `child`.
-    pub fn report(&self, child: Uuid, message_id: RequestId, outcome: Settlement) {
+    /// Tells main's loop, through the Child Event channel, what became of a message it delivered.
+    pub fn report(&self, message_id: RequestId, outcome: Settlement) {
         let (parent, events) = &self.events;
         if let Some(events) = events.upgrade() {
             let _ = events.send(ChildEvent::MessageSettled {
                 delegating_session_id: *parent,
-                child_session_id: child,
                 message_id,
                 outcome,
             });
         }
     }
 
-    /// Like `deliver`, but a held message is waited for, so the answer is never `Held`. The wait
-    /// ends when main's loop hands over the settlement (`message_settled`) or when this future is
-    /// dropped, which forgets the wait.
+    /// Like `deliver`, but a held message is waited for, so the answer is never `Held`. Dropping
+    /// this future drops the message too, unless the Subagent has taken it.
     pub async fn deliver_waiting(&self, id: Uuid, message: Message) -> Result<Received, Rejection> {
-        let key = (id, message.id);
-        let (settle, settled) = oneshot::channel();
-        self.waiting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, settle);
-        let _forget = Forget(&self.waiting, key);
-        match self.deliver(id, message).await {
-            Delivery::Steered => Ok(Received::Steered),
-            Delivery::Started => Ok(Received::Started),
-            Delivery::Refused(reason) => Err(reason),
-            Delivery::Held => match settled.await {
-                Ok(settlement) => settlement.map(|()| Received::Started),
-                Err(_) => Err(Rejection::DeliveryFailed(closed().to_string())),
-            },
-        }
-    }
-
-    /// Hands what became of a held message to the call waiting for it, if one waits. Main's loop
-    /// calls this for each `MessageSettled` event it takes.
-    pub fn message_settled(&self, child: Uuid, message_id: RequestId, outcome: Settlement) {
-        let waiter = self
-            .waiting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&(child, message_id));
-        if let Some(waiter) = waiter {
-            let _ = waiter.send(outcome);
-        }
+        let (tx, rx) = oneshot::channel();
+        let _ = self
+            .tx
+            .send(Request::Deliver(id, message, Answer::OnceSettled(tx)));
+        rx.await
+            .unwrap_or_else(|_| Err(Rejection::DeliveryFailed(closed().to_string())))
     }
 }
 
@@ -157,68 +164,68 @@ async fn answered(answer: oneshot::Receiver<Delivery>) -> Delivery {
         .unwrap_or_else(|_| Delivery::Refused(Rejection::DeliveryFailed(closed().to_string())))
 }
 
-/// Removes a wait when its call ends, settled or not, so a cancelled call leaves none behind.
-struct Forget<'a>(&'a Waiting, (Uuid, RequestId));
-
-impl Drop for Forget<'_> {
-    fn drop(&mut self) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.1);
-    }
+/// A message for a Subagent's next Assignment.
+struct Held {
+    message: Message,
+    /// Who waits for its answer. With nobody, a `MessageSettled` event tells main.
+    answer: Option<Answer>,
+    /// Held before the loop read anything: a message the loop hands back goes after it.
+    early: bool,
 }
 
-/// Who learns how a restart went.
-pub(super) enum Awaiting {
-    /// The caller of `deliver`, still waiting for its answer.
-    Caller(oneshot::Sender<Delivery>),
-    /// Messages that were held: each settles through a Child Event.
-    Events(HeldMessages),
-}
-
-impl Awaiting {
-    /// Whether nobody is left to tell, so the restart should not open an Assignment.
-    pub(super) fn is_abandoned(&self) -> bool {
-        matches!(self, Self::Caller(reply) if reply.is_closed())
-    }
-
-    pub(super) fn settle(self, outcome: Settlement) {
-        match self {
-            Self::Caller(reply) => {
-                let _ = reply.send(match outcome {
-                    Ok(()) => Delivery::Started,
-                    Err(reason) => Delivery::Refused(reason),
-                });
-            }
-            Self::Events(held) => held.settle(outcome),
+impl Held {
+    fn new(message: Message, answer: Option<Answer>) -> Self {
+        Self {
+            message,
+            answer,
+            early: false,
         }
     }
+
+    /// Whether its caller has stopped waiting, so it must not be delivered: a cancelled call's
+    /// message is sent again by its retry.
+    fn is_abandoned(&self) -> bool {
+        self.answer.as_ref().is_some_and(Answer::is_closed)
+    }
 }
 
-/// Held messages whose settlement is still owed. One dropped unsettled, as when a restart panics,
-/// is refused, so a call waiting on it never hangs. A dropped `Caller` needs no such care: its
-/// closed reply already reads as a refusal.
+/// The messages a restart opens an Assignment on, each owed an answer. Any left when it is
+/// dropped, as when a restart panics, are refused, so nobody waits for ever.
 pub(super) struct HeldMessages {
     parent: Uuid,
-    child: Uuid,
     events: mpsc::UnboundedSender<ChildEvent>,
-    ids: Vec<RequestId>,
+    held: Vec<Held>,
 }
 
 impl HeldMessages {
-    fn settle(mut self, outcome: Settlement) {
+    pub(super) fn messages(&self) -> impl Iterator<Item = &Message> {
+        self.held.iter().map(|held| &held.message)
+    }
+
+    /// Whether nobody is left to tell, so the restart should not open an Assignment.
+    pub(super) fn is_abandoned(&self) -> bool {
+        self.held.iter().all(Held::is_abandoned)
+    }
+
+    pub(super) fn settle(mut self, outcome: Settlement) {
         self.send(&outcome);
     }
 
     fn send(&mut self, outcome: &Settlement) {
-        for message_id in std::mem::take(&mut self.ids) {
-            let _ = self.events.send(ChildEvent::MessageSettled {
-                delegating_session_id: self.parent,
-                child_session_id: self.child,
-                message_id,
-                outcome: outcome.clone(),
-            });
+        for Held {
+            message, answer, ..
+        } in std::mem::take(&mut self.held)
+        {
+            match answer {
+                Some(answer) => answer.send(outcome.clone().map(|()| Received::Started)),
+                None => {
+                    let _ = self.events.send(ChildEvent::MessageSettled {
+                        delegating_session_id: self.parent,
+                        message_id: message.id,
+                        outcome: outcome.clone(),
+                    });
+                }
+            }
         }
     }
 }
@@ -236,8 +243,7 @@ pub(super) struct Restart {
     pub(super) id: Uuid,
     /// What the Subagent was before: given back if the restart fails before an Assignment opens.
     pub(super) settled: Settled,
-    pub(super) messages: Vec<Message>,
-    pub(super) awaiting: Awaiting,
+    pub(super) messages: HeldMessages,
     /// Resolved from the Agent Definition as it is now.
     pub(super) settings: ChildSettings,
     pub(super) commands: mpsc::UnboundedReceiver<Command>,
@@ -248,7 +254,7 @@ pub(super) struct Restart {
 pub(super) enum Step {
     Done,
     /// The Subagent is not known here: read the store, then deliver again.
-    Lookup(Message, oneshot::Sender<Delivery>),
+    Lookup(Message, Answer),
     Restart(Box<Restart>),
 }
 
@@ -257,7 +263,7 @@ pub(super) enum Step {
 pub(super) struct Deliveries {
     parent: Uuid,
     events: mpsc::UnboundedSender<ChildEvent>,
-    held: HashMap<Uuid, Vec<Message>>,
+    held: HashMap<Uuid, Vec<Held>>,
     context: Option<LaunchContext>,
 }
 
@@ -275,25 +281,45 @@ impl Deliveries {
         self.context = Some(context);
     }
 
-    pub(super) fn hold_all(&mut self, id: Uuid, messages: Vec<Message>) {
+    fn hold(&mut self, id: Uuid, message: Message, answer: Answer) {
+        let answer = match answer {
+            Answer::AtOnce(reply) => {
+                let _ = reply.send(Delivery::Held);
+                None
+            }
+            waiting @ Answer::OnceSettled(_) => Some(waiting),
+        };
+        self.held
+            .entry(id)
+            .or_default()
+            .push(Held::new(message, answer));
+    }
+
+    /// Holds what a loop handed back unread: after what was held before it read anything, ahead
+    /// of what was held once it stopped.
+    pub(super) fn hand_back(&mut self, id: Uuid, messages: Vec<Message>) {
         if !messages.is_empty() {
-            self.held.entry(id).or_default().extend(messages);
+            let held = self.held.entry(id).or_default();
+            let at = held
+                .iter()
+                .position(|held| !held.early)
+                .unwrap_or(held.len());
+            held.splice(at..at, messages.into_iter().map(|m| Held::new(m, None)));
         }
     }
 
-    fn awaiting_events(&self, child: Uuid, messages: &[Message]) -> Awaiting {
-        Awaiting::Events(HeldMessages {
+    fn held_messages(&self, held: Vec<Held>) -> HeldMessages {
+        HeldMessages {
             parent: self.parent,
-            child,
             events: self.events.clone(),
-            ids: messages.iter().map(|message| message.id).collect(),
-        })
+            held,
+        }
     }
 
     /// Refuses every message held for `id`.
     pub(super) fn refuse_held(&mut self, id: Uuid, reason: Rejection) {
-        if let Some(messages) = self.held.remove(&id) {
-            self.awaiting_events(id, &messages).settle(Err(reason));
+        if let Some(held) = self.held.remove(&id) {
+            self.held_messages(held).settle(Err(reason));
         }
     }
 
@@ -313,51 +339,43 @@ impl Deliveries {
         config: &CoordinatorConfig,
         id: Uuid,
         message: Message,
-        reply: oneshot::Sender<Delivery>,
+        answer: Answer,
     ) -> Step {
-        let refuse = |reply: oneshot::Sender<Delivery>, reason| {
-            let _ = reply.send(Delivery::Refused(reason));
-            Step::Done
+        let rejection = if message.text.trim().is_empty() {
+            Some(Rejection::Blank)
+        } else {
+            (!crate::input_limits::input_fits(&message.text)).then_some(Rejection::TooLarge)
         };
-        if message.text.trim().is_empty() {
-            return refuse(reply, Rejection::Blank);
-        }
-        if !crate::input_limits::input_fits(&message.text) {
-            return refuse(reply, Rejection::TooLarge);
+        if let Some(reason) = rejection {
+            answer.refuse(reason);
+            return Step::Done;
         }
         match states.get(&id) {
-            Some(SubagentState::Running(child)) => {
-                // A loop that has stopped reading never takes it: it is held for the next one.
-                let steered = child.servicing.load(Ordering::SeqCst)
+            // A loop that has stopped reading never takes it: it is held for the next one.
+            Some(SubagentState::Running(child))
+                if child.servicing.load(Ordering::SeqCst)
                     && child
                         .commands
                         .send(Command::Deliver(message.clone()))
-                        .is_ok();
-                let answer = if steered {
-                    Delivery::Steered
-                } else {
-                    self.hold_all(id, vec![message]);
-                    Delivery::Held
-                };
-                let _ = reply.send(answer);
+                        .is_ok() =>
+            {
+                // Whatever is held now was held before the loop read anything.
+                for held in self.held.get_mut(&id).into_iter().flatten() {
+                    held.early = true;
+                }
+                answer.send(Ok(Received::Steered));
                 Step::Done
             }
-            Some(SubagentState::Ending(_)) => {
-                self.hold_all(id, vec![message]);
-                let _ = reply.send(Delivery::Held);
+            Some(SubagentState::Running(_) | SubagentState::Ending(_)) => {
+                self.hold(id, message, answer);
                 Step::Done
             }
             Some(SubagentState::Idle(_)) => {
-                let awaiting = Awaiting::Caller(reply);
-                match self.begin_restart(states, config, id, vec![message], awaiting) {
-                    Ok(restart) => Step::Restart(restart),
-                    Err((reason, awaiting)) => {
-                        awaiting.settle(Err(reason));
-                        Step::Done
-                    }
-                }
+                let held = vec![Held::new(message, Some(answer))];
+                self.begin_restart(states, config, id, held)
+                    .map_or(Step::Done, Step::Restart)
             }
-            None => Step::Lookup(message, reply),
+            None => Step::Lookup(message, answer),
         }
     }
 
@@ -383,15 +401,13 @@ impl Deliveries {
             self.refuse_held(id, Rejection::ChildNotWaiting);
             return None;
         }
-        let messages = self.held.remove(&id).filter(|held| !held.is_empty())?;
-        let awaiting = self.awaiting_events(id, &messages);
-        match self.begin_restart(states, config, id, messages, awaiting) {
-            Ok(restart) => Some(restart),
-            Err((reason, awaiting)) => {
-                awaiting.settle(Err(reason));
-                None
-            }
+        let mut held = self.held.remove(&id)?;
+        // A call that is gone has no message to send.
+        held.retain(|held| !held.is_abandoned());
+        if held.is_empty() {
+            return None;
         }
+        self.begin_restart(states, config, id, held)
     }
 
     /// The Agent Definition as it is now, resolved against the latest launch context, or why the
@@ -422,15 +438,16 @@ impl Deliveries {
         ))
     }
 
-    /// Takes the slot of idle Subagent `id` and builds the restart. A refusal leaves it idle.
+    /// Takes the slot of idle Subagent `id` and builds the restart. If it cannot start, the
+    /// messages are refused and it stays idle.
     fn begin_restart(
         &self,
         states: &mut HashMap<Uuid, SubagentState>,
         config: &CoordinatorConfig,
         id: Uuid,
-        messages: Vec<Message>,
-        awaiting: Awaiting,
-    ) -> Result<Box<Restart>, (Rejection, Awaiting)> {
+        held: Vec<Held>,
+    ) -> Option<Box<Restart>> {
+        let messages = self.held_messages(held);
         let others = states
             .iter()
             .filter(|(other, state)| **other != id && state.holds_slot())
@@ -441,10 +458,13 @@ impl Deliveries {
         };
         let settings = match settings {
             Ok(settings) => settings,
-            Err(reason) => return Err((reason, awaiting)),
+            Err(reason) => {
+                messages.settle(Err(reason));
+                return None;
+            }
         };
         let Some(SubagentState::Idle(settled)) = states.remove(&id) else {
-            return Err((Rejection::UnknownSession, awaiting));
+            return None;
         };
         let (commands_tx, commands) = mpsc::unbounded_channel();
         // Not read until the new Assignment is open: a message sent before then is held.
@@ -463,11 +483,10 @@ impl Deliveries {
             replies: settled.replies.clone(),
             handed_back: Arc::default(),
         };
-        Ok(Box::new(Restart {
+        Some(Box::new(Restart {
             id,
             settled,
             messages,
-            awaiting,
             settings,
             commands,
             handoff,
@@ -522,7 +541,7 @@ pub(super) fn take_handed_back(handed_back: &HandedBack) -> Vec<Message> {
 /// What a store lookup for an id the coordinator did not know found.
 pub(super) enum Lookup {
     Stop(Uuid, Reply<StopStatus>, Option<Settled>),
-    Deliver(Uuid, Message, oneshot::Sender<Delivery>, Option<Settled>),
+    Deliver(Uuid, Message, Answer, Option<Settled>),
 }
 
 /// The settled Subagent `id` of root `parent` as its log says, if it is one.
@@ -552,10 +571,10 @@ pub(super) fn follow(
     match step {
         Step::Done => {}
         Step::Restart(restart) => restarts.push(*restart),
-        Step::Lookup(message, reply) => {
+        Step::Lookup(message, answer) => {
             let (store, parent) = (config.store.clone(), config.delegating_session_id);
             lookups.spawn(async move {
-                Lookup::Deliver(id, message, reply, read_settled(store, parent, id).await)
+                Lookup::Deliver(id, message, answer, read_settled(store, parent, id).await)
             });
         }
     }

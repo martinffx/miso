@@ -260,28 +260,9 @@ impl RootSubagents {
         });
     }
 
-    /// Settles what a `MessageSettled` event says: the user's message it answers, if main put one
-    /// aside, and the tool call waiting for it, if one waits.
+    /// Settles the user's message a `MessageSettled` event answers, if main put one aside.
     fn settle_message(&mut self, event: &ChildEvent, live: &mut LiveSession) {
-        self.hand_settlement(event, live.session().id());
         self.sending.settled(event, live);
-    }
-
-    /// Hands the settlement of a held message to the tool call waiting for it, if one waits. A
-    /// message of a Session the root has left has no call waiting in this one.
-    fn hand_settlement(&self, event: &ChildEvent, root: uuid::Uuid) {
-        if let ChildEvent::MessageSettled {
-            delegating_session_id,
-            child_session_id,
-            message_id,
-            outcome,
-        } = event
-            && *delegating_session_id == root
-        {
-            self.owner
-                .handle()
-                .message_settled(*child_session_id, *message_id, outcome.clone());
-        }
     }
 
     pub(super) async fn drain(&mut self) -> Result<(), AgentError> {
@@ -677,7 +658,7 @@ pub(super) fn forward_child_event(
             }
             false
         }
-        // A call waiting for the message was handed the outcome before this, by `hand_settlement`.
+        // Main settles the user's message in `settle_message`, before this.
         ChildEvent::MessageSettled { .. } => false,
         // A child asking the root to store the rules its user-approved call offered. The root is
         // the only session that stores rules, and the UI never sees the request. A refused add
