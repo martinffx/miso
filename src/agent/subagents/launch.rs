@@ -3,62 +3,29 @@
 #[cfg(test)]
 use super::ChildFlushers;
 use super::delivery::{Awaiting, End, Restart};
-use super::{ChildEvent, ChildHandoff, Reply, SpawnReceipt};
-use crate::agent::agent_loop::{ChildAutoApproval, queue_message};
+use super::{ChildEvent, ChildHandoff, CoordinatorConfig, Reply, SpawnReceipt};
+use crate::agent::agent_loop::queue_message;
 use crate::agent::live_session::LiveSession;
 use crate::agent::live_session::attach::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
 use crate::agent::protocol::{AgentError, Command, Message};
 use crate::agent::replica::Replica;
-use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::Session;
 use crate::agent::types::event::{Rejection, SessionDraft};
-use crate::config::ToolLimits;
 use crate::identity::Same;
 use crate::provider::trait_def::Provider;
-use crate::session_store::SessionStore;
-use crate::tool::SharedAdmission;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
 /// What every loop this coordinator starts is wired to: shared by a first launch and a restart.
 pub(super) struct LaunchWiring<F> {
-    pub(super) parent: Uuid,
+    pub(super) config: Arc<CoordinatorConfig>,
     pub(super) resolve: Arc<F>,
-    pub(super) store: SessionStore,
-    pub(super) limits: ToolLimits,
-    pub(super) admission: SharedAdmission,
-    pub(super) shell_rules: ShellPermissions,
-    pub(super) models: crate::model_catalog::ModelCatalog,
-    pub(super) auto_approval: Option<ChildAutoApproval>,
-    /// The root's Client Environment, handed to every child loop.
-    pub(super) env: crate::project::ClientEnv,
     pub(super) events: mpsc::UnboundedSender<ChildEvent>,
     pub(super) feeds: ChildFeeds,
     #[cfg(test)]
     pub(super) flushers: ChildFlushers,
-}
-
-impl<F> Clone for LaunchWiring<F> {
-    fn clone(&self) -> Self {
-        Self {
-            parent: self.parent,
-            resolve: Arc::clone(&self.resolve),
-            store: self.store.clone(),
-            limits: self.limits.clone(),
-            admission: self.admission.clone(),
-            shell_rules: self.shell_rules.clone(),
-            models: self.models.clone(),
-            auto_approval: self.auto_approval.clone(),
-            env: self.env.clone(),
-            events: self.events.clone(),
-            feeds: self.feeds.clone(),
-            #[cfg(test)]
-            flushers: self.flushers.clone(),
-        }
-    }
 }
 
 pub(super) async fn launch<P, F, Fut>(
@@ -68,7 +35,7 @@ pub(super) async fn launch<P, F, Fut>(
     mut commands: mpsc::UnboundedReceiver<Command>,
     mut reply: Reply<SpawnReceipt>,
     handoff: ChildHandoff,
-    wiring: LaunchWiring<F>,
+    wiring: Arc<LaunchWiring<F>>,
 ) -> End
 where
     P: Provider + Send + Sync + 'static,
@@ -85,7 +52,7 @@ where
     // already runs off the coordinator's own loop, but still shouldn't tie up a
     // tokio worker thread for disk I/O.
     let first_session = session.clone();
-    let store = wiring.store.clone();
+    let store = wiring.config.store.clone();
     let prepared =
         tokio::task::spawn_blocking(move || LiveSession::start_child(store, first_session)).await;
     let mut live = match prepared {
@@ -143,7 +110,7 @@ impl<F> LaunchWiring<F> {
 /// Opens the idle Subagent's next Assignment on `restart.messages` and runs its loop. Everything
 /// that can refuse the message happens before the Assignment opens, so a refusal leaves the
 /// Subagent as it was.
-pub(super) async fn restart<P, F, Fut>(restart: Restart, wiring: LaunchWiring<F>) -> End
+pub(super) async fn restart<P, F, Fut>(restart: Restart, wiring: Arc<LaunchWiring<F>>) -> End
 where
     P: Provider + Send + Sync + 'static,
     F: Fn(String) -> Fut + Send + Sync + 'static,
@@ -162,7 +129,10 @@ where
         awaiting.settle(Err(reason));
         End::Unchanged(settled)
     };
-    let (store, parent) = (wiring.store.clone(), wiring.parent);
+    let (store, parent) = (
+        wiring.config.store.clone(),
+        wiring.config.delegating_session_id,
+    );
     let reopened =
         tokio::task::spawn_blocking(move || LiveSession::reopen_child(store, parent, id)).await;
     let mut live = match reopened {
@@ -255,12 +225,13 @@ where
     Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
 {
     let mut live = live;
-    let (parent, events) = (wiring.parent, &wiring.events);
+    let config = &wiring.config;
+    let (parent, events) = (config.delegating_session_id, &wiring.events);
     let (remember_tx, mut remember_rx) = mpsc::unbounded_channel();
     // The child writes each settled reply into the index its coordinator already holds, so a
     // retry through the root is answered for the child's whole life.
     live.share_replies(handoff.replies.clone());
-    let auto_approval = wiring.auto_approval.clone().map(|child| {
+    let auto_approval = config.auto_approval.clone().map(|child| {
         let resolve = Arc::clone(&wiring.resolve);
         child.into_auto_approval(move |kind| {
             let resolve = Arc::clone(&resolve);
@@ -272,14 +243,14 @@ where
         provider,
         live,
         settings,
-        wiring.limits.clone(),
-        wiring.admission.clone(),
-        wiring.shell_rules.clone(),
-        wiring.models.clone(),
+        config.limits.clone(),
+        config.admission.clone(),
+        config.shell_rules.clone(),
+        config.models.clone(),
         Some(remember_tx),
         Some(handoff),
         auto_approval,
-        wiring.env.clone(),
+        config.env.clone(),
     );
     // The root's copy of the child is folded from the child's Feed, as a Client's is. Following
     // starts before the task is first polled, so the copy begins at the child's first Session.

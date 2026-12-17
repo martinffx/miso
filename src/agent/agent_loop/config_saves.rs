@@ -32,7 +32,7 @@ impl SaveRequest {
 
 /// The published config's save path for `setting`, unless none is loaded or an environment
 /// variable locks the key; both report an error and leave the file alone. Only the root holds a
-/// config; children never reach here (`child_command_allowed`).
+/// config; children never reach here (`child_action_allowed`).
 pub(super) fn request(setting: Setting, live: &mut LiveSession) -> Option<SaveRequest> {
     let key = setting.key();
     let Some(state) = live.session().live().config().cloned() else {

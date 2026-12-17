@@ -257,8 +257,7 @@ impl Deliveries {
         }
     }
 
-    /// Decides what becomes of `message` for Subagent `id`. `looked_up` is set once the store has
-    /// been read for an id the coordinator did not know.
+    /// Decides what becomes of `message` for Subagent `id`.
     pub(super) fn deliver(
         &mut self,
         states: &mut HashMap<Uuid, SubagentState>,
@@ -266,7 +265,6 @@ impl Deliveries {
         id: Uuid,
         message: Message,
         reply: oneshot::Sender<Delivery>,
-        looked_up: bool,
     ) -> Step {
         let refuse = |reply: oneshot::Sender<Delivery>, reason| {
             let _ = reply.send(Delivery::Refused(reason));
@@ -310,8 +308,7 @@ impl Deliveries {
                     }
                 }
             }
-            None if !looked_up => Step::Lookup(message, reply),
-            None => refuse(reply, Rejection::UnknownSession),
+            None => Step::Lookup(message, reply),
         }
     }
 

@@ -49,7 +49,6 @@ pub(super) fn open_kind(
 ) -> Result<(), OpenError> {
     match kind {
         SessionKind::Root { .. } => Err(OpenError::NotDelegated),
-        SessionKind::Delegated(metadata) if !metadata.is_settled() => Err(OpenError::AlreadyOpen),
         SessionKind::Delegated(metadata) => {
             Arc::make_mut(metadata).open_next(usage, assistant_turns)
         }

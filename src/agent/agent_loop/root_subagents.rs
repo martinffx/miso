@@ -293,7 +293,6 @@ pub(super) async fn drain_children(
         children.drain().await?;
         children.clear_wake();
         let mut finished = Vec::new();
-        let mut failure = None;
         while let Ok(event) = children.events.try_recv() {
             let ended = finished_child(&event, live);
             children.hand_settlement(&event, live.session().id());
@@ -304,14 +303,8 @@ pub(super) async fn drain_children(
             // after the caller asked to tear things down. Not a type migration
             // concern — this mirrors the original bool code, which also never
             // re-set `wake_pending` from events drained here.
-            match forward_child_event(event, live, rules) {
-                Ok(_) => finished.extend(ended),
-                Err(error) => {
-                    finished.extend(ended.map(|(child, _)| (child, false)));
-                    failure = Some(error);
-                    break;
-                }
-            }
+            forward_child_event(event, live, rules);
+            finished.extend(ended);
         }
         // Only a confirmation turns an ending Subagent idle: send one for each result taken in,
         // once main's log holds them.
@@ -330,9 +323,6 @@ pub(super) async fn drain_children(
                     },
                 );
             }
-        }
-        if let Some(error) = failure {
-            return Err(error);
         }
     }
     Ok(())
@@ -607,11 +597,13 @@ fn would_settle_listed(live: &LiveSession, child: &Session) -> bool {
             .any(|(id, listed)| *id == child.id() && !settled(listed))
 }
 
+/// Applies a child event to the root's Live Session; true when it brought in a result main should
+/// wake for.
 pub(super) fn forward_child_event(
     event: ChildEvent,
     live: &mut LiveSession,
     rules: &LoopRules,
-) -> Result<bool, AgentError> {
+) -> bool {
     match event {
         // A child's latest Session replaces its entry in the root's live state, which is where
         // the UI reads it. A child of a Session the root has left is dropped. A listed child
@@ -629,11 +621,10 @@ pub(super) fn forward_child_event(
                     draft.live_mut().put_child(session);
                 });
             }
-            Ok(false)
+            false
         }
-        // Settles a message `deliver` held. A call waiting for it was handed the outcome before
-        // this, by `hand_settlement`; nothing else in main acts on it yet.
-        ChildEvent::MessageSettled { .. } => Ok(false),
+        // A call waiting for the message was handed the outcome before this, by `hand_settlement`.
+        ChildEvent::MessageSettled { .. } => false,
         // A child asking the root to store the rules its user-approved call offered. The root is
         // the only session that stores rules, and the UI never sees the request. A refused add
         // is reported as an error; the child's call stays approved.
@@ -645,7 +636,7 @@ pub(super) fn forward_child_event(
             if delegating_session_id == live.session().id() {
                 apply_session_rule_change(rules, live, SessionRuleChange::Add(added));
             }
-            Ok(false)
+            false
         }
         ChildEvent::Finished {
             delegating_session_id,
@@ -653,7 +644,7 @@ pub(super) fn forward_child_event(
             result,
         } => {
             if delegating_session_id != live.session().id() {
-                return Ok(false);
+                return false;
             }
             match result {
                 Ok(child) => {
@@ -674,11 +665,11 @@ pub(super) fn forward_child_event(
                         }
                         imported
                     });
-                    Ok(imported
+                    imported
                         && child
                             .delegation()
                             .and_then(|metadata| metadata.outcome())
-                            .is_some_and(RunOutcome::delivers_without_prompt))
+                            .is_some_and(RunOutcome::delivers_without_prompt)
                 }
                 Err(error) => {
                     let outcome = RunOutcome::Failed {
@@ -706,7 +697,7 @@ pub(super) fn forward_child_event(
                             });
                         }
                     });
-                    Ok(false)
+                    false
                 }
             }
         }
@@ -721,22 +712,21 @@ pub(super) fn forward_and_wake(
     event: ChildEvent,
     live: &mut LiveSession,
     rules: &LoopRules,
-) -> Result<(), AgentError> {
+) {
     let finished = finished_child(&event, live);
     if let Some(children) = role.root_subagents() {
         children.hand_settlement(&event, live.session().id());
     }
-    let forwarded = forward_child_event(event, live, rules);
-    if let Some((child, imported)) = finished
-        && let Some(children) = role.root_subagents_mut()
-    {
-        children.confirm_after_flush(child, imported && forwarded.is_ok(), live.flush_handle());
+    let wake = forward_child_event(event, live, rules);
+    let Some(children) = role.root_subagents_mut() else {
+        return;
+    };
+    if let Some((child, imported)) = finished {
+        children.confirm_after_flush(child, imported, live.flush_handle());
     }
-    let wake = forwarded?;
-    if wake && let Some(children) = role.root_subagents_mut() {
+    if wake {
         children.raise_wake();
     }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -124,10 +124,6 @@ async fn a_message_to_a_running_subagent_is_steered_and_is_plain_text() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(said.contains("/clear") && said.contains("!ls"), "{said}");
-    assert!(
-        !said.contains("assignment") || said.contains("/clear"),
-        "the Subagent got the text as typed"
-    );
     f.owner.shutdown().await.unwrap();
 }
 
@@ -144,29 +140,6 @@ async fn a_message_to_an_idle_subagent_starts_a_new_assignment() {
     );
     f.release.notify_one();
     finished(&mut f, id).await;
-    f.owner.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn a_held_message_waits_for_main_to_confirm_then_reports_started() {
-    let mut f = fixture(true);
-    let id = ending_subagent(&mut f).await;
-    let (call, _cancel) = waiting_call(&f, id, message(id, "later")).await;
-
-    // Main imports the result and confirms; the held message opens the next Assignment.
-    f.owner.handle().confirm(id, Confirmation::Imported);
-    main_settles(&mut f).await;
-
-    let output = tokio::time::timeout(WAIT, call)
-        .await
-        .expect("the call ends once the message settles")
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        *output.data.unwrap(),
-        json!({"agent_id":id, "status":"started"})
-    );
-    f.release.notify_one();
     f.owner.shutdown().await.unwrap();
 }
 
@@ -222,20 +195,8 @@ async fn an_unknown_subagent_and_the_limit_are_refused_in_plain_text() {
     let limited = execute(&f, message(idle, "again")).await;
     assert!(
         matches!(&limited, Err(ToolError::Failure { message, .. })
-            if message == "the limit of 1 running subagents is reached"),
+            if message.contains("agents.max_concurrent")),
         "{limited:?}"
     );
     f.owner.shutdown().await.unwrap();
-}
-
-#[test]
-fn a_missing_definition_is_named_in_the_refusal() {
-    assert_eq!(
-        refusal_text(&Rejection::DefinitionMissing("reviewer".into())),
-        "agent definition 'reviewer' is missing"
-    );
-    assert_eq!(
-        refusal_text(&Rejection::SubagentLimit(128)),
-        "the limit of 128 running subagents is reached"
-    );
 }

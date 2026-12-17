@@ -173,6 +173,12 @@ impl ChildRun {
         }
     }
 
+    /// Whether a provider failure ends this run. A message still queued waits for the next
+    /// Assignment.
+    pub(super) fn failed(&self) -> bool {
+        self.provider_failure.is_some()
+    }
+
     /// Ends the run: lets already-committing tools finish (even after an error exit), then
     /// settles the delegation with the outcome. `result` is the loop's own result.
     pub(super) async fn finish(

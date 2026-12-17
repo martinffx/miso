@@ -68,7 +68,8 @@ pub(crate) enum SessionEvent {
     UsageRecorded {
         usage: CallUsage,
     },
-    /// A Subagent Run's totals, added to the Delegating Session's. Its `last_call` is ignored.
+    /// What one Assignment used, added to the Delegating Session's totals. Its `last_call` is
+    /// ignored.
     UsageAbsorbed {
         usage: SessionUsage,
     },

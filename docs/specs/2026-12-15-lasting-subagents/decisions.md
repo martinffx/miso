@@ -108,3 +108,46 @@ Decisions spec-loop took in the human's place. Review each in the PR.
   Materializing turns today, not Pending ones, and a second Pending turn is refused.
 - **Why:** T9 says "Main's text is plain text"; US-2 gives `@file` to the user's messages only.
 - **Source:** Finish review round 1 (PR 2)
+
+## PR 2 follow-up: which non-blocking findings to fix
+
+- **Answer:** Fixed: a tool-call-limit overflow now ends the Assignment though a message is queued; a review sees each
+  message of a User Turn, each bounded on its own; a stop answers from the Subagent's current state; `/config` accepts
+  any limit above 0; a Client's snapshot of a child takes its Session and last seq from one read; a Delegated Result
+  names its Assignment. Code that could not run or only repeated something is deleted, the missing restart, usage and
+  stored-name tests are added, and the docs match the code. Left: the entries below; a Follow that attaches late to a
+  restarted Subagent; a `started` answered before the Subagent's log is flushed; the old error a Client shows until
+  a restarted Subagent's first provider call.
+- **Why:** Each fix is small or deletes code. Five tests or cases were deleted or merged; for each, another test was
+  seen to fail when the behaviour it covered was broken. What is left is rare or cosmetic, or needs new state.
+- **Source:** Finish follow-up pass (PR 2)
+
+## `delivery.rs`: a cancelled call's held message still opens an Assignment, and handed-back messages come last
+
+- **Answer:** Left for T11. When main's provider stream fails while its `message` call waits, the message is still
+  delivered, and a retry delivers it twice. The form to build: each held message owns who waits for it, either the
+  tool call's sender or nobody; one whose sender is closed is dropped when the list is taken; a Child Event reports
+  only messages nobody waits for. That replaces the map of waiting calls and the hand-over in main's loop. Settle the
+  order in the same change: messages held before the loop stopped reading, then those it handed back, then later ones.
+- **Why:** It was built and its tests pass, but in PR 2 only tests would call the plain `deliver` path, so `make lint`
+  fails on dead code. Putting handed-back messages first, alone, only moves the wrong order to another rare case; all of
+  them reach the Subagent in one User Turn either way.
+- **Source:** Finish follow-up pass (PR 2)
+
+## `delivery.rs`: a failed write of main's log lets an Assignment start before main has the previous result
+
+- **Answer:** The behaviour stays and ADR-0018 records the exception. Held messages are refused, the Subagent becomes
+  idle, and a later message can open the next Assignment. After a restart of Miso, main may lack that one result and its
+  usage; the Subagent's own log keeps both.
+- **Why:** Main's log has already failed and the user has been told. Refusing every message until a restart needs a new
+  state for a rare case.
+- **Source:** Finish follow-up pass (PR 2)
+
+## `delivery.rs`: a message answered `steered` can still be refused
+
+- **Answer:** Left. `steered` means the running loop was sent the message. If the loop ends without reading it, the
+  message is held and opens the next Assignment once main confirms the result. A drain, or a result main could not
+  record, refuses it instead, and main's model is not told, because its call has already answered.
+- **Why:** Telling it needs a second answer for a finished tool call. A drain is the user's own stop or the end of
+  the Session, and a failed log is reported already.
+- **Source:** Finish follow-up pass (PR 2)

@@ -1,6 +1,6 @@
 //! A Subagent's loop on a later Assignment: it runs, settles from the turns since the Assignment
 //! began, and a stop ends it. Each test reopens a stored Subagent whose first Assignment ended, as
-//! a message to an idle Subagent will.
+//! a message to an idle Subagent does.
 
 use super::harness::follower::Follower;
 use super::harness::{ChannelProvider, HoldTool, RootCommands, root_channel, seed};
@@ -148,8 +148,8 @@ async fn answered_once(store: &SessionStore, answer: &str) -> (Uuid, Uuid) {
     (parent, id)
 }
 
-/// Reopens the Subagent and opens its next Assignment with `message`, Ready to start or, with
-/// `ready` false, still Pending (so its `@file` references are read first).
+/// Reopens the Subagent and opens its next Assignment with `message`: Ready, as main's message is,
+/// or, with `ready` false, Pending, as a user's will be until its `@file` references are read.
 fn messaged(
     store: &SessionStore,
     (parent, id): (Uuid, Uuid),
@@ -332,13 +332,6 @@ async fn a_child_runs_only_an_open_assignment_with_a_queued_message() {
     let mut reopened = LiveSession::reopen_child(store.clone(), parent, id).unwrap();
     reopened.change(|draft| draft.apply_decider(|s| s.open_assignment()).unwrap());
     assert!(refused(reopened).await);
-
-    // Open with its message queued: it runs.
-    let child = answered_once(&store, "first answer").await;
-    let queued = messaged(&store, child, "go", true);
-    let (provider, _) = Script::new(vec![says("ran")]);
-    let (_commands, task) = run(queued, provider, ToolRegistry::default());
-    ends(task).await;
 }
 
 /// Whether the child loop refuses to run on `live`, without a provider call.
@@ -468,11 +461,12 @@ async fn crashed_with_a_queued_message(
     (root.id(), id)
 }
 
-async fn next_assignment_completes_after_a_crash(queue: fn(&mut Session)) {
+/// Returns the prompt the next Assignment's call was sent.
+async fn next_assignment_completes_after_a_crash(queue: fn(&mut Session)) -> String {
     let (_dir, store) = store();
     let child = crashed_with_a_queued_message(&store, queue).await;
     let live = messaged(&store, child, "and now?", true);
-    let (provider, _) = Script::new(vec![says("answer")]);
+    let (provider, prompts) = Script::new(vec![says("answer")]);
 
     let (_commands, task) = run(live, provider, ToolRegistry::default());
     let ended = ends(task).await;
@@ -483,6 +477,7 @@ async fn next_assignment_completes_after_a_crash(queue: fn(&mut Session)) {
             response: "answer".into()
         })
     );
+    format!("{:?}", prompts.lock().unwrap()[0])
 }
 
 #[tokio::test]
@@ -496,6 +491,7 @@ async fn a_message_a_crash_left_submitting_does_not_stop_the_next_assignment_com
 }
 
 #[tokio::test]
-async fn a_message_a_crash_left_ready_does_not_stop_the_next_assignment_completing() {
-    next_assignment_completes_after_a_crash(queue_ready).await;
+async fn a_message_a_crash_left_ready_is_sent_once_with_the_next_assignment() {
+    let prompt = next_assignment_completes_after_a_crash(queue_ready).await;
+    assert_eq!(prompt.matches("an earlier steer").count(), 1, "{prompt}");
 }

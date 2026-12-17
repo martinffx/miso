@@ -15,7 +15,7 @@ Decisions: ADR-0011 (Session as shared state, changed only by Session Events), A
 
 `Command` and `Decision` live in `src/agent/protocol.rs`. The UI sends; the Agent decides what each means. A Composer submission is raw text (`SubmitComposer`); `resolve_submission` (`src/agent/command/submission.rs`) turns it into `ResolvedSubmission::{UserInput, Builtin}` once, at the boundary, and `handle_submission` replies with the accepted `Outcome` or a `SubmissionError`.
 
-One `dispatch_command` (`agent_loop.rs`) matches `Command` exhaustively, given the Provider Call's `CallStage` (`Idle`, `Starting`, `Streaming`). The loop has a single biased `select!` in every phase: write failures, command, call, child event, rules, scheduler, saves. Children accept only the set in `child_command_allowed`.
+One `dispatch_command` (`agent_loop.rs`) matches `Command` exhaustively, given the Provider Call's `CallStage` (`Idle`, `Starting`, `Streaming`). The loop has a single biased `select!` in every phase: write failures, command, call, child event, rules, scheduler, saves. Children accept only the set in `child_action_allowed`.
 
 ## Cancel, steering and coalesced Sessions
 
@@ -35,7 +35,7 @@ One `dispatch_command` (`agent_loop.rs`) matches `Command` exhaustively, given t
 Model: `AddSessionShellRules` and `RemoveSessionShellRule`, commit `df7e75d` (protocol, loop, harness, tests) with the UI sender in `dad3edb`.
 
 1. Add the variant to `Command` in `src/agent/protocol.rs`; extend `command_variants_exist` in that file.
-2. Handle it in the `Command` match of `dispatch_command` (`agent_loop.rs`), refusing it in the phases where it cannot apply; the compiler forces this. Decide whether `child_command_allowed` lets a child receive it.
+2. Handle it in the `Command` match of `dispatch_command` (`agent_loop.rs`), refusing it in the phases where it cannot apply; the compiler forces this. Decide whether `child_action_allowed` lets a child receive it.
 3. Change the Session only through a decider applied to a draft and committed (`LiveSession::change` or `draft`/`commit`); never add a `&mut` mutator to `Session`. A no-op emits no events and touches nothing, so nothing publishes. A rejected request commits a `Rejected` event so a retry gets the same reply. Report failure with `send_error`, leaving the Session as it was.
 4. Test through the loop with the harness (`src/agent/agent_loop/harness.rs`) and an end-to-end case in `src/agent/agent_loop/tests/integration/`. See `testing.md`.
 5. If the UI sends it, add a named Agent Store action that sends it (`src/ui/store/agent.rs`); see `ui-components.md`.

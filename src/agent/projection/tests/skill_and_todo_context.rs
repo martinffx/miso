@@ -166,7 +166,7 @@ fn child_results_are_attributed_input_only_after_selection() {
             definition: "general".into(),
             color: Some(crate::agent::types::AgentColor::Purple),
             label: "Inspector".into(),
-            assignment_number: 0,
+            assignment_number: 2,
             outcome: RunOutcome::Failed {
                 error: "lost connection".into(),
                 incomplete_response: full_answer.into(),
@@ -179,7 +179,7 @@ fn child_results_are_attributed_input_only_after_selection() {
     apply_certain_decider(&mut session, |s| s.select_child_results(true));
     let projected = prompt_turns_for_pending_call(&session);
     assert!(
-        matches!(&projected[..], [PromptTurn::User { content }] if content.contains("Inspector") && content.contains("lost connection") && content.contains(&serde_json::to_string(full_answer).unwrap()) && content.contains("Failed"))
+        matches!(&projected[..], [PromptTurn::User { content }] if content.contains("Inspector") && content.contains("assignment 2") && content.contains("lost connection") && content.contains(&serde_json::to_string(full_answer).unwrap()) && content.contains("Failed"))
     );
 }
 

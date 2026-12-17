@@ -19,7 +19,7 @@ impl Provider for Pending {
         Box::pin(futures::stream::pending())
     }
 }
-fn context() -> LaunchContext {
+pub(super) fn context() -> LaunchContext {
     LaunchContext {
         settings: CallSettings::default(),
         mode: crate::prompt::PromptModeRegistry::built_in()
@@ -30,7 +30,7 @@ fn context() -> LaunchContext {
         tools: Arc::new(ToolRegistry::default()),
     }
 }
-fn request() -> SpawnRequest {
+pub(super) fn request() -> SpawnRequest {
     SpawnRequest {
         definition: "general".into(),
         assignment: "inspect".into(),
@@ -151,7 +151,7 @@ async fn targeted_stop_is_idempotent_and_rejects_foreign_ids() {
     }
     assert_eq!(
         handle.stop(a.child_session_id).await.unwrap(),
-        StopStatus::Terminal(RunOutcome::Cancelled {
+        StopStatus::Idle(RunOutcome::Cancelled {
             incomplete_response: String::new()
         })
     );
@@ -488,7 +488,7 @@ async fn model_execution_observes_durable_startup_and_completion_releases_capaci
         .confirm(first.child_session_id, Confirmation::Imported);
     assert_eq!(
         owner.handle().stop(first.child_session_id).await.unwrap(),
-        StopStatus::Terminal(RunOutcome::Completed {
+        StopStatus::Idle(RunOutcome::Completed {
             response: "done".into()
         })
     );
@@ -616,7 +616,7 @@ async fn terminal_stop_survives_coordinator_recreation_without_accepting_foreign
     );
     assert_eq!(
         resumed.handle().stop(id).await.unwrap(),
-        StopStatus::Terminal(
+        StopStatus::Idle(
             store
                 .read_child(parent, id)
                 .unwrap()

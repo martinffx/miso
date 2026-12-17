@@ -1,7 +1,7 @@
 //! The `subagent` tool's `message` action through main's own loop: a message held for a Subagent
 //! whose result main has not yet imported settles while main's turn is still running the call.
 
-use super::super::harness::ChannelProvider;
+use super::super::harness::{ChannelProvider, CountingProvider};
 use super::*;
 use crate::agent::types::{Item, ToolItem, ToolItemStatus, Turn, TurnId, TurnStatus};
 use crate::provider::types::ProviderEvent;
@@ -9,25 +9,6 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 const WAIT: Duration = Duration::from_secs(5);
-
-/// Answers every call at once and counts the calls.
-struct Counting(Arc<AtomicUsize>);
-impl Provider for Counting {
-    async fn stream(
-        &self,
-        _: uuid::Uuid,
-        _: &PromptProjection,
-        _: &CallSettings,
-    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Box::pin(futures::stream::iter([
-            ProviderEvent::TextDelta("answer".into()),
-            ProviderEvent::Done {
-                stop_reason: StopReason::EndTurn,
-            },
-        ]))
-    }
-}
 
 /// The root's call of the `subagent` tool with `arguments`, as a model streams it.
 fn subagent_call(name: &str, arguments: serde_json::Value) -> Vec<ProviderEvent> {
@@ -66,7 +47,7 @@ fn calls(session: &Session, action: &str) -> Vec<(TurnId, TurnStatus, ToolItem)>
     found
 }
 
-/// A root loop and its Subagent. The Subagent's `Finished` event is held back until `release`, so
+/// A root loop and its Subagent. Each `Finished` event is held back until `release`, so
 /// it is still ending, and main has not imported its result, when a message arrives. `ended` says
 /// it is ending.
 struct Rig {
@@ -127,17 +108,15 @@ impl Rig {
                         },
                         move |_| {
                             let child_calls = child_calls.clone();
-                            async move { Ok(Arc::new(Counting(child_calls))) }
+                            async move { Ok(Arc::new(CountingProvider(child_calls))) }
                         },
                         feeds.clone(),
                     );
                     let (relay, relayed) = mpsc::unbounded_channel();
                     let (ended, release) = (ended.clone(), release.clone());
                     tokio::spawn(async move {
-                        let mut held = false;
                         while let Some(event) = events.recv().await {
-                            if matches!(event, ChildEvent::Finished { .. }) && !held {
-                                held = true;
+                            if matches!(event, ChildEvent::Finished { .. }) {
                                 ended.notify_one();
                                 release.notified().await;
                             }
@@ -292,6 +271,64 @@ async fn cancelling_main_ends_the_wait_of_a_held_message() {
         rig.child_calls.load(Ordering::SeqCst),
         1,
         "the message never opened an Assignment"
+    );
+    rig.shut_down().await;
+}
+
+/// The Assignment each Delegated Result in main's log ends.
+fn numbers(session: &Session) -> Vec<u32> {
+    session
+        .turns()
+        .iter()
+        .filter_map(|turn| match &**turn {
+            Turn::DelegatedResult(result) => Some(result.attribution().assignment_number),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_later_assignments_result_wakes_main_and_adds_only_its_own_usage() {
+    let mut rig = Rig::with_a_held_message().await;
+    rig.release.notify_one();
+    tokio::time::timeout(WAIT, rig.ended.notified())
+        .await
+        .expect("the second Assignment ends");
+    // Main ends the turn that sent the message, then the one the first result wakes it for.
+    for answer in ["sent", "read the first result"] {
+        let stream = rig.stream().await;
+        stream
+            .send(ProviderEvent::TextDelta(answer.into()))
+            .unwrap();
+        stream
+            .send(ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            })
+            .unwrap();
+        rig.follower
+            .session_until_within(WAIT, |session| {
+                session.turns().iter().any(|turn| {
+                    turn.as_assistant().is_some_and(|turn| {
+                        turn.status() == TurnStatus::Finalized
+                            && turn.response_text().ends_with(answer)
+                    })
+                })
+            })
+            .await;
+    }
+    assert!(rig.streams.try_recv().is_err(), "main is idle");
+
+    rig.release.notify_one();
+
+    let _woken = rig.stream().await;
+    let session = rig
+        .follower
+        .session_until_within(WAIT, |session| numbers(session) == [0, 1])
+        .await;
+    assert_eq!(
+        session.usage().tokens.input,
+        2 * CountingProvider::INPUT,
+        "one call's usage from each Assignment"
     );
     rig.shut_down().await;
 }

@@ -2,46 +2,24 @@
 //! its own log holds the result, and a drain leaves a message deliverable.
 
 use super::*;
+use crate::agent::agent_loop::harness::CountingProvider;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::SharedReplies;
 use crate::agent::live_session::attach::ChildFeeds;
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
-use crate::agent::projection::PromptProjection;
 use crate::agent::protocol::{Command, Message};
 use crate::agent::subagents::{CoordinatorConfig, Delivery, SpawnRequest};
 use crate::agent::types::UserMessage;
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
 use crate::project::Project;
-use crate::provider::types::{ProviderEvent, StopReason};
 use crate::session_store::SessionStore;
 use crate::tool::{SharedAdmission, ToolRegistry};
 use std::num::NonZeroUsize;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(5);
-
-/// Answers every call with the same text and counts the calls.
-struct Answers(Arc<AtomicUsize>);
-
-impl crate::provider::trait_def::Provider for Answers {
-    async fn stream(
-        &self,
-        _: uuid::Uuid,
-        _: &PromptProjection,
-        _: &CallSettings,
-    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Box::pin(futures::stream::iter([
-            ProviderEvent::TextDelta("answer".into()),
-            ProviderEvent::Done {
-                stop_reason: StopReason::EndTurn,
-            },
-        ]))
-    }
-}
 
 struct Rig {
     store: SessionStore,
@@ -98,7 +76,7 @@ async fn rig() -> Rig {
                 config,
                 move |_| {
                     let calls = calls.clone();
-                    async move { Ok(Arc::new(Answers(calls))) }
+                    async move { Ok(Arc::new(CountingProvider(calls))) }
                 },
                 ChildFeeds::default(),
             )
@@ -188,7 +166,7 @@ async fn a_subagent_opens_no_assignment_before_its_result_is_flushed_to_mains_lo
     let (id, finished) = rig.run_one().await;
     let root = rig.live.session().id();
     let pause = rig.live.log_for_test().pause_writer_for_test();
-    forward_and_wake(&mut rig.role, finished, &mut rig.live, &LoopRules::None).unwrap();
+    forward_and_wake(&mut rig.role, finished, &mut rig.live, &LoopRules::None);
     rig.refresh().await;
     let held = Rig::message("MSG-LATER");
     // Let the task that would confirm run as far as it can before the message is sent.
@@ -229,7 +207,7 @@ async fn a_drain_while_main_still_flushes_a_result_does_not_release_its_subagent
     let mut rig = rig().await;
     let (id, finished) = rig.run_one().await;
     let pause = rig.live.log_for_test().pause_writer_for_test();
-    forward_and_wake(&mut rig.role, finished, &mut rig.live, &LoopRules::None).unwrap();
+    forward_and_wake(&mut rig.role, finished, &mut rig.live, &LoopRules::None);
     rig.refresh().await;
     // Let the task that confirms run as far as it can: it waits for the paused writer.
     for _ in 0..10 {

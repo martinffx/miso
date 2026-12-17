@@ -519,11 +519,11 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                     )
                     .await?;
             }
-            if matches!(role, LoopRole::Child(_))
+            if let LoopRole::Child(run) = &*role
                 && state.call.stage() != CallStage::Streaming
                 && state.work.is_idle()
                 && !live.session().has_active_assistant_turn()
-                && !state.work.start_latched()
+                && (run.failed() || !state.work.start_latched())
             {
                 break;
             }
@@ -602,7 +602,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             }
             child_event = role.next_child_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(role, event, live, env.rules.as_ref())?;
+                    forward_and_wake(role, event, live, env.rules.as_ref());
                 }
                 Next::Continue
             }

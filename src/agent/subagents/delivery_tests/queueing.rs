@@ -1,26 +1,9 @@
 //! What main's message becomes in a Subagent's Session: plain text, queued Ready in one commit,
 //! so nothing in it is read as a File Reference and no crash leaves it half queued.
 
+use super::restarting::stored_idle;
 use super::*;
 use crate::agent::todo::{TodoItem, TodoStatus};
-
-#[tokio::test]
-async fn a_steering_message_that_names_no_file_is_answered_as_plain_text() {
-    let (first, open) = says_after("first");
-    let mut rig = rig(4, vec![first, says("second")]);
-    let id = rig.spawn().await;
-    rig.call_started().await;
-    let text = "upgrade @types/node to @latest";
-
-    let delivery = rig.handle.deliver(id, message(text)).await;
-    open.send(()).unwrap();
-    let ended = rig.finished().await;
-
-    assert_eq!(delivery, Delivery::Steered);
-    assert_eq!(response(&ended), "second");
-    assert_eq!(rig.calls_made(), 2);
-    assert!(rig.prompt(1).contains(text), "{}", rig.prompt(1));
-}
 
 #[tokio::test]
 async fn held_messages_that_name_no_file_open_one_assignment_as_plain_text() {
@@ -87,54 +70,45 @@ async fn wherever_a_crash_cuts_the_log_no_message_is_left_half_queued() {
             None,
             "a Pending User Turn after {cut} bytes"
         );
+        // The next Assignment is never in the log without the message that opened it.
+        if session.delegation().unwrap().assignment_number() == 1 {
+            assert!(
+                session
+                    .turns()
+                    .iter()
+                    .filter_map(|turn| turn.as_user())
+                    .any(|turn| turn.text().contains("MSG-START")),
+                "Assignment 1 without its message after {cut} bytes"
+            );
+        }
     }
     assert!(replayed > 0, "some prefix replayed");
 }
 
-/// A Subagent that ended and was stored with one Todo of `status`, that this coordinator never held.
-fn stored_idle_with_todo(store: &SessionStore, parent: Uuid, status: TodoStatus) -> Uuid {
-    let mut session = Session::delegated(
-        CallSettings::default(),
-        DelegationMetadata::new(
-            parent,
-            "spawn-1".into(),
-            "general".into(),
-            None,
-            DelegatedAssignment {
-                provenance: AssignmentProvenance::DelegatingAssistant,
-                text: "inspect".into(),
-            },
-            "inspection".into(),
-        ),
-    );
-    crate::agent::types::apply_decider(&mut session, |s| {
-        s.replace_todos(vec![TodoItem {
-            content: "check".into(),
-            status,
-        }])
-    })
-    .unwrap();
-    crate::agent::types::apply_decider(&mut session, |s| {
-        s.settle_delegation(RunOutcome::Completed {
-            response: "stored answer".into(),
-        })
-    })
-    .unwrap();
-    crate::session_store::log::seed_log(store, &session);
-    session.id()
+/// Restarts a stored Subagent whose only Todo has `status`, and counts the Todos it ends with.
+async fn todos_left_after_a_new_assignment(status: TodoStatus) -> usize {
+    let mut rig = rig(4, vec![says("resumed")]);
+    let todo = TodoItem {
+        content: "check".into(),
+        status,
+    };
+    let parent = rig.owner.delegating_session_id;
+    let id = stored_idle(&rig.store, parent, "general", vec![todo]);
+    rig.handle.set_context(context());
+    let delivery = rig.handle.deliver(id, message("MSG-NEXT")).await;
+    assert_eq!(delivery, Delivery::Started);
+    rig.finished().await.todos().len()
 }
 
 #[tokio::test]
-async fn a_new_assignment_clears_a_finished_checklist_and_keeps_an_open_one() {
-    for (status, todos) in [(TodoStatus::Done, 0), (TodoStatus::InProgress, 1)] {
-        let mut rig = rig(4, vec![says("resumed")]);
-        let id = stored_idle_with_todo(&rig.store, rig.owner.delegating_session_id, status);
-        rig.handle.set_context(context());
+async fn a_new_assignment_clears_a_finished_checklist() {
+    assert_eq!(todos_left_after_a_new_assignment(TodoStatus::Done).await, 0);
+}
 
-        let delivery = rig.handle.deliver(id, message("MSG-NEXT")).await;
-        let ended = rig.finished().await;
-
-        assert_eq!(delivery, Delivery::Started);
-        assert_eq!(ended.todos().len(), todos, "{status:?}");
-    }
+#[tokio::test]
+async fn a_new_assignment_keeps_an_open_checklist() {
+    assert_eq!(
+        todos_left_after_a_new_assignment(TodoStatus::InProgress).await,
+        1
+    );
 }

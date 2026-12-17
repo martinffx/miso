@@ -289,7 +289,7 @@ _Avoid_: Persistent settings screen, Agent control.
 - Plain Down from an empty unlocked Composer views the first child in the Agent List. Up and Down then step between the children, and Up from the first child or Esc returns to the root. Composer History is root-only. `/agents` reaches finished children. Ctrl-C targets the Viewed Agent.
 - No Composer while viewing a child.
 - A Viewed Agent that is a child opens at its latest output and follows it. PgUp or Home holds the view; End, or scrolling down to the bottom, follows again. Switching to another child follows too.
-- A Subagent that finishes while not viewed leaves the rows; Native Scrollback gets one line with its outcome.
+- A Subagent that finishes while not viewed leaves the rows; Native Scrollback gets one line with the outcome of each finished Assignment.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
 - Prompts keep immutable Session ownership. A prompt replaces the Composer and has the keyboard while shown; the Composer keeps its draft and gets the keyboard back when the prompt goes. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. A key the prompt does not bind is dropped, never typed into the Composer.
 

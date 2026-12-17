@@ -252,7 +252,7 @@ fn max_agents_opens_an_editor_that_rejects_zero_then_saves() {
     rig.type_text("0");
     rig.tap(Key::Enter);
     let screen = rig.draw();
-    assert!(shows(&screen, "Enter a whole number from 1 to 64."));
+    assert!(shows(&screen, "Enter a whole number above 0."));
     assert_eq!(rig.sent(), vec![]);
 
     rig.tap(Key::Backspace);
@@ -287,15 +287,15 @@ fn a_number_field_applies_an_edit_rebound_in_the_keymap() {
 }
 
 #[test]
-fn a_number_above_the_most_agents_is_refused() {
-    let mut rig = rig(Some(state(|_| {})));
+fn the_default_agent_limit_is_accepted_unchanged() {
+    let limit = NonZeroUsize::new(128).unwrap();
+    let mut rig = rig(Some(state(|state| {
+        saved(state, |saved| saved.max_concurrent_agents = limit);
+    })));
     down(&mut rig, 1);
     rig.tap(Key::Enter);
-    rig.tap(Key::Backspace);
-    rig.type_text("65");
     rig.tap(Key::Enter);
-    assert!(shows(&rig.draw(), "from 1 to 64"));
-    assert_eq!(rig.sent(), vec![]);
+    assert_eq!(rig.sent(), vec![Setting::MaxConcurrentAgents(limit)]);
 }
 
 #[test]
