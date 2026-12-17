@@ -179,7 +179,7 @@ fn a_tool_call_loses_the_server_prefix_and_ends_the_call_at_message_stop() {
 
 #[test]
 fn a_tool_call_without_input_has_empty_object_arguments() {
-    let mut messages = parsed(&[
+    let messages = parsed(&[
         event(r#"{"type":"message_start","message":{}}"#),
         event(
             r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"mcp__miso__todo"}}"#,
@@ -187,7 +187,6 @@ fn a_tool_call_without_input_has_empty_object_arguments() {
         event(r#"{"type":"content_block_stop","index":0}"#),
         event(r#"{"type":"message_stop"}"#),
     ]);
-    messages.extend(lines(&[RESULT_OK]));
     let [call] = calls(messages).try_into().unwrap();
     assert_eq!(
         call,
