@@ -171,7 +171,7 @@ async fn credential_files_and_env_vars_are_hidden() {
 }
 
 #[tokio::test]
-async fn the_daemon_runtime_dir_is_hidden_and_other_sockets_work() {
+async fn unix_sockets_are_blocked_except_socketpair() {
     if !enabled() {
         return;
     }
@@ -191,11 +191,27 @@ async fn the_daemon_runtime_dir_is_hidden_and_other_sockets_work() {
         )
     };
 
-    let (code, _, err) = rig.run(&connect(&control)).await;
-    assert_eq!(code, 0, "the control socket is reachable: {err}");
+    assert_ne!(
+        rig.run(&connect(&control)).await.0,
+        0,
+        "a unix socket under /tmp is reachable"
+    );
     assert_ne!(rig.run(&connect(&daemon)).await.0, 0, "the daemon socket");
     let test = format!("test -S '{}'", daemon.display());
     assert_ne!(rig.run(&test).await.0, 0, "the daemon socket is visible");
+
+    let bound = rig.root.join("bound.sock");
+    let bind = format!(
+        "python3 -c \"import socket; s=socket.socket(socket.AF_UNIX); s.bind('{}')\"",
+        bound.display()
+    );
+    assert_ne!(rig.run(&bind).await.0, 0, "a unix socket was bound");
+    assert!(!bound.exists(), "the unix socket was created");
+
+    let pair = "python3 -c \"import socket; a,b=socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM); \
+        a.send(b'hi'); print(b.recv(2).decode())\"";
+    let (code, out, err) = rig.run(pair).await;
+    assert_eq!((code, out.trim()), (0, "hi"), "{err}");
 }
 
 #[cfg(target_os = "linux")]

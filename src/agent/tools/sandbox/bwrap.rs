@@ -79,6 +79,8 @@ pub(crate) fn argv(
         "--die-with-parent".as_ref(),
         "--chdir".as_ref(),
         policy.root().as_os_str(),
+        "--seccomp".as_ref(),
+        "3".as_ref(),
         "--".as_ref(),
         shell,
         "-c".as_ref(),
@@ -88,6 +90,7 @@ pub(crate) fn argv(
     Argv {
         program: program.into(),
         args,
+        seccomp: Some(super::seccomp::program()),
     }
 }
 

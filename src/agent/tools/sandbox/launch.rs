@@ -147,6 +147,9 @@ impl Run {
                     .args(argv.args)
                     .env_clear()
                     .envs(scrub_env(env).iter());
+                if let Some(seccomp) = &argv.seccomp {
+                    super::seccomp::attach(command.as_std_mut(), seccomp)?;
+                }
                 if let Some(tmpdir) = tmpdir {
                     // zsh makes here-document files under TMPPREFIX, not TMPDIR, so it needs
                     // the private dir too. (macOS's bash 3.2 always uses /tmp and cannot.)

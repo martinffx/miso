@@ -4,6 +4,7 @@ fn sh(script: &str) -> Argv {
     Argv {
         program: "/bin/sh".into(),
         args: vec!["-c".into(), script.into()],
+        seccomp: None,
     }
 }
 
@@ -18,6 +19,7 @@ fn a_missing_program_is_a_reason_not_a_panic() {
     let argv = Argv {
         program: "/nonexistent/bwrap".into(),
         args: vec![],
+        seccomp: None,
     };
     assert!(
         run_probe(&argv, PROBE_TIMEOUT)

@@ -60,12 +60,6 @@ fn lists_the_write_roots_and_files_from_the_client_env() {
             .contains(&home.join(".cargo/.package-cache"))
     );
     assert_eq!(policy.write_files().len(), 4);
-    assert!(policy.socket_roots().contains(&tmp));
-    assert!(
-        policy
-            .socket_roots()
-            .contains(&Path::new("/tmp").canonicalize().unwrap())
-    );
 }
 
 #[test]
@@ -174,9 +168,12 @@ fn a_tmpdir_equal_to_the_system_temp_dir_is_listed_once() {
     let policy = policy(&root, &env(&[("TMPDIR", Path::new("/tmp"))]), &root);
 
     let system_tmp = Path::new("/tmp").canonicalize().unwrap();
-    let count = |paths: &[PathBuf]| paths.iter().filter(|p| **p == system_tmp).count();
-    assert_eq!(count(policy.write_roots()), 1);
-    assert_eq!(count(policy.socket_roots()), 1);
+    let count = policy
+        .write_roots()
+        .iter()
+        .filter(|p| **p == system_tmp)
+        .count();
+    assert_eq!(count, 1);
 }
 
 #[cfg(target_os = "macos")]
@@ -395,7 +392,6 @@ fn an_untrusted_root_gets_a_read_only_policy_that_keeps_its_masks() {
     assert_eq!(untrusted.trust(), DirectoryTrust::Untrusted);
     assert!(untrusted.write_roots().is_empty());
     assert!(untrusted.write_files().is_empty());
-    assert!(untrusted.socket_roots().is_empty());
     assert_eq!(*untrusted.protected(), ProtectedPaths::default());
     assert_eq!(untrusted.root(), root);
     assert_eq!(untrusted.secrets(), trusted.secrets());

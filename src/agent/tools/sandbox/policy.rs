@@ -46,7 +46,6 @@ pub(crate) struct SandboxPolicy {
     trust: DirectoryTrust,
     write_roots: Vec<PathBuf>,
     write_files: Vec<PathBuf>,
-    socket_roots: Vec<PathBuf>,
     secrets: Vec<Secret>,
     runtime_dir: Option<PathBuf>,
     protected: ProtectedPaths,
@@ -57,9 +56,9 @@ impl SandboxPolicy {
     /// XDG_RUNTIME_DIR, Miso's auth file and the Daemon's runtime dir (its socket and lock,
     /// masked like a secret; the caller resolves it). Reads the filesystem to canonicalize and
     /// tag paths, and the Workspace Root's `.git` to find its Protected Paths; never the process
-    /// environment. An Untrusted root gets a read-only policy: no write roots, write files,
-    /// socket roots or Protected Paths (with nothing writable there is nothing to protect), but
-    /// the secrets and the runtime dir stay masked. Each backend adds a private temp dir per call
+    /// environment. An Untrusted root gets a read-only policy: no write roots, write files or
+    /// Protected Paths (with nothing writable there is nothing to protect), but the secrets and
+    /// the runtime dir stay masked. Each backend adds a private temp dir per call
     /// and drops the network (see `Run::command`).
     pub(crate) fn new(
         workspace_root: &Path,
@@ -91,10 +90,6 @@ impl SandboxPolicy {
                 .map(|path| canonical_lenient(&path)),
         );
 
-        let mut socket_roots = vec![system_tmp];
-        socket_roots.extend(tmpdir);
-        let socket_roots = prune_nested(socket_roots);
-
         let secrets = HOME_SECRETS
             .iter()
             .copied()
@@ -104,10 +99,10 @@ impl SandboxPolicy {
             .collect();
 
         let runtime_dir = env_path(env, "XDG_RUNTIME_DIR").and_then(|dir| dir.canonicalize().ok());
-        let (write_roots, write_files, socket_roots, protected) = match trust {
+        let (write_roots, write_files, protected) = match trust {
             DirectoryTrust::Trusted => {
                 let protected = ProtectedPaths::of(&root);
-                (write_roots, write_files, socket_roots, protected)
+                (write_roots, write_files, protected)
             }
             DirectoryTrust::Untrusted => Default::default(),
         };
@@ -117,7 +112,6 @@ impl SandboxPolicy {
             trust,
             write_roots,
             write_files,
-            socket_roots,
             secrets,
             runtime_dir,
             protected,
@@ -130,7 +124,6 @@ impl SandboxPolicy {
         root: &str,
         write_roots: &[&str],
         write_files: &[&str],
-        socket_roots: &[&str],
         secrets: &[(&str, SecretKind)],
         runtime_dir: Option<&str>,
     ) -> Self {
@@ -140,7 +133,6 @@ impl SandboxPolicy {
             trust: DirectoryTrust::Trusted,
             write_roots: paths(write_roots),
             write_files: paths(write_files),
-            socket_roots: paths(socket_roots),
             secrets: secrets
                 .iter()
                 .map(|(path, kind)| Secret {
@@ -192,11 +184,6 @@ impl SandboxPolicy {
     /// Single files a call may write.
     pub(crate) fn write_files(&self) -> &[PathBuf] {
         &self.write_files
-    }
-
-    /// Directories where a call may bind and connect unix sockets.
-    pub(crate) fn socket_roots(&self) -> &[PathBuf] {
-        &self.socket_roots
     }
 
     /// Existing credentials hidden from a call.

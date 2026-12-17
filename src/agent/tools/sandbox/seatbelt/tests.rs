@@ -1,12 +1,11 @@
 use super::*;
 use crate::agent::tools::sandbox::policy::{ProtectedPaths, SecretKind};
 
-fn policy(secrets: &[(&str, SecretKind)], socket_roots: &[&str]) -> SandboxPolicy {
+fn policy(secrets: &[(&str, SecretKind)]) -> SandboxPolicy {
     SandboxPolicy::for_test(
         "/work/repo",
         &["/work/repo", "/private/tmp"],
         &["/h/.cargo/.package-cache"],
-        socket_roots,
         secrets,
         None,
     )
@@ -24,13 +23,10 @@ fn profile(policy: &SandboxPolicy) -> String {
 
 #[test]
 fn builds_the_golden_profile() {
-    let policy = policy(
-        &[
-            ("/h/.ssh", SecretKind::Dir),
-            ("/h/.netrc", SecretKind::File),
-        ],
-        &["/private/tmp", "/private/var/t"],
-    );
+    let policy = policy(&[
+        ("/h/.ssh", SecretKind::Dir),
+        ("/h/.netrc", SecretKind::File),
+    ]);
 
     let expected = r#"(version 1)
 (deny default)
@@ -51,24 +47,15 @@ fn builds_the_golden_profile() {
 (deny file-write-unlink (require-all (literal "/h") (vnode-type DIRECTORY)))
 (allow network-bind network-inbound (local ip "localhost:*"))
 (allow network-outbound (remote ip "localhost:*"))
-(allow network-bind (local unix-socket (subpath "/private/tmp")))
-(allow network-bind (local unix-socket (subpath "/private/var/t")))
-(allow network-outbound (remote unix-socket (subpath "/private/tmp")))
-(allow network-outbound (remote unix-socket (subpath "/private/var/t")))
 (deny file-read* file-write*
   (subpath "/h/.ssh") (literal "/h/.netrc"))
-(deny network-bind (local unix-socket (subpath "/h/.ssh")))
-(deny network-bind (local unix-socket (literal "/h/.netrc")))
-(deny network-outbound (remote unix-socket (subpath "/h/.ssh")))
-(deny network-outbound (remote unix-socket (literal "/h/.netrc")))
-(deny network-outbound (remote unix-socket (regex #"^/private/tmp/com\.apple\.launchd\.")))
 "#;
     assert_eq!(profile(&policy), expected);
 }
 
 #[test]
 fn the_argv_runs_the_shell_under_sandbox_exec() {
-    let policy = policy(&[], &[]);
+    let policy = policy(&[]);
 
     let argv = argv(&policy, None, "/bin/zsh".as_ref(), "echo hi".as_ref()).unwrap();
 
@@ -79,24 +66,21 @@ fn the_argv_runs_the_shell_under_sandbox_exec() {
 }
 
 #[test]
-fn secret_denies_follow_every_allow_and_the_launchd_deny_is_last() {
-    let policy = policy(&[("/h/.ssh", SecretKind::Dir)], &["/private/tmp"]);
+fn secret_denies_follow_every_allow_and_no_unix_socket_rules_exist() {
+    let policy = policy(&[("/h/.ssh", SecretKind::Dir)]);
 
     let profile = profile(&policy);
 
     let secret_deny = profile.find("(deny file-read* file-write*").unwrap();
     let last_allow = profile.rfind("(allow ").unwrap();
     assert!(last_allow < secret_deny);
-    let launchd = profile
-        .find("(deny network-outbound (remote unix-socket")
-        .unwrap();
-    assert!(secret_deny < launchd);
-    assert!(profile.trim_end().ends_with(r#"launchd\.")))"#));
+    assert!(profile.trim_end().ends_with(r#"(subpath "/h/.ssh"))"#));
+    assert!(!profile.contains("unix-socket"));
 }
 
 #[test]
 fn the_protected_deny_follows_the_write_allow_and_precedes_the_secret_deny() {
-    let profile = profile(&policy(&[("/h/.ssh", SecretKind::Dir)], &[]));
+    let profile = profile(&policy(&[("/h/.ssh", SecretKind::Dir)]));
 
     let write_allow = profile.find("(allow file-write*").unwrap();
     let protected = profile.find("(deny file-write*\n").unwrap();
@@ -106,10 +90,9 @@ fn the_protected_deny_follows_the_write_allow_and_precedes_the_secret_deny() {
 
 #[test]
 fn a_protected_root_is_regex_escaped_and_string_escaped() {
-    let policy =
-        SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None).with_protected_for_test(
-            ProtectedPaths::for_test(&["/Users/a.b/c+d (x)/[r]/.git", r#"/q"uo\te/.git"#], &[]),
-        );
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], None).with_protected_for_test(
+        ProtectedPaths::for_test(&["/Users/a.b/c+d (x)/[r]/.git", r#"/q"uo\te/.git"#], &[]),
+    );
 
     let profile = profile(&policy);
 
@@ -122,7 +105,6 @@ fn the_root_and_each_protected_and_secret_ancestor_are_denied_an_unlink_once() {
     let policy = SandboxPolicy::for_test(
         "/a/b/r",
         &["/a"],
-        &[],
         &[],
         &[
             ("/a/d/.config/gh", SecretKind::Dir),
@@ -161,14 +143,7 @@ fn the_root_and_each_protected_and_secret_ancestor_are_denied_an_unlink_once() {
 
 #[test]
 fn the_protected_deny_is_omitted_without_protected_paths_but_the_anchors_remain() {
-    let policy = SandboxPolicy::for_test(
-        "/r",
-        &["/r"],
-        &[],
-        &[],
-        &[("/h/.ssh", SecretKind::Dir)],
-        None,
-    );
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[("/h/.ssh", SecretKind::Dir)], None);
 
     let profile = profile(&policy);
 
@@ -183,7 +158,7 @@ fn the_protected_deny_is_omitted_without_protected_paths_but_the_anchors_remain(
 
 #[test]
 fn a_missing_git_dir_is_denied_creation_like_a_missing_miso_dir() {
-    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None)
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], None)
         .with_protected_for_test(ProtectedPaths::for_test(&[], &["/r/.git", "/r/.miso"]));
 
     let profile = profile(&policy);
@@ -196,18 +171,18 @@ fn a_missing_git_dir_is_denied_creation_like_a_missing_miso_dir() {
 
 #[test]
 fn the_secret_deny_is_omitted_without_secrets() {
-    let profile = profile(&policy(&[], &[]));
+    let profile = profile(&policy(&[]));
 
     assert!(!profile.contains("(deny file-read*"));
-    assert!(profile.contains("launchd"));
+    assert!(!profile.contains("unix-socket"));
 }
 
 #[test]
 fn dir_secrets_use_subpath_and_file_secrets_use_literal() {
-    let profile = profile(&policy(
-        &[("/h/d", SecretKind::Dir), ("/h/f", SecretKind::File)],
-        &[],
-    ));
+    let profile = profile(&policy(&[
+        ("/h/d", SecretKind::Dir),
+        ("/h/f", SecretKind::File),
+    ]));
 
     assert!(profile.contains(r#"(subpath "/h/d")"#));
     assert!(profile.contains(r#"(literal "/h/f")"#));
@@ -218,7 +193,6 @@ fn quotes_backslashes_and_spaces_are_escaped() {
     let policy = SandboxPolicy::for_test(
         "/r",
         &[r#"/r/a "b" \c"#, "/Users/u/Library/Application Support/x"],
-        &[],
         &[],
         &[],
         None,
@@ -232,27 +206,21 @@ fn quotes_backslashes_and_spaces_are_escaped() {
 
 #[test]
 fn newlines_are_escaped() {
-    let policy = SandboxPolicy::for_test("/r", &["/r/a\nb"], &[], &[], &[], None);
+    let policy = SandboxPolicy::for_test("/r", &["/r/a\nb"], &[], &[], None);
 
     assert!(profile(&policy).contains(r#"(subpath "/r/a\nb")"#));
 }
 
 #[test]
-fn each_socket_root_gets_its_own_unix_socket_filter() {
-    let profile = profile(&policy(&[], &["/a", "/b"]));
+fn the_profile_allows_no_unix_sockets() {
+    let profile = profile(&policy(&[("/h/.ssh", SecretKind::Dir)]));
 
-    for direction in ["local", "remote"] {
-        for root in ["/a", "/b"] {
-            assert!(profile.contains(&format!(r#"({direction} unix-socket (subpath "{root}"))"#)));
-        }
-    }
-    assert!(!profile.contains(r#"(subpath "/a") (subpath "/b")"#));
-    assert_eq!(profile.matches("unix-socket (subpath").count(), 4);
+    assert!(!profile.contains("unix-socket"));
 }
 
 #[test]
 fn network_rules_name_local_ip_only_for_bind_and_inbound() {
-    let profile = profile(&policy(&[("/h/.ssh", SecretKind::Dir)], &["/a"]));
+    let profile = profile(&policy(&[("/h/.ssh", SecretKind::Dir)]));
 
     for line in profile.lines().filter(|line| line.contains("local ip")) {
         assert_eq!(
@@ -268,7 +236,7 @@ fn network_rules_name_local_ip_only_for_bind_and_inbound() {
 fn a_non_utf8_path_is_a_typed_error() {
     use std::os::unix::ffi::OsStrExt;
     let bad = PathBuf::from(OsStr::from_bytes(b"/r/\xff"));
-    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None);
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], None);
     let policy = policy.with_write_root_for_test(bad.clone());
 
     assert_eq!(
@@ -281,7 +249,6 @@ fn a_non_utf8_path_is_a_typed_error() {
 fn an_untrusted_profile_has_no_write_rules_no_network_but_the_fixed_devices_and_the_secret_masks() {
     let policy = SandboxPolicy::for_test(
         "/work/repo",
-        &[],
         &[],
         &[],
         &[("/h/.ssh", SecretKind::Dir)],
@@ -304,17 +271,13 @@ fn an_untrusted_profile_has_no_write_rules_no_network_but_the_fixed_devices_and_
 (deny file-write-unlink (require-all (literal "/h") (vnode-type DIRECTORY)))
 (deny file-read* file-write*
   (subpath "/h/.ssh"))
-(deny network-bind (local unix-socket (subpath "/h/.ssh")))
-(deny network-outbound (remote unix-socket (subpath "/h/.ssh")))
-(deny network-outbound (remote unix-socket (regex #"^/private/tmp/com\.apple\.launchd\.")))
 "#;
     assert_eq!(profile(&policy), expected);
 }
 
 #[test]
 fn an_untrusted_profile_allows_writes_only_in_the_scratch_dir_and_never_localhost() {
-    let policy =
-        SandboxPolicy::for_test("/work/repo", &[], &[], &[], &[], None).untrusted_for_test();
+    let policy = SandboxPolicy::for_test("/work/repo", &[], &[], &[], None).untrusted_for_test();
 
     let argv = argv(
         &policy,
@@ -332,7 +295,7 @@ fn an_untrusted_profile_allows_writes_only_in_the_scratch_dir_and_never_localhos
 
 #[test]
 fn a_trusted_profile_keeps_the_localhost_rules() {
-    let profile = profile(&policy(&[], &[]));
+    let profile = profile(&policy(&[]));
 
     assert!(profile.contains(r#"(allow network-outbound (remote ip "localhost:*"))"#));
 }

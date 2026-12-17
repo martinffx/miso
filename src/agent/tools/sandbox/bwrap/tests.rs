@@ -20,7 +20,6 @@ fn builds_the_golden_argv() {
         "/work/repo",
         &["/work/repo", "/tmp"],
         &["/home/u/.cargo/.package-cache"],
-        &["/tmp"],
         &[
             ("/home/u/.ssh", SecretKind::Dir),
             ("/home/u/.netrc", SecretKind::File),
@@ -85,11 +84,17 @@ fn builds_the_golden_argv() {
             "--die-with-parent",
             "--chdir",
             "/work/repo",
+            "--seccomp",
+            "3",
             "--",
             "/bin/zsh",
             "-c",
             "echo hi",
         ]
+    );
+    assert_eq!(
+        argv.seccomp,
+        Some(crate::agent::tools::sandbox::seccomp::program())
     );
 }
 
@@ -98,7 +103,6 @@ fn a_file_secret_is_bound_over_with_dev_null_and_a_dir_secret_gets_a_tmpfs() {
     let policy = SandboxPolicy::for_test(
         "/r",
         &["/r"],
-        &[],
         &[],
         &[("/h/dir", SecretKind::Dir), ("/h/file", SecretKind::File)],
         None,
@@ -123,7 +127,6 @@ fn masks_come_after_every_bind() {
         "/r",
         &["/r", "/tmp"],
         &["/h/.cargo/.lock"],
-        &[],
         &[("/h/.ssh", SecretKind::Dir)],
         Some("/run/user/1"),
     );
@@ -148,7 +151,6 @@ fn protected_paths_are_bound_read_only_after_every_bind_and_before_every_mask() 
         "/r",
         &["/r", "/tmp"],
         &["/h/.cargo/.lock"],
-        &[],
         &[("/h/.ssh", SecretKind::Dir)],
         Some("/run/user/1"),
     )
@@ -173,7 +175,7 @@ fn protected_paths_are_bound_read_only_after_every_bind_and_before_every_mask() 
 fn the_root_and_its_ancestors_under_a_write_root_are_self_bound_before_the_read_only_binds() {
     // The root sits under /tmp, so it is not a write root of its own; /main is outside every
     // write root, and /tmp itself is already a mount.
-    let policy = SandboxPolicy::for_test("/tmp/h/ws/repo", &["/tmp"], &[], &[], &[], None)
+    let policy = SandboxPolicy::for_test("/tmp/h/ws/repo", &["/tmp"], &[], &[], None)
         .with_protected_for_test(ProtectedPaths::for_test(
             &["/tmp/h/ws/repo/.git", "/main/.git"],
             &["/tmp/h/ws/repo/.miso"],
@@ -206,7 +208,7 @@ fn the_root_and_its_ancestors_under_a_write_root_are_self_bound_before_the_read_
 
 #[test]
 fn a_missing_git_dir_gets_an_empty_read_only_directory() {
-    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None)
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], None)
         .with_protected_for_test(ProtectedPaths::for_test(&[], &["/r/.git", "/r/.miso"]));
 
     let args = strings(&argv(
@@ -232,7 +234,7 @@ fn a_missing_git_dir_gets_an_empty_read_only_directory() {
 
 #[test]
 fn the_command_is_one_argument_after_the_separator() {
-    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None);
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], None);
 
     let argv = argv(
         &policy,
@@ -253,7 +255,7 @@ fn the_command_is_one_argument_after_the_separator() {
 fn a_non_utf8_shell_path_passes_through() {
     use std::os::unix::ffi::OsStrExt;
     let raw = OsStr::from_bytes(b"/r/\xff");
-    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None);
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], None);
 
     let argv = argv(
         &policy,
@@ -270,7 +272,6 @@ fn a_non_utf8_shell_path_passes_through() {
 fn an_untrusted_policy_has_no_binds_but_a_private_temp_dir_bind_and_keeps_the_masks() {
     let policy = SandboxPolicy::for_test(
         "/work/repo",
-        &[],
         &[],
         &[],
         &[("/home/u/.ssh", SecretKind::Dir)],
@@ -309,17 +310,20 @@ fn an_untrusted_policy_has_no_binds_but_a_private_temp_dir_bind_and_keeps_the_ma
             "--die-with-parent",
             "--chdir",
             "/work/repo",
+            "--seccomp",
+            "3",
             "--",
             "/bin/zsh",
             "-c",
             "true",
         ]
     );
+    assert!(argv.seccomp.is_some());
 }
 
 #[test]
 fn a_call_without_a_scratch_dir_binds_nothing_but_the_policys_roots() {
-    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], &[], None);
+    let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], None);
 
     let args = strings(&argv(
         &policy,
