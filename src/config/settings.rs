@@ -2,8 +2,9 @@
 //! environment overrides) and the Env Locks that record which overrides are in force.
 
 use super::{
-    AgentsConfig, DirectoryTrust, ModelId, Projects, ProviderKind, SandboxMode, ToolLimits,
-    TrustKey, default_log_level, default_mode, effective_log_filter, resolve_model,
+    AgentsConfig, DirectoryTrust, ModelId, ProjectServerDecision, ProjectServerDecisions, Projects,
+    ProviderKind, SandboxMode, ToolLimits, TrustKey, default_log_level, default_mode,
+    effective_log_filter, resolve_model,
 };
 use crate::agent::types::Effort;
 use crate::identity::Same;
@@ -150,6 +151,9 @@ pub enum Setting {
     SandboxMode(SandboxMode),
     /// `[projects."<root>"] trust`: the Directory Trust decision for one Workspace Root.
     ProjectTrust(TrustKey, DirectoryTrust),
+    /// `[projects."<root>"] mcp_json`: the Project Server Decision for one Workspace Root. It
+    /// shares `SettingKey::ProjectTrust`, as both write the root's `[projects]` entry.
+    ProjectServers(TrustKey, ProjectServerDecision),
 }
 
 impl Setting {
@@ -168,7 +172,7 @@ impl Setting {
             Self::DecisionModel(_) => SettingKey::DecisionModel,
             Self::AutoApproval(_) => SettingKey::AutoApproval,
             Self::SandboxMode(_) => SettingKey::SandboxMode,
-            Self::ProjectTrust(..) => SettingKey::ProjectTrust,
+            Self::ProjectTrust(..) | Self::ProjectServers(..) => SettingKey::ProjectTrust,
         }
     }
 }
@@ -194,6 +198,9 @@ pub struct SavedDefaults {
     /// The Directory Trust decisions; absent in an older Daemon's state.
     #[serde(default)]
     pub projects: Projects,
+    /// The Project Server Decisions; absent in an older Daemon's state.
+    #[serde(default)]
+    pub project_servers: ProjectServerDecisions,
 }
 
 impl SavedDefaults {
@@ -263,6 +270,7 @@ impl SavedDefaults {
             auto_approval,
             sandbox_mode,
             projects: super::trust::projects_from_file(table),
+            project_servers: super::project_servers::decisions_from_file(table),
         }
     }
 }
@@ -362,6 +370,7 @@ impl ConfigState {
             auto_approval: false,
             sandbox_mode: SandboxMode::default(),
             projects: Projects::new(),
+            project_servers: ProjectServerDecisions::new(),
         };
         Self::new(saved, env_locks, path)
     }
@@ -502,6 +511,13 @@ mod wire_tests {
             Setting::ProjectTrust(
                 TrustKey::new(Path::new("/work/app")).unwrap(),
                 DirectoryTrust::Trusted,
+            ),
+            Setting::ProjectServers(
+                TrustKey::new(Path::new("/work/app")).unwrap(),
+                super::super::ProjectServerDecision {
+                    answer: super::super::ServerAnswer::Approved,
+                    hash: super::super::FileHash::of(b"{}"),
+                },
             ),
         ] {
             round_trip(setting);
