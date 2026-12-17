@@ -50,3 +50,53 @@ mod permissions;
 mod sandbox;
 mod startup;
 mod trust;
+
+#[test]
+fn claude_agent_model_ids_round_trip_for_each_alias() {
+    let aliases = ["opus", "sonnet", "haiku", "fable"];
+    for alias in aliases {
+        let raw = format!("claude-agent/{alias}");
+        let id: ModelId = raw.parse().unwrap();
+        assert_eq!(id.provider(), ProviderKind::ClaudeAgent);
+        assert_eq!(id.model(), alias);
+        assert_eq!(id.to_string(), raw);
+    }
+    let catalog = models_for_provider("claude-agent");
+    assert_eq!(
+        catalog.iter().map(ModelId::model).collect::<Vec<_>>(),
+        aliases
+    );
+    assert!(ProviderKind::ALL.contains(&ProviderKind::ClaudeAgent));
+}
+
+#[test]
+fn the_default_model_is_not_claude_agent() {
+    assert_eq!(
+        Config::default().model.to_string(),
+        "openrouter/deepseek/deepseek-v4.1-flash-1017"
+    );
+}
+
+#[test]
+fn claude_code_prompt_defaults_to_true_and_can_be_turned_off() {
+    assert!(Config::default().claude_code_prompt);
+    assert!(load_with_env("", &[]).unwrap().claude_code_prompt);
+    let off = load_with_env("claude_code_prompt = false", &[]).unwrap();
+    assert!(!off.claude_code_prompt);
+    assert!(load_with_env("claude_code_prompt = \"no\"", &[]).is_err());
+}
+
+#[test]
+fn saving_another_setting_keeps_claude_code_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "claude_code_prompt = false\n").unwrap();
+    save(&path, &Setting::Theme("dracula".into())).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("claude_code_prompt = false"), "{text}");
+    assert!(
+        !Config::load_from_env(&path, |_| None)
+            .unwrap()
+            .claude_code_prompt
+    );
+}

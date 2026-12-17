@@ -277,6 +277,41 @@ async fn set_auto_approval_true_refused_without_decision_model_or_credentials_an
 }
 
 #[tokio::test]
+async fn auto_approval_turns_on_for_claude_agent_when_claude_is_not_found() {
+    let decision_provider = Arc::new(ScriptedCallProvider::scripted(vec![]));
+    let mut fx = AutoFixture::start(
+        FixtureOptions {
+            initial_auto: false,
+            saved_auto: true,
+            decision_model: Some(model_id("claude-agent/opus")),
+            has_credentials: false,
+            ..FixtureOptions::default()
+        },
+        decision_provider,
+        vec![],
+    );
+    fx.session_until(|s| !s.live().mode().is_empty()).await;
+
+    let reply = fx.request(Action::SetAutoApproval(true));
+    assert!(matches!(
+        within("enable auto approval reply", reply).await.unwrap(),
+        Reply::Accepted { .. }
+    ));
+    fx.session_until(|s| s.auto_approval()).await;
+    assert!(fx.auto_handle.is_enabled());
+
+    // A new Session turns it on too, from the Saved Default, with no error.
+    let reply = fx.request(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "/clear".into(),
+    });
+    within("clear reply", reply).await.unwrap();
+    let cleared = fx.session_until(|s| s.auto_approval()).await;
+    assert!(cleared.live().error().is_none());
+    fx.shutdown().await;
+}
+
+#[tokio::test]
 async fn set_auto_approval_sent_to_delegated_session_is_refused_as_child_not_waiting() {
     let (tx, _requests) = mpsc::unbounded_channel();
     let mut child = LoopHarness::child(

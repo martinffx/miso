@@ -767,3 +767,77 @@ fn persisted_record_debug_redacts_secrets() {
     );
     assert!(key.contains("ApiKey") && !key.contains("sk-secret"));
 }
+
+/// A `PATH` holding an executable `claude`, or an empty one.
+fn path_with_claude(installed: bool) -> (tempfile::TempDir, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    if installed {
+        let claude = dir.path().join("claude");
+        fs::write(&claude, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = dir.path().display().to_string();
+    (dir, path)
+}
+
+#[test]
+fn claude_agent_status_follows_the_injected_path() {
+    let status = |path: &str| {
+        let path = path.to_owned();
+        credential_status(
+            ProviderKind::ClaudeAgent,
+            &AuthStore::default(),
+            move |key| (key == "PATH").then(|| path.clone()),
+        )
+    };
+    let (_found, with_claude) = path_with_claude(true);
+    let (_empty, without) = path_with_claude(false);
+
+    assert_eq!(status(&with_claude), CredentialStatus::Available);
+    assert_eq!(
+        status(&without),
+        CredentialStatus::Missing {
+            hint: "`claude` not found on the Daemon's PATH; install Claude Code".into()
+        }
+    );
+    let unset = credential_status(ProviderKind::ClaudeAgent, &AuthStore::default(), |_| None);
+    assert!(matches!(unset, CredentialStatus::Missing { .. }));
+}
+
+#[test]
+fn claude_agent_resolves_without_claude_or_a_stored_credential() {
+    let resolved =
+        resolve_credentials_for_kind(ProviderKind::ClaudeAgent, &AuthStore::default(), |_| None);
+    assert_eq!(resolved.unwrap(), ResolvedAuth::ClaudeCode);
+}
+
+#[test]
+fn only_a_missing_credential_blocks_a_provider() {
+    let available = CredentialStatus::Available;
+    let missing = CredentialStatus::Missing {
+        hint: "no key".into(),
+    };
+    for kind in [ProviderKind::OpenAi, ProviderKind::OpenRouter] {
+        assert_eq!(available.readiness(kind), Readiness::Ready);
+        assert_eq!(missing.readiness(kind), Readiness::Blocked("no key"));
+    }
+    assert_eq!(
+        available.readiness(ProviderKind::ClaudeAgent),
+        Readiness::Unchecked("Claude Code found")
+    );
+    assert_eq!(
+        missing.readiness(ProviderKind::ClaudeAgent),
+        Readiness::Unchecked("no key")
+    );
+}
+
+#[test]
+fn logging_out_of_claude_agent_names_claude_and_leaves_the_auth_store_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let err = remove_auth_records(&path, ProviderKind::ClaudeAgent).unwrap_err();
+
+    assert!(err.to_string().contains("claude auth logout"), "{err}");
+    assert!(!path.exists());
+}

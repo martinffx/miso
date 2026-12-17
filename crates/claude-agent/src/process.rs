@@ -156,7 +156,7 @@ impl ClaudeProcess {
     }
 
     fn spawn(options: &StartOptions) -> Result<Self, Error> {
-        let program = resolve(&options.executable, &options.env)
+        let program = find_executable(&options.executable, &options.env)
             .ok_or_else(|| Error::ExecutableNotFound(options.executable.clone()))?;
         let mut command = Command::new(program);
         command
@@ -335,7 +335,7 @@ fn arguments(options: &StartOptions) -> Vec<String> {
 
 /// A path must itself be executable; a name is looked up on the PATH in `env`, never the parent's. Only absolute entries
 /// count: an empty or relative one would resolve against the parent's directory.
-fn resolve(executable: &str, env: &[(OsString, OsString)]) -> Option<PathBuf> {
+pub fn find_executable(executable: &str, env: &[(OsString, OsString)]) -> Option<PathBuf> {
     if executable.contains('/') {
         return Some(PathBuf::from(executable)).filter(|path| is_executable(path));
     }

@@ -46,6 +46,14 @@ pub struct ClaudeAgentProvider {
     slots: Mutex<HashMap<Uuid, Arc<Slot>>>,
 }
 
+impl std::fmt::Debug for ClaudeAgentProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaudeAgentProvider")
+            .field("claude_code_prompt", &self.claude_code_prompt)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A running process, how it was started and what it has seen.
 struct Live {
     process: ClaudeProcess,

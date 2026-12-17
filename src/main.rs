@@ -506,6 +506,27 @@ mod tests {
         assert_eq!(settings.reasoning_effort, Some(Effort::High));
     }
 
+    #[tokio::test]
+    async fn startup_succeeds_on_claude_agent_without_claude() {
+        let config = Config {
+            model: "claude-agent/opus".parse().unwrap(),
+            ..Config::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+
+        let (provider, settings) =
+            resolve_startup_state(&config, &path, &AuthStore::default(), None)
+                .await
+                .unwrap();
+
+        assert!(matches!(
+            provider,
+            miso::provider::factory::ActiveProvider::ClaudeAgent(_)
+        ));
+        assert_eq!(settings.model, "claude-agent/opus".parse().unwrap());
+    }
+
     /// The default config started on OpenAI, whose credentials these tests resolve.
     fn openai_config() -> Config {
         Config {

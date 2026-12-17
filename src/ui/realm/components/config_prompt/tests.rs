@@ -631,6 +631,39 @@ fn a_reopened_prompt_measures_its_fresh_panel_before_any_draw() {
 }
 
 #[test]
+fn config_shows_the_claude_hint_without_claiming_signed_in() {
+    for (status, shown) in [
+        (CredentialStatus::Available, "Claude Code found"),
+        (
+            CredentialStatus::Missing {
+                hint: "install Claude Code".into(),
+            },
+            "install Claude Code",
+        ),
+    ] {
+        let mut rig = rig(Some(state(|_| {})));
+        let mut entries = providers();
+        entries.push(ProviderStatus {
+            kind: ProviderKind::ClaudeAgent,
+            status,
+            current: false,
+        });
+        rig.ui.borrow_mut().dispatch(UiAction::OpenConfig(entries));
+        go_to(&mut rig, 1);
+        rig.tap(Key::Enter);
+        let screen = rig.draw();
+        let at = screen
+            .iter()
+            .position(|line| line.contains("claude-agent"))
+            .unwrap_or_else(|| panic!("{}", screen.join("\n")));
+        // The note is the row's description, on the line below.
+        let note = &screen[at + 1];
+        assert!(note.contains(shown), "{}", screen.join("\n"));
+        assert!(!note.contains("signed in"), "{note}");
+    }
+}
+
+#[test]
 fn new_providers_replace_the_status_shown() {
     let mut rig = rig(Some(state(|_| {})));
     rig.ui

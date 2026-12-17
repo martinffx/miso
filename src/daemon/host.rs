@@ -95,7 +95,8 @@ impl Host {
                 &config.model.provider().to_string(),
                 provider,
                 auth_path.clone(),
-            ),
+            )
+            .with_claude_code_prompt(config.claude_code_prompt),
             prompt_modes,
             auth_path,
             config_owner: ConfigOwner::new(config_state),

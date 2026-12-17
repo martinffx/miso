@@ -606,6 +606,45 @@ fn a_provider_without_a_credential_says_why_and_ends_the_chain() {
 }
 
 #[test]
+fn claude_agent_without_claude_shows_the_hint_and_still_opens_its_models() {
+    for (status, shown) in [
+        (CredentialStatus::Available, "Claude Code found"),
+        (
+            CredentialStatus::Missing {
+                hint: "install Claude Code".to_string(),
+            },
+            "install Claude Code",
+        ),
+    ] {
+        let mut fixture = fixture();
+        let mut entries = providers(CredentialStatus::Available);
+        entries.push(ProviderStatus {
+            kind: ProviderKind::ClaudeAgent,
+            status,
+            current: false,
+        });
+        fixture.asks_for_providers(entries);
+        assert!(fixture.drawn().contains(shown), "{shown}");
+
+        fixture.presses(Key::Down);
+        fixture.presses(Key::Down);
+        fixture.presses(Key::Enter);
+
+        assert!(fixture.is_open(), "{shown}");
+        assert!(fixture.drawn().contains("opus"), "{shown}");
+        assert_ne!(
+            fixture.turn_summary(),
+            TurnSummary::Error("claude-agent has no credential: install Claude Code".to_string())
+        );
+        fixture.presses(Key::Enter);
+        assert_eq!(
+            fixture.sent_commands(),
+            ["claude-agent/opus".parse().map(Action::SetModel).unwrap()]
+        );
+    }
+}
+
+#[test]
 fn only_the_current_providers_catalog_marks_a_current_model() {
     let marked = |down: bool| {
         let mut fixture = fixture();

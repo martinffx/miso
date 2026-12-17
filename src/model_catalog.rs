@@ -83,6 +83,8 @@ impl Catalog {
         let models = match model.provider() {
             ProviderKind::OpenAi => &self.openai,
             ProviderKind::OpenRouter => &self.openrouter,
+            // A plan, not a per-token price, and Claude Code owns the window.
+            ProviderKind::ClaudeAgent => return None,
         };
         models.get(model.model()).copied()
     }
@@ -164,3 +166,17 @@ impl ModelCatalog {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod claude_agent_tests {
+    use super::*;
+
+    #[test]
+    fn claude_agent_models_have_no_price_or_window_even_when_the_document_names_them() {
+        let doc = br#"{"openai":{"models":{"opus":{"cost":{"input":1,"output":2},"limit":{"context":9}}}},
+            "claude-agent":{"models":{"opus":{"cost":{"input":1,"output":2},"limit":{"context":9}}}}}"#;
+        let catalog = ModelCatalog::loaded(Catalog::parse(doc).unwrap());
+        assert!(catalog.lookup(&"openai/opus".parse().unwrap()).is_some());
+        assert_eq!(catalog.lookup(&"claude-agent/opus".parse().unwrap()), None);
+    }
+}

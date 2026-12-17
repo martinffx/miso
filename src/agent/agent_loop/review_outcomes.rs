@@ -23,7 +23,7 @@ use crate::agent::types::event::{Rejection, SessionDraft};
 use crate::agent::types::{
     Approver, GateReview, ItemId, ReviewReason, Session, ToolItem, ToolItemStatus,
 };
-use crate::auth::{CredentialStatus, credential_status};
+use crate::auth::{CredentialStatus, Readiness, credential_status};
 use crate::config::{ConfigState, ModelId, ProviderKind, SavedDefaults};
 use crate::identity::Same;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
@@ -53,14 +53,15 @@ fn resolve_initial_auto_approval(
             )),
         );
     };
-    match credential_status(model.provider()) {
-        CredentialStatus::Available => (true, None),
-        CredentialStatus::Missing { hint } => (
+    let status = credential_status(model.provider());
+    match status.readiness(model.provider()) {
+        Readiness::Blocked(hint) => (
             false,
             Some(AgentError::Config(format!(
                 "auto_approval disabled: {hint}"
             ))),
         ),
+        Readiness::Ready | Readiness::Unchecked(_) => (true, None),
     }
 }
 
@@ -350,8 +351,9 @@ pub(super) fn set_auto_approval<P>(
             ));
             return;
         };
-        if let CredentialStatus::Missing { hint } = auto.credential_status(model.provider()) {
-            live.record_rejection(Rejection::AutoApprovalUnavailable(hint));
+        let status = auto.credential_status(model.provider());
+        if let Readiness::Blocked(hint) = status.readiness(model.provider()) {
+            live.record_rejection(Rejection::AutoApprovalUnavailable(hint.to_owned()));
             return;
         }
     }

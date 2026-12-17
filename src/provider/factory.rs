@@ -1,6 +1,7 @@
 use crate::agent::projection::PromptProjection;
 use crate::auth::ResolvedAuth;
 use crate::config::{Config, ProviderKind};
+use crate::provider::claude_agent::ClaudeAgentProvider;
 use crate::provider::openai::OpenAiProvider;
 use crate::provider::openrouter::OpenRouterProvider;
 use crate::provider::trait_def::Provider;
@@ -19,6 +20,7 @@ use uuid::Uuid;
 pub enum ActiveProvider {
     OpenAi(OpenAiProvider),
     OpenRouter(OpenRouterProvider),
+    ClaudeAgent(ClaudeAgentProvider),
 }
 
 /// Providers resolve in well under this even for a full network OAuth refresh
@@ -37,6 +39,8 @@ type ProviderCell = Arc<OnceCell<Arc<ActiveProvider>>>;
 pub struct ProviderPool {
     providers: Arc<Mutex<HashMap<String, ProviderCell>>>,
     auth_path: PathBuf,
+    /// The `claude_code_prompt` setting, for the `claude-agent` provider the pool builds.
+    claude_code_prompt: bool,
 }
 
 impl ProviderPool {
@@ -50,6 +54,14 @@ impl ProviderPool {
                 Arc::new(cell),
             )]))),
             auth_path,
+            claude_code_prompt: Config::default().claude_code_prompt,
+        }
+    }
+
+    pub fn with_claude_code_prompt(self, claude_code_prompt: bool) -> Self {
+        Self {
+            claude_code_prompt,
+            ..self
         }
     }
 
@@ -61,6 +73,7 @@ impl ProviderPool {
             // Only the provider matters in this pairing; the model is a placeholder.
             let config = Config {
                 model: crate::config::ModelId::from_legacy(kind, Config::default().model.model()),
+                claude_code_prompt: self.claude_code_prompt,
                 ..Config::default()
             };
             let store = crate::auth::load_auth_store(&self.auth_path).map_err(|err| {
@@ -146,6 +159,12 @@ pub fn build_provider(
         (ProviderKind::OpenRouter, _) => Err(ProviderError::Configuration(
             "OpenRouter credentials must be an API key".to_string(),
         )),
+        (ProviderKind::ClaudeAgent, ResolvedAuth::ClaudeCode) => Ok(ActiveProvider::ClaudeAgent(
+            ClaudeAgentProvider::new(config.claude_code_prompt),
+        )),
+        (ProviderKind::ClaudeAgent, _) => Err(ProviderError::Configuration(
+            "claude-agent takes no stored credential".to_string(),
+        )),
     }
 }
 
@@ -161,6 +180,9 @@ impl Provider for ActiveProvider {
             ActiveProvider::OpenRouter(provider) => {
                 provider.stream(scope, projection, settings).await
             }
+            ActiveProvider::ClaudeAgent(provider) => {
+                provider.stream(scope, projection, settings).await
+            }
         }
     }
 
@@ -168,6 +190,7 @@ impl Provider for ActiveProvider {
         match self {
             ActiveProvider::OpenAi(provider) => provider.end_session(session_id),
             ActiveProvider::OpenRouter(provider) => provider.end_session(session_id),
+            ActiveProvider::ClaudeAgent(provider) => provider.end_session(session_id),
         }
     }
 
@@ -175,6 +198,7 @@ impl Provider for ActiveProvider {
         match self {
             ActiveProvider::OpenAi(provider) => provider.model_endpoint(model).await,
             ActiveProvider::OpenRouter(provider) => provider.model_endpoint(model).await,
+            ActiveProvider::ClaudeAgent(provider) => provider.model_endpoint(model).await,
         }
     }
 
@@ -186,6 +210,7 @@ impl Provider for ActiveProvider {
         match self {
             ActiveProvider::OpenAi(provider) => provider.decide(model, request).await,
             ActiveProvider::OpenRouter(provider) => provider.decide(model, request).await,
+            ActiveProvider::ClaudeAgent(provider) => provider.decide(model, request).await,
         }
     }
 }
@@ -467,6 +492,24 @@ mod tests {
         let provider = build_provider(&config, &auth, Path::new("auth.json")).unwrap();
 
         assert!(matches!(provider, ActiveProvider::OpenRouter(_)));
+    }
+
+    #[test]
+    fn startup_constructs_claude_agent_without_claude_or_a_credential() {
+        let config = Config {
+            model: "claude-agent/opus".parse().unwrap(),
+            ..Config::default()
+        };
+        let auth = crate::auth::resolve_credentials_for_provider(
+            &config,
+            &crate::auth::AuthStore::default(),
+            |_| None,
+        )
+        .unwrap();
+
+        let provider = build_provider(&config, &auth, Path::new("auth.json")).unwrap();
+
+        assert!(matches!(provider, ActiveProvider::ClaudeAgent(_)));
     }
 
     #[tokio::test]
