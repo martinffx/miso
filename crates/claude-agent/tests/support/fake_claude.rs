@@ -103,7 +103,7 @@ impl Fake {
             env,
             directory: records.path().to_path_buf(),
             model: "haiku".into(),
-            effort: "low".into(),
+            effort: Some("low".into()),
             mcp_server: "tools".into(),
             tools: Vec::new(),
             system_prompt: SystemPrompt::Append("SYSTEM-PROMPT-TEXT".into()),

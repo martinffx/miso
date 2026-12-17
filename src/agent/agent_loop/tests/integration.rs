@@ -1,6 +1,7 @@
 mod approvals;
 mod call_id_reuse;
 mod call_scope;
+mod claude_agent;
 mod common;
 mod file_refs_and_skills;
 mod materialization;

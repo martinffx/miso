@@ -70,6 +70,18 @@ custom Modes advertise all current built-ins through registration metadata.
 An OpenAI Responses native reasoning output item retained for future provider calls. It may carry encrypted reasoning content for continuity plus visible summary text for UI display.
 _Avoid_: Raw chain-of-thought, thinking text.
 
+**Call Scope**:
+Where one Provider Call comes from: the Session it serves, that Session's Workspace Root and Client Environment, and whether the call is part of its conversation or an Auto Approval review of it.
+_Avoid_: Request context, session context.
+
+**Claude Process**:
+A running Claude Code that makes Claude's model calls for one Session, or for one review. It only remembers what it has been told: the Session can always replace it.
+_Avoid_: Claude session, Agent, Subagent, server.
+
+**History Replay**:
+The conversation so far, given as text to a Claude Process that has not seen it.
+_Avoid_: Resume, restore, transcript, Compaction.
+
 ## Diagram
 
 ### Projection Dataflow
