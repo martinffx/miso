@@ -927,7 +927,7 @@ rules apply only to calls that are gated). Details:
 
 ## Yolo Mode
 
-Yolo Mode stops shell calls from prompting so a long run is not left waiting. Turn it on
+Yolo Mode stops shell and MCP calls from prompting so a long run is not left waiting. Turn it on
 with `miso --yolo` (also with `--continue` or `--resume`) or `/yolo`; `/yolo` again turns it
 off. While it is on the mode line shows `yolo`.
 

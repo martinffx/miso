@@ -336,7 +336,7 @@ mod tests {
         let text = rendered(&mut panel);
         assert!(
             text.contains(
-                "Yolo Mode on: readable in-workspace shell calls run without a prompt; unreadable or outside-workspace ones are refused; a program run by a path outside the workspace follows the rules below"
+                "Yolo Mode on: readable in-workspace shell calls run without a prompt; unreadable or outside-workspace ones are refused; a program run by a path outside the workspace follows the rules below; MCP calls run without a prompt"
             ),
             "{text}"
         );

@@ -14,10 +14,7 @@ mod settings;
 mod spinner_verbs;
 mod trust;
 pub use edit::save;
-pub use mcp::{
-    MAX_ECHO_CHARS, McpConfig, McpProblem, McpServer, McpTimeouts, McpTransport, ResolvedMcpServer,
-    ResolvedTransport,
-};
+pub use mcp::{MAX_ECHO_CHARS, McpConfig, McpProblem, ResolvedMcpServer, ResolvedTransport};
 pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
 pub use spinner_verbs::SpinnerVerbs;
