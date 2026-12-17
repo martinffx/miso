@@ -5,7 +5,7 @@
 # Each start records into its own $FAKE_DIR/start-N: `argv`, `cwd`, `pid`, `first` (the first stdin
 # line) and `stdin` (the lines after it). A user message, or the answer to the last waiting tool call,
 # makes it play the next $FAKE_DIR/reply-N; the count is shared by all starts. A reply holding a
-# `die` line ends the process once it is played.
+# `die` line ends the process once it is played. With FAKE_STALL set the handshake gets no reply.
 n=1
 until mkdir "$FAKE_DIR/start-$n" 2>/dev/null; do n=$((n + 1)); done
 dir="$FAKE_DIR/start-$n"
@@ -15,6 +15,7 @@ echo $$ > "$dir/pid"
 : > "$dir/stdin"
 IFS= read -r first
 printf '%s\n' "$first" > "$dir/first"
+[ -z "$FAKE_STALL" ] || exec sleep 60
 [ -z "$FAKE_LOGGED_OUT" ] || account='"tokenSource":"none"'
 printf '{"type":"control_request","request_id":"list","request":{"subtype":"mcp_message","server_name":"miso","message":{"jsonrpc":"2.0","id":1,"method":"tools/list"}}}\n'
 printf '{"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{"account":{%s},"claude_code_version":"2.1.350"}}}\n' "$account"

@@ -216,10 +216,10 @@ impl Live {
     }
 
     /// Gives the process what is new in `projection`. `None` ends it: it was started otherwise,
-    /// knows another history, or takes no more input.
+    /// knows another history, or takes no more input. The cause is logged, never any content.
     fn catch_up(self, options: &StartOptions, projection: &PromptProjection) -> Option<Self> {
         if self.options != *options {
-            return None;
+            return given_up("launch settings changed");
         }
         let (text, results, seen) = match self.seen.advance(projection) {
             Next::Answer {
@@ -228,17 +228,27 @@ impl Live {
                 seen,
             } => (text, results, seen),
             Next::Send { text, seen } => (Some(text), Vec::new(), seen),
-            Next::Rebuild => return None,
+            Next::Rebuild => return given_up("history differs"),
         };
         // Before the results, so that one reply covers both.
-        if let Some(text) = text {
-            self.process.send_user(&text).ok()?;
+        let sent = text
+            .map_or(Ok(()), |text| self.process.send_user(&text))
+            .and_then(|()| {
+                results
+                    .iter()
+                    .try_for_each(|result| self.process.answer_tool(&result.id, &result.output))
+            });
+        match sent {
+            Ok(()) => Some(Self { seen, ..self }),
+            Err(Error::CallCancelled(_)) => given_up("call given up"),
+            Err(_) => given_up("input closed"),
         }
-        for result in results {
-            self.process.answer_tool(&result.id, &result.output).ok()?;
-        }
-        Some(Self { seen, ..self })
     }
+}
+
+fn given_up(cause: &str) -> Option<Live> {
+    tracing::debug!(cause, "claude process given up");
+    None
 }
 
 /// Closes the process in `slot` after `IDLE_CLOSE`. The next call makes a new slot, so it ends this

@@ -59,3 +59,9 @@
 - **Answer:** Enable tokio's `test-util` feature in the root `[dev-dependencies]`, a file T9 did not list. `Cargo.lock` is unchanged.
 - **Why:** `cargo test --lib` does not compile `tokio::time::pause` without it. It is a test feature of an existing dependency, so nothing new ships.
 - **Source:** Loop batch 4
+
+## T9: A cancel while tools wait does not kill the process at once
+
+- **Answer:** Keep the behaviour and state it in ADR-0019. The process is unused from then on and goes at the next message or the Session's end; there is at most one per Session.
+- **Why:** The stream already ended at `Done`, so the provider gets no signal (`design.md`, "Cancelling drops the stream. The provider gets no other signal"), and a process waiting on tools is never closed by time. The next message still replays, as the design asks.
+- **Source:** Loop batch 4

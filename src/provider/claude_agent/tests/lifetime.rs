@@ -145,6 +145,52 @@ async fn a_review_leaves_the_waiting_process_of_its_session_alone() {
     let starts = chat.claude.starts();
     assert_eq!(starts.len(), 3, "each review has a process of its own");
     assert_eq!(starts[0].given, [text("look"), answer("toolu_1", "one")]);
+    // Nothing keeps a review's process once its call is over.
+    starts[1].gone().await;
+    starts[2].gone().await;
+}
+
+#[tokio::test]
+async fn a_process_whose_reply_was_an_error_is_not_kept() {
+    let mut chat = Chat::new();
+    chat.exchange("hello", "hi").await;
+    chat.user("more");
+    chat.claude.reply(vec![
+        json!({"type": "result", "is_error": true, "result": "limit"}),
+    ]);
+    let events = chat.call().await;
+    assert!(
+        matches!(
+            &events[..],
+            [ProviderEvent::Error(ProviderError::Api { .. })]
+        ),
+        "{events:?}"
+    );
+    chat.claude.starts()[0].gone().await;
+
+    chat.exchange("again", "yes").await;
+    let starts = chat.claude.starts();
+    assert_eq!(starts.len(), 2);
+    assert!(starts[1].only_text().contains("<miso_history>"));
+}
+
+#[tokio::test]
+async fn a_call_cancelled_during_start_up_leaves_no_process() {
+    let mut chat = Chat::new();
+    chat.scope.env = chat.claude.env(&[("FAKE_STALL", "1")]);
+    chat.user("hello");
+    let mut stream = chat.stream().await;
+    let asked = async {
+        while !matches!(&chat.claude.starts()[..], [start] if start.handshake.is_object()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        event = stream.next() => panic!("the handshake ended: {event:?}"),
+        () = asked => {}
+    }
+    drop(stream);
+    chat.claude.starts()[0].gone().await;
 }
 
 #[tokio::test]
