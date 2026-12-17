@@ -280,7 +280,7 @@ fn a_running_shell_call_shows_its_live_output() {
     let call = tool_call(&tool, Path::new(ROOT), Some(&progress));
 
     assert_eq!(call.status, ToolCallStatus::InProgress);
-    assert_eq!(texts(&call), vec!["compiling\nwarning two\n".to_string()]);
+    assert_eq!(texts(&call), vec![fenced("compiling\nwarning two\n")]);
 }
 
 #[test]
@@ -294,7 +294,7 @@ fn live_output_without_chunks_falls_back_to_the_progress_text() {
 
     let call = tool_call(&tool, Path::new(ROOT), Some(&progress));
 
-    assert_eq!(texts(&call), vec!["reading".to_string()]);
+    assert_eq!(texts(&call), vec![fenced("reading")]);
 }
 
 #[test]
@@ -325,7 +325,7 @@ fn a_finished_shell_call_shows_its_result_as_miso_shows_it() {
     assert_eq!(call.status, ToolCallStatus::Completed);
     assert_eq!(
         texts(&call),
-        vec!["exit code: 2\nstdout (truncated):\ntail of output".to_string()]
+        vec![fenced("exit code: 2\nstdout (truncated):\ntail of output")]
     );
 }
 
@@ -351,7 +351,7 @@ fn a_user_shell_call_converts_like_any_shell_call() {
 fn another_tool_sends_its_text_output() {
     let tool = item("read", ToolItemStatus::Completed, None, "file text");
 
-    assert_eq!(texts(&call(&tool)), vec!["file text".to_string()]);
+    assert_eq!(texts(&call(&tool)), vec![fenced("file text")]);
 }
 
 #[test]
@@ -434,4 +434,16 @@ fn usage_with_no_known_cost_omits_the_cost() {
     let update = usage(&usage_of(10, Some(100), 0, true)).unwrap();
 
     assert!(update.cost.is_none());
+}
+
+#[test]
+fn output_with_backticks_and_markup_is_fenced_so_that_it_is_shown_as_it_is() {
+    let output = "```\n<!-- hidden -->\n# not a heading\n````";
+    let tool = item("read", ToolItemStatus::Completed, None, output);
+    let texts = texts(&call(&tool));
+    let [shown] = &texts[..] else {
+        panic!("one block")
+    };
+    let fence = "`".repeat(5);
+    assert_eq!(shown, &format!("{fence}\n{output}\n{fence}"));
 }

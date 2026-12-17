@@ -5,10 +5,12 @@ use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::Responder;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, InitializeRequest, ListSessionsRequest, LoadSessionRequest,
-    NewSessionRequest, PromptRequest, ResumeSessionRequest, SessionId, SessionInfo,
-    SessionNotification, SessionUpdate, StopReason,
+    NewSessionRequest, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionId,
+    SessionInfo, SessionNotification, SessionUpdate, StopReason,
 };
 use agent_client_protocol::{Agent, Channel, Client, Error};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
@@ -27,6 +29,51 @@ pub(crate) enum Seen {
     Update(Box<SessionNotification>),
     /// The answer to `session/prompt`.
     Answered(Result<StopReason, Error>),
+    /// A `session/request_permission` the agent sent.
+    Asked(Box<Asked>),
+}
+
+/// A permission request the editor was asked, which the test answers or sees withdrawn.
+pub(crate) struct Asked {
+    pub(crate) request: RequestPermissionRequest,
+    responder: Responder<RequestPermissionResponse>,
+}
+
+impl std::fmt::Debug for Asked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.request.fmt(f)
+    }
+}
+
+impl Asked {
+    /// Answers with the option `id`, which need not be one that was offered.
+    pub(crate) fn select(self, id: &str) {
+        self.answer(RequestPermissionOutcome::Selected(
+            SelectedPermissionOutcome::new(id.to_owned()),
+        ));
+    }
+
+    pub(crate) fn answer(self, outcome: RequestPermissionOutcome) {
+        self.responder
+            .respond(RequestPermissionResponse::new(outcome))
+            .unwrap();
+    }
+
+    /// Answers with an error, as an editor that failed to show the request.
+    pub(crate) fn fail(self) {
+        self.responder
+            .respond_with_error(Error::internal_error())
+            .unwrap();
+    }
+
+    /// Waits until the agent withdraws the request.
+    pub(crate) async fn withdrawn(&self) {
+        within(
+            "the request to be withdrawn",
+            self.responder.cancellation().cancelled(),
+        )
+        .await;
+    }
 }
 
 /// An editor: an SDK client on one end of `Channel::duplex()`, the agent on the other.
@@ -47,9 +94,18 @@ impl Editor {
         let (ready, cx) = oneshot::channel();
         let (hang_up, hung_up) = oneshot::channel::<()>();
         let updates = log.clone();
+        let asks = log.clone();
         let editor = tokio::spawn(
             Client
                 .v1()
+                .on_receive_request(
+                    async move |request: RequestPermissionRequest, responder, _cx| {
+                        let asked = Asked { request, responder };
+                        let _ = asks.send(Seen::Asked(Box::new(asked)));
+                        Ok(())
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
                 .on_receive_notification(
                     async move |notification: SessionNotification, _cx| {
                         let _ = updates.send(Seen::Update(Box::new(notification)));
@@ -209,6 +265,20 @@ impl Editor {
             match self.next().await {
                 Seen::Update(update) => updates.push(*update),
                 answer => return (updates, answer),
+            }
+        }
+    }
+
+    /// The next thing the editor sees, which must be a permission request, with the updates before
+    /// it.
+    pub(crate) async fn asked(&mut self) -> (Vec<SessionNotification>, Asked) {
+        let mut updates = Vec::new();
+        loop {
+            match self.next().await {
+                Seen::Update(update) => updates.push(*update),
+                Seen::Asked(asked) => return (updates, *asked),
+                Seen::Opened(_) => {}
+                other => panic!("expected a permission request, saw {other:?}"),
             }
         }
     }

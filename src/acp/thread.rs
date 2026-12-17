@@ -27,8 +27,8 @@ use std::thread;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    AvailableCommandsUpdate, ContentBlock, PromptResponse, SessionId, SessionNotification,
-    SessionUpdate, StopReason,
+    AvailableCommandsUpdate, ContentBlock, PromptResponse, RequestPermissionOutcome, SessionId,
+    SessionNotification, SessionUpdate, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode};
@@ -38,10 +38,11 @@ use uuid::Uuid;
 use super::convert;
 use super::prompt::{Answer, Prompts, running};
 use super::replicas::{Failure, Replicas};
+use super::requests::Requests;
 use super::sent::Sent;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::{Action, RequestId};
-use crate::agent::types::TurnId;
+use crate::agent::types::{ItemId, TurnId};
 use crate::client::{self, Client as Daemon, Inbound, Receiving};
 use crate::identity::Same;
 use crate::protocol::{
@@ -63,6 +64,12 @@ enum Input {
     Cancel,
     /// The editor opened this session again: wakes an owner that waits.
     Replaced,
+    /// The editor answered request `ticket` about `item`; `None` when it failed.
+    Answered {
+        item: ItemId,
+        ticket: Uuid,
+        outcome: Option<RequestPermissionOutcome>,
+    },
 }
 
 /// A `session/prompt`: its text, and where the answer goes.
@@ -184,6 +191,10 @@ pub(super) struct Owner {
     replicas: Replicas,
     sent: Sent,
     prompts: Prompts,
+    /// What the editor is asked, by the tool item it is about.
+    requests: Requests,
+    /// Where the editor's answers go. Weak, so that it does not keep the owner's inputs open.
+    feed: mpsc::WeakUnboundedSender<Input>,
     /// The editor's open `session/prompt` calls, by the request that submitted each.
     answers: HashMap<RequestId, Responder<PromptResponse>>,
     failure: Arc<OnceLock<String>>,
@@ -216,6 +227,8 @@ impl Owner {
             replicas,
             sent,
             prompts: Prompts::default(),
+            requests: Requests::default(),
+            feed: feed.downgrade(),
             answers: HashMap::new(),
             failure: failure.clone(),
         };
@@ -241,7 +254,9 @@ impl Owner {
 
     async fn run(mut self) -> Result<(), Error> {
         // An error returned here would close the editor's connection: this thread's end is its own.
-        match self.follow().await {
+        let ended = self.follow().await;
+        self.requests.withdraw_all();
+        match ended {
             Err(Stop::Failed(failure)) => {
                 tracing::warn!(%failure, session = %self.id, "ending the thread");
                 let reason = failure.to_string();
@@ -256,6 +271,7 @@ impl Owner {
 
     async fn follow(&mut self) -> Result<(), Stop> {
         self.send_updates()?;
+        self.sync_requests();
         loop {
             let input = if self.prompts.awaiting_reason() {
                 let Ok(input) = tokio::time::timeout(REASON_GRACE, self.inputs.recv()).await else {
@@ -272,6 +288,11 @@ impl Owner {
                 Some(Input::Prompt(call)) => self.prompt(call)?,
                 Some(Input::Cancel) => self.cancel(),
                 Some(Input::Replaced) => return Err(Stop::Replaced),
+                Some(Input::Answered {
+                    item,
+                    ticket,
+                    outcome,
+                }) => self.decide(item, ticket, outcome.as_ref()),
                 None => return Ok(()),
             }
         }
@@ -293,12 +314,14 @@ impl Owner {
                 if !self.replicas.root().same(&before) {
                     self.send_updates()?;
                     self.acknowledge();
+                    self.sync_requests();
                 }
             }
             Inbound::Message(ServerMessage::Result {
                 id,
                 result: ServerResult::Reply(reply),
             }) => {
+                self.requests.replied(id, &reply);
                 self.prompts.replied(id, &reply);
                 let again = RequestId::new_v4();
                 if let Some(turn_id) = self.prompts.retry(again, self.replicas.root()) {
@@ -308,7 +331,10 @@ impl Owner {
             Inbound::Message(ServerMessage::Error {
                 id: Some(id),
                 error,
-            }) => self.prompts.refused(id, error.to_string()),
+            }) => {
+                self.requests.refused(id, &error);
+                self.prompts.refused(id, error.to_string());
+            }
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
@@ -368,6 +394,62 @@ impl Owner {
                 turn_ids,
             };
             self.send(RequestId::new_v4(), action);
+        }
+    }
+
+    /// Asks the editor about each call that waits on the user and that it was not asked about,
+    /// and withdraws what it was asked about a call that no longer waits as it was. Called after
+    /// the updates, which share the editor's queue, so it has seen a call before it is asked.
+    fn sync_requests(&mut self) {
+        let root = self.replicas.root();
+        self.requests.withdraw_settled(root);
+        let Some(feed) = self.feed.upgrade() else {
+            return;
+        };
+        for (tool, approval) in self.requests.unasked(root) {
+            let (item, ticket) = (tool.id(), Uuid::new_v4());
+            let request = convert::approval_request(&self.id, tool, approval);
+            let prepared = self.cx.prepare_request(request);
+            let handle = prepared.cancellation_handle();
+            let feed = feed.clone();
+            let sent = prepared.on_receiving_result(async move |response| {
+                let outcome = response
+                    .inspect_err(|error| tracing::warn!(%error, "the editor's answer failed"))
+                    .ok()
+                    .map(|response| response.outcome);
+                let _ = feed.send(Input::Answered {
+                    item,
+                    ticket,
+                    outcome,
+                });
+                Ok(())
+            });
+            match sent {
+                Ok(()) => self.requests.asked(item, ticket, approval, handle),
+                Err(error) => tracing::warn!(%error, "could not ask the editor"),
+            }
+        }
+    }
+
+    /// Sends the decision the editor's answer names for the call it was asked about, if the call
+    /// still waits as it was asked. A cancelled, failed or unknown answer sends nothing.
+    fn decide(&mut self, item: ItemId, ticket: Uuid, outcome: Option<&RequestPermissionOutcome>) {
+        let Some(approval) = self.requests.answered(self.replicas.root(), item, ticket) else {
+            tracing::info!(%item, "ignoring an answer to a request that is gone");
+            return;
+        };
+        let Some(decision) = outcome.and_then(|o| convert::approval_decision(o, &approval)) else {
+            tracing::info!(%item, "the editor decided nothing");
+            return;
+        };
+        let id = RequestId::new_v4();
+        self.requests.deciding(id);
+        let action = Action::ToolApproval {
+            tool_item_id: item,
+            decision,
+        };
+        if !self.send(id, action) {
+            tracing::warn!(session = %self.id, "could not send the decision");
         }
     }
 

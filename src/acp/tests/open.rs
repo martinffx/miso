@@ -129,7 +129,7 @@ impl Open {
             match self.editor.next().await {
                 Seen::Update(update) => updates.push(*update),
                 Seen::Answered(answer) => return (updates, answer),
-                Seen::Opened(_) => {}
+                Seen::Opened(_) | Seen::Asked(_) => {}
             }
         }
     }
