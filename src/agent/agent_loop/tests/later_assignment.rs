@@ -424,6 +424,15 @@ fn queue_submitting(session: &mut Session) {
     apply_certain_decider(session, |s| s.select_ready_user_turns());
 }
 
+/// Queues a message main sent, Ready, as a crash after its commit found it.
+fn queue_ready(session: &mut Session) {
+    let turn = apply_decider(session, |s| {
+        s.create_pending_user_turn(UserMessage::new("an earlier steer"))
+    })
+    .unwrap();
+    apply_decider(session, |s| s.mark_user_turn_ready(turn)).unwrap();
+}
+
 /// A Subagent whose first Assignment was open with a message queued by `queue` when Miso crashed,
 /// stored, then recovered by its root's next start. Returns its root and id.
 async fn crashed_with_a_queued_message(
@@ -484,4 +493,9 @@ async fn a_message_a_crash_left_materializing_does_not_stop_the_next_assignment_
 #[tokio::test]
 async fn a_message_a_crash_left_submitting_does_not_stop_the_next_assignment_completing() {
     next_assignment_completes_after_a_crash(queue_submitting).await;
+}
+
+#[tokio::test]
+async fn a_message_a_crash_left_ready_does_not_stop_the_next_assignment_completing() {
+    next_assignment_completes_after_a_crash(queue_ready).await;
 }

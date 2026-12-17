@@ -104,8 +104,8 @@ impl PartialEq for ReplySender {
 
 impl Eq for ReplySender {}
 
-/// A message sent to the Agent: a request, a reload of its live resources, or the in-process
-/// shutdown.
+/// What an Agent loop is sent: a request, a reload of its live resources, a message for a
+/// Subagent, or the in-process shutdown. Only a request gets a `Reply`.
 #[allow(private_interfaces)]
 #[derive(Debug, Clone)]
 pub enum Command {

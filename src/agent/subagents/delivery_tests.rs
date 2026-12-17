@@ -13,6 +13,8 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::time::Duration;
 
+mod queueing;
+
 const WAIT: Duration = Duration::from_secs(5);
 
 /// One scripted model call: the text it answers once its gate, if it has one, opens.

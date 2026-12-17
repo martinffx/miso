@@ -1,17 +1,19 @@
 //! The run state of a delegated child loop and how it settles.
 
 use super::AutoApproval;
-use super::LoopEnv;
 use super::fresh_child_assignment;
 use super::provider_call::CallOutcome;
-use super::submission::accept_delivered_message;
+use super::submission::clear_finished_checklist;
 use super::work::Work;
 use super::{LoopConfig, LoopWiring, run_agent_loop};
 use crate::agent::definitions::ChildSettings;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{Action, AgentError, Command, Message};
 use crate::agent::shell_permissions::{LoopRules, RememberSink, ShellPermissions};
-use crate::agent::types::{InterruptCause, RunOutcome, Session, SessionKind, TurnStatus};
+use crate::agent::types::event::SessionDraft;
+use crate::agent::types::{
+    InterruptCause, RunOutcome, Session, SessionKind, TurnStatus, UserMessage,
+};
 use crate::config::ToolLimits;
 use crate::model_catalog::ModelCatalog;
 use crate::project::ClientEnv;
@@ -69,6 +71,20 @@ fn runnable_assignment(session: &Session) -> bool {
     fresh_child_assignment(session)
         || (session.delegation().is_some_and(|d| !d.is_settled())
             && session.has_unanswered_user_turn())
+}
+
+/// Queues a message main sent to this Subagent: it joins the User Turn still open to input, or
+/// makes one that is Ready. It is plain text, so nothing in it is read as a command or a File
+/// Reference. Commit the draft whole: a Pending turn left in the log refuses every later message.
+pub(crate) fn queue_message(draft: &mut SessionDraft, message: &Message) -> Result<(), AgentError> {
+    let text = UserMessage::new(message.text.clone());
+    if let Some(turn_id) = draft.session().open_accumulation_turn_id() {
+        draft.apply_decider(|s| s.append_to_user_turn(turn_id, text))?;
+    } else {
+        let turn_id = draft.apply_decider(|s| s.create_pending_user_turn(text))?;
+        draft.apply_decider(|s| s.mark_user_turn_ready(turn_id))?;
+    }
+    clear_finished_checklist(draft)
 }
 
 /// `child_task` with a handoff to the coordinator that launched it: the flag it clears when the
@@ -134,17 +150,20 @@ pub(super) struct ChildRun {
 impl ChildRun {
     /// Takes a delivered message into the Assignment. Before the model's first event the
     /// Assignment has no turns: the first Assistant Turn starts now, so the message steers it.
-    pub(super) async fn take_message(
+    pub(super) fn take_message(
         &self,
-        env: &LoopEnv,
         live: &mut LiveSession,
         work: &mut Work,
-        message: Message,
+        message: &Message,
     ) -> Result<(), AgentError> {
         if fresh_child_assignment(live.session()) {
             live.change(super::assistant_turns::start)?;
         }
-        accept_delivered_message(env, live, work, message.text).await
+        let mut draft = live.draft();
+        queue_message(&mut draft, message)?;
+        live.commit_or_report(draft);
+        work.resync(live.session());
+        Ok(())
     }
 
     /// Records the first stream failure a provider event revealed.
