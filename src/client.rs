@@ -208,10 +208,6 @@ impl Client {
 
     /// Splits the connection so one thread can wait for messages while others send. `drain` and
     /// the Drop-closes behaviour of an unsplit Client are unchanged.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "its caller, src/acp, is not built yet")
-    )]
     pub fn split(self) -> (Sending, Receiving) {
         (
             Sending(Arc::new(Mutex::new(self.writer))),
@@ -347,13 +343,19 @@ impl Client {
 #[derive(Clone)]
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "its caller, src/acp, is not built yet")
+    expect(
+        dead_code,
+        reason = "src/acp sends from T10 on; until then it only holds it"
+    )
 )]
 pub struct Sending(Arc<Mutex<Socket>>);
 
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "its caller, src/acp, is not built yet")
+    expect(
+        dead_code,
+        reason = "src/acp sends from T10 on; until then it only holds it"
+    )
 )]
 impl Sending {
     /// Writes `message` as one line. Sending after the `Receiving` half is gone still works.
@@ -364,16 +366,8 @@ impl Sending {
 }
 
 /// The receiving half of a split `Client`: one thread blocks on it while others send.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, src/acp, is not built yet")
-)]
 pub struct Receiving(Receiver<Inbound>);
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "its caller, src/acp, is not built yet")
-)]
 impl Receiving {
     /// Waits for the next message. Messages that arrived before the connection ended come first, in
     /// order, then `Disconnected` once, then `None` for good. The connection ends when the Daemon
