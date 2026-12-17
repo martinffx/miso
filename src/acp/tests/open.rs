@@ -19,9 +19,22 @@ pub(super) struct Open {
 
 impl Open {
     pub(super) async fn new() -> Self {
+        Self::on(false).await
+    }
+
+    /// As `new`, with an editor that shows forms.
+    pub(super) async fn with_forms() -> Self {
+        Self::on(true).await
+    }
+
+    async fn on(forms: bool) -> Self {
         let daemon = Daemon::start();
         let threads = Threads::new(daemon.target());
-        let editor = Editor::connect(&threads).await;
+        let editor = if forms {
+            Editor::connect_with_forms(&threads).await
+        } else {
+            Editor::connect(&threads).await
+        };
         let id = editor
             .new_session(tempfile::tempdir().unwrap().path())
             .await;
@@ -129,7 +142,7 @@ impl Open {
             match self.editor.next().await {
                 Seen::Update(update) => updates.push(*update),
                 Seen::Answered(answer) => return (updates, answer),
-                Seen::Opened(_) | Seen::Asked(_) => {}
+                Seen::Opened(_) | Seen::Asked(_) | Seen::Form(_) => {}
             }
         }
     }

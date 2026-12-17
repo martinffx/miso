@@ -1,5 +1,6 @@
 //! The editor: an SDK client on one end of `Channel::duplex()`, the agent on the other.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -7,10 +8,13 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::Responder;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, InitializeRequest, ListSessionsRequest, LoadSessionRequest,
-    NewSessionRequest, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionId,
-    SessionInfo, SessionNotification, SessionUpdate, StopReason,
+    CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationRequest,
+    CreateElicitationResponse, ElicitationAcceptAction, ElicitationAction, ElicitationCapabilities,
+    ElicitationContentValue, ElicitationFormCapabilities, ElicitationMode, ElicitationSchema,
+    InitializeRequest, ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    ResumeSessionRequest, SelectedPermissionOutcome, SessionId, SessionInfo, SessionNotification,
+    SessionUpdate, StopReason,
 };
 use agent_client_protocol::{Agent, Channel, Client, Error};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
@@ -31,6 +35,63 @@ pub(crate) enum Seen {
     Answered(Result<StopReason, Error>),
     /// A `session/request_permission` the agent sent.
     Asked(Box<Asked>),
+    /// An `elicitation/create` the agent sent.
+    Form(Box<Form>),
+}
+
+/// A form the editor was asked to show, which the test answers or sees withdrawn.
+pub(crate) struct Form {
+    pub(crate) request: CreateElicitationRequest,
+    responder: Responder<CreateElicitationResponse>,
+}
+
+impl std::fmt::Debug for Form {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.request.fmt(f)
+    }
+}
+
+impl Form {
+    /// The fields of the form, by name, which sort in the order the editor shows them.
+    pub(crate) fn schema(&self) -> &ElicitationSchema {
+        let ElicitationMode::Form(form) = &self.request.mode else {
+            panic!("the agent asks for a form");
+        };
+        &form.requested_schema
+    }
+
+    /// Accepts with `fields`, which need not be ones the form asked for.
+    pub(crate) fn accept(self, fields: &[(&str, &str)]) {
+        let content: BTreeMap<_, _> = fields
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), ElicitationContentValue::from(*value)))
+            .collect();
+        self.answer(ElicitationAction::Accept(
+            ElicitationAcceptAction::new().content(content),
+        ));
+    }
+
+    pub(crate) fn answer(self, action: ElicitationAction) {
+        self.responder
+            .respond(CreateElicitationResponse::new(action))
+            .unwrap();
+    }
+
+    /// Answers with an error, as an editor that failed to show the form.
+    pub(crate) fn fail(self) {
+        self.responder
+            .respond_with_error(Error::internal_error())
+            .unwrap();
+    }
+
+    /// Waits until the agent withdraws the request.
+    pub(crate) async fn withdrawn(&self) {
+        within(
+            "the form to be withdrawn",
+            self.responder.cancellation().cancelled(),
+        )
+        .await;
+    }
 }
 
 /// A permission request the editor was asked, which the test answers or sees withdrawn.
@@ -87,7 +148,19 @@ pub(crate) struct Editor {
 }
 
 impl Editor {
+    /// An editor that shows no forms.
     pub(crate) async fn connect(threads: &Threads) -> Self {
+        Self::connect_with(threads, ClientCapabilities::new()).await
+    }
+
+    /// An editor that shows forms.
+    pub(crate) async fn connect_with_forms(threads: &Threads) -> Self {
+        let forms = ElicitationCapabilities::new().form(ElicitationFormCapabilities::new());
+        Self::connect_with(threads, ClientCapabilities::new().elicitation(forms)).await
+    }
+
+    /// An editor that says it has `capabilities` when it initializes.
+    pub(crate) async fn connect_with(threads: &Threads, capabilities: ClientCapabilities) -> Self {
         let (agent_end, editor_end) = Channel::duplex();
         let agent = tokio::spawn(agent::serve(agent_end, threads.clone()));
         let (log, seen) = tokio_mpsc::unbounded_channel();
@@ -95,6 +168,7 @@ impl Editor {
         let (hang_up, hung_up) = oneshot::channel::<()>();
         let updates = log.clone();
         let asks = log.clone();
+        let forms = log.clone();
         let editor = tokio::spawn(
             Client
                 .v1()
@@ -102,6 +176,14 @@ impl Editor {
                     async move |request: RequestPermissionRequest, responder, _cx| {
                         let asked = Asked { request, responder };
                         let _ = asks.send(Seen::Asked(Box::new(asked)));
+                        Ok(())
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |request: CreateElicitationRequest, responder, _cx| {
+                        let form = Form { request, responder };
+                        let _ = forms.send(Seen::Form(Box::new(form)));
                         Ok(())
                     },
                     agent_client_protocol::on_receive_request!(),
@@ -120,7 +202,8 @@ impl Editor {
                 }),
         );
         let cx = within("the editor to connect", cx).await.unwrap();
-        let initialize = InitializeRequest::new(ProtocolVersion::V1);
+        let initialize =
+            InitializeRequest::new(ProtocolVersion::V1).client_capabilities(capabilities);
         within("initialize", cx.send_request(initialize).block_task())
             .await
             .unwrap();
@@ -279,6 +362,19 @@ impl Editor {
                 Seen::Asked(asked) => return (updates, *asked),
                 Seen::Opened(_) => {}
                 other => panic!("expected a permission request, saw {other:?}"),
+            }
+        }
+    }
+
+    /// The next thing the editor sees, which must be a form, with the updates before it.
+    pub(crate) async fn form(&mut self) -> (Vec<SessionNotification>, Form) {
+        let mut updates = Vec::new();
+        loop {
+            match self.next().await {
+                Seen::Update(update) => updates.push(*update),
+                Seen::Form(form) => return (updates, *form),
+                Seen::Opened(_) => {}
+                other => panic!("expected a form, saw {other:?}"),
             }
         }
     }

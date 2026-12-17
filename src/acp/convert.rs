@@ -14,9 +14,11 @@ use url::Url;
 use super::thread::invalid_params;
 
 mod approval;
+mod question;
 mod text;
 
 pub(in crate::acp) use approval::{approval_decision, approval_request};
+pub(in crate::acp) use question::{question_form, question_reply};
 use text::fenced;
 
 use crate::agent::definitions::AgentCatalog;

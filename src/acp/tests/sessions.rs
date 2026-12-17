@@ -276,7 +276,7 @@ async fn opening_a_session_again_ends_the_first_thread_without_cancelling_its_wo
         match editor.next().await {
             Seen::Update(_) => replayed += 1,
             Seen::Opened(answered) => created = answered == id,
-            Seen::Answered(_) | Seen::Asked(_) => {}
+            Seen::Answered(_) | Seen::Asked(_) | Seen::Form(_) => {}
         }
     }
     assert_eq!(replayed, 3);
