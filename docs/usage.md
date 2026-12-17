@@ -845,6 +845,7 @@ curated subset.
 | --- | --- |
 | `openai` (default) | `miso auth openai`, or `OPENAI_API_KEY` |
 | `openrouter` | `miso auth openrouter` or `OPENROUTER_API_KEY` |
+| `claude-agent` | install [Claude Code](https://code.claude.com/docs) and run `claude auth login`; see [Claude plans](#claude-plans) |
 
 `miso auth logout <provider>` removes that provider's saved credential.
 Environment variables are unaffected.
@@ -868,7 +869,8 @@ for that provider.
 providers. `/provider` marks the current one and shows whether each has a
 credential; pick one with a credential, then pick one of its models. Picking a
 provider with no credential closes the picker and shows the error, with what to
-set up, in the Activity Row. Choices apply to the current run and are not written
+set up, in the Activity Row. `claude-agent` can always be picked: Miso only notes whether it found
+`claude`. Choices apply to the current run and are not written
 to `miso.toml`; the Status Bar shows the model's name without its provider.
 
 Changing the model within the current provider works at any time. Changing
@@ -879,6 +881,34 @@ launched with. Reasoning from one provider is not replayed to another;
 switching back restores the earlier provider's reasoning.
 
 Reasoning effort has no picker: set `reasoning_effort` or `MISO_REASONING_EFFORT`.
+
+### Claude plans
+
+`claude-agent` uses your Claude plan by running your own `claude` (Claude Code 2.1.340 or newer)
+for the model calls. Miso keeps its own tools, approvals, Modes and Sessions; Claude Code's tools,
+hooks, skills and saved sessions are off. The models are `claude-agent/opus`, `sonnet`, `haiku` and
+`fable`.
+
+```toml
+model = "claude-agent/opus"
+# claude_code_prompt = false   # leave out Claude Code's own prompt (default: true)
+```
+
+- **Login.** Claude Code keeps it: Miso never reads or stores it. Sign in with `claude auth login`
+  and out with `claude auth logout`.
+- **API keys.** An exported `ANTHROPIC_API_KEY` takes priority over your plan, and those calls are
+  billed per token. Unset it to use the plan.
+- **Cost.** The Status Bar shows no price for these calls, only a `+` beside other costs.
+- **Prompt.** By default Claude gets Claude Code's prompt with Miso's after it. With
+  `claude_code_prompt = false` it gets only Miso's, but Claude Code still adds one line saying what
+  Claude is, a description of the environment and, on a plan, your account's email address. Only
+  `miso.toml` sets it, not `/config`, and it applies when the Agent daemon next starts (`/restart`).
+- **Managed settings.** Claude Code settings enforced by an administrator still apply.
+- **Long waits.** Claude Code gives up on a tool call after about 28 hours, approval time included.
+  Miso then continues in a new process.
+- **History.** `claude` keeps running between messages and closes after 5 idle minutes. After that,
+  and after a cancel, a restart, or a change of Mode, model or provider, Miso resends the
+  conversation as text. That uses more of your plan on long Sessions.
 
 ## Shell permission rules
 
