@@ -5,6 +5,7 @@ use crate::agent::protocol::{AgentError, PreparationFailure, PreparationFailureR
 use crate::agent::todo::{TodoItem, TodoStatus};
 use crate::agent::types::{apply_certain_decider, apply_decider};
 use crate::agent::types::{apply_model, apply_reasoning_effort, apply_settings};
+use crate::config::McpProblem;
 use crate::identity::Same;
 use crate::tool::context::ToolProgress;
 
@@ -156,7 +157,7 @@ fn changing_any_single_field_makes_the_pair_not_same() {
             Box::new(|s| {
                 s.live_mut().set_mcp(Arc::new(McpState {
                     servers: Vec::new(),
-                    problems: vec![McpProblemEntry {
+                    problems: vec![McpProblem {
                         label: "bad".into(),
                         reason: "why".into(),
                     }],

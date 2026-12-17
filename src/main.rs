@@ -401,9 +401,10 @@ fn run_daemon(
         )
         .await
     });
-    // Every way out of the Daemon, a signal, idleness or a failure, ends the MCP servers here. A
-    // signal exits with no destructors, and the runtime may drop before a task of `rmcp` runs.
-    // This signals each server's process group and does not wait for it.
+    // Every way out that the Daemon handles (SIGINT, SIGTERM, SIGHUP, a Client's `shutdown`,
+    // idleness or a failure) ends the MCP servers here. A signal exits with no destructors, and
+    // the runtime may drop before a task of `rmcp` runs. This signals each server's process group
+    // and does not wait for it.
     miso::mcp::stop_all_servers();
     let stop = stopped.inspect_err(|e| tracing::error!(error = %e, "daemon failed"))?;
     if let miso::daemon::Stop::Signal(signal) = stop {

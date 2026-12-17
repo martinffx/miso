@@ -47,7 +47,7 @@ pub(crate) const SOCKET_FILE: &str = "daemon.sock";
 pub enum Stop {
     /// No Client and nothing executing for the grace period.
     Idle,
-    /// SIGTERM or SIGHUP, with its number. A Client's `shutdown` stops as SIGTERM does.
+    /// SIGINT, SIGTERM or SIGHUP, with its number. A Client's `shutdown` stops as SIGTERM does.
     Signal(i32),
 }
 
@@ -153,6 +153,7 @@ pub(crate) async fn run(
 
     let server = Server::new(registry.clone());
     let mut connections = JoinSet::new();
+    let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut hangup = signal(SignalKind::hangup())?;
     // Idleness only starts or ends at an accept, a hang-up or a root closing, and a root closes
@@ -179,6 +180,7 @@ pub(crate) async fn run(
                 tracing::info!("a Client asked the daemon to shut down");
                 return Ok(stopped_by(libc::SIGTERM));
             }
+            _ = interrupt.recv() => return Ok(stopped_by(libc::SIGINT)),
             _ = terminate.recv() => return Ok(stopped_by(libc::SIGTERM)),
             _ = hangup.recv() => return Ok(stopped_by(libc::SIGHUP)),
         }

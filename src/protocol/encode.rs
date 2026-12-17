@@ -179,13 +179,14 @@ mod tests {
 
     fn mcp_state() -> Arc<crate::agent::types::McpState> {
         use crate::agent::mcp_permissions::ServerName;
-        use crate::agent::types::{McpProblemEntry, McpServerState, McpState, McpStatus};
+        use crate::agent::types::{McpServerState, McpState, McpStatus};
+        use crate::config::McpProblem;
         Arc::new(McpState {
             servers: vec![McpServerState {
                 name: ServerName::try_from("docs".to_owned()).unwrap(),
                 status: McpStatus::Failed("could not be started".into()),
             }],
-            problems: vec![McpProblemEntry {
+            problems: vec![McpProblem {
                 label: "bad".into(),
                 reason: "why".into(),
             }],

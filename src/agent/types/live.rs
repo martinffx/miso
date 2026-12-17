@@ -3,7 +3,7 @@
 use crate::agent::mcp_permissions::ServerName;
 use crate::agent::protocol::{AgentError, PreparationFailure, SubmissionId};
 use crate::agent::types::{DelegationMetadata, ItemId, RunOutcome, Session, TurnId, TurnOutput};
-use crate::config::ConfigState;
+use crate::config::{ConfigState, McpProblem};
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
 use crate::tool::context::ToolProgress;
 use std::sync::Arc;
@@ -53,7 +53,7 @@ pub(crate) enum LiveChange {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct McpState {
     pub servers: Vec<McpServerState>,
-    pub problems: Vec<McpProblemEntry>,
+    pub problems: Vec<McpProblem>,
 }
 
 impl McpState {
@@ -75,13 +75,6 @@ pub enum McpStatus {
     Connected,
     /// Why the server is not used, in fixed words.
     Failed(String),
-}
-
-/// An MCP Problem: a label (a server name or a setting) and a reason.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct McpProblemEntry {
-    pub label: String,
-    pub reason: String,
 }
 
 impl LiveState {
@@ -674,8 +667,8 @@ mod tests {
                 name: ServerName::try_from("docs".to_owned()).unwrap(),
                 status,
             }],
-            problems: vec![McpProblemEntry {
-                label: "bad".into(),
+            problems: vec![McpProblem {
+                label: "problem-label".into(),
                 reason: "needs `command` (stdio) or `url` (HTTP)".into(),
             }],
         })
@@ -717,7 +710,7 @@ mod tests {
 
         let json = serde_json::to_string(&session).unwrap();
 
-        for marker in ["docs", "mcp", "reason-marker", "bad"] {
+        for marker in ["docs", "mcp", "reason-marker", "problem-label"] {
             assert!(!json.contains(marker), "{marker} leaked into {json}");
         }
     }
@@ -831,7 +824,7 @@ mod wire_tests {
                     name: ServerName::try_from("docs".to_owned()).unwrap(),
                     status,
                 }],
-                problems: vec![McpProblemEntry {
+                problems: vec![McpProblem {
                     label: "bad".into(),
                     reason: "why".into(),
                 }],

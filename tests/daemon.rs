@@ -390,6 +390,14 @@ fn a_sigterm_ends_a_server_that_ignores_sigterm_and_its_helper() {
 }
 
 #[test]
+fn a_sigint_ends_a_server_that_ignores_sigterm_and_its_helper() {
+    a_stop_ends_the_stubborn_server_and_its_helper(|daemon, _| {
+        let status = daemon.interrupt();
+        assert_eq!(status.code(), Some(130), "{status:?}");
+    });
+}
+
+#[test]
 fn a_shutdown_request_ends_a_server_that_ignores_sigterm_and_its_helper() {
     a_stop_ends_the_stubborn_server_and_its_helper(|_, client| {
         assert_eq!(client.call("shutdown", json!({})), Ok(json!("Shutdown")));
