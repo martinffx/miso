@@ -305,7 +305,9 @@ pub struct AgentsConfig {
 
 impl Default for AgentsConfig {
     fn default() -> Self {
-        Self { max_concurrent: 4 }
+        Self {
+            max_concurrent: 128,
+        }
     }
 }
 
@@ -874,7 +876,7 @@ pub(crate) fn default_config_toml() -> &'static str {
         "log_level = \"info\"\n",
         "file_reference_git_timeout_ms = 2000\n",
         "\n[agents]\n",
-        "max_concurrent = 4\n",
+        "max_concurrent = 128\n",
         "\n[tools.limits]\n",
         "arguments_bytes = 1048576\n",
         "calls_per_turn = 4096\n",

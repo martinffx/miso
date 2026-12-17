@@ -1,3 +1,4 @@
+mod delivery;
 mod launch;
 mod state;
 
@@ -5,8 +6,9 @@ use crate::agent::agent_loop::ChildAutoApproval;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::SharedReplies;
 use crate::agent::live_session::attach::ChildFeeds;
-use crate::agent::protocol::{Action, AgentError, Command, ReplySender, RequestId};
+use crate::agent::protocol::{Action, AgentError, Command, Message, ReplySender, RequestId};
 use crate::agent::shell_permissions::ShellPermissions;
+use crate::agent::types::event::Rejection;
 use crate::agent::types::{
     AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, RunOutcome,
     Session,
@@ -20,8 +22,11 @@ use crate::provider::factory::ProviderPool;
 use crate::provider::trait_def::Provider;
 use crate::session_store::SessionStore;
 use crate::tool::{SharedAdmission, ToolRegistry};
-use launch::launch;
+pub(crate) use delivery::{Confirmation, Delivery, Settlement};
+use delivery::{Deliveries, Lookup, Restart, TaskEnd, follow, read_settled, take_handed_back};
+use launch::{LaunchWiring, RestartEnd, launch};
 pub(crate) use state::ChildHandoff;
+pub(crate) use state::HandedBack;
 use state::{ActiveChild, Settled, SubagentState, deliver_child_command};
 use std::collections::HashMap;
 use std::future::Future;
@@ -112,6 +117,21 @@ pub(crate) enum ChildEvent {
         delegating_session_id: Uuid,
         rules: Vec<crate::agent::shell_permissions::PermissionRule>,
     },
+    /// What became of a message that `deliver` held or steered: `Ok` once a new Assignment opened
+    /// on it, `Err` with why it never will. Main's loop does nothing with it yet.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "main reads it when a user's message to a Subagent is routed"
+        )
+    )]
+    MessageSettled {
+        delegating_session_id: Uuid,
+        child_session_id: Uuid,
+        message_id: RequestId,
+        outcome: Settlement,
+    },
 }
 
 pub(crate) struct CoordinatorConfig {
@@ -151,6 +171,11 @@ enum Request {
         close: bool,
         reply: Option<Reply<()>>,
     },
+    Deliver(Uuid, Message, oneshot::Sender<Delivery>),
+    /// Main has imported and flushed the Subagent's last result, or could not.
+    Confirm(Uuid, Confirmation),
+    /// The launch context a restart resolves its Agent Definition against.
+    Context(Box<LaunchContext>),
 }
 
 #[derive(Clone)]
@@ -168,6 +193,36 @@ impl SubagentHandle {
             .send(Request::Spawn(request, Box::new(context), tx))
             .map_err(|_| closed())?;
         rx.await.map_err(|_| closed())?
+    }
+    /// Delivers `message` to Subagent `id` and answers at once: it steered a running loop, started
+    /// the next Assignment, is held for one (a `MessageSettled` event follows) or is refused.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no caller until the subagent tool messages a Subagent"
+        )
+    )]
+    pub async fn deliver(&self, id: Uuid, message: Message) -> Delivery {
+        let (tx, rx) = oneshot::channel();
+        let gone = || {
+            Delivery::Refused(crate::agent::types::event::Rejection::DeliveryFailed(
+                closed().to_string(),
+            ))
+        };
+        if self.tx.send(Request::Deliver(id, message, tx)).is_err() {
+            return gone();
+        }
+        rx.await.unwrap_or_else(|_| gone())
+    }
+    /// Tells the coordinator that main's log now holds Subagent `id`'s last result, or that it
+    /// could not. Never waits: main's loop sends this itself.
+    pub fn confirm(&self, id: Uuid, confirmation: Confirmation) {
+        let _ = self.tx.send(Request::Confirm(id, confirmation));
+    }
+    /// Gives the coordinator the launch context a restart resolves against.
+    pub fn set_context(&self, context: LaunchContext) {
+        let _ = self.tx.send(Request::Context(Box::new(context)));
     }
     /// Requests cancellation immediately; capacity remains reserved until cleanup finishes.
     pub async fn stop(&self, id: Uuid) -> Result<StopStatus, AgentError> {
@@ -404,17 +459,34 @@ async fn coordinate<P, F, Fut>(
     Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
 {
     let mut states = HashMap::<Uuid, SubagentState>::new();
-    let mut tasks = JoinSet::<(Uuid, Option<Result<Session, AgentError>>)>::new();
-    // Stop, for an id with no state, reads the store to check whether
-    // it's a persisted-but-forgotten child. That's blocking disk I/O; running it here
-    // directly would stall Spawn/Stop/Command/Drain for every other child while it's
-    // in flight, so it goes through spawn_blocking and rejoins via this JoinSet.
-    let mut stop_lookups =
-        JoinSet::<(Uuid, Reply<StopStatus>, Result<StopStatus, AgentError>)>::new();
+    let mut tasks = JoinSet::<TaskEnd>::new();
+    // Stop and deliver, for an id with no state, read the store to check whether it's a
+    // persisted-but-forgotten child. That's blocking disk I/O; running it here directly would
+    // stall Spawn/Stop/Command/Drain for every other child while it's in flight, so it goes
+    // through spawn_blocking and rejoins via this JoinSet.
+    let mut lookups = JoinSet::<Lookup>::new();
     let mut lifecycle = CoordinatorLifecycle::Active;
     let mut waiters = Vec::<Reply<()>>::new();
+    let mut deliveries = Deliveries::new(config.delegating_session_id, events.clone());
+    let mut wiring = LaunchWiring {
+        parent: config.delegating_session_id,
+        resolve: resolve.clone(),
+        store: config.store.clone(),
+        limits: config.limits.clone(),
+        admission: config.admission.clone(),
+        shell_rules: config.shell_rules.clone(),
+        models: config.models.clone(),
+        auto_approval: config.auto_approval.clone(),
+        env: config.env.clone(),
+        events: events.clone(),
+        feeds: feeds.clone(),
+        #[cfg(test)]
+        flushers,
+    };
     loop {
         if lifecycle.is_draining() && !states.values().any(SubagentState::is_running) {
+            // What ended stays ending until main confirms it, drain or not.
+            deliveries.drained();
             for reply in waiters.drain(..) {
                 let _ = reply.send(Ok(()));
             }
@@ -423,13 +495,17 @@ async fn coordinate<P, F, Fut>(
             }
             lifecycle.clear_drain();
         }
+        let mut restarts = Vec::<Restart>::new();
         tokio::select! {
             biased;
             Some(completion) = tasks.join_next(), if !tasks.is_empty() => {
-                let (id, result) = completion.expect("child wrapper catches panics");
+                let TaskEnd { id, result, handed_back, unchanged } = completion.expect("child wrapper catches panics");
                 let ended = states.remove(&id);
                 feeds.remove(id);
-                if let Some(result) = result {
+                deliveries.hold_all(id, handed_back);
+                if let Some(settled) = unchanged {
+                    states.insert(id, SubagentState::Idle(settled));
+                } else if let Some(result) = result {
                     let outcome = match &result {
                         Ok(session) => session.delegation().and_then(|metadata| metadata.outcome().cloned()),
                         Err(error) => Some(RunOutcome::Failed { error: error.to_string(), incomplete_response: String::new() }),
@@ -437,18 +513,33 @@ async fn coordinate<P, F, Fut>(
                     if let Some(outcome) = outcome {
                         // The child's Live Session wrote every settled reply into this same index,
                         // so a retry after exit finds the original answer.
-                        let replies = ended.map(SubagentState::into_replies).unwrap_or_default();
-                        states.insert(id, SubagentState::Ending(Settled { outcome, replies }));
+                        let (replies, definition) = ended.map(SubagentState::into_parts).unwrap_or_default();
+                        states.insert(id, SubagentState::Ending(Settled { outcome, replies, definition }));
                     }
                     let _ = events.send(ChildEvent::Finished { delegating_session_id: config.delegating_session_id, child_session_id: id, result });
                 }
-            }
-            Some(completion) = stop_lookups.join_next(), if !stop_lookups.is_empty() => {
-                let (id, reply, outcome) = completion.expect("stop lookup task panicked");
-                if let Ok(StopStatus::Terminal(ref result)) = outcome {
-                    states.insert(id, SubagentState::Idle(Settled { outcome: result.clone(), replies: SharedReplies::default() }));
+                // A Subagent that is not coming back takes no more messages.
+                if !matches!(states.get(&id), Some(SubagentState::Ending(_))) {
+                    deliveries.refuse_held(id, Rejection::ChildNotWaiting);
                 }
-                let _ = reply.send(outcome);
+            }
+            Some(completion) = lookups.join_next(), if !lookups.is_empty() => {
+                match completion.expect("lookup task panicked") {
+                    Lookup::Stop(id, reply, settled) => {
+                        let outcome = settled.as_ref().map(|settled| StopStatus::Terminal(settled.outcome.clone())).ok_or_else(unknown);
+                        // Nothing that appeared while the store was read is replaced.
+                        if let Some(settled) = settled { states.entry(id).or_insert(SubagentState::Idle(settled)); }
+                        let _ = reply.send(outcome);
+                    }
+                    Lookup::Deliver(_, _, reply, _) if lifecycle.is_draining() => {
+                        let _ = reply.send(Delivery::Refused(Rejection::ChildNotWaiting));
+                    }
+                    Lookup::Deliver(id, message, reply, settled) => {
+                        if let Some(settled) = settled { states.entry(id).or_insert(SubagentState::Idle(settled)); }
+                        let step = deliveries.deliver(&mut states, &config, id, message, reply, true);
+                        follow(step, id, &config, &mut lookups, &mut restarts);
+                    }
+                }
             }
             request = requests.recv(), if !lifecycle.is_closing() => match request {
                 Some(Request::Spawn(request, context, reply)) => {
@@ -456,7 +547,7 @@ async fn coordinate<P, F, Fut>(
                         let _ = reply.send(Err(closed()));
                         continue;
                     }
-                    if states.values().filter(|state| state.is_running()).count() >= config.max_concurrent {
+                    if states.values().filter(|state| state.holds_slot()).count() >= config.max_concurrent {
                         let _ = reply.send(Err(AgentError::Other("maximum concurrent subagents reached".into())));
                         continue;
                     }
@@ -476,14 +567,14 @@ async fn coordinate<P, F, Fut>(
                         let _ = reply.send(Err(AgentError::Config("child model must not be empty".into())));
                         continue;
                     }
+                    deliveries.set_context(*context);
                     let (definition_name, label) = (request.definition.clone(), request.label.clone());
                     let session = Session::delegated(settings.call_settings.clone(), DelegationMetadata::new(config.delegating_session_id, request.spawn_tool_call_id, request.definition, definition.color, DelegatedAssignment {
                             provenance: AssignmentProvenance::DelegatingAssistant,
                             text: request.assignment,
                         }, request.label).with_call_settings(&settings.call_settings));
                     let id = session.id();
-                    let receipt = SpawnReceipt { child_session_id: id, definition: definition_name, label };
-                    let parent = config.delegating_session_id;
+                    let receipt = SpawnReceipt { child_session_id: id, definition: definition_name.clone(), label };
                     let (command_tx, command_rx) = mpsc::unbounded_channel();
                     let servicing = Arc::new(AtomicBool::new(true));
                     // The replies the child settles, shared with it for its whole life and kept
@@ -494,32 +585,21 @@ async fn coordinate<P, F, Fut>(
                         commands: command_tx,
                         servicing: servicing.clone(),
                         replies: replies.clone(),
+                        definition: definition_name,
                     }));
                     let handoff = ChildHandoff {
                         servicing,
                         replies,
+                        handed_back: HandedBack::default(),
                     };
-                    let resolve = resolve.clone();
-                    let store = config.store.clone();
-                    let limits = config.limits.clone();
-                    let admission = config.admission.clone();
-                    let shell_rules = config.shell_rules.clone();
-                    let models = config.models.clone();
-                    let child_auto_approval = config.auto_approval.clone();
-                    let env = config.env.clone();
-                    let events = events.clone();
-                    let feeds = feeds.clone();
-                    #[cfg(test)]
-                    let flushers = flushers.clone();
+                    let handed_back = handoff.handed_back.clone();
+                    let wiring = wiring.clone();
                     tasks.spawn(async move {
                         use futures::FutureExt;
                         let result = std::panic::AssertUnwindSafe(launch(
-                            session, receipt, parent, settings, store, resolve, command_rx, reply,
-                            events, limits, admission, shell_rules, models, child_auto_approval, env, handoff,
-                            feeds,
-                            #[cfg(test)] flushers,
+                            session, receipt, settings, command_rx, reply, handoff, wiring,
                         )).catch_unwind().await;
-                        (id, result.unwrap_or_else(|_| Some(Err(AgentError::Other("child task panicked".into())))))
+                        TaskEnd::ended(id, result, &handed_back)
                     });
                 }
                 Some(Request::Stop(id, reply)) => {
@@ -532,29 +612,18 @@ async fn coordinate<P, F, Fut>(
                             let _ = reply.send(Ok(StopStatus::Terminal(settled.outcome.clone())));
                         }
                         None => {
-                        let store = config.store.clone();
-                        let delegating_session_id = config.delegating_session_id;
-                        stop_lookups.spawn(async move {
-                            let joined = tokio::task::spawn_blocking(move || {
-                                store.read_child(delegating_session_id, id)
-                            })
-                            .await;
-                            let record = joined.ok().and_then(|read| read.ok());
-                            let persisted = record.and_then(|record| {
-                                let metadata = record.session.delegation()?;
-                                (metadata.delegating_session_id == delegating_session_id)
-                                    .then(|| metadata.outcome().cloned()).flatten()
+                            let store = config.store.clone();
+                            let parent = config.delegating_session_id;
+                            lookups.spawn(async move {
+                                Lookup::Stop(id, reply, read_settled(store, parent, id).await)
                             });
-                            let outcome = persisted.map(StopStatus::Terminal).ok_or_else(unknown);
-                            (id, reply, outcome)
-                        });
                         }
                     }
                 }
                 Some(Request::Command(id, command, reply)) => {
                     let client_reply = match &*command {
                         Command::Request { reply, .. } => reply.clone(),
-                        Command::Shutdown | Command::Reload(_) => {
+                        Command::Shutdown | Command::Reload(_) | Command::Deliver(_) => {
                             let _ = reply.send(Ok(ChildCommand::Unknown));
                             continue;
                         }
@@ -567,8 +636,26 @@ async fn coordinate<P, F, Fut>(
                     config.limits = update.limits;
                     config.max_concurrent = update.max_concurrent;
                     config.shell_rules = update.shell_rules;
+                    wiring.limits = config.limits.clone();
+                    wiring.shell_rules = config.shell_rules.clone();
                     let _ = reply.send(Ok(()));
                 }
+                Some(Request::Deliver(id, message, reply)) => {
+                    if lifecycle.is_draining() {
+                        let _ = reply.send(Delivery::Refused(Rejection::ChildNotWaiting));
+                        continue;
+                    }
+                    let step = deliveries.deliver(&mut states, &config, id, message, reply, false);
+                    follow(step, id, &config, &mut lookups, &mut restarts);
+                }
+                Some(Request::Confirm(id, confirmation)) => {
+                    // A drain ends every Assignment, so nothing held may open one now.
+                    if lifecycle.is_draining() {
+                        deliveries.refuse_held(id, Rejection::ChildNotWaiting);
+                    }
+                    restarts.extend(deliveries.confirm(&mut states, &config, id, confirmation).map(|restart| *restart));
+                }
+                Some(Request::Context(context)) => deliveries.set_context(*context),
                 Some(Request::Drain { close, reply }) => {
                     lifecycle.request_drain(close);
                     if let Some(reply) = reply { waiters.push(reply); }
@@ -577,8 +664,32 @@ async fn coordinate<P, F, Fut>(
                 None => { lifecycle.request_drain(true); cancel_running(&states); }
             }
         }
+        for restart in restarts {
+            let (id, handed_back, wiring) = (
+                restart.id,
+                restart.handoff.handed_back.clone(),
+                wiring.clone(),
+            );
+            tasks.spawn(async move {
+                use futures::FutureExt;
+                let ended = std::panic::AssertUnwindSafe(launch::restart(restart, wiring))
+                    .catch_unwind()
+                    .await;
+                match ended {
+                    Ok(RestartEnd { result, unchanged }) => TaskEnd {
+                        id,
+                        result,
+                        handed_back: take_handed_back(&handed_back),
+                        unchanged,
+                    },
+                    Err(_) => TaskEnd::ended(id, Err(Box::new(())), &handed_back),
+                }
+            });
+        }
     }
 }
 
+#[cfg(test)]
+mod delivery_tests;
 #[cfg(test)]
 mod tests;

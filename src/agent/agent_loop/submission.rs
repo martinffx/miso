@@ -117,6 +117,17 @@ pub(super) fn append_pending_user_turn(
     Ok(turn_id)
 }
 
+/// Takes text a coordinator delivered to this Subagent as a Pending User Turn. It is plain text:
+/// nothing in it is read as a command, and no request is open to reply to.
+pub(super) async fn accept_delivered_message(
+    env: &LoopEnv,
+    live: &mut LiveSession,
+    work: &mut Work,
+    text: String,
+) -> Result<(), AgentError> {
+    accept_user_message(env, live, work, UserMessage::new(text)).await
+}
+
 async fn accept_user_message(
     env: &LoopEnv,
     live: &mut LiveSession,

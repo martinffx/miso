@@ -678,6 +678,9 @@ impl Work {
                 // Nothing was sent: the messages go back to the Composer, not to the next call.
                 restore_unsent_user_turns(live, &mut self.materialization)?;
                 self.drain_for(live, cause).await?;
+                // A child's early message started its first Assistant Turn before the stream
+                // opened; with no open turn this does nothing.
+                live.change(|draft| assistant_turns::interrupt(draft, cause));
                 self.close();
             }
             StopPoint::Cancel(CallStage::Starting {

@@ -410,3 +410,113 @@ async fn child_stopped_while_a_call_is_under_review_settles_and_drops_the_late_r
         "the late approval ran nothing"
     );
 }
+
+#[tokio::test]
+async fn auto_approval_turned_on_or_off_while_a_subagent_is_idle_applies_to_its_next_assignment() {
+    use crate::agent::protocol::Message;
+    use crate::agent::subagents::{Confirmation, Delivery};
+    let (_dir, store, ..) = start_test_child();
+    let (root_auto, toggle) = AutoApproval::new(
+        &config_owner_with(Some(
+            "openrouter/anthropic/claude-sonnet-4".parse().unwrap(),
+        )),
+        |_| Box::pin(async { Err::<Arc<ChannelProvider>, _>(AgentError::Other("unused".into())) }),
+        |_| true,
+    );
+    let ((calls_tx, mut calls), (rev_tx, mut rev_calls)) =
+        (mpsc::unbounded_channel(), mpsc::unbounded_channel());
+    let cfg = CoordinatorConfig {
+        delegating_session_id: uuid::Uuid::new_v4(),
+        store,
+        catalog: Arc::new(AgentCatalog::default()),
+        limits: ToolLimits::default(),
+        admission: SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
+        max_concurrent: 2,
+        shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+        models: ModelCatalog::empty(),
+        auto_approval: Some(root_auto.for_children()),
+    };
+    let (owner, mut events) = SubagentCoordinator::start_with(
+        cfg,
+        move |kind| {
+            let tx = if kind == "openrouter" {
+                rev_tx.clone()
+            } else {
+                calls_tx.clone()
+            };
+            async move { Ok(Arc::new(ChannelProvider(tx))) }
+        },
+        ChildFeeds::default(),
+    );
+    let (hold, tools) = hold_registry();
+    let context = LaunchContext {
+        settings: CallSettings {
+            model: "openai/gpt-5.5".parse().unwrap(),
+            ..CallSettings::default()
+        },
+        mode: PromptModeRegistry::built_in().get("code").unwrap().clone(),
+        instructions: InstructionSet::default(),
+        tools: Arc::new(tools),
+    };
+    let req = SpawnRequest {
+        definition: "general".into(),
+        assignment: "run".into(),
+        label: "check".into(),
+        spawn_tool_call_id: "spawn-1".into(),
+    };
+    let handle = owner.handle();
+    let id = within(handle.spawn(req, context))
+        .await
+        .unwrap()
+        .child_session_id;
+    send_text_done(&within(calls.recv()).await.unwrap(), "first");
+    async fn finished(events: &mut mpsc::UnboundedReceiver<ChildEvent>) {
+        loop {
+            if let ChildEvent::Finished { .. } = within(events.recv()).await.unwrap() {
+                return;
+            }
+        }
+    }
+    finished(&mut events).await;
+    handle.confirm(id, Confirmation::Imported);
+    let message = |text: &str| Message {
+        id: uuid::Uuid::new_v4(),
+        text: text.into(),
+    };
+
+    // On while it is idle: the next Assignment's waiting call goes to the reviewer.
+    toggle.send_replace(true);
+    assert_eq!(
+        within(handle.deliver(id, message("again"))).await,
+        Delivery::Started
+    );
+    send_shell_to(&mut calls, "i1").await;
+    approve_rev(&mut rev_calls).await;
+    within(hold.entered.notified()).await;
+    hold.release.notify_one();
+    send_text_done(&within(calls.recv()).await.unwrap(), "second");
+    finished(&mut events).await;
+    handle.confirm(id, Confirmation::Imported);
+    assert_eq!(hold.executions(), 1);
+
+    // Off while it is idle: the next one waits for a user and the reviewer is not asked.
+    toggle.send_replace(false);
+    assert_eq!(
+        within(handle.deliver(id, message("once more"))).await,
+        Delivery::Started
+    );
+    send_shell_to(&mut calls, "i2").await;
+    loop {
+        if let ChildEvent::Session { session, .. } = within(events.recv()).await.unwrap()
+            && session
+                .awaiting_approvals()
+                .iter()
+                .any(|t| t.review() == Some(&GateReview::Manual))
+        {
+            break;
+        }
+    }
+    assert!(rev_calls.try_recv().is_err());
+    handle.stop(id).await.unwrap();
+    within(owner.shutdown()).await.unwrap();
+}

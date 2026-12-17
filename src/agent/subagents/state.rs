@@ -2,7 +2,7 @@
 
 use super::ChildCommand;
 use crate::agent::live_session::SharedReplies;
-use crate::agent::protocol::{Command, ReplySender};
+use crate::agent::protocol::{Command, Message, ReplySender};
 use crate::agent::types::RunOutcome;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,9 +21,17 @@ pub(super) enum SubagentState {
     Idle(Settled),
 }
 
+/// The messages a loop took off its queue after it stopped reading, handed back so none is lost.
+pub(crate) type HandedBack = Arc<Mutex<Vec<Message>>>;
+
 impl SubagentState {
     pub(super) fn is_running(&self) -> bool {
         matches!(self, Self::Running(_))
+    }
+
+    /// Whether it counts against the limit: a loop runs, or its result is not yet in main's log.
+    pub(super) fn holds_slot(&self) -> bool {
+        !matches!(self, Self::Idle(_))
     }
 
     /// The index of replies the Subagent settled, kept in every state so a same-id retry through
@@ -35,10 +43,11 @@ impl SubagentState {
         }
     }
 
-    pub(super) fn into_replies(self) -> SharedReplies {
+    /// The reply index and Agent Definition name, which outlive every state.
+    pub(super) fn into_parts(self) -> (SharedReplies, String) {
         match self {
-            Self::Running(child) => child.replies,
-            Self::Ending(settled) | Self::Idle(settled) => settled.replies,
+            Self::Running(child) => (child.replies, child.definition),
+            Self::Ending(settled) | Self::Idle(settled) => (settled.replies, settled.definition),
         }
     }
 }
@@ -51,6 +60,8 @@ pub(super) struct ActiveChild {
     pub(super) commands: mpsc::UnboundedSender<Command>,
     pub(super) servicing: Arc<AtomicBool>,
     pub(super) replies: SharedReplies,
+    /// The Agent Definition it runs, looked up again when it restarts.
+    pub(super) definition: String,
 }
 
 /// A Subagent whose loop has ended: its outcome, with the same shared reply index so a same-id
@@ -58,6 +69,7 @@ pub(super) struct ActiveChild {
 pub(super) struct Settled {
     pub(super) outcome: RunOutcome,
     pub(super) replies: SharedReplies,
+    pub(super) definition: String,
 }
 
 /// What a child's loop needs from its coordinator: the servicing flag it clears when it stops, and
@@ -65,6 +77,8 @@ pub(super) struct Settled {
 pub(crate) struct ChildHandoff {
     pub(crate) servicing: Arc<AtomicBool>,
     pub(crate) replies: SharedReplies,
+    /// Where a loop that stops reading puts the messages still queued for it.
+    pub(crate) handed_back: HandedBack,
 }
 
 /// Locks a mutex, tolerating a poisoned one: a child's reply index is only ever inserted into or
@@ -85,7 +99,7 @@ pub(super) fn deliver_child_command(
 ) -> ChildCommand {
     let request_id = match &command {
         Command::Request { request_id, .. } => *request_id,
-        Command::Shutdown | Command::Reload(_) => return ChildCommand::Unknown,
+        Command::Shutdown | Command::Reload(_) | Command::Deliver(_) => return ChildCommand::Unknown,
     };
     let Some(state) = states.get(&id) else {
         return ChildCommand::Unknown;
