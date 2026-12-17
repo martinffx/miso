@@ -1,8 +1,10 @@
-//! MCP permissions: the name of an MCP server, parsed once.
+//! MCP permissions: the name of an MCP server and the MCP Rules that allow its tools, parsed once.
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+
+use super::shell_permissions::{MAX_PERMISSION_RULE_BYTES, RuleSet};
 
 /// Longest accepted server name, in characters.
 pub(crate) const MAX_SERVER_NAME_CHARS: usize = 32;
@@ -67,6 +69,82 @@ impl fmt::Display for ServerName {
     }
 }
 
+/// Why an MCP Rule was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum McpRuleError {
+    #[error("MCP rule is {len} bytes, over the {MAX_PERMISSION_RULE_BYTES}-byte limit")]
+    TooLong { len: usize },
+    #[error("MCP rule must be `server/tool` or `server/*`")]
+    MissingSlash,
+    #[error("MCP rule names no tool")]
+    EmptyTool,
+    #[error(transparent)]
+    Server(#[from] ServerNameError),
+}
+
+/// Which tools of a server a rule covers.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum RuleTool {
+    Any,
+    Named(String),
+}
+
+/// An MCP Rule: `server/tool` allows one tool, `server/*` every tool of the server. Split at the
+/// first slash, so a tool name may contain one. Built only through `TryFrom<String>`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct McpRule {
+    server: ServerName,
+    tool: RuleTool,
+}
+
+impl TryFrom<String> for McpRule {
+    type Error = McpRuleError;
+
+    fn try_from(raw: String) -> Result<Self, Self::Error> {
+        if raw.len() > MAX_PERMISSION_RULE_BYTES {
+            return Err(McpRuleError::TooLong { len: raw.len() });
+        }
+        let (server, tool) = raw.split_once('/').ok_or(McpRuleError::MissingSlash)?;
+        let server = ServerName::try_from(server.to_owned())?;
+        let tool = match tool {
+            "" => return Err(McpRuleError::EmptyTool),
+            "*" => RuleTool::Any,
+            named => RuleTool::Named(named.to_owned()),
+        };
+        Ok(Self { server, tool })
+    }
+}
+
+impl fmt::Display for McpRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.tool {
+            RuleTool::Any => write!(f, "{}/*", self.server),
+            RuleTool::Named(tool) => write!(f, "{}/{tool}", self.server),
+        }
+    }
+}
+
+impl From<McpRule> for String {
+    fn from(rule: McpRule) -> Self {
+        rule.to_string()
+    }
+}
+
+impl McpRule {
+    /// True when the rule covers `tool` of `server`. `tool` is the name the server uses.
+    pub fn matches(&self, server: &ServerName, tool: &str) -> bool {
+        self.server == *server
+            && match &self.tool {
+                RuleTool::Any => true,
+                RuleTool::Named(named) => named == tool,
+            }
+    }
+}
+
+/// The MCP Rules of one source: bounded and without duplicates, like the shell ones.
+pub type McpRules = RuleSet<McpRule>;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +175,70 @@ mod tests {
     fn deserializing_applies_the_same_rules() {
         assert!(serde_json::from_str::<ServerName>("\"docs\"").is_ok());
         assert!(serde_json::from_str::<ServerName>("\"a__b\"").is_err());
+    }
+
+    fn rule(raw: &str) -> McpRule {
+        McpRule::try_from(raw.to_owned()).unwrap()
+    }
+
+    fn server(raw: &str) -> ServerName {
+        parse(raw).unwrap()
+    }
+
+    #[test]
+    fn a_rule_splits_at_the_first_slash_so_a_tool_name_may_contain_one() {
+        let nested = rule("docs/folder/search");
+        assert!(nested.matches(&server("docs"), "folder/search"));
+        assert!(!nested.matches(&server("docs"), "search"));
+        assert_eq!(nested.to_string(), "docs/folder/search");
+    }
+
+    #[test]
+    fn a_rule_matches_one_tool_or_every_tool_of_one_server() {
+        let one = rule("github/get_issue");
+        assert!(one.matches(&server("github"), "get_issue"));
+        assert!(!one.matches(&server("github"), "get_issue2"));
+        assert!(!one.matches(&server("other"), "get_issue"));
+
+        let any = rule("context7/*");
+        assert!(any.matches(&server("context7"), "query-docs"));
+        assert!(any.matches(&server("context7"), "a/b"));
+        assert!(!any.matches(&server("context7x"), "query-docs"));
+    }
+
+    #[test]
+    fn a_rule_displays_as_it_was_written_and_round_trips_through_serde() {
+        for text in ["a/b", "a/*", "a/b/c", "my-server/get.issue"] {
+            assert_eq!(rule(text).to_string(), text);
+            let json = serde_json::to_string(&rule(text)).unwrap();
+            assert_eq!(serde_json::from_str::<McpRule>(&json).unwrap(), rule(text));
+        }
+    }
+
+    #[test]
+    fn a_rule_refuses_what_is_not_server_slash_tool() {
+        let err = |raw: &str| McpRule::try_from(raw.to_owned()).unwrap_err();
+        assert_eq!(err("docs"), McpRuleError::MissingSlash);
+        assert_eq!(err("docs/"), McpRuleError::EmptyTool);
+        assert_eq!(err("/tool"), McpRuleError::Server(ServerNameError::Empty));
+        assert_eq!(
+            err("a__b/tool"),
+            McpRuleError::Server(ServerNameError::DoubleUnderscore)
+        );
+        assert_eq!(
+            err("*/tool"),
+            McpRuleError::Server(ServerNameError::BadCharacter)
+        );
+        assert!(matches!(
+            err(&format!("a/{}", "t".repeat(600))),
+            McpRuleError::TooLong { .. }
+        ));
+    }
+
+    #[test]
+    fn a_rule_set_drops_what_no_longer_parses_and_keeps_the_rest_once() {
+        let rules: McpRules = serde_json::from_str(r#"["a/b", "bad", "a/b", "c/*"]"#).unwrap();
+        let texts: Vec<String> = rules.iter().map(ToString::to_string).collect();
+        assert_eq!(texts, ["a/b", "c/*"]);
     }
 }

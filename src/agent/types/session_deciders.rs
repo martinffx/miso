@@ -1,5 +1,5 @@
 //! Deciders for the Session-level fields and delegated results: delegation outcome, the
-//! checklist, shell rules, the stored Model ID, Pending Restorations, and the delivery of a
+//! checklist, shell and MCP rules, the stored Model ID, Pending Restorations, and the delivery of a
 //! child's result. Each reads the Session and returns the Session Events that make one change
 //! durable; a change that alters nothing returns no events, so nothing publishes.
 //!
@@ -19,6 +19,7 @@ use super::{
     ResultDeliveryState, RunOutcome, Session, SessionKind, SessionUsage, SessionValidationError,
     SettleError, Turn, TurnHeader, TurnId,
 };
+use crate::agent::mcp_permissions::McpRule;
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::todo::TodoItem;
 use crate::config::ModelId;
@@ -361,6 +362,36 @@ impl Session {
                 vec![SessionEvent::SessionSet(SessionField::ShellRules(
                     remaining,
                 ))],
+            ),
+        })
+    }
+
+    /// Adds MCP Rules, skipping ones already present. Refused on a Delegated Session, and when the
+    /// result would exceed the bound.
+    pub fn add_mcp_rules(&self, rules: &[McpRule]) -> Result<Decided<()>, ApplyError> {
+        let SessionKind::Root { mcp, .. } = &self.kind else {
+            return Err(ApplyError::NotRoot);
+        };
+        let added = mcp.with_added(rules)?;
+        let events = if *mcp == added {
+            Vec::new()
+        } else {
+            vec![SessionEvent::SessionSet(SessionField::McpRules(added))]
+        };
+        Ok(Decided::new((), events))
+    }
+
+    /// Removes exactly `rule`; the value is whether it was stored. Refused on a Delegated
+    /// Session.
+    pub fn remove_mcp_rule(&self, rule: &McpRule) -> Result<Decided<bool>, ApplyError> {
+        let SessionKind::Root { mcp, .. } = &self.kind else {
+            return Err(ApplyError::NotRoot);
+        };
+        Ok(match mcp.without(rule) {
+            None => Decided::new(false, Vec::new()),
+            Some(remaining) => Decided::new(
+                true,
+                vec![SessionEvent::SessionSet(SessionField::McpRules(remaining))],
             ),
         })
     }
