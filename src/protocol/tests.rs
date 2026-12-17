@@ -6,6 +6,7 @@ use crate::agent::types::Session;
 use crate::agent::types::event::LiveDelta;
 use crate::file_search::FileReference;
 use crate::git_snapshot::GitSnapshot;
+use crate::session_store::ListedSession;
 use crate::session_store::log::LogLine;
 use crate::session_store::test_origin;
 use semver::Version;
@@ -88,6 +89,10 @@ async fn every_client_message_round_trips_through_the_codec() {
         message(ClientCall::Files(FilesParams { session_id })),
         message(ClientCall::Git(GitParams { session_id })),
         message(ClientCall::Shutdown(ShutdownParams {})),
+        message(ClientCall::Sessions(SessionsParams {
+            cwd: Some("/work".into()),
+        })),
+        message(ClientCall::Sessions(SessionsParams { cwd: None })),
     ];
     let (near, far) = duplex(1 << 20);
     let mut writer = Writer::new(near);
@@ -141,6 +146,21 @@ fn server_messages() -> Vec<ServerMessage> {
         ServerResult::Git(Some(GitSnapshot::NoBranch)),
         ServerResult::Git(Some(GitSnapshot::branch("main", Some((3, 1))))),
         ServerResult::Git(Some(GitSnapshot::branch("main", None))),
+        ServerResult::Sessions(Vec::new()),
+        ServerResult::Sessions(vec![
+            SessionEntry {
+                id: Uuid::new_v4(),
+                launch_directory: "/work".into(),
+                title: Some("fix the build".into()),
+                updated_at: chrono::Utc::now(),
+            },
+            SessionEntry {
+                id: Uuid::new_v4(),
+                launch_directory: "/work/app".into(),
+                title: None,
+                updated_at: chrono::Utc::now(),
+            },
+        ]),
     ];
     let errors = [
         RpcError::Parse("eof".into()),
@@ -463,6 +483,7 @@ fn the_method_list_matches_the_calls() {
         ClientCall::Files(FilesParams { session_id: id }),
         ClientCall::Git(GitParams { session_id: id }),
         ClientCall::Shutdown(ShutdownParams {}),
+        ClientCall::Sessions(SessionsParams { cwd: None }),
     ];
     for call in calls {
         let line = serde_json::to_string(&ClientMessage {
@@ -472,6 +493,60 @@ fn the_method_list_matches_the_calls() {
         .unwrap();
         assert_eq!(ClientMessage::parse(&line).unwrap().call, call, "{line}");
     }
+}
+
+#[test]
+fn sessions_takes_an_optional_directory_and_ignores_what_it_does_not_know() {
+    let id = RequestId::nil();
+    let parse = |params: Value| {
+        let line = json!({"jsonrpc": "2.0", "id": id, "method": "sessions", "params": params});
+        ClientMessage::parse(&line.to_string()).unwrap().call
+    };
+
+    assert_eq!(
+        parse(json!({})),
+        ClientCall::Sessions(SessionsParams { cwd: None })
+    );
+    assert_eq!(
+        parse(json!({"cwd": "/work", "later": 1})),
+        ClientCall::Sessions(SessionsParams {
+            cwd: Some("/work".into())
+        })
+    );
+}
+
+fn listed(title: Option<&str>, directory: impl Into<std::path::PathBuf>) -> ListedSession {
+    ListedSession {
+        id: Uuid::new_v4(),
+        launch_directory: directory.into(),
+        title: title.map(str::to_owned),
+        updated_at: chrono::Utc::now(),
+    }
+}
+
+#[test]
+fn a_title_over_the_bound_is_cut_on_a_character_and_marked() {
+    let long = "é".repeat(1000);
+    let entry = SessionEntry::from_listed(listed(Some(&long), "/work")).unwrap();
+
+    let title = entry.title.unwrap();
+
+    assert_eq!(title, format!("{}…", "é".repeat(256)));
+    let exact = "x".repeat(256);
+    let entry = SessionEntry::from_listed(listed(Some(&exact), "/work")).unwrap();
+    assert_eq!(
+        entry.title,
+        Some(exact),
+        "a title at the bound is kept whole"
+    );
+}
+
+#[test]
+fn a_session_whose_directory_json_cannot_carry_is_left_out() {
+    use std::os::unix::ffi::OsStrExt;
+    let odd = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/work/\xff"));
+
+    assert_eq!(SessionEntry::from_listed(listed(None, odd)), None);
 }
 
 /// The one exchange read across versions: a Client of any version must read a daemon's answer

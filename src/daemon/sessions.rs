@@ -27,11 +27,12 @@ use crate::agent::live_session::{LiveSessionError, StartupSessionMode};
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::types::CallSettings;
 use crate::project::{ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths};
-use crate::protocol::{Catalogs, OpenStart};
+use crate::protocol::{Catalogs, OpenStart, SessionEntry};
 use crate::session_store::{SessionStore, SessionStoreError};
 use crate::startup::{Startup, StartupError, resolve_startup};
 
-/// Why a root could not be opened. The server maps each to its wire error.
+/// Why a root could not be opened, or Sessions could not be listed. The server maps each to its
+/// wire error.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OpenError {
     /// No such Session, or no Session to continue, or a Workspace Root that is gone.
@@ -165,6 +166,24 @@ impl SessionRegistry {
         }
     }
 
+    /// The stored root Sessions launched from `cwd`, or from anywhere without one, newest first.
+    /// The directory is resolved as `open` resolves its own. Git and the scan run off the
+    /// executor, so a slow one holds up nothing else.
+    pub(crate) async fn list(&self, cwd: Option<PathBuf>) -> Result<Vec<SessionEntry>, OpenError> {
+        let store_root = self.0.store_root.clone();
+        let listed = joined(
+            tokio::task::spawn_blocking(move || match cwd {
+                Some(cwd) => Ok(store_for(store_root, &cwd)?.list()?),
+                None => Ok::<_, OpenError>(SessionStore::list_all(&store_root)?),
+            })
+            .await,
+        )??;
+        Ok(listed
+            .into_iter()
+            .filter_map(SessionEntry::from_listed)
+            .collect())
+    }
+
     /// The id of the latest Session of the Workspace Root `cwd` is in.
     ///
     /// Found before claiming on purpose, so the caller reads the record while the slot is
@@ -174,9 +193,7 @@ impl SessionRegistry {
         let (store_root, cwd) = (self.0.store_root.clone(), cwd.to_path_buf());
         joined(
             tokio::task::spawn_blocking(move || {
-                let origin = SessionOrigin::from_launch(&cwd)?;
-                let project = Project::from_origin(&origin)?;
-                let store = SessionStore::from_config_root(store_root, project, origin);
+                let store = store_for(store_root, &cwd)?;
                 match store.latest()? {
                     Some(stored) => Ok(stored.id()),
                     None => Err(OpenError::NotFound(format!(
@@ -269,6 +286,13 @@ impl SessionRegistry {
         tokio::spawn(watch_root(roots, live, handle));
         Ok(seat)
     }
+}
+
+/// The Session Store of the Project and Launch Directory `cwd` resolves to.
+fn store_for(store_root: PathBuf, cwd: &Path) -> Result<SessionStore, OpenError> {
+    let origin = SessionOrigin::from_launch(cwd)?;
+    let project = Project::from_origin(&origin)?;
+    Ok(SessionStore::from_config_root(store_root, project, origin))
 }
 
 /// A Client's hold on one live root, taken by opening it. The root stays live while any is held.

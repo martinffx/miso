@@ -401,7 +401,8 @@ impl Remote {
             | ServerResult::Hello(_)
             | ServerResult::Shutdown
             | ServerResult::Files(_)
-            | ServerResult::Git(_) => {}
+            | ServerResult::Git(_)
+            | ServerResult::Sessions(_) => {}
         }
     }
 

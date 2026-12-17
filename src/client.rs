@@ -29,7 +29,7 @@ use crate::daemon::SOCKET_FILE;
 use crate::fs_private::runtime_dir;
 use crate::protocol::{
     AttachParams, ClientCall, ClientMessage, Fault, Incoming, MAX_LINE_BYTES, OpenParams, Opened,
-    ServerMessage, ServerResult, ShutdownParams, Snapshot,
+    RpcError, ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams, Snapshot,
 };
 
 /// How long a connect attempt waits before the next, while the Daemon comes up.
@@ -100,6 +100,11 @@ pub enum ConnectError {
     Hello(String),
     #[error("could not open the session: {0}")]
     Open(String),
+    #[error("could not list the sessions: {0}")]
+    Sessions(String),
+    /// The Daemon answered `sessions` with `method not found`: it predates the call.
+    #[error("run /restart in miso to update the daemon")]
+    SessionsUnsupported,
     /// The Daemon is older than the oldest this build supports. Every miso must quit before it
     /// can be replaced.
     #[error("the daemon is too old for this miso; quit every miso to update")]
@@ -256,9 +261,37 @@ impl Client {
         })
     }
 
-    /// Sends `call` and waits for its answer; what else arrives meanwhile is dropped, as nothing
-    /// else is due before the Session is attached.
+    /// The stored root Sessions of `cwd`, or of every Project without one, newest first: connects
+    /// to the Daemon at `target` (starting one when none is listening), greets it, asks, and
+    /// closes. No Session is opened.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "its caller, src/acp, is not built yet")
+    )]
+    pub fn list_sessions(
+        target: &Target,
+        cwd: Option<PathBuf>,
+    ) -> Result<Vec<SessionEntry>, ConnectError> {
+        let (mut client, _) = Self::connect_greeted(target)?;
+        match client.ask(ClientCall::Sessions(SessionsParams { cwd }))? {
+            Ok(ServerResult::Sessions(sessions)) => Ok(sessions),
+            Ok(_) => Err(ConnectError::Sessions(
+                "the daemon answered sessions with something else".into(),
+            )),
+            Err(RpcError::MethodNotFound(_)) => Err(ConnectError::SessionsUnsupported),
+            Err(error) => Err(ConnectError::Sessions(error.to_string())),
+        }
+    }
+
+    /// Sends `call` and waits for its answer, or for its refusal as `Open`.
     fn call(&mut self, call: ClientCall) -> Result<ServerResult, ConnectError> {
+        self.ask(call)?
+            .map_err(|error| ConnectError::Open(error.to_string()))
+    }
+
+    /// Sends `call` and waits for its answer; what else arrives meanwhile is dropped, as nothing
+    /// else is due before the Session is attached. A refusal is the inner error.
+    fn ask(&mut self, call: ClientCall) -> Result<Result<ServerResult, RpcError>, ConnectError> {
         let id = Uuid::new_v4();
         self.send(&ClientMessage { id, call })
             .map_err(|error| ConnectError::Open(error.to_string()))?;
@@ -269,11 +302,11 @@ impl Client {
                 Ok(Inbound::Message(ServerMessage::Result {
                     id: answered,
                     result,
-                })) if answered == id => return Ok(result),
+                })) if answered == id => return Ok(Ok(result)),
                 Ok(Inbound::Message(ServerMessage::Error {
                     id: Some(answered),
                     error,
-                })) if answered == id => return Err(ConnectError::Open(error.to_string())),
+                })) if answered == id => return Ok(Err(error)),
                 Ok(Inbound::Disconnected(_)) | Err(RecvTimeoutError::Disconnected) => {
                     return Err(ConnectError::Open("lost the daemon while starting".into()));
                 }

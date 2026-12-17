@@ -19,6 +19,9 @@
 //! `git` probes the root's Workspace Root and answers the Git Snapshot, or none when the probe
 //! timed out. The answer is owed like a request's reply, so a slow probe holds up nothing.
 //!
+//! `sessions` lists the stored root Sessions of one directory or of every Project. It needs `hello`
+//! and no open root, and its answer is owed like `git`'s, so a slow scan holds up nothing.
+//!
 //! `shutdown` is answered, and then the Daemon is told to stop as a signal stops it
 //! (`Server::shutdown_requested`).
 //!
@@ -48,7 +51,7 @@ use crate::git_snapshot;
 use crate::project::ClientEnv;
 use crate::protocol::{
     AttachParams, ClientCall, ClientMessage, HelloResult, OpenParams, Opened, Reader,
-    RequestParams, RpcError, ServerError, ServerMessage, ServerResult, Writer,
+    RequestParams, RpcError, ServerError, ServerMessage, ServerResult, SessionsParams, Writer,
 };
 
 mod attach;
@@ -177,6 +180,7 @@ impl<'a> Serving<'a> {
                 Err(error) => Err(error),
             },
             ClientCall::Git(params) => return self.git(id, params.session_id),
+            ClientCall::Sessions(params) => return self.sessions(id, params),
             ClientCall::Shutdown(_) => self.shutdown(),
         };
         Some(match result {
@@ -225,12 +229,7 @@ impl<'a> Serving<'a> {
             }
             Err(error) => {
                 tracing::warn!(%error, "a Client could not open a Session");
-                let message = error.to_string();
-                Err(RpcError::Server(match error {
-                    OpenError::NotFound(_) => ServerError::NotFound { message },
-                    OpenError::Corrupt(_) => ServerError::Corrupt { message },
-                    OpenError::Io(_) => ServerError::Io { message },
-                }))
+                Err(rpc_error(error))
             }
         }
     }
@@ -277,6 +276,25 @@ impl<'a> Serving<'a> {
             match tokio::task::spawn_blocking(move || git_snapshot::probe(&root, timeout)).await {
                 Ok(snapshot) => ServerMessage::ok(id, ServerResult::Git(snapshot)),
                 Err(error) => ServerMessage::error(Some(id), scan_failed("the git probe", &error)),
+            }
+        }));
+        None
+    }
+
+    /// Queues the listing of the stored Sessions; its answer is written when the scan is done.
+    /// Dropping the stream drops it, and the scan on its blocking task ends unheard.
+    fn sessions(&mut self, id: RequestId, params: SessionsParams) -> Option<ServerMessage> {
+        if matches!(self.stage, Stage::Fresh) {
+            return Some(ServerMessage::error(Some(id), hello_first()));
+        }
+        let registry = self.registry.clone();
+        self.pending.push(Box::pin(async move {
+            match registry.list(params.cwd).await {
+                Ok(sessions) => ServerMessage::ok(id, ServerResult::Sessions(sessions)),
+                Err(error) => {
+                    tracing::warn!(%error, "a Client could not list the Sessions");
+                    ServerMessage::error(Some(id), rpc_error(error))
+                }
             }
         }));
         None
@@ -337,6 +355,16 @@ async fn files(root: PathBuf, git_timeout: Option<Duration>) -> Result<ServerRes
     .await
     .map(ServerResult::Files)
     .map_err(|error| scan_failed("the file scan", &error))
+}
+
+/// What the Server refuses with for an `OpenError`.
+fn rpc_error(error: OpenError) -> RpcError {
+    let message = error.to_string();
+    RpcError::Server(match error {
+        OpenError::NotFound(_) => ServerError::NotFound { message },
+        OpenError::Corrupt(_) => ServerError::Corrupt { message },
+        OpenError::Io(_) => ServerError::Io { message },
+    })
 }
 
 /// A blocking task of the Server's that panicked or was cancelled.

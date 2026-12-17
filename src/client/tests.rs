@@ -1,5 +1,8 @@
 use super::*;
-use crate::protocol::{ClientCall, HelloParams, ServerResult, Update};
+use crate::protocol::{
+    ClientCall, HelloParams, HelloResult, RpcError, ServerError, ServerResult, SessionEntry,
+    SessionsParams, Update,
+};
 use std::cell::Cell;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -281,4 +284,105 @@ fn dropping_a_client_closes_its_connection() {
     drop(client);
 
     assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0, "the Daemon saw EOF");
+}
+
+/// Never starts anything: the Daemon the tests reach is already listening.
+struct Untouched;
+
+impl Launcher for Untouched {
+    fn launch(&self) -> io::Result<()> {
+        panic!("no daemon should be started");
+    }
+}
+
+/// A Daemon that greets its one Client and answers its next call with `answer`. Joining it gives
+/// the call it was asked.
+fn daemon_answering(
+    dir: &tempfile::TempDir,
+    answer: Result<ServerResult, RpcError>,
+) -> (Target, thread::JoinHandle<ClientCall>) {
+    let socket = socket_in(dir);
+    let listener = UnixListener::bind(&socket).unwrap();
+    let daemon = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap());
+        let mut stream = stream;
+        let mut next = || {
+            let mut line = String::new();
+            lines.read_line(&mut line).unwrap();
+            ClientMessage::parse(&line).unwrap()
+        };
+        let hello = next();
+        let greeting = ServerMessage::ok(hello.id, ServerResult::Hello(HelloResult::ours()));
+        writeln!(stream, "{}", serde_json::to_string(&greeting).unwrap()).unwrap();
+        let asked = next();
+        let answer = match answer {
+            Ok(result) => ServerMessage::ok(asked.id, result),
+            Err(error) => ServerMessage::error(Some(asked.id), error),
+        };
+        writeln!(stream, "{}", serde_json::to_string(&answer).unwrap()).unwrap();
+        asked.call
+    });
+    let target = Target {
+        socket,
+        launcher: Arc::new(Untouched),
+        patience: PATIENCE,
+    };
+    (target, daemon)
+}
+
+#[test]
+fn sessions_are_listed_by_a_greeted_daemon_for_the_directory_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = SessionEntry {
+        id: Uuid::new_v4(),
+        launch_directory: "/work".into(),
+        title: Some("fix the build".into()),
+        updated_at: chrono::Utc::now(),
+    };
+    let (target, daemon) = daemon_answering(&dir, Ok(ServerResult::Sessions(vec![entry.clone()])));
+
+    let listed = Client::list_sessions(&target, Some("/work".into())).unwrap();
+
+    assert_eq!(listed, [entry]);
+    assert_eq!(
+        daemon.join().unwrap(),
+        ClientCall::Sessions(SessionsParams {
+            cwd: Some("/work".into())
+        })
+    );
+}
+
+#[test]
+fn a_daemon_that_does_not_know_sessions_is_told_to_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (target, _daemon) =
+        daemon_answering(&dir, Err(RpcError::MethodNotFound("sessions".into())));
+
+    let error = Client::list_sessions(&target, None).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "run /restart in miso to update the daemon"
+    );
+}
+
+#[test]
+fn another_refusal_of_sessions_is_not_taken_for_an_old_daemon() {
+    for refusal in [
+        RpcError::Server(ServerError::Io {
+            message: "the Session store failed".into(),
+        }),
+        RpcError::InvalidParams("bad cwd".into()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, _daemon) = daemon_answering(&dir, Err(refusal.clone()));
+
+        let error = Client::list_sessions(&target, None)
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains(&refusal.to_string()), "{error}");
+        assert!(!error.contains("/restart"), "{error}");
+    }
 }

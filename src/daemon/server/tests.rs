@@ -204,6 +204,7 @@ fn outcome(reply: &Reply) -> Option<&Outcome> {
 
 mod catalogs;
 mod following;
+mod sessions;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_submit_is_accepted_as_a_user_turn() {
