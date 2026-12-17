@@ -245,6 +245,10 @@ _Avoid_: Plugin tool, remote tool.
 A label and a reason for a fault that belongs to no running MCP Server, such as a bad definition. It names the server and the setting, and never quotes a configured value.
 _Avoid_: Error, diagnostic.
 
+**MCP Status**:
+What a root shows of its MCP Servers: for each, connecting, connected, or failed with a reason, and the MCP Problems that belong to no server. The root's Agent loop starts after its servers have connected, so a prompt sent meanwhile waits and runs afterwards. It belongs to the root Session's loop, so a new Session keeps it, and it is never written to a Session Log. A root with no MCP Servers and no MCP Problems has none. The servers end when the loop does.
+_Avoid_: Server state, health.
+
 **Session Rules**:
 The Permission Rules and MCP Rules stored on the root Session and read live by every Subagent of that Delegating Session. They are added by explicit "don't ask again" choices or `/permissions`, and the user can remove them; Config and Default Permissions are read-only. Only the root loop writes them, through Deciders that refuse a Delegated Session.
 _Avoid_: Remembered approvals, per-agent rules.
@@ -286,7 +290,7 @@ A streaming change to a Live Session (an Assistant Turn started, response or rea
 _Avoid_: Session Event, Event.
 
 **Live Change**:
-A change to a Session's live state (mode, config, error, preparation failures, Turn Output, a child started or ended), emitted and applied like a Live Delta and never logged. A child's end is a Live Change of its parent, distinct from a feed closing.
+A change to a Session's live state (mode, config, error, preparation failures, Turn Output, MCP Status, a child started or ended), emitted and applied like a Live Delta and never logged. A child's end is a Live Change of its parent, distinct from a feed closing.
 _Avoid_: Session Event, Live Delta.
 
 **Feed**:

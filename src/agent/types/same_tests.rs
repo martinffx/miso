@@ -152,6 +152,18 @@ fn changing_any_single_field_makes_the_pair_not_same() {
             Box::new(|s| s.live_mut().set_config(live::test_config_state())),
         ),
         (
+            "live.mcp",
+            Box::new(|s| {
+                s.live_mut().set_mcp(Arc::new(McpState {
+                    servers: Vec::new(),
+                    problems: vec![McpProblemEntry {
+                        label: "bad".into(),
+                        reason: "why".into(),
+                    }],
+                }))
+            }),
+        ),
+        (
             "live.error",
             Box::new(|s| s.live_mut().set_error(AgentError::Config("x".into()))),
         ),
@@ -342,6 +354,8 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
     let config = live::test_config_state();
     let mut with_config = stamped_root();
     with_config.live_mut().set_config(config.clone());
+    let mut with_mcp = root();
+    with_mcp.live_mut().set_mcp(Arc::new(McpState::default()));
     let model = stamped_root().settings().model.clone();
     let settings = stamped_root().settings().clone();
     let cancelled =
@@ -656,6 +670,11 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
             "set the same config",
             with_config,
             Box::new(move |s| s.live_mut().set_config(config)),
+        ),
+        (
+            "set an equal mcp state",
+            with_mcp,
+            Box::new(|s| s.live_mut().set_mcp(Arc::new(McpState::default()))),
         ),
         (
             "set the same reasoning effort",

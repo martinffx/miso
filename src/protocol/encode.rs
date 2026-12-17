@@ -50,6 +50,7 @@ impl Snapshot {
         Self {
             seq,
             live: live_changes(session.live(), true),
+            mcp: session.live().mcp().cloned(),
             session,
             children,
         }
@@ -70,7 +71,8 @@ impl ChildSnapshot {
 }
 
 /// The live state a snapshot's Session lacks, as the Live Changes that rebuild it. Config is the
-/// root's alone; children are not here, they travel in `children`.
+/// root's alone; children are not here, they travel in `children`. The MCP state is the root's
+/// too and has a field of its own in the Snapshot.
 fn live_changes(live: &LiveState, root: bool) -> Vec<LiveChange> {
     let mut changes = Vec::new();
     if !live.mode().is_empty() {
@@ -173,6 +175,55 @@ mod tests {
 
         assert_eq!(snapshot.seq, 5);
         assert!(matches!(snapshot.live.as_slice(), [LiveChange::Mode(mode)] if mode == "plan"));
+    }
+
+    fn mcp_state() -> Arc<crate::agent::types::McpState> {
+        use crate::agent::mcp_permissions::ServerName;
+        use crate::agent::types::{McpProblemEntry, McpServerState, McpState, McpStatus};
+        Arc::new(McpState {
+            servers: vec![McpServerState {
+                name: ServerName::try_from("docs".to_owned()).unwrap(),
+                status: McpStatus::Failed("could not be started".into()),
+            }],
+            problems: vec![McpProblemEntry {
+                label: "bad".into(),
+                reason: "why".into(),
+            }],
+        })
+    }
+
+    #[test]
+    fn a_snapshot_carries_the_mcp_state_in_a_field_of_its_own_and_a_replica_rebuilds_it() {
+        let state = mcp_state();
+        let session = Session::default().apply_live(&LiveChange::Mcp(state.clone()));
+
+        let snapshot = Snapshot::of(5, session, Vec::new());
+
+        assert!(
+            snapshot.live.is_empty(),
+            "a peer that reads `live` meets no new variant"
+        );
+        let wire = serde_json::to_string(&snapshot).unwrap();
+        let received: Snapshot = serde_json::from_str(&wire).unwrap();
+        let rebuilt = Session::default().apply_live(&LiveChange::Mcp(received.mcp.unwrap()));
+        assert_eq!(rebuilt.live().mcp(), Some(&state));
+    }
+
+    #[test]
+    fn a_snapshot_with_no_mcp_state_leaves_the_field_out_and_one_without_it_decodes() {
+        let held = Session::default().apply_live(&LiveChange::Mcp(mcp_state()));
+        let mut wire = serde_json::to_value(Snapshot::of(5, held, Vec::new())).unwrap();
+        assert!(wire.get("mcp").is_some());
+        let mut bare =
+            serde_json::to_value(Snapshot::of(5, Session::default(), Vec::new())).unwrap();
+        assert!(bare.get("mcp").is_none());
+
+        // What an older Daemon sent, and what a peer that ignores the field would read.
+        wire.as_object_mut().unwrap().remove("mcp");
+        for json in [wire, std::mem::take(&mut bare)] {
+            let decoded: Snapshot = serde_json::from_value(json).unwrap();
+            assert!(decoded.mcp.is_none());
+        }
     }
 
     #[test]

@@ -124,6 +124,21 @@ impl Home {
         std::fs::write(dir.join("auth.json"), contents).expect("write auth.json");
     }
 
+    /// Adds `text`, TOML tables, to the end of this home's `miso.toml`.
+    pub fn append_config(&self, text: &str) {
+        let path = self.config.join("miso").join("miso.toml");
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect("open miso.toml");
+        writeln!(file, "\n{text}").expect("append to miso.toml");
+    }
+
+    /// A directory of this home's own, for the files a test writes.
+    pub fn scratch(&self) -> &Path {
+        &self.home
+    }
+
     /// Starts `miso daemon` in the foreground on this home.
     pub fn spawn_daemon(&self) -> Daemon {
         let diagnostics = self.diagnostics();
