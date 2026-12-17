@@ -1,7 +1,7 @@
 #[cfg(not(unix))]
 compile_error!("miso supports Unix targets only");
 
-pub(crate) mod acp;
+pub mod acp;
 pub mod agent;
 pub mod app;
 pub mod auth;

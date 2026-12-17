@@ -18,6 +18,8 @@
 //! the tests then fail waiting for the proxy, and the daemon would have sent one request to
 //! api.openai.com with the fake key.
 
+#[path = "daemon/acp.rs"]
+mod acp;
 #[path = "daemon/harness.rs"]
 mod harness;
 
