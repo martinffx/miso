@@ -99,7 +99,10 @@ async fn a_message_held_behind_a_restart_that_opens_nothing_is_refused() {
     let id = idle(&mut rig).await;
     let _first = restarting(&rig, id, message("MSG-FIRST"), &mut entered).await;
     let behind = message("MSG-BEHIND");
-    assert_eq!(deliver(&rig.handle, id, behind.clone()).await, Delivery::Held);
+    assert_eq!(
+        deliver(&rig.handle, id, behind.clone()).await,
+        Delivery::Held
+    );
 
     rig.handle.stop(id).await.unwrap();
 
@@ -113,7 +116,10 @@ async fn a_message_whose_caller_is_gone_before_the_restart_opens_is_not_delivere
     let first = restarting(&rig, id, message("MSG-FIRST"), &mut entered).await;
     // Held behind it, so its refusal says the restart is over.
     let behind = message("MSG-BEHIND");
-    assert_eq!(deliver(&rig.handle, id, behind.clone()).await, Delivery::Held);
+    assert_eq!(
+        deliver(&rig.handle, id, behind.clone()).await,
+        Delivery::Held
+    );
 
     first.abort();
     let _ = first.await;

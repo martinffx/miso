@@ -140,19 +140,19 @@ pub(super) fn fit(entries: &[Entry], width: usize, theme: &UiTheme) -> Vec<Line<
         .iter()
         .map(|entry| {
             let marker = truncate_to_display_width(entry.mark.glyph(), width);
-            // A stopped row too narrow for a name beside its outcome keeps the mark and the outcome.
+            // A stopped row too narrow for a name beside its outcome keeps the mark with the
+            // outcome whole, or when even that does not fit, the outcome alone.
             if let Activity::Ended(outcome) = entry.activity
                 && width < MARKER_WIDTH + 1 + GAP + width_of(outcome)
             {
-                let room = width.saturating_sub(MARKER_WIDTH + GAP);
-                let mut spans = vec![Span::styled(marker, entry.marker_style)];
-                if room > 0 {
-                    spans.push(Span::styled(
-                        truncate_to_display_width(outcome, room),
-                        theme.muted,
-                    ));
+                if width >= MARKER_WIDTH + width_of(outcome) {
+                    return Line::from(vec![
+                        Span::styled(marker, entry.marker_style),
+                        Span::styled(outcome.to_string(), theme.muted),
+                    ]);
                 }
-                return Line::from(spans);
+                let outcome = truncate_to_display_width(outcome, width);
+                return Line::from(Span::styled(outcome, theme.muted));
             }
             let mut spans = vec![
                 Span::styled(marker, entry.marker_style),

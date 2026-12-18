@@ -132,8 +132,10 @@ async fn held_before_the_loop_stopped_reading_then_handed_back_then_later_ones()
     rig.call_started().await;
     // The stop and the message reach the loop one after the other: it stops on the first and
     // never reads the second, which is handed back.
-    let (stopped, delivery) =
-        tokio::join!(rig.handle.stop(id), deliver(&rig.handle, id, handed.clone()));
+    let (stopped, delivery) = tokio::join!(
+        rig.handle.stop(id),
+        deliver(&rig.handle, id, handed.clone())
+    );
     assert_eq!(stopped.unwrap(), StopStatus::Cancelling);
     assert_eq!(delivery, Delivery::Steered);
     // The loop has stopped reading and its task has not yet ended.

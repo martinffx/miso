@@ -1,7 +1,7 @@
 use super::assistant_turns;
 use super::tool_call_assembly::{TOOL_CALL_LIMIT_ERROR, ToolCallAssembly};
 use super::{
-    AgentError, revert_submitting_user_turns, send_error, settle_turn,
+    AgentError, fresh_child_assignment, revert_submitting_user_turns, send_error, settle_turn,
 };
 use crate::agent::live_session::LiveSession;
 use crate::agent::types::event::SessionDraft;
@@ -557,7 +557,9 @@ pub(super) fn accept_submitting_turn_on_first_provider_event(
 ) -> Result<(), AgentError> {
     let accepted_child_results = draft.apply_certain_decider(Session::accept_child_results);
     let session = draft.session();
-    if !session.has_active_assistant_turn() {
+    if fresh_child_assignment(session)
+        || (accepted_child_results && !session.has_active_assistant_turn())
+    {
         assistant_turns::start(draft)?;
     }
     let session = draft.session();
