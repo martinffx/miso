@@ -361,10 +361,11 @@
               "src/agent/agent_loop/provider_call.rs",
               "src/agent/types/assistant_turn.rs"
             ],
-            "create": [],
+            "create": ["src/agent/agent_loop/chat_reasoning_tests.rs"],
             "modify": [
               "src/provider/chat_client/events.rs",
-              "src/provider/chat_client/tests/events.rs"
+              "src/provider/chat_client/tests/events.rs",
+              "src/agent/agent_loop.rs"
             ],
             "delete": []
           },
@@ -657,14 +658,17 @@
           "files": {
             "reuse": [],
             "create": [
-              "docs/adr/0019-providers-are-configuration.md",
+              "docs/adr/0020-providers-are-configuration.md",
               "src/ui/realm/components/config_prompt/rows.rs (already created by T7)"
             ],
             "modify": [
               "src/provider/CONTEXT.md",
               "docs/usage.md",
               "README.md",
-              "docs/specs/2026-12-10-provider-cloudflare/design.md"
+              "docs/specs/2026-12-10-provider-cloudflare/design.md",
+              "AGENTS.md",
+              ".agent/skills/miso-development/references/layers-and-adrs.md",
+              ".agent/skills/miso-development/references/providers-and-auth.md"
             ],
             "delete": []
           },

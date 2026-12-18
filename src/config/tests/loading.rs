@@ -217,7 +217,7 @@ stream_usage = false
     assert_eq!(definition.credential(), Some("CF_TOKEN"));
     assert_eq!(
         definition.credential_header(),
-        &crate::config::CredentialHeader::Named("x-api-key".to_string())
+        &crate::config::CredentialHeader::Named("x-api-key".parse().unwrap())
     );
 }
 
@@ -273,6 +273,18 @@ fn a_configured_provider_entry_rejects_each_bad_key_by_name() {
         err.contains("expected \"responses\" or \"chat_completions\""),
         "{err}"
     );
+
+    for bad in ["", "   ", "x api key", "x:api-key", "x\\tapi-key"] {
+        let err = toml::from_str::<Config>(&format!(
+            "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\ncredential_header = \"{bad}\"\n"
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("providers.cf.credential_header"),
+            "{bad:?}: {err}"
+        );
+    }
 }
 
 #[test]

@@ -203,22 +203,9 @@ impl SavedDefaults {
     pub(super) fn from_file(table: &toml::Table) -> Self {
         let text = |key: &str| table.get(key).and_then(toml::Value::as_str);
         let provider = text("provider").and_then(|raw| ProviderId::from_spelling(raw).ok());
-        let configured = table.get("providers").and_then(toml::Value::as_table);
         let model = text("model")
             .and_then(|model| {
-                resolve_model(
-                    provider.clone(),
-                    super::default_provider(),
-                    model,
-                    |provider| {
-                        matches!(
-                            provider.as_str(),
-                            crate::config::LEGACY_OPENAI_PROVIDER
-                                | crate::config::OPENROUTER_PROVIDER
-                        ) || configured.is_some_and(|table| table.contains_key(provider.as_str()))
-                    },
-                )
-                .ok()
+                resolve_model(provider.clone(), super::default_provider(), model).ok()
             })
             .unwrap_or_else(|| super::default_model_for(provider.as_ref()));
         let max_concurrent = table

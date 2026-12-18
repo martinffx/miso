@@ -40,7 +40,7 @@ impl ChatReasoningProvider {
 impl Provider for ChatReasoningProvider {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {

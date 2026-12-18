@@ -258,22 +258,17 @@ fn resolve_model(
     provider: Option<ProviderId>,
     fallback: ProviderId,
     raw: &str,
-    known: impl Fn(&ProviderId) -> bool,
 ) -> Result<ModelId, String> {
-    if let Some(provider) = provider {
-        return Ok(match parse_model_setting(Some(provider), raw)? {
-            ModelSetting::Pinned(id) => id,
-            ModelSetting::Bare(model) => ModelId::from_legacy(fallback, &model),
-        });
-    }
     if raw.trim().is_empty() {
         return Err("model must not be empty".to_string());
     }
-    match raw.parse::<ModelId>() {
-        Ok(id) if known(&id.provider()) => Ok(id),
-        Err(err @ ModelIdError::EmptyModel(_)) => Err(err.to_string()),
-        _ => Ok(ModelId::from_legacy(fallback, raw)),
+    if let Some(provider) = provider {
+        return Ok(ModelId::from_legacy(provider, raw));
     }
+    if raw.contains('/') {
+        return raw.parse::<ModelId>().map_err(|err| err.to_string());
+    }
+    Ok(ModelId::from_legacy(fallback, raw))
 }
 
 fn default_provider() -> ProviderId {
@@ -355,9 +350,7 @@ impl TryFrom<RawConfig> for Config {
             .transpose()?;
         let model = match raw.model.as_deref() {
             Some(model) => {
-                let model = resolve_model(provider, default_provider(), model, |provider| {
-                    ProviderKind::resolve(provider, &providers).is_some()
-                })?;
+                let model = resolve_model(provider, default_provider(), model)?;
                 known_model_provider(&model, &providers)?;
                 model
             }

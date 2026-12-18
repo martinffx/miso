@@ -126,6 +126,20 @@ fn zero_max_concurrent_is_still_rejected() {
 }
 
 #[test]
+fn saved_defaults_keep_a_model_of_a_configured_profile() {
+    let entry = "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\n";
+    let loaded = load_state(&format!("model = \"cf/llama-1\"\n\n{entry}"), &[]).unwrap();
+    assert_eq!(loaded.config.model.to_string(), "cf/llama-1");
+    assert_eq!(loaded.saved.model.to_string(), "cf/llama-1");
+
+    let err = load_state("model = \"cf/llama-1\"\n", &[]).unwrap_err();
+    assert!(
+        err.to_string().contains("unsupported provider 'cf'"),
+        "{err}"
+    );
+}
+
+#[test]
 fn env_provider_rescuing_an_unsupported_file_provider_still_loads() {
     let loaded = load_state(
         "provider = \"bogus\"\nmodel = \"gpt-5.5\"",

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
+use http::HeaderName;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
@@ -122,8 +123,8 @@ pub enum CredentialHeader {
     /// `Authorization: Bearer <token>`.
     #[default]
     Bearer,
-    /// The raw token in the named header.
-    Named(String),
+    /// The raw token in the named header, a valid HTTP header name parsed at config load.
+    Named(HeaderName),
 }
 
 /// A Provider Profile's base URL, Endpoint, credential placement and (for a configured profile)
@@ -283,7 +284,9 @@ fn parse_entry(
         if header.trim().is_empty() {
             return Err(format!("{key}.credential_header: must not be empty"));
         }
-        definition = definition.with_credential_header(CredentialHeader::Named(header.to_string()));
+        let header = HeaderName::from_bytes(header.as_bytes())
+            .map_err(|err| format!("{key}.credential_header: {err}"))?;
+        definition = definition.with_credential_header(CredentialHeader::Named(header));
     }
     Ok((provider, definition))
 }
@@ -360,6 +363,32 @@ mod tests {
         assert_eq!(serde_json::from_str::<ProviderId>(&json).unwrap(), id);
         assert!(serde_json::from_str::<ProviderId>("\"a/b\"").is_err());
         assert!(serde_json::from_str::<ProviderId>("\"\"").is_err());
+    }
+
+    #[test]
+    fn a_credential_header_is_parsed_as_a_valid_header_name() {
+        let valid: toml::Table = toml::from_str(
+            "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\ncredential_header = \"x-api-key\"\n",
+        )
+        .unwrap();
+        let table = ProviderTable::parse(Some(&valid)).unwrap();
+        let definition = table.get(&ProviderId::new("cf").unwrap()).unwrap();
+        assert_eq!(
+            definition.credential_header(),
+            &CredentialHeader::Named("x-api-key".parse().unwrap())
+        );
+
+        for bad in ["", "   ", "x api key", "x:api-key", "x/api-key"] {
+            let raw: toml::Table = toml::from_str(&format!(
+                "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\ncredential_header = \"{bad}\"\n"
+            ))
+            .unwrap();
+            let err = ProviderTable::parse(Some(&raw)).unwrap_err();
+            assert!(
+                err.starts_with("providers.cf.credential_header: "),
+                "{bad:?}: {err}"
+            );
+        }
     }
 
     #[test]
