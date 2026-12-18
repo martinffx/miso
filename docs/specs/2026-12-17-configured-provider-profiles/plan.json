@@ -509,12 +509,14 @@
           "description": "Both overrides are parsed with the URL rule into the built-in definitions and used for model calls; these clients do not follow redirects. OpenRouter's Decisions calls and its model lookup keep their own addresses, which exist only on OpenRouter's host. openai with an OAuth login and an override fails when the provider is built, with an error naming [openai] url. One warning per override is logged at startup, where the pool is seeded.",
           "files": {
             "reuse": ["src/provider/openrouter/decisions.rs"],
-            "create": [],
+            "create": ["src/provider/factory/url_override_tests.rs"],
             "modify": [
               "src/config/providers.rs",
               "src/provider/factory.rs",
               "src/provider/openrouter.rs",
-              "src/provider/openai.rs"
+              "src/provider/openai.rs",
+              "src/config.rs",
+              "src/config/tests/loading.rs"
             ],
             "delete": []
           },

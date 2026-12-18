@@ -140,3 +140,13 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
   in those files, and no file in T7's list could reach the UI Store. The handle the Agent prices
   with is cloned into every child loop, so a test of the production construction covers them all.
 - **Source:** Loop batch 2
+
+## T8: the overrides reach the raw config and a new test file
+
+- **Answer:** T8 also owns `src/config.rs` (the two optional tables and their hand-off to the
+  provider table) and `src/config/tests/loading.rs`. Its factory-level tests live in a new file,
+  `src/provider/factory/url_override_tests.rs`.
+- **Why:** The raw config tables are declared in `src/config.rs`, and the plan's file list named
+  only the table, the factory and the two providers. `src/provider/factory/tests.rs` is at 980
+  lines, so the file-size limit leaves no room for the new tests beside the existing ones.
+- **Source:** Loop batch 2

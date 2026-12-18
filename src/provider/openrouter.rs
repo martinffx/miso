@@ -36,6 +36,15 @@ pub struct OpenRouterProvider {
 
 impl OpenRouterProvider {
     pub fn new(api_key: SecretValue) -> Result<Self, ProviderError> {
+        Self::new_with_responses_url(api_key, OPENROUTER_RESPONSES_URL)
+    }
+
+    /// A provider whose model calls post to `responses_url`; Decisions and the model lookup keep
+    /// OpenRouter's own address.
+    pub fn new_with_responses_url(
+        api_key: SecretValue,
+        responses_url: impl Into<String>,
+    ) -> Result<Self, ProviderError> {
         if api_key.expose_secret().trim().is_empty() {
             return Err(ProviderError::Credential(
                 "OpenRouter credentials must not be empty".to_string(),
@@ -44,7 +53,7 @@ impl OpenRouterProvider {
 
         Ok(Self {
             client: build_client(api_key.expose_secret())?,
-            responses_client: responses_client(),
+            responses_client: responses_client_at(responses_url.into()),
             base_url: OPENROUTER_BASE_URL.to_string(),
             endpoints: Mutex::new(HashMap::new()),
         })
@@ -67,6 +76,7 @@ fn build_client(_api_key: &str) -> Result<ClientWithMiddleware, ProviderError> {
 
     let http_client = reqwest::Client::builder()
         .default_headers(headers)
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
         .build()
@@ -91,11 +101,16 @@ fn no_request_headers(_session_id: Uuid) -> Result<HeaderMap, ProviderError> {
     Ok(HeaderMap::new())
 }
 
+#[cfg(test)]
 fn responses_policy() -> ResponsesBackendPolicy {
+    responses_policy_at(OPENROUTER_RESPONSES_URL.to_string())
+}
+
+fn responses_policy_at(responses_url: String) -> ResponsesBackendPolicy {
     ResponsesBackendPolicy {
         provider_label: "OpenRouter".to_string(),
         backend_label: "openrouter".to_string(),
-        responses_url: OPENROUTER_RESPONSES_URL.to_string(),
+        responses_url,
         normalize_model: passthrough_model,
         default_instructions: no_default_instructions,
         request_headers: no_request_headers,
@@ -104,8 +119,13 @@ fn responses_policy() -> ResponsesBackendPolicy {
     }
 }
 
+#[cfg(test)]
 fn responses_client() -> ResponsesClient {
     ResponsesClient::new(responses_policy())
+}
+
+fn responses_client_at(responses_url: String) -> ResponsesClient {
+    ResponsesClient::new(responses_policy_at(responses_url))
 }
 
 impl Provider for OpenRouterProvider {
@@ -158,6 +178,16 @@ mod tests {
     #[test]
     fn openrouter_provider_targets_openrouter_responses_url() {
         assert_eq!(responses_policy().responses_url, OPENROUTER_RESPONSES_URL);
+    }
+
+    #[test]
+    fn an_overridden_responses_url_keeps_openrouter_decisions_and_lookup_address() {
+        let provider = OpenRouterProvider::new_with_responses_url(
+            SecretValue::from("sk-test"),
+            "https://proxy.example/api/v1/responses",
+        )
+        .unwrap();
+        assert_eq!(provider.base_url, OPENROUTER_BASE_URL);
     }
 
     #[test]
