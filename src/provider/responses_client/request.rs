@@ -1,10 +1,11 @@
 use super::ResponsesBackendPolicy;
 use crate::agent::projection::{PromptProjection, PromptTurn};
 use crate::agent::types::{CallSettings, Effort};
+use crate::config::ProviderDefinition;
 use crate::provider::http_errors::request_error;
 use crate::provider::types::ProviderError;
 use reqwest::Response;
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderName, HeaderValue};
 use reqwest_middleware::ClientWithMiddleware;
 use serde::Serialize;
 use serde_json::Value;
@@ -263,9 +264,18 @@ pub(crate) async fn send_request(
     client: &ClientWithMiddleware,
     policy: &ResponsesBackendPolicy,
     session_id: Uuid,
+    extra_headers: &[(HeaderName, HeaderValue)],
     request: &ResponsesRequest,
 ) -> Result<Response, ProviderError> {
     let backend_headers = (policy.request_headers)(session_id)?;
+    let mut headers = ProviderDefinition::resolve_extra_headers(extra_headers, session_id);
+    for (name, value) in &backend_headers {
+        headers.insert(name.clone(), value.clone());
+    }
+    // Miso's own headers are set after the extra headers and win over them.
+    headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+
     // The body only, built only when asked for: the headers hold the credentials.
     if tracing::enabled!(tracing::Level::TRACE) {
         tracing::trace!(
@@ -273,15 +283,11 @@ pub(crate) async fn send_request(
             "provider request"
         );
     }
-    let mut request_builder = client
+    client
         .post(&policy.responses_url)
-        .header(ACCEPT, "text/event-stream")
-        .header(CONTENT_TYPE, "application/json")
-        .json(request);
-
-    for (name, value) in &backend_headers {
-        request_builder = request_builder.header(name, value);
-    }
-
-    request_builder.send().await.map_err(request_error)
+        .headers(headers)
+        .json(request)
+        .send()
+        .await
+        .map_err(request_error)
 }

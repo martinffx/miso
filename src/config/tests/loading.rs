@@ -190,6 +190,56 @@ fn load_from_missing_file_creates_default_config() {
 }
 
 #[test]
+fn a_non_string_header_value_is_rejected_naming_the_key() {
+    for value in ["7", "true", "[\"a\"]", "{ a = \"b\" }"] {
+        let err = toml::from_str::<Config>(&format!(
+            "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nheaders = {{ gateway = {value} }}\n"
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("providers.cf.headers.gateway"),
+            "{value}: {err}"
+        );
+    }
+}
+
+#[test]
+fn an_invalid_extra_header_name_is_rejected_naming_the_key() {
+    let err = toml::from_str::<Config>(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nheaders = { \"x api key\" = \"value\" }\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("providers.cf.headers.x api key"), "{err}");
+}
+
+#[test]
+fn a_configured_provider_entry_parses_its_extra_headers() {
+    let config: Config = toml::from_str(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nheaders = { \"cf-aig-gateway-id\" = \"gw\", \"x-opencode-session\" = \"{session_id}\" }\n",
+    )
+    .unwrap();
+    let definition = config.providers.get(&profile("cf")).unwrap();
+    assert_eq!(
+        definition.extra_headers(),
+        [
+            (
+                "cf-aig-gateway-id".parse::<http::HeaderName>().unwrap(),
+                http::HeaderValue::from_static("gw")
+            ),
+            (
+                "x-opencode-session".parse::<http::HeaderName>().unwrap(),
+                http::HeaderValue::from_static("{session_id}")
+            ),
+        ]
+    );
+    let debug = format!("{definition:?}");
+    assert!(!debug.contains("gw"), "{debug}");
+    assert!(!debug.contains("{session_id}"), "{debug}");
+}
+
+#[test]
 fn a_valid_configured_provider_entry_loads() {
     let config: Config = toml::from_str(
         r#"

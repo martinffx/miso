@@ -16,7 +16,7 @@ use crate::agent::types::CallSettings;
 use crate::provider::http_errors;
 use crate::provider::types::{ProviderError, ProviderEvent};
 use futures::{Stream, StreamExt};
-use reqwest::header::HeaderMap;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Response, StatusCode};
 use reqwest_middleware::ClientWithMiddleware;
 use std::pin::Pin;
@@ -56,6 +56,7 @@ pub(crate) struct ResponsesBackendPolicy {
 #[derive(Clone, Debug)]
 pub(crate) struct ResponsesClient {
     policy: ResponsesBackendPolicy,
+    extra_headers: Vec<(HeaderName, HeaderValue)>,
 }
 
 /// Maps a non-2xx Responses reply to a [`ProviderError`] for `policy`'s labels.
@@ -78,7 +79,19 @@ pub(crate) fn non_success_error(
 
 impl ResponsesClient {
     pub(crate) fn new(policy: ResponsesBackendPolicy) -> Self {
-        Self { policy }
+        Self {
+            policy,
+            extra_headers: Vec::new(),
+        }
+    }
+
+    /// Extra headers sent on every request, with `{session_id}` replaced per call.
+    pub(crate) fn with_extra_headers(
+        mut self,
+        extra_headers: Vec<(HeaderName, HeaderValue)>,
+    ) -> Self {
+        self.extra_headers = extra_headers;
+        self
     }
 
     pub(crate) fn backend_label(&self) -> &str {
@@ -99,7 +112,14 @@ impl ResponsesClient {
         session_id: Uuid,
         request: &ResponsesRequest,
     ) -> Result<Response, ProviderError> {
-        request::send_request(client, &self.policy, session_id, request).await
+        request::send_request(
+            client,
+            &self.policy,
+            session_id,
+            &self.extra_headers,
+            request,
+        )
+        .await
     }
 
     pub(crate) fn non_success_error(
