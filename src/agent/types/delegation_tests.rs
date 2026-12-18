@@ -506,12 +506,9 @@ fn an_opened_assignment_can_settle_once_and_its_event_replays() {
     let replayed = subagent.update(&event).unwrap();
     apply_decider(&mut subagent, |s| s.open_assignment()).unwrap();
     assert_eq!(replayed, subagent);
-    assert!(matches!(
-        subagent.delegation().unwrap().state(),
-        AssignmentState::Open {
-            start: AssignmentStart { number: 1, .. }
-        }
-    ));
+    let reopened = subagent.delegation().unwrap();
+    assert!(!reopened.is_settled());
+    assert_eq!(reopened.start().number, 1);
     work_and_settle(&mut subagent, call(1, 1), "again");
     assert!(
         apply_decider(&mut subagent, |s| s.settle_delegation(
@@ -549,11 +546,7 @@ fn a_log_saved_before_this_change_opens_as_assignment_zero() {
 
         assert_eq!(metadata.assignment_number(), 0);
         assert_eq!(metadata.is_settled(), is_settled);
-        match metadata.state() {
-            AssignmentState::Open { start } | AssignmentState::Settled { start, .. } => {
-                assert!(start.usage.is_empty());
-            }
-        }
+        assert!(metadata.start().usage.is_empty());
         assert_eq!(
             serde_json::to_value(&metadata).unwrap(),
             stored,
@@ -602,9 +595,8 @@ fn a_later_assignment_is_read_by_its_stored_names() {
         "assistant_turns_at_start": 3
     }))
     .unwrap();
-    let AssignmentState::Open { start } = metadata.state() else {
-        panic!("{metadata:?}");
-    };
+    assert!(!metadata.is_settled(), "{metadata:?}");
+    let start = metadata.start();
     assert_eq!((start.number, start.assistant_turns), (4, 3));
     assert_eq!((start.usage.tokens.input, start.usage.cost.0), (100, 7));
 
@@ -671,4 +663,21 @@ fn a_cost_flagged_incomplete_during_an_assignment_is_counted() {
     let imported = second_assignment_imported_alone(call(100, 10), unpriced(50));
 
     assert!(imported.usage().cost_incomplete);
+}
+
+/// Pins the stored bytes, field order included: a log written before and after must be the same.
+#[test]
+fn an_open_and_a_settled_assignment_are_stored_byte_for_byte() {
+    let head = r#"{"delegating_session_id":"00000000-0000-0000-0000-000000000000","spawn_tool_call_id":"spawn-1","definition":"general","assignment":{"provenance":"DelegatingAssistant","text":"Inspect"},"label":"Inspection","#;
+    let tail = r#""assistant_turns_at_start":3}"#;
+    let usage = r#""usage_at_start":{"tokens":{"input":100,"cached":0,"output":10},"cost":7,"cost_incomplete":false,"last_call":null},"#;
+    let open = format!(r#"{head}"outcome":null,"assignment_number":4,{usage}{tail}"#);
+    let settled = format!(
+        r#"{head}"outcome":{{"Completed":{{"response":"done"}}}},"assignment_number":4,{usage}{tail}"#
+    );
+    let first = format!(r#"{head}"outcome":null}}"#);
+    for stored in [open, settled, first] {
+        let metadata: DelegationMetadata = serde_json::from_str(&stored).unwrap();
+        assert_eq!(serde_json::to_string(&metadata).unwrap(), stored);
+    }
 }

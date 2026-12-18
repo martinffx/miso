@@ -15,9 +15,9 @@ use super::decider::Decided;
 use super::delegation::AlreadySettled;
 use super::event::{ApplyError, SessionDraft, SessionEvent, SessionField, is_logged};
 use super::{
-    AssignmentState, CallSettings, CallUsage, DelegatedResultTurn, Effort, OpenError,
-    ResultAttribution, ResultDeliveryState, RunOutcome, Session, SessionKind, SessionUsage,
-    SessionValidationError, SettleError, Turn, TurnHeader, TurnId,
+    CallSettings, CallUsage, DelegatedResultTurn, Effort, OpenError, ResultAttribution,
+    ResultDeliveryState, RunOutcome, Session, SessionKind, SessionUsage, SessionValidationError,
+    SettleError, Turn, TurnHeader, TurnId,
 };
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::todo::TodoItem;
@@ -77,8 +77,8 @@ impl Session {
     pub fn usage_with_running_subagents(&self) -> SessionUsage {
         let mut total = self.usage;
         for (_, child) in self.live().children() {
-            if let Some(AssignmentState::Open { start }) = child.delegation().map(|d| d.state()) {
-                total.absorb(usage_since(child.usage(), &start.usage));
+            if let Some(open) = child.delegation().filter(|d| !d.is_settled()) {
+                total.absorb(usage_since(child.usage(), &open.start().usage));
             }
         }
         total
@@ -135,9 +135,10 @@ impl Session {
         let Some(delegation) = child.delegation() else {
             return Decided::new(false, Vec::new());
         };
-        let AssignmentState::Settled { start, outcome } = delegation.state() else {
+        let Some(outcome) = delegation.outcome() else {
             return Decided::new(false, Vec::new());
         };
+        let start = delegation.start();
         if delegation.delegating_session_id != self.id
             || self.turns.iter().any(|turn| {
                 matches!(&**turn, Turn::DelegatedResult(result)
