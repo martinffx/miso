@@ -70,7 +70,10 @@ pub(in crate::acp) async fn settle(
             seated = back;
             match saved {
                 Ok(()) => trusted = answer == DirectoryTrust::Trusted,
-                Err(why) => {
+                Err(SaveFailure::Lost) => {
+                    return Err(refused(&ConnectError::Open("lost the daemon".into())));
+                }
+                Err(SaveFailure::Failed(why)) => {
                     said = Some(format!(
                         "Could not save the trust answer ({why}). This folder stays untrusted."
                     ));
@@ -149,6 +152,12 @@ async fn ask(
     }
 }
 
+/// Why a save did not happen. A lost Daemon leaves no connection to continue on.
+enum SaveFailure {
+    Lost,
+    Failed(String),
+}
+
 /// Saves `trust` for `key` through the Session `session_id` and waits until the Live Config shows
 /// it or the failure to save.
 fn save(
@@ -156,13 +165,13 @@ fn save(
     session_id: Uuid,
     key: TrustKey,
     trust: DirectoryTrust,
-) -> Result<(), String> {
+) -> Result<(), SaveFailure> {
     let id = RequestId::new_v4();
     let action = Action::SetSetting(Setting::ProjectTrust(key.clone(), trust));
     let call = ClientCall::Request(RequestParams { session_id, action });
     client
         .send(&ClientMessage { id, call })
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| SaveFailure::Failed(error.to_string()))?;
     wait(client, |inbound| match inbound {
         Inbound::Message(ServerMessage::SessionUpdate {
             session_id: from,
@@ -175,18 +184,19 @@ fn save(
         Inbound::Message(ServerMessage::Result {
             id: answered,
             result: ServerResult::Reply(Reply::Rejected { reason }),
-        }) if answered == id => Some(Err(reason.to_string())),
+        }) if answered == id => Some(Err(SaveFailure::Failed(reason.to_string()))),
         Inbound::Message(ServerMessage::Result {
             id: answered,
             result: ServerResult::Reply(Reply::Failed { message }),
-        }) if answered == id => Some(Err(message)),
+        }) if answered == id => Some(Err(SaveFailure::Failed(message))),
         Inbound::Message(ServerMessage::Error {
             id: Some(answered),
             error,
-        }) if answered == id => Some(Err(error.to_string())),
-        Inbound::Disconnected(_) => Some(Err("lost the daemon".to_owned())),
+        }) if answered == id => Some(Err(SaveFailure::Failed(error.to_string()))),
+        Inbound::Disconnected(_) => Some(Err(SaveFailure::Lost)),
         _ => None,
-    })?
+    })
+    .map_err(SaveFailure::Failed)?
 }
 
 /// How `config` settles the save of `trust` for `key`, once it does.
@@ -194,12 +204,14 @@ fn shown(
     config: &ConfigState,
     key: &TrustKey,
     trust: DirectoryTrust,
-) -> Option<Result<(), String>> {
+) -> Option<Result<(), SaveFailure>> {
     if config.saved.projects.get(key) == Some(&trust) {
         return Some(Ok(()));
     }
     match config.save_error.as_deref() {
-        Some((SettingKey::ProjectTrust, message)) => Some(Err(message.clone())),
+        Some((SettingKey::ProjectTrust, message)) => {
+            Some(Err(SaveFailure::Failed(message.clone())))
+        }
         _ => None,
     }
 }

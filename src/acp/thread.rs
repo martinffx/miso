@@ -3,7 +3,7 @@
 //! The owner task folds what the Daemon sends into a Replica of the root,
 //! compares the root with what the editor was sent and sends the difference, whichever Client
 //! caused the change. Everything that changes the thread arrives as an `Input` on one channel: the
-//! Daemon's messages now, the editor's calls later. Nothing is shared with the task but its
+//! Daemon's messages and the editor's calls. Nothing is shared with the task but its
 //! failure, so no lock is held across an await.
 //!
 //! Blocking Client calls never run on a tokio worker. The read of the Daemon and the open of a

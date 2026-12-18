@@ -405,6 +405,25 @@ async fn a_save_that_fails_continues_untrusted_and_says_so() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_daemon_lost_during_the_save_fails_the_open_call() {
+    for call in CALLS {
+        let mut scene = Scene::start(Setup::asking()).await;
+        let opening = scene.begin(call);
+        let mut temp = scene.daemon.seated();
+
+        scene.form().await.accept(&[("trust", TRUST)]);
+        let (request, _) = temp.next_request();
+        accepted(&mut temp, request);
+        temp.hang_up();
+
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), opening.answer())
+            .await
+            .unwrap_or_else(|_| panic!("{call:?} hangs"));
+        assert!(answer.is_err(), "{call:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_save_the_daemon_refuses_continues_untrusted_and_says_so() {
     let mut scene = Scene::start(Setup::asking()).await;
     let opening = scene.begin(Call::Resume);

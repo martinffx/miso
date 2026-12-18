@@ -124,7 +124,7 @@ impl Children {
                 sent: Sent::new(self.root.clone()),
                 told: Told::Nothing,
             });
-            let now = Told::of(child.running);
+            let now = Told::of(matches!(child.work, Work::Running));
             if known.told == Told::Nothing {
                 out.push((None, announcement(&child, true)));
                 known.told = now;
@@ -142,10 +142,5 @@ impl Children {
 
 /// The update about `child` on the root's thread: its name when `first`, and what it is doing.
 fn announcement(child: &Subagent<'_>, first: bool) -> SessionUpdate {
-    let work = if child.running {
-        Work::Running
-    } else {
-        Work::Idle(child.outcome)
-    };
-    convert::subagent_update(child.id, first.then_some(child.delegation), Some(work))
+    convert::subagent_update(child.id, first.then_some(child.delegation), child.work)
 }
