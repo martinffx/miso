@@ -107,6 +107,36 @@ impl Moved {
 }
 
 #[test]
+fn the_project_servers_step_runs_for_a_new_root_or_a_new_summary_only() {
+    use crate::config::{FileHash, ProjectServersSummary};
+    let summary = |file: &[u8]| {
+        Arc::new(ProjectServersSummary {
+            hash: FileHash::of(file),
+            servers: Vec::new(),
+        })
+    };
+    let asking = moved(&Session::default(), |s| {
+        s.live_mut().set_project_servers(summary(b"a"))
+    });
+
+    assert!(project_servers_moved(None, &asking), "a first root");
+    assert!(project_servers_moved(Some(&Session::default()), &asking));
+    let unrelated = moved(&asking, |s| {
+        s.live_mut().set_tool_progress(
+            uuid::Uuid::new_v4(),
+            crate::tool::context::ToolProgress {
+                started_at: None,
+                text: String::new(),
+                data: None,
+            },
+        )
+    });
+    assert!(!project_servers_moved(Some(&asking), &unrelated));
+    let changed = moved(&asking, |s| s.live_mut().set_project_servers(summary(b"b")));
+    assert!(project_servers_moved(Some(&asking), &changed));
+}
+
+#[test]
 fn an_unchanged_session_moves_no_cursor() {
     let session = Session::default();
     assert!(between(Some(&session), &session.clone()).nothing());

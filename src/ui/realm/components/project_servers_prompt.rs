@@ -15,15 +15,15 @@ use super::prompt::{
 use super::trust_prompt;
 use crate::agent::types::McpStatus;
 use crate::config::{
-    DirectoryTrust, ProjectServerDecision, ProjectServerSummary, ProjectServersSummary,
-    ServerAnswer, ServerTarget, Setting, SettingKey, TrustStanding,
+    ProjectServerDecision, ProjectServerSummary, ProjectServersSummary, ServerAnswer, ServerTarget,
+    Setting, SettingKey, TrustStanding,
 };
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::composer_free;
 use crate::ui::store::ui::{UiAction, active_theme, project_servers_opens};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::text::one_line;
+use crate::ui::views::text::escaped_line;
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -166,7 +166,7 @@ impl ProjectServersPrompt {
         };
         let mut body = vec![
             BodyLine::strong("Start this folder's MCP servers?"),
-            BodyLine::strong(one_line(&self.root.display().to_string())),
+            BodyLine::strong(escaped_line(&self.root.display().to_string())),
             BodyLine::strong(
                 "They run as you, outside the sandbox, with your full access. \
                  What follows is the text of .mcp.json.",
@@ -199,14 +199,6 @@ impl ProjectServersPrompt {
     }
 
     pub(crate) fn on_key(&mut self, key: &KeyEvent) {
-        // Said "don't trust" in this Session, which could not start fresh: nothing to ask.
-        if matches!(
-            self.standing(),
-            TrustStanding::Decided(_, DirectoryTrust::Untrusted)
-        ) {
-            self.ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
-            return;
-        }
         self.sync();
         match self.panel.on_key(key) {
             Some(PanelOutcome::Commit { option, .. }) => self.answer(option),
@@ -282,23 +274,23 @@ fn server_lines(server: &ProjectServerSummary) -> Vec<BodyLine> {
         ServerTarget::Command { command, args } => (
             std::iter::once(command)
                 .chain(args)
-                .map(|word| quoted(&one_line(word)))
+                .map(|word| quoted(&escaped_line(word)))
                 .collect::<Vec<_>>()
                 .join(" "),
             "env",
         ),
-        ServerTarget::Url(url) => (one_line(url), "headers"),
+        ServerTarget::Url(url) => (escaped_line(url), "headers"),
     };
     let names = |names: &[String]| {
         names
             .iter()
-            .map(|name| one_line(name))
+            .map(|name| escaped_line(name))
             .collect::<Vec<_>>()
             .join(", ")
     };
     let mut lines = vec![BodyLine::strong(format!(
         "{}: {what}",
-        one_line(server.name.as_str())
+        escaped_line(server.name.as_str())
     ))];
     if !server.variables.is_empty() {
         lines.push(BodyLine::strong(format!(

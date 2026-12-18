@@ -32,7 +32,7 @@ use crate::agent::tools::sandbox::launch::ShellSandbox;
 use crate::agent::tools::sandbox::probe;
 use crate::agent::types::CallSettings;
 use crate::agent::workspace_scope::ReadRoot;
-use crate::config::{DirectoryTrust, ProjectServersSummary, TrustStanding, home_of};
+use crate::config::{DirectoryTrust, TrustStanding, home_of};
 use crate::project::{ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths};
 use crate::protocol::{Catalogs, OpenStart, SessionEntry};
 use crate::session_store::{SessionStore, SessionStoreError};
@@ -355,7 +355,6 @@ impl SessionRegistry {
             feed: root.live_session.feed_handle(),
             context: RwLock::new(root.context.clone()),
             git_allowed: AtomicBool::new(root.git_allowed()),
-            project_servers: root.project_servers_summary.take().map(Arc::new),
             clients: watch::Sender::new(0),
             closing: Mutex::default(),
         });
@@ -420,11 +419,6 @@ impl Attached {
             .git_allowed
             .load(Ordering::SeqCst)
             .then(|| self.registry.git_timeout())
-    }
-
-    /// What the user is to be asked about the root's `.mcp.json`, when the question applies.
-    pub(crate) fn project_servers(&self) -> Option<Arc<ProjectServersSummary>> {
-        self.seat.0.project_servers.clone()
     }
 
     /// The catalogs of the root's own context, not of the Client that opened it.
@@ -504,8 +498,6 @@ struct LiveRoot {
     context: RwLock<Arc<ProjectContext>>,
     /// Whether Miso may run its own `git` in the root (see `Root::git_allowed`).
     git_allowed: AtomicBool,
-    /// What the Client is to be asked about the root's `.mcp.json`, when the question applies.
-    project_servers: Option<Arc<ProjectServersSummary>>,
     /// How many seats are held; changed only through `Seat`.
     clients: watch::Sender<usize>,
     /// The hold on this root's Closing slot, kept here until its loop has ended. Set, under the

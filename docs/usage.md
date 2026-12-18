@@ -666,7 +666,8 @@ for one folder (the canonical path of the Workspace Root). `trusted` gives the s
 sandbox its write roots; `untrusted`, or no entry, makes it read-only (see
 [Folder trust](#folder-trust)). A hand-edited `trusted` for your home directory or a
 parent of it is ignored, and entries with a relative path or an unknown value are
-skipped. The Daemon reads the file when it starts a root, so hand edits apply after a
+skipped. `mcp_json` records whether a root's `.mcp.json` may start servers (see
+[Servers from `.mcp.json`](#servers-from-mcpjson)). The Daemon reads the file when it starts a root, so hand edits apply after a
 Daemon restart (`/exit`, then start Miso again) and the next Session.
 
 **Removed keys.** `api_key`, `endpoint`, and `modes` are rejected with a message
@@ -1214,7 +1215,7 @@ Each entry is read like a `[mcp.servers.<name>]` table of `miso.toml`, with the 
 - `type` is `stdio`, `http` or absent. When it is absent, `command` means stdio and `url` means
   HTTP. `sse` is not supported, and a `type` that does not fit the entry fails that server.
 - `tools`, `startup_timeout_ms` and `tool_timeout_ms` are keys of `miso.toml` only. An entry that
-  sets one fails, and the server uses the default timeouts and offers every tool.
+  sets one fails. A repo server always uses the default timeouts and offers every tool.
 - If `miso.toml` defines a server of the same name, the `miso.toml` one is used and the repo's is
   reported and skipped.
 - A repo file cannot allow anything. MCP rules come from `miso.toml` and the Session only, and a rule
@@ -1246,8 +1247,8 @@ you, by `git pull` or by the model, nothing starts and Miso asks again, whatever
 
 **Esc** closes the prompt and saves nothing, so the next Session asks again.
 
-**To undo a decline,** remove the `mcp_json` entry of the root from `miso.toml`. Miso asks again at
-the next Session.
+**To undo a decline,** remove the `mcp_json` entry of the root from `miso.toml`, then run
+`/restart`: the Daemon keeps the config it read at start. Miso asks again at the next Session.
 
 Miso does not ask, and starts no Project Server, for a root you marked untrusted (`/trust`), for HOME
 and for a parent of HOME. Yolo Mode and `/auto` do not answer the question. Trusting a folder for the

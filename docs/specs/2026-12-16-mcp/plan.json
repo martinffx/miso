@@ -880,17 +880,24 @@
             "Host::start_root (src/daemon/host.rs)",
             "src/config/mcp.rs"
           ],
-          "description": "Parse the mcpServers format into the same definitions; sse is reported as unsupported. Read the file once, hash it and parse those same bytes. Only a regular file counts: a symlink or invalid JSON is a problem, an empty file means no servers. Start the servers only when the standing is approved. A name already in miso.toml wins and the repo entry is reported. When the standing is ask and the file defines at least one server, make a summary for the prompt: hash, commands with arguments, URLs and variable names, unexpanded. Building it starts nothing.",
+          "description": "Parse the mcpServers format into the same definitions; sse is reported as unsupported. Read the file once, hash it and parse those same bytes. Only a regular file counts: a symlink or invalid JSON is a problem, an empty file means no servers. Start the servers only when the standing is approved. A name already in miso.toml wins and the repo entry is reported when the servers start; the summary lists every entry that parses, so an approval never covers a server the prompt did not show. When the standing is ask and the file defines at least one server, make a summary for the prompt: hash, commands with arguments, URLs and variable names, unexpanded. Building it starts nothing.",
           "files": {
             "reuse": [
               "src/config/project_servers.rs"
             ],
-            "create": [],
+            "create": [
+              "src/config/mcp_json.rs",
+              "src/config/tests/mcp_json.rs",
+              "src/daemon/host/mcp_repo_tests.rs"
+            ],
             "modify": [
+              "src/config.rs",
               "src/config/mcp.rs",
+              "src/config/tests.rs",
               "src/config/tests/mcp.rs",
               "src/daemon/host.rs",
-              "src/daemon/host/mcp_tests.rs"
+              "src/daemon/host/mcp_tests.rs",
+              "src/daemon/test_support.rs"
             ],
             "delete": []
           },
@@ -926,14 +933,12 @@
           "inputs": [
             "design.md Approving a repo's servers",
             "TrustPrompt and its save-then-new-Session flow (src/ui/realm/components/trust_prompt.rs)",
-            "git_allowed on LiveRoot (src/daemon/sessions.rs)",
             "src/ui/realm/run/build.rs"
           ],
-          "description": "Send the summary to the Client with the root's catalogs, only when the question applies. The prompt lists it and offers Start servers or Don't start; Esc saves nothing. The answer carries the hash shown. It comes after the Trust Prompt, is skipped when that answer is don't trust, and is evaluated for each root the Client opens, so it also appears after /clear. With no turns yet, approving starts a fresh Session once the save is published; while servers are connecting it says the answer is saved and a new Session will follow. Yolo Mode and Auto Approval never answer it.",
+          "description": "The summary is set on the root's published Session when it starts and travels in the Snapshot's own field, only when the question applies. The prompt lists it and offers Start servers or Don't start; Esc saves nothing. The answer carries the hash shown. It comes after the Trust Prompt, is skipped when that answer is don't trust, also in a Session with turns, and is evaluated for each root the Client opens, so it also appears after /clear. With no turns yet, approving starts a fresh Session once the save is published; while servers are connecting it says the answer is saved and a new Session will follow. Yolo Mode and Auto Approval never answer it.",
           "files": {
             "reuse": [
-              "src/ui/realm/components/prompt.rs",
-              "src/ui/realm/components/trust_prompt.rs"
+              "src/ui/realm/components/prompt.rs"
             ],
             "create": [
               "src/ui/realm/components/project_servers_prompt.rs",
@@ -941,18 +946,34 @@
               "src/ui/realm/run/tests/project_servers_prompt.rs"
             ],
             "modify": [
-              "src/protocol/message.rs",
+              "src/agent/types/live.rs",
+              "src/app/remote/tests.rs",
+              "src/config.rs",
               "src/daemon/host.rs",
-              "src/daemon/sessions.rs",
-              "src/app.rs",
-              "src/ui/realm/components.rs",
+              "src/protocol.rs",
+              "src/protocol/encode.rs",
+              "src/protocol/message.rs",
+              "src/protocol/tests.rs",
+              "src/ui/CONTEXT.md",
               "src/ui/realm/app.rs",
-              "src/ui/realm/layout.rs",
-              "src/ui/realm/run/startup.rs",
+              "src/ui/realm/components.rs",
+              "src/ui/realm/components/trust_prompt.rs",
+              "src/ui/realm/run.rs",
               "src/ui/realm/run/build.rs",
+              "src/ui/realm/run/tests.rs",
+              "src/ui/realm/run/tests/remote_transport.rs",
+              "src/ui/realm/run/tests/runtime_ext.rs",
+              "src/ui/realm/run/tests/trust_prompt.rs",
               "src/ui/realm/steps.rs",
-              "src/ui/store/ui.rs",
-              "src/ui/realm/run/tests.rs"
+              "src/ui/realm/steps/tests.rs",
+              "src/ui/realm/submit.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/store/agent/remote.rs",
+              "src/ui/store/agent/remote/children.rs",
+              "src/ui/store/agent/remote/tests.rs",
+              "src/ui/store/agent/remote/tests/children.rs",
+              "src/ui/store/screen.rs",
+              "src/ui/store/ui.rs"
             ],
             "delete": []
           },
@@ -1000,8 +1021,11 @@
             "create": [],
             "modify": [
               "docs/adr/0019-mcp-servers.md",
+              "docs/adr/0007-minimal-terminal-only-scope.md",
+              "AGENTS.md",
               "README.md",
-              "docs/usage.md"
+              "docs/usage.md",
+              "src/agent/CONTEXT.md"
             ],
             "delete": []
           },
