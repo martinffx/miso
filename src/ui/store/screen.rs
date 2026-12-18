@@ -6,9 +6,7 @@
 
 use crate::agent::types::Session;
 use crate::ui::store::AgentStore;
-use crate::ui::store::agent::{
-    AgentState, ChildView, WaitingKind, children_in_launch_order, waiting_kind,
-};
+use crate::ui::store::agent::{AgentState, ChildView, WaitingKind, any_child, waiting_kind};
 use crate::ui::store::ui::{
     UiState, config_open, inspected, list_focus, modal_picker_open, permissions_open, trust_open,
 };
@@ -115,9 +113,7 @@ pub(crate) fn listed(view: &ChildView, viewed: Option<uuid::Uuid>) -> bool {
 
 /// Selector: whether the Agent List shows, that is, has a row for a Subagent.
 fn shows_list(agent: &AgentState, viewed: Option<uuid::Uuid>) -> bool {
-    children_in_launch_order(agent)
-        .into_iter()
-        .any(|view| listed(view, viewed))
+    any_child(agent, |view| listed(view, viewed))
 }
 
 /// Selector: the Screen for the published Session (`None` before the first publish), the child

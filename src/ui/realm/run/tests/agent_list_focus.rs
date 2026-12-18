@@ -265,3 +265,26 @@ fn down_does_not_enter_the_list_from_a_draft_with_text() {
     assert_eq!(keys(&harness), Keys::Composer);
     assert_eq!(harness.model.composer_text(), "x");
 }
+
+#[test]
+fn down_does_not_enter_the_list_from_an_empty_shell_draft() {
+    let (mut harness, ..) = with_agents(&["Alpha"]);
+    harness.key(Key::Char('!'));
+
+    harness.key(Key::Down);
+
+    assert_eq!(keys(&harness), Keys::Composer);
+}
+
+#[test]
+fn an_empty_shell_draft_in_a_subagents_view_hides_the_message_placeholder() {
+    let (mut harness, ..) = with_agents(&["Alpha"]);
+    harness.key(Key::Down);
+    assert!(frame_after(&mut harness, &[Key::Down]).contains("Message @Alpha"));
+    harness.key(Key::Enter);
+
+    harness.key(Key::Char('!'));
+
+    let frame = harness.frame();
+    assert!(!frame.contains("Message @"), "{frame}");
+}

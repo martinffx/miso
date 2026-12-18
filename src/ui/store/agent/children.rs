@@ -138,6 +138,11 @@ pub(crate) fn has_children(state: &AgentState) -> bool {
     !state.children.views.is_empty()
 }
 
+/// Selector: whether any child satisfies `test`, in no particular order and without allocating.
+pub(crate) fn any_child(state: &AgentState, test: impl Fn(&ChildView) -> bool) -> bool {
+    state.children.views.values().any(test)
+}
+
 /// Selector: the children slice. Compare two with `Arc::ptr_eq`: the same `Arc` means the same
 /// children.
 pub(crate) fn children_slice(state: &AgentState) -> Arc<ChildrenSlice> {
