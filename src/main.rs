@@ -280,15 +280,20 @@ fn run() -> std::io::Result<()> {
             return Err(startup_error(std::io::ErrorKind::InvalidData, error));
         }
     };
-    let config = loaded.config;
-    let config_state = miso::config::ConfigState::new(loaded.saved, loaded.env_locks, &config_path);
+    let miso::config::LoadedConfig {
+        config,
+        saved,
+        env_locks,
+        model_names,
+    } = *loaded;
+    let config_state = miso::config::ConfigState::new(saved, env_locks, &config_path);
     let lock = match launch {
         // Miso as a Client of the Daemon: the Daemon holds the credentials and runs the Session,
         // so nothing below (auth, provider, Agent) is needed.
-        Launch::Client { start, yolo } => return run_client(&config, start, yolo),
+        Launch::Client { start, yolo } => return run_client(&config, &model_names, start, yolo),
         // Nothing but ACP reaches stdout: the handshake needs no credential, and the Daemon is
         // started only when a thread opens or the editor lists Sessions.
-        Launch::Acp => return run_acp(),
+        Launch::Acp => return run_acp(config.providers.clone(), model_names),
         Launch::Daemon(lock) => lock,
     };
     let auth_path = miso::auth::auth_store_path().map_err(|e| {
@@ -320,6 +325,7 @@ fn launch_directory() -> std::io::Result<std::path::PathBuf> {
 /// Runs `miso`, `miso --continue` and `miso --resume <id>` as a Client of the Daemon.
 fn run_client(
     config: &miso::config::Config,
+    model_names: &miso::config::ModelNames,
     start: StartupSessionMode,
     yolo: bool,
 ) -> std::io::Result<()> {
@@ -332,6 +338,7 @@ fn run_client(
         .block_on(miso::app::remote::run(miso::app::remote::ClientInputs {
             theme: miso::ui::theme::resolve(&config.theme),
             config,
+            model_names,
             start,
             yolo,
             cwd,
@@ -340,14 +347,23 @@ fn run_client(
         .inspect_err(|e| tracing::error!(error = %e, "client exited with error"))
 }
 
+/// The Model Catalog handle the daemon's Agent loops read: it resolves each Provider Profile's
+/// models.dev mapping from the config's provider table. Child loops clone the same handle.
+fn build_model_catalog(config: &miso::config::Config) -> miso::model_catalog::ModelCatalog {
+    miso::model_catalog::ModelCatalog::with_providers(config.providers.clone())
+}
+
 /// Runs `miso acp`: the ACP agent on stdio, until stdin closes.
-fn run_acp() -> std::io::Result<()> {
+fn run_acp(
+    providers: miso::config::ProviderTable,
+    model_names: miso::config::ModelNames,
+) -> std::io::Result<()> {
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
         startup_error(std::io::ErrorKind::Other, e)
     })?;
     runtime
-        .block_on(miso::acp::run_stdio())
+        .block_on(miso::acp::run_stdio(providers, model_names))
         .inspect_err(|e| tracing::error!(error = %e, "acp exited with error"))
 }
 
@@ -366,7 +382,7 @@ fn run_daemon(
     })?;
     let stop = runtime
         .block_on(async {
-            let models = miso::model_catalog::ModelCatalog::empty();
+            let models = build_model_catalog(&config);
             miso::model_catalog::fetch::spawn_refresh(models.clone());
             miso::daemon::run_foreground(
                 &lock,
@@ -506,6 +522,28 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(err.to_string(), "system clock error");
+    }
+
+    #[test]
+    fn the_daemon_catalog_handle_prices_a_configured_profiles_model() {
+        let config: Config = toml::from_str(
+            "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"openai\"]\n",
+        )
+        .unwrap();
+        let handle = build_model_catalog(&config);
+        miso::model_catalog::fetch::publish_catalog(
+            &handle,
+            miso::model_catalog::Catalog::parse(
+                br#"{"openai":{"models":{"gpt-test":{"cost":{"input":2.0,"output":8.0},"limit":{"context":400000}}}}}"#,
+            )
+            .unwrap(),
+        );
+
+        let info = handle
+            .lookup(&"cf/gpt-test".parse().unwrap())
+            .expect("the configured profile's model resolves through the handle main builds");
+        assert_eq!(info.context, Some(400_000));
+        assert_eq!(info.price.unwrap().input, 2_000_000);
     }
 
     #[test]

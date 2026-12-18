@@ -1,0 +1,130 @@
+//! The Config Prompt's provider and model rows, and the values they open.
+
+use super::*;
+use crate::auth::Readiness;
+use crate::config::{ModelNames, ProviderKind, ProviderTable, SavedDefaults};
+use crate::ui::realm::slash::catalog::profile_models;
+
+/// The Provider Profile row of the Model tab.
+pub(super) fn provider_row(config: &ConfigState, saved: &SavedDefaults) -> (Field, PromptOption) {
+    (
+        Field::Provider,
+        row(
+            config,
+            SettingKey::Model,
+            "provider",
+            saved.model.provider().as_str(),
+            None,
+        ),
+    )
+}
+
+/// The Model row of the Model tab.
+pub(super) fn model_row(config: &ConfigState, saved: &SavedDefaults) -> (Field, PromptOption) {
+    (
+        Field::Setting(SettingKey::Model),
+        row(
+            config,
+            SettingKey::Model,
+            "model",
+            saved.model.model(),
+            None,
+        ),
+    )
+}
+
+/// The Provider Profile choices, with their Credential status and `current` marked.
+pub(super) fn provider_values(
+    saved: &SavedDefaults,
+    statuses: &[ProviderStatus],
+    table: &ProviderTable,
+    back: usize,
+) -> Values {
+    let current = saved.model.provider();
+    let choices: Vec<Choice> = provider_ids(statuses, table)
+        .into_iter()
+        .map(|provider| Choice {
+            label: provider.as_str().to_owned(),
+            description: provider_description(statuses, &provider, &current),
+            action: Action::ShowModels(provider),
+        })
+        .collect();
+    let highlight = choices
+        .iter()
+        .position(
+            |choice| matches!(&choice.action, Action::ShowModels(provider) if provider == &current),
+        )
+        .unwrap_or(0);
+    Values {
+        title: "provider".into(),
+        choices,
+        highlight,
+        back,
+    }
+}
+
+/// The models `provider` lists: its mapping then its extra models, each group alphabetically,
+/// with the current model appended when it is not one of them.
+pub(super) fn models_values(
+    provider: ProviderId,
+    current: &ModelId,
+    back: usize,
+    table: &ProviderTable,
+    model_names: &ModelNames,
+) -> Values {
+    let mut models = profile_models(&provider, table, model_names);
+    if current.provider() == provider && !models.contains(current) {
+        models.push(current.clone());
+    }
+    let choices: Vec<Choice> = models
+        .into_iter()
+        .map(|model| Choice {
+            label: model.model().to_owned(),
+            description: None,
+            action: Action::Save(Setting::Model(model)),
+        })
+        .collect();
+    let highlight = choices
+        .iter()
+        .position(|choice| {
+            matches!(&choice.action, Action::Save(Setting::Model(model)) if model == current)
+        })
+        .unwrap_or(0);
+    Values {
+        title: format!("{} models", provider.as_str()),
+        choices,
+        highlight,
+        back,
+    }
+}
+
+fn provider_ids(statuses: &[ProviderStatus], table: &ProviderTable) -> Vec<ProviderId> {
+    let mut ids: Vec<ProviderId> = statuses.iter().map(|entry| entry.kind.clone()).collect();
+    for kind in ProviderKind::all(table) {
+        let id = kind.id();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+fn provider_description(
+    statuses: &[ProviderStatus],
+    kind: &ProviderId,
+    current: &ProviderId,
+) -> Option<String> {
+    let status = statuses
+        .iter()
+        .find(|entry| &entry.kind == kind)
+        .map(|entry| match entry.status.readiness(kind.as_str()) {
+            Readiness::Ready => "signed in".to_owned(),
+            Readiness::Blocked(hint) => format!("Missing: {hint}"),
+            Readiness::Unchecked(note) => note.to_owned(),
+        });
+    match (kind == current, status) {
+        (true, Some(status)) => Some(format!("Current · {status}")),
+        (true, None) => Some("Current".to_owned()),
+        (false, status) => status,
+    }
+}

@@ -18,15 +18,16 @@ use super::prompt::{
 use crate::agent::protocol::ProviderStatus;
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::Effort;
-use crate::auth::Readiness;
 use crate::config::{
-    ConfigState, ModelId, ProviderId, ProviderTable, SandboxMode, Setting, SettingKey, ToolLimit,
-    models_for_provider,
+    ConfigState, ModelId, ModelNames, ProviderId, ProviderTable, SandboxMode, Setting, SettingKey,
+    ToolLimit,
 };
 use crate::keymap::Keymap;
 use crate::ui::realm::slash::{ModeCatalogEntry, theme_catalog};
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::{ActiveTheme, UiAction, active_theme, config_opening, keymap};
+use crate::ui::store::ui::{
+    ActiveTheme, UiAction, active_theme, config_opening, keymap, model_names, provider_table,
+};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
@@ -361,34 +362,20 @@ impl ConfigPrompt {
                     Vec::new(),
                 )
             }
-            TabKey::Model => {
-                let provider = row(
-                    config,
-                    SettingKey::Model,
-                    "provider",
-                    saved.model.provider().as_str(),
-                    None,
-                );
-                (
-                    vec![
-                        (Field::Provider, provider),
-                        setting(
-                            SettingKey::Model,
-                            "model",
-                            saved.model.model().to_owned(),
-                            None,
-                        ),
-                        setting(
-                            SettingKey::ReasoningEffort,
-                            "effort",
-                            effort_name(saved.reasoning_effort).to_owned(),
-                            None,
-                        ),
-                        setting(SettingKey::Mode, "mode", saved.mode.clone(), None),
-                    ],
-                    Vec::new(),
-                )
-            }
+            TabKey::Model => (
+                vec![
+                    rows::provider_row(config, saved),
+                    rows::model_row(config, saved),
+                    setting(
+                        SettingKey::ReasoningEffort,
+                        "effort",
+                        effort_name(saved.reasoning_effort).to_owned(),
+                        None,
+                    ),
+                    setting(SettingKey::Mode, "mode", saved.mode.clone(), None),
+                ],
+                Vec::new(),
+            ),
             TabKey::Permissions => {
                 let mut rows = Vec::new();
                 for (list, name, rule_note) in [
@@ -461,8 +448,14 @@ impl ConfigPrompt {
 
     // --- values -----------------------------------------------------------------------------
 
+    fn model_sources(&self) -> (Arc<ProviderTable>, Arc<ModelNames>) {
+        let ui = self.ui.borrow();
+        (ui.select(provider_table), ui.select(model_names))
+    }
+
     fn values_for(&self, field: Field, back: usize, config: &ConfigState) -> Option<Values> {
         let saved = &config.saved;
+        let (provider_table, model_names) = self.model_sources();
         let save = |label: String, setting: Setting, description: Option<String>| Choice {
             label,
             description,
@@ -540,22 +533,21 @@ impl ConfigPrompt {
                 saved.sandbox_mode.as_str().to_owned(),
             ),
             Field::Setting(SettingKey::Model) => {
-                return Some(models_values(saved.model.provider(), &saved.model, back));
+                return Some(rows::models_values(
+                    saved.model.provider(),
+                    &saved.model,
+                    back,
+                    &provider_table,
+                    &model_names,
+                ));
             }
             Field::Provider => {
-                let current = saved.model.provider();
-                (
-                    "provider".into(),
-                    self.provider_ids()
-                        .into_iter()
-                        .map(|provider| Choice {
-                            label: provider.as_str().to_owned(),
-                            description: self.provider_description(&provider, &current),
-                            action: Action::ShowModels(provider),
-                        })
-                        .collect(),
-                    current.as_str().to_owned(),
-                )
+                return Some(rows::provider_values(
+                    saved,
+                    &self.providers,
+                    &provider_table,
+                    back,
+                ));
             }
             Field::Item(list, at) => {
                 let item = list.items(config).get(at)?;
@@ -581,37 +573,6 @@ impl ConfigPrompt {
             highlight,
             back,
         })
-    }
-
-    fn provider_ids(&self) -> Vec<ProviderId> {
-        let mut ids: Vec<ProviderId> = self
-            .providers
-            .iter()
-            .map(|entry| entry.kind.clone())
-            .collect();
-        for (id, _) in ProviderTable::built_in().iter() {
-            if !ids.contains(id) {
-                ids.push(id.clone());
-            }
-        }
-        ids
-    }
-
-    fn provider_description(&self, kind: &ProviderId, current: &ProviderId) -> Option<String> {
-        let status =
-            self.providers
-                .iter()
-                .find(|entry| &entry.kind == kind)
-                .map(|entry| match entry.status.readiness(kind.as_str()) {
-                    Readiness::Ready => "signed in".to_owned(),
-                    Readiness::Blocked(hint) => format!("Missing: {hint}"),
-                    Readiness::Unchecked(note) => note.to_owned(),
-                });
-        match (kind == current, status) {
-            (true, Some(status)) => Some(format!("Current · {status}")),
-            (true, None) => Some("Current".to_owned()),
-            (false, status) => status,
-        }
     }
 
     // --- keys -------------------------------------------------------------------------------
@@ -730,7 +691,14 @@ impl ConfigPrompt {
         };
         let setting = match &choice.action {
             Action::ShowModels(provider) => {
-                let models = models_values(provider.clone(), &config.saved.model, values.back);
+                let (provider_table, model_names) = self.model_sources();
+                let models = rows::models_values(
+                    provider.clone(),
+                    &config.saved.model,
+                    values.back,
+                    &provider_table,
+                    &model_names,
+                );
                 self.show_values(tab, models);
                 return;
             }
@@ -839,33 +807,6 @@ fn banner(tab: TabKey, config: &ConfigState) -> Option<String> {
         .iter()
         .find(|(key, _)| TabKey::of(**key) == tab)
         .map(|(_, lock)| format!("Set by {} = {}", lock.var, lock.value))
-}
-
-fn models_values(provider: ProviderId, current: &ModelId, back: usize) -> Values {
-    let mut models = models_for_provider(provider.as_str());
-    if current.provider() == provider && !models.contains(current) {
-        models.push(current.clone());
-    }
-    let choices: Vec<Choice> = models
-        .into_iter()
-        .map(|model| Choice {
-            label: model.model().to_owned(),
-            description: None,
-            action: Action::Save(Setting::Model(model)),
-        })
-        .collect();
-    let highlight = choices
-        .iter()
-        .position(|choice| {
-            matches!(&choice.action, Action::Save(Setting::Model(model)) if model == current)
-        })
-        .unwrap_or(0);
-    Values {
-        title: format!("{} models", provider.as_str()),
-        choices,
-        highlight,
-        back,
-    }
 }
 
 fn effort_name(effort: Option<Effort>) -> &'static str {
@@ -982,6 +923,8 @@ impl AppComponent<UiMsg, NoUserEvent> for ConfigPrompt {
         None
     }
 }
+
+mod rows;
 
 #[cfg(test)]
 mod tests;

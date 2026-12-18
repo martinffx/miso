@@ -1,4 +1,4 @@
-use crate::config::{LEGACY_OPENAI_PROVIDER, ModelId, ProviderId, models_for_provider};
+use crate::config::{LEGACY_OPENAI_PROVIDER, ModelId, ModelNames, ProviderId, ProviderTable};
 use crate::ui::realm::slash::picker::PickerItem;
 
 pub use crate::prompt::ModeCatalogEntry;
@@ -50,14 +50,40 @@ pub fn picker_model_name(model: &ModelId) -> String {
     }
 }
 
+/// The Model IDs a Provider Profile lists: the names of its models.dev mapping, then its extra
+/// models, each group alphabetically by model name.
+pub fn profile_models(
+    provider: &ProviderId,
+    providers: &ProviderTable,
+    model_names: &ModelNames,
+) -> Vec<ModelId> {
+    let Some(definition) = providers.get(provider) else {
+        return Vec::new();
+    };
+    definition
+        .model_names(model_names)
+        .into_iter()
+        .map(|name| ModelId::from_legacy(provider.clone(), &name))
+        .collect()
+}
+
 /// The Model Picker rows for `provider`. A row's value is the full Model ID, so a pick is parsed
 /// back with `FromStr`; its label is the model as the picker shows it. `active_model` is the
 /// current model as the picker spells it, added when it is not one of the provider's models.
-pub fn model_picker_items(provider: &str, active_model: &str) -> Vec<PickerItem> {
-    let mut models = models_for_provider(provider)
-        .iter()
-        .map(|model| (model.to_string(), picker_model_name(model)))
-        .collect::<Vec<_>>();
+pub fn model_picker_items(
+    provider: &str,
+    providers: &ProviderTable,
+    model_names: &ModelNames,
+    active_model: &str,
+) -> Vec<PickerItem> {
+    let mut models = ProviderId::from_spelling(provider)
+        .map(|provider| {
+            profile_models(&provider, providers, model_names)
+                .iter()
+                .map(|model| (model.to_string(), picker_model_name(model)))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
 
     if !active_model.trim().is_empty() && !models.iter().any(|(_, label)| label == active_model) {
         let value = match ProviderId::from_spelling(provider) {
@@ -127,19 +153,50 @@ pub fn mode_catalog(modes: &[ModeCatalogEntry], active_mode: &str) -> Vec<Picker
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
+    use crate::config::{
+        Config, OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER,
+    };
+    use std::collections::BTreeMap;
+
+    fn test_names() -> ModelNames {
+        ModelNames::new(BTreeMap::from([
+            (
+                "openai".to_string(),
+                vec![
+                    "gpt-6.2-sol".to_string(),
+                    "gpt-6.2-astra".to_string(),
+                    "gpt-6-luna".to_string(),
+                ],
+            ),
+            (
+                "openrouter".to_string(),
+                vec![
+                    "moonshotai/kimi-k3.1-pro".to_string(),
+                    "moonshotai/kimi-k3".to_string(),
+                    "anthropic/claude-fable-5.2".to_string(),
+                    "deepseek/deepseek-v4.1-flash-1017".to_string(),
+                ],
+            ),
+        ]))
+    }
+
+    fn test_table() -> ProviderTable {
+        ProviderTable::built_in()
+    }
 
     #[test]
     fn openai_profiles_include_gpt_6_2_sol() {
+        let (table, names) = (test_table(), test_names());
         for provider in [OPENAI_OAUTH_PROVIDER, OPENAI_API_KEY_PROVIDER] {
-            let models = model_picker_items(provider, "openai/gpt-6.2-sol");
+            let models = model_picker_items(provider, &table, &names, "openai/gpt-6.2-sol");
             assert!(models.iter().any(|item| item.value == "openai/gpt-6.2-sol"));
         }
     }
 
     #[test]
     fn openrouter_includes_kimi_k3() {
-        let models = model_picker_items(OPENROUTER_PROVIDER, "moonshotai/kimi-k3");
+        let (table, names) = (test_table(), test_names());
+        let models = model_picker_items(OPENROUTER_PROVIDER, &table, &names, "moonshotai/kimi-k3");
         assert!(models.iter().any(|item| {
             item.value == "openrouter/moonshotai/kimi-k3" && item.label == "moonshotai/kimi-k3"
         }));
@@ -147,11 +204,73 @@ mod tests {
 
     #[test]
     fn current_model_is_included_when_missing_from_defaults() {
-        let models = model_picker_items(OPENAI_OAUTH_PROVIDER, "custom/model");
+        let (table, names) = (test_table(), test_names());
+        let models = model_picker_items(OPENAI_OAUTH_PROVIDER, &table, &names, "custom/model");
         assert!(
             models
                 .iter()
                 .any(|item| item.label == "custom/model" && item.current)
+        );
+    }
+
+    #[test]
+    fn built_ins_list_every_models_dev_model_alphabetically() {
+        let (table, names) = (test_table(), test_names());
+        let openai = model_picker_items("openai", &table, &names, "");
+        let labels: Vec<_> = openai.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "openai/gpt-6-luna",
+                "openai/gpt-6.2-astra",
+                "openai/gpt-6.2-sol",
+            ]
+        );
+        let openrouter = model_picker_items("openrouter", &table, &names, "");
+        let labels: Vec<_> = openrouter.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "anthropic/claude-fable-5.2",
+                "deepseek/deepseek-v4.1-flash-1017",
+                "moonshotai/kimi-k3",
+                "moonshotai/kimi-k3.1-pro",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_configured_profile_lists_its_mapping_then_its_extra_models() {
+        let config: Config = toml::from_str(
+            "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"dev\"]\nmodels = [\"extra/b\", \"extra/a\"]\n",
+        )
+        .unwrap();
+        let names = ModelNames::new(BTreeMap::from([(
+            "dev".to_string(),
+            vec!["zeta".to_string(), "alpha".to_string()],
+        )]));
+        let items = model_picker_items("cf", &config.providers, &names, "alpha");
+        let labels: Vec<_> = items.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, ["alpha", "zeta", "extra/a", "extra/b"]);
+        assert_eq!(items[0].value, "cf/alpha");
+        assert!(items[0].current);
+    }
+
+    #[test]
+    fn an_empty_cache_gives_an_empty_list_and_the_configured_default() {
+        let config: Config = toml::from_str(
+            "provider = \"cf\"\n\n[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\n",
+        )
+        .unwrap();
+        let empty = ModelNames::default();
+        assert!(
+            model_picker_items("cf", &config.providers, &empty, "").is_empty(),
+            "a configured profile with no cached models and no active model lists nothing"
+        );
+        assert_eq!(
+            config.model,
+            Config::default().model,
+            "with no cached models the configured profile keeps the configured default"
         );
     }
 
@@ -248,7 +367,7 @@ mod tests {
 
     #[test]
     fn a_configured_profile_lists_only_its_active_model_labelled_by_model_name() {
-        let items = model_picker_items("cf", "llama-1");
+        let items = model_picker_items("cf", &test_table(), &test_names(), "llama-1");
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].value, "cf/llama-1");
@@ -264,25 +383,54 @@ mod tests {
             ProviderId::new(OPENROUTER_PROVIDER).unwrap(),
             "moonshotai/kimi-k2.6",
         );
+        let config = Config::default();
+        let names = ModelNames::new(BTreeMap::from([
+            ("openai".to_string(), vec!["gpt-6.2-sol".to_string()]),
+            (
+                "openrouter".to_string(),
+                vec![
+                    "deepseek/deepseek-v4.1-flash-1017".to_string(),
+                    "moonshotai/kimi-k2.6".to_string(),
+                ],
+            ),
+        ]));
+        let providers = config.providers.clone();
         for (configured, expected) in [
-            (Config::default().model, "deepseek/deepseek-v4.1-flash-1017"),
+            (config.model.clone(), "deepseek/deepseek-v4.1-flash-1017"),
             (openrouter, "moonshotai/kimi-k2.6"),
         ] {
             let current = picker_model_name(&configured);
             assert_eq!(current, expected);
 
-            let catalog = model_picker_items(&configured.provider().to_string(), &current);
+            let catalog = model_picker_items(
+                &configured.provider().to_string(),
+                &providers,
+                &names,
+                &current,
+            );
             let marked: Vec<_> = catalog.iter().filter(|item| item.current).collect();
             assert_eq!(marked.len(), 1, "exactly one Current entry for {current}");
             assert_eq!(marked[0].label, expected);
         }
 
         // The OpenAI default is a real catalog entry, not an appended custom one.
-        let default = Config::default().model;
-        let provider = default.provider().to_string();
+        let openai_default =
+            ModelId::from_legacy(ProviderId::new("openai").unwrap(), "gpt-6.2-sol");
         assert_eq!(
-            model_picker_items(&provider, &picker_model_name(&default)).len(),
-            model_picker_items(&provider, "").len(),
+            model_picker_items(
+                &openai_default.provider().to_string(),
+                &providers,
+                &names,
+                &picker_model_name(&openai_default),
+            )
+            .len(),
+            model_picker_items(
+                &openai_default.provider().to_string(),
+                &providers,
+                &names,
+                ""
+            )
+            .len(),
         );
     }
 }

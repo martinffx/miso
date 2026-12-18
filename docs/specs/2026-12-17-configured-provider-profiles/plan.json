@@ -436,7 +436,7 @@
             "the wiring pattern for selection data: run_client → ClientInputs → selection_metadata at src/app/remote.rs:117-127",
             "src/ui/realm/components/config_prompt.rs is 961 lines"
           ],
-          "description": "A reader beside the cache code in src/model_catalog/fetch.rs returns the model names of each models.dev provider, involving no provider types and living outside src/ui. It is wired at startup the way skills and modes are, and the UI Store holds the names. The model picker and /config list a profile's mapping, then its extra models, each group alphabetically by model name; built-ins list every models.dev model. Delete models_for_provider. A built-in keeps the default model it has today (openai/gpt-6.2-sol and openrouter/moonshotai/kimi-k3.1-pro), held as one constant in its definition. A configured profile's default is its first model alphabetically, or the configured default when the list is empty. The model and provider rows of /config move into a submodule.",
+          "description": "A reader beside the cache code in src/model_catalog/fetch.rs returns the model names of each models.dev provider, involving no provider types and living outside src/ui. It is wired at startup the way skills and modes are, and the UI Store holds the names. The model picker and /config list a profile's mapping, then its extra models, each group alphabetically by model name; built-ins list every models.dev model. Delete models_for_provider. A built-in keeps the default model it has today (openai/gpt-6.2-sol and openrouter/deepseek/deepseek-v4.1-flash-1017), held as one constant in its definition. A configured profile's default is its first model alphabetically, or the configured default when the list is empty. The model and provider rows of /config move into a submodule.",
           "files": {
             "reuse": ["src/model_catalog/fetch.rs (owns the cache path)"],
             "create": ["src/ui/realm/components/config_prompt/rows.rs"],
@@ -448,7 +448,16 @@
               "src/ui/realm/slash/catalog.rs",
               "src/ui/realm/components/picker/modal.rs",
               "src/ui/realm/components/config_prompt.rs",
-              "src/config.rs"
+              "src/config.rs",
+              "src/config/providers.rs",
+              "src/config/settings.rs",
+              "src/config/edit.rs",
+              "src/config/tests/loading.rs",
+              "src/config/tests/editing.rs",
+              "src/app.rs",
+              "src/app/remote/tests.rs",
+              "src/ui/realm/run/startup.rs",
+              "src/ui/realm/run/build.rs"
             ],
             "delete": ["the static lists in src/config.rs"]
           },

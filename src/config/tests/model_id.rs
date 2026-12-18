@@ -343,6 +343,92 @@ fn legacy_openai_spellings_in_config_load_as_openai() {
     assert_eq!(config.model.provider(), profile("openai"));
 }
 
+fn load_state_with_names(
+    contents: &str,
+    env: &[(&str, &str)],
+    model_names: &ModelNames,
+) -> Result<LoadedConfig, ConfigError> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, contents).unwrap();
+    Config::load_with_state_from_env_and_names(
+        &path,
+        |key| {
+            env.iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        },
+        model_names,
+    )
+}
+
+const CF_MAPPED_ENTRY: &str = "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"dev\"]\nmodels = [\"extra/b\", \"extra/a\"]\n";
+
+fn mapped_names() -> ModelNames {
+    ModelNames::new(std::collections::BTreeMap::from([(
+        "dev".to_string(),
+        vec!["zeta".to_string(), "alpha".to_string()],
+    )]))
+}
+
+#[test]
+fn a_configured_profile_named_without_a_model_uses_its_first_model_alphabetically_from_file_and_env()
+ {
+    let names = mapped_names();
+    let expected: ModelId = "cf/alpha".parse().unwrap();
+
+    let loaded = load_state_with_names(
+        &format!("provider = \"cf\"\n\n{CF_MAPPED_ENTRY}"),
+        &[],
+        &names,
+    )
+    .unwrap();
+    assert_eq!(loaded.config.model, expected);
+    assert_eq!(loaded.saved.model, expected);
+
+    let loaded =
+        load_state_with_names(CF_MAPPED_ENTRY, &[("MISO_PROVIDER", "cf")], &names).unwrap();
+    assert_eq!(loaded.config.model, expected);
+    let lock = loaded
+        .env_locks
+        .get(&SettingKey::Model)
+        .expect("the model is locked");
+    assert_eq!(lock.var, "MISO_PROVIDER");
+    assert_eq!(lock.value, "cf/alpha");
+    let state = ConfigState::new(
+        loaded.saved.clone(),
+        loaded.env_locks.clone(),
+        Path::new("/tmp/miso.toml"),
+    );
+    assert_eq!(state.effective_model(), expected);
+}
+
+#[test]
+fn a_configured_profile_named_without_a_model_and_no_models_keeps_the_configured_default() {
+    let names = ModelNames::default();
+    let default = Config::default().model;
+
+    let loaded =
+        load_state_with_names(&format!("provider = \"cf\"\n\n{CF_ENTRY}"), &[], &names).unwrap();
+    assert_eq!(loaded.config.model, default);
+    assert_eq!(loaded.saved.model, default);
+
+    let loaded = load_state_with_names(CF_ENTRY, &[("MISO_PROVIDER", "cf")], &names).unwrap();
+    assert_eq!(loaded.config.model, default);
+    let lock = loaded
+        .env_locks
+        .get(&SettingKey::Model)
+        .expect("the model is locked");
+    assert_eq!(lock.var, "MISO_PROVIDER");
+    assert_eq!(lock.value, default.to_string());
+    let state = ConfigState::new(
+        loaded.saved.clone(),
+        loaded.env_locks.clone(),
+        Path::new("/tmp/miso.toml"),
+    );
+    assert_eq!(state.effective_model(), default);
+}
+
 #[test]
 fn removed_projection_tool_input_chars_key_still_loads() {
     let config: Config =

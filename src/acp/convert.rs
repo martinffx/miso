@@ -21,7 +21,9 @@ mod text;
 mod trust;
 
 pub(in crate::acp) use approval::{approval_decision, approval_request};
-pub(in crate::acp) use options::{Offer, Toggles, config_options, option_action, toggles_notice};
+pub(in crate::acp) use options::{
+    Models, Offer, Toggles, config_options, option_action, toggles_notice,
+};
 pub(in crate::acp) use question::{question_form, question_reply};
 pub(in crate::acp) use subagent::{Work, subagent_update};
 use text::{escaped, fenced};

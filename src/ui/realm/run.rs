@@ -189,6 +189,8 @@ impl<T: MisoTerminal> Runtime<T> {
         let old = &self.selection_metadata;
         let metadata = StartupSelectionMetadata {
             skills: Arc::new(catalogs.skills),
+            provider_table: old.provider_table.clone(),
+            model_names: old.model_names.clone(),
             provider_profile: config.model.provider().to_string(),
             current_model: crate::ui::realm::slash::catalog::picker_model_name(&config.model),
             current_theme: theme_name.clone(),

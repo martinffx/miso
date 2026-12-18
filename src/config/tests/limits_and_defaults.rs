@@ -90,18 +90,38 @@ fn agent_limits_default_and_validate() {
 
 #[test]
 fn provider_profiles_resolve_expected_model_catalogs() {
-    let openai = models_for_provider(OPENAI_OAUTH_PROVIDER);
-    assert_eq!(openai, models_for_provider(OPENAI_API_KEY_PROVIDER));
-    assert_eq!(openai[0].to_string(), "openai/gpt-6.2-sol");
-    assert!(openai.contains(&"openai/gpt-6.2-astra".parse().unwrap()));
-    assert!(openai.iter().all(|id| id.provider() == profile("openai")));
+    let names = ModelNames::new(std::collections::BTreeMap::from([
+        (
+            "openai".to_string(),
+            vec!["gpt-6.2-sol".into(), "gpt-6.2-astra".into()],
+        ),
+        (
+            "openrouter".to_string(),
+            vec![
+                "moonshotai/kimi-k3.1-pro".into(),
+                "moonshotai/kimi-k3".into(),
+                "anthropic/claude-fable-5.2".into(),
+            ],
+        ),
+    ]));
+    let table = ProviderTable::built_in();
+    let openai = table.get(&profile("openai")).unwrap().model_names(&names);
+    assert_eq!(openai, ["gpt-6.2-astra", "gpt-6.2-sol"]);
 
-    let openrouter = models_for_provider(OPENROUTER_PROVIDER);
-    assert_eq!(openrouter[0].model(), "moonshotai/kimi-k3.1-pro");
-    assert!(openrouter.contains(&"openrouter/moonshotai/kimi-k3".parse().unwrap()));
-    assert!(openrouter.contains(&"openrouter/anthropic/claude-fable-5.2".parse().unwrap()));
-    assert!(models_for_provider("unknown").is_empty());
-    assert!(models_for_provider("cf").is_empty());
+    let openrouter = table
+        .get(&profile("openrouter"))
+        .unwrap()
+        .model_names(&names);
+    assert_eq!(
+        openrouter,
+        [
+            "anthropic/claude-fable-5.2",
+            "moonshotai/kimi-k3",
+            "moonshotai/kimi-k3.1-pro",
+        ]
+    );
+    assert!(table.get(&profile("unknown")).is_none());
+    assert!(table.get(&profile("cf")).is_none());
 }
 
 #[test]
@@ -122,11 +142,17 @@ fn parse_with_env_provider(
     env_provider: Option<&str>,
 ) -> Result<Config, ConfigError> {
     let mut table = contents.parse::<toml::Table>().unwrap();
-    Config::parse_table(Path::new("miso.toml"), contents, &mut table, |key| {
-        (key == "MISO_PROVIDER")
-            .then(|| env_provider.map(str::to_string))
-            .flatten()
-    })
+    Config::parse_table(
+        Path::new("miso.toml"),
+        contents,
+        &mut table,
+        |key| {
+            (key == "MISO_PROVIDER")
+                .then(|| env_provider.map(str::to_string))
+                .flatten()
+        },
+        &ModelNames::default(),
+    )
 }
 
 #[test]

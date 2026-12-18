@@ -1,7 +1,10 @@
 //! How Miso reaches a Provider Profile: over an HTTP API from the Provider Table, or by driving a
 //! local agent process.
 
-use super::{CLAUDE_AGENT_PROVIDER, ProviderId, ProviderTable};
+use super::{CLAUDE_AGENT_PROVIDER, ModelId, ModelNames, ProviderId, ProviderTable};
+
+/// The aliases Claude Code accepts as a model, which it resolves itself.
+const CLAUDE_AGENT_ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
 /// A Provider Profile's Provider Kind. HTTP profiles are configuration in the Provider Table;
 /// `claude-agent` is written in code because it has no URL, Endpoint or credential. Resolve a name
@@ -35,10 +38,36 @@ impl ProviderKind {
     pub fn id(&self) -> ProviderId {
         match self {
             Self::Http(id) => id.clone(),
-            Self::ClaudeAgent => ProviderId::new(CLAUDE_AGENT_PROVIDER)
-                .expect("claude-agent is a valid provider name"),
+            Self::ClaudeAgent => claude_agent_id(),
         }
     }
+
+    /// The model names the pickers list for this profile.
+    pub fn model_names(&self, table: &ProviderTable, names: &ModelNames) -> Vec<String> {
+        match self {
+            Self::Http(id) => table
+                .get(id)
+                .map(|definition| definition.model_names(names))
+                .unwrap_or_default(),
+            Self::ClaudeAgent => CLAUDE_AGENT_ALIASES.map(String::from).to_vec(),
+        }
+    }
+
+    /// The model a profile named without a model starts on, or `None` when the table's own rule
+    /// applies.
+    pub(super) fn default_model(&self) -> Option<ModelId> {
+        match self {
+            Self::Http(_) => None,
+            Self::ClaudeAgent => Some(ModelId::from_legacy(
+                claude_agent_id(),
+                CLAUDE_AGENT_ALIASES[0],
+            )),
+        }
+    }
+}
+
+fn claude_agent_id() -> ProviderId {
+    ProviderId::new(CLAUDE_AGENT_PROVIDER).expect("claude-agent is a valid provider name")
 }
 
 #[cfg(test)]
@@ -80,5 +109,19 @@ mod tests {
         assert_eq!(all.last(), Some(&ProviderKind::ClaudeAgent));
         assert!(all.contains(&ProviderKind::Http(id("openrouter"))));
         assert_eq!(all.len(), table.iter().count() + 1);
+    }
+}
+
+#[cfg(test)]
+mod model_name_tests {
+    use super::*;
+
+    #[test]
+    fn claude_agent_lists_its_aliases() {
+        let table = ProviderTable::built_in();
+        assert_eq!(
+            ProviderKind::ClaudeAgent.model_names(&table, &ModelNames::default()),
+            ["opus", "sonnet", "haiku", "fable"]
+        );
     }
 }

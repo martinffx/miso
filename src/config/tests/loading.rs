@@ -371,7 +371,7 @@ fn decision_model_parses_provider_and_arbitrary_model_segments() {
         toml::from_str::<Config>(&toml_str).unwrap();
         let table: toml::Table = toml::from_str(&toml_str).unwrap();
         assert_eq!(
-            SavedDefaults::from_file(&table).decision_model,
+            SavedDefaults::from_file(&table, &ModelNames::default()).decision_model,
             Some(raw.parse().unwrap())
         );
     }

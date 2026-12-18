@@ -299,7 +299,7 @@ Only Cloudflare is tested live. The others are checked against their documentati
   group alphabetically by model name. It calls the same function it calls today.
 - Built-in profiles list every models.dev model the same way. Each keeps the default model it
   has today, as one constant in its definition: `openai/gpt-6.2-sol` and
-  `openrouter/moonshotai/kimi-k3.1-pro`. A configured profile's default is its first model
+  `openrouter/deepseek/deepseek-v4.1-flash-1017`. A configured profile's default is its first model
   alphabetically, or the configured default when the list is empty.
 - The Agent's catalog keeps every models.dev provider and prices a call from the models.dev
   provider the profile maps to. When a model is in more than one of them, the first in the

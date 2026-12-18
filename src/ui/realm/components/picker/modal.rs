@@ -20,7 +20,9 @@ use crate::ui::realm::slash::{
 };
 use crate::ui::store::agent::{ChildrenSlice, children_slice, mode, model_name};
 use crate::ui::store::turn::{TurnSummary, write_turn};
-use crate::ui::store::ui::{ActiveTheme, PickerKind, UiAction, picker_providers};
+use crate::ui::store::ui::{
+    ActiveTheme, PickerKind, UiAction, model_names, picker_providers, provider_table,
+};
 use std::sync::Arc;
 use tuirealm::event::KeyEvent;
 
@@ -104,7 +106,16 @@ impl Picker {
                     .map_or(self.startup.provider_profile.clone(), |provider| {
                         provider.as_str().to_string()
                     });
-                let items = model_picker_items(&provider, &self.picker_model_name());
+                let (provider_table, model_names) = {
+                    let ui = self.ui.borrow();
+                    (ui.select(provider_table), ui.select(model_names))
+                };
+                let items = model_picker_items(
+                    &provider,
+                    &provider_table,
+                    &model_names,
+                    &self.picker_model_name(),
+                );
                 Modal::Catalog(PickerState::new(kind, items))
             }
             PickerKind::Modes => {
@@ -258,7 +269,12 @@ impl Picker {
                 } else {
                     String::new()
                 };
-                let items = model_picker_items(provider.as_str(), &current);
+                let (provider_table, model_names) = {
+                    let ui = self.ui.borrow();
+                    (ui.select(provider_table), ui.select(model_names))
+                };
+                let items =
+                    model_picker_items(provider.as_str(), &provider_table, &model_names, &current);
                 self.open = Some(Open::Modal(Modal::ProviderModels(PickerState::new(
                     PickerKind::Models,
                     items,

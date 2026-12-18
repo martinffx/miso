@@ -22,6 +22,45 @@ const RESERVED_NAMES: [&str; 5] = [
     OPENAI_API_KEY_PROVIDER,
 ];
 
+/// The built-in `openai` profile's default model.
+const OPENAI_DEFAULT_MODEL: &str = "openai/gpt-6.2-sol";
+/// The built-in `openrouter` profile's default model.
+const OPENROUTER_DEFAULT_MODEL: &str = "openrouter/deepseek/deepseek-v4.1-flash-1017";
+
+/// Model names of each models.dev provider, alphabetically. It holds plain names and no Provider
+/// types, so the UI may use it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelNames {
+    providers: BTreeMap<String, Vec<String>>,
+}
+
+impl ModelNames {
+    /// Builds the map, sorting each provider's model names alphabetically and dropping duplicates.
+    pub fn new(providers: BTreeMap<String, Vec<String>>) -> Self {
+        let providers = providers
+            .into_iter()
+            .map(|(provider, mut names)| {
+                names.sort();
+                names.dedup();
+                (provider, names)
+            })
+            .collect();
+        Self { providers }
+    }
+
+    /// The model names of models.dev provider `provider`, alphabetically; empty when absent.
+    pub fn models(&self, provider: &str) -> &[String] {
+        self.providers
+            .get(provider)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.providers.is_empty()
+    }
+}
+
 /// The name of a Provider Profile: non-empty and without `/`, so it can be stored in a Session or
 /// written as the first segment of a Model ID. Any such name is valid.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -235,6 +274,27 @@ impl ProviderDefinition {
     pub fn models(&self) -> &[String] {
         &self.models
     }
+
+    /// The model names this profile lists: its models.dev mapping's names, then its extra models,
+    /// each group alphabetically. A duplicate keeps its first place.
+    pub fn model_names(&self, names: &ModelNames) -> Vec<String> {
+        let mut mapping: Vec<String> = self
+            .models_dev
+            .iter()
+            .flat_map(|provider| names.models(provider).iter().cloned())
+            .collect();
+        mapping.sort();
+        mapping.dedup();
+        let mut extra = self.models.clone();
+        extra.sort();
+        extra.dedup();
+        for model in extra {
+            if !mapping.contains(&model) {
+                mapping.push(model);
+            }
+        }
+        mapping
+    }
 }
 
 /// The Provider Profiles this build knows: the built-in `openai` and `openrouter` definitions and
@@ -253,7 +313,7 @@ impl ProviderTable {
                 ProviderDefinition::built_in(
                     "https://api.openai.com/v1",
                     Endpoint::Responses,
-                    built_in_default_model("openai/gpt-6.2-sol"),
+                    built_in_default_model(OPENAI_DEFAULT_MODEL),
                 )
                 .with_models_dev(vec![LEGACY_OPENAI_PROVIDER.to_string()]),
             ),
@@ -262,7 +322,7 @@ impl ProviderTable {
                 ProviderDefinition::built_in(
                     "https://openrouter.ai/api/v1",
                     Endpoint::Responses,
-                    built_in_default_model(super::DEFAULT_MODEL),
+                    built_in_default_model(OPENROUTER_DEFAULT_MODEL),
                 )
                 .with_models_dev(vec![OPENROUTER_PROVIDER.to_string()]),
             ),
@@ -505,7 +565,7 @@ mod tests {
         assert_eq!(
             openai.kind(),
             &ProviderDefinitionKind::BuiltIn {
-                default_model: built_in_default_model("openai/gpt-6.2-sol"),
+                default_model: built_in_default_model(OPENAI_DEFAULT_MODEL),
             }
         );
         let openrouter = table.get(&ProviderId::new("openrouter").unwrap()).unwrap();
@@ -514,9 +574,27 @@ mod tests {
         assert_eq!(
             openrouter.kind(),
             &ProviderDefinitionKind::BuiltIn {
-                default_model: built_in_default_model(super::super::DEFAULT_MODEL),
+                default_model: built_in_default_model(OPENROUTER_DEFAULT_MODEL),
             }
         );
         assert!(table.get(&ProviderId::new("acme").unwrap()).is_none());
+    }
+
+    #[test]
+    fn a_profile_lists_its_mapping_then_its_extra_models_alphabetically() {
+        let raw: toml::Table = toml::from_str(
+            "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"second\", \"first\"]\nmodels = [\"extra/b\", \"extra/a\"]\n",
+        )
+        .unwrap();
+        let table = ProviderTable::parse(Some(&raw)).unwrap();
+        let definition = table.get(&ProviderId::new("cf").unwrap()).unwrap();
+        let names = ModelNames::new(BTreeMap::from([
+            ("first".into(), vec!["zeta".into(), "alpha".into()]),
+            ("second".into(), vec!["beta".into(), "alpha".into()]),
+        ]));
+        assert_eq!(
+            definition.model_names(&names),
+            ["alpha", "beta", "zeta", "extra/a", "extra/b"]
+        );
     }
 }

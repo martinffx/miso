@@ -4,7 +4,7 @@
 //! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
 use crate::agent::protocol::ProviderStatus;
-use crate::config::{DirectoryTrust, SpinnerVerbs, TrustKey};
+use crate::config::{DirectoryTrust, ModelNames, ProviderTable, SpinnerVerbs, TrustKey};
 use crate::keymap::{Chord, KeyAction, Keymap};
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
@@ -129,6 +129,10 @@ pub(crate) struct UiState {
     /// The Agent List has asked for the keys. The Screen gives it them only while the list shows
     /// and nothing with priority has them.
     pub list_focus: bool,
+    /// The Provider Profiles the picker and `/config` list models from.
+    pub provider_table: Arc<ProviderTable>,
+    /// The model names of each models.dev provider, read from the cache at startup.
+    pub model_names: Arc<ModelNames>,
     /// The Config Prompt is open and lists these providers.
     pub config: Option<Vec<ProviderStatus>>,
     /// How many times the Config Prompt was opened from closed: the prompt resets its drafts
@@ -172,6 +176,8 @@ impl Default for UiState {
             theme: ActiveTheme::default(),
             inspected: None,
             list_focus: false,
+            provider_table: Arc::new(ProviderTable::built_in()),
+            model_names: Arc::new(ModelNames::default()),
             config: None,
             config_opens: 0,
             permissions_open: false,
@@ -216,6 +222,11 @@ pub(crate) enum UiAction {
     Theme(Box<ActiveTheme>),
     /// These are the user's key bindings.
     Keymap(Arc<Keymap>),
+    /// The startup Provider Table and the models.dev model names.
+    ProviderModels {
+        provider_table: ProviderTable,
+        model_names: ModelNames,
+    },
     /// The key pressed continues the pending Key Sequence, or begins one.
     KeyPending(Chord),
     /// No Key Sequence is pending.
@@ -376,6 +387,14 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             keymap,
             ..state
         },
+        UiAction::ProviderModels {
+            provider_table,
+            model_names,
+        } => UiState {
+            provider_table: Arc::new(provider_table),
+            model_names: Arc::new(model_names),
+            ..state
+        },
         UiAction::KeyPending(chord) => {
             let mut chords = state.pending.map(|pending| pending.0).unwrap_or_default();
             chords.push(chord);
@@ -443,6 +462,16 @@ pub(crate) fn theme(state: &UiState) -> UiTheme {
 /// Selector: the user's key bindings.
 pub(crate) fn keymap(state: &UiState) -> Arc<Keymap> {
     state.keymap.clone()
+}
+
+/// Selector: the Provider Profiles the picker and `/config` list models from.
+pub(crate) fn provider_table(state: &UiState) -> Arc<ProviderTable> {
+    state.provider_table.clone()
+}
+
+/// Selector: the model names of each models.dev provider.
+pub(crate) fn model_names(state: &UiState) -> Arc<ModelNames> {
+    state.model_names.clone()
 }
 
 /// Selector: the keys the hints name.
