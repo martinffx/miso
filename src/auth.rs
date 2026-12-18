@@ -1,8 +1,8 @@
 pub mod openai_oauth;
 
 use crate::config::{
-    CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, ProviderDefinition, ProviderId, ProviderKind,
-    ProviderTable,
+    CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, ProviderDefinition, ProviderDefinitionKind,
+    ProviderId, ProviderKind, ProviderTable,
 };
 pub use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
 use crate::fs_private::absolute;
@@ -369,6 +369,18 @@ pub fn load_auth_store<P: AsRef<Path>>(path: P) -> Result<AuthStore, AuthError> 
     Ok(store)
 }
 
+/// Loads the credential file only for a built-in Provider Profile, which may hold a stored OAuth
+/// login or API key. A configured profile's token comes from its environment variable.
+pub fn load_auth_store_for(
+    definition: Option<&ProviderDefinition>,
+    path: &Path,
+) -> Result<AuthStore, AuthError> {
+    match definition.map(ProviderDefinition::kind) {
+        Some(&ProviderDefinitionKind::BuiltIn { .. }) => load_auth_store(path),
+        _ => Ok(AuthStore::default()),
+    }
+}
+
 pub async fn resolve_credentials_for_startup(
     config: &crate::config::Config,
     store: &AuthStore,
@@ -581,17 +593,19 @@ where
                 )),
             }
         }
-        _ => {
-            let variable = definition
-                .credential()
-                .ok_or_else(|| AuthError::UnsupportedProvider(provider.to_string()))?;
-            if let Some(token) = usable_secret(get_env(variable)) {
-                return Ok(ResolvedAuth::ConfiguredToken { token });
+        _ => match definition.kind() {
+            ProviderDefinitionKind::Configured { credential } => {
+                if let Some(token) = usable_secret(get_env(credential)) {
+                    return Ok(ResolvedAuth::ConfiguredToken { token });
+                }
+                Err(AuthError::MissingCredentials(format!(
+                    "{provider} credentials not found; set {credential}"
+                )))
             }
-            Err(AuthError::MissingCredentials(format!(
-                "{provider} credentials not found; set {variable}"
-            )))
-        }
+            ProviderDefinitionKind::BuiltIn { .. } => {
+                Err(AuthError::UnsupportedProvider(provider.to_string()))
+            }
+        },
     }
 }
 

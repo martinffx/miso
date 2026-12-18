@@ -2,7 +2,7 @@ use crate::agent::projection::PromptProjection;
 use crate::auth::{CredentialStatus, Readiness, ResolvedAuth, SecretValue, credential_status};
 use crate::config::{
     Config, CredentialHeader, Endpoint, LEGACY_OPENAI_PROVIDER, OPENROUTER_PROVIDER,
-    ProviderDefinition, ProviderId, ProviderKind,
+    ProviderDefinition, ProviderDefinitionKind, ProviderId, ProviderKind, ProviderTable,
 };
 use crate::provider::chat_client::ChatClient;
 use crate::provider::claude_agent::ClaudeAgentProvider;
@@ -152,7 +152,11 @@ impl ProviderPool {
                     ),
                     ..(*self.config).clone()
                 };
-                let store = crate::auth::load_auth_store(&self.auth_path).map_err(|err| {
+                let store = crate::auth::load_auth_store_for(
+                    self.config.providers.get(&profile),
+                    &self.auth_path,
+                )
+                .map_err(|err| {
                     tracing::warn!(provider = %profile, error = %err, "failed to load auth store");
                     ProviderError::Credential(format!(
                         "credentials unavailable for provider {profile}"
@@ -209,6 +213,11 @@ impl ProviderPool {
     /// Whether `provider` is a Provider Profile in the config captured at startup.
     pub(crate) fn has(&self, provider: &ProviderId) -> bool {
         ProviderKind::resolve(provider, &self.config.providers).is_some()
+    }
+
+    /// The startup Provider Table.
+    pub(crate) fn table(&self) -> &ProviderTable {
+        &self.config.providers
     }
 
     /// `provider`'s local Credential status from the auth store and the environment.
@@ -415,34 +424,41 @@ pub fn build_provider(
         .providers
         .get(&provider)
         .ok_or_else(|| ProviderError::Configuration(missing_profile_hint(&provider)))?;
-    match (provider.as_str(), auth) {
-        (LEGACY_OPENAI_PROVIDER, ResolvedAuth::OpenAiApiKey { key }) => Ok(ActiveProvider::OpenAi(
-            OpenAiProvider::for_api_key(key.clone())?,
-        )),
-        (LEGACY_OPENAI_PROVIDER, ResolvedAuth::OpenAiOAuth(credentials)) => {
-            Ok(ActiveProvider::OpenAi(OpenAiProvider::for_oauth(
-                credentials.clone(),
-                auth_path.to_path_buf(),
-            )?))
-        }
-        (LEGACY_OPENAI_PROVIDER, _) => Err(ProviderError::Configuration(
-            "OpenAI credentials must be an API key or an OAuth session".to_string(),
-        )),
-        (OPENROUTER_PROVIDER, ResolvedAuth::OpenRouterApiKey { key }) => Ok(
-            ActiveProvider::OpenRouter(OpenRouterProvider::new(key.clone())?),
-        ),
-        (OPENROUTER_PROVIDER, _) => Err(ProviderError::Configuration(
-            "OpenRouter credentials must be an API key".to_string(),
-        )),
-        (_, ResolvedAuth::ConfiguredToken { token }) => Ok(build_provider_from_definition(
-            definition,
-            token.clone(),
-            provider.as_str(),
-            provider.as_str(),
-        )?),
-        (_, _) => Err(ProviderError::Configuration(format!(
-            "{provider} credentials must be a token from its configured environment variable"
-        ))),
+    match definition.kind() {
+        ProviderDefinitionKind::BuiltIn { .. } => match (provider.as_str(), auth) {
+            (LEGACY_OPENAI_PROVIDER, ResolvedAuth::OpenAiApiKey { key }) => Ok(
+                ActiveProvider::OpenAi(OpenAiProvider::for_api_key(key.clone())?),
+            ),
+            (LEGACY_OPENAI_PROVIDER, ResolvedAuth::OpenAiOAuth(credentials)) => {
+                Ok(ActiveProvider::OpenAi(OpenAiProvider::for_oauth(
+                    credentials.clone(),
+                    auth_path.to_path_buf(),
+                )?))
+            }
+            (LEGACY_OPENAI_PROVIDER, _) => Err(ProviderError::Configuration(
+                "OpenAI credentials must be an API key or an OAuth session".to_string(),
+            )),
+            (OPENROUTER_PROVIDER, ResolvedAuth::OpenRouterApiKey { key }) => Ok(
+                ActiveProvider::OpenRouter(OpenRouterProvider::new(key.clone())?),
+            ),
+            (OPENROUTER_PROVIDER, _) => Err(ProviderError::Configuration(
+                "OpenRouter credentials must be an API key".to_string(),
+            )),
+            (_, _) => Err(ProviderError::Configuration(format!(
+                "unsupported Provider Profile '{provider}'"
+            ))),
+        },
+        ProviderDefinitionKind::Configured { .. } => match auth {
+            ResolvedAuth::ConfiguredToken { token } => Ok(build_provider_from_definition(
+                definition,
+                token.clone(),
+                provider.as_str(),
+                provider.as_str(),
+            )?),
+            _ => Err(ProviderError::Configuration(format!(
+                "{provider} credentials must be a token from its configured environment variable"
+            ))),
+        },
     }
 }
 
@@ -514,6 +530,8 @@ impl Provider for ActiveProvider {
     }
 }
 
+#[cfg(test)]
+mod credential_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

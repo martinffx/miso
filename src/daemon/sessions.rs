@@ -151,6 +151,8 @@ impl SessionRegistry {
         let saved = loaded.saved.clone();
         let config_path = self.0.host.config_state().path.to_path_buf();
         let auth_path = self.0.host.auth_path().to_path_buf();
+        // The startup Provider Table: a reload applies no provider changes.
+        let providers = self.0.host.providers().table().clone();
         let roots: Vec<Arc<LiveRoot>> = self
             .0
             .roots
@@ -171,8 +173,9 @@ impl SessionRegistry {
             let saved = saved.clone();
             let config_path = config_path.clone();
             let auth_path = auth_path.clone();
+            let providers = providers.clone();
             let built = tokio::task::spawn_blocking(move || {
-                prepare_root_reload(&old, &saved, &config_path, &auth_path)
+                prepare_root_reload(&old, &saved, &config_path, &auth_path, &providers)
             })
             .await
             .map_err(|error| error.to_string())??;
@@ -301,11 +304,12 @@ impl SessionRegistry {
         );
         let defaults = host.config_state();
         let limits = defaults.saved.tool_limits.clone();
+        let providers = host.providers().table().clone();
         let startup = joined(
             tokio::task::spawn_blocking(move || -> Result<Startup, OpenError> {
                 let launch = cwd.canonicalize()?;
                 Ok(resolve_startup(
-                    store_root, &user, env, &limits, &launch, mode,
+                    store_root, &user, env, &limits, &providers, &launch, mode,
                 )?)
             })
             .await,
@@ -515,6 +519,7 @@ fn prepare_root_reload(
     saved: &crate::config::SavedDefaults,
     config_path: &Path,
     auth_path: &Path,
+    providers: &crate::config::ProviderTable,
 ) -> Result<PreparedRoot, String> {
     let user = UserPaths {
         config_path: config_path.to_path_buf(),
@@ -526,6 +531,7 @@ fn prepare_root_reload(
             old.env.clone(),
             &user,
             &saved.tool_limits,
+            providers,
             old.origin.launch_directory(),
         )
         .map_err(|error| error.to_string())?,

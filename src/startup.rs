@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::agent::live_session::{
     LiveSession, LiveSessionError, StartupSession, StartupSessionMode, StartupTarget,
 };
-use crate::config::{ModelId, ToolLimits};
+use crate::config::{ModelId, ProviderTable, ToolLimits};
 use crate::project::{ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths};
 use crate::session_store::{SessionStore, SessionStoreError};
 
@@ -78,6 +78,7 @@ pub fn resolve_startup(
     user: &UserPaths,
     env: ClientEnv,
     limits: &ToolLimits,
+    providers: &ProviderTable,
     launch_directory: &Path,
     mode: StartupSessionMode,
 ) -> Result<Startup, StartupError> {
@@ -87,7 +88,7 @@ pub fn resolve_startup(
     let launch_store =
         SessionStore::from_config_root(config_root.clone(), launch_project, launch_origin);
     let (origin, target) = LiveSession::validate_startup(&launch_store, mode)?;
-    let context = ProjectContext::resolve(origin, env, user, limits, launch_directory)?;
+    let context = ProjectContext::resolve(origin, env, user, limits, providers, launch_directory)?;
     let target_label = match target.session {
         StartupSession::New => "new".to_string(),
         StartupSession::Stored(id) => id.to_string(),
@@ -145,6 +146,7 @@ mod tests {
             },
             ClientEnv::from_vars([("SHELL", "/bin/sh")]),
             &ToolLimits::default(),
+            &ProviderTable::built_in(),
             launch,
             mode,
         )

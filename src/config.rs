@@ -17,7 +17,8 @@ mod trust;
 pub use edit::save;
 pub use provider_kind::ProviderKind;
 pub use providers::{
-    CredentialHeader, Endpoint, ProviderDefinition, ProviderId, ProviderIdError, ProviderTable,
+    CredentialHeader, Endpoint, ProviderDefinition, ProviderDefinitionKind, ProviderId,
+    ProviderIdError, ProviderTable,
 };
 pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
@@ -497,6 +498,12 @@ fn default_model() -> ModelId {
 // review-decision: a configured provider with no cached models can fall back to OpenRouter and fail on OpenRouter credentials — the approved empty-list rule explicitly selects the configured default for both provider config and MISO_PROVIDER, so rejecting it would change that contract. Reconsider if the empty-list default-model rule is reopened.
 fn default_model_for(provider: Option<&ProviderId>) -> ModelId {
     let default = default_model();
+    let built_in = ProviderTable::built_in();
+    if let Some(definition) = provider.and_then(|provider| built_in.get(provider))
+        && let ProviderDefinitionKind::BuiltIn { default_model } = definition.kind()
+    {
+        return default_model.clone();
+    }
     match provider {
         Some(provider) if provider != &default.provider() => models_for_provider(provider.as_str())
             .into_iter()

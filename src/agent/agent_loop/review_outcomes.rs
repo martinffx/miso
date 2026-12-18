@@ -2,12 +2,10 @@
 //! review synchronization, applying decision-model rulings, and disabling auto-approval when
 //! `decision_model` is cleared in config.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::sync::watch;
 
-use super::active_choice::load_auth_store_or_default;
 use super::prompt_decisions::{self, Applied, Denial};
 use super::provider_call::{CallStage, ProviderCall};
 use super::work::Work;
@@ -21,25 +19,11 @@ use crate::agent::protocol::AgentError;
 use crate::agent::shell_permissions::LoopRules;
 use crate::agent::types::event::{Rejection, SessionDraft};
 use crate::agent::types::{Approver, ItemId, ReviewReason, Session, ToolItem, ToolItemStatus};
-use crate::auth::{CredentialStatus, Readiness, credential_status};
-use crate::config::{ConfigState, ModelId, ProviderId, ProviderKind, ProviderTable, SavedDefaults};
+use crate::auth::{CredentialStatus, Readiness};
+use crate::config::{ConfigState, ModelId, ProviderId, SavedDefaults};
 use crate::identity::Same;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
-
-/// Checks current local or environment credential status for a built-in `provider`.
-fn provider_credential_status(
-    auth_path: &std::path::Path,
-    provider: &ProviderId,
-) -> CredentialStatus {
-    let store = load_auth_store_or_default(auth_path);
-    let table = ProviderTable::built_in();
-    match ProviderKind::resolve(provider, &table) {
-        Some(kind) => credential_status(&kind, &table, &store, |name| std::env::var(name).ok()),
-        // A configured profile's variable is resolved by the Provider Pool where one is held.
-        None => CredentialStatus::Available,
-    }
-}
 
 /// Resolves initial `(auto_approval, error)` for a fresh root Session from `saved` and a
 /// credential-status lookup for the configured `decision_model` provider.
@@ -70,21 +54,20 @@ fn resolve_initial_auto_approval(
     }
 }
 
-/// Resolves initial `(auto_approval, error)` for a fresh root Session against `auth_path`.
+/// Resolves initial `(auto_approval, error)` for a fresh root Session from the Provider Pool's
+/// credential status, the same lookup later operations use.
 pub(crate) fn initial_auto_approval(
     saved: &SavedDefaults,
-    auth_path: &std::path::Path,
+    providers: &ProviderPool,
 ) -> (bool, Option<AgentError>) {
-    resolve_initial_auto_approval(saved, |provider| {
-        provider_credential_status(auth_path, &provider)
-    })
+    resolve_initial_auto_approval(saved, |provider| providers.credential_status(&provider))
 }
 
 #[cfg(test)]
 fn missing_credential_status(provider: &ProviderId) -> CredentialStatus {
-    let table = ProviderTable::built_in();
-    match ProviderKind::resolve(provider, &table) {
-        Some(kind) => credential_status(&kind, &table, &Default::default(), |_| None),
+    let table = crate::config::ProviderTable::built_in();
+    match crate::config::ProviderKind::resolve(provider, &table) {
+        Some(kind) => crate::auth::credential_status(&kind, &table, &Default::default(), |_| None),
         None => CredentialStatus::Missing {
             hint: format!("unknown provider '{provider}'"),
         },
@@ -136,10 +119,9 @@ impl<P> Clone for AutoApproval<P> {
 }
 
 impl AutoApproval<Arc<ActiveProvider>> {
-    /// Production handle backed by `ProviderPool`, `auth_path` credential status, and `ConfigOwner`.
+    /// Production handle backed by `ProviderPool` credential status and `ConfigOwner`.
     pub(crate) fn from_pool(
         providers: ProviderPool,
-        _auth_path: PathBuf,
         config: &ConfigOwner,
     ) -> (Self, watch::Sender<bool>) {
         let credential_pool = providers.clone();

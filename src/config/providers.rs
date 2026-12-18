@@ -9,8 +9,8 @@ use http::header::{ACCEPT, CONTENT_TYPE};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
-    CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER,
-    OPENROUTER_PROVIDER,
+    CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, ModelId, OPENAI_API_KEY_PROVIDER,
+    OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER,
 };
 
 /// The names a configured `[providers.<name>]` table entry may not use.
@@ -128,25 +128,51 @@ pub enum CredentialHeader {
     Named(HeaderName),
 }
 
-/// A Provider Profile's base URL, Endpoint, credential placement and (for a configured profile)
-/// the environment variable that holds its token, parsed once at config load.
+/// Which kind of Provider Profile a Provider Definition belongs to: a built-in profile, which
+/// carries its default model, or a configured profile, which names the environment variable that
+/// holds its token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderDefinitionKind {
+    BuiltIn { default_model: ModelId },
+    Configured { credential: Box<str> },
+}
+
+/// A Provider Profile's base URL, Endpoint, credential placement and source, parsed once at
+/// config load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderDefinition {
     base_url: String,
     endpoint: Endpoint,
     credential_header: CredentialHeader,
-    credential: Option<Box<str>>,
+    kind: ProviderDefinitionKind,
 }
 
 impl ProviderDefinition {
-    /// A definition that sends its credential as `Authorization: Bearer <token>`.
-    pub fn new(base_url: impl Into<String>, endpoint: Endpoint) -> Self {
+    fn from_kind(
+        base_url: impl Into<String>,
+        endpoint: Endpoint,
+        kind: ProviderDefinitionKind,
+    ) -> Self {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             endpoint,
             credential_header: CredentialHeader::Bearer,
-            credential: None,
+            kind,
         }
+    }
+
+    /// A built-in Provider Profile's definition, starting on `default_model`. It sends its
+    /// credential as `Authorization: Bearer <token>`.
+    pub fn built_in(
+        base_url: impl Into<String>,
+        endpoint: Endpoint,
+        default_model: ModelId,
+    ) -> Self {
+        Self::from_kind(
+            base_url,
+            endpoint,
+            ProviderDefinitionKind::BuiltIn { default_model },
+        )
     }
 
     /// A configured profile's definition: its token comes from `credential`, an environment
@@ -156,12 +182,13 @@ impl ProviderDefinition {
         endpoint: Endpoint,
         credential: impl Into<String>,
     ) -> Self {
-        Self::new(base_url, endpoint).with_credential(credential)
-    }
-
-    fn with_credential(mut self, credential: impl Into<String>) -> Self {
-        self.credential = Some(credential.into().into_boxed_str());
-        self
+        Self::from_kind(
+            base_url,
+            endpoint,
+            ProviderDefinitionKind::Configured {
+                credential: credential.into().into_boxed_str(),
+            },
+        )
     }
 
     pub fn with_credential_header(mut self, credential_header: CredentialHeader) -> Self {
@@ -181,9 +208,8 @@ impl ProviderDefinition {
         &self.credential_header
     }
 
-    /// The environment variable naming a configured profile's token; `None` for a built-in.
-    pub fn credential(&self) -> Option<&str> {
-        self.credential.as_deref()
+    pub fn kind(&self) -> &ProviderDefinitionKind {
+        &self.kind
     }
 }
 
@@ -200,11 +226,19 @@ impl ProviderTable {
         let definitions = BTreeMap::from([
             (
                 ProviderId(LEGACY_OPENAI_PROVIDER.into()),
-                ProviderDefinition::new("https://api.openai.com/v1", Endpoint::Responses),
+                ProviderDefinition::built_in(
+                    "https://api.openai.com/v1",
+                    Endpoint::Responses,
+                    built_in_default_model("openai/gpt-6.2-sol"),
+                ),
             ),
             (
                 ProviderId(OPENROUTER_PROVIDER.into()),
-                ProviderDefinition::new("https://openrouter.ai/api/v1", Endpoint::Responses),
+                ProviderDefinition::built_in(
+                    "https://openrouter.ai/api/v1",
+                    Endpoint::Responses,
+                    built_in_default_model(super::DEFAULT_MODEL),
+                ),
             ),
         ]);
         Self { definitions }
@@ -277,7 +311,7 @@ fn parse_entry(
     if credential.trim().is_empty() {
         return Err(format!("{key}.credential: must not be empty"));
     }
-    let mut definition = ProviderDefinition::new(url, endpoint).with_credential(credential);
+    let mut definition = ProviderDefinition::configured(url, endpoint, credential);
     if let Some(header) = table.get("credential_header") {
         let header = header
             .as_str()
@@ -295,6 +329,11 @@ fn parse_entry(
         definition = definition.with_credential_header(CredentialHeader::Named(header));
     }
     Ok((provider, definition))
+}
+
+fn built_in_default_model(raw: &str) -> ModelId {
+    raw.parse()
+        .expect("a built-in default model is a valid Model ID")
 }
 
 /// Checks the config URL rule: an absolute `https` URL with no query, fragment, username or
@@ -338,8 +377,11 @@ mod tests {
 
     #[test]
     fn base_url_has_no_trailing_slash() {
-        let definition =
-            ProviderDefinition::new("https://gateway.example.com/v1/", Endpoint::Responses);
+        let definition = ProviderDefinition::built_in(
+            "https://gateway.example.com/v1/",
+            Endpoint::Responses,
+            built_in_default_model("openai/gpt-6.2-sol"),
+        );
         assert_eq!(definition.base_url(), "https://gateway.example.com/v1");
     }
 
@@ -403,10 +445,21 @@ mod tests {
         let openai = table.get(&ProviderId::new("openai").unwrap()).unwrap();
         assert_eq!(openai.base_url(), "https://api.openai.com/v1");
         assert_eq!(openai.endpoint(), Endpoint::Responses);
-        assert_eq!(openai.credential(), None);
+        assert_eq!(
+            openai.kind(),
+            &ProviderDefinitionKind::BuiltIn {
+                default_model: built_in_default_model("openai/gpt-6.2-sol"),
+            }
+        );
         let openrouter = table.get(&ProviderId::new("openrouter").unwrap()).unwrap();
         assert_eq!(openrouter.base_url(), "https://openrouter.ai/api/v1");
         assert_eq!(openrouter.endpoint(), Endpoint::Responses);
+        assert_eq!(
+            openrouter.kind(),
+            &ProviderDefinitionKind::BuiltIn {
+                default_model: built_in_default_model(super::super::DEFAULT_MODEL),
+            }
+        );
         assert!(table.get(&ProviderId::new("acme").unwrap()).is_none());
     }
 }

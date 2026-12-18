@@ -189,8 +189,7 @@ pub(crate) async fn agent_task_with_subagents(
     // Without a config there is no Decision Model, so the root has no Auto Approval to toggle.
     let (auto_approval, auto_approval_toggle) = match config.wiring.config.as_ref() {
         Some(follow) => {
-            let (auto, toggle) =
-                AutoApproval::from_pool(providers.clone(), auth_path.clone(), &follow.owner());
+            let (auto, toggle) = AutoApproval::from_pool(providers.clone(), &follow.owner());
             (Some(auto), Some(toggle))
         }
         None => (None, None),

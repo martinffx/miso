@@ -235,7 +235,7 @@ impl Host {
         let config_state = config.current();
         if target.session == StartupSession::New {
             let (auto_approval, error) =
-                initial_auto_approval(&config_state.saved, &self.auth_path);
+                initial_auto_approval(&config_state.saved, &self.providers);
             if let Some(error) = error {
                 initial.emit(LiveChange::Error(Some(error)));
             }

@@ -214,7 +214,12 @@ stream_usage = false
         definition.endpoint(),
         crate::config::Endpoint::ChatCompletions
     );
-    assert_eq!(definition.credential(), Some("CF_TOKEN"));
+    assert_eq!(
+        definition.kind(),
+        &ProviderDefinitionKind::Configured {
+            credential: "CF_TOKEN".into(),
+        }
+    );
     assert_eq!(
         definition.credential_header(),
         &crate::config::CredentialHeader::Named("x-api-key".parse().unwrap())
