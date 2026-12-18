@@ -88,17 +88,20 @@ struct OpenCall {
     arguments: String,
 }
 
+/// The live streaming state. `calls` are the tool calls opened so far, `usage_emitted` says
+/// whether a chunk's `usage` has already become a usage event, `stop_reason` is the
+/// `finish_reason` whose `Done` waits for `[DONE]` or the body's end so a following usage
+/// chunk is still read, and `reasoning` is the text accumulated for the open reasoning item.
+struct StreamingState {
+    calls: Vec<OpenCall>,
+    usage_emitted: bool,
+    stop_reason: Option<StopReason>,
+    reasoning: Option<String>,
+}
+
 enum StreamState {
-    /// No terminal event yet. `calls` are the tool calls opened so far, `usage_emitted` says
-    /// whether a chunk's `usage` has already become a usage event, `stop_reason` is the
-    /// `finish_reason` whose `Done` waits for `[DONE]` or the body's end so a following usage
-    /// chunk is still read, and `reasoning` is the text accumulated for the open reasoning item.
-    Streaming {
-        calls: Vec<OpenCall>,
-        usage_emitted: bool,
-        stop_reason: Option<StopReason>,
-        reasoning: Option<String>,
-    },
+    /// No terminal event yet.
+    Streaming(StreamingState),
     /// `Done` or `Error` has been emitted; nothing follows.
     Finished,
 }
@@ -118,12 +121,12 @@ impl ChatStreamDecoder {
     pub(crate) fn new(reasoning_field: Option<ReasoningField>) -> Self {
         Self {
             sse: SseDecoder::default(),
-            state: StreamState::Streaming {
+            state: StreamState::Streaming(StreamingState {
                 calls: Vec::new(),
                 usage_emitted: false,
                 stop_reason: None,
                 reasoning: None,
-            },
+            }),
             reasoning_field,
         }
     }
@@ -143,32 +146,19 @@ impl ChatStreamDecoder {
 
     fn push_message(&mut self, message: SseMessage) -> Vec<ProviderEvent> {
         let reasoning_field = self.reasoning_field;
-        let StreamState::Streaming {
-            calls,
-            usage_emitted,
-            stop_reason,
-            reasoning,
-        } = &mut self.state
-        else {
+        let StreamState::Streaming(state) = &mut self.state else {
             return Vec::new();
         };
         let outcome = if message.data == "[DONE]" {
             let mut events = Vec::new();
-            complete_reasoning(reasoning, &mut events);
+            complete_reasoning(&mut state.reasoning, &mut events);
             events.push(ProviderEvent::Done {
-                stop_reason: stop_reason.take().unwrap_or(StopReason::EndTurn),
+                stop_reason: state.stop_reason.take().unwrap_or(StopReason::EndTurn),
             });
             Outcome::Terminal(events)
         } else {
             match serde_json::from_str::<Chunk>(&message.data) {
-                Ok(chunk) => apply_chunk(
-                    calls,
-                    usage_emitted,
-                    stop_reason,
-                    reasoning,
-                    chunk,
-                    reasoning_field,
-                ),
+                Ok(chunk) => apply_chunk(state, chunk, reasoning_field),
                 Err(err) => Outcome::Terminal(vec![ProviderEvent::Error(ProviderError::Parse(
                     format!("invalid Chat Completions chunk: {err}"),
                 ))]),
@@ -185,10 +175,10 @@ impl ChatStreamDecoder {
 
     /// The body ended: `Done` when a `finish_reason` was seen, else an error.
     pub(crate) fn finish(&mut self) -> Option<ProviderEvent> {
-        let StreamState::Streaming { stop_reason, .. } = &mut self.state else {
+        let StreamState::Streaming(state) = &mut self.state else {
             return None;
         };
-        let event = match stop_reason.take() {
+        let event = match state.stop_reason.take() {
             Some(stop_reason) => ProviderEvent::Done { stop_reason },
             None if self.sse.has_buffered_data() => ProviderEvent::Error(ProviderError::Parse(
                 "Chat Completions stream ended with incomplete SSE frame".to_string(),
@@ -214,13 +204,16 @@ enum Outcome {
 }
 
 fn apply_chunk(
-    calls: &mut Vec<OpenCall>,
-    usage_emitted: &mut bool,
-    stop_reason: &mut Option<StopReason>,
-    reasoning: &mut Option<String>,
+    state: &mut StreamingState,
     chunk: Chunk,
     reasoning_field: Option<ReasoningField>,
 ) -> Outcome {
+    let StreamingState {
+        calls,
+        usage_emitted,
+        stop_reason,
+        reasoning,
+    } = state;
     let Chunk {
         error,
         choices,
@@ -268,9 +261,11 @@ fn apply_chunk(
                 });
             }
             if let Some(text) = content.filter(|text| !text.is_empty()) {
+                complete_reasoning(reasoning, &mut events);
                 events.push(ProviderEvent::TextDelta(text));
             }
             for fragment in tool_calls.into_iter().flatten() {
+                complete_reasoning(reasoning, &mut events);
                 if let Err(err) = apply_fragment(calls, fragment, &mut events) {
                     events.push(ProviderEvent::Error(err));
                     return Outcome::Terminal(events);
