@@ -228,6 +228,19 @@ impl PromptCalls {
         }
     }
 
+    /// The Daemon was lost and the Session is now as the Snapshot shows it: a prompt with no item
+    /// there is not found, whether or not its reply came, so it ends with `reason`. Nothing is
+    /// sent again.
+    pub(super) fn unreached(&mut self, reason: &str) {
+        for prompt in &mut self.open {
+            if prompt.items.is_empty() {
+                prompt
+                    .ended
+                    .get_or_insert(Answer::Failed(reason.to_owned()));
+            }
+        }
+    }
+
     fn claim(&mut self, lines: &[LogLine], before: &Session) {
         for line in lines {
             let (Some(request), SessionEvent::TurnUpserted { turn, .. }) =

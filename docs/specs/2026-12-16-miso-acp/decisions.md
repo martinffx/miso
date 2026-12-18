@@ -171,3 +171,18 @@ Matching a user item to its prompt needs the turn and item a log line writes, an
 - **Answer:** No change for: (a) a prompt whose text the Agent rewrote (a Skill or File Reference) is not matched after a gap, so it ends at Stop and its item shows as another Client's; (b) a Cancel or Delegated Result fall-back during a gap ends the prompt as ended early, not cancelled; (c) a refused or failed `/config` read is not repeated for the thread's life, leaving only the active provider's models; (d) a change answered before its update carries the old value, corrected by the `ConfigOptionUpdate` that follows.
 - **Why:** each needs a rare coincidence, none hangs or loses work, and (d) heals itself. Fixing any of them adds state the reviewer judged not worth it.
 - **Source:** Batch 4 review, minors 3, 5, 6
+
+## Grill session after batch 4 (decided by the user)
+
+- **Confirmed as built:** reconnect is one attempt per lost connection; the provider list is read once per thread; a Stop during a re-attach labelled "ended early" stays a known limit.
+- **Correction to known limit (a):** a Skill invocation keeps the editor's text (`UserMessage::with_skill(text, …)`, src/agent/command/submission.rs), so only a File Reference rewrite, if any, can leave a prompt unmatched after a gap.
+- **T17:** questions are asked only on the root because the question tool is `RootOnly` (src/tool/catalog.rs); Subagents cannot ask.
+- **Changed, Daemon lost:** a running prompt stays open across the reconnect and ends when the recovered turn settles; it fails only if the reconnect fails. Why: ADR-0015 recovery continues the cut-off turn on the new Daemon, so failing the prompt left its reply streaming with no prompt open and Stop in the editor doing nothing. design.md › Failures updated.
+- **T18** waits for spike question 4, checked by the user in Zed.
+- **Source:** user, grill session
+
+## Keep-prompt-open review: limits left as they are
+
+- **Answer:** After a reconnect, an open prompt with no item in the Snapshot fails with the drop reason, whether or not it was answered (no prompt waits forever). Left: (a) a Cancel in flight at the drop is the Q3 limit again: the prompt ends "ended early", or Stop must be pressed again; (b) an unanswered prompt can be matched by text to another Client's identical new item in the same gap; (c) if the old Daemon is still alive and commits an unanswered prompt after the Snapshot, the editor has already been told it failed. A second drop during the reconnect gets its own attempt (Q1) and is untested.
+- **Why:** each needs a coincidence inside a reconnect, none hangs, and fixing them adds state the review judged not worth it.
+- **Source:** review of the Q6 change

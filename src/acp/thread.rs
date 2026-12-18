@@ -17,7 +17,8 @@
 //!
 //! A lag, a closed feed and an update that does not fold are recovered by asking the Daemon for a
 //! Snapshot (`recover`), which is compared with what the editor was sent. A lost Daemon is
-//! connected to once more, and the same Session resumed; what was running is failed and never sent
+//! connected to once more, and the same Session resumed; a running prompt stays open and ends with
+//! the turn the new Daemon continues, unless the Snapshot has no item of it, and nothing is sent
 //! again. A thread that cannot recover ends, keeps the reason and answers later calls with it.
 //!
 //! The editor's changes of an option go to the Daemon as the requests they are, and are answered
@@ -586,6 +587,11 @@ impl Owner {
                 let _ = responder.respond_with_error(internal(reason));
             }
         }
+        self.fail_changes(reason);
+    }
+
+    /// Ends every change of an option that is open with `reason`.
+    fn fail_changes(&mut self, reason: &str) {
         for (_, responder) in self.changes.drain() {
             let _ = responder.respond_with_error(internal(reason));
         }
