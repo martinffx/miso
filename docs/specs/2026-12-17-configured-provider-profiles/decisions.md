@@ -223,3 +223,50 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
 - **Why:** Each answer followed the Resolver's recommendation and stays inside the approved design.
   The verifier judged the credential-source enum a smaller change than the option ADR-0020 rejects.
 - **Source:** Finish review round 1
+
+## Whole-branch review, rounds 2 and 3
+
+- **Answer:** The second round found one blocking rule finding in the fixes of the first round: the
+  agent-loop reasoning test defined its own provider. The test now scripts its events through the
+  harness's existing channel provider and keeps every assertion. The third round found nothing
+  blocking.
+- **Why:** The repository's testing rule asks for the integration helpers instead of new providers.
+  The plan's two assertions for that test stay made: the saved summary and its provider tag in the
+  agent-loop test, and the next Chat request carrying no reasoning in the chat client's request
+  tests.
+- **Source:** Finish review rounds 2 and 3
+
+## Follow-up pass
+
+- **Answer:** The non-blocking findings were fixed in five commits on the top branch, which holds
+  them for the whole stack: configuration and credentials (a saved decision model is checked before
+  the file is written, unknown keys in provider tables are rejected, a configured provider's
+  credential status does not read the credential file, the messages for removed and legacy
+  configuration name their replacement, one function decides the model for a stored model whose
+  provider is gone, the model names are shared instead of copied, blank model names are dropped,
+  the provider pool takes a parsed provider name); the agent-loop tests; the Chat and Responses
+  clients (reasoning on either side of visible text is two items, two wire tests); the
+  documentation (the UI glossary, the skill reference, the restart note, the OpenCode Zen example,
+  the live-testing claims, the Endpoint Switch entry, the credential header row); and the model
+  picker with the startup wiring.
+- **Left as they are:** the three HTTP client builders and two sets of policy helpers (they differ
+  in middleware and redirect policy, and a shared builder would be shallow); the copies of the
+  log-capture helper (a shared one would hide a deliberate isolation between parallel tests); the
+  two validations of the environment provider (their order is deliberate); the two table parsers
+  for strict and lenient loading (consolidating them would reorder that); the placement of the
+  fallback tests and small duplicated test helpers; preventive file splits (every file is under the
+  limit); the daemon integration test that failed once in 29 runs (not evidence for a change to
+  recovery); the test-only deserialization of `Config` (it follows the same loading rule); the
+  placement of header resolution (a small pure helper); the built-in table built to compare a name
+  (it is the one source of the built-in names); the models.dev parse at startup (an unmeasured
+  optimisation); the cache warning logged before tracing starts (showing it needs a reordered
+  startup); the provider definitions held by the UI (the recorded wiring passes them with plain
+  names); the default startup metadata in tests (the wiring itself is now tested); waiting for the
+  end of the body after `finish_reason` (by design, so a late usage chunk is not lost).
+- **Filed for the human:** `miso-ddca.13`, the live check on Cloudflare; `miso-ddca.14`, the manual
+  check of `/model` with the full OpenRouter list; `miso-ddca.15`, the daemon protocol minimum
+  before a release; `miso-ddca.16`, the design decision on providers that repeat usage on every
+  chunk.
+- **Why:** Each fix is small and stays inside the approved design. Each item left would cost more
+  than the risk it removes, or would change the design.
+- **Source:** Finish follow-up pass
