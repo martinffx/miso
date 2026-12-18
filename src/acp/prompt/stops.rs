@@ -6,7 +6,7 @@ use super::tests::{Scene, accepted, completed, failed, finished, push_result};
 use super::*;
 use crate::agent::protocol::PreparationFailureReason;
 use crate::agent::types::event::Rejection;
-use crate::agent::types::{LiveChange, RunOutcome, UserMessage};
+use crate::agent::types::{ItemId, LiveChange, RunOutcome};
 
 fn cancelled(id: RequestId) -> Vec<(RequestId, Answer)> {
     vec![(id, Answer::Cancelled)]
@@ -37,100 +37,56 @@ impl Scene {
         turn
     }
 
-    /// A call of the open turn has settled, so the turn waits for the model: only a decision or
-    /// steering ends it from here, never a Cancel, which finds work to cancel.
-    fn settled_call(&mut self) {
+    /// A call of the open turn waits for the user, so the turn waits for the model: only a
+    /// decision or steering ends it from here, never a Cancel, which finds work to cancel.
+    fn waiting_call(&mut self) -> ItemId {
+        let mut call = None;
         self.commit(None, |draft| {
-            let call = draft
+            let id = draft
                 .apply_decider(|s| {
                     s.append_provider_tool_call("fc_1", "call_1", "shell", r#"{"command":"pwd"}"#)
                 })
                 .unwrap();
-            let gate = crate::tool::GateRequest::new(serde_json::json!({"command": "pwd"}));
+            let approval = crate::tool::ApprovalRequest {
+                shell: None,
+                title: "Run shell command".into(),
+                details: serde_json::json!({}),
+            };
+            let mut gate = crate::tool::GateRequest::new(serde_json::json!({"command": "pwd"}));
+            gate.approval = Some(approval);
             draft
-                .apply_decider(|s| s.prepare_provider_tool(call, gate))
+                .apply_decider(|s| s.prepare_provider_tool(id, gate))
                 .unwrap();
             draft.apply_certain_decider(Session::await_tool_response);
+            call = Some(id);
+        });
+        call.unwrap()
+    }
+
+    /// A decision of `request` denies the waiting `call`, and with a prompt queued the same
+    /// commit ends the turn, as the loop writes it.
+    fn deny_and_steer(&mut self, call: ItemId, request: RequestId) {
+        self.commit(Some(request), |draft| {
+            let denied = crate::tool::ToolResult::from_execution(
+                Err(crate::tool::ToolError::denied("denied by user")),
+                false,
+            );
             draft
-                .apply_decider(|s| s.start_provider_tool_item(call))
+                .apply_decider(|s| s.settle_provider_tool(call, denied))
                 .unwrap();
-            let result = crate::tool::ToolResult::from_execution(Ok("/work".into()), true);
-            draft
-                .apply_decider(|s| s.settle_provider_tool(call, result))
-                .unwrap();
+            draft.apply_certain_decider(Session::interrupt_assistant_turn);
         });
     }
 
+    /// The Daemon reports `error`, as it does right after the commit that stopped the turn.
     fn fail_with(&mut self, message: &str) {
-        self.session
-            .live_mut()
-            .set_error(AgentError::Other(message.into()));
+        let error = AgentError::Other(message.into());
+        self.session.live_mut().set_error(error.clone());
+        self.prompts.errored(&error, &self.session);
     }
 }
 
 // ---- the outcome of the last Assistant Turn
-
-#[test]
-fn a_turn_interrupted_by_another_request_is_cancelled() {
-    let mut scene = Scene::new();
-    let id = scene.begin();
-    scene.streaming(id);
-
-    scene.interrupt(Some(Uuid::new_v4()));
-
-    assert_eq!(scene.settle(), cancelled(id));
-}
-
-#[test]
-fn a_turn_interrupted_by_nothing_is_a_failure_whose_reason_is_waited_for() {
-    let mut scene = Scene::new();
-    let id = scene.begin();
-    scene.streaming(id);
-
-    scene.interrupt(None);
-
-    assert!(
-        scene.settle().is_empty(),
-        "the error comes in the next commit"
-    );
-    assert!(scene.prompts.awaiting_reason());
-    scene.fail_with("503 overloaded");
-    assert_eq!(scene.settle(), failed(id, "503 overloaded"));
-    assert!(!scene.prompts.awaiting_reason());
-}
-
-#[test]
-fn a_failure_with_no_error_ends_when_nothing_more_comes() {
-    let mut scene = Scene::new();
-    let id = scene.begin();
-    scene.streaming(id);
-    scene.interrupt(None);
-    assert!(scene.settle().is_empty());
-
-    scene.prompts.quiet();
-
-    assert_eq!(scene.settle(), failed(id, ENDED_EARLY));
-}
-
-#[test]
-fn steering_is_not_reported_as_cancelled() {
-    let mut scene = Scene::new();
-    let first = scene.begin();
-    let second = scene.begin();
-    scene.streaming(first);
-    scene.settled_call();
-    let steering = scene.type_in(Some(second), "also lint");
-    // The interrupt that ends the turn at a tool boundary can come from a decision's request.
-    scene.interrupt(Some(Uuid::new_v4()));
-    scene.take_up(steering);
-    scene.start_reply();
-    scene.finish_reply();
-
-    assert_eq!(
-        scene.settle(),
-        vec![(first, Answer::Finished), (second, Answer::Finished)]
-    );
-}
 
 #[test]
 fn a_later_failure_is_not_the_earlier_cancel() {
@@ -138,9 +94,9 @@ fn a_later_failure_is_not_the_earlier_cancel() {
     let first = scene.begin();
     let second = scene.begin();
     scene.streaming(first);
-    scene.settled_call();
+    let call = scene.waiting_call();
     let steering = scene.type_in(Some(second), "also lint");
-    scene.interrupt(Some(Uuid::new_v4()));
+    scene.deny_and_steer(call, Uuid::new_v4());
     scene.take_up(steering);
     scene.start_reply();
     scene.interrupt(None);
@@ -156,40 +112,7 @@ fn a_later_failure_is_not_the_earlier_cancel() {
     );
 }
 
-#[test]
-fn another_clients_cancel_ends_the_prompts_taken_up_and_not_one_queued_behind() {
-    let mut scene = Scene::new();
-    let running = scene.begin();
-    let queued = scene.begin();
-    scene.streaming(running);
-    let next = scene.type_in(Some(queued), "next");
-
-    scene.interrupt(Some(Uuid::new_v4()));
-
-    assert_eq!(scene.settle(), cancelled(running));
-    scene.take_up(next);
-    scene.start_reply();
-    scene.finish_reply();
-    assert_eq!(scene.settle(), finished(queued));
-}
-
 // ---- our Cancel
-
-#[test]
-fn an_accepted_cancel_ends_the_prompts_it_stopped_and_not_one_still_queued() {
-    let mut scene = Scene::new();
-    let running = scene.begin();
-    let queued = scene.begin();
-    scene.streaming(running);
-    scene.type_in(Some(queued), "next");
-
-    let cancel = Uuid::new_v4();
-    scene.prompts.cancelling(cancel, &scene.session);
-    scene.prompts.replied(cancel, &accepted());
-
-    assert_eq!(scene.settle(), cancelled(running));
-    assert!(scene.settle().is_empty(), "the queued prompt runs on");
-}
 
 #[test]
 fn a_cancel_waits_for_the_end_of_its_commit() {
@@ -217,51 +140,7 @@ fn a_cancel_waits_for_the_end_of_its_commit() {
     assert_eq!(scene.settle(), cancelled(id));
 }
 
-#[test]
-fn a_cancel_that_was_rejected_stops_nothing() {
-    let mut scene = Scene::new();
-    let id = scene.begin();
-    scene.streaming(id);
-    let cancel = Uuid::new_v4();
-    scene.prompts.cancelling(cancel, &scene.session);
-
-    scene.prompts.replied(
-        cancel,
-        &Reply::Rejected {
-            reason: Rejection::TurnMoved,
-        },
-    );
-
-    assert!(scene.settle().is_empty());
-}
-
 // ---- a turn that falls back to the queue
-
-#[test]
-fn a_user_turn_back_from_submitting_ends_cancelled_after_a_cancel_else_failed() {
-    for (request, expected) in [
-        (Some(Uuid::new_v4()), Answer::Cancelled),
-        (None, Answer::Failed(CALL_FAILED.into())),
-    ] {
-        let mut scene = Scene::new();
-        let id = scene.begin();
-        let turn = scene.type_in(Some(id), "go");
-        scene.submit(turn);
-        assert!(scene.settle().is_empty(), "submitting");
-
-        scene.commit(request, |draft| {
-            draft
-                .apply_decider(|s| s.revert_submitting_user_turns_to_ready(&[turn]))
-                .unwrap();
-        });
-        if request.is_none() {
-            assert!(scene.settle().is_empty(), "its reason may still come");
-            scene.prompts.quiet();
-        }
-
-        assert_eq!(scene.settle(), vec![(id, expected)]);
-    }
-}
 
 #[test]
 fn a_user_turn_back_from_submitting_fails_with_the_error_that_follows() {
@@ -385,37 +264,21 @@ fn a_turn_a_cancel_took_back_is_cancelled() {
 // ---- restorations
 
 #[test]
-fn a_restoration_that_holds_only_our_items_is_acknowledged_once() {
+fn a_restoration_that_holds_only_our_items_is_acknowledged_once_the_root_has_a_turn() {
     let mut scene = Scene::new();
     let id = scene.begin();
     let turn = scene.type_in(Some(id), "mine");
     scene.commit(Some(Uuid::new_v4()), |draft| {
         draft.apply_decider(|s| s.reject_user_turn(turn)).unwrap();
     });
+    assert!(
+        scene.prompts.acknowledgeable(&scene.session).is_empty(),
+        "the last one of a root with no turns deletes its log, which closes the Session"
+    );
+
+    scene.type_in(None, "next");
 
     assert_eq!(scene.prompts.acknowledgeable(&scene.session), vec![turn]);
-    assert!(scene.prompts.acknowledgeable(&scene.session).is_empty());
-}
-
-#[test]
-fn a_restoration_of_another_client_or_one_that_mixes_items_is_left() {
-    let mut scene = Scene::new();
-    let id = scene.begin();
-    let tui = scene.type_in(Some(Uuid::new_v4()), "theirs");
-    scene.commit(None, |draft| {
-        draft.apply_decider(|s| s.reject_user_turn(tui)).unwrap();
-    });
-    let mixed = scene.type_in(None, "theirs");
-    scene.commit(Some(id), |draft| {
-        draft
-            .apply_decider(|s| s.append_to_user_turn(mixed, UserMessage::new("mine")))
-            .unwrap();
-    });
-    scene.commit(None, |draft| {
-        draft.apply_decider(|s| s.reject_user_turn(mixed)).unwrap();
-    });
-
-    assert_eq!(scene.session.pending_restorations().len(), 2);
     assert!(scene.prompts.acknowledgeable(&scene.session).is_empty());
 }
 
@@ -442,61 +305,13 @@ fn subagents_are_asked_about_only_when_the_prompt_is_otherwise_settled() {
     assert_eq!(answers, finished(id));
 }
 
-// ---- a Cancel the Daemon refused because its turn moved
-
-fn moved() -> Reply {
-    Reply::Rejected {
-        reason: Rejection::TurnMoved,
-    }
-}
+// ---- a Cancel the Daemon refused
 
 #[test]
-fn a_cancel_refused_because_its_turn_moved_is_sent_again_naming_the_latest_turn() {
+fn a_cancel_is_not_sent_again_after_a_refusal_other_than_the_turn_having_moved() {
     let mut scene = Scene::new();
     let id = scene.begin();
     scene.streaming(id);
-    let cancel = Uuid::new_v4();
-    let named = scene.prompts.cancelling(cancel, &scene.session);
-    // Work the thread had not seen moved the turn on.
-    let other = scene.type_in(None, "someone else's");
-    scene.prompts.replied(cancel, &moved());
-
-    let again = Uuid::new_v4();
-    assert_eq!(scene.prompts.retry(again, &scene.session), Some(other));
-    assert_ne!(named, other);
-    scene.prompts.replied(again, &accepted());
-    assert_eq!(scene.settle(), cancelled(id));
-}
-
-#[test]
-fn a_refused_retry_ends_once_no_newer_turn_is_known() {
-    let mut scene = Scene::new();
-    let id = scene.begin();
-    scene.streaming(id);
-    let cancel = Uuid::new_v4();
-    scene.prompts.cancelling(cancel, &scene.session);
-    scene.type_in(None, "someone else's");
-    scene.prompts.replied(cancel, &moved());
-    let again = Uuid::new_v4();
-    scene.prompts.retry(again, &scene.session).unwrap();
-
-    scene.prompts.replied(again, &moved());
-
-    assert_eq!(scene.prompts.retry(Uuid::new_v4(), &scene.session), None);
-}
-
-#[test]
-fn a_cancel_is_not_sent_again_for_a_prompt_sent_after_it_or_after_another_refusal() {
-    let mut scene = Scene::new();
-    let id = scene.begin();
-    scene.streaming(id);
-    let cancel = Uuid::new_v4();
-    scene.prompts.cancelling(cancel, &scene.session);
-    scene.begin();
-    scene.type_in(None, "someone else's");
-    scene.prompts.replied(cancel, &moved());
-    assert_eq!(scene.prompts.retry(Uuid::new_v4(), &scene.session), None);
-
     let other = Uuid::new_v4();
     scene.prompts.cancelling(other, &scene.session);
     scene.prompts.replied(

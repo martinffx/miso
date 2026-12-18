@@ -1,154 +1,23 @@
-//! A real agent loop with a scripted provider, its Feed folded step by step into the thread's
-//! Replicas and Prompts as the thread does: no prompt may answer before the loop is idle, and each
-//! must answer once it is.
+//! A real agent loop with a scripted provider behind a real thread (see `run`): the loop's Feed and
+//! the thread's requests go between them one at a time, and what the editor is told is what counts.
+//! No prompt may be answered before the loop is idle, and each must be once it is.
 
-use std::collections::VecDeque;
-use std::time::Duration;
+use crate::agent::agent_loop::feed_driver::Scenario;
+use crate::agent::protocol::{Action, Decision};
+use crate::agent::types::{Item, ItemId, ResultDeliveryState, Session, Turn, TurnStatus};
 
-use tokio::sync::oneshot;
-use uuid::Uuid;
+mod run;
 
-use crate::acp::prompt::{Answer, Prompts};
-use crate::acp::replicas::Replicas;
-use crate::agent::agent_loop::feed_driver::{LoopFeed, Scenario};
-use crate::agent::protocol::Reply;
-use crate::agent::types::{Item, ResultDeliveryState, Session, Turn, TurnStatus, UserTurnStatus};
-use crate::protocol::Update;
+use run::{Ended, Run};
 
-struct Run {
-    feed: LoopFeed,
-    replicas: Replicas,
-    prompts: Prompts,
-    replies: Vec<(Uuid, oneshot::Receiver<Reply>)>,
-    answered: VecDeque<(Uuid, Answer)>,
+fn assistants(root: &Session) -> usize {
+    root.turns()
+        .iter()
+        .filter(|turn| matches!(&***turn, Turn::Assistant(_)))
+        .count()
 }
 
-impl Run {
-    fn start(scenario: Scenario) -> Self {
-        let feed = LoopFeed::start(scenario);
-        let replicas = Replicas::new(feed.snapshot());
-        Self {
-            feed,
-            replicas,
-            prompts: Prompts::default(),
-            replies: Vec::new(),
-            answered: VecDeque::new(),
-        }
-    }
-
-    fn submit(&mut self, text: &str) -> Uuid {
-        let (id, reply) = self.feed.submit(text);
-        self.prompts.begin(id, self.replicas.root());
-        self.replies.push((id, reply));
-        id
-    }
-
-    /// Cancels as the thread does: naming the latest turn it knows.
-    fn cancel(&mut self) {
-        let root = self.replicas.root();
-        let latest = root.turns().last().map_or(Uuid::nil(), |turn| turn.id());
-        let (id, reply) = self.feed.cancel(latest);
-        self.prompts.cancelling(id, root);
-        self.replies.push((id, reply));
-    }
-
-    /// Another Client's Cancel: a request that is none of our prompts, which no reply tells us of.
-    fn cancel_by_another_client(&mut self) {
-        let root = self.replicas.root();
-        let latest = root.turns().last().map_or(Uuid::nil(), |turn| turn.id());
-        self.feed.cancel(latest);
-    }
-
-    /// Takes the next update as the thread does.
-    async fn step(&mut self) {
-        let (id, update) = self.feed.next().await;
-        let before = self.replicas.root().clone();
-        let lines = match &update {
-            Update::Committed { lines } if id == before.id() => Some(lines.clone()),
-            _ => None,
-        };
-        self.replicas.apply(id, update).unwrap();
-        if let Some(lines) = lines {
-            self.prompts
-                .committed(&lines, &before, self.replicas.root());
-        }
-        for (request, reply) in &mut self.replies {
-            if let Ok(reply) = reply.try_recv() {
-                self.prompts.replied(*request, &reply);
-            }
-        }
-        self.settle();
-    }
-
-    /// Settles the prompts, and asserts that a prompt that finished did so with the loop idle.
-    fn settle(&mut self) {
-        let replicas = &self.replicas;
-        let answers = self
-            .prompts
-            .settle(replicas.root(), || replicas.subagents_unfinished());
-        if answers
-            .iter()
-            .any(|(_, answer)| *answer == Answer::Finished)
-        {
-            assert!(
-                idle(replicas.root()) && !replicas.subagents_unfinished(),
-                "answered {answers:?} before the loop was idle: {:#?}",
-                replicas.root().turns()
-            );
-        }
-        self.answered.extend(answers);
-    }
-
-    /// Steps until `count` prompts have answered. A prompt that waits for the reason of a failure
-    /// gives up when the Feed has nothing more, as the thread does.
-    async fn until_answered(&mut self, count: usize) {
-        while self.answered.len() < count {
-            if !self.prompts.awaiting_reason() {
-                self.step().await;
-            } else if tokio::time::timeout(Duration::from_millis(100), self.step())
-                .await
-                .is_err()
-            {
-                self.prompts.quiet();
-                self.settle();
-            }
-        }
-    }
-
-    /// Steps until the root satisfies `reached`.
-    async fn until(&mut self, reached: impl Fn(&Session) -> bool) {
-        while !reached(self.root()) {
-            self.step().await;
-        }
-    }
-
-    fn root(&self) -> &Session {
-        self.replicas.root()
-    }
-}
-
-/// Nothing of the root is still to run.
-fn idle(root: &Session) -> bool {
-    root.turns().iter().all(|turn| match &**turn {
-        Turn::User(user) => matches!(
-            user.status(),
-            UserTurnStatus::Done | UserTurnStatus::Recorded
-        ),
-        Turn::Assistant(assistant) => {
-            matches!(
-                assistant.status(),
-                TurnStatus::Finalized | TurnStatus::Interrupted
-            )
-        }
-        Turn::DelegatedResult(result) => {
-            result.attribution().delivery == ResultDeliveryState::Accepted
-                || !result.attribution().outcome.delivers_without_prompt()
-        }
-        Turn::Summary(_) => true,
-    })
-}
-
-/// What the last Assistant Turn said.
+/// The text of the last Assistant Turn.
 fn last_said(root: &Session) -> String {
     let Some(Turn::Assistant(assistant)) = root
         .turns()
@@ -169,73 +38,67 @@ fn last_said(root: &Session) -> String {
         .collect()
 }
 
-fn assistants(root: &Session) -> usize {
+fn streaming(root: &Session) -> bool {
     root.turns()
         .iter()
-        .filter(|turn| matches!(&***turn, Turn::Assistant(_)))
-        .count()
+        .any(|turn| matches!(&**turn, Turn::Assistant(a) if a.status() == TurnStatus::Streaming))
+}
+
+fn failed_with(run: &Run, text: &str) -> bool {
+    run.answers()
+        .iter()
+        .any(|ended| matches!(ended, Ended::Failed(message) if message.contains(text)))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plain_turn_answers_when_its_reply_is_finalized() {
-    let mut run = Run::start(Scenario::Plain);
-    let id = run.submit("hi");
+    let mut run = Run::start(Scenario::Plain).await;
+    run.submit("hi").await;
 
     run.until_answered(1).await;
 
-    assert_eq!(run.answered, [(id, Answer::Finished)]);
-    assert_eq!(last_said(run.root()), "hello");
+    assert_eq!(run.answers(), [Ended::Finished]);
+    assert_eq!(run.said(), "hello");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_turn_answers_after_the_continuation() {
-    let mut run = Run::start(Scenario::Tool);
-    let id = run.submit("note something");
+    let mut run = Run::start(Scenario::Tool).await;
+    run.submit("note something").await;
 
     run.until_answered(1).await;
 
-    assert_eq!(run.answered, [(id, Answer::Finished)]);
+    assert_eq!(run.answers(), [Ended::Finished]);
     assert_eq!(assistants(run.root()), 1, "the call and its continuation");
-    assert_eq!(last_said(run.root()), "noted it");
+    assert_eq!(run.said(), "noted it");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_prompt_sent_while_the_first_runs_is_answered_too() {
-    let mut run = Run::start(Scenario::Held);
-    let first = run.submit("first");
-    while !run
-        .root()
-        .turns()
-        .iter()
-        .any(|turn| matches!(&**turn, Turn::Assistant(a) if a.status() == TurnStatus::Streaming))
-    {
-        run.step().await;
-    }
-    let second = run.submit("second");
-    run.feed.release();
+    let mut run = Run::start(Scenario::Held).await;
+    run.submit("first").await;
+    run.until(streaming).await;
+    run.submit("second").await;
+    run.until(|root| root.turns().len() >= 2).await;
+    run.release();
 
     run.until_answered(2).await;
 
-    let answered: Vec<_> = run.answered.iter().map(|(id, _)| *id).collect();
-    assert_eq!(answered, [first, second]);
-    assert!(
-        run.answered
-            .iter()
-            .all(|(_, answer)| *answer == Answer::Finished)
-    );
+    assert_eq!(run.answers(), [Ended::Finished, Ended::Finished]);
     assert_eq!(assistants(run.root()), 2, "one reply to each");
-    assert_eq!(last_said(run.root()), "second");
+    assert_eq!(run.said(), "firstsecond");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_subagent_and_the_answer_to_its_result_hold_the_prompt() {
-    let mut run = Run::start(Scenario::Subagent);
-    let id = run.submit("look around in the background");
+    let mut run = Run::start(Scenario::Subagent).await;
+    run.submit("look around in the background").await;
 
     run.until_answered(1).await;
 
-    assert_eq!(run.answered, [(id, Answer::Finished)]);
+    assert_eq!(run.answers(), [Ended::Finished]);
     assert_eq!(last_said(run.root()), "the child found nothing");
+    assert!(run.said().ends_with("the child found nothing"));
     assert!(run.root().turns().iter().any(|turn| matches!(
         &**turn,
         Turn::DelegatedResult(result)
@@ -243,71 +106,221 @@ async fn a_subagent_and_the_answer_to_its_result_hold_the_prompt() {
     )));
 }
 
-// ---- stopping
+// ---- a prompt queued behind one that was taken back
 
-fn failed_with(run: &Run, text: &str) -> bool {
-    run.answered
-        .iter()
-        .any(|(_, answer)| matches!(answer, Answer::Failed(message) if message.contains(text)))
+/// Two prompts, the second queued behind the first while the loop waits for the first event of its
+/// call.
+async fn two_prompts_before_the_first_event(scenario: Scenario) -> Run {
+    let mut run = Run::start(scenario).await;
+    run.submit("first").await;
+    run.until(Session::has_submitting_user_turn).await;
+    run.submit("second").await;
+    run.until(|root| root.has_submitting_user_turn() && root.has_ready_user_turn())
+        .await;
+    run
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stop_before_the_first_token_answers_cancelled_and_leaves_the_turn_queued() {
-    let mut run = Run::start(Scenario::Stalled);
-    let id = run.submit("hi");
-    run.until(Session::has_submitting_user_turn).await;
+async fn a_stop_before_the_first_token_answers_the_prompt_queued_behind_it_too() {
+    let mut run = two_prompts_before_the_first_event(Scenario::Stalled).await;
 
-    run.cancel();
+    run.cancel().await;
+    run.until_answered(2).await;
+
+    assert_eq!(run.answers(), [Ended::Cancelled, Ended::Cancelled]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_that_ends_before_its_first_event_fails_the_prompt_queued_behind_it_too() {
+    let mut run = two_prompts_before_the_first_event(Scenario::StalledEmpty).await;
+    run.release();
+
+    run.until_answered(2).await;
+
+    let failed = Ended::Failed("the model call failed before it started".into());
+    assert_eq!(run.answers(), [failed.clone(), failed]);
+}
+
+// ---- a prompt queued behind a turn that is taken up
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_queued_behind_a_turn_waits_for_its_own_reply() {
+    let mut run = two_prompts_before_the_first_event(Scenario::Pair).await;
+    run.release();
+
+    run.until_answered(2).await;
+
+    assert_eq!(run.answers(), [Ended::Finished, Ended::Finished]);
+    assert!(
+        !run.answered_before_hearing("two"),
+        "the second turn goes Done in a line, and its reply starts in a delta after it"
+    );
+    assert_eq!(run.said(), "onetwo");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_and_a_prompt_taken_up_together_are_answered_by_one_reply() {
+    let mut run = Run::start(Scenario::SubagentHeld).await;
+    run.submit("look around in the background").await;
+    run.until(|root| {
+        root.turns()
+            .iter()
+            .any(|turn| matches!(&**turn, Turn::DelegatedResult(_)))
+    })
+    .await;
+    run.submit("and tell me").await;
+    run.until(Session::has_ready_user_turn).await;
+    run.release();
+
+    run.until_answered(2).await;
+
+    assert_eq!(run.answers(), [Ended::Finished, Ended::Finished]);
+    assert!(!run.answered_before_hearing("third"));
+    assert_eq!(run.said(), "launchedthird");
+}
+
+// ---- a decision with a prompt queued
+
+/// A prompt whose call waits for the user, and a second prompt queued behind it: the decision
+/// that settles the call also ends the turn, as steering.
+async fn a_call_waiting_with_a_prompt_queued() -> (Run, ItemId) {
+    let mut run = Run::start(Scenario::Approval).await;
+    run.submit("do it").await;
+    run.until(|root| !root.awaiting_approvals().is_empty())
+        .await;
+    let call = run.root().awaiting_approvals()[0].id();
+    run.submit("and then this").await;
+    run.until(Session::has_ready_user_turn).await;
+    (run, call)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_denial_by_another_client_with_a_prompt_queued_is_steering_and_not_a_cancel() {
+    let (mut run, call) = a_call_waiting_with_a_prompt_queued().await;
+
+    run.another_client(Action::ToolApproval {
+        tool_item_id: call,
+        decision: Decision::Deny { note: None },
+    });
+    run.until_answered(2).await;
+
+    assert_eq!(run.answers(), [Ended::Finished, Ended::Finished]);
+    assert_eq!(run.said(), "after the answer");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_editors_own_reject_with_a_prompt_queued_is_steering_and_not_a_cancel() {
+    let (mut run, _) = a_call_waiting_with_a_prompt_queued().await;
+
+    run.asked().await.select("reject_once");
+    run.until_answered(2).await;
+
+    assert_eq!(run.answers(), [Ended::Finished, Ended::Finished]);
+    assert_eq!(run.said(), "after the answer");
+}
+
+// ---- errors that are not a prompt's
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_reply_fails_its_prompt_and_not_the_one_that_runs_next() {
+    let mut run = Run::start(Scenario::FailedThenReply).await;
+    run.submit("first").await;
+    run.until(streaming).await;
+    run.submit("second").await;
+    run.until(Session::has_ready_user_turn).await;
+    run.release();
+
+    run.until_answered(2).await;
+
+    assert!(failed_with(&run, "overloaded"), "{:?}", run.answers());
+    assert_eq!(run.answers()[1], Ended::Finished);
+    assert_eq!(run.said(), "partialtwo");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_the_loop_refuses_mid_turn_does_not_fail_the_running_prompt() {
+    let mut run = Run::start(Scenario::Held).await;
+    run.submit("hi").await;
+    run.until(Session::is_in_flight).await;
+    run.another_client(Action::SetModel(
+        "openrouter/moonshotai/kimi-k3".parse().unwrap(),
+    ));
+    run.until(|root| root.live().error().is_some()).await;
+    run.release();
+
     run.until_answered(1).await;
 
-    assert_eq!(run.answered, [(id, Answer::Cancelled)]);
+    assert_eq!(run.answers(), [Ended::Finished]);
+    assert_eq!(run.said(), "first");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_error_about_a_garbled_call_does_not_fail_the_prompt_whose_reply_goes_on() {
+    let mut run = Run::start(Scenario::Noisy).await;
+    run.submit("hi").await;
+
+    run.until_answered(1).await;
+
+    assert!(run.root().live().error().is_some(), "the loop reported it");
+    assert_eq!(run.answers(), [Ended::Finished]);
+    assert_eq!(run.said(), "ab");
+}
+
+// ---- stopping
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_before_the_first_token_answers_cancelled_and_leaves_the_turn_queued() {
+    let mut run = Run::start(Scenario::Stalled).await;
+    run.submit("hi").await;
+    run.until(Session::has_submitting_user_turn).await;
+
+    run.cancel().await;
+    run.until_answered(1).await;
+
+    assert_eq!(run.answers(), [Ended::Cancelled]);
     run.until(|root| !root.has_submitting_user_turn()).await;
     assert!(run.root().has_ready_user_turn());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_mid_stream_answers_cancelled() {
-    let mut run = Run::start(Scenario::Held);
-    let id = run.submit("hi");
+    let mut run = Run::start(Scenario::Held).await;
+    run.submit("hi").await;
     run.until(Session::is_in_flight).await;
 
-    run.cancel();
+    run.cancel().await;
     run.until_answered(1).await;
 
-    assert_eq!(run.answered, [(id, Answer::Cancelled)]);
+    assert_eq!(run.answers(), [Ended::Cancelled]);
     assert_eq!(last_said(run.root()), "first");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_with_a_queued_prompt_lets_it_run_on() {
-    let mut run = Run::start(Scenario::Held);
-    let first = run.submit("first");
+    let mut run = Run::start(Scenario::Held).await;
+    run.submit("first").await;
     run.until(Session::is_in_flight).await;
-    let second = run.submit("second");
+    run.submit("second").await;
     run.until(|root| root.turns().len() >= 2).await;
 
-    run.cancel();
+    run.cancel().await;
     run.until_answered(2).await;
 
-    assert_eq!(
-        run.answered,
-        [(first, Answer::Cancelled), (second, Answer::Finished)]
-    );
+    assert_eq!(run.answers(), [Ended::Cancelled, Ended::Finished]);
     assert_eq!(last_said(run.root()), "second");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stream_that_ends_empty_fails_the_prompt() {
-    let mut run = Run::start(Scenario::Empty);
-    let id = run.submit("hi");
+    let mut run = Run::start(Scenario::Empty).await;
+    run.submit("hi").await;
 
     run.until_answered(1).await;
 
     assert_eq!(
-        run.answered,
-        [(
-            id,
-            Answer::Failed("the model call failed before it started".into())
+        run.answers(),
+        [Ended::Failed(
+            "the model call failed before it started".into()
         )]
     );
     assert!(run.root().has_ready_user_turn());
@@ -315,46 +328,40 @@ async fn a_stream_that_ends_empty_fails_the_prompt() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stream_that_fails_after_acceptance_fails_the_prompt_with_its_error() {
-    let mut run = Run::start(Scenario::Failing);
-    run.submit("hi");
+    let mut run = Run::start(Scenario::Failing).await;
+    run.submit("hi").await;
 
     run.until_answered(1).await;
 
-    assert!(failed_with(&run, "overloaded"), "{:?}", run.answered);
+    assert!(failed_with(&run, "overloaded"), "{:?}", run.answers());
     assert!(run.root().last_turn_interrupted());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stream_cut_short_fails_the_prompt_and_is_not_a_cancel() {
-    let mut run = Run::start(Scenario::Cut);
-    let id = run.submit("hi");
+    let mut run = Run::start(Scenario::Cut).await;
+    run.submit("hi").await;
 
     run.until_answered(1).await;
 
     assert_eq!(
-        run.answered,
-        [(
-            id,
-            Answer::Failed("the model's response ended early".into())
-        )]
+        run.answers(),
+        [Ended::Failed("the model's response ended early".into())]
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn steering_leaves_an_interrupted_turn_and_is_not_reported_as_cancelled() {
-    let mut run = Run::start(Scenario::Steered);
-    let first = run.submit("first");
+    let mut run = Run::start(Scenario::Steered).await;
+    run.submit("first").await;
     run.until(|root| assistants(root) == 1).await;
-    let second = run.submit("steer");
+    run.submit("steer").await;
     run.until(Session::has_ready_user_turn).await;
-    run.feed.release();
+    run.release();
 
     run.until_answered(2).await;
 
-    assert_eq!(
-        run.answered,
-        [(first, Answer::Finished), (second, Answer::Finished)]
-    );
+    assert_eq!(run.answers(), [Ended::Finished, Ended::Finished]);
     assert!(
         run.root().turns().iter().any(|turn| matches!(
             &**turn,
@@ -362,42 +369,51 @@ async fn steering_leaves_an_interrupted_turn_and_is_not_reported_as_cancelled() 
         )),
         "the first turn was interrupted by the steering"
     );
-    assert_eq!(last_said(run.root()), "steered");
+    assert_eq!(run.said(), "steered");
+}
+
+fn acknowledged(run: &Run) -> bool {
+    run.forwarded
+        .iter()
+        .any(|action| matches!(action, Action::AcknowledgeRestoration { .. }))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_file_that_cannot_be_loaded_fails_the_prompt_and_its_text_is_acknowledged() {
-    let mut run = Run::start(Scenario::Plain);
-    run.submit("read @missing.txt");
+async fn a_file_that_cannot_be_loaded_fails_the_prompt_and_its_text_is_acknowledged_with_the_next_turn()
+ {
+    let mut run = Run::start(Scenario::Plain).await;
+    run.submit("read @missing.txt").await;
 
     run.until_answered(1).await;
 
     assert!(
         failed_with(&run, "could not load @missing.txt"),
         "{:?}",
-        run.answered
+        run.answers()
     );
-    let restored = run.prompts.acknowledgeable(run.replicas.root());
-    assert_eq!(
-        restored.len(),
-        1,
-        "the text restored to a composer nobody has is ours to acknowledge"
+    assert!(
+        !acknowledged(&run),
+        "acknowledging on a root with no turns deletes its log, which closes the Session"
     );
+    run.submit("hi").await;
+    run.until_answered(2).await;
+    assert_eq!(run.answers()[1], Ended::Finished);
+    assert_eq!(run.said(), "hello");
+    run.until(|root| root.pending_restorations().is_empty())
+        .await;
+    assert!(acknowledged(&run), "the text of a composer nobody has");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_clients_stop_cancels_the_prompt_it_stopped_and_not_the_queued_one() {
-    let mut run = Run::start(Scenario::Held);
-    let first = run.submit("first");
+    let mut run = Run::start(Scenario::Held).await;
+    run.submit("first").await;
     run.until(Session::is_in_flight).await;
-    let second = run.submit("second");
+    run.submit("second").await;
     run.until(|root| root.turns().len() >= 2).await;
 
     run.cancel_by_another_client();
     run.until_answered(2).await;
 
-    assert_eq!(
-        run.answered,
-        [(first, Answer::Cancelled), (second, Answer::Finished)]
-    );
+    assert_eq!(run.answers(), [Ended::Cancelled, Ended::Finished]);
 }

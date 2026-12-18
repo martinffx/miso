@@ -20,6 +20,7 @@ mod requests;
 mod write_failure;
 pub(crate) use requests::SharedReplies;
 use requests::{Known, OpenRequest, RequestIndex};
+pub(crate) use write_failure::LOG_WRITE_FAILED;
 
 /// The log lines one commit took.
 pub(crate) type SeqRange = RangeInclusive<Seq>;

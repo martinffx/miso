@@ -7,11 +7,12 @@ use uuid::Uuid;
 
 use super::harness::{Seen, chunk_text};
 use super::open::Open;
+use crate::agent::live_session::LOG_WRITE_FAILED;
 use crate::agent::protocol::{
     AgentError, PreparationFailure, PreparationFailureReason, Reply, RequestId,
 };
 use crate::agent::types::event::Rejection;
-use crate::agent::types::{LiveChange, Session, TurnId, UserMessage};
+use crate::agent::types::{ItemId, LiveChange, Session, TurnId, UserMessage};
 use agent_client_protocol::v1::schema::SessionUpdate;
 
 impl Open {
@@ -28,27 +29,45 @@ impl Open {
         }
     }
 
-    /// A call of the open turn settles, so the turn waits for the model: only a decision or
-    /// steering ends it from here.
-    fn settle_a_call(&mut self) {
+    /// A call of the open turn waits for the user, so the turn waits for the model: only a
+    /// decision or steering ends it from here.
+    fn waiting_call(&mut self) -> ItemId {
+        let mut call = None;
         let updates = self.script.commit(None, |draft| {
-            let call = draft
+            let id = draft
                 .apply_decider(|s| {
                     s.append_provider_tool_call("fc_1", "call_1", "shell", r#"{"command":"pwd"}"#)
                 })
                 .unwrap();
-            let gate = crate::tool::GateRequest::new(serde_json::json!({"command": "pwd"}));
+            let approval = crate::tool::ApprovalRequest {
+                shell: None,
+                title: "Run shell command".into(),
+                details: serde_json::json!({}),
+            };
+            let mut gate = crate::tool::GateRequest::new(serde_json::json!({"command": "pwd"}));
+            gate.approval = Some(approval);
             draft
-                .apply_decider(|s| s.prepare_provider_tool(call, gate))
+                .apply_decider(|s| s.prepare_provider_tool(id, gate))
                 .unwrap();
             draft.apply_certain_decider(Session::await_tool_response);
+            call = Some(id);
+        });
+        self.conn.feed(updates);
+        call.unwrap()
+    }
+
+    /// A decision of `request` denies the waiting `call`, and with a prompt queued the same
+    /// commit ends the turn, as the loop writes it.
+    fn deny_and_steer(&mut self, call: ItemId, request: RequestId) {
+        let updates = self.script.commit(Some(request), |draft| {
+            let denied = crate::tool::ToolResult::from_execution(
+                Err(crate::tool::ToolError::denied("denied by user")),
+                false,
+            );
             draft
-                .apply_decider(|s| s.start_provider_tool_item(call))
+                .apply_decider(|s| s.settle_provider_tool(call, denied))
                 .unwrap();
-            let result = crate::tool::ToolResult::from_execution(Ok("/work".into()), true);
-            draft
-                .apply_decider(|s| s.settle_provider_tool(call, result))
-                .unwrap();
+            draft.apply_certain_decider(Session::interrupt_assistant_turn);
         });
         self.conn.feed(updates);
     }
@@ -80,14 +99,6 @@ impl Open {
                 outcome: None,
             },
         );
-    }
-
-    /// The Daemon sends the commit of a Cancel, or of any other request, that interrupts the turn.
-    fn interrupt(&mut self, request: Option<RequestId>) {
-        let updates = self.script.commit(request, |draft| {
-            draft.apply_certain_decider(Session::interrupt_assistant_turn);
-        });
-        self.conn.feed(updates);
     }
 
     /// The Daemon puts the Submitting turns back in the queue, as a failure or a Cancel does.
@@ -314,6 +325,27 @@ async fn a_stream_that_fails_after_acceptance_fails_the_prompt_with_the_error_th
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_log_that_could_not_be_written_fails_every_prompt_for_it_sends_no_more_lines() {
+    let mut open = Open::new().await;
+    let (running, one) = open.prompt("start the tests");
+    open.accept(one);
+    open.type_in(Some(one), "start the tests");
+    open.take_up();
+    open.say("running");
+    let (queued, two) = open.prompt("and then lint");
+    open.accept(two);
+    open.type_in(Some(two), "and then lint");
+
+    open.conn.update(crate::protocol::Update::Live {
+        after_seq: 0,
+        change: LiveChange::Error(Some(AgentError::Other(LOG_WRITE_FAILED.into()))),
+    });
+
+    failed_with(running.answer().await, "no longer being saved");
+    failed_with(queued.answer().await, "no longer being saved");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn steering_is_not_reported_as_cancelled() {
     let mut open = Open::new().await;
     let (first, one) = open.prompt("start the tests");
@@ -321,13 +353,13 @@ async fn steering_is_not_reported_as_cancelled() {
     open.type_in(Some(one), "start the tests");
     open.take_up();
     open.say("running");
-    open.settle_a_call();
+    let call = open.waiting_call();
     let (second, two) = open.prompt("and then lint");
     open.accept(two);
     open.type_in(Some(two), "and then lint");
 
-    // A decision's request can be the one that ends the turn at a tool boundary.
-    open.interrupt(Some(Uuid::new_v4()));
+    // A decision's request ends the turn at a tool boundary, in its own commit.
+    open.deny_and_steer(call, Uuid::new_v4());
     open.take_up();
     open.say("linting");
     open.finish();
@@ -362,7 +394,8 @@ fn taken_back(open: &mut Open, request: RequestId) -> TurnId {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_missing_file_fails_the_prompt_with_the_reasons_and_its_text_is_acknowledged() {
+async fn a_missing_file_fails_the_prompt_with_the_reasons_and_its_text_is_acknowledged_with_the_next_turn()
+ {
     let mut open = Open::new().await;
     let (prompted, request) = open.prompt("read @missing.txt");
     open.accept(request);
@@ -374,7 +407,15 @@ async fn a_missing_file_fails_the_prompt_with_the_reasons_and_its_text_is_acknow
         prompted.answer().await,
         "could not load @missing.txt: file not found",
     );
+
+    // Nothing is acknowledged while the root has no turns: the next call is the next prompt.
+    let later = open.editor.prompt(&open.id, "hi");
+    let (next, text) = open.conn.next_prompt();
+    assert_eq!(text, "hi");
+    open.accept(next);
+    open.type_in(Some(next), "hi");
     assert_eq!(open.conn.next_acknowledgement(), vec![turn]);
+    drop(later);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

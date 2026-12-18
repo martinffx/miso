@@ -1,19 +1,20 @@
 //! Test-only: a real root loop with a scripted provider, whose Feed is read one update at a time,
-//! as a Daemon would send it to a Client. `acp` tests fold it step by step. A child's Feed is
-//! followed from its first line once the root announces it.
+//! as a Daemon would send it to a Client, and whose requests are the Client's own, with their ids.
+//! `acp` tests send both to a thread. A child's Feed is followed from its first line once the root
+//! announces it.
 
 use super::harness::LoopHarness;
 use super::root_subagent_tests::CompletingChild;
 use crate::agent::live_session::attach::{Attachment, Start};
 use crate::agent::projection::PromptProjection;
-use crate::agent::protocol::{Action, Command, Reply, ReplySender};
-use crate::agent::types::{CallSettings, LiveChange, TurnId};
+use crate::agent::protocol::{Action, Command, Reply, ReplySender, RequestId};
+use crate::agent::types::{CallSettings, LiveChange};
 use crate::protocol::{Snapshot, Update};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
 use crate::tool::{
-    GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
-    ToolScope,
+    ApprovalRequest, GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError,
+    ToolOutput, ToolScope,
 };
 use futures::FutureExt;
 use std::collections::VecDeque;
@@ -31,16 +32,31 @@ pub(crate) enum Scenario {
     Tool,
     /// A background Subagent that finishes at once, then the answer to its result.
     Subagent,
+    /// As `Subagent`, with the reply that follows the launch held half-written until `release`,
+    /// then one reply to the result and to what was queued meanwhile.
+    SubagentHeld,
     /// A first reply held half-written until `release`, then a second reply.
     Held,
     /// A first call that sends nothing until `release`, then a reply.
     Stalled,
+    /// A call that sends nothing until `release`, then ends with no event at all.
+    StalledEmpty,
+    /// A first call that sends nothing until `release`, then replies "one"; then a reply "two".
+    Pair,
+    /// A first reply that fails after it was taken up, once `release`; then a reply "two".
+    FailedThenReply,
+    /// A reply with an argument delta for a call that never started, which the loop reports as an
+    /// error while the stream goes on.
+    Noisy,
     /// A stream that ends with no event at all.
     Empty,
     /// A reply cut short: it fails after it was taken up.
     Failing,
     /// A reply cut short: its stream ends with no terminal event.
     Cut,
+    /// A call to a tool that waits for the user's approval, then the reply that follows its
+    /// answer, or the reply to a prompt that was queued meanwhile.
+    Approval,
     /// A call to a tool, held before it ends until `release`, then the reply to a second prompt
     /// that was queued meanwhile: steering interrupts the first turn.
     Steered,
@@ -128,6 +144,32 @@ impl Tool for Note {
     }
 }
 
+/// A tool that waits for the user's approval.
+struct Ask(ToolDefinition);
+
+#[async_trait::async_trait]
+impl Tool for Ask {
+    fn definition(&self) -> &ToolDefinition {
+        &self.0
+    }
+
+    async fn execute(
+        &self,
+        arguments: serde_json::Value,
+        mut context: ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let approval = ApprovalRequest {
+            title: "Ask".into(),
+            details: serde_json::json!({}),
+            shell: None,
+        };
+        let mut request = GateRequest::new(arguments);
+        request.approval = Some(approval);
+        context.permission(request).await?;
+        Ok("asked".into())
+    }
+}
+
 pub(crate) struct LoopFeed {
     harness: LoopHarness,
     gate: Arc<Notify>,
@@ -135,6 +177,8 @@ pub(crate) struct LoopFeed {
     snapshot: Snapshot,
     children: Vec<(Uuid, Attachment)>,
     queued: VecDeque<(Uuid, Update)>,
+    /// The root's Feed closed and `Closed` was sent.
+    closed: bool,
 }
 
 impl LoopFeed {
@@ -173,6 +217,23 @@ impl LoopFeed {
                 reply("launched"),
                 reply("the child found nothing"),
             ],
+            Scenario::SubagentHeld => vec![
+                Call {
+                    before: tool_call(
+                        "spawn-item",
+                        "spawn_agent",
+                        r#"{"description":"inspection","prompt":"look around"}"#,
+                    ),
+                    gate: None,
+                    after: vec![done()],
+                },
+                Call {
+                    before: vec![ProviderEvent::TextDelta("launched".into())],
+                    gate: Some(gate.clone()),
+                    after: vec![done()],
+                },
+                reply("third"),
+            ],
             Scenario::Held => vec![
                 Call {
                     before: vec![ProviderEvent::TextDelta("first".into())],
@@ -189,6 +250,43 @@ impl LoopFeed {
                 },
                 reply("hello"),
             ],
+            Scenario::StalledEmpty => vec![Call {
+                before: Vec::new(),
+                gate: Some(gate.clone()),
+                after: Vec::new(),
+            }],
+            Scenario::Pair => vec![
+                Call {
+                    before: Vec::new(),
+                    gate: Some(gate.clone()),
+                    after: vec![ProviderEvent::TextDelta("one".into()), done()],
+                },
+                reply("two"),
+            ],
+            Scenario::FailedThenReply => vec![
+                Call {
+                    before: vec![ProviderEvent::TextDelta("partial".into())],
+                    gate: Some(gate.clone()),
+                    after: vec![ProviderEvent::Error(ProviderError::Api {
+                        message: "overloaded".into(),
+                        status_code: Some(503),
+                        error_code: None,
+                    })],
+                },
+                reply("two"),
+            ],
+            Scenario::Noisy => vec![Call {
+                before: vec![
+                    ProviderEvent::TextDelta("a".into()),
+                    ProviderEvent::ToolCallArgumentsDelta {
+                        item_id: "never-started".into(),
+                        delta: "{}".into(),
+                    },
+                    ProviderEvent::TextDelta("b".into()),
+                ],
+                gate: None,
+                after: vec![done()],
+            }],
             Scenario::Empty => vec![Call {
                 before: Vec::new(),
                 gate: None,
@@ -208,6 +306,23 @@ impl LoopFeed {
                 gate: None,
                 after: Vec::new(),
             }],
+            Scenario::Approval => {
+                tools.push(Arc::new(Ask(ToolDefinition {
+                    name: "ask".into(),
+                    description: "test".into(),
+                    parameters: serde_json::json!({"type":"object"}),
+                    eligibility: ToolEligibility::AllModes,
+                    scope: ToolScope::AllSessions,
+                })));
+                vec![
+                    Call {
+                        before: tool_call("ask-item", "ask", "{}"),
+                        gate: None,
+                        after: vec![done()],
+                    },
+                    reply("after the answer"),
+                ]
+            }
             Scenario::Steered => {
                 tools.push(Arc::new(Note(ToolDefinition {
                     name: "note".into(),
@@ -250,6 +365,7 @@ impl LoopFeed {
             snapshot,
             children: Vec::new(),
             queued: VecDeque::new(),
+            closed: false,
         }
     }
 
@@ -258,33 +374,21 @@ impl LoopFeed {
         self.snapshot.clone()
     }
 
-    /// Submits `text` as a request with a known Request Id, and returns the id and the reply.
-    pub(crate) fn submit(&self, text: &str) -> (Uuid, oneshot::Receiver<Reply>) {
-        let request_id = Uuid::new_v4();
+    /// Sends `action` to the root as request `request_id`, as a Server does for a Client, and
+    /// returns the reply.
+    pub(crate) fn request(
+        &self,
+        request_id: RequestId,
+        action: Action,
+    ) -> oneshot::Receiver<Reply> {
         let (reply, receiver) = ReplySender::channel();
         self.harness.send_command(Command::Request {
             request_id,
             session_id: self.harness.id,
             reply,
-            action: Action::SubmitComposer {
-                submission_id: Uuid::new_v4(),
-                text: text.into(),
-            },
+            action,
         });
-        (request_id, receiver)
-    }
-
-    /// Cancels the work, naming `turn_id` as the latest turn the caller has seen.
-    pub(crate) fn cancel(&self, turn_id: TurnId) -> (Uuid, oneshot::Receiver<Reply>) {
-        let request_id = Uuid::new_v4();
-        let (reply, receiver) = ReplySender::channel();
-        self.harness.send_command(Command::Request {
-            request_id,
-            session_id: self.harness.id,
-            reply,
-            action: Action::Cancel { turn_id },
-        });
-        (request_id, receiver)
+        receiver
     }
 
     /// Lets a held or stalled call go on.
@@ -292,21 +396,21 @@ impl LoopFeed {
         self.gate.notify_one();
     }
 
-    /// The next update of the root's Feed or a child's, and the id of the Session it is of. Children's
-    /// updates come first, so a child's last line is sent before the root's next change.
-    pub(crate) async fn next(&mut self) -> (Uuid, Update) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    /// The next update of the root's Feed or a child's, and the id of the Session it is of, if one
+    /// comes within `wait`. Children's updates come first, so a child's last line is sent before the
+    /// root's next change. A root whose Feed closed is sent `Closed`, as a Server sends it, once.
+    pub(crate) async fn next_within(&mut self, wait: Duration) -> Option<(Uuid, Update)> {
+        let deadline = tokio::time::Instant::now() + wait;
         loop {
             if let Some(next) = self.queued.pop_front() {
-                return next;
+                return Some(next);
             }
             if let Some(next) = self.poll().await {
-                return next;
+                return Some(next);
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the Feed sent nothing more"
-            );
+            if tokio::time::Instant::now() >= deadline {
+                return None;
+            }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     }
@@ -326,6 +430,9 @@ impl LoopFeed {
             }
         }
         let root = self.snapshot.session.id();
+        if self.closed {
+            return None;
+        }
         match tokio::task::coop::unconstrained(self.root.recv()).now_or_never()? {
             Ok(Some(update)) => {
                 let update = Update::from(update);
@@ -339,7 +446,10 @@ impl LoopFeed {
                 }
                 Some((root, update))
             }
-            Ok(None) => panic!("the root's Feed closed"),
+            Ok(None) => {
+                self.closed = true;
+                Some((root, Update::Closed))
+            }
             Err(lagged) => panic!("the root's Feed lagged: {lagged}"),
         }
     }

@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{ToolItemLifecycle, ToolItemUpdateError};
+use super::{ToolItem, ToolItemLifecycle, ToolItemUpdateError};
+use crate::tool::ShellApproval;
 
 pub const MAX_REVIEW_REASON_CHARS: usize = 500;
 const DEFAULT_MODEL_REASON: &str = "no reason given";
@@ -76,6 +77,18 @@ pub enum GateReview {
 impl GateReview {
     pub fn is_manual(&self) -> bool {
         matches!(self, Self::Manual)
+    }
+}
+
+impl ToolItem {
+    /// Whether the loop reviews this call once Auto Approval is on: it waits `Manual`, and is not
+    /// an Unsandboxed Request, which the Decision Model never rules on.
+    pub fn awaits_review(&self) -> bool {
+        self.review().is_some_and(GateReview::is_manual)
+            && !self
+                .approval()
+                .and_then(|approval| approval.shell.as_ref())
+                .is_some_and(ShellApproval::user_only)
     }
 }
 

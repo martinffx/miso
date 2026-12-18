@@ -296,6 +296,39 @@ impl Conn {
         ClientMessage::parse(&line).unwrap_or_else(|fault| panic!("{fault}: {line}"))
     }
 
+    /// Hands every call the Client sends from now on to the returned receiver, from a thread of
+    /// its own, so that a test that has to answer as the Daemon would can take them as they come
+    /// and never waits on the socket. The thread ends when the Client closes the connection.
+    pub(crate) fn calls(&mut self) -> mpsc::Receiver<ClientMessage> {
+        let spare = BufReader::new(self.stream.try_clone().unwrap());
+        let mut lines = std::mem::replace(&mut self.lines, spare);
+        let (calls, received) = mpsc::channel();
+        thread::spawn(move || {
+            let mut line = String::new();
+            loop {
+                match lines.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let call = ClientMessage::parse(&line)
+                            .unwrap_or_else(|fault| panic!("{fault}: {line}"));
+                        line.clear();
+                        if calls.send(call).is_err() {
+                            break;
+                        }
+                    }
+                    // The socket's read timeout: a Client that has nothing to say yet.
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        received
+    }
+
     /// The next call, which must be a request, as its Request Id and the Action it asks for.
     pub(crate) fn next_request(&mut self) -> (RequestId, Action) {
         let ClientMessage {

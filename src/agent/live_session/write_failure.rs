@@ -8,6 +8,11 @@ use crate::session_store::log::LogError;
 use tokio::sync::watch;
 use uuid::Uuid;
 
+/// What the one live error of a failed log write says. A Client that follows the Session tells it
+/// by this text: a Session that is no longer being saved sends it no more lines.
+pub(crate) const LOG_WRITE_FAILED: &str =
+    "The session log could not be written; this Session is no longer being saved.";
+
 impl LiveSession {
     pub(crate) fn report_write_failure(&mut self, error: &LogError) {
         tracing::warn!(%error, session = %self.session.id(), "failed to write the session log");
@@ -47,8 +52,7 @@ impl LiveSession {
             // No events, so this commit writes nothing and cannot fail again.
             let mut draft = self.draft();
             draft.emit(LiveChange::Error(Some(AgentError::Other(
-                "The session log could not be written; this Session is no longer being saved."
-                    .into(),
+                LOG_WRITE_FAILED.into(),
             ))));
             let _ = self.commit(draft);
         }

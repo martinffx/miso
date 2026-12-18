@@ -44,7 +44,7 @@ use super::requests::Requests;
 use super::sent::Sent;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::{Action, RequestId};
-use crate::agent::types::{ItemId, TurnId};
+use crate::agent::types::{ItemId, LiveChange, TurnId};
 use crate::client::{self, Client as Daemon, Inbound, Receiving};
 use crate::identity::Same;
 use crate::protocol::{
@@ -337,10 +337,20 @@ impl Owner {
                     Update::Committed { lines } if session_id == before.id() => Some(lines.clone()),
                     _ => None,
                 };
+                let error = match &update {
+                    Update::Live {
+                        change: LiveChange::Error(Some(error)),
+                        ..
+                    } if session_id == before.id() => Some(error.clone()),
+                    _ => None,
+                };
                 self.replicas.apply(session_id, update)?;
                 if let Some(lines) = lines {
                     self.prompts
                         .committed(&lines, &before, self.replicas.root());
+                }
+                if let Some(error) = error {
+                    self.prompts.errored(&error, self.replicas.root());
                 }
                 if !self.replicas.root().same(&before) {
                     self.send_updates()?;
