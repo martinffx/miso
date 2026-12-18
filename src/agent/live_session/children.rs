@@ -115,6 +115,9 @@ pub(super) fn recover_children_in(
             // prepared would keep every later Assignment from settling.
             child.apply_certain_decider(|s| s.recover_submitting_user_turns());
             child.apply_certain_decider(|s| s.recover_open_tool_response_turns());
+            // A command that was running is Failed and its turn Recorded, so the next message
+            // carries its output and nothing runs it again.
+            child.apply_certain_decider(|s| s.recover_running_user_shell_calls());
             child.apply_certain_decider(|s| s.recover_materializing_user_turns());
             let incomplete_response = child
                 .session()

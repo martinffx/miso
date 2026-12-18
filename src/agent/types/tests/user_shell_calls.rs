@@ -336,3 +336,12 @@ fn recovery_leaves_settled_shell_calls_and_other_turns_alone() {
     assert_eq!(status_of(&session, done), UserTurnStatus::Recorded);
     assert_eq!(status_of(&session, pending), UserTurnStatus::Pending);
 }
+
+#[test]
+fn a_running_shell_call_is_no_turn_a_loading_message_joins() {
+    let mut session = Session::default();
+    let (turn_id, _) = begin(&mut session, "sleep 30");
+    assert_eq!(status_of(&session, turn_id), UserTurnStatus::Materializing);
+
+    assert_eq!(session.materializing_user_turn_id(), None);
+}

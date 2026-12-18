@@ -482,6 +482,7 @@ impl Deliveries {
             servicing,
             replies: settled.replies.clone(),
             handed_back: Arc::default(),
+            start: Vec::new(),
         };
         Some(Box::new(Restart {
             id,

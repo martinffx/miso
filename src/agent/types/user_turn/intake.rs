@@ -126,11 +126,11 @@ impl Session {
     }
 
     /// The User Turn still reading its File References or Skill, if any. A Subagent has at most
-    /// one: a message that loads joins it.
+    /// one: a message that loads joins it. A running User Shell Call is not one: nothing joins it.
     pub(in crate::agent) fn materializing_user_turn_id(&self) -> Option<TurnId> {
         self.turns.iter().find_map(|turn| {
             turn.as_user()
-                .filter(|user| user.status() == UserTurnStatus::Materializing)
+                .filter(|user| user.is_reading_files())
                 .map(UserTurn::id)
         })
     }

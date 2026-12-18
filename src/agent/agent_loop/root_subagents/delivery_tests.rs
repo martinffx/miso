@@ -299,6 +299,7 @@ fn a_loop_that_stopped_reading_hands_a_message_back_and_indexes_no_refusal() {
         servicing: Arc::new(AtomicBool::new(false)),
         replies: SharedReplies::default(),
         handed_back: Default::default(),
+        start: Vec::new(),
     };
     let message = Rig::message("MSG-UNREAD");
 

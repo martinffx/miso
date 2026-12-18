@@ -589,6 +589,7 @@ async fn coordinate<P, F, Fut>(
                         servicing,
                         replies,
                         handed_back: HandedBack::default(),
+                        start: Vec::new(),
                     };
                     let handed_back = handoff.handed_back.clone();
                     let wiring = wiring.clone();

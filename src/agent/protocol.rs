@@ -145,6 +145,9 @@ pub enum Sender {
     /// Skill the user named are loaded there. Main resolved the text once, so the Skill arrives
     /// parsed.
     User { skill: Option<SkillRequest> },
+    /// The user's `!cmd`: `Message::text` is a command to run as a User Shell Call, never read
+    /// as input.
+    UserShellCall,
 }
 
 impl Command {

@@ -13,6 +13,10 @@ struct RegisteredTool {
 #[derive(Default, Clone)]
 pub struct ToolRegistry {
     entries: Vec<Arc<RegisteredTool>>,
+    /// Where `lookup_for_user` searches when this is a Subagent's registry: the parent's whole
+    /// set, because what the user types is not limited to the tools the model is offered. The
+    /// model's own lookup never reads it.
+    user: Option<Arc<ToolRegistry>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -87,6 +91,7 @@ impl ToolRegistry {
                 })
                 .cloned()
                 .collect(),
+            user: Some(self.user.clone().unwrap_or_else(|| Arc::new(self.clone()))),
         }
     }
 
@@ -102,13 +107,18 @@ impl ToolRegistry {
     }
 
     /// A tool the user asked for by name. Eligibility says which tools the model is offered in a
-    /// Mode, so it does not apply: the user's request runs in every Mode.
+    /// Mode, so it does not apply: the user's request runs in every Mode. A Subagent's registry
+    /// looks in its parent's, so a Mode or an Agent Definition that leaves the tool out of the
+    /// model's list does not take it from the user.
     pub(crate) fn lookup_for_user(
         &self,
         name: &str,
         arguments: &Value,
     ) -> Result<Arc<dyn Tool>, ToolError> {
-        self.find(name, arguments, |_| true)
+        self.user
+            .as_deref()
+            .unwrap_or(self)
+            .find(name, arguments, |_| true)
     }
 
     fn find(
@@ -301,6 +311,40 @@ mod tests {
         );
         parent.register(dynamic("later", json!({}))).unwrap();
         assert!(all.lookup("later", &json!({}), "code").is_err());
+    }
+
+    #[test]
+    fn a_child_registry_keeps_the_shell_for_the_user_in_any_mode_and_offers_the_model_no_more() {
+        let mut parent = ToolRegistry::default();
+        parent.register(dynamic("shell", json!({}))).unwrap();
+        parent
+            .register(Arc::new(DynamicTool(RegisteredDefinition {
+                name: "read".into(),
+                description: String::new(),
+                parameters: json!({}),
+                eligibility: ToolEligibility::AllModes,
+                scope: ToolScope::AllSessions,
+            })))
+            .unwrap();
+
+        let plan = parent.for_child("plan", Some(&["read".into()]));
+        let narrowed = parent.for_child("code", Some(&["read".into()]));
+
+        for child in [&plan, &narrowed] {
+            assert!(child.lookup_for_user("shell", &json!({})).is_ok());
+            assert!(child.lookup("shell", &json!({}), "code").is_err());
+            assert_eq!(
+                child
+                    .definitions()
+                    .map(|d| d.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["read"]
+            );
+            assert_eq!(child.eligible_definitions("code").count(), 1);
+        }
+        assert!(plan.lookup("shell", &json!({}), "plan").is_err());
+        // Nothing the parent lacks appears for the user either.
+        assert!(plan.lookup_for_user("missing", &json!({})).is_err());
     }
 
     #[test]
