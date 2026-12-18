@@ -15,7 +15,12 @@ async fn a_configured_profile_is_built_with_a_malformed_credential_file() {
     let root = Arc::new(ActiveProvider::OpenAi(
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
-    let pool = ProviderPool::new(LEGACY_OPENAI_PROVIDER, root, path, &config);
+    let pool = ProviderPool::new(
+        ProviderId::new(LEGACY_OPENAI_PROVIDER).unwrap(),
+        root,
+        path,
+        &config,
+    );
 
     let provider = pool.get(&ProviderId::new("cf").unwrap()).await.unwrap();
 
@@ -94,7 +99,12 @@ fn a_configured_profiles_status_does_not_read_a_malformed_credential_file() {
     let root = Arc::new(ActiveProvider::OpenAi(
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
-    let pool = ProviderPool::new(crate::config::LEGACY_OPENAI_PROVIDER, root, path, &config);
+    let pool = ProviderPool::new(
+        ProviderId::new(crate::config::LEGACY_OPENAI_PROVIDER).unwrap(),
+        root,
+        path,
+        &config,
+    );
 
     let logs = LogWriter(Arc::new(std::sync::Mutex::new(Vec::new())));
     let writer = logs.clone();

@@ -372,11 +372,11 @@ pub fn load_auth_store<P: AsRef<Path>>(path: P) -> Result<AuthStore, AuthError> 
 /// Loads the credential file only for a built-in Provider Profile, which may hold a stored OAuth
 /// login or API key. A configured profile's token comes from its environment variable.
 pub fn load_auth_store_for(
-    definition: Option<&ProviderDefinition>,
+    definition: &ProviderDefinition,
     path: &Path,
 ) -> Result<AuthStore, AuthError> {
-    match definition.map(ProviderDefinition::kind) {
-        Some(&ProviderDefinitionKind::BuiltIn { .. }) => load_auth_store(path),
+    match definition.kind() {
+        ProviderDefinitionKind::BuiltIn { .. } => load_auth_store(path),
         _ => Ok(AuthStore::default()),
     }
 }
@@ -392,7 +392,7 @@ pub async fn resolve_credentials_for_startup(
         .providers
         .get(&provider)
         .ok_or_else(|| AuthError::UnsupportedProvider(provider.to_string()))?;
-    let store = load_auth_store_for(Some(definition), auth_path)?;
+    let store = load_auth_store_for(definition, auth_path)?;
     let resolved = resolve_credentials_for_definition(&provider, definition, &store, |key| {
         std::env::var(key).ok()
     })?;
@@ -648,19 +648,12 @@ fn usable_secret(value: Option<String>) -> Option<SecretValue> {
 }
 
 pub fn store_openrouter_api_key<P: AsRef<Path>>(path: P, key: String) -> Result<(), AuthError> {
-    store_api_key(
-        path.as_ref(),
-        OPENROUTER_PROVIDER,
-        "OpenRouter API key",
-        key,
-    )
-}
-
-fn store_api_key(path: &Path, provider: &str, what: &str, key: String) -> Result<(), AuthError> {
-    let key = usable_secret(Some(key))
-        .ok_or_else(|| AuthError::MissingCredentials(format!("{what} must not be empty")))?;
+    let path = path.as_ref();
+    let key = usable_secret(Some(key)).ok_or_else(|| {
+        AuthError::MissingCredentials("OpenRouter API key must not be empty".to_string())
+    })?;
     let mut store = load_auth_store(path)?;
-    store.insert(provider, AuthRecord::ApiKey { key });
+    store.insert(OPENROUTER_PROVIDER, AuthRecord::ApiKey { key });
     store.write_to(path)
 }
 

@@ -40,7 +40,7 @@ async fn the_loop_start_publishes_the_initial_root_once_with_its_settings() {
         .unwrap(),
     );
     let providers = ProviderPool::new(
-        crate::config::OPENAI_API_KEY_PROVIDER,
+        crate::config::ProviderId::new(crate::config::OPENAI_API_KEY_PROVIDER).unwrap(),
         root.clone(),
         std::path::PathBuf::from("unused"),
         &crate::config::Config::default(),

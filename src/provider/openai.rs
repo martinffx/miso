@@ -156,10 +156,11 @@ struct OAuthSession {
 
 impl OpenAiProvider {
     pub fn for_api_key(api_key: SecretValue) -> Result<Self, ProviderError> {
-        Self::for_api_key_at(api_key, OPENAI_API_RESPONSES_URL)
+        Self::build_api_key(api_key, OPENAI_API_RESPONSES_URL.into(), false)
     }
 
     /// API-key provider posting to `responses_url` instead of the public API address.
+    #[cfg(test)]
     pub(crate) fn for_api_key_at(
         api_key: SecretValue,
         responses_url: impl Into<String>,

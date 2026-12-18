@@ -13,6 +13,7 @@ use crate::provider::types::{
 use serde::Deserialize;
 use serde_json::Value;
 
+// review-decision: Chat chunks deserialize strictly, unlike the lenient Responses decoder — no configured provider has been seen sending wrong-typed fields, and a Parse error names the problem. Reconsider if a configured provider streams loosely typed fields (e.g. content as an array).
 #[derive(Debug, Deserialize)]
 struct Chunk {
     error: Option<Value>,

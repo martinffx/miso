@@ -794,7 +794,7 @@ mod wire_tests {
             summaries: vec!["s".into()],
             content: Vec::new(),
             encrypted_content: Some("x".into()),
-            provider: "openai".parse().unwrap(),
+            provider: crate::config::ProviderId::new("openai").unwrap(),
             started_at,
             ended_at: started_at + Duration::from_secs(2),
         });

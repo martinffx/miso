@@ -89,8 +89,7 @@ impl ChatClient {
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
-        let mut request = build_request(projection, settings);
-        request.set_stream_usage(self.stream_usage);
+        let mut request = build_request(projection, settings, self.stream_usage);
         request.extra_body = self.extra_body.clone();
         let mut headers =
             ProviderDefinition::resolve_extra_headers(&self.extra_headers, session_id);

@@ -12,6 +12,7 @@ use crate::agent::protocol::{AgentError, Command, Message, ReplySender, Sender};
 use crate::agent::replica::Replica;
 use crate::agent::types::Session;
 use crate::agent::types::event::Rejection;
+use crate::config::ProviderId;
 use crate::identity::Same;
 use crate::provider::trait_def::Provider;
 use std::future::Future;
@@ -40,14 +41,14 @@ pub(super) async fn launch<P, F, Fut>(
 ) -> End
 where
     P: Provider + Send + Sync + 'static,
-    F: Fn(String) -> Fut + Send + Sync + 'static,
+    F: Fn(ProviderId) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
 {
     let provider = tokio::select! {
         biased;
         _ = reply.closed() => return End::Gone,
         _ = commands.recv() => { let _ = reply.send(Err(AgentError::Other("child launch cancelled".into()))); return End::Gone; }
-        result = (wiring.resolve)(settings.call_settings.model.provider().to_string()) => match result { Ok(provider) => provider, Err(error) => { let _ = reply.send(Err(error)); return End::Gone; } }
+        result = (wiring.resolve)(settings.call_settings.model.provider()) => match result { Ok(provider) => provider, Err(error) => { let _ = reply.send(Err(error)); return End::Gone; } }
     };
     // Session creation and the first persist are blocking std::fs calls; this task
     // already runs off the coordinator's own loop, but still shouldn't tie up a
@@ -114,7 +115,7 @@ impl<F> LaunchWiring<F> {
 pub(super) async fn restart<P, F, Fut>(restart: Restart, wiring: Arc<LaunchWiring<F>>) -> End
 where
     P: Provider + Send + Sync + 'static,
-    F: Fn(String) -> Fut + Send + Sync + 'static,
+    F: Fn(ProviderId) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
 {
     let Restart {
@@ -166,7 +167,7 @@ where
     let provider = tokio::select! {
         biased;
         _ = commands.recv() => None,
-        result = (wiring.resolve)(settings.call_settings.model.provider().to_string()) => Some(result),
+        result = (wiring.resolve)(settings.call_settings.model.provider()) => Some(result),
     };
     messages.drop_abandoned();
     let provider = match provider {
@@ -263,7 +264,7 @@ async fn run_loop<P, F, Fut>(
 ) -> Result<Session, AgentError>
 where
     P: Provider + Send + Sync + 'static,
-    F: Fn(String) -> Fut + Send + Sync + 'static,
+    F: Fn(ProviderId) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
 {
     let mut live = live;
@@ -277,7 +278,7 @@ where
         let resolve = Arc::clone(&wiring.resolve);
         child.into_auto_approval(move |kind| {
             let resolve = Arc::clone(&resolve);
-            Box::pin(async move { resolve(kind.as_str().to_owned()).await.map(Arc::new) })
+            Box::pin(async move { resolve(kind).await.map(Arc::new) })
         })
     });
     let task = crate::agent::agent_loop::child_task_with_handoff(

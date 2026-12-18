@@ -28,6 +28,10 @@ _Avoid_: Provider catalog, model list.
 A base URL written in config for a built-in Provider Profile, replacing the URL its Provider Definition carries in code for model calls. Only `openrouter` and `openai` accept one, and a URL Override logs a warning at startup.
 _Avoid_: Custom endpoint, provider URL.
 
+**Credential Header**:
+How a Provider Definition places its token on each request: as an `Authorization: Bearer` header, or raw in a header the config names.
+_Avoid_: Auth header, token header.
+
 **Request Override**:
 The extra headers and request-body fields a Provider Definition adds to every request of its Provider Profile.
 _Avoid_: Custom headers, provider options.

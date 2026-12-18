@@ -86,8 +86,14 @@ fn reasoning_replays_only_to_the_provider_that_produced_it() {
     let mut session = Session::with_turns_for_test(vec![assistant_turn(
         TurnStatus::Finalized,
         vec![
-            tagged_reasoning_item("openai", Some("openai".parse().unwrap())),
-            tagged_reasoning_item("openrouter", Some("openrouter".parse().unwrap())),
+            tagged_reasoning_item(
+                "openai",
+                Some(crate::config::ProviderId::new("openai").unwrap()),
+            ),
+            tagged_reasoning_item(
+                "openrouter",
+                Some(crate::config::ProviderId::new("openrouter").unwrap()),
+            ),
             tagged_reasoning_item("untagged", None),
         ],
     )]);

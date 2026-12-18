@@ -879,7 +879,7 @@ fn host_start_root_initializes_auto_approval_and_writes_no_log_for_empty_session
             auth_path: auth.clone(),
             config_state: cfg_state,
             providers: crate::provider::factory::ProviderPool::new(
-                &Config::default().model.provider().to_string(),
+                Config::default().model.provider(),
                 provider.clone(),
                 auth,
                 &Config::default(),

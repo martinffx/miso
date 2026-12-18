@@ -237,8 +237,8 @@ async fn child_coordinator_approves_gated_call_via_distinct_decision_provider_wi
     let (owner, mut events) = SubagentCoordinator::start_with(
         cfg,
         move |kind| {
-            requested_log.lock().unwrap().push(kind.clone());
-            let tx = if kind == "openrouter" {
+            requested_log.lock().unwrap().push(kind.to_string());
+            let tx = if kind.as_str() == "openrouter" {
                 rev_tx.clone()
             } else {
                 calls_tx.clone()
