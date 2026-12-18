@@ -2,56 +2,26 @@
 use super::harness::{ChannelProvider, LoopHarness};
 use super::provider_switch_tests::{model, submit};
 use super::*;
-use crate::agent::projection::PromptProjection;
 use crate::agent::types::{Item, TurnStatus};
 use crate::provider::types::{ProviderEvent, ProviderReasoningItem, StopReason};
-use std::pin::Pin;
-
-/// Scripts one reasoning answer.
-struct ReasoningProvider;
-
-impl Provider for ReasoningProvider {
-    async fn stream(
-        &self,
-        _: &crate::provider::types::CallScope,
-        _: &PromptProjection,
-        _: &CallSettings,
-    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
-        let events = vec![
-            ProviderEvent::ReasoningStarted {
-                provider_id: Some("rs_1".into()),
-            },
-            ProviderEvent::ReasoningSummaryDelta {
-                provider_id: Some("rs_1".into()),
-                delta: "weighing the options".into(),
-            },
-            ProviderEvent::ReasoningDone(ProviderReasoningItem {
-                provider_id: Some("rs_1".into()),
-                summaries: vec!["weighing the options".into()],
-                content: Vec::new(),
-                encrypted_content: None,
-            }),
-            ProviderEvent::TextDelta("first answer".into()),
-            ProviderEvent::Done {
-                stop_reason: StopReason::EndTurn,
-            },
-        ];
-        Box::pin(futures::stream::iter(events))
-    }
-}
 
 fn unused_provider() -> Arc<ChannelProvider> {
     let (tx, _rx) = mpsc::unbounded_channel();
     Arc::new(ChannelProvider(tx))
 }
 
-fn harness() -> LoopHarness {
-    LoopHarness::root_with_models(
+fn harness() -> (
+    LoopHarness,
+    mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>,
+) {
+    let (streams_tx, streams) = mpsc::unbounded_channel();
+    let harness = LoopHarness::root_with_models(
         model("gateway/vendor/model"),
         ModelCatalog::empty(),
-        ReasoningProvider,
+        ChannelProvider(streams_tx),
         unused_provider(),
-    )
+    );
+    (harness, streams)
 }
 
 async fn wait_finalized(harness: &mut LoopHarness, turns: usize, response: &str) -> Session {
@@ -70,8 +40,33 @@ async fn wait_finalized(harness: &mut LoopHarness, turns: usize, response: &str)
 
 #[tokio::test]
 async fn reasoning_summary_is_saved_and_tagged_with_its_provider() {
-    let mut harness = harness();
+    let (mut harness, mut streams) = harness();
     submit(&harness, "hello");
+
+    let writer = streams.recv().await.expect("a provider call starts");
+    for event in [
+        ProviderEvent::ReasoningStarted {
+            provider_id: Some("rs_1".into()),
+        },
+        ProviderEvent::ReasoningSummaryDelta {
+            provider_id: Some("rs_1".into()),
+            delta: "weighing the options".into(),
+        },
+        ProviderEvent::ReasoningDone(ProviderReasoningItem {
+            provider_id: Some("rs_1".into()),
+            summaries: vec!["weighing the options".into()],
+            content: Vec::new(),
+            encrypted_content: None,
+        }),
+        ProviderEvent::TextDelta("first answer".into()),
+        ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        },
+    ] {
+        writer.send(event).unwrap();
+    }
+    drop(writer);
+
     let session = wait_finalized(&mut harness, 2, "first answer").await;
 
     let assistant = session
