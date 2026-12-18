@@ -4,7 +4,7 @@
 use super::{AgentState, AgentStore};
 use crate::agent::protocol::Action;
 use crate::command::registry::{RecognizedSlash, recognize};
-use crate::config::{ModelId, ProviderKind, Setting, SettingKey};
+use crate::config::{ModelId, ProviderId, Setting, SettingKey};
 use crate::ui::store::composer::DraftKind;
 use uuid::Uuid;
 
@@ -129,7 +129,7 @@ impl AgentStore {
     pub(crate) fn set_model(
         &mut self,
         model_id: ModelId,
-        startup_provider: Option<ProviderKind>,
+        startup_provider: Option<ProviderId>,
     ) -> bool {
         let (provider, is_current) = match self.root() {
             Some(root) => (
@@ -368,13 +368,16 @@ mod tests {
         let wire = FakeConnection::default();
         let mut store = crate::ui::store::test_support::detached_over(&wire);
         let current = Session::default().settings().model.clone();
-        assert_eq!(current.provider(), ProviderKind::OpenRouter);
+        assert_eq!(current.provider().as_str(), "openrouter");
         let same_provider: ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
         let other_provider: ModelId = "openai/gpt-5.5".parse().unwrap();
 
-        store.set_model(other_provider, Some(ProviderKind::OpenAi));
+        store.set_model(other_provider, Some(ProviderId::new("openai").unwrap()));
         assert_eq!(pending_model(store.state()), None);
-        store.set_model(same_provider.clone(), Some(ProviderKind::OpenAi));
+        store.set_model(
+            same_provider.clone(),
+            Some(ProviderId::new("openai").unwrap()),
+        );
         assert_eq!(pending_model(store.state()), Some(&same_provider));
     }
 
@@ -390,11 +393,10 @@ mod tests {
     fn a_cross_provider_pick_is_sent_but_not_shown_until_the_session_carries_it() {
         let (mut store, mut rx, fixture) = store();
         let current = fixture.live.session().settings().model.provider();
-        let other: ModelId = match current {
-            ProviderKind::OpenAi => "openrouter/moonshotai/kimi-k3",
-            ProviderKind::OpenRouter | ProviderKind::ClaudeAgent | ProviderKind::Cloudflare => {
-                "openai/gpt-5.5"
-            }
+        let other: ModelId = if current.as_str() == "openai" {
+            "openrouter/moonshotai/kimi-k3"
+        } else {
+            "openai/gpt-5.5"
         }
         .parse()
         .unwrap();

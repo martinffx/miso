@@ -57,9 +57,9 @@ fn openrouter_vendor_model_ids_look_up_through_model_id() {
 }
 
 #[test]
-fn cloudflare_models_look_up_as_none_even_when_openrouter_has_the_same_name() {
+fn a_profile_without_models_dev_data_looks_up_as_none_even_when_openrouter_has_the_same_name() {
     assert!(lookup("openrouter/moonshotai/kimi-test").is_some());
-    assert!(lookup("cloudflare/moonshotai/kimi-test").is_none());
+    assert!(lookup("acme/moonshotai/kimi-test").is_none());
 }
 
 #[test]

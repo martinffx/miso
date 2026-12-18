@@ -65,7 +65,6 @@ fn command_defers_config_errors(command: &miso::cli::Command) -> bool {
         command,
         miso::cli::Command::AuthOpenAi
             | miso::cli::Command::AuthOpenRouter
-            | miso::cli::Command::AuthCloudflare
             | miso::cli::Command::AuthLogout(_)
     )
 }
@@ -259,32 +258,16 @@ fn run() -> std::io::Result<()> {
             miso::cli::restart_daemon_for_new_credentials()?;
             return Ok(());
         }
-        miso::cli::Command::AuthCloudflare => {
+        miso::cli::Command::AuthLogout(provider) => {
             let auth_path = miso::auth::auth_store_path().map_err(|e| {
                 tracing::error!(error = %e, "failed to resolve auth store path");
                 startup_error(std::io::ErrorKind::InvalidData, e)
             })?;
-            miso::cli::run_cloudflare_auth_command(
-                auth_path,
-                miso::cli::prompt_for_cloudflare_api_token,
-            )
-            .map_err(|e| {
-                tracing::error!(error = %e, "cloudflare auth command failed");
-                std::io::Error::other(e.to_string())
-            })?;
-            miso::cli::restart_daemon_for_new_credentials()?;
-            return Ok(());
-        }
-        miso::cli::Command::AuthLogout(kind) => {
-            let auth_path = miso::auth::auth_store_path().map_err(|e| {
-                tracing::error!(error = %e, "failed to resolve auth store path");
-                startup_error(std::io::ErrorKind::InvalidData, e)
-            })?;
-            miso::auth::remove_auth_records(auth_path, kind).map_err(|e| {
+            miso::auth::remove_auth_records(auth_path, &provider).map_err(|e| {
                 tracing::error!(error = %e, "auth logout command failed");
                 std::io::Error::other(e.to_string())
             })?;
-            println!("Logged out of {kind}.");
+            println!("Logged out of {provider}.");
             miso::cli::restart_daemon_for_new_credentials()?;
             return Ok(());
         }
@@ -477,7 +460,7 @@ mod tests {
     fn openai_config() -> Config {
         Config {
             model: miso::config::ModelId::from_legacy(
-                miso::config::ProviderKind::OpenAi,
+                miso::config::ProviderId::new("openai").unwrap(),
                 "gpt-6.2-sol",
             ),
             ..Config::default()

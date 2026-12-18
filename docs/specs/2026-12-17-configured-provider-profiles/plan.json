@@ -281,7 +281,9 @@
               "src/agent/live_session.rs",
               "src/provider.rs",
               "src/config/tests.rs",
-              "src/model_catalog/tests.rs"
+              "src/model_catalog/tests.rs",
+              "src/agent/types/tests/assistant_turn_deciders.rs",
+              "src/ui/realm/steps/apply_tests.rs"
             ],
             "delete": [
               "src/provider/cloudflare.rs",

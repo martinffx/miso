@@ -14,7 +14,7 @@ use crate::agent::types::{
     TurnStatus,
 };
 use crate::auth::CredentialStatus;
-use crate::config::{ProviderKind, ToolLimits};
+use crate::config::{ProviderId, ToolLimits};
 use crate::instructions::InstructionSet;
 use crate::project::ClientEnv;
 use crate::prompt::PromptModeRegistry;
@@ -326,7 +326,12 @@ async fn a_provider_switch_ends_the_session_for_the_provider_it_leaves() {
                 Box::pin(async move { Ok(provider) })
             }
         },
-        || vec![(ProviderKind::OpenRouter.into(), CredentialStatus::Available)],
+        || {
+            vec![(
+                ProviderId::new("openrouter").unwrap(),
+                CredentialStatus::Available,
+            )]
+        },
     );
     let initial = Recorder {
         name: "initial",
@@ -466,7 +471,12 @@ async fn a_provider_switch_leaves_no_stream_open_when_the_session_ends_for_the_o
                 Box::pin(async move { Ok(provider) })
             }
         },
-        || vec![(ProviderKind::OpenRouter.into(), CredentialStatus::Available)],
+        || {
+            vec![(
+                ProviderId::new("openrouter").unwrap(),
+                CredentialStatus::Available,
+            )]
+        },
     );
     let provider = Parked {
         events: text_then_done(),

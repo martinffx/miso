@@ -56,10 +56,7 @@ fn default_config_has_all_sensible_defaults() {
     assert_eq!(config.log_level, "info");
     assert_eq!(
         config.model,
-        ModelId::from_legacy(
-            ProviderKind::OpenRouter,
-            "deepseek/deepseek-v4.1-flash-1017"
-        )
+        ModelId::from_legacy(profile("openrouter"), "deepseek/deepseek-v4.1-flash-1017")
     );
     assert_eq!(config.mode, "code");
     assert_eq!(config.reasoning_effort, None);
@@ -97,38 +94,24 @@ fn provider_profiles_resolve_expected_model_catalogs() {
     assert_eq!(openai, models_for_provider(OPENAI_API_KEY_PROVIDER));
     assert_eq!(openai[0].to_string(), "openai/gpt-6.2-sol");
     assert!(openai.contains(&"openai/gpt-6.2-astra".parse().unwrap()));
-    assert!(
-        openai
-            .iter()
-            .all(|id| id.provider() == ProviderKind::OpenAi)
-    );
+    assert!(openai.iter().all(|id| id.provider() == profile("openai")));
 
     let openrouter = models_for_provider(OPENROUTER_PROVIDER);
     assert_eq!(openrouter[0].model(), "moonshotai/kimi-k3.1-pro");
     assert!(openrouter.contains(&"openrouter/moonshotai/kimi-k3".parse().unwrap()));
     assert!(openrouter.contains(&"openrouter/anthropic/claude-fable-5.2".parse().unwrap()));
-    let cloudflare = models_for_provider(CLOUDFLARE_PROVIDER);
-    assert_eq!(
-        cloudflare[0].to_string(),
-        "cloudflare/moonshotai/kimi-k3.1-pro"
-    );
-    assert!(cloudflare.contains(&"cloudflare/@cf/qwen/qwen3.8-27b".parse().unwrap()));
-    assert!(
-        cloudflare
-            .iter()
-            .all(|id| id.provider() == ProviderKind::Cloudflare)
-    );
     assert!(models_for_provider("unknown").is_empty());
+    assert!(models_for_provider("cf").is_empty());
 }
 
 #[test]
-fn cloudflare_model_ids_parse_with_the_model_as_typed() {
+fn configured_model_ids_parse_with_the_model_as_typed() {
     for (raw, model) in [
-        ("cloudflare/moonshotai/kimi-k3", "moonshotai/kimi-k3"),
-        ("cloudflare/@cf/qwen/qwen3.8-27b", "@cf/qwen/qwen3.8-27b"),
+        ("acme/moonshotai/kimi-k3", "moonshotai/kimi-k3"),
+        ("acme/@cf/qwen/qwen3.8-27b", "@cf/qwen/qwen3.8-27b"),
     ] {
         let id: ModelId = raw.parse().unwrap();
-        assert_eq!(id.provider(), ProviderKind::Cloudflare);
+        assert_eq!(id.provider().as_str(), "acme");
         assert_eq!(id.model(), model);
         assert_eq!(id.to_string(), raw);
     }
@@ -153,7 +136,7 @@ fn env_provider_replaces_an_unsupported_provider_in_the_file() {
     let config = parse_with_env_provider(contents, Some(OPENROUTER_PROVIDER)).unwrap();
     assert_eq!(
         config.model,
-        ModelId::from_legacy(ProviderKind::OpenRouter, "m")
+        ModelId::from_legacy(profile("openrouter"), "m")
     );
 
     // Without the override the file's bad provider is still rejected.
@@ -169,7 +152,7 @@ fn env_provider_pairs_with_the_files_model_as_before() {
         parse_with_env_provider("model = \"openai/gpt-5.5\"", Some(OPENROUTER_PROVIDER)).unwrap();
     assert_eq!(
         config.model,
-        ModelId::from_legacy(ProviderKind::OpenRouter, "openai/gpt-5.5")
+        ModelId::from_legacy(profile("openrouter"), "openai/gpt-5.5")
     );
     assert_eq!(config.model.model(), "openai/gpt-5.5");
 }

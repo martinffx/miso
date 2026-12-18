@@ -6,7 +6,19 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::ProviderKind;
+use super::{
+    CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER,
+    OPENROUTER_PROVIDER,
+};
+
+/// The names a configured `[providers.<name>]` table entry may not use.
+const RESERVED_NAMES: [&str; 5] = [
+    CLAUDE_AGENT_PROVIDER,
+    LEGACY_OPENAI_PROVIDER,
+    OPENROUTER_PROVIDER,
+    OPENAI_OAUTH_PROVIDER,
+    OPENAI_API_KEY_PROVIDER,
+];
 
 /// The name of a Provider Profile: non-empty and without `/`, so it can be stored in a Session or
 /// written as the first segment of a Model ID. Any such name is valid.
@@ -22,6 +34,17 @@ impl ProviderId {
             return Err(ProviderIdError::ContainsSlash(raw.to_string()));
         }
         Ok(Self(raw.into()))
+    }
+
+    /// Parses a provider name written in config or a Model ID: the legacy spellings of `openai`
+    /// load as `openai`, and any other valid name stays itself.
+    pub fn from_spelling(raw: &str) -> Result<Self, ProviderIdError> {
+        match raw {
+            OPENAI_OAUTH_PROVIDER | OPENAI_API_KEY_PROVIDER | LEGACY_OPENAI_PROVIDER => {
+                Ok(Self(LEGACY_OPENAI_PROVIDER.into()))
+            }
+            _ => Self::new(raw),
+        }
     }
 
     pub fn as_str(&self) -> &str {
@@ -59,13 +82,6 @@ impl<'de> Deserialize<'de> for ProviderId {
     {
         let raw = String::deserialize(deserializer)?;
         Self::new(&raw).map_err(serde::de::Error::custom)
-    }
-}
-
-/// Bridge until `ModelId` holds a `ProviderId`: every built-in provider name is a valid id.
-impl From<ProviderKind> for ProviderId {
-    fn from(kind: ProviderKind) -> Self {
-        Self(kind.as_str().into())
     }
 }
 
@@ -110,12 +126,14 @@ pub enum CredentialHeader {
     Named(String),
 }
 
-/// A Provider Profile's base URL, Endpoint and credential placement, parsed once at config load.
+/// A Provider Profile's base URL, Endpoint, credential placement and (for a configured profile)
+/// the environment variable that holds its token, parsed once at config load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderDefinition {
     base_url: String,
     endpoint: Endpoint,
     credential_header: CredentialHeader,
+    credential: Option<Box<str>>,
 }
 
 impl ProviderDefinition {
@@ -125,7 +143,23 @@ impl ProviderDefinition {
             base_url: base_url.into().trim_end_matches('/').to_string(),
             endpoint,
             credential_header: CredentialHeader::Bearer,
+            credential: None,
         }
+    }
+
+    /// A configured profile's definition: its token comes from `credential`, an environment
+    /// variable name.
+    pub fn configured(
+        base_url: impl Into<String>,
+        endpoint: Endpoint,
+        credential: impl Into<String>,
+    ) -> Self {
+        Self::new(base_url, endpoint).with_credential(credential)
+    }
+
+    fn with_credential(mut self, credential: impl Into<String>) -> Self {
+        self.credential = Some(credential.into().into_boxed_str());
+        self
     }
 
     pub fn with_credential_header(mut self, credential_header: CredentialHeader) -> Self {
@@ -144,9 +178,15 @@ impl ProviderDefinition {
     pub fn credential_header(&self) -> &CredentialHeader {
         &self.credential_header
     }
+
+    /// The environment variable naming a configured profile's token; `None` for a built-in.
+    pub fn credential(&self) -> Option<&str> {
+        self.credential.as_deref()
+    }
 }
 
-/// The Provider Profiles this build knows: the built-in `openai` and `openrouter` definitions.
+/// The Provider Profiles this build knows: the built-in `openai` and `openrouter` definitions and
+/// every configured `[providers.<name>]` entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderTable {
     definitions: BTreeMap<ProviderId, ProviderDefinition>,
@@ -157,20 +197,114 @@ impl ProviderTable {
     pub fn built_in() -> Self {
         let definitions = BTreeMap::from([
             (
-                ProviderId("openai".into()),
+                ProviderId(LEGACY_OPENAI_PROVIDER.into()),
                 ProviderDefinition::new("https://api.openai.com/v1", Endpoint::Responses),
             ),
             (
-                ProviderId("openrouter".into()),
+                ProviderId(OPENROUTER_PROVIDER.into()),
                 ProviderDefinition::new("https://openrouter.ai/api/v1", Endpoint::Responses),
             ),
         ]);
         Self { definitions }
     }
 
+    /// Builds the table from the raw `[providers]` table, applying the entry rules. An error names
+    /// the faulty key.
+    pub fn parse(raw: Option<&toml::Table>) -> Result<Self, String> {
+        let mut table = Self::built_in();
+        let Some(raw) = raw else {
+            return Ok(table);
+        };
+        for (name, value) in raw {
+            let (provider, definition) = parse_entry(name, value)?;
+            table.definitions.insert(provider, definition);
+        }
+        Ok(table)
+    }
+
     pub fn get(&self, provider: &ProviderId) -> Option<&ProviderDefinition> {
         self.definitions.get(provider)
     }
+
+    /// Every profile in the table, in name order.
+    pub fn iter(&self) -> impl Iterator<Item = (&ProviderId, &ProviderDefinition)> {
+        self.definitions.iter()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_definition(&mut self, provider: ProviderId, definition: ProviderDefinition) {
+        self.definitions.insert(provider, definition);
+    }
+}
+
+fn parse_entry(
+    name: &str,
+    value: &toml::Value,
+) -> Result<(ProviderId, ProviderDefinition), String> {
+    let key = if name.is_empty() {
+        "providers".to_string()
+    } else {
+        format!("providers.{name}")
+    };
+    if name.is_empty() {
+        return Err(format!("{key}: provider name must not be empty"));
+    }
+    if name.contains('/') {
+        return Err(format!("{key}: provider name must not contain '/'"));
+    }
+    if RESERVED_NAMES.contains(&name) {
+        return Err(format!("{key}: provider name '{name}' is reserved"));
+    }
+    let provider = ProviderId::new(name).map_err(|err| format!("{key}: {err}"))?;
+    let table = value
+        .as_table()
+        .ok_or_else(|| format!("{key}: expected a table"))?;
+    let field = |name: &str| -> Result<&str, String> {
+        let value = table
+            .get(name)
+            .ok_or_else(|| format!("{key}.{name}: missing"))?;
+        value
+            .as_str()
+            .ok_or_else(|| format!("{key}.{name}: expected a string"))
+    };
+    let url = parse_url(field("url")?, &format!("{key}.url"))?;
+    let endpoint = field("endpoint")?
+        .parse::<Endpoint>()
+        .map_err(|err| format!("{key}.endpoint: {err}"))?;
+    let credential = field("credential")?;
+    if credential.trim().is_empty() {
+        return Err(format!("{key}.credential: must not be empty"));
+    }
+    let mut definition = ProviderDefinition::new(url, endpoint).with_credential(credential);
+    if let Some(header) = table.get("credential_header") {
+        let header = header
+            .as_str()
+            .ok_or_else(|| format!("{key}.credential_header: expected a string"))?;
+        if header.trim().is_empty() {
+            return Err(format!("{key}.credential_header: must not be empty"));
+        }
+        definition = definition.with_credential_header(CredentialHeader::Named(header.to_string()));
+    }
+    Ok((provider, definition))
+}
+
+/// Checks the config URL rule: an absolute `https` URL with no query, fragment, username or
+/// password. Returns it without a trailing `/`.
+fn parse_url(raw: &str, key: &str) -> Result<String, String> {
+    let url = url::Url::parse(raw).map_err(|err| format!("{key}: not a valid URL: {err}"))?;
+    if url.scheme() != "https" || url.host_str().is_none() {
+        return Err(format!("{key}: must be an absolute https URL"));
+    }
+    if url.query().is_some() {
+        return Err(format!("{key}: must not have a query"));
+    }
+    if url.fragment().is_some() {
+        return Err(format!("{key}: must not have a fragment"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(format!("{key}: must not carry a username or password"));
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
 #[cfg(test)]
@@ -234,6 +368,7 @@ mod tests {
         let openai = table.get(&ProviderId::new("openai").unwrap()).unwrap();
         assert_eq!(openai.base_url(), "https://api.openai.com/v1");
         assert_eq!(openai.endpoint(), Endpoint::Responses);
+        assert_eq!(openai.credential(), None);
         let openrouter = table.get(&ProviderId::new("openrouter").unwrap()).unwrap();
         assert_eq!(openrouter.base_url(), "https://openrouter.ai/api/v1");
         assert_eq!(openrouter.endpoint(), Endpoint::Responses);

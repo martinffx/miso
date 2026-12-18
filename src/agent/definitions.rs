@@ -1,5 +1,5 @@
 use crate::agent::types::{AgentColor, CallSettings, Effort};
-use crate::config::{ModelId, ModelSetting, ProviderKind, parse_model_setting};
+use crate::config::{ModelId, ModelSetting, ProviderId, parse_model_setting};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptMode;
 use crate::skills::read_bounded_regular_file;
@@ -114,7 +114,9 @@ fn parse_model(
     model: Option<&str>,
 ) -> Result<Option<ModelSetting>, String> {
     let provider = provider
-        .map(|raw| ProviderKind::parse(raw).map_err(|_| format!("unsupported provider '{raw}'")))
+        .map(|raw| {
+            ProviderId::from_spelling(raw).map_err(|_| format!("unsupported provider '{raw}'"))
+        })
         .transpose()?;
     let Some(model) = model else {
         return match provider {
@@ -329,7 +331,7 @@ mod tests {
                 .get("general")
                 .unwrap()
                 .resolve(&settings, &mode, &instructions, &registry);
-        assert_eq!(child.call_settings.model.provider(), ProviderKind::OpenAi);
+        assert_eq!(child.call_settings.model.provider().as_str(), "openai");
         assert_eq!(child.call_settings, settings);
         assert_eq!(child.mode, mode);
         assert_eq!(child.instructions, instructions);
@@ -386,7 +388,7 @@ mod tests {
         )
         .unwrap();
         let child = definition.resolve(&settings, &mode, &instructions, &ToolRegistry::default());
-        assert_eq!(child.call_settings.model.provider(), ProviderKind::OpenAi);
+        assert_eq!(child.call_settings.model.provider().as_str(), "openai");
         assert_eq!(
             child.call_settings.model,
             "openai/child-model".parse().unwrap()
@@ -403,10 +405,7 @@ mod tests {
         assert!(!context.rendered().contains("parent mode text"));
         let definition = AgentDefinition::parse("review", &YAML.replace("high", "low")).unwrap();
         let child = definition.resolve(&settings, &mode, &instructions, &ToolRegistry::default());
-        assert_eq!(
-            child.call_settings.model.provider(),
-            ProviderKind::OpenRouter
-        );
+        assert_eq!(child.call_settings.model.provider().as_str(), "openrouter");
         assert_eq!(
             child.call_settings.model,
             "openrouter/some/model".parse().unwrap()
@@ -445,10 +444,13 @@ mod tests {
             "---\ndescription: d\nmodel: child-model\n---\nbody",
         )
         .unwrap();
-        for parent in [ProviderKind::OpenAi, ProviderKind::OpenRouter] {
+        for parent in [
+            ProviderId::new("openai").unwrap(),
+            ProviderId::new("openrouter").unwrap(),
+        ] {
             let child = definition.resolve(
                 &CallSettings {
-                    model: ModelId::from_legacy(parent, "parent-model"),
+                    model: ModelId::from_legacy(parent.clone(), "parent-model"),
                     reasoning_effort: None,
                 },
                 &PromptMode::new("code", "Code", "p").unwrap(),
@@ -484,13 +486,13 @@ mod tests {
         };
 
         let pinned = resolve("openai/x");
-        assert_eq!(pinned.call_settings.model.provider(), ProviderKind::OpenAi);
+        assert_eq!(pinned.call_settings.model.provider().as_str(), "openai");
         assert_eq!(pinned.call_settings.model.model(), "x");
 
         let inherited = resolve("x");
         assert_eq!(
-            inherited.call_settings.model.provider(),
-            ProviderKind::OpenRouter
+            inherited.call_settings.model.provider().as_str(),
+            "openrouter"
         );
         assert_eq!(inherited.call_settings.model.model(), "x");
     }
@@ -582,7 +584,7 @@ mod tests {
             "---\ndescription: ' '\n---\nbody",
             "---\ndescription: valid\n---\n  ",
             "---\ndescription: valid\nprovider: openrouter\n---\nbody",
-            "---\ndescription: valid\nprovider: bad\nmodel: model\n---\nbody",
+            "---\ndescription: valid\nprovider: bad/name\nmodel: model\n---\nbody",
             "---\ndescription: valid\nmodel: ''\n---\nbody",
             "---\ndescription: valid\nreasoning_effort: bad\n---\nbody",
             "---\ndescription: valid\nunknown: true\n---\nbody",

@@ -22,22 +22,22 @@ use crate::agent::shell_permissions::LoopRules;
 use crate::agent::types::event::{Rejection, SessionDraft};
 use crate::agent::types::{Approver, ItemId, ReviewReason, Session, ToolItem, ToolItemStatus};
 use crate::auth::{CredentialStatus, Readiness, credential_status};
-use crate::config::{ConfigState, ModelId, ProviderId, ProviderKind, SavedDefaults};
+use crate::config::{ConfigState, ModelId, ProviderId, ProviderKind, ProviderTable, SavedDefaults};
 use crate::identity::Same;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
 
-/// Checks current local or environment credential status for `provider`.
+/// Checks current local or environment credential status for a built-in `provider`.
 fn provider_credential_status(
     auth_path: &std::path::Path,
     provider: &ProviderId,
 ) -> CredentialStatus {
     let store = load_auth_store_or_default(auth_path);
-    match ProviderKind::parse(provider.as_str()) {
-        Ok(kind) => credential_status(kind, &store, |name| std::env::var(name).ok()),
-        Err(err) => CredentialStatus::Missing {
-            hint: err.to_string(),
-        },
+    let table = ProviderTable::built_in();
+    match ProviderKind::resolve(provider, &table) {
+        Some(kind) => credential_status(&kind, &table, &store, |name| std::env::var(name).ok()),
+        // A configured profile's variable is resolved by the Provider Pool where one is held.
+        None => CredentialStatus::Available,
     }
 }
 
@@ -58,7 +58,7 @@ fn resolve_initial_auto_approval(
             )),
         );
     };
-    let status = credential_status(model.provider().into());
+    let status = credential_status(model.provider());
     match status.readiness(model.provider().as_str()) {
         Readiness::Blocked(hint) => (
             false,
@@ -82,10 +82,11 @@ pub(crate) fn initial_auto_approval(
 
 #[cfg(test)]
 fn missing_credential_status(provider: &ProviderId) -> CredentialStatus {
-    match ProviderKind::parse(provider.as_str()) {
-        Ok(kind) => credential_status(kind, &Default::default(), |_| None),
-        Err(err) => CredentialStatus::Missing {
-            hint: err.to_string(),
+    let table = ProviderTable::built_in();
+    match ProviderKind::resolve(provider, &table) {
+        Some(kind) => credential_status(&kind, &table, &Default::default(), |_| None),
+        None => CredentialStatus::Missing {
+            hint: format!("unknown provider '{provider}'"),
         },
     }
 }
@@ -138,10 +139,10 @@ impl AutoApproval<Arc<ActiveProvider>> {
     /// Production handle backed by `ProviderPool`, `auth_path` credential status, and `ConfigOwner`.
     pub(crate) fn from_pool(
         providers: ProviderPool,
-        auth_path: PathBuf,
+        _auth_path: PathBuf,
         config: &ConfigOwner,
     ) -> (Self, watch::Sender<bool>) {
-        let cred_auth_path = auth_path;
+        let credential_pool = providers.clone();
         let (toggle_tx, toggle_rx) = watch::channel(false);
         let handle = Self {
             enabled: toggle_rx,
@@ -156,7 +157,7 @@ impl AutoApproval<Arc<ActiveProvider>> {
                 })
             }),
             credential_status: Arc::new(move |provider| {
-                provider_credential_status(&cred_auth_path, &provider)
+                credential_pool.credential_status(&provider)
             }),
             config: config.watch(),
         };
@@ -357,7 +358,7 @@ pub(super) fn set_auto_approval<P>(
             ));
             return false;
         };
-        let status = auto.credential_status(model.provider().into());
+        let status = auto.credential_status(model.provider());
         if let Readiness::Blocked(hint) = status.readiness(model.provider().as_str()) {
             live.record_rejection(Rejection::AutoApprovalUnavailable(hint.to_owned()));
             return false;

@@ -20,7 +20,7 @@ async fn pool_shares_seeded_provider_and_lazily_resolves_alternates() {
         build_provider(
             &Config {
                 model: crate::config::ModelId::from_legacy(
-                    crate::config::ProviderKind::OpenAi,
+                    provider_id("openai"),
                     "openai/gpt-6.1-sol",
                 ),
                 ..config.clone()
@@ -60,7 +60,7 @@ async fn pool_shares_seeded_provider_and_lazily_resolves_alternates() {
             build_provider(
                 &Config {
                     model: crate::config::ModelId::from_legacy(
-                        crate::config::ProviderKind::OpenRouter,
+                        provider_id("openrouter"),
                         "openai/gpt-6.1-sol",
                     ),
                     ..config
@@ -162,7 +162,7 @@ async fn pool_does_not_cache_invalid_alternate_credentials() {
                 build_provider(
                     &Config {
                         model: crate::config::ModelId::from_legacy(
-                            crate::config::ProviderKind::OpenRouter,
+                            provider_id("openrouter"),
                             "openai/gpt-6.1-sol",
                         ),
                         ..Config::default()
@@ -203,7 +203,7 @@ async fn one_slow_build_does_not_block_a_different_providers_lookup() {
                 build_provider(
                     &Config {
                         model: crate::config::ModelId::from_legacy(
-                            crate::config::ProviderKind::OpenAi,
+                            provider_id("openai"),
                             "openai/gpt-6.1-sol",
                         ),
                         ..Config::default()
@@ -230,7 +230,7 @@ async fn one_slow_build_does_not_block_a_different_providers_lookup() {
             build_provider(
                 &Config {
                     model: crate::config::ModelId::from_legacy(
-                        crate::config::ProviderKind::OpenAi,
+                        provider_id("openai"),
                         "openai/gpt-6.1-sol",
                     ),
                     ..Config::default()
@@ -258,10 +258,7 @@ async fn one_slow_build_does_not_block_a_different_providers_lookup() {
 #[test]
 fn startup_constructs_openai_when_provider_is_openai_api_key() {
     let config = Config {
-        model: crate::config::ModelId::from_legacy(
-            crate::config::ProviderKind::OpenAi,
-            "openai/gpt-6.1-sol",
-        ),
+        model: crate::config::ModelId::from_legacy(provider_id("openai"), "openai/gpt-6.1-sol"),
         ..Config::default()
     };
     let auth = ResolvedAuth::OpenAiApiKey {
@@ -276,10 +273,7 @@ fn startup_constructs_openai_when_provider_is_openai_api_key() {
 #[test]
 fn startup_constructs_openrouter_when_provider_is_openrouter() {
     let config = Config {
-        model: crate::config::ModelId::from_legacy(
-            crate::config::ProviderKind::OpenRouter,
-            "openai/gpt-6.1-sol",
-        ),
+        model: crate::config::ModelId::from_legacy(provider_id("openrouter"), "openai/gpt-6.1-sol"),
         ..Config::default()
     };
     let auth = ResolvedAuth::OpenRouterApiKey {
@@ -320,7 +314,7 @@ async fn credential_errors_are_generic_and_do_not_leak_the_auth_store_path() {
             build_provider(
                 &Config {
                     model: crate::config::ModelId::from_legacy(
-                        crate::config::ProviderKind::OpenAi,
+                        provider_id("openai"),
                         "openai/gpt-6.1-sol",
                     ),
                     ..Config::default()
@@ -355,10 +349,7 @@ async fn credential_errors_are_generic_and_do_not_leak_the_auth_store_path() {
 #[test]
 fn factory_errors_are_surfaced_before_tui_starts() {
     let config = Config {
-        model: crate::config::ModelId::from_legacy(
-            crate::config::ProviderKind::OpenAi,
-            "openai/gpt-6.1-sol",
-        ),
+        model: crate::config::ModelId::from_legacy(provider_id("openai"), "openai/gpt-6.1-sol"),
         ..Config::default()
     };
     let auth = ResolvedAuth::OpenAiApiKey {
@@ -373,10 +364,7 @@ fn factory_errors_are_surfaced_before_tui_starts() {
 #[test]
 fn startup_constructs_openai_oauth_with_resolved_auth_path() {
     let config = Config {
-        model: crate::config::ModelId::from_legacy(
-            crate::config::ProviderKind::OpenAi,
-            "openai/gpt-6.1-sol",
-        ),
+        model: crate::config::ModelId::from_legacy(provider_id("openai"), "openai/gpt-6.1-sol"),
         ..Config::default()
     };
     let auth = ResolvedAuth::OpenAiOAuth(crate::auth::OAuthCredentials {
@@ -407,14 +395,47 @@ fn seeded_pool_with(auth_path: std::path::PathBuf, config: &Config) -> ProviderP
     )
 }
 
-fn cloudflare_config() -> Config {
-    toml::from_str("[cloudflare]\nurl = \"https://gateway.example.com/v1/acct/gw\"\n").unwrap()
+#[derive(Clone)]
+struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 const CLAUDE_HINT: &str = "`claude` not found on the Daemon's PATH; install Claude Code";
-const CF_TOKEN_HINT: &str =
-    "Cloudflare credentials not found; run 'miso auth cloudflare' or set CLOUDFLARE_API_TOKEN";
-const CF_URL_HINT: &str = "set [cloudflare] url in miso.toml, then /restart";
+
+fn configured_config(
+    provider: &str,
+    url: &str,
+    endpoint: Endpoint,
+    credential: &str,
+    credential_header: Option<CredentialHeader>,
+) -> Config {
+    let mut providers = crate::config::ProviderTable::built_in();
+    providers.with_definition(
+        provider_id(provider),
+        ProviderDefinition::configured(url, endpoint, credential)
+            .with_credential_header(credential_header.unwrap_or_default()),
+    );
+    Config {
+        model: format!("{provider}/model").parse().unwrap(),
+        providers,
+        ..Config::default()
+    }
+}
+
+fn config_with_configured_profile() -> Config {
+    toml::from_str(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\n",
+    )
+    .unwrap()
+}
 
 #[test]
 fn statuses_report_available_when_a_credential_is_present() {
@@ -430,13 +451,15 @@ fn statuses_report_available_when_a_credential_is_present() {
     );
     store.write_to(&path).unwrap();
 
-    let statuses = seeded_pool_with(path, &cloudflare_config()).statuses_with(|name| {
-        matches!(name, "OPENAI_API_KEY" | "CLOUDFLARE_API_TOKEN").then(|| "env-token".to_string())
-    });
+    let statuses =
+        seeded_pool_with(path, &config_with_configured_profile()).statuses_with(|name| {
+            matches!(name, "OPENAI_API_KEY" | "CF_TOKEN").then(|| "env-token".to_string())
+        });
 
     assert_eq!(
         statuses,
         vec![
+            (provider_id("cf"), CredentialStatus::Available),
             (provider_id("openai"), CredentialStatus::Available),
             (provider_id("openrouter"), CredentialStatus::Available),
             (
@@ -445,7 +468,6 @@ fn statuses_report_available_when_a_credential_is_present() {
                     hint: CLAUDE_HINT.to_string()
                 }
             ),
-            (provider_id("cloudflare"), CredentialStatus::Available),
         ]
     );
 }
@@ -480,130 +502,206 @@ fn statuses_report_todays_hints_when_credentials_are_absent() {
                     hint: CLAUDE_HINT.to_string()
                 }
             ),
-            (
-                provider_id("cloudflare"),
-                CredentialStatus::Missing {
-                    hint: format!("{CF_TOKEN_HINT}; {CF_URL_HINT}")
-                }
-            ),
         ]
     );
 }
 
 #[test]
-fn cloudflare_status_reports_only_the_missing_token_when_the_url_is_configured() {
-    use crate::auth::CredentialStatus;
+fn a_configured_profile_with_an_unset_variable_is_unavailable_with_a_hint_naming_it() {
     let dir = tempfile::tempdir().unwrap();
 
-    let statuses = seeded_pool_with(dir.path().join("missing.json"), &cloudflare_config())
-        .statuses_with(|_| None);
+    let statuses = seeded_pool_with(
+        dir.path().join("missing.json"),
+        &config_with_configured_profile(),
+    )
+    .statuses_with(|_| None);
 
     assert_eq!(
-        statuses.last().unwrap(),
+        statuses.first().unwrap(),
         &(
-            provider_id("cloudflare"),
-            CredentialStatus::Missing {
-                hint: CF_TOKEN_HINT.to_string()
+            provider_id("cf"),
+            crate::auth::CredentialStatus::Missing {
+                hint: "cf credentials not found; set CF_TOKEN".to_string()
             }
         )
     );
 }
 
-#[test]
-fn cloudflare_status_reports_only_the_missing_url_when_the_token_is_present() {
-    use crate::auth::CredentialStatus;
+#[tokio::test]
+async fn get_fails_naming_the_configured_variable_when_it_is_unset() {
     let dir = tempfile::tempdir().unwrap();
-
-    let statuses = seeded_pool(dir.path().join("missing.json"))
-        .statuses_with(|name| (name == "CLOUDFLARE_API_TOKEN").then(|| "env-token".to_string()));
-
-    assert_eq!(
-        statuses.last().unwrap(),
-        &(
-            provider_id("cloudflare"),
-            CredentialStatus::Missing {
-                hint: CF_URL_HINT.to_string()
-            }
-        )
+    let path = dir.path().join("auth.json");
+    let variable = format!("MISO_TEST_UNSET_{}", Uuid::new_v4());
+    let config = configured_config(
+        "cf",
+        "https://gateway.example.com/v1",
+        Endpoint::Responses,
+        &variable,
+        None,
     );
-}
 
-fn cloudflare_token() -> ResolvedAuth {
-    ResolvedAuth::CloudflareToken {
-        token: SecretValue::from("cf-token"),
-    }
-}
+    let err = seeded_pool_with(path, &config).get("cf").await.unwrap_err();
 
-fn cloudflare_model_config(config: Config) -> Config {
-    Config {
-        model: "cloudflare/moonshotai/kimi-k3".parse().unwrap(),
-        ..config
-    }
-}
-
-#[test]
-fn building_cloudflare_without_a_url_is_a_configuration_error() {
-    let err = build_provider(
-        &cloudflare_model_config(Config::default()),
-        &cloudflare_token(),
-        Path::new("unused"),
-    )
-    .unwrap_err();
-
-    assert!(matches!(&err, ProviderError::Configuration(_)), "{err:?}");
-    assert_eq!(err.to_string(), "set [cloudflare] url in miso.toml");
-}
-
-#[test]
-fn building_cloudflare_with_a_url_yields_the_cloudflare_provider() {
-    let provider = build_provider(
-        &cloudflare_model_config(cloudflare_config()),
-        &cloudflare_token(),
-        Path::new("unused"),
-    )
-    .unwrap();
-
-    assert!(matches!(provider, ActiveProvider::Cloudflare(_)));
-}
-
-fn cloudflare_token_store(path: &Path) {
-    use crate::auth::{AuthRecord, AuthStore};
-    let mut store = AuthStore::default();
-    store.insert(
-        crate::config::CLOUDFLARE_PROVIDER,
-        AuthRecord::ApiKey {
-            key: SecretValue::from("cf-token"),
-        },
-    );
-    store.write_to(path).unwrap();
+    assert!(matches!(&err, ProviderError::Credential(_)), "{err:?}");
+    assert!(err.to_string().contains(&variable), "{err}");
 }
 
 #[tokio::test]
-async fn get_builds_cloudflare_from_the_captured_configs_url() {
+async fn get_fails_with_a_hint_to_add_a_profile_the_daemon_does_not_have_and_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
-    cloudflare_token_store(&path);
 
-    let provider = seeded_pool_with(path, &cloudflare_config())
-        .get(crate::config::CLOUDFLARE_PROVIDER)
-        .await
-        .unwrap();
-
-    assert!(matches!(*provider, ActiveProvider::Cloudflare(_)));
-}
-
-#[tokio::test]
-async fn get_fails_with_a_configuration_error_when_the_captured_config_has_no_url() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
-    cloudflare_token_store(&path);
-
-    let err = seeded_pool(path)
-        .get(crate::config::CLOUDFLARE_PROVIDER)
+    let err = seeded_pool(dir.path().join("missing.json"))
+        .get("acme")
         .await
         .unwrap_err();
 
     assert!(matches!(&err, ProviderError::Configuration(_)), "{err:?}");
+    let message = err.to_string();
+    assert!(
+        message.contains("add [providers.acme] to miso.toml"),
+        "{message}"
+    );
+    assert!(message.contains("/restart"), "{message}");
+}
+
+#[tokio::test]
+async fn a_configured_profile_posts_to_its_url_with_the_bearer_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(header("authorization", "Bearer configured-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(CHAT_OK))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let config = configured_config(
+        "cf",
+        &server.uri(),
+        Endpoint::ChatCompletions,
+        "CF_TOKEN",
+        None,
+    );
+    let provider = build_provider(
+        &config,
+        &ResolvedAuth::ConfiguredToken {
+            token: SecretValue::from("configured-token"),
+        },
+        Path::new("unused"),
+    )
+    .unwrap();
+    assert!(matches!(provider, ActiveProvider::Configured(_)));
+
+    let events: Vec<_> = provider
+        .stream(
+            &nil_scope(),
+            &projection(),
+            &CallSettings::with_model(config.model.clone()),
+        )
+        .await
+        .collect()
+        .await;
+
+    assert_eq!(
+        events.last(),
+        Some(&ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_configured_profile_credential_header_sends_the_raw_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(header("x-api-key", TEST_TOKEN))
+        .respond_with(ResponseTemplate::new(200).set_body_string(CHAT_OK))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let config = configured_config(
+        "cf",
+        &server.uri(),
+        Endpoint::ChatCompletions,
+        "CF_TOKEN",
+        Some(CredentialHeader::Named("x-api-key".to_string())),
+    );
+    let provider = build_provider(
+        &config,
+        &ResolvedAuth::ConfiguredToken {
+            token: SecretValue::from(TEST_TOKEN),
+        },
+        Path::new("unused"),
+    )
+    .unwrap();
+
+    let events: Vec<_> = provider
+        .stream(
+            &nil_scope(),
+            &projection(),
+            &CallSettings::with_model(config.model.clone()),
+        )
+        .await
+        .collect()
+        .await;
+
+    assert_eq!(
+        events.last(),
+        Some(&ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn
+        })
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests[0].headers.get("authorization").is_none());
+}
+
+#[tokio::test]
+async fn the_configured_token_is_absent_from_debug_output_and_logs() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(CHAT_OK))
+        .mount(&server)
+        .await;
+    let config = configured_config(
+        "cf",
+        &server.uri(),
+        Endpoint::ChatCompletions,
+        "CF_TOKEN",
+        None,
+    );
+    let resolved = crate::auth::resolve_credentials_for_provider(
+        &config,
+        &crate::auth::AuthStore::default(),
+        |name| (name == "CF_TOKEN").then(|| "configured-secret".to_string()),
+    )
+    .unwrap();
+    assert!(!format!("{resolved:?}").contains("configured-secret"));
+    let provider = build_provider(&config, &resolved, Path::new("unused")).unwrap();
+    assert!(!format!("{provider:?}").contains("configured-secret"));
+
+    let logs = LogWriter(Arc::new(std::sync::Mutex::new(Vec::new())));
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _: Vec<_> = provider
+        .stream(
+            &nil_scope(),
+            &projection(),
+            &CallSettings::with_model(config.model.clone()),
+        )
+        .await
+        .collect()
+        .await;
+    drop(_guard);
+    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(!output.contains("configured-secret"), "{output}");
 }
 
 #[test]
@@ -614,7 +712,10 @@ fn statuses_fall_back_to_the_empty_store_when_the_auth_store_is_unreadable() {
 
     let statuses = seeded_pool(path).statuses_with(|_| None);
 
-    assert_eq!(statuses.len(), ProviderKind::ALL.len());
+    assert_eq!(
+        statuses.len(),
+        crate::config::ProviderTable::built_in().iter().count() + 1
+    );
     assert!(
         statuses
             .iter()
@@ -651,7 +752,7 @@ async fn a_missing_credential_is_unavailable_with_the_fix_and_is_never_cached() 
     let pool = seeded_pool(auth_path.clone());
 
     let provider = pool
-        .get_or_unavailable(ProviderKind::OpenRouter)
+        .get_or_unavailable(&provider_id("openrouter"))
         .await
         .unwrap();
 
@@ -672,7 +773,7 @@ async fn a_missing_credential_is_unavailable_with_the_fix_and_is_never_cached() 
     );
     store.write_to(&auth_path).unwrap();
     let provider = pool
-        .get_or_unavailable(ProviderKind::OpenRouter)
+        .get_or_unavailable(&provider_id("openrouter"))
         .await
         .unwrap();
     assert!(matches!(*provider, ActiveProvider::OpenRouter(_)));
@@ -685,7 +786,7 @@ async fn an_unreadable_auth_store_still_fails() {
     std::fs::write(&auth_path, "{not-json").unwrap();
 
     let result = seeded_pool(auth_path)
-        .get_or_unavailable(ProviderKind::OpenRouter)
+        .get_or_unavailable(&provider_id("openrouter"))
         .await;
 
     assert!(matches!(result, Err(ProviderError::Credential(_))));
@@ -716,6 +817,7 @@ async fn an_unavailable_provider_fails_its_one_call_with_the_reason() {
         ))]
     );
 }
+
 
 const TEST_PROVIDER_LABEL: &str = "Gateway";
 const TEST_BACKEND_LABEL: &str = "gateway";

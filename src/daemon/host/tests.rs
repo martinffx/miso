@@ -454,7 +454,7 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
     let f = Fixture::new();
     let config = Config {
         model: crate::config::ModelId::from_legacy(
-            crate::config::ProviderKind::OpenAi,
+            crate::config::ProviderId::new("openai").unwrap(),
             "openai/gpt-6.1-sol",
         ),
         ..Config::default()

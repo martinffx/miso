@@ -4,7 +4,7 @@
 use super::*;
 use crate::agent::protocol::ProviderStatus;
 use crate::auth::CredentialStatus;
-use crate::config::{ConfigState, EnvLock, ProviderKind, Setting, SettingKey};
+use crate::config::{ConfigState, EnvLock, ProviderId, Setting, SettingKey};
 use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::submit::send_submission;
 use crate::ui::store::agent::SubmissionSource;
@@ -79,12 +79,12 @@ impl Fixture {
 fn providers(openrouter: CredentialStatus) -> Vec<ProviderStatus> {
     vec![
         ProviderStatus {
-            kind: ProviderKind::OpenAi.into(),
+            kind: ProviderId::new("openai").unwrap(),
             status: CredentialStatus::Available,
             current: true,
         },
         ProviderStatus {
-            kind: ProviderKind::OpenRouter.into(),
+            kind: ProviderId::new("openrouter").unwrap(),
             status: openrouter,
             current: false,
         },
@@ -619,7 +619,7 @@ fn claude_agent_without_claude_shows_the_hint_and_still_opens_its_models() {
         let mut fixture = fixture();
         let mut entries = providers(CredentialStatus::Available);
         entries.push(ProviderStatus {
-            kind: ProviderKind::ClaudeAgent.into(),
+            kind: ProviderId::new("claude-agent").unwrap(),
             status,
             current: false,
         });
@@ -831,4 +831,33 @@ fn the_help_modal_lists_the_minimal_shortcuts_only() {
     for hidden in ["! for bash mode", "/clear", "/model"] {
         assert!(!drawn.contains(hidden), "{hidden}:\n{drawn}");
     }
+}
+
+#[test]
+fn a_configured_profile_without_its_variable_is_unavailable_with_a_hint_naming_it() {
+    let mut fixture = fixture();
+    let status = |name: &str, status, current| ProviderStatus {
+        kind: ProviderId::new(name).unwrap(),
+        status,
+        current,
+    };
+    fixture.asks_for_providers(vec![
+        status(
+            "cf",
+            CredentialStatus::Missing {
+                hint: "set CF_TOKEN".to_string(),
+            },
+            true,
+        ),
+        status("openai", CredentialStatus::Available, false),
+    ]);
+
+    let drawn = fixture.drawn();
+    assert!(drawn.contains("No credential: set CF_TOKEN"), "{drawn}");
+
+    fixture.presses(Key::Enter);
+    assert_eq!(
+        fixture.turn_summary(),
+        TurnSummary::Error("cf has no credential: set CF_TOKEN".to_string())
+    );
 }

@@ -418,7 +418,7 @@ fn a_log_with_a_yolo_event_replays_with_yolo_on() {
 }
 
 #[test]
-fn a_stored_model_this_build_cannot_read_loads_as_none() {
+fn a_stored_model_naming_any_provider_loads() {
     let fixture =
         ROOT_SESSION_WITH_MODEL.replace("openrouter/moonshotai/kimi-k3", "bedrock/opus-5.5");
     let record: StoredSession =
@@ -427,7 +427,10 @@ fn a_stored_model_this_build_cannot_read_loads_as_none() {
     let SessionKind::Root { model, .. } = record.session.kind() else {
         panic!("fixture is a root session");
     };
-    assert_eq!(model, &None);
+    assert_eq!(
+        model.as_ref().map(ToString::to_string).as_deref(),
+        Some("bedrock/opus-5.5")
+    );
 }
 
 #[test]
@@ -448,8 +451,8 @@ fn root_session_with_model_round_trips() {
         panic!("item 0 must be a reasoning item");
     };
     assert_eq!(
-        reasoning.provider(),
-        Some(crate::config::ProviderKind::OpenAi)
+        reasoning.provider_profile().map(|p| p.as_str()),
+        Some("openai")
     );
 }
 

@@ -302,12 +302,12 @@ impl<P> ActiveChoice<P> {
             refuse(live, Rejection::NotIdle);
             return Change::Unchanged;
         };
-        let kind = model.provider();
+        let provider = model.provider();
         let Some(switch) = self.switch.as_ref() else {
             refuse(live, Rejection::ProviderUnavailable);
             return Change::Unchanged;
         };
-        let mut resolving = (switch.resolve)(kind.into());
+        let mut resolving = (switch.resolve)(provider.clone());
         let resolved = loop {
             tokio::select! {
                 biased;
@@ -351,11 +351,15 @@ impl<P> ActiveChoice<P> {
                 self.apply_model(model, live)
             }
             Err(error) => {
-                tracing::warn!(provider = kind.as_str(), %error, "provider switch failed");
-                let message = format!(
-                    "could not switch to {}: credentials unavailable",
-                    kind.as_str()
-                );
+                tracing::warn!(provider = provider.as_str(), %error, "provider switch failed");
+                let reason = match &error {
+                    AgentError::Provider(
+                        crate::provider::types::ProviderError::Credential(reason)
+                        | crate::provider::types::ProviderError::Configuration(reason),
+                    ) => reason.clone(),
+                    _ => "credentials unavailable".to_string(),
+                };
+                let message = format!("could not switch to {}: {reason}", provider.as_str());
                 refuse(live, Rejection::SwitchFailed(message));
                 Change::Unchanged
             }

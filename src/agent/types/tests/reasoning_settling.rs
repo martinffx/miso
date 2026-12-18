@@ -110,8 +110,10 @@ fn complete_reasoning_item_tags_the_item_with_the_settings_provider() {
     apply_complete_reasoning(&mut session, Some("rs".into()), vec![], vec![], None).unwrap();
 
     assert_eq!(
-        reasoning_items(&session)[0].provider(),
-        Some(ProviderKind::OpenRouter)
+        reasoning_items(&session)[0]
+            .provider_profile()
+            .map(|p| p.as_str()),
+        Some("openrouter")
     );
 }
 

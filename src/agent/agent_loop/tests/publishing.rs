@@ -27,7 +27,7 @@ async fn the_loop_start_publishes_the_initial_root_once_with_its_settings() {
         build_provider(
             &crate::config::Config {
                 model: crate::config::ModelId::from_legacy(
-                    crate::config::ProviderKind::OpenAi,
+                    crate::config::ProviderId::new("openai").unwrap(),
                     "openai/gpt-6.1-sol",
                 ),
                 ..crate::config::Config::default()

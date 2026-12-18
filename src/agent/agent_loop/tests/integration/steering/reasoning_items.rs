@@ -177,11 +177,10 @@ async fn reasoning_done_records_the_session_models_provider() {
         .items()
         .iter()
         .find_map(|item| match &**item {
-            crate::agent::types::Item::Reasoning(reasoning) => Some(reasoning.provider()),
+            crate::agent::types::Item::Reasoning(reasoning) => {
+                reasoning.provider_profile().map(|p| p.as_str().to_string())
+            }
             crate::agent::types::Item::Response(_) | crate::agent::types::Item::Tool(_) => None,
         });
-    assert_eq!(
-        reasoning_provider,
-        Some(Some(crate::config::ProviderKind::OpenRouter))
-    );
+    assert_eq!(reasoning_provider, Some("openrouter".to_string()));
 }

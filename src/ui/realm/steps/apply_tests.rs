@@ -406,7 +406,9 @@ fn an_agent_error_drops_the_pending_model_once_and_a_later_pick_survives_it() {
     rig.publish(|_| {});
     let other: crate::config::ModelId = "openai/other".parse().unwrap();
     let startup = Some(other.provider());
-    rig.agent.borrow_mut().set_model(other.clone(), startup);
+    rig.agent
+        .borrow_mut()
+        .set_model(other.clone(), startup.clone());
     rig.sent();
     assert!(pending_model(rig.agent.borrow().state()).is_some());
 
@@ -443,7 +445,9 @@ fn a_repeated_identical_agent_error_drops_the_pending_model_again() {
     };
 
     for _ in 0..2 {
-        rig.agent.borrow_mut().set_model(other.clone(), startup);
+        rig.agent
+            .borrow_mut()
+            .set_model(other.clone(), startup.clone());
         rig.sent();
         assert!(pending_model(rig.agent.borrow().state()).is_some());
         rig.publish(refuse);

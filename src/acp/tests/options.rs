@@ -12,7 +12,7 @@ use crate::acp::threads::Threads;
 use crate::agent::protocol::{Action, AgentError, Rejection, Reply};
 use crate::agent::types::event::SessionDraft;
 use crate::agent::types::{LiveChange, Session};
-use crate::config::{ModelId, ProviderKind, models_for_provider};
+use crate::config::{ModelId, models_for_provider};
 use crate::protocol::{Catalogs, Update};
 
 struct Opened {
@@ -312,9 +312,7 @@ async fn models_are_grouped_by_signed_in_provider_and_the_active_model_is_always
             .contains(&"openrouter/some/custom-model".to_owned())
     );
 
-    opened
-        .conn
-        .sign_in(&[ProviderKind::OpenRouter, ProviderKind::OpenAi]);
+    opened.conn.sign_in(&["openrouter", "openai"]);
     opened.conn.serve_config_read();
 
     let after = groups(&next_options(&mut opened.editor).await);
@@ -343,9 +341,7 @@ async fn a_provider_that_is_not_signed_in_is_not_offered() {
         catalogs_with_model("openai/gpt-6-luna"),
     );
     let mut opened = open_with(daemon, Session::default(), with_toggles()).await;
-    opened
-        .conn
-        .sign_in(&[ProviderKind::OpenAi, ProviderKind::ClaudeAgent]);
+    opened.conn.sign_in(&["openai", "claude-agent"]);
     opened.conn.serve_config_read();
 
     let names: Vec<_> = groups(&next_options(&mut opened.editor).await)
@@ -373,9 +369,7 @@ async fn config_is_not_read_while_an_error_shows_and_is_read_once_it_clears() {
         after_seq: 0,
         change: LiveChange::Error(None),
     });
-    opened
-        .conn
-        .sign_in(&[ProviderKind::OpenAi, ProviderKind::OpenRouter]);
+    opened.conn.sign_in(&["openai", "openrouter"]);
     opened.conn.serve_config_read();
     let names: Vec<_> = groups(&next_options(&mut opened.editor).await)
         .into_iter()

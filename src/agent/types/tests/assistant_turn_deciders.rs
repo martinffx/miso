@@ -256,6 +256,6 @@ fn reasoning_chunks_carry_the_caller_clock_and_completion_carries_the_model_and_
     };
     assert_eq!(done.id, item_id);
     assert_eq!(done.ended_at(), Some(ended_at));
-    assert_eq!(done.provider(), Some(provider));
+    assert_eq!(done.provider_profile(), Some(&provider));
     assert_eq!(done.summaries(), vec!["think".to_string()]);
 }

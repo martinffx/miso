@@ -8,7 +8,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::config::{ModelId, ProviderKind};
+use crate::config::{LEGACY_OPENAI_PROVIDER, ModelId, OPENROUTER_PROVIDER};
 use crate::provider::types::{MicroUsd, TokenCounts};
 
 pub mod fetch;
@@ -80,13 +80,13 @@ impl Catalog {
     }
 
     fn get(&self, model: &ModelId) -> Option<ModelInfo> {
-        let models = match model.provider() {
-            ProviderKind::OpenAi => &self.openai,
-            ProviderKind::OpenRouter => &self.openrouter,
-            // A plan, not a per-token price, and Claude Code owns the window.
-            ProviderKind::ClaudeAgent => return None,
-            // The catalog document has no Cloudflare section: no price or limits.
-            ProviderKind::Cloudflare => return None,
+        let provider = model.provider();
+        let models = match provider.as_str() {
+            LEGACY_OPENAI_PROVIDER => &self.openai,
+            OPENROUTER_PROVIDER => &self.openrouter,
+            // Only the built-in profiles have models.dev data until configured profiles map to it;
+            // `claude-agent` is a plan, not a per-token price, and Claude Code owns the window.
+            _ => return None,
         };
         models.get(model.model()).copied()
     }

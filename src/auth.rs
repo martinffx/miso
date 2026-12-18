@@ -1,9 +1,10 @@
 pub mod openai_oauth;
 
-use crate::config::{CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, ProviderKind};
-pub use crate::config::{
-    CLOUDFLARE_PROVIDER, OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER,
+use crate::config::{
+    CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, ProviderDefinition, ProviderId, ProviderKind,
+    ProviderTable,
 };
+pub use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
 use crate::fs_private::absolute;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
 const OPENROUTER_API_KEY_ENV: &str = "OPENROUTER_API_KEY";
-pub(crate) const CLOUDFLARE_API_TOKEN_ENV: &str = "CLOUDFLARE_API_TOKEN";
 
 #[derive(Clone)]
 pub struct SecretValue(SecretString);
@@ -334,7 +334,8 @@ pub enum ResolvedAuth {
     OpenRouterApiKey {
         key: SecretValue,
     },
-    CloudflareToken {
+    /// The token of a configured Provider Profile, read from its environment variable.
+    ConfiguredToken {
         token: SecretValue,
     },
     /// Claude Code holds its own login: Miso stores and checks nothing.
@@ -460,14 +461,15 @@ impl CredentialStatus {
 /// Pure over the injected store and env: no network call and no OAuth refresh. For `claude-agent`
 /// only a best guess, from the `PATH` of `get_env`: the lookup at launch uses the Session's.
 pub fn credential_status<F>(
-    kind: ProviderKind,
+    kind: &ProviderKind,
+    table: &ProviderTable,
     store: &AuthStore,
     mut get_env: F,
 ) -> CredentialStatus
 where
     F: FnMut(&str) -> Option<String>,
 {
-    if kind == ProviderKind::ClaudeAgent {
+    if *kind == ProviderKind::ClaudeAgent {
         let path = get_env("PATH").map(|path| vec![("PATH".into(), path.into())]);
         return match claude_agent::find_claude(&path.unwrap_or_default()) {
             Some(_) => CredentialStatus::Available,
@@ -476,7 +478,7 @@ where
             },
         };
     }
-    match resolve_credentials_for_kind(kind, store, get_env) {
+    match resolve_credentials_for_kind(kind, table, store, get_env) {
         Ok(_) => CredentialStatus::Available,
         Err(err) => CredentialStatus::Missing {
             hint: err.to_string(),
@@ -492,20 +494,45 @@ pub fn resolve_credentials_for_provider<F>(
 where
     F: FnMut(&str) -> Option<String>,
 {
-    resolve_credentials_for_kind(config.model.provider(), store, get_env)
+    let provider = config.model.provider();
+    let kind = ProviderKind::resolve(&provider, &config.providers)
+        .ok_or_else(|| AuthError::UnsupportedProvider(provider.to_string()))?;
+    resolve_credentials_for_kind(&kind, &config.providers, store, get_env)
 }
 
-fn resolve_credentials_for_kind<F>(
-    kind: ProviderKind,
+/// Resolves the credential of one Provider Profile; `kind` came from `ProviderKind::resolve`
+/// against `table`.
+pub(crate) fn resolve_credentials_for_kind<F>(
+    kind: &ProviderKind,
+    table: &ProviderTable,
     store: &AuthStore,
-    mut get_env: F,
+    get_env: F,
 ) -> Result<ResolvedAuth, AuthError>
 where
     F: FnMut(&str) -> Option<String>,
 {
     match kind {
         ProviderKind::ClaudeAgent => Ok(ResolvedAuth::ClaudeCode),
-        ProviderKind::OpenAi => {
+        ProviderKind::Http(provider) => {
+            let definition = table
+                .get(provider)
+                .ok_or_else(|| AuthError::UnsupportedProvider(provider.to_string()))?;
+            resolve_credentials_for_definition(provider, definition, store, get_env)
+        }
+    }
+}
+
+fn resolve_credentials_for_definition<F>(
+    provider: &ProviderId,
+    definition: &ProviderDefinition,
+    store: &AuthStore,
+    mut get_env: F,
+) -> Result<ResolvedAuth, AuthError>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    match provider.as_str() {
+        LEGACY_OPENAI_PROVIDER => {
             if let Some(AuthRecord::OAuth {
                 access,
                 refresh,
@@ -539,7 +566,7 @@ where
                     .to_string(),
             ))
         }
-        ProviderKind::OpenRouter => {
+        OPENROUTER_PROVIDER => {
             if let Some(key) = usable_secret(get_env(OPENROUTER_API_KEY_ENV)) {
                 return Ok(ResolvedAuth::OpenRouterApiKey { key });
             }
@@ -554,20 +581,16 @@ where
                 )),
             }
         }
-        ProviderKind::Cloudflare => {
-            if let Some(token) = usable_secret(get_env(CLOUDFLARE_API_TOKEN_ENV)) {
-                return Ok(ResolvedAuth::CloudflareToken { token });
+        _ => {
+            let variable = definition
+                .credential()
+                .ok_or_else(|| AuthError::UnsupportedProvider(provider.to_string()))?;
+            if let Some(token) = usable_secret(get_env(variable)) {
+                return Ok(ResolvedAuth::ConfiguredToken { token });
             }
-
-            match store.get(CLOUDFLARE_PROVIDER) {
-                Some(AuthRecord::ApiKey { key }) => Ok(ResolvedAuth::CloudflareToken {
-                    token: key.clone(),
-                }),
-                _ => Err(AuthError::MissingCredentials(
-                    "Cloudflare credentials not found; run 'miso auth cloudflare' or set CLOUDFLARE_API_TOKEN"
-                        .to_string(),
-                )),
-            }
+            Err(AuthError::MissingCredentials(format!(
+                "{provider} credentials not found; set {variable}"
+            )))
         }
     }
 }
@@ -592,15 +615,6 @@ pub fn store_openrouter_api_key<P: AsRef<Path>>(path: P, key: String) -> Result<
     )
 }
 
-pub fn store_cloudflare_api_token<P: AsRef<Path>>(path: P, token: String) -> Result<(), AuthError> {
-    store_api_key(
-        path.as_ref(),
-        CLOUDFLARE_PROVIDER,
-        "Cloudflare API token",
-        token,
-    )
-}
-
 fn store_api_key(path: &Path, provider: &str, what: &str, key: String) -> Result<(), AuthError> {
     let key = usable_secret(Some(key))
         .ok_or_else(|| AuthError::MissingCredentials(format!("{what} must not be empty")))?;
@@ -609,21 +623,28 @@ fn store_api_key(path: &Path, provider: &str, what: &str, key: String) -> Result
     store.write_to(path)
 }
 
-/// Removes every AuthRecord for `kind`, failing when there is none. `claude-agent` has none:
+/// Removes every AuthRecord for `provider`, failing when there is none. `claude-agent` has none:
 /// Claude Code keeps its own login, so the store is not read. OpenAI
 /// also drops the legacy `openai` record, which would otherwise be migrated
 /// back into `openai_oauth` on the next load.
-pub fn remove_auth_records<P: AsRef<Path>>(path: P, kind: ProviderKind) -> Result<(), AuthError> {
+pub fn remove_auth_records<P: AsRef<Path>>(
+    path: P,
+    provider: &ProviderId,
+) -> Result<(), AuthError> {
     let path = path.as_ref();
-    let keys: &[&str] = match kind {
-        ProviderKind::OpenAi => &[OPENAI_OAUTH_PROVIDER, LEGACY_OPENAI_PROVIDER],
-        ProviderKind::OpenRouter => &[OPENROUTER_PROVIDER],
-        ProviderKind::ClaudeAgent => {
+    let keys: &[&str] = match ProviderKind::resolve(provider, &ProviderTable::built_in()) {
+        Some(ProviderKind::ClaudeAgent) => {
             return Err(AuthError::MissingCredentials(
                 "Miso keeps no Claude login; run `claude auth logout`".to_string(),
             ));
         }
-        ProviderKind::Cloudflare => &[CLOUDFLARE_PROVIDER],
+        Some(ProviderKind::Http(_)) if provider.as_str() == LEGACY_OPENAI_PROVIDER => {
+            &[OPENAI_OAUTH_PROVIDER, LEGACY_OPENAI_PROVIDER]
+        }
+        Some(ProviderKind::Http(_)) if provider.as_str() == OPENROUTER_PROVIDER => {
+            &[OPENROUTER_PROVIDER]
+        }
+        _ => return Err(AuthError::UnsupportedProvider(provider.to_string())),
     };
     let mut store = load_auth_store(path)?;
     let mut removed = false;
@@ -632,7 +653,7 @@ pub fn remove_auth_records<P: AsRef<Path>>(path: P, kind: ProviderKind) -> Resul
     }
     if !removed {
         return Err(AuthError::MissingCredentials(format!(
-            "no saved credential for {kind}"
+            "no saved credential for {provider}"
         )));
     }
     store.write_to(path)

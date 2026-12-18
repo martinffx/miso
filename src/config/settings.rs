@@ -2,8 +2,8 @@
 //! environment overrides) and the Env Locks that record which overrides are in force.
 
 use super::{
-    AgentsConfig, DirectoryTrust, ModelId, Projects, ProviderKind, SandboxMode, ToolLimits,
-    TrustKey, default_log_level, default_mode, effective_log_filter, resolve_model,
+    AgentsConfig, DirectoryTrust, ModelId, Projects, ProviderId, SandboxMode, ToolLimits, TrustKey,
+    default_log_level, default_mode, effective_log_filter, resolve_model,
 };
 use crate::agent::types::Effort;
 use crate::identity::Same;
@@ -202,10 +202,25 @@ impl SavedDefaults {
     /// `Config` validation still rejects what the effective config cannot use.
     pub(super) fn from_file(table: &toml::Table) -> Self {
         let text = |key: &str| table.get(key).and_then(toml::Value::as_str);
-        let provider = text("provider").and_then(|raw| ProviderKind::parse(raw).ok());
+        let provider = text("provider").and_then(|raw| ProviderId::from_spelling(raw).ok());
+        let configured = table.get("providers").and_then(toml::Value::as_table);
         let model = text("model")
-            .and_then(|model| resolve_model(provider, ProviderKind::default(), model).ok())
-            .unwrap_or_else(|| super::default_model_for(provider));
+            .and_then(|model| {
+                resolve_model(
+                    provider.clone(),
+                    super::default_provider(),
+                    model,
+                    |provider| {
+                        matches!(
+                            provider.as_str(),
+                            crate::config::LEGACY_OPENAI_PROVIDER
+                                | crate::config::OPENROUTER_PROVIDER
+                        ) || configured.is_some_and(|table| table.contains_key(provider.as_str()))
+                    },
+                )
+                .ok()
+            })
+            .unwrap_or_else(|| super::default_model_for(provider.as_ref()));
         let max_concurrent = table
             .get("agents")
             .and_then(|agents| agents.get("max_concurrent"))
