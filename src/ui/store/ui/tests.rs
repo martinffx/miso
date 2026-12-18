@@ -158,6 +158,21 @@ fn inspecting_replaces_and_a_new_session_forgets_it() {
 }
 
 #[test]
+fn the_agent_list_asks_for_the_keys_and_gives_them_back_and_a_new_session_drops_the_ask() {
+    let mut store = UiStore::default();
+    assert!(!store.select(list_focus));
+
+    store.dispatch(UiAction::FocusList);
+    assert!(store.select(list_focus));
+    store.dispatch(UiAction::BlurList);
+    assert!(!store.select(list_focus));
+
+    store.dispatch(UiAction::FocusList);
+    store.dispatch(UiAction::ForgetChildren);
+    assert!(!store.select(list_focus));
+}
+
+#[test]
 fn config_counts_an_opening_from_closed_and_a_reopen_while_open_only_refreshes() {
     let mut store = UiStore::default();
     assert_eq!(store.select(config_opening), (0, None));

@@ -56,7 +56,7 @@ The pure function that lays out the Components for the Screen and draws them: it
 _Avoid_: Layout manager, root component.
 
 **Screen**:
-What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. The Composer has the keys over the root layout and over a Viewed Agent's inspector alike. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), then the Config Prompt when it is open, then the Trust Prompt.
+What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. The Composer has the keys over the root layout and over a Viewed Agent's inspector alike, unless the Agent List has asked for them (List Focus). A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), then the Config Prompt when it is open, then the Trust Prompt.
 _Avoid_: Page, mode.
 
 **Viewed Agent**:
@@ -67,8 +67,12 @@ _Avoid_: Active Session, resumed child.
 The rows under the Mode Line: an Agent Row for `main`, then one for each running Subagent and for the Viewed Agent once it has finished. With no Subagent rows nothing is drawn, `main` included. Its columns are the name, the latest activity, then the elapsed time and output tokens of the agent's Current Run, right-aligned; the activity is cut first.
 _Avoid_: Agent Block, task list.
 
+**List Focus**:
+The Agent List having the keys, separate from which agent is viewed. Down from an empty Composer with nothing newer to recall asks for it; it exists only while the list shows, so a list that is hidden never has the keys, whatever was asked, and one that hides gives them back to the Composer. A prompt or a Modal outranks it and takes the keys while it is shown. The `❯` cursor stands on the Viewed Agent's row, and the Mode Line reads `↑/↓ to select`. Up and Down switch the Viewed Agent; Enter, or any other key, moves to the Composer of the Viewed Agent, and a typed character stays in its draft; Esc returns to main.
+_Avoid_: Agent List mode, list selection, focus handoff.
+
 **Agent Row**:
-One line of the Agent List: `●` when the agent is the Viewed Agent, else `○`, then the name in the agent's identity color and the columns. A finished Subagent's row says how it ended in place of its activity.
+One line of the Agent List: `●` when the agent is the Viewed Agent (`❯` while the list has the keys), else `○`, then the name in the agent's identity color and the columns. A finished Subagent's row says how it ended in place of its activity.
 _Avoid_: Agent Block, Foreground Agent, task list.
 
 **Current Run**:
@@ -194,7 +198,7 @@ The one-line footer under the Composer that shows the active model's own name (i
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:
-The row below the Status Bar, above any Agent Rows. It shows the active Mode by id with the hint naming the key bound to cycling the Mode (Shift+Tab by default), for example `⏵⏵ plan mode (shift+tab to cycle)`, the hint being omitted when that action is unbound, a `yolo` badge while Yolo Mode is on and an `auto` badge while Auto Approval is on, or the Exit Confirmation prompt while that window is open. While a Shell Draft is open it reads `! shell command (esc to exit)` in the accent colour instead of the Mode. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
+The row below the Status Bar, above any Agent Rows. It shows the active Mode by id with the hint naming the key bound to cycling the Mode (Shift+Tab by default), for example `⏵⏵ plan mode (shift+tab to cycle)`, the hint being omitted when that action is unbound, a `yolo` badge while Yolo Mode is on and an `auto` badge while Auto Approval is on, or the Exit Confirmation prompt while that window is open. While a Shell Draft is open it reads `! shell command (esc to exit)` in the accent colour instead of the Mode, and while the Agent List has the keys it reads `↑/↓ to select`. A picker never covers it. In a very short terminal it gives way first, so the Composer keeps its text row.
 _Avoid_: Status Bar, mode label.
 
 **Git Snapshot**:
@@ -286,7 +290,7 @@ _Avoid_: Persistent settings screen, Agent control.
 - Once the Agent has disconnected nothing can answer a submission, so `/quit` exits locally. While it is connected, `/quit` exits the UI as soon as the Agent acknowledges it; the parent process then shuts the Agent down.
 
 - The Agent List sits under the Mode Line, after a blank row: `main` first, then one Agent Row per running Subagent; rows that do not fit collapse into "+N more" and keep the Viewed Agent's row shown. Identity colors remain consistent across rows, picker, Viewed Agent and scrollback.
-- Plain Down from an empty unlocked Composer views the first child in the Agent List. Plain Up and Down from a child's empty Composer then step between the children, and Up from the first child returns to the root. Composer History is root-only. `/agents` reaches finished children.
+- Plain Down from an empty unlocked Composer, with nothing newer to recall, gives the Agent List the keys, with the cursor on the Viewed Agent. While it has them, Up and Down switch the Viewed Agent along the list (Up from the first Subagent views main; Up in main and Down on the last row stay), and Enter, typing or Esc give the keys back as under List Focus. In main, Up from the Composer still recalls Composer History, which is root-only. `/agents` reaches finished children.
 - The Composer is shown while viewing a child, drawn as the root's is, with the placeholder `Message @name…` and the child's label in its top border in the child's identity color. A message goes to the Viewed Agent, the draft is the child's own and is kept per agent, and a refused message keeps its text and shows the reason. A prompt or a Modal replaces it as it does over the root.
 - Esc in a child's view, with no Shell Draft open and no prompt shown, returns to the root with its own draft. Ctrl-C stops the Viewed Agent only, and never arms the Exit Confirmation there; a first Esc or Ctrl-C only closes an open Shell Draft.
 - A Viewed Agent that is a child opens at its latest output and follows it. PgUp holds the view; PgDn to the bottom, or sending it a message, follows again. Switching to another child follows too.

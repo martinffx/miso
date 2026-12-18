@@ -181,14 +181,25 @@ fn viewed(composer: &Composer) -> Option<uuid::Uuid> {
     composer.ui.borrow().select(crate::ui::store::ui::inspected)
 }
 
+/// Who has the keys by the Screen the Composer's stores make.
+fn keys(composer: &Composer) -> crate::ui::store::screen::Keys {
+    let agent = composer.agent.borrow();
+    composer
+        .ui
+        .borrow()
+        .select(|ui| crate::ui::store::screen::current(&agent, ui).keys)
+}
+
 #[test]
-fn only_plain_down_on_an_empty_draft_views_the_first_agent_row() {
-    let (mut composer, [first, _], _fixture) = composer_with_children();
+fn only_plain_down_on_an_empty_draft_gives_the_keys_to_the_agent_list() {
+    use crate::ui::store::screen::Keys;
+    let (mut composer, ..) = composer_with_children();
 
     assert_eq!(composer.on(&ctrl_key(Key::Char('n'))), None);
-    assert_eq!(viewed(&composer), None);
+    assert_eq!(keys(&composer), Keys::Composer);
     assert_eq!(composer.on(&key(Key::Down)), None);
-    assert_eq!(viewed(&composer), Some(first));
+    assert_eq!(keys(&composer), Keys::AgentList);
+    assert_eq!(viewed(&composer), None, "the view stays where it is");
     assert_eq!(composer.ui.borrow().select(picker_open), None);
 }
 
@@ -203,15 +214,17 @@ fn down_with_a_recalled_entry_still_steps_history() {
 
     assert_eq!(draft(&composer), "");
     assert_eq!(viewed(&composer), None);
+    assert_eq!(keys(&composer), crate::ui::store::screen::Keys::Composer);
 }
 
 #[test]
-fn down_on_an_empty_draft_without_children_does_nothing_and_opens_no_picker() {
+fn down_on_an_empty_draft_without_children_gives_the_list_no_keys_and_opens_no_picker() {
     let mut composer = Composer::detached();
 
     assert_eq!(composer.on(&key(Key::Down)), None);
 
     assert_eq!(viewed(&composer), None);
+    assert_eq!(keys(&composer), crate::ui::store::screen::Keys::Composer);
     assert_eq!(composer.ui.borrow().select(picker_open), None);
 }
 

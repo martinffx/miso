@@ -1,4 +1,5 @@
-//! The Mode Line Component: the active mode, or the Exit Confirmation prompt while it is armed.
+//! The Mode Line Component: the active mode, or the Exit Confirmation prompt while it is armed, or
+//! how to select while the Agent List has the keys.
 
 use crate::identity::same_by_eq;
 use crate::ui::component::Memo;
@@ -6,6 +7,7 @@ use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{auto_approval, mode, yolo};
 use crate::ui::store::composer::DraftKind;
+use crate::ui::store::screen::{Keys, current};
 use crate::ui::store::ui::{exit_armed, key_hints, theme};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
@@ -23,9 +25,11 @@ use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 
-/// What the Mode Line shows: the shell hint while a Shell Draft is open, otherwise the Mode.
+/// What the Mode Line shows: the selection hint while the Agent List has the keys, the shell hint
+/// while a Shell Draft is open, otherwise the Mode.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ModeLineView {
+    Select(UiTheme),
     Shell(UiTheme),
     Mode(ModeLineProps),
 }
@@ -35,6 +39,7 @@ same_by_eq!(ModeLineView);
 impl ModeLineView {
     fn line(&self) -> Line<'static> {
         match self {
+            Self::Select(theme) => Line::from(Span::styled("  ↑/↓ to select", theme.accent_bold)),
             Self::Shell(theme) => Line::from(Span::styled(
                 "  ! shell command (esc to exit)",
                 theme.accent_bold,
@@ -44,7 +49,8 @@ impl ModeLineView {
     }
 }
 
-/// Selector: what the Mode Line shows. While a Shell Draft is open it is the shell hint. Otherwise
+/// Selector: what the Mode Line shows. While the Agent List has the keys it is the selection hint,
+/// and while a Shell Draft is open the shell hint. Otherwise
 /// the mode is the Session's once published (a blank mode changes nothing), the startup mode
 /// before that, and the Exit Confirmation is armed while `now` is inside its window and the draft
 /// is the one it was armed on.
@@ -56,10 +62,13 @@ pub(crate) fn mode_line_props(
     now: Instant,
     theme: &UiTheme,
 ) -> ModeLineView {
+    let agent = agent.borrow();
+    if ui.borrow().select(|ui| current(&agent, ui).keys) == Keys::AgentList {
+        return ModeLineView::Select(theme.clone());
+    }
     if composer.borrow().draft_kind() == DraftKind::Shell {
         return ModeLineView::Shell(theme.clone());
     }
-    let agent = agent.borrow();
     ModeLineView::Mode(ModeLineProps {
         mode: mode(&agent, startup_mode),
         exit_armed: {

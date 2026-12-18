@@ -35,6 +35,7 @@ use tuirealm::listener::EventListenerCfg;
 use tuirealm::props::Attribute;
 
 mod agent_events;
+mod agent_list_focus;
 mod agent_rows;
 mod approval_queue;
 mod builtin_commands;

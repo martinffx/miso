@@ -258,6 +258,18 @@ impl Viewer {
         self.inspector.on(&key(code));
     }
 
+    /// What Enter does once a message to the viewed child is sent: follow the latest output.
+    fn follow(&mut self) {
+        self.inspector.state.update(InspectorMsg::End);
+    }
+
+    /// Pages up until the first row shows.
+    fn scroll_to_top(&mut self) {
+        for _ in 0..10 {
+            self.key(Key::PageUp);
+        }
+    }
+
     /// Steps the view along the Agent List, as the Composer's Up and Down do.
     fn step(&mut self, down: bool) {
         step_view(&self.agent, &self.ui, down);
@@ -299,7 +311,7 @@ fn shows(body: &[String], text: &str) -> bool {
 fn end_then_page_up_moves_a_page_even_in_one_wake() {
     let mut viewer = on_a_long_transcript();
     viewer.body(20);
-    viewer.key(Key::End);
+    viewer.follow();
     let at_end = viewer.body(20);
     assert!(shows(&at_end, "transcript line 30"), "{at_end:?}");
 
@@ -310,14 +322,14 @@ fn end_then_page_up_moves_a_page_even_in_one_wake() {
     assert_eq!(up_page[10..], at_end[..at_end.len() - 10]);
 
     // End and PageUp handled before the next draw: still one page from the end.
-    viewer.key(Key::Home);
+    viewer.scroll_to_top();
     viewer.body(20);
-    viewer.key(Key::End);
+    viewer.follow();
     viewer.key(Key::PageUp);
     assert_eq!(viewer.body(20), up_page);
 
     // Past the bottom and back in one wake: still one page.
-    viewer.key(Key::End);
+    viewer.follow();
     viewer.body(20);
     viewer.key(Key::PageDown);
     viewer.key(Key::PageDown);
@@ -328,7 +340,7 @@ fn end_then_page_up_moves_a_page_even_in_one_wake() {
 #[test]
 fn end_before_the_first_draw_lands_at_the_bottom() {
     let mut viewer = on_a_long_transcript();
-    viewer.key(Key::End);
+    viewer.follow();
     assert!(shows(&viewer.body(12), "transcript line 30"));
 }
 
@@ -339,7 +351,7 @@ fn end_after_a_row_key_in_one_batch_reaches_the_next_rows_bottom() {
     viewer.body(12);
 
     viewer.step(true);
-    viewer.key(Key::End);
+    viewer.follow();
 
     let body = viewer.body(12);
     assert!(shows(&body, "other line 60"), "{body:?}");
@@ -364,7 +376,7 @@ fn a_resize_keeps_a_held_views_position_and_a_following_view_at_the_end() {
     assert!(shows(&viewer.body(12), "transcript line 30"));
 
     // A following view stays at the end through a resize.
-    viewer.key(Key::End);
+    viewer.follow();
     assert!(shows(&viewer.body(8), "transcript line 30"));
     assert!(shows(&viewer.body(20), "transcript line 30"));
 }
@@ -416,7 +428,7 @@ fn a_page_down_to_the_bottom_or_end_follows_again() {
     let child = viewer.list("transcript", 30);
     viewer.open(child.id());
     viewer.body(12);
-    viewer.key(Key::Home);
+    viewer.scroll_to_top();
     assert!(shows(&viewer.body(12), "transcript line 1"));
 
     for _ in 0..3 {
@@ -429,9 +441,9 @@ fn a_page_down_to_the_bottom_or_end_follows_again() {
         "reaching the bottom follows"
     );
 
-    viewer.key(Key::Home);
+    viewer.scroll_to_top();
     viewer.body(12);
-    viewer.key(Key::End);
+    viewer.follow();
     viewer.grow(child);
     assert!(shows(&viewer.body(12), "later line 1"), "End follows");
 }
@@ -470,7 +482,7 @@ fn a_prompt_longer_than_the_screen_opens_on_the_newest_line() {
     let body = viewer.body(12);
     assert!(shows(&body, "prompt line 40"), "{body:?}");
     assert!(!shows(&body, "prompt line 1 "), "{body:?}");
-    viewer.key(Key::Home);
+    viewer.scroll_to_top();
     let top = viewer.body(12);
     assert!(
         shows(&top, "prompt line 1"),

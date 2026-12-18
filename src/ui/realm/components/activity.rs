@@ -78,7 +78,7 @@ fn viewed_activity_props(
     let own = memo.of(session);
     let notice = ui.borrow().select(|state| state.turn.notice.clone());
     ActivityProps::new(
-        notice.map_or(own.summary, TurnSummary::Error),
+        notice.unwrap_or(own.summary),
         false,
         agent_gone(state),
         own.materializing,

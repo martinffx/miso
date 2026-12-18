@@ -1,7 +1,7 @@
 use crate::command::registry::{SlashCommandId, commands};
 use crate::input_limits::{INPUT_LIMIT_ERROR, input_fits};
 use crate::keymap::{Chord, EditCommand, KeyAction, Keymap, PickerKind as OpenerKind, Resolution};
-use crate::ui::realm::components::inspector::{ViewedAgent, step_view};
+use crate::ui::realm::components::inspector::{ViewedAgent, agent_list_key};
 use crate::ui::realm::components::picker::picker_key;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
@@ -340,9 +340,9 @@ impl Composer {
     }
 
     /// Recalls Composer History, which only main has, but only while the Composer is free: no
-    /// submission awaits, and no approval or question owns the keys. Up or Down with nothing to
-    /// recall on an empty draft steps the view along the Agent List, when `steps_list`.
-    fn recall(&mut self, direction: Direction, steps_list: bool) {
+    /// submission awaits, and no approval or question owns the keys. Down with nothing newer to
+    /// recall on an empty draft gives the keys to the Agent List, when `enters_list`.
+    fn recall(&mut self, direction: Direction, enters_list: bool) {
         if !composer_free(self.agent.borrow().state()) {
             return;
         }
@@ -355,14 +355,14 @@ impl Composer {
         };
         drop(history);
         self.resync();
-        if !recalled && steps_list && self.store.borrow().draft().is_empty() {
-            step_view(&self.agent, &self.ui, down);
+        if !recalled && enters_list && down && self.store.borrow().draft().is_empty() {
+            self.ui.borrow_mut().dispatch(UiAction::FocusList);
         }
     }
 
-    /// The cursor move for a key that moves the cursor up or down, and whether it may step the
+    /// The cursor move for a key that moves the cursor up or down, and whether it may enter the
     /// Agent List: only plain Up and Down may, not Ctrl+P and Ctrl+N. The history step, or the
-    /// list step, is taken when the move leaves the cursor where it was.
+    /// list, is taken when the move leaves the cursor where it was.
     fn history_step(&self, key: &KeyEvent) -> Option<(Direction, bool)> {
         // Only a chord bound directly recalls history; a modified arrow that falls back moves
         // the cursor but does not.
@@ -552,6 +552,9 @@ impl Component for Composer {
 impl AppComponent<UiMsg, NoUserEvent> for Composer {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         self.resync();
+        if agent_list_key(&self.agent, &self.ui, ev) {
+            return None;
+        }
         let modal = self.ui.borrow().select(modal_picker_open);
         if self.locked() {
             if let Some(key) = ev.as_keyboard() {
@@ -602,11 +605,11 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             self.clear_pending();
             return None;
         }
-        if !continuing && let Some((direction, steps_list)) = self.history_step(key) {
+        if !continuing && let Some((direction, enters_list)) = self.history_step(key) {
             // The cursor steps through the draft's rows first; at an edge it stays and history
             // is recalled.
             match self.editor.edit(&EditAction::Move(direction)) {
-                CmdResult::NoChange => self.recall(direction, steps_list),
+                CmdResult::NoChange => self.recall(direction, enters_list),
                 moved => self.edited(moved),
             }
             return None;

@@ -8,6 +8,7 @@
 use super::slash::PickerItem;
 use crate::agent::types::SessionKind;
 use crate::ui::store::agent::{AgentState, ChildView, child, children_in_launch_order};
+use crate::ui::store::screen::listed;
 use crate::ui::theme::UiTheme;
 use crate::ui::views::agent_header::{OutcomeKind, status};
 use crate::ui::views::{InspectorProps, Verbosity};
@@ -39,7 +40,7 @@ pub(crate) struct InspectorState {
 pub(crate) enum InspectorMsg {
     PageUp,
     PageDown,
-    Home,
+    /// Follow the latest output again.
     End,
 }
 
@@ -47,10 +48,9 @@ impl InspectorState {
     const PAGE: usize = 10;
 
     /// Moves the scroll by `msg`, against the extent of the last draw once there is one. A page
-    /// up or Home holds the view; End, or a page down that reaches the bottom, follows again.
+    /// up holds the view; End, or a page down that reaches the bottom, follows again.
     pub(crate) fn update(&mut self, msg: InspectorMsg) {
         self.scroll = match (msg, self.scroll) {
-            (InspectorMsg::Home, _) => Scroll::Held(0),
             (InspectorMsg::End, _) => Scroll::Following,
             // Before the first draw of a view there is no bottom to page up from.
             (InspectorMsg::PageUp, Scroll::Following) if self.drawn.is_none() => Scroll::Following,
@@ -100,7 +100,7 @@ impl InspectorState {
 pub(crate) fn agent_rows(agent: &AgentState, viewed: Option<Uuid>) -> Vec<Uuid> {
     children_in_launch_order(agent)
         .into_iter()
-        .filter(|view| view.outcome().is_none() || viewed == Some(view.session().id()))
+        .filter(|view| listed(view, viewed))
         .map(|view| view.session().id())
         .collect()
 }

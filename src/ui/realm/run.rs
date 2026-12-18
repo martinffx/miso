@@ -29,11 +29,11 @@ use crate::ui::realm::herdr_status::{self, ProgramStatus};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, RealmApp, UiMsg};
 use crate::ui::store::agent::waits_on_user;
-use crate::ui::store::screen::{Base, Keys, Screen};
+use crate::ui::store::screen::{AgentList, Base, Keys, Screen};
 use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn, write_notice};
 #[cfg(test)]
 use crate::ui::store::turn::{TurnSummary, write_turn};
-use crate::ui::store::ui::{ActiveTheme, UiAction, quit, terminal_size};
+use crate::ui::store::ui::{ActiveTheme, UiAction, list_focus, quit, terminal_size};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 #[cfg(test)]
 use crate::ui::views::ActivityProps;
@@ -362,15 +362,21 @@ impl<T: MisoTerminal> Runtime<T> {
     /// do not have it already. The one place the keyboard moves. `reassert` gives it again even
     /// then. It also has the Composer show the draft of the Viewed Agent the Screen names, so
     /// that every event and frame leaves the Composer, the Mode Line and the pickers on one draft.
+    /// The Agent List's keys go to the Composer, which gives them to the list.
     fn focus_keys(&mut self, reassert: bool) {
         let reassert = steps::shown_prompt(&self.agent, &self.ui) || reassert;
         let screen = self.screen();
+        // A list that is hidden gives up the keys it asked for, so it does not take them back
+        // when it shows again.
+        if screen.agent_list == AgentList::Hidden && self.ui.borrow().select(list_focus) {
+            self.ui.borrow_mut().dispatch(UiAction::BlurList);
+        }
         self.composer_store.borrow_mut().view(screen.viewed());
         let target = match screen.keys {
             Keys::Prompt(kind) => app::prompt_id(kind),
             Keys::Picker => Id::Picker,
             Keys::Permissions => Id::Permissions,
-            Keys::Composer => Id::Composer,
+            Keys::Composer | Keys::AgentList => Id::Composer,
         };
         if reassert || self.app.focus() != Some(&target) {
             let _ = self.app.active(&target);

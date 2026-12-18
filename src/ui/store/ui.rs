@@ -126,6 +126,9 @@ pub(crate) struct UiState {
     pub theme: ActiveTheme,
     /// The child the inspector is showing, if it is open.
     pub inspected: Option<Uuid>,
+    /// The Agent List has asked for the keys. The Screen gives it them only while the list shows
+    /// and nothing with priority has them.
+    pub list_focus: bool,
     /// The Config Prompt is open and lists these providers.
     pub config: Option<Vec<ProviderStatus>>,
     /// How many times the Config Prompt was opened from closed: the prompt resets its drafts
@@ -168,6 +171,7 @@ impl Default for UiState {
             turn: TurnState::default(),
             theme: ActiveTheme::default(),
             inspected: None,
+            list_focus: false,
             config: None,
             config_opens: 0,
             permissions_open: false,
@@ -218,6 +222,10 @@ pub(crate) enum UiAction {
     ClearPending,
     /// The inspector shows this child, or is closed.
     Inspect(Option<Uuid>),
+    /// Down from an empty Composer: the Agent List asks for the keys.
+    FocusList,
+    /// The Agent List gives the keys back to the Composer.
+    BlurList,
     /// A new Session has no child to inspect.
     ForgetChildren,
     /// `/config`: the Config Prompt opens listing these providers, or refreshes them if open.
@@ -381,8 +389,17 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             ..state
         },
         UiAction::Inspect(inspected) => UiState { inspected, ..state },
+        UiAction::FocusList => UiState {
+            list_focus: true,
+            ..state
+        },
+        UiAction::BlurList => UiState {
+            list_focus: false,
+            ..state
+        },
         UiAction::ForgetChildren => UiState {
             inspected: None,
+            list_focus: false,
             ..state
         },
     }
@@ -447,6 +464,11 @@ pub(crate) fn exit_armed(state: &UiState, now: Instant, draft: &Arc<str>) -> boo
 /// Selector: the child the inspector is showing, if it is open.
 pub(crate) fn inspected(state: &UiState) -> Option<Uuid> {
     state.inspected
+}
+
+/// Selector: whether the Agent List has asked for the keys.
+pub(crate) fn list_focus(state: &UiState) -> bool {
+    state.list_focus
 }
 
 /// Selector: how many times the Config Prompt was opened, and the providers it lists while open.

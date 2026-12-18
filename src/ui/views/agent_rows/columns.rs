@@ -35,10 +35,28 @@ impl Activity {
     }
 }
 
+/// What marks a row: the Viewed Agent `●`, the others `○`, and `❯` on the Viewed Agent's row while
+/// the Agent List has the keys.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mark {
+    Other,
+    Viewed,
+    Cursor,
+}
+
+impl Mark {
+    fn glyph(self) -> &'static str {
+        match self {
+            Self::Other => "○ ",
+            Self::Viewed => "● ",
+            Self::Cursor => "❯ ",
+        }
+    }
+}
+
 /// What one row says, before it is fitted to a width.
 pub(super) struct Entry {
-    /// Whether this agent is the Viewed Agent: `●`, else `○`.
-    pub viewed: bool,
+    pub mark: Mark,
     pub marker_style: Style,
     pub name: String,
     pub name_style: Style,
@@ -121,7 +139,7 @@ pub(super) fn fit(entries: &[Entry], width: usize, theme: &UiTheme) -> Vec<Line<
     entries
         .iter()
         .map(|entry| {
-            let marker = truncate_to_display_width(if entry.viewed { "● " } else { "○ " }, width);
+            let marker = truncate_to_display_width(entry.mark.glyph(), width);
             // A stopped row too narrow for a name beside its outcome keeps the outcome alone.
             if let Activity::Ended(outcome) = entry.activity
                 && width < MARKER_WIDTH + 1 + GAP + width_of(outcome)
@@ -176,7 +194,7 @@ mod tests {
 
     fn entry(name: &str, activity: &str, progress: Option<(u64, u64)>) -> Entry {
         Entry {
-            viewed: false,
+            mark: Mark::Other,
             marker_style: Style::default(),
             name: name.to_string(),
             name_style: Style::default(),

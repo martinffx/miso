@@ -28,7 +28,8 @@ use uuid::Uuid;
 /// which it resolves there and sets to follow the latest output when the inspector opens (the
 /// Agents picker asks the UI Store for it) or the viewed child changes. It never has the keys:
 /// the Composer does, and the Application hands it the keys that scroll the transcript, PgUp and
-/// PgDn, and Enter, which follows the output once a message to the viewed child is sent.
+/// PgDn, and Enter, which follows the output once a message to the viewed child is sent. Home and
+/// End are the Composer's, so they never reach it.
 pub(crate) struct AgentInspector {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
@@ -104,6 +105,41 @@ pub(crate) fn step_view(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, down: 
     ui.borrow_mut().dispatch(UiAction::Inspect(next));
 }
 
+/// A key or paste while the Agent List has the keys, handled before the Composer sees it. Up and
+/// Down switch the Viewed Agent along the list, Enter gives the keys to the Composer of the agent
+/// in view and Esc also returns to main; each is consumed, and `true` is returned. Any other key
+/// or paste gives the keys to the Composer and returns `false`, so the Composer takes it as its
+/// own: a typed character is kept. An event that is no input, and every event while the list
+/// does not have the keys, changes nothing.
+pub(crate) fn agent_list_key(
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    ev: &Event<NoUserEvent>,
+) -> bool {
+    if ui.borrow().select(|ui| current(&agent.borrow(), ui).keys) != Keys::AgentList {
+        return false;
+    }
+    let code = match ev {
+        Event::Keyboard(key) if key.modifiers.is_empty() => Some(key.code),
+        Event::Keyboard(_) | Event::Paste(_) => None,
+        _ => return false,
+    };
+    match code {
+        Some(Key::Up) => step_view(agent, ui, false),
+        Some(Key::Down) => step_view(agent, ui, true),
+        Some(Key::Esc) => {
+            ui.borrow_mut().dispatch(UiAction::Inspect(None));
+            ui.borrow_mut().dispatch(UiAction::BlurList);
+        }
+        Some(Key::Enter) => ui.borrow_mut().dispatch(UiAction::BlurList),
+        _ => {
+            ui.borrow_mut().dispatch(UiAction::BlurList);
+            return false;
+        }
+    }
+    true
+}
+
 /// What the Composer shows of the Viewed Subagent: who a message goes to.
 pub(crate) struct ViewedAgent {
     name: String,
@@ -161,8 +197,6 @@ fn scroll_msg(key: Key) -> Option<InspectorMsg> {
     match key {
         Key::PageUp => Some(InspectorMsg::PageUp),
         Key::PageDown => Some(InspectorMsg::PageDown),
-        Key::Home => Some(InspectorMsg::Home),
-        Key::End => Some(InspectorMsg::End),
         _ => None,
     }
 }
