@@ -1,4 +1,4 @@
-.PHONY: help test lint fmt run build build-dev storybook
+.PHONY: help test lint fmt run build build-dev install storybook
 
 # Blaze runs test, run and build-dev locally when it is installed and works. CI, release builds,
 # and targets Blaze has no equivalent for (lint, fmt) stay on Cargo.
@@ -30,6 +30,9 @@ run: ## Start Miso (extra words or ARGS="..." are passed to miso)
 
 build: ## Build Miso for production
 	cargo build --release --locked
+
+install: ## Install miso from this checkout into ~/.cargo/bin
+	cargo install --path . --locked
 
 build-dev: ## Build Miso for local development
 	$(if $(BLAZE),$(BLAZE) build,cargo build --locked)
