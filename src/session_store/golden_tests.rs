@@ -456,6 +456,68 @@ fn root_session_with_model_round_trips() {
     );
 }
 
+/// A v4 session whose completed reasoning item carries a legacy `openai` spelling in its provider
+/// tag, loaded with `openai/gpt-6.2-sol` active, reads the tag as `openai` and replays it.
+fn v4_session_with_legacy_reasoning_tag(tag: &str) -> Session {
+    let mut value: serde_json::Value = serde_json::from_str(ROOT_SESSION_WITH_MODEL).unwrap();
+    value["format"] = serde_json::json!("miso-session-v4");
+    value.as_object_mut().unwrap().remove("origin");
+    value["session"]["kind"]["Root"]["model"] = serde_json::json!("openai/gpt-6.2-sol");
+    value["session"]["turns"][1]["Assistant"]["items"][0]["Reasoning"]["provider"] =
+        serde_json::json!(tag);
+    let record: StoredSession = serde_json::from_value(value).unwrap();
+    let mut session = record.session;
+    crate::agent::types::apply_settings(
+        &mut session,
+        crate::agent::types::CallSettings::with_model("openai/gpt-6.2-sol".parse().unwrap()),
+    );
+    session
+}
+
+fn assert_legacy_reasoning_tag_loads_as_openai_and_replays(tag: &str) {
+    let session = v4_session_with_legacy_reasoning_tag(tag);
+    let summary = session
+        .turns()
+        .iter()
+        .find_map(|turn| turn.as_assistant())
+        .and_then(|assistant| {
+            assistant.items().iter().find_map(|item| match &**item {
+                Item::Reasoning(reasoning) => Some(reasoning.clone()),
+                Item::Response(_) | Item::Tool(_) => None,
+            })
+        })
+        .expect("a reasoning item");
+    assert_eq!(
+        summary.provider_profile().map(|provider| provider.as_str()),
+        Some("openai"),
+        "a legacy provider spelling in a v4 reason tag reads as openai"
+    );
+    let summaries: Vec<String> = crate::agent::projection::prompt_turns_for_pending_call(&session)
+        .into_iter()
+        .filter_map(|turn| match turn {
+            crate::agent::projection::PromptTurn::Reasoning { summaries, .. } => {
+                Some(summaries.concat())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        summaries,
+        ["Considering the comparator"],
+        "the completed reasoning item is part of the next prompt"
+    );
+}
+
+#[test]
+fn v4_reasoning_tagged_openai_api_key_reads_as_openai_and_replays() {
+    assert_legacy_reasoning_tag_loads_as_openai_and_replays("openai_api_key");
+}
+
+#[test]
+fn v4_reasoning_tagged_openai_oauth_reads_as_openai_and_replays() {
+    assert_legacy_reasoning_tag_loads_as_openai_and_replays("openai_oauth");
+}
+
 #[test]
 fn a_log_with_a_reasoning_tag_naming_an_unknown_provider_loads() {
     let mut record: serde_json::Value = serde_json::from_str(ROOT_SESSION_WITH_MODEL).unwrap();

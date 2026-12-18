@@ -184,6 +184,45 @@ fn reasoning_between_text_and_call_is_dropped_and_text_joins_the_call() {
 }
 
 #[test]
+fn the_next_chat_request_carries_no_reasoning() {
+    let projection = PromptProjection::new(
+        SystemContext::from_prompt_body(""),
+        vec![
+            PromptTurn::User {
+                content: "first".into(),
+            },
+            PromptTurn::Reasoning {
+                provider_id: Some("rs_1".into()),
+                summaries: vec!["weighing the options".into()],
+                content: vec!["hidden reasoning".into()],
+                encrypted_content: Some("encrypted-blob".into()),
+            },
+            PromptTurn::Assistant {
+                content: "first answer".into(),
+            },
+            PromptTurn::User {
+                content: "second".into(),
+            },
+        ],
+    );
+    assert!(
+        projection
+            .turns()
+            .iter()
+            .any(|turn| matches!(turn, PromptTurn::Reasoning { .. })),
+        "the projection holds a reasoning turn"
+    );
+
+    let body = body_of(projection);
+    let serialized = body.to_string();
+    assert!(!serialized.contains("reasoning"), "{serialized}");
+    assert!(!serialized.contains("weighing the options"), "{serialized}");
+    assert!(!serialized.contains("hidden reasoning"), "{serialized}");
+    assert!(!serialized.contains("encrypted-blob"), "{serialized}");
+    assert_eq!(messages(&body).len(), 4);
+}
+
+#[test]
 fn text_is_absorbed_only_by_the_call_that_follows_it() {
     let body = body(
         "",

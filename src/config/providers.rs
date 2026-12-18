@@ -5,6 +5,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use http::HeaderName;
+use http::header::{ACCEPT, CONTENT_TYPE};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
@@ -82,7 +83,7 @@ impl<'de> Deserialize<'de> for ProviderId {
         D: Deserializer<'de>,
     {
         let raw = String::deserialize(deserializer)?;
-        Self::new(&raw).map_err(serde::de::Error::custom)
+        Self::from_spelling(&raw).map_err(serde::de::Error::custom)
     }
 }
 
@@ -286,6 +287,11 @@ fn parse_entry(
         }
         let header = HeaderName::from_bytes(header.as_bytes())
             .map_err(|err| format!("{key}.credential_header: {err}"))?;
+        if header == ACCEPT || header == CONTENT_TYPE {
+            return Err(format!(
+                "{key}.credential_header: Miso sets this header itself and it cannot carry the credential"
+            ));
+        }
         definition = definition.with_credential_header(CredentialHeader::Named(header));
     }
     Ok((provider, definition))
