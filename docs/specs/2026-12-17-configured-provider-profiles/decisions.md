@@ -162,3 +162,17 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
   `models_for_provider`, which tests in those files called. The plan's lists named the test files
   for neither.
 - **Source:** Loop batch 2 gate
+
+## Batch 2 gate: the review fixes reach fourteen more files
+
+- **Answer:** The fix that reads the models.dev cache once (`fae2b364`) also changed
+  `src/agent/agent_loop/config_saves.rs`, `src/agent/agent_loop/harness.rs`,
+  `src/agent/agent_loop/tests/auto_approval.rs`, `src/agent/config_owner.rs`, `src/config/tests.rs`,
+  `src/config/tests/config_state.rs`, `src/config/tests/sandbox.rs`, `src/config/tests/startup.rs`,
+  `src/config/tests/trust.rs`, `src/daemon/host.rs`, `src/daemon/process.rs`,
+  `src/daemon/test_support.rs` and `src/daemon/host/tests.rs`. Each change passes the model names
+  from the daemon's start to config loading and saving. The fix for the redirect rule (`84f2b6c6`)
+  also changed `src/provider/openai/tests.rs`, for a constructor's new argument.
+- **Why:** Config loading and saving take the model names as an argument, so every caller changes
+  with the signature. The daemon's config owner orders saves, so it is where the names are kept.
+- **Source:** Loop batch 2 gate
