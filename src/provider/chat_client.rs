@@ -21,7 +21,7 @@ use std::pin::Pin;
 use uuid::Uuid;
 
 pub(crate) use events::ChatStreamDecoder;
-pub(crate) use request::build_request;
+pub(crate) use request::{CHAT_OWNED_BODY_FIELDS, build_request};
 
 /// The response field a Chat Completions provider carries reasoning text in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
