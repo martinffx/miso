@@ -232,7 +232,9 @@ fn imported_results_never_become_active_continuations_or_interruption_targets() 
     assert!(!parent.is_in_flight());
     assert!(!parent.last_turn_interrupted());
     assert!(!apply_certain_decider(&mut parent, |s| s.resume_assistant_continuation()));
-    apply_certain_decider(&mut parent, |s| s.interrupt_assistant_turn());
+    apply_certain_decider(&mut parent, |s| {
+        s.interrupt_assistant_turn(Default::default())
+    });
     assert!(!apply_certain_decider(&mut parent, |s| {
         s.recover_open_tool_response_turns()
     }));
@@ -266,7 +268,9 @@ fn imported_result_does_not_hide_or_interrupt_local_work() {
     assert!(parent.has_assistant_continuation_ready());
     assert!(apply_certain_decider(&mut parent, |s| s.resume_assistant_continuation()));
     apply_response_text(&mut parent, " response").unwrap();
-    apply_certain_decider(&mut parent, |s| s.interrupt_assistant_turn());
+    apply_certain_decider(&mut parent, |s| {
+        s.interrupt_assistant_turn(Default::default())
+    });
     let Turn::Assistant(local) = &*parent.turns[0] else {
         panic!()
     };

@@ -19,7 +19,7 @@ use crate::agent::materialization::{MaterializationCoordinator, MaterializationO
 use crate::agent::protocol::{AgentError, SubmissionId};
 use crate::agent::types::event::{LiveDelta, SessionDraft};
 use crate::agent::types::{
-    ItemId, LiveChange, Session, ToolItemStatus, ToolKind, TurnId, UserTurnStatus,
+    InterruptCause, ItemId, LiveChange, Session, ToolItemStatus, ToolKind, TurnId, UserTurnStatus,
 };
 use crate::tool::context::ToolProgress;
 use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry};
@@ -92,13 +92,13 @@ fn recover_startup_gap_user_turn(draft: &mut SessionDraft) -> Result<(), AgentEr
 }
 
 /// Ends the turn a stopped stream left behind: recovers a submitting User Turn that no assistant
-/// turn has taken up (returning true), otherwise interrupts the assistant turn.
-fn recover_or_interrupt(live: &mut LiveSession) -> Result<bool, AgentError> {
+/// turn has taken up (returning true), otherwise interrupts the assistant turn for `cause`.
+fn recover_or_interrupt(live: &mut LiveSession, cause: InterruptCause) -> Result<bool, AgentError> {
     if live.session().has_submitting_user_turn() && !live.session().has_active_assistant_turn() {
         live.change(recover_startup_gap_user_turn)?;
         Ok(true)
     } else {
-        live.change(assistant_turns::interrupt);
+        live.change(|draft| assistant_turns::interrupt(draft, cause));
         Ok(false)
     }
 }
@@ -181,6 +181,8 @@ pub(super) struct Work {
     /// meanwhile reads this back into the start latch, because a Recorded turn alone does not
     /// open it. A stop clears it: the user stopped the work.
     shell_answer_due: bool,
+    /// Why a settle that ends the turn records it: `Steering` unless a stop or failure is draining.
+    interrupting: InterruptCause,
 }
 
 impl Work {
@@ -194,6 +196,7 @@ impl Work {
             user_shells: UserShells::default(),
             start_latch: has_user_turn_provider_start(session),
             shell_answer_due: false,
+            interrupting: InterruptCause::Steering,
         }
     }
 
@@ -307,8 +310,13 @@ impl Work {
             AfterEvent::AfterInterrupt => self.after_interrupt(live.session()),
             AfterEvent::OpenIf(allow) => self.open_if(allow),
             AfterEvent::DrainThenFail(error) => {
-                self.drain_provider_tools(live).await?;
-                live.change(assistant_turns::interrupt);
+                self.interrupting = InterruptCause::ProviderFailure;
+                let drained = self.drain_provider_tools(live).await;
+                self.interrupting = InterruptCause::Steering;
+                drained?;
+                live.change(|draft| {
+                    assistant_turns::interrupt(draft, InterruptCause::ProviderFailure)
+                });
                 self.after_interrupt(live.session());
                 if let Some(error) = error {
                     send_error(live, AgentError::Provider(error));
@@ -321,7 +329,8 @@ impl Work {
     /// Opens the start latch if settling the turn lets it continue, or a queued User Turn
     /// interrupts it.
     pub(super) fn after_tool_response(&mut self, live: &mut LiveSession) {
-        self.open_if(live.change(settle_turn).opens_latch());
+        let cause = self.interrupting;
+        self.open_if(live.change(|draft| settle_turn(draft, cause)).opens_latch());
     }
 
     /// A scheduler result settled calls the Session may still hold open (a call awaiting a tool
@@ -340,6 +349,7 @@ impl Work {
     /// A decision or an answer settled a call: the response is settled once no tool item is
     /// open, so run the deferred interrupt, or else continue the turn (see `settle_turn`).
     pub(super) fn after_decision(&mut self, live: &mut LiveSession, call: &mut ProviderCall) {
+        let cause = self.interrupting;
         live.change(|draft| {
             if draft.session().has_open_tool_item() {
                 return;
@@ -347,7 +357,7 @@ impl Work {
             if call.take_interrupt() {
                 self.interrupt(draft);
             } else {
-                self.open_if(settle_turn(draft).opens_latch());
+                self.open_if(settle_turn(draft, cause).opens_latch());
             }
         });
     }
@@ -360,8 +370,9 @@ impl Work {
         }
     }
 
+    /// Runs the interrupt a response that overflowed its tool call limit deferred.
     fn interrupt(&mut self, draft: &mut SessionDraft) {
-        assistant_turns::interrupt(draft);
+        assistant_turns::interrupt(draft, InterruptCause::ProviderFailure);
         self.after_interrupt(draft.session());
     }
 
@@ -488,14 +499,15 @@ impl Work {
                             }
                         }
                         draft.apply_decider(|s| s.settle_provider_tool(item_id, result))?;
-                        let allow = settle_turn(&mut draft).opens_latch();
+                        let allow = settle_turn(&mut draft, self.interrupting).opens_latch();
                         draft.live_mut().prune_tool_progress(item_id);
                         live.commit_or_report(draft);
                         allow
                     } else {
+                        let cause = self.interrupting;
                         live.change(|draft| {
                             draft.apply_decider(|s| s.settle_provider_tool(item_id, result))?;
-                            let allow = settle_turn(draft).opens_latch();
+                            let allow = settle_turn(draft, cause).opens_latch();
                             draft.live_mut().prune_tool_progress(item_id);
                             Ok::<_, AgentError>(allow)
                         })?
@@ -639,21 +651,26 @@ impl Work {
     ) -> Result<(), AgentError> {
         live.change(|draft| draft.apply_certain_decider(Session::revert_child_results));
         self.shell_answer_due = false;
+        // Shutdown is a crash to the Daemon; every other stop is the user's.
+        let cause = match at {
+            StopPoint::Shutdown => InterruptCause::Restart,
+            StopPoint::Cancel(_) | StopPoint::NewSession(_) => InterruptCause::UserStop,
+        };
         match at {
             StopPoint::Cancel(CallStage::Starting {
                 continuation_start: false,
             }) => {
                 // Nothing was sent: the messages go back to the Composer, not to the next call.
                 restore_unsent_user_turns(live, &mut self.materialization)?;
-                self.drain(live).await?;
+                self.drain_for(live, cause).await?;
                 self.close();
             }
             StopPoint::Cancel(CallStage::Starting {
                 continuation_start: true,
             }) => {
                 restore_cancelled_materialization(live, &mut self.materialization)?;
-                self.drain(live).await?;
-                live.change(assistant_turns::interrupt);
+                self.drain_for(live, cause).await?;
+                live.change(|draft| assistant_turns::interrupt(draft, cause));
                 self.after_interrupt(live.session());
             }
             StopPoint::Cancel(CallStage::Idle) => {
@@ -663,8 +680,8 @@ impl Work {
                     || had_materialization
                     || self.user_shells.is_running()
                 {
-                    self.drain(live).await?;
-                    live.change(assistant_turns::interrupt);
+                    self.drain_for(live, cause).await?;
+                    live.change(|draft| assistant_turns::interrupt(draft, cause));
                     self.after_interrupt(live.session());
                 }
             }
@@ -674,36 +691,48 @@ impl Work {
                 {
                     // No event arrived, so no Assistant Turn took the messages up.
                     restore_unsent_user_turns(live, &mut self.materialization)?;
-                    self.drain(live).await?;
+                    self.drain_for(live, cause).await?;
                     self.close();
                 } else {
                     restore_cancelled_materialization(live, &mut self.materialization)?;
-                    self.drain(live).await?;
-                    live.change(assistant_turns::interrupt);
+                    self.drain_for(live, cause).await?;
+                    live.change(|draft| assistant_turns::interrupt(draft, cause));
                     self.after_interrupt(live.session());
                 }
             }
             StopPoint::Shutdown => {
-                self.drain(live).await?;
-                recover_or_interrupt(live)?;
+                self.drain_for(live, cause).await?;
+                recover_or_interrupt(live, cause)?;
             }
             StopPoint::NewSession(stage) => {
-                self.drain(live).await?;
+                self.drain_for(live, cause).await?;
                 match stage {
                     CallStage::Starting {
                         continuation_start: false,
                     } => live.change(recover_startup_gap_user_turn)?,
                     CallStage::Streaming => {
-                        recover_or_interrupt(live)?;
+                        recover_or_interrupt(live, cause)?;
                     }
                     CallStage::Starting { .. } | CallStage::Idle => {
-                        live.change(assistant_turns::interrupt)
+                        live.change(|draft| assistant_turns::interrupt(draft, cause))
                     }
                 }
                 self.close();
             }
         }
         Ok(())
+    }
+
+    /// `drain`, with a turn the drained calls end recorded as interrupted for `cause`.
+    async fn drain_for(
+        &mut self,
+        live: &mut LiveSession,
+        cause: InterruptCause,
+    ) -> Result<(), AgentError> {
+        self.interrupting = cause;
+        let drained = self.drain(live).await;
+        self.interrupting = InterruptCause::Steering;
+        drained
     }
 
     /// Cancels everything and settles every event the scheduler still delivers. Runs to the end

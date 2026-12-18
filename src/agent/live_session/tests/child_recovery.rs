@@ -190,7 +190,7 @@ async fn child_log_keeps_terminal_response_and_discards_uncommitted_streaming_te
             .is_empty()
     );
     runtime.change(|draft| {
-        draft.apply_certain_decider(|s| s.interrupt_assistant_turn());
+        draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
         draft
             .apply_decider(|s| {
                 s.settle_delegation(RunOutcome::Failed {

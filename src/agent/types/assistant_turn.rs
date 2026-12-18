@@ -21,8 +21,35 @@ use crate::config::ProviderKind;
 pub(crate) enum AssistantTurnStatus {
     Streaming,
     AwaitingToolResponse,
-    Finalized { ended_at: DateTime<Utc> },
-    Interrupted { ended_at: DateTime<Utc> },
+    Finalized {
+        ended_at: DateTime<Utc>,
+    },
+    Interrupted {
+        ended_at: DateTime<Utc>,
+        /// Absent in a Session Log written before causes were recorded, and for a user stop.
+        #[serde(default, skip_serializing_if = "InterruptCause::is_user_stop")]
+        cause: InterruptCause,
+    },
+}
+
+impl InterruptCause {
+    fn is_user_stop(&self) -> bool {
+        *self == Self::UserStop
+    }
+}
+
+/// Why an Assistant Turn ended Interrupted. Only a provider failure leaves no note of cut-off work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) enum InterruptCause {
+    /// The user cancelled, or left the Session with `/clear`.
+    #[default]
+    UserStop,
+    /// Queued steering ended the turn at a tool boundary; no work was stopped.
+    Steering,
+    /// The provider call failed after acceptance, or a response overflowed its tool call limit.
+    ProviderFailure,
+    /// The Daemon stopped or restarted with the turn open (every stop is treated as a crash).
+    Restart,
 }
 
 impl AssistantTurnStatus {
@@ -39,7 +66,7 @@ impl AssistantTurnStatus {
 
     pub(super) fn ended_at(&self) -> Option<DateTime<Utc>> {
         match self {
-            Self::Finalized { ended_at } | Self::Interrupted { ended_at } => Some(*ended_at),
+            Self::Finalized { ended_at } | Self::Interrupted { ended_at, .. } => Some(*ended_at),
             Self::Streaming | Self::AwaitingToolResponse => None,
         }
     }
@@ -198,6 +225,14 @@ impl AssistantTurn {
 
     pub fn ended_at(&self) -> Option<DateTime<Utc>> {
         self.status.ended_at()
+    }
+
+    /// Why the turn was interrupted; `None` unless it was.
+    pub(crate) fn interrupt_cause(&self) -> Option<InterruptCause> {
+        match self.status {
+            AssistantTurnStatus::Interrupted { cause, .. } => Some(cause),
+            _ => None,
+        }
     }
 
     pub fn response_text(&self) -> String {
@@ -415,7 +450,10 @@ impl TurnStatus {
             TurnStatus::Streaming => AssistantTurnStatus::Streaming,
             TurnStatus::AwaitingToolResponse => AssistantTurnStatus::AwaitingToolResponse,
             TurnStatus::Finalized => AssistantTurnStatus::Finalized { ended_at },
-            TurnStatus::Interrupted => AssistantTurnStatus::Interrupted { ended_at },
+            TurnStatus::Interrupted => AssistantTurnStatus::Interrupted {
+                ended_at,
+                cause: InterruptCause::default(),
+            },
         }
     }
 }

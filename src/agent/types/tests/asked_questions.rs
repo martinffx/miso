@@ -70,7 +70,9 @@ fn answering_settles_the_question_and_interrupting_withdraws_it() {
 
     let (mut withdrawn, id) = session_asking(QUESTION_INPUT);
     assert!(apply_certain_decider(&mut withdrawn, |s| s.await_tool_response()));
-    apply_certain_decider(&mut withdrawn, |s| s.interrupt_assistant_turn());
+    apply_certain_decider(&mut withdrawn, |s| {
+        s.interrupt_assistant_turn(Default::default())
+    });
     assert_eq!(
         withdrawn.tool_item_status(id),
         Some(ToolItemStatus::Interrupted)
@@ -131,6 +133,8 @@ fn every_asked_question_is_listed_whatever_else_waits_and_a_withdrawn_one_is_not
         .collect();
     assert_eq!(listed, vec![question, second]);
 
-    apply_certain_decider(&mut session, |s| s.interrupt_assistant_turn());
+    apply_certain_decider(&mut session, |s| {
+        s.interrupt_assistant_turn(Default::default())
+    });
     assert!(session.asked_questions().is_empty());
 }

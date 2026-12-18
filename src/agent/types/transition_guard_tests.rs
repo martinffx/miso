@@ -54,7 +54,9 @@ fn second_active_assistant_turn_is_refused() {
 
     assert_eq!(session.turns().len(), 1);
     assert_session_valid(&session);
-    apply_certain_decider(&mut session, |s| s.interrupt_assistant_turn());
+    apply_certain_decider(&mut session, |s| {
+        s.interrupt_assistant_turn(Default::default())
+    });
     apply_start_assistant_turn(&mut session).unwrap();
     assert_session_valid(&session);
 }
@@ -88,7 +90,9 @@ fn interrupting_a_turn_settles_its_open_tool_items() {
     .unwrap();
     apply_certain_decider(&mut session, |s| s.await_tool_response());
 
-    apply_certain_decider(&mut session, |s| s.interrupt_assistant_turn());
+    apply_certain_decider(&mut session, |s| {
+        s.interrupt_assistant_turn(Default::default())
+    });
 
     assert_eq!(
         session.tool_item_status(tool),
@@ -166,7 +170,9 @@ fn end_times_are_clamped_to_the_turn_start() {
         .as_assistant_mut()
         .unwrap()
         .set_started_at_for_test(future);
-    apply_certain_decider(&mut session, |s| s.interrupt_assistant_turn());
+    apply_certain_decider(&mut session, |s| {
+        s.interrupt_assistant_turn(Default::default())
+    });
     assert_eq!(
         session.turns[2].as_assistant().unwrap().ended_at(),
         Some(future)

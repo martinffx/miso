@@ -127,7 +127,12 @@ fn deciders_with_nothing_to_leave_emit_no_events() {
     let session = Session::default();
     assert!(session.await_tool_response().events.is_empty());
     assert!(session.resume_assistant_continuation().events.is_empty());
-    assert!(session.interrupt_assistant_turn().events.is_empty());
+    assert!(
+        session
+            .interrupt_assistant_turn(Default::default())
+            .events
+            .is_empty()
+    );
     assert!(matches!(
         session.finalize_assistant_turn(),
         Err(AssistantTurnUpdateError::NoStreamingAssistantTurn)
@@ -141,7 +146,11 @@ fn interrupt_logs_the_partial_non_tool_items_with_after() {
     apply_response_text(&mut live, "so far").unwrap();
     let ids: Vec<ItemId> = items(&live).iter().map(item_id).collect();
 
-    let ((), interrupted, events) = decide(&live, |s| Ok(s.interrupt_assistant_turn()));
+    let ((), interrupted, events) =
+        decide(
+            &live,
+            |s| Ok(s.interrupt_assistant_turn(Default::default())),
+        );
 
     let pairs: Vec<(Option<ItemId>, ItemId)> = upserted_items(&events)
         .iter()
@@ -163,7 +172,11 @@ fn interrupt_logs_the_partial_tail_and_the_tool_it_cancels_with_after() {
     apply_response_text(&mut live, "tail").unwrap();
     let ids: Vec<ItemId> = items(&live).iter().map(item_id).collect();
 
-    let ((), interrupted, events) = decide(&live, |s| Ok(s.interrupt_assistant_turn()));
+    let ((), interrupted, events) =
+        decide(
+            &live,
+            |s| Ok(s.interrupt_assistant_turn(Default::default())),
+        );
 
     assert!(matches!(
         &events[0],

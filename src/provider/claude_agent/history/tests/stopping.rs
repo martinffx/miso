@@ -1,4 +1,4 @@
-//! Replies that were cut off: by a cancel, an error or a crash.
+//! Replies that were cut off: by a cancel, an error or a crash. A provider error is not a stop.
 
 use super::matching::{child_of, project};
 use super::*;
@@ -276,7 +276,11 @@ async fn a_process_matches_after_a_stopped_reply() {
         ask_to_run(&mut chat, "toolu_3").await;
         chat.cancel_waiting().await;
         let text = chat.exchange("never mind", "ok").await.rebuilt();
-        assert_eq!(tagged(&text, "stopped_reply").len(), 2);
+        assert_eq!(
+            tagged(&text, "stopped_reply").len(),
+            2,
+            "{queued_before} {text}"
+        );
     }
 }
 
@@ -294,12 +298,15 @@ async fn an_errored_turn_then_try_again() {
     }));
     chat.idle().await;
 
-    let text = chat.exchange("try again", "done").await.rebuilt();
+    // The user stopped nothing, so the turn leaves no stopped reply and the process still matches.
+    assert_eq!(chat.exchange("try again", "done").await.sent(), "try again");
 
+    chat.seen = None;
+    let text = chat.exchange("and again", "done").await.rebuilt();
     let (history, new) = split(&text);
-    assert_eq!(new, "try again");
-    assert_eq!(tagged(history, "user"), ["do the long thing"]);
-    assert_eq!(tagged(history, "stopped_reply"), [json!({"calls": []})]);
+    assert_eq!(new, "and again");
+    assert_eq!(tagged(history, "user"), ["do the long thing", "try again"]);
+    assert!(tagged(history, "stopped_reply").is_empty(), "{history}");
 }
 
 #[tokio::test]

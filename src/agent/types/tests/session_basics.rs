@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::types::InterruptCause;
 use crate::agent::types::apply_decider;
 
 #[test]
@@ -158,8 +159,17 @@ fn assistant_turn_status_round_trips_every_variant_and_needs_ended_at_when_termi
         AssistantTurnStatus::Streaming,
         AssistantTurnStatus::AwaitingToolResponse,
         AssistantTurnStatus::Finalized { ended_at },
-        AssistantTurnStatus::Interrupted { ended_at },
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        [
+            InterruptCause::UserStop,
+            InterruptCause::Steering,
+            InterruptCause::ProviderFailure,
+            InterruptCause::Restart,
+        ]
+        .map(|cause| AssistantTurnStatus::Interrupted { ended_at, cause }),
+    ) {
         let encoded = serde_json::to_value(status).unwrap();
         assert_eq!(
             serde_json::from_value::<AssistantTurnStatus>(encoded).unwrap(),
@@ -169,6 +179,15 @@ fn assistant_turn_status_round_trips_every_variant_and_needs_ended_at_when_termi
     assert_eq!(
         serde_json::to_value(AssistantTurnStatus::Streaming).unwrap(),
         serde_json::json!("Streaming")
+    );
+    // A line written before causes were recorded reads as a user stop.
+    let old = serde_json::json!({"Interrupted": {"ended_at": ended_at}});
+    assert_eq!(
+        serde_json::from_value::<AssistantTurnStatus>(old).unwrap(),
+        AssistantTurnStatus::Interrupted {
+            ended_at,
+            cause: InterruptCause::UserStop
+        }
     );
     // A terminal status without its `ended_at` is not a value of the type.
     for raw in [

@@ -7,8 +7,8 @@ use super::decider::Decided;
 use super::event::{SessionEvent, SessionField};
 use super::user_turn::user_header;
 use super::{
-    Accumulation, AssistantTurn, AssistantTurnStatus, RestoredUserTurn, Session, ToolItemStatus,
-    UserTurnStatus, end_time_after,
+    Accumulation, AssistantTurn, AssistantTurnStatus, InterruptCause, RestoredUserTurn, Session,
+    ToolItemStatus, UserTurnStatus, end_time_after,
 };
 use crate::tool::ToolResult;
 
@@ -162,6 +162,7 @@ impl Session {
             after.settle_open_items();
             after.status = AssistantTurnStatus::Interrupted {
                 ended_at: end_time_after(after.started_at),
+                cause: InterruptCause::Restart,
             };
             events.extend(leaving(self, turn, after, ()).events);
         }

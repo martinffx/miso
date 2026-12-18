@@ -5,7 +5,7 @@ use super::{
 };
 use crate::agent::live_session::LiveSession;
 use crate::agent::types::event::SessionDraft;
-use crate::agent::types::{CallCost, CallUsage, ContextFill};
+use crate::agent::types::{CallCost, CallUsage, ContextFill, InterruptCause};
 use crate::agent::types::{ItemId, Session};
 use crate::config::{ModelId, ToolLimits};
 use crate::model_catalog::{ModelCatalog, ModelInfo};
@@ -466,12 +466,17 @@ fn apply_event(
                     interrupt_after_tools_settle = true;
                     AfterEvent::Close
                 } else {
-                    live.change(assistant_turns::interrupt);
+                    live.change(|draft| {
+                        assistant_turns::interrupt(draft, InterruptCause::ProviderFailure)
+                    });
                     AfterEvent::AfterInterrupt
                 }
             } else if live.session().has_open_tool_item() || had_tool_calls {
                 let _ = live.change(assistant_turns::await_tools);
-                AfterEvent::OpenIf(live.change(settle_turn).opens_latch())
+                AfterEvent::OpenIf(
+                    live.change(|draft| settle_turn(draft, InterruptCause::Steering))
+                        .opens_latch(),
+                )
             } else {
                 live.change(assistant_turns::finalize)?;
                 AfterEvent::AfterInterrupt

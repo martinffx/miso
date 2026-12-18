@@ -265,7 +265,7 @@ async fn a_prompt_sent_while_one_runs_is_queued_and_both_are_answered() {
     });
     open.conn.feed(queued);
     let interrupted = open.script.commit(None, |draft| {
-        draft.apply_certain_decider(Session::interrupt_assistant_turn);
+        draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
     });
     open.conn.feed(interrupted);
     open.take_up();

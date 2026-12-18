@@ -565,7 +565,7 @@ async fn a_call_that_is_interrupted_withdraws_the_request() {
     open.wait(vec![("a", shell_approval("cargo build", &[], None))]);
     let asked = asked_about_one(&mut open).await;
     open.commit(|draft| {
-        draft.apply_certain_decider(Session::interrupt_assistant_turn);
+        draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
     });
     asked.withdrawn().await;
 }

@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::decider::Decided;
 use super::event::{LiveDelta, SessionEvent, item_id};
 use super::{
-    AssistantTurn, AssistantTurnStatus, AssistantTurnUpdateError, Item, ItemId,
+    AssistantTurn, AssistantTurnStatus, AssistantTurnUpdateError, InterruptCause, Item, ItemId,
     ReasoningItemStatus, Session, TurnHeader, end_time_after,
 };
 
@@ -187,7 +187,7 @@ impl Session {
 
     /// Interrupts the open assistant turn, settling every open tool and reasoning item so a
     /// terminal turn never holds one. Nothing changes when no turn is open.
-    pub(crate) fn interrupt_assistant_turn(&self) -> Decided<()> {
+    pub(crate) fn interrupt_assistant_turn(&self, cause: InterruptCause) -> Decided<()> {
         let Some(turn) = self.open_assistant_turn() else {
             return Decided::new((), Vec::new());
         };
@@ -195,6 +195,7 @@ impl Session {
         after.settle_open_items();
         after.status = AssistantTurnStatus::Interrupted {
             ended_at: end_time_after(after.started_at),
+            cause,
         };
         leaving(self, turn, after, ())
     }

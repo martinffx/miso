@@ -29,7 +29,9 @@ fn interrupt_completes_an_empty_running_reasoning() {
         ReasoningItemStatus::Running
     );
 
-    apply_certain_decider(&mut session, |s| s.interrupt_assistant_turn());
+    apply_certain_decider(&mut session, |s| {
+        s.interrupt_assistant_turn(Default::default())
+    });
 
     let reasoning = reasoning_items(&session);
     assert_eq!(reasoning[0].status, ReasoningItemStatus::Completed);
@@ -42,7 +44,9 @@ fn interrupt_completes_a_non_empty_running_reasoning() {
     apply_start_assistant_turn(&mut session).unwrap();
     apply_reasoning_summary(&mut session, None, "pondering").unwrap();
 
-    apply_certain_decider(&mut session, |s| s.interrupt_assistant_turn());
+    apply_certain_decider(&mut session, |s| {
+        s.interrupt_assistant_turn(Default::default())
+    });
 
     let reasoning = reasoning_items(&session);
     assert_eq!(reasoning[0].text(), "pondering");
@@ -86,7 +90,9 @@ fn settling_keeps_an_already_settled_item_pointer_equal() {
     apply_reasoning_summary(&mut session, None, "pondering").unwrap();
     let before = only_assistant(&session).items()[0].clone();
 
-    apply_certain_decider(&mut session, |s| s.interrupt_assistant_turn());
+    apply_certain_decider(&mut session, |s| {
+        s.interrupt_assistant_turn(Default::default())
+    });
 
     assert!(Arc::ptr_eq(&before, &only_assistant(&session).items()[0]));
 }

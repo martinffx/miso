@@ -533,7 +533,7 @@ mod tests {
         type End = fn(&mut SessionDraft);
         let finalize: End = |d| d.apply_decider(|s| s.finalize_assistant_turn()).unwrap();
         let interrupt: End = |d| {
-            d.apply_decider(|s| Ok::<_, ()>(s.interrupt_assistant_turn()))
+            d.apply_decider(|s| Ok::<_, ()>(s.interrupt_assistant_turn(Default::default())))
                 .unwrap()
         };
 

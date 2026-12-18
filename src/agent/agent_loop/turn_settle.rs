@@ -1,6 +1,6 @@
 use crate::agent::protocol::AgentError;
-use crate::agent::types::Session;
 use crate::agent::types::event::SessionDraft;
+use crate::agent::types::{InterruptCause, Session};
 
 /// What the loop does once the calls of a response have all settled.
 #[derive(Debug, PartialEq, Eq)]
@@ -24,13 +24,14 @@ impl Settled {
 /// Turn (Ready or Recorded) interrupts the turn once no call is open, otherwise the turn continues
 /// when its continuation is ready. Every settle path (a scheduler result, a decision, an answer, the end
 /// of a response) goes through here.
-pub(super) fn settle_turn(draft: &mut SessionDraft) -> Settled {
+/// The turn ends for `cause`: steering, unless a stop or failure is draining the calls.
+pub(super) fn settle_turn(draft: &mut SessionDraft, cause: InterruptCause) -> Settled {
     let session = draft.session();
     if session.has_open_tool_item() {
         return Settled::Waiting;
     }
     if session.has_ready_user_turn() || session.has_recorded_user_turn() {
-        super::assistant_turns::interrupt(draft);
+        super::assistant_turns::interrupt(draft, cause);
         Settled::Interrupted
     } else if session.has_assistant_continuation_ready() {
         Settled::Continue
