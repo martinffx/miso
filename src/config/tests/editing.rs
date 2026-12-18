@@ -220,6 +220,34 @@ fn config_file_save_round_trips_a_configured_model_id_with_comments() {
 }
 
 #[test]
+fn config_file_save_with_model_names_resolves_a_configured_profiles_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(
+        &path,
+        "# my gateway\nprovider = \"cf\"\n\n# gateway details\n[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"dev\"]\n",
+    )
+    .unwrap();
+    let model_names = ModelNames::new(std::collections::BTreeMap::from([(
+        "dev".to_string(),
+        vec!["zeta".to_string(), "alpha".to_string()],
+    )]));
+
+    let saved = edit::save(&path, &Setting::Mode("plan".into()), &model_names).unwrap();
+
+    assert_eq!(saved.model.to_string(), "cf/alpha");
+    let contents = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        contents.contains("# my gateway\nprovider = \"cf\""),
+        "{contents}"
+    );
+    assert!(
+        contents.contains("# gateway details\n[providers.cf]"),
+        "{contents}"
+    );
+}
+
+#[test]
 fn config_file_save_returns_parse_error_and_leaves_file_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
