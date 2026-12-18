@@ -2,8 +2,10 @@
 //!
 //! A call ends at `message_stop` when the message called Miso's tools (Claude Code serves them inside
 //! the crate and carries on in a new message, which is the next call) and otherwise at the turn
-//! `result`. Nothing is emitted after the end. A mapper serves one call, so the provider makes a
-//! fresh one for each call on the same process.
+//! `result`. A `result` that does not answer the text the call sent is of an older turn that Claude
+//! Code carried on with by itself, so the call goes on to the result of its own. Nothing is emitted
+//! after the end. A mapper serves one call, so the provider makes a fresh one for each call on the
+//! same process.
 
 use super::MCP_SERVER;
 use crate::provider::types::{
@@ -49,6 +51,8 @@ pub struct EventMapper {
     error_kind: Option<String>,
     /// Why the latest message stopped.
     stop: StopReason,
+    /// The uuid of the last user text this call wrote, if it wrote any.
+    sent: Option<String>,
 }
 
 impl Default for EventMapper {
@@ -57,11 +61,20 @@ impl Default for EventMapper {
             phase: Phase::default(),
             error_kind: None,
             stop: StopReason::EndTurn,
+            sent: None,
         }
     }
 }
 
 impl EventMapper {
+    /// A call that wrote the user message `uuid`: its turn ends at the `result` that answers it.
+    pub fn answering(uuid: Option<String>) -> Self {
+        Self {
+            sent: uuid,
+            ..Self::default()
+        }
+    }
+
     pub fn is_finished(&self) -> bool {
         matches!(self.phase, Phase::Finished)
     }
@@ -133,6 +146,17 @@ impl EventMapper {
     }
 
     fn on_result(&mut self, result: &TurnResult) -> Vec<ProviderEvent> {
+        // Not for the text this call sent: Claude Code carried on a turn of its own, and the reply to
+        // the text is still to come. An error ends the call whatever it names.
+        if !result.is_error
+            && self
+                .sent
+                .as_deref()
+                .is_some_and(|uuid| !result.answers(uuid))
+        {
+            self.phase = Phase::Closed;
+            return Vec::new();
+        }
         if result.is_error {
             let error = result_error(self.error_kind.as_deref(), result);
             return self.finish(ProviderEvent::Error(error));

@@ -182,6 +182,49 @@ fn turn_results_report_api_failures() {
     assert!(!ok.expect("a result").is_error);
 }
 
+fn results(file: &str) -> Vec<TurnResult> {
+    recorded(file)
+        .into_iter()
+        .filter_map(|m| match m {
+            Message::Result(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_result_lists_the_user_messages_it_answers() {
+    let [one] = results("text-thinking.jsonl").try_into().unwrap();
+    let uuids = one.user_message_uuids.as_deref().expect("listed");
+    assert_eq!(uuids, ["00000000-0000-4000-8000-000000000001"]);
+    assert!(one.answers(&uuids[0]));
+    assert!(!one.answers("00000000-0000-4000-8000-000000000024"));
+    // Text sent while tools waited is answered by the same result.
+    let [steered] = results("steering.jsonl").try_into().unwrap();
+    assert_eq!(steered.user_message_uuids.as_ref().map(Vec::len), Some(2));
+    assert!(steered.answers("00000000-0000-4000-8000-000000000024"));
+}
+
+#[test]
+fn a_result_that_lists_no_user_messages_answers_any() {
+    for line in [
+        r#"{"type":"result","is_error":false}"#,
+        r#"{"type":"result","is_error":false,"user_message_uuids":null}"#,
+    ] {
+        let Message::Result(result) = Message::parse(line).unwrap() else {
+            panic!()
+        };
+        assert_eq!(result.user_message_uuids, None, "{line}");
+        assert!(result.answers("U1"), "{line}");
+    }
+    // Listing none is a statement: it answers no text.
+    let line = r#"{"type":"result","is_error":false,"user_message_uuids":[]}"#;
+    let Message::Result(result) = Message::parse(line).unwrap() else {
+        panic!()
+    };
+    assert!(!result.answers("U1"));
+}
+
 #[test]
 fn a_failed_turn_without_a_result_text_reports_its_errors() {
     let text = |line: &str| match Message::parse(line).unwrap() {

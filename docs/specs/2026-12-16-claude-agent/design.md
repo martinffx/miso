@@ -132,7 +132,7 @@ OpenAI and OpenRouter read only `session_id`. `end_session` does nothing by defa
 | thinking start, delta, stop | `ReasoningStarted`, `ReasoningSummaryDelta`, `ReasoningDone` (no encrypted content) |
 | tool use start, JSON delta, block stop | `ToolCallStarted`, `ToolCallArgumentsDelta`, `ToolCallArgumentsDone`, with the `mcp__miso__` prefix removed; a tool use without the prefix gives nothing |
 | message usage | `Usage`; `input` includes cache reads and writes, `cached` is cache reads, `billed` is `None` |
-| message stop after calls to Miso's tools, or turn result | `Done` |
+| message stop after calls to Miso's tools, or the turn result that answers the text the call sent | `Done` |
 | error result, login or limit failure, process exit | `Error`, keeping Claude Code's message |
 
 ### Modules that grow

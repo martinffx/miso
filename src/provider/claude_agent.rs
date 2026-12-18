@@ -58,6 +58,8 @@ struct Live {
     process: ClaudeProcess,
     options: StartOptions,
     seen: Seen,
+    /// The uuid of the user text the latest call wrote to it, if that call wrote any.
+    sent: Option<String>,
 }
 
 impl ClaudeAgentProvider {
@@ -159,7 +161,7 @@ fn call(
                 }
             },
         };
-        let mut mapper = EventMapper::default();
+        let mut mapper = EventMapper::answering(live.sent.clone());
         let mut last = loop {
             let events = match live.process.next().await {
                 Ok(message) => mapper.on_message(message),
@@ -170,6 +172,7 @@ fn call(
                     match Live::start(&options, &projection).await {
                         Ok(started) => {
                             live = started;
+                            mapper = EventMapper::answering(live.sent.clone());
                             Vec::new()
                         }
                         Err(error) => mapper.on_error(&error),
@@ -213,11 +216,12 @@ impl Live {
     async fn start(options: &StartOptions, projection: &PromptProjection) -> Result<Self, Error> {
         let process = ClaudeProcess::start(options.clone()).await?;
         let (text, seen) = replay(projection);
-        process.send_user(&text)?;
+        let sent = Some(process.send_user(&text)?);
         Ok(Self {
             process,
             options: options.clone(),
             seen,
+            sent,
         })
     }
 
@@ -238,14 +242,16 @@ impl Live {
         };
         // Before the results, so that one reply covers both.
         let sent = text
-            .map_or(Ok(()), |text| self.process.send_user(&text))
-            .and_then(|()| {
+            .map(|text| self.process.send_user(&text))
+            .transpose()
+            .and_then(|sent| {
                 results
                     .iter()
                     .try_for_each(|result| self.process.answer_tool(&result.id, &result.output))
+                    .map(|()| sent)
             });
         match sent {
-            Ok(()) => Some(Self { seen, ..self }),
+            Ok(sent) => Some(Self { seen, sent, ..self }),
             Err(Error::CallCancelled(_)) => given_up("call given up"),
             Err(_) => given_up("input closed"),
         }

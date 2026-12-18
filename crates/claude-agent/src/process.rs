@@ -135,16 +135,19 @@ impl ClaudeProcess {
         }
     }
 
-    /// Queues user text, exactly as written. Never blocks.
-    pub fn send_user(&self, text: &str) -> Result<(), Error> {
+    /// Queues user text, exactly as written, and returns the uuid it was sent under: the `result`
+    /// that answers it lists that uuid (see [`crate::TurnResult::answers`]). Never blocks.
+    pub fn send_user(&self, text: &str) -> Result<String, Error> {
+        let uuid = uuid::Uuid::new_v4().to_string();
         let line = json!({
             "type": "user",
-            "uuid": uuid::Uuid::new_v4().to_string(),
+            "uuid": uuid,
             "message": {"role": "user", "content": [{"type": "text", "text": text}]},
             "parent_tool_use_id": null,
             "client_composed": true,
         });
-        self.write(&line)
+        self.write(&line)?;
+        Ok(uuid)
     }
 
     /// Gives the result of the tool call `tool_use_id`, whether or not the call has arrived.

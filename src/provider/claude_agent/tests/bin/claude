@@ -6,6 +6,8 @@
 # line) and `stdin` (the lines after it). A user message, or the answer to the last waiting tool call,
 # makes it play the next $FAKE_DIR/reply-N; the count is shared by all starts. A reply holding a
 # `die` line ends the process once it is played. With FAKE_STALL set the handshake gets no reply.
+# In a reply, `@U<n>` stands for the uuid of the n-th user message this start was given, so that a
+# `result` can name the texts it answers.
 n=1
 until mkdir "$FAKE_DIR/start-$n" 2>/dev/null; do n=$((n + 1)); done
 dir="$FAKE_DIR/start-$n"
@@ -13,6 +15,7 @@ printf '%s\n' "$@" > "$dir/argv"
 pwd > "$dir/cwd"
 echo $$ > "$dir/pid"
 : > "$dir/stdin"
+: > "$dir/users"
 IFS= read -r first
 printf '%s\n' "$first" > "$dir/first"
 [ -z "$FAKE_STALL" ] || exec sleep 60
@@ -27,7 +30,10 @@ play() {
   reply="$FAKE_DIR/reply-$turn"
   [ -f "$reply" ] || return 0
   waiting=$(grep -c '"method":"tools/call"' "$reply")
-  cat "$reply"
+  names='s/^//'
+  i=0
+  while IFS= read -r uuid; do i=$((i + 1)); names="$names;s/@U$i/$uuid/g"; done < "$dir/users"
+  sed "$names" "$reply"
   ! grep -q '"type":"die"' "$reply" || exit 7
 }
 while IFS= read -r line; do
@@ -36,6 +42,8 @@ while IFS= read -r line; do
     *'"request_id":"call-'*)
       waiting=$((waiting - 1))
       [ "$waiting" -gt 0 ] || play ;;
-    *'"type":"user"'*) [ "$waiting" -gt 0 ] || play ;;
+    *'"type":"user"'*)
+      printf '%s\n' "$line" | sed 's/.*"uuid":"\([^"]*\)".*/\1/' >> "$dir/users"
+      [ "$waiting" -gt 0 ] || play ;;
   esac
 done

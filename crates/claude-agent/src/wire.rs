@@ -152,6 +152,21 @@ pub struct TurnResult {
     /// The `result` text, or when that is empty the `errors` of Claude Code's own failures
     /// (such as a settings error), one per line.
     pub result: Option<String>,
+    /// The user messages this turn answers, by the uuids they were sent under. `None` when the
+    /// result lists none (a `claude` that does not, or a turn not started by user text).
+    pub user_message_uuids: Option<Vec<String>>,
+}
+
+impl TurnResult {
+    /// Whether this turn answers the user message sent under `uuid`. A result that lists none is
+    /// taken to: ending a call there is safe, while waiting for a result that may never name it is not.
+    /// Every `result` seen did list them (2.1.341, 2.1.352), also one for text written while a reply
+    /// streamed: each such text gets a `result` of its own, which names only it.
+    pub fn answers(&self, uuid: &str) -> bool {
+        self.user_message_uuids
+            .as_ref()
+            .is_none_or(|uuids| uuids.iter().any(|seen| seen == uuid))
+    }
 }
 
 /// An API stream event; every block-level event carries the block's `index`.
@@ -285,6 +300,8 @@ struct RawResult {
     result: Option<String>,
     #[serde(default)]
     errors: Option<Vec<String>>,
+    #[serde(default)]
+    user_message_uuids: Option<Vec<String>>,
 }
 
 impl From<RawResult> for TurnResult {
@@ -298,6 +315,7 @@ impl From<RawResult> for TurnResult {
             is_error: raw.is_error,
             api_error_status: raw.api_error_status,
             result,
+            user_message_uuids: raw.user_message_uuids,
         }
     }
 }

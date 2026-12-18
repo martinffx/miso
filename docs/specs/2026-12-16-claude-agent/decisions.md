@@ -107,3 +107,12 @@
 - **Why:** Measured on 2.1.352 against a fake API: Claude Code asks a flagged message once more on the same model, then switches (Opus 5.5 to Opus 4.8), and Miso showed nothing. With the variable the turn ends with Claude Code's own error. The single retry on the same model stays.
 - **Not checked:** the minimum version, 2.1.340, and a real refusal.
 - **Source:** PR review
+
+## After the run: a result for an older text does not end the call (miso-hsdd)
+
+- **Answer:** A call remembers the uuid of the last user text it wrote (`send_user` returns it). A success `result` whose `user_message_uuids` lacks that uuid does not end the call: the mapper goes back to waiting and reads on. An error result still ends it; a result listing no uuids (the field absent) ends it too, as does a call that wrote no text.
+- **Why:** Measured on 2.1.341 and 2.1.352 against a fake API: text written while a final reply streams always gets its own later `result`, naming only that text. Miso can still lose the order: it ends a call at `message_stop` after a `mcp__miso__` tool block, but when Claude Code does not run the tool (stream cut inside the block and resumed, or a refusal after a whole call) it carries on alone. Miso then wrote the next text, read the carried-on reply's `result` (naming only the older text) and parked the process, leaving the reply to the new text unread, so every reply came one message late.
+- **Absent field:** All 626 recorded results (2.1.341, 2.1.352) list it, so absent is only a hypothetical older `claude`. Ending there keeps the old behaviour and cannot hang; an empty list is a statement, and it keeps waiting.
+- **The two `*_then_tool` hangs:** `cut_in_tool_resume_then_tool` and `cut_toolonly_retry_then_tool` were not Miso's. The 6-run summary came from a harness (`steer.py`) that did not answer the resumed turn's second, real tool call before sending TEXT3, so Claude Code waited for it. With that call answered, as Miso does (call 3 carries its result), all runs of both cases end with one `result` naming TEXT1 and TEXT2, then TEXT3 gets its own. The test `a_resumed_turn_that_goes_on_to_a_tool_is_answered_by_the_end` pins it and passes without a change.
+- **Evidence:** `summary-steer-2.1.352.txt` and `steer.py`; test `a_result_that_answers_only_an_older_text_does_not_end_the_call`.
+- **Source:** Follow-up miso-hsdd
