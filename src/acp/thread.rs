@@ -35,7 +35,6 @@ use agent_client_protocol::{Client, Error};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use self::editor::Response;
 use super::convert;
 use super::error::internal;
 use super::prompt::{Answer, PromptCalls, running};
@@ -72,11 +71,11 @@ enum Input {
     Cancel,
     /// The editor opened this session again: wakes an owner that waits.
     Replaced,
-    /// The editor answered request `ticket` about `item`; `None` when it failed.
+    /// The editor answered request `ticket` about `item`; `None` when it decided nothing.
     Answered {
         item: ItemId,
         ticket: Uuid,
-        answer: Option<Response>,
+        action: Option<Action>,
     },
 }
 
@@ -326,8 +325,8 @@ impl Owner {
                 Some(Input::Answered {
                     item,
                     ticket,
-                    answer,
-                }) => self.answered(item, ticket, answer),
+                    action,
+                }) => self.answered(item, ticket, action),
                 None => return Ok(()),
             }
         }
@@ -366,14 +365,12 @@ impl Owner {
                 id,
                 result: ServerResult::Reply(reply),
             }) => {
-                self.requests.replied(id, &reply);
                 self.prompts.replied(id, &reply);
             }
             Inbound::Message(ServerMessage::Error {
                 id: Some(id),
                 error,
             }) => {
-                self.requests.refused(id, &error);
                 self.prompts.refused(id, error.to_string());
             }
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),

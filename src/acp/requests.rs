@@ -1,35 +1,36 @@
 //! The requests the editor has open for what waits on the user, by the tool item each is about: a
-//! call's approval or a set of questions. No IO: the owner sends and cancels them. A request is
-//! withdrawn once its item no longer waits as it was asked, and an answer counts only for the
+//! call's approval or a set of questions. It sends nothing itself; it withdraws a request through
+//! the cancellation handle it holds. A request is withdrawn once its item no longer waits as it was asked, and an answer counts only for the
 //! request it answers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use agent_client_protocol::RequestCancellationHandle;
 use uuid::Uuid;
 
-use crate::agent::protocol::{Reply, RequestId};
 use crate::agent::question::ValidatedQuestionRequest;
 use crate::agent::types::{ItemId, Session, ToolItem};
 use crate::tool::ApprovalRequest;
 
 /// What was asked, as it was when the editor was asked.
-#[derive(Clone)]
 pub(super) enum Kind {
     Approval(Box<ApprovalRequest>),
     Questions(Box<ValidatedQuestionRequest>),
 }
 
 enum Phase {
-    Open(RequestCancellationHandle),
-    /// The editor answered. The item is not asked again, whatever the answer was, so a call that
-    /// still waits while the Daemon applies a decision is not asked twice.
+    /// Asked as request `ticket`, which tells it from an earlier one about the same item.
+    Open {
+        ticket: Uuid,
+        handle: RequestCancellationHandle,
+    },
+    /// The editor answered, or the item was dealt with without asking it. Either way it is not
+    /// asked again, whatever the answer was, so a call that still waits while the Daemon applies
+    /// a decision is not asked twice.
     Answered,
 }
 
 struct Asked {
-    /// Tells this request from an earlier one about the same item.
-    ticket: Uuid,
     kind: Kind,
     phase: Phase,
 }
@@ -37,8 +38,6 @@ struct Asked {
 #[derive(Default)]
 pub(super) struct Requests {
     open: HashMap<ItemId, Asked>,
-    /// The decisions and answers sent, whose replies are only logged.
-    deciding: HashSet<RequestId>,
 }
 
 /// The calls that wait on the user, not those under Review, nor those the loop is about to put
@@ -102,9 +101,8 @@ impl Requests {
         self.open.insert(
             item,
             Asked {
-                ticket,
                 kind,
-                phase: Phase::Open(handle),
+                phase: Phase::Open { ticket, handle },
             },
         );
     }
@@ -115,48 +113,28 @@ impl Requests {
         self.open.insert(
             item,
             Asked {
-                ticket: Uuid::nil(),
                 kind: Kind::Questions(Box::new(request)),
                 phase: Phase::Answered,
             },
         );
     }
 
-    /// The editor answered request `ticket` about `item`. What it asked, when the request is still
-    /// open and the item still waits as it was asked; nothing for an answer that is late or for
-    /// another request, which decide nothing.
-    pub(super) fn answered(&mut self, root: &Session, item: ItemId, ticket: Uuid) -> Option<Kind> {
-        let asked = self.open.get_mut(&item)?;
-        if asked.ticket != ticket || !matches!(asked.phase, Phase::Open(_)) {
-            return None;
+    /// The editor answered request `ticket` about `item`: whether it is still open and the item
+    /// still waits as it was asked. An answer that is late or for another request decides nothing.
+    pub(super) fn answered(&mut self, root: &Session, item: ItemId, ticket: Uuid) -> bool {
+        let Some(asked) = self.open.get_mut(&item) else {
+            return false;
+        };
+        match asked.phase {
+            Phase::Open { ticket: open, .. } if open == ticket => {}
+            _ => return false,
         }
         asked.phase = Phase::Answered;
-        let still = match &asked.kind {
+        match &asked.kind {
             Kind::Approval(approval) => {
                 waiting(root).any(|(tool, now)| tool.id() == item && now == &**approval)
             }
             Kind::Questions(request) => holds(&root.asked_questions(), item, request),
-        };
-        still.then(|| asked.kind.clone())
-    }
-
-    /// A decision was sent as request `id`.
-    pub(super) fn deciding(&mut self, id: RequestId) {
-        self.deciding.insert(id);
-    }
-
-    /// The Daemon answered a decision: one it refused, because another Client decided first or the
-    /// call moved on, changes nothing here.
-    pub(super) fn replied(&mut self, id: RequestId, reply: &Reply) {
-        if self.deciding.remove(&id) && !matches!(reply, Reply::Accepted { .. }) {
-            tracing::info!(?reply, "the daemon did not take the editor's decision");
-        }
-    }
-
-    /// The Daemon refused a call that was a decision.
-    pub(super) fn refused(&mut self, id: RequestId, error: &impl std::fmt::Display) {
-        if self.deciding.remove(&id) {
-            tracing::info!(%error, "the daemon did not take the editor's decision");
         }
     }
 
@@ -181,7 +159,7 @@ fn holds(
 
 impl Asked {
     fn withdraw(&self) {
-        if let Phase::Open(handle) = &self.phase
+        if let Phase::Open { handle, .. } = &self.phase
             && let Err(error) = handle.cancel()
         {
             tracing::warn!(%error, "could not withdraw the editor's request");
