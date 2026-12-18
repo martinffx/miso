@@ -8,7 +8,8 @@ use crate::agent::live_session::SharedReplies;
 use crate::agent::live_session::attach::ChildFeeds;
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
 use crate::agent::protocol::{Command, Message};
-use crate::agent::subagents::{CoordinatorConfig, Delivery, SpawnRequest};
+use crate::agent::subagents::delivery::{Delivery, answered};
+use crate::agent::subagents::{CoordinatorConfig, SpawnRequest};
 use crate::agent::types::UserMessage;
 use crate::config::ToolLimits;
 use crate::instructions::InstructionSet;
@@ -20,6 +21,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(5);
+
+/// Delivers `message` to Subagent `id` and answers at once: the coordinator's `deliver` seam is
+/// test-only, so the tests build it on production `begin_delivery` here.
+async fn deliver(
+    handle: &crate::agent::subagents::SubagentHandle,
+    id: uuid::Uuid,
+    message: Message,
+) -> Delivery {
+    answered(handle.begin_delivery(id, message)).await
+}
 
 struct Rig {
     store: SessionStore,
@@ -184,12 +195,8 @@ async fn a_subagent_opens_no_assignment_before_its_result_is_flushed_to_mains_lo
     }
 
     // Main has the result in memory, but its log writer has not written it: no confirmation.
-    let delivery = rig
-        .children()
-        .owner
-        .handle()
-        .deliver(id, held.clone())
-        .await;
+    let handle = rig.children().owner.handle();
+    let delivery = deliver(&handle, id, held.clone()).await;
     assert_eq!(delivery, Delivery::Held);
     assert_eq!(
         rig.calls.load(Ordering::SeqCst),
@@ -230,12 +237,8 @@ async fn a_drain_while_main_still_flushes_a_result_does_not_release_its_subagent
         .await
         .unwrap();
     let held = Rig::message("MSG-LATER");
-    let delivery = rig
-        .children()
-        .owner
-        .handle()
-        .deliver(id, held.clone())
-        .await;
+    let handle = rig.children().owner.handle();
+    let delivery = deliver(&handle, id, held.clone()).await;
 
     assert_eq!(delivery, Delivery::Held, "the result is not in main's log");
     assert_eq!(rig.calls.load(Ordering::SeqCst), 1);
@@ -271,12 +274,8 @@ async fn after_a_drain_a_message_to_an_idle_subagent_still_starts_it() {
         .await
         .unwrap();
     assert!(rig.children().binding().read().unwrap().is_none());
-    let delivery = rig
-        .children()
-        .owner
-        .handle()
-        .deliver(id, Rig::message("MSG-AFTER-STOP"))
-        .await;
+    let handle = rig.children().owner.handle();
+    let delivery = deliver(&handle, id, Rig::message("MSG-AFTER-STOP")).await;
 
     assert_eq!(delivery, Delivery::Started);
     rig.finish().await;

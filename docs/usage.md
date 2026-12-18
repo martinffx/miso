@@ -456,7 +456,8 @@ While children run, the Agent List shows under the Mode Line, after a blank row:
 `main` first, then one row per running child. `●` marks the agent you are viewing
 and `○` the others. Each row has the agent name, its latest activity, then its
 elapsed time and output tokens on the right. On a narrow terminal the activity is cut first.
-The list takes at most a third of the height; the rest collapse into "+N more".
+The list shows `main` plus at most five more rows; rows past that scroll to keep the viewed
+agent shown, with a "+N more" row counting the rest.
 A prompt on a short terminal takes the rows first. Press
 Down in an empty Composer (with no history left to recall) to give the list the
 keys: a `❯` cursor marks the agent you are viewing and the Mode Line reads
@@ -828,8 +829,8 @@ logically conflicting edits are not prevented.
 `agents.max_concurrent` (default `128`, excluding the root) must be positive.
 Further launches fail rather than queue. The built-in `general` inherits the
 current provider, model, reasoning effort, Mode, allowed tools, and loaded
-`AGENTS.md`. Each child starts with fresh context and one assignment, without the
-root's conversation. Children cannot launch children or use `question`.
+`AGENTS.md`. Each child starts with fresh context, without the root's conversation, and
+works through one Assignment at a time. Children cannot launch children or use `question`.
 
 The `subagent` tool takes an `action`:
 

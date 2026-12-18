@@ -22,8 +22,9 @@ pub(crate) struct AwaitingSubmission {
 pub(crate) enum SubmissionSource {
     /// Composer Enter. The exact text sent is cleared on acceptance, but only
     /// while the Composer still holds it as a draft of the same kind. It was written for
-    /// `agent`, `None` for main or a Subagent's Session id: the draft acceptance clears, and
-    /// where the text goes, whichever agent is viewed when the answer comes.
+    /// `agent`, `None` for main or a Subagent's Session id: that is whose draft acceptance
+    /// clears, and where the text goes unless it is session-wide (a built-in or empty), which
+    /// goes to main.
     Composer {
         draft: String,
         kind: DraftKind,

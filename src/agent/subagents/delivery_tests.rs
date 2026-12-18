@@ -4,6 +4,7 @@
 use super::tests::{context, request};
 use super::*;
 use crate::agent::projection::PromptProjection;
+use crate::agent::subagents::delivery::Delivery;
 use crate::agent::types::event::Rejection;
 use crate::project::Project;
 use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
@@ -190,6 +191,12 @@ struct Rig {
     handle: SubagentHandle,
 }
 
+/// Delivers `message` to Subagent `id` and answers at once, as production does: it steered a
+/// running loop, started the next Assignment, is held for one or is refused.
+async fn deliver(handle: &SubagentHandle, id: Uuid, message: Message) -> Delivery {
+    crate::agent::subagents::delivery::answered(handle.begin_delivery(id, message)).await
+}
+
 /// A coordinator whose Subagents are answered by `calls`, in order, whichever Subagent asks.
 fn rig(limit: usize, calls: Vec<Call>) -> Rig {
     rig_resolving(limit, calls, |_| async {})
@@ -338,7 +345,7 @@ async fn a_message_to_a_running_subagent_steers_it_as_plain_text() {
 
     // Neither `@` names a file: main's message is never read for File References.
     let text = "upgrade @types/node to @latest";
-    let delivery = rig.handle.deliver(id, message(text)).await;
+    let delivery = deliver(&rig.handle, id, message(text)).await;
     open.send(()).unwrap();
     let ended = rig.finished().await;
 
@@ -356,7 +363,7 @@ async fn a_message_before_the_models_first_event_steers_the_open_assignment() {
     let id = rig.spawn().await;
     rig.call_started().await;
 
-    let delivery = rig.handle.deliver(id, message("MSG-EARLY")).await;
+    let delivery = deliver(&rig.handle, id, message("MSG-EARLY")).await;
     open.send(()).unwrap();
     let ended = rig.finished().await;
 
@@ -382,11 +389,11 @@ async fn stopped_after_an_early_message(first: Call) {
     rig.call_started().await;
     let early = message("MSG-EARLY");
 
-    assert_eq!(rig.handle.deliver(id, early).await, Delivery::Steered);
+    assert_eq!(deliver(&rig.handle, id, early).await, Delivery::Steered);
     assert_eq!(rig.handle.stop(id).await.unwrap(), StopStatus::Cancelling);
     let stopped = rig.finished().await;
     rig.handle.confirm(id, Confirmation::Imported);
-    let delivery = rig.handle.deliver(id, message("MSG-NEXT")).await;
+    let delivery = deliver(&rig.handle, id, message("MSG-NEXT")).await;
     let next = rig.finished().await;
 
     assert!(matches!(
@@ -428,13 +435,13 @@ async fn a_provider_failure_after_an_early_message_settles_failed_and_keeps_it_q
     rig.call_started().await;
 
     assert_eq!(
-        rig.handle.deliver(id, message("MSG-EARLY")).await,
+        deliver(&rig.handle, id, message("MSG-EARLY")).await,
         Delivery::Steered
     );
     open.send(()).unwrap();
     let failed = rig.finished().await;
     rig.handle.confirm(id, Confirmation::Imported);
-    let delivery = rig.handle.deliver(id, message("MSG-NEXT")).await;
+    let delivery = deliver(&rig.handle, id, message("MSG-NEXT")).await;
     let next = rig.finished().await;
 
     assert!(matches!(
@@ -456,7 +463,7 @@ async fn a_message_to_an_idle_subagent_starts_an_assignment_with_its_earlier_con
     rig.finished().await;
     rig.handle.confirm(id, Confirmation::Imported);
 
-    let delivery = rig.handle.deliver(id, message("MSG-AGAIN")).await;
+    let delivery = deliver(&rig.handle, id, message("MSG-AGAIN")).await;
     let ended = rig.finished().await;
 
     assert_eq!(delivery, Delivery::Started);
@@ -475,7 +482,7 @@ async fn a_failed_finish_refuses_the_held_message_and_nothing_hangs() {
     rig.finished().await;
     let held = message("MSG-HELD");
 
-    let delivery = rig.handle.deliver(id, held.clone()).await;
+    let delivery = deliver(&rig.handle, id, held.clone()).await;
     rig.handle.confirm(id, Confirmation::Failed);
 
     assert_eq!(delivery, Delivery::Held);
@@ -493,7 +500,7 @@ async fn a_drain_refuses_held_messages_without_waiting_for_a_confirmation() {
     let id = rig.spawn().await;
     rig.finished().await;
     let held = message("MSG-HELD");
-    assert_eq!(rig.handle.deliver(id, held.clone()).await, Delivery::Held);
+    assert_eq!(deliver(&rig.handle, id, held.clone()).await, Delivery::Held);
 
     tokio::time::timeout(WAIT, rig.owner.cancel_all())
         .await
@@ -512,7 +519,7 @@ async fn a_confirmation_during_a_drain_opens_no_assignment_and_refuses_the_held_
     rig.finished().await;
     rig.call_started().await;
     let held = message("MSG-HELD");
-    assert_eq!(rig.handle.deliver(id, held.clone()).await, Delivery::Held);
+    assert_eq!(deliver(&rig.handle, id, held.clone()).await, Delivery::Held);
     rig.spawn().await;
     rig.call_started().await;
 
@@ -540,7 +547,7 @@ async fn a_message_sent_as_the_loop_stops_reading_starts_the_next_assignment_onc
     // The stop and the message reach the coordinator, and so the loop, one after the other: the
     // loop stops on the first and never reads the second.
     let (stopped, delivery) =
-        tokio::join!(rig.handle.stop(id), rig.handle.deliver(id, late.clone()));
+        tokio::join!(rig.handle.stop(id), deliver(&rig.handle, id, late.clone()));
     let ended = rig.finished().await;
     rig.handle.confirm(id, Confirmation::Imported);
     let settled = rig.settled(&late).await;
@@ -568,7 +575,7 @@ async fn a_message_over_the_limit_is_refused_naming_the_limit() {
     rig.handle.confirm(idle, Confirmation::Imported);
     let _busy = rig.spawn().await;
 
-    let delivery = rig.handle.deliver(idle, message("MSG-LIMIT")).await;
+    let delivery = deliver(&rig.handle, idle, message("MSG-LIMIT")).await;
 
     let Delivery::Refused(reason) = delivery else {
         panic!("{delivery:?}");
@@ -600,14 +607,13 @@ async fn a_blank_or_oversized_message_is_refused() {
     let rig = rig(4, vec![]);
     let id = Uuid::new_v4();
 
-    let blank = rig.handle.deliver(id, message("  ")).await;
-    let huge = rig
-        .handle
-        .deliver(
-            id,
-            message(&"x".repeat(crate::input_limits::MAX_USER_INPUT_CHARS + 1)),
-        )
-        .await;
+    let blank = deliver(&rig.handle, id, message("  ")).await;
+    let huge = deliver(
+        &rig.handle,
+        id,
+        message(&"x".repeat(crate::input_limits::MAX_USER_INPUT_CHARS + 1)),
+    )
+    .await;
 
     assert_eq!(blank, Delivery::Refused(Rejection::Blank));
     assert_eq!(huge, Delivery::Refused(Rejection::TooLarge));
@@ -695,7 +701,7 @@ async fn turning_yolo_mode_on_or_off_while_a_subagent_is_idle_applies_to_its_nex
     // On while it is idle: the next Assignment's command runs without asking.
     set_yolo(&writer, true);
     assert_eq!(
-        rig.handle.deliver(id, message("MSG-ON")).await,
+        deliver(&rig.handle, id, message("MSG-ON")).await,
         Delivery::Started
     );
     let ended = rig.finished().await;
@@ -707,7 +713,7 @@ async fn turning_yolo_mode_on_or_off_while_a_subagent_is_idle_applies_to_its_nex
     // Off while it is idle: the next Assignment's command waits for approval.
     set_yolo(&writer, false);
     assert_eq!(
-        rig.handle.deliver(id, message("MSG-OFF")).await,
+        deliver(&rig.handle, id, message("MSG-OFF")).await,
         Delivery::Started
     );
     let waiting = rig

@@ -415,7 +415,8 @@ async fn child_stopped_while_a_call_is_under_review_settles_and_drops_the_late_r
 #[tokio::test]
 async fn auto_approval_turned_on_or_off_while_a_subagent_is_idle_applies_to_its_next_assignment() {
     use crate::agent::protocol::Message;
-    use crate::agent::subagents::{Confirmation, Delivery};
+    use crate::agent::subagents::Confirmation;
+    use crate::agent::subagents::delivery::{Delivery, answered};
     let (_dir, store, ..) = start_test_child();
     let (root_auto, toggle) = AutoApproval::new(
         &config_owner_with(Some(
@@ -490,7 +491,7 @@ async fn auto_approval_turned_on_or_off_while_a_subagent_is_idle_applies_to_its_
     // On while it is idle: the next Assignment's waiting call goes to the reviewer.
     toggle.send_replace(true);
     assert_eq!(
-        within(handle.deliver(id, message("again"))).await,
+        within(answered(handle.begin_delivery(id, message("again")))).await,
         Delivery::Started
     );
     send_shell_to(&mut calls, "i1").await;
@@ -505,7 +506,7 @@ async fn auto_approval_turned_on_or_off_while_a_subagent_is_idle_applies_to_its_
     // Off while it is idle: the next one waits for a user and the reviewer is not asked.
     toggle.send_replace(false);
     assert_eq!(
-        within(handle.deliver(id, message("once more"))).await,
+        within(answered(handle.begin_delivery(id, message("once more")))).await,
         Delivery::Started
     );
     send_shell_to(&mut calls, "i2").await;

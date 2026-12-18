@@ -1,4 +1,4 @@
-mod delivery;
+pub(crate) mod delivery;
 mod launch;
 mod state;
 
@@ -22,8 +22,6 @@ use crate::provider::factory::ProviderPool;
 use crate::provider::trait_def::Provider;
 use crate::session_store::SessionStore;
 use crate::tool::{SharedAdmission, ToolRegistry};
-#[cfg(test)]
-pub(crate) use delivery::Delivery;
 use delivery::{Answer, Deliveries, End, Lookup, Restart, TaskEnd, follow, read_settled};
 pub(crate) use delivery::{Confirmation, Received, Settlement};
 use launch::{LaunchWiring, launch};

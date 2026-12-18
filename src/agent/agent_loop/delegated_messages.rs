@@ -242,6 +242,12 @@ pub(super) fn listed_child(live: &LiveSession, id: Uuid) -> Option<Session> {
 
 /// Records the stop the user sent a running Subagent under `id`, delivered: the Subagent answers
 /// the Client itself, so this never waits. A retry records nothing twice.
+// review-decision: the stop is recorded Delivered when the coordinator queues it to the
+// Subagent's loop, while the root's folded copy of the Subagent is what is checked for active
+// work; the Subagent's own, fresher Session can reject the Cancel as TurnMoved, so the note can
+// say a stop was delivered that did not take effect. No state is corrupted and the window needs
+// replica lag. Reconsider if the Subagent's reply should carry that the stop took effect and be
+// the record's source.
 pub(super) fn record_stop(live: &mut LiveSession, id: RequestId, child: &Session) {
     live.change(|draft| {
         if draft

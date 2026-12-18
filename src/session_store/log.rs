@@ -58,7 +58,7 @@ pub(crate) enum LogError {
     Exists(PathBuf),
 }
 
-// review-decision: the Session Log carries no format marker — no older log format exists and a later one can add a marker read as v1 when absent (ADR-0006). Reconsider before the first breaking change to SessionEvent or LogLine, or when Miso leaves alpha. Yolo mode added a SessionField variant: a pre-yolo binary cannot read a log containing it (accepted downgrade cost, ADR-0017).
+// review-decision: the Session Log carries no format marker — no older log format exists and a later one can add a marker read as v1 when absent (ADR-0006). Yolo mode added a SessionField variant, and Lasting Subagents added SessionField::AssignmentOpened and Turn::DelegatedMessage: a pre-change binary cannot read a log containing either (accepted downgrade cost, ADR-0017). Reconsider before the next breaking change to SessionEvent or LogLine, or when Miso leaves alpha.
 /// One line of a log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LogLine {

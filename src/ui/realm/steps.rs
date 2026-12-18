@@ -212,7 +212,7 @@ fn apply(
 ) -> bool {
     let mut refocus = false;
     if new_session(previous, session) {
-        reset_for_new_session(agent, ui);
+        reset_for_new_session(agent, ui, composer);
         refocus = true;
     }
     if checklist_collapses(previous, session) {
@@ -376,9 +376,14 @@ fn close_picker(ui: &Shared<UiStore>) {
 /// A new Session starts with no prompt, no children and no failure on show. The stream section
 /// is keyed by the id itself and needs no reset; the Question drafts of the Sessions before it
 /// are forgotten. An open agents picker drops the children's rows on its next event.
-fn reset_for_new_session(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
+fn reset_for_new_session(
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    composer: &Shared<ComposerStore>,
+) {
     dispatch_turn(ui, TurnAction::Notice(None));
     agent.borrow_mut().clear_children();
+    composer.borrow_mut().forget_children();
     ui.borrow_mut().dispatch(UiAction::ForgetChildren);
     dispatch_turn(ui, TurnAction::Hold(None));
     agent.borrow_mut().clear_prompts();
