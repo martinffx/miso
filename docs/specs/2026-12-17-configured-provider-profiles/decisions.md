@@ -207,3 +207,19 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
   setting is stored. The plan's lists named the parsers and the request modules, not the modules
   that carry the settings.
 - **Source:** Loop batch 3 gate
+
+## Whole-branch review, round 1: fixes and recorded decisions
+
+- **Answer:** Nine blocking findings were fixed: a provider name read from a stored session folds
+  the legacy OpenAI spellings; `accept` and `content-type` are rejected as a credential header; the
+  credential file is loaded only for built-in profiles; a new session checks a configured decision
+  model's credential; an agent definition that pins an unconfigured provider is rejected when the
+  definitions load; a provider definition carries one enum for its credential source instead of two
+  optional fields; the chat request types are private again; the agent-loop reasoning test scripts
+  provider events; a glossary entry describes behaviour instead of storage. Two findings are
+  recorded as decisions beside the code: an empty model list selects the configured default model
+  (`src/config.rs`, above `default_model_for`), and `token_limit_field` is parsed and has no effect
+  yet (`src/config/providers.rs`). The protocol minimum stays `0.1.0` while no release exists.
+- **Why:** Each answer followed the Resolver's recommendation and stays inside the approved design.
+  The verifier judged the credential-source enum a smaller change than the option ADR-0020 rejects.
+- **Source:** Finish review round 1
