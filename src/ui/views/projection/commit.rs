@@ -285,7 +285,10 @@ fn render_session_until(
         }
         let lines = render_blocks_to_lines(
             &RenderedBlocks {
-                blocks: vec![RenderBlock::UserBlock(UserBlock { text })],
+                blocks: vec![RenderBlock::UserBlock(UserBlock {
+                    text,
+                    queued: false,
+                })],
             },
             ctx.theme,
             ctx.width,

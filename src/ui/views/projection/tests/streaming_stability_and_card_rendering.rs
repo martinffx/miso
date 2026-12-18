@@ -352,6 +352,7 @@ fn user_blocks_and_answer_blocks_do_not_truncate() {
         blocks: vec![
             RenderBlock::UserBlock(UserBlock {
                 text: "one\ntwo\nthree\nfour\nfive\nsix".to_string(),
+                queued: false,
             }),
             RenderBlock::AnswerBlock(AnswerBlock {
                 blocks: vec![RenderedContentBlock::Paragraph(ParagraphBlock {

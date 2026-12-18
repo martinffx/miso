@@ -9,7 +9,9 @@ use super::render::summarize_tool_input;
 use super::runs::{SKILL_TITLE_PREFIX, mark_runs};
 use super::tool_input::{QuestionPayload, SkillFields, ToolHeader};
 use crate::agent::shell::{ShellOutputChunk, ShellResult, parse_shell_input};
-use crate::agent::types::{Item, ReasoningItemStatus, ToolItemStatus, ToolKind, UserTurn};
+use crate::agent::types::{
+    Item, ReasoningItemStatus, ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
+};
 #[cfg(test)]
 use crate::agent::types::{Session, Turn};
 use crate::ui::views::text::sanitize_terminal_text;
@@ -57,7 +59,11 @@ pub(super) fn project_user_blocks(
         .iter()
         .any(|tool| tool.kind() == ToolKind::Shell);
     if !text.is_empty() && !holds_shell_call {
-        blocks.push(RenderBlock::UserBlock(UserBlock { text }));
+        let queued = matches!(
+            user.status(),
+            UserTurnStatus::Pending | UserTurnStatus::Ready | UserTurnStatus::Submitting
+        );
+        blocks.push(RenderBlock::UserBlock(UserBlock { text, queued }));
     }
     for tool in user.tool_items() {
         match tool.kind() {

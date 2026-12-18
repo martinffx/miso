@@ -128,6 +128,8 @@ pub(crate) enum RenderBlock {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UserBlock {
     pub(crate) text: String,
+    /// A User Turn still queued for the Provider (Pending, Ready or Submitting) is drawn dimmed.
+    pub(crate) queued: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
