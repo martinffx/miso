@@ -1,0 +1,282 @@
+//! A thread that falls behind, loses its feed or its Daemon attaches again or connects again, and
+//! the editor is sent what it lacks: no text twice, none missing. A prompt that was running when
+//! the Daemon was lost fails, and nothing is sent again.
+
+use std::time::Duration;
+
+use agent_client_protocol::v1::schema::{SessionNotification, SessionUpdate, StopReason};
+use chrono::Utc;
+use uuid::Uuid;
+
+use super::follow::{started, subagent};
+use super::harness::{Conn, Editor, Script, Seen, Stored, chunk_text, take_up, with_subagents};
+use super::open::{Open, start_reply};
+use crate::agent::protocol::Reply;
+use crate::agent::types::event::{SessionDraft, SessionEvent};
+use crate::agent::types::{Session, UserMessage};
+use crate::protocol::{ChildSnapshot, Snapshot, Update};
+use crate::session_store::log::LogLine;
+
+/// The texts of the next `n` chunks the editor is sent, in order.
+async fn texts(editor: &mut Editor, n: usize) -> Vec<String> {
+    let mut texts = Vec::new();
+    while texts.len() < n {
+        if let Seen::Update(update) = editor.next().await
+            && let Some(text) = chunk_text(&update.update)
+        {
+            texts.push(text.to_owned());
+        }
+    }
+    texts
+}
+
+/// What the Daemon holds of `script`'s Session, as an attach answers it.
+fn snapshot(script: &Script) -> Snapshot {
+    Snapshot {
+        seq: script.seq(),
+        session: script.session().clone(),
+        live: Vec::new(),
+        children: Vec::new(),
+    }
+}
+
+fn stream(draft: &mut SessionDraft, text: &str) {
+    let delta = draft.session().response_text_delta(text).unwrap();
+    draft.stream(&delta).unwrap();
+}
+
+/// What makes a thread attach again.
+enum Gap {
+    Lagged,
+    /// An update that does not fold.
+    Unfolded,
+    Closed,
+}
+
+/// A thread that has told the editor "hi" and "hel", then cannot follow `gap`, and misses "lo".
+async fn the_text_comes_once_after(gap: Gap) {
+    let mut open = Open::new().await;
+    open.tell("hi");
+    let reply = open.script.commit(None, start_reply);
+    open.conn.feed(reply);
+    open.say("hel");
+    assert_eq!(texts(&mut open.editor, 2).await, ["hi", "hel"]);
+    let _missed = open.script.commit(None, |draft| stream(draft, "lo"));
+
+    match gap {
+        Gap::Lagged => open.conn.update(Update::Lagged),
+        Gap::Unfolded => {
+            // The removal of a turn the Session never had.
+            let line = LogLine {
+                seq: open.script.seq() + 1,
+                at: Utc::now(),
+                request_id: None,
+                event: SessionEvent::TurnRemoved {
+                    turn_id: Uuid::new_v4(),
+                },
+                end: true,
+            };
+            open.conn.update(Update::Committed { lines: vec![line] });
+        }
+        Gap::Closed => {
+            open.conn.update(Update::Closed);
+            open.conn.serve_open();
+        }
+    }
+    open.conn.serve_attach(snapshot(&open.script));
+    open.say("!");
+
+    assert_eq!(texts(&mut open.editor, 2).await, ["lo", "!"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_lag_the_editor_has_no_text_twice_and_none_missing() {
+    the_text_comes_once_after(Gap::Lagged).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_an_update_that_does_not_fold_the_editor_has_no_text_twice_and_none_missing() {
+    the_text_comes_once_after(Gap::Unfolded).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_closed_feed_the_editor_has_no_text_twice_and_none_missing() {
+    the_text_comes_once_after(Gap::Closed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_whose_lines_were_missed_is_matched_by_its_text() {
+    let mut open = Open::new().await;
+    let (prompted, request) = open.prompt("fix the build");
+    open.accept(request);
+    // The lines that carry the request, and the whole reply, come while the thread lags.
+    let _missed = open.script.commit(Some(request), |draft| {
+        take_up(draft, "fix the build");
+        start_reply(draft);
+        stream(draft, "done");
+        draft
+            .apply_decider(Session::finalize_assistant_turn)
+            .unwrap();
+    });
+
+    open.conn.update(Update::Lagged);
+    open.conn.serve_attach(snapshot(&open.script));
+
+    let (updates, answer) = open.until_answered().await;
+    assert_eq!(answer.unwrap(), StopReason::EndTurn);
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
+    let echoed = updates
+        .iter()
+        .filter(|update| matches!(update.update, SessionUpdate::UserMessageChunk(_)));
+    assert_eq!(echoed.count(), 0, "{updates:?}");
+}
+
+/// A thread with a prompt running, which the Daemon loses while it still holds the Session as it
+/// then was, with "away" said that the editor has not been sent. The prompt's answer, the new
+/// Daemon connection and the id of the editor's second prompt.
+async fn after_a_lost_daemon(open: &mut Open) -> (Conn, Result<StopReason, String>) {
+    open.tell("hi");
+    let (prompted, request) = open.prompt("go on");
+    open.accept(request);
+    assert_eq!(texts(&mut open.editor, 1).await, ["hi"]);
+    let reply = open.script.commit(None, start_reply);
+    let _away = open.script.commit(None, |draft| {
+        stream(draft, "away");
+        draft
+            .apply_decider(Session::finalize_assistant_turn)
+            .unwrap();
+    });
+    drop(reply);
+    open._daemon.store(vec![Stored {
+        session: open.script.session().clone(),
+        children: Vec::new(),
+    }]);
+
+    open.conn.hang_up();
+
+    let answer = prompted.answer().await.map_err(|error| error.message);
+    (open._daemon.seated(), answer)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_prompt_fails_on_a_lost_daemon_and_nothing_is_sent_again() {
+    let mut open = Open::new().await;
+
+    let (mut second, answer) = after_a_lost_daemon(&mut open).await;
+
+    assert!(answer.unwrap_err().contains("lost"));
+    // What the editor missed comes once, and the first call on the new connection is the next
+    // prompt, not "go on".
+    assert_eq!(texts(&mut open.editor, 1).await, ["away"]);
+    let _next = open.editor.prompt(&open.id, "again");
+    assert_eq!(second.next_prompt().1, "again");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_thread_works_after_a_reconnect() {
+    let mut open = Open::new().await;
+    let (mut second, _) = after_a_lost_daemon(&mut open).await;
+    texts(&mut open.editor, 1).await;
+
+    let prompted = open.editor.prompt(&open.id, "again");
+    let (request, _) = second.next_prompt();
+    let mut script = Script::new(second.session());
+    second.reply(
+        request,
+        Reply::Accepted {
+            seqs: 1..=1,
+            outcome: Some(crate::agent::protocol::Outcome::UserTurn),
+        },
+    );
+    let lines = script.commit(Some(request), |draft| {
+        draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("again")))
+            .unwrap();
+        take_up_turn(draft);
+        start_reply(draft);
+        stream(draft, "back");
+        draft
+            .apply_decider(Session::finalize_assistant_turn)
+            .unwrap();
+    });
+    second.feed(lines);
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
+    assert_eq!(texts(&mut open.editor, 1).await, ["back"]);
+}
+
+/// The loop takes the pending User Turn up, as a prompt's does.
+fn take_up_turn(draft: &mut SessionDraft) {
+    let turn = draft.session().turns().back().unwrap().id();
+    draft
+        .apply_decider(|s| s.mark_user_turn_ready(turn))
+        .unwrap();
+    draft.apply_certain_decider(|s| s.select_ready_user_turns());
+    draft
+        .apply_decider(|s| s.mark_submitting_user_turns_done(&[turn]))
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lag_leaves_what_each_subagent_sent_sent_once() {
+    let mut open = Open::with_capabilities(with_subagents()).await;
+    let session = subagent(open.script.session());
+    let mut child = Script::new(&session);
+    open.conn.update(started(&session));
+    open.conn.update_of(session.id(), child.created());
+    let said = child.commit(None, |draft| {
+        start_reply(draft);
+        stream(draft, "abc");
+    });
+    for update in said {
+        open.conn.update_of(session.id(), update);
+    }
+    assert_eq!(texts(&mut open.editor, 1).await, ["abc"]);
+    let _missed = child.commit(None, |draft| stream(draft, "def"));
+
+    open.conn.update(Update::Lagged);
+    let listed = ChildSnapshot {
+        session_id: session.id(),
+        seq: child.seq(),
+        session: child.session().clone(),
+        live: Vec::new(),
+    };
+    open.conn.serve_attach(Snapshot {
+        children: vec![listed],
+        ..snapshot(&open.script)
+    });
+    let more = child.commit(None, |draft| stream(draft, "!"));
+    for update in more {
+        open.conn.update_of(session.id(), update);
+    }
+
+    let mut seen: Vec<SessionNotification> = Vec::new();
+    while seen.iter().filter_map(|u| chunk_text(&u.update)).count() < 2 {
+        if let Seen::Update(update) = open.editor.next().await {
+            seen.push(*update);
+        }
+    }
+    let said: Vec<_> = seen
+        .iter()
+        .filter_map(|u| chunk_text(&u.update).map(|text| (u.session_id.to_string(), text)))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (session.id().to_string(), "def"),
+            (session.id().to_string(), "!")
+        ]
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|update| matches!(update.update, SessionUpdate::SubagentUpdate(_))),
+        "the Subagent is not announced again: {seen:?}"
+    );
+    assert!(
+        open.editor
+            .next_within(Duration::from_millis(100))
+            .await
+            .is_none()
+    );
+}

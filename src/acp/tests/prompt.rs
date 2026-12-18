@@ -383,15 +383,16 @@ async fn a_failed_thread_fails_its_running_prompt_and_later_ones_at_once() {
     let mut open = Open::new().await;
     let (running, _) = open.prompt("go");
 
-    open.conn.update(Update::Lagged);
+    // A Session without turns cannot be opened again.
+    open.conn.update(Update::Closed);
 
     let error = running.answer().await.unwrap_err();
-    assert!(error.message.contains("fell behind"), "{}", error.message);
+    assert!(error.message.contains("new thread"), "{}", error.message);
     let thread = open.threads.get(&open.id).unwrap();
     eventually("the thread to end", || thread.failure().is_some()).await;
     let later = open.editor.prompt(&open.id, "anyone there");
     let error = later.answer().await.unwrap_err();
-    assert!(error.message.contains("fell behind"), "{}", error.message);
+    assert!(error.message.contains("new thread"), "{}", error.message);
 }
 
 // ---- what is sent

@@ -22,9 +22,9 @@ use crate::client::hello::Target;
 use crate::config::ProviderKind;
 use crate::project::SessionOrigin;
 use crate::protocol::{
-    Catalogs, ChildSnapshot, ClientCall, ClientMessage, HelloResult, Incoming, OpenParams,
-    OpenStart, Opened, RpcError, ServerError, ServerMessage, ServerResult, SessionEntry, Snapshot,
-    Update,
+    AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, HelloResult, Incoming,
+    OpenParams, OpenStart, Opened, RpcError, ServerError, ServerMessage, ServerResult,
+    SessionEntry, Snapshot, Update,
 };
 
 /// Starts nothing, as a Daemon that cannot come up.
@@ -131,6 +131,11 @@ impl Daemon {
         let daemon = Self::start();
         *held(&daemon.state.stored) = stored;
         daemon
+    }
+
+    /// Stores `stored` from now on, as what a later `resume` opens.
+    pub(crate) fn store(&self, stored: Vec<Stored>) {
+        *held(&self.state.stored) = stored;
     }
 
     /// This Daemon, which also stores `stored`.
@@ -389,6 +394,41 @@ impl Conn {
     /// How many `/config` reads were answered while the test read other calls.
     pub(crate) fn config_reads(&self) -> usize {
         self.config_reads.load(Ordering::SeqCst)
+    }
+
+    /// Reads the next call, which must be an `attach` of the root, and answers it with `snapshot`.
+    pub(crate) fn serve_attach(&mut self, snapshot: Snapshot) {
+        let ClientMessage { id, call } = self.next_call();
+        assert_eq!(
+            call,
+            ClientCall::Attach(AttachParams {
+                session_id: self.session.id()
+            })
+        );
+        self.send(&ServerMessage::ok(
+            id,
+            ServerResult::Snapshot(Box::new(snapshot)),
+        ));
+    }
+
+    /// Reads the next call, which must be an `open` that resumes the root, and answers it.
+    pub(crate) fn serve_open(&mut self) {
+        let ClientMessage { id, call } = self.next_call();
+        let ClientCall::Open(open) = call else {
+            panic!("the Client opens the session again");
+        };
+        assert_eq!(
+            open.start,
+            OpenStart::Resume {
+                id: self.session.id()
+            }
+        );
+        let opened = Opened {
+            session_id: self.session.id(),
+            origin: crate::session_store::test_origin(),
+            catalogs: Box::default(),
+        };
+        self.send(&ServerMessage::ok(id, ServerResult::Opened(opened)));
     }
 
     /// Hands every call the Client sends from now on to the returned receiver, from a thread of

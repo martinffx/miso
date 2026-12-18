@@ -21,7 +21,7 @@ use super::convert::{self, Offer, Toggles};
 use super::error::invalid_params;
 use super::replicas::Replicas;
 use super::sent::Sent;
-use super::thread::{Children, Editor, Forms, Owner, Subagents, Thread, Workspace};
+use super::thread::{Children, Editor, Forms, Link, Owner, Reach, Subagents, Thread, Workspace};
 use crate::client::hello::{Standing, Target};
 use crate::client::{self, ConnectError, Seated};
 use crate::project::ClientEnv;
@@ -216,20 +216,21 @@ impl Threads {
     ) -> Result<(), Error> {
         let target = self.target.clone();
         let start = opening.start();
-        let seated = off_thread(move || open(&target, start, cwd))
+        let seated = off_thread(move || open(target, start, cwd))
             .await
             .and_then(|seated| seated);
         let support = self.support.get().copied().unwrap_or_default();
-        let mut owner = match seated.and_then(|seated| seat(cx, seated, &opening, support)) {
-            Ok((thread, owner)) => {
-                let replaced = self.open().insert(owner.session(), thread);
-                if let Some(replaced) = replaced {
-                    replaced.replaced();
+        let mut owner =
+            match seated.and_then(|(seated, reach)| seat(cx, seated, reach, &opening, support)) {
+                Ok((thread, owner)) => {
+                    let replaced = self.open().insert(owner.session(), thread);
+                    if let Some(replaced) = replaced {
+                        replaced.replaced();
+                    }
+                    owner
                 }
-                owner
-            }
-            Err(error) => return responder.respond_with_error(error),
-        };
+                Err(error) => return responder.respond_with_error(error),
+            };
         // What the answer says of the options counts as sent, so it comes before the replay.
         let options = owner.options();
         if opening.replays()
@@ -323,12 +324,13 @@ fn info(entry: SessionEntry) -> SessionInfo {
 }
 
 /// Opens the Session `start` names at `cwd` as a plain `miso` launched there would, with this
-/// process's environment.
-fn open(target: &Target, start: OpenStart, cwd: PathBuf) -> Result<Seated, Error> {
+/// process's environment, and how to open it again.
+fn open(target: Arc<Target>, start: OpenStart, cwd: PathBuf) -> Result<(Seated, Reach), Error> {
     let cwd = folder(&cwd)?;
     let env = ClientEnv::capture().utf8_vars();
     let open = OpenParams { start, cwd, env };
-    client::Client::open_session(target, &open).map_err(|error| refused(&error))
+    let seated = client::Client::open_session(&target, &open).map_err(|error| refused(&error))?;
+    Ok((seated, Reach { target, open }))
 }
 
 /// What the editor is told of a call to the Daemon that failed: a Session the Daemon does not
@@ -361,6 +363,7 @@ fn describe(error: &ConnectError) -> String {
 fn seat(
     cx: ConnectionTo<Client>,
     seated: Seated,
+    reach: Reach,
     opening: &Opening,
     support: Support,
 ) -> Result<(Thread, Owner), Error> {
@@ -425,7 +428,7 @@ fn seat(
     Owner::new(
         id,
         cx,
-        client,
+        Link { client, reach },
         replicas,
         sent.offering(offer),
         workspace,
@@ -434,7 +437,7 @@ fn seat(
 }
 
 /// Runs the blocking `work` on a thread of its own, not a runtime's.
-async fn off_thread<T: Send + 'static>(
+pub(super) async fn off_thread<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Error> {
     let (done, result) = oneshot::channel();
