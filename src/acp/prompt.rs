@@ -31,6 +31,9 @@
 //! waited for until `quiet`. The same holds for a User Turn or Delegated Result that falls back
 //! from Submitting to the queue: it no longer holds the prompt, nor any prompt whose own turn is
 //! Ready, for the loop gave up starting it.
+//!
+//! An accepted Cancel's answer waits for the lines it committed, which the Daemon may write after
+//! its reply.
 
 use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
@@ -47,7 +50,7 @@ use crate::agent::types::event::{Rejection, SessionEvent};
 use crate::agent::types::{
     ResultDeliveryState, Session, Turn, TurnId, TurnStatus, UserTurn, UserTurnStatus,
 };
-use crate::session_store::log::LogLine;
+use crate::session_store::log::{LogLine, Seq};
 
 const CALL_FAILED: &str = "the model call failed before it started";
 const ENDED_EARLY: &str = "the model's response ended early";
@@ -62,7 +65,7 @@ pub(super) enum Answer {
     Failed(String),
 }
 
-struct Prompt {
+struct PromptCall {
     id: RequestId,
     /// The preparation failures when the prompt was sent, likewise.
     stale_preparation: Option<SubmissionId>,
@@ -71,8 +74,21 @@ struct Prompt {
     /// Ended by its reply alone, by a Cancel of ours, or by the error that was its failure.
     ended: Option<Answer>,
     /// Its turn fell back from Submitting to the queue, or was taken back, or a Delegated Result
-    /// it waited for did; whether a Cancel did it.
-    fell: Option<bool>,
+    /// it waited for did; and what did it.
+    fell: Option<Fell>,
+}
+
+/// What made a turn fall back or be taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fell {
+    ByCancel,
+    Failed,
+}
+
+impl Fell {
+    fn of(cancel: bool) -> Self {
+        if cancel { Self::ByCancel } else { Self::Failed }
+    }
 }
 
 /// A Cancel of ours in flight.
@@ -95,13 +111,18 @@ enum Verdict {
 
 /// The prompts of one thread: those open, and every item they ever sent.
 #[derive(Default)]
-pub(super) struct Prompts {
-    open: Vec<Prompt>,
+pub(super) struct PromptCalls {
+    open: Vec<PromptCall>,
     /// Every request id this thread sent as a prompt, for lines that arrive after it has ended.
     requests: HashSet<RequestId>,
     ours: HashSet<UserKey>,
     /// The last line seen did not end its commit.
     mid_commit: bool,
+    /// The seq of the last root line folded.
+    seen: Seq,
+    /// The highest seq of the lines an accepted Cancel of ours committed, which may not have
+    /// arrived when it was accepted. Nothing while 0.
+    due: Seq,
     /// Our Cancels not yet answered.
     cancels: HashMap<RequestId, Cancel>,
     /// A Cancel the Daemon refused because its turn had moved, to be sent again.
@@ -122,14 +143,16 @@ pub(super) struct Prompts {
     unexplained: bool,
 }
 
-impl Prompts {
+impl PromptCalls {
     /// A prompt sent under `id`, before the request leaves, so no line can come first.
     pub(super) fn begin(&mut self, id: RequestId, root: &Session) {
         self.requests.insert(id);
+        // A Cancel waiting to be sent again must not stop a prompt sent after it.
+        self.retry = None;
         for cancel in self.cancels.values_mut() {
             cancel.later = true;
         }
-        self.open.push(Prompt {
+        self.open.push(PromptCall {
             id,
             stale_preparation: root.live().preparation_submission(),
             items: Vec::new(),
@@ -153,18 +176,17 @@ impl Prompts {
     pub(super) fn committed(&mut self, lines: &[LogLine], before: &Session, after: &Session) {
         if let Some(last) = lines.last() {
             self.mid_commit = !last.end;
+            self.seen = last.seq;
         }
         self.claim(lines, before);
-        if lines
+        let upserted = lines
             .iter()
-            .any(|line| matches!(line.event, SessionEvent::TurnUpserted { .. }))
-            && !before.has_active_assistant_turn()
-            && took_up_between(before, after)
-        {
+            .any(|line| matches!(line.event, SessionEvent::TurnUpserted { .. }));
+        if upserted && !before.has_active_assistant_turn() && took_up_between(before, after) {
             self.replying = Some(last_assistant_id(before));
         }
         if !self.open.is_empty() {
-            self.stops(lines, before, after);
+            self.stops(lines, upserted, before, after);
         }
     }
 
@@ -195,7 +217,7 @@ impl Prompts {
 
     /// A request that is none of our prompts moves turns only by stopping them (a Cancel, by us or
     /// another Client). Without one, a turn that falls back or is taken back was failed.
-    fn stops(&mut self, lines: &[LogLine], before: &Session, after: &Session) {
+    fn stops(&mut self, lines: &[LogLine], upserted: bool, before: &Session, after: &Session) {
         let cancel = lines.iter().any(|line| {
             line.request_id
                 .is_some_and(|id| !self.requests.contains(&id))
@@ -236,14 +258,11 @@ impl Prompts {
                     None
                 )
             ) {
-                prompt.fell = Some(cancel);
+                prompt.fell = Some(Fell::of(cancel));
             }
         }
         back |= reverted(before, after);
-        if lines
-            .iter()
-            .any(|line| matches!(line.event, SessionEvent::TurnUpserted { .. }))
-        {
+        if upserted {
             back |= self.results_fell_back(cancel, before, after);
         }
         if back {
@@ -256,7 +275,7 @@ impl Prompts {
                     .and_then(|key| user_turn(after, key.turn))
                     .is_some_and(|turn| turn.status() == UserTurnStatus::Ready);
                 if ready {
-                    prompt.fell.get_or_insert(cancel);
+                    prompt.fell.get_or_insert(Fell::of(cancel));
                 }
             }
         }
@@ -283,7 +302,7 @@ impl Prompts {
                     .first()
                     .and_then(|key| user_turn(after, key.turn));
                 if first.is_some_and(|first| first.status() == UserTurnStatus::Done) {
-                    prompt.fell.get_or_insert(cancel);
+                    prompt.fell.get_or_insert(Fell::of(cancel));
                 }
             }
         }
@@ -291,7 +310,7 @@ impl Prompts {
     }
 
     /// The open prompts whose turn the loop has taken up, and not those still queued behind.
-    fn taken_up<'a>(&'a self, root: &'a Session) -> impl Iterator<Item = &'a Prompt> {
+    fn taken_up<'a>(&'a self, root: &'a Session) -> impl Iterator<Item = &'a PromptCall> {
         self.open
             .iter()
             .filter(|prompt| prompt.ended.is_none())
@@ -327,13 +346,22 @@ impl Prompts {
     }
 
     /// Sends the Cancel again as `id`, if the Daemon refused the last because its turn had moved
-    /// and a prompt it was to stop is still open. It names the turn that is latest now, and only
-    /// when that differs from the one refused, so it ends; it never stops a prompt sent after the
-    /// first. Returns the turn to name.
+    /// and a prompt it was to stop is still open. It waits, kept, until the latest turn is not the
+    /// one refused, so the refusal may come before the lines that moved the turn; it then names
+    /// that turn, and so it ends. It never stops a prompt sent after the first. Returns the turn
+    /// to name.
     pub(super) fn retry(&mut self, id: RequestId, root: &Session) -> Option<TurnId> {
-        let mut cancel = self.retry.take()?;
         let named = latest_turn(root);
-        if named == cancel.named {
+        if self.retry.as_ref()?.named == named {
+            return None;
+        }
+        let mut cancel = self.retry.take()?;
+        cancel.stopped.retain(|id| {
+            self.open
+                .iter()
+                .any(|prompt| prompt.id == *id && prompt.ended.is_none())
+        });
+        if cancel.stopped.is_empty() {
             return None;
         }
         cancel.named = named;
@@ -348,6 +376,9 @@ impl Prompts {
         if let Some(mut cancel) = self.cancels.remove(&id) {
             match reply {
                 Reply::Accepted { .. } | Reply::Failed { .. } => {
+                    if let Reply::Accepted { seqs, .. } = reply {
+                        self.due = self.due.max(*seqs.end());
+                    }
                     for prompt in cancel.stopped {
                         self.end(prompt, Answer::Cancelled);
                     }
@@ -442,8 +473,8 @@ impl Prompts {
     }
 
     /// Whether `prompt` was stopped, and not by a Cancel.
-    fn failed_without_cancel(&self, prompt: &Prompt, root: &Session) -> bool {
-        if prompt.fell == Some(false) {
+    fn failed_without_cancel(&self, prompt: &PromptCall, root: &Session) -> bool {
+        if prompt.fell == Some(Fell::Failed) {
             return true;
         }
         let Some(first) = prompt.items.first().map(|key| key.turn) else {
@@ -507,7 +538,7 @@ impl Prompts {
 
     fn verdict(
         &self,
-        prompt: &Prompt,
+        prompt: &PromptCall,
         root: &Session,
         unfinished: &LazyCell<bool, impl FnOnce() -> bool>,
     ) -> Verdict {
@@ -524,8 +555,8 @@ impl Prompts {
         match (prompt.fell, user_turn(root, first)) {
             // Taken back: a Cancel restored it, or its files or Skills could not be loaded, which
             // the Agent says right after.
-            (Some(false) | None, None) => return self.not_prepared(prompt, root),
-            (Some(by_cancel), _) => return self.stopped(by_cancel, CALL_FAILED),
+            (Some(Fell::Failed) | None, None) => return self.not_prepared(prompt, root),
+            (Some(fell), _) => return self.stopped(fell == Fell::ByCancel, CALL_FAILED),
             (None, Some(_)) => {}
         }
         if self.mid_commit || !settled(root, &self.undelivered, self.replying) || **unfinished {
@@ -543,7 +574,7 @@ impl Prompts {
     /// reason has been waited for.
     fn stopped(&self, by_cancel: bool, failure: &str) -> Verdict {
         if by_cancel {
-            if self.mid_commit {
+            if self.mid_commit || self.seen < self.due {
                 Verdict::Open
             } else {
                 Verdict::Done(Answer::Cancelled)
@@ -556,7 +587,7 @@ impl Prompts {
     }
 
     /// A turn taken back without a Cancel: the failures the Agent reports for it.
-    fn not_prepared(&self, prompt: &Prompt, root: &Session) -> Verdict {
+    fn not_prepared(&self, prompt: &PromptCall, root: &Session) -> Verdict {
         let submission = root.live().preparation_submission();
         if submission.is_some() && submission != prompt.stale_preparation {
             let failures = root.live().preparation_failures();

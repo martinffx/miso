@@ -1,6 +1,6 @@
 //! One ACP thread: a Daemon connection that holds one root Session, and the one task that owns it.
 //!
-//! The owner task folds what the Daemon sends into a Replica of the root and one per Subagent,
+//! The owner task folds what the Daemon sends into a Replica of the root,
 //! compares the root with what the editor was sent and sends the difference, whichever Client
 //! caused the change. Everything that changes the thread arrives as an `Input` on one channel: the
 //! Daemon's messages now, the editor's calls later. Nothing is shared with the task but its
@@ -38,7 +38,7 @@ use uuid::Uuid;
 use self::editor::Response;
 use super::convert;
 use super::error::internal;
-use super::prompt::{Answer, Prompts, running};
+use super::prompt::{Answer, PromptCalls, running};
 use super::replicas::{Failure, Replicas};
 use super::requests::Requests;
 use super::sent::Sent;
@@ -64,7 +64,11 @@ mod editor;
 /// What the owner of a thread is told.
 enum Input {
     Daemon(Inbound),
-    Prompt(PromptCall),
+    /// A `session/prompt`: its text, and where the answer goes.
+    Prompt {
+        text: String,
+        responder: Responder<PromptResponse>,
+    },
     Cancel,
     /// The editor opened this session again: wakes an owner that waits.
     Replaced,
@@ -92,12 +96,6 @@ impl From<&ClientCapabilities> for Forms {
             _ => Self::Unsupported,
         }
     }
-}
-
-/// A `session/prompt`: its text, and where the answer goes.
-struct PromptCall {
-    text: String,
-    responder: Responder<PromptResponse>,
 }
 
 /// Why the owner stopped.
@@ -185,14 +183,13 @@ impl Thread {
             Ok(text) => text,
             Err(error) => return responder.respond_with_error(error),
         };
-        let call = PromptCall { text, responder };
-        let Err(mpsc::error::SendError(Input::Prompt(call))) =
-            self.inputs.send(Input::Prompt(call))
+        let Err(mpsc::error::SendError(Input::Prompt { responder, .. })) =
+            self.inputs.send(Input::Prompt { text, responder })
         else {
             return Ok(());
         };
         let reason = self.failure().unwrap_or("this session has ended");
-        call.responder.respond_with_error(internal(reason))
+        responder.respond_with_error(internal(reason))
     }
 
     /// `session/cancel`, a notification: nobody is told if there is nothing to stop.
@@ -218,7 +215,7 @@ pub(super) struct Owner {
     inputs: mpsc::UnboundedReceiver<Input>,
     replicas: Replicas,
     sent: Sent,
-    prompts: Prompts,
+    prompts: PromptCalls,
     /// What the editor is asked, by the tool item it is about.
     requests: Requests,
     forms: Forms,
@@ -256,7 +253,7 @@ impl Owner {
             inputs,
             replicas,
             sent,
-            prompts: Prompts::default(),
+            prompts: PromptCalls::default(),
             requests: Requests::default(),
             forms,
             feed: feed.downgrade(),
@@ -303,20 +300,27 @@ impl Owner {
     async fn follow(&mut self) -> Result<(), Stop> {
         self.send_updates()?;
         self.sync_requests();
+        // When the prompts that wait for a reason give up: messages that change nothing do not
+        // push it back.
+        let mut deadline: Option<tokio::time::Instant> = None;
         loop {
             let input = if self.prompts.awaiting_reason() {
-                let Ok(input) = tokio::time::timeout(REASON_GRACE, self.inputs.recv()).await else {
+                let at =
+                    *deadline.get_or_insert_with(|| tokio::time::Instant::now() + REASON_GRACE);
+                let Ok(input) = tokio::time::timeout_at(at, self.inputs.recv()).await else {
+                    deadline = None;
                     self.prompts.quiet();
                     self.answer()?;
                     continue;
                 };
                 input
             } else {
+                deadline = None;
                 self.inputs.recv().await
             };
             match input {
                 Some(Input::Daemon(inbound)) => self.daemon(inbound)?,
-                Some(Input::Prompt(call)) => self.prompt(call)?,
+                Some(Input::Prompt { text, responder }) => self.prompt(text, responder)?,
                 Some(Input::Cancel) => self.cancel(),
                 Some(Input::Replaced) => return Err(Stop::Replaced),
                 Some(Input::Answered {
@@ -364,10 +368,6 @@ impl Owner {
             }) => {
                 self.requests.replied(id, &reply);
                 self.prompts.replied(id, &reply);
-                let again = RequestId::new_v4();
-                if let Some(turn_id) = self.prompts.retry(again, self.replicas.root()) {
-                    self.send_cancel(again, turn_id);
-                }
             }
             Inbound::Message(ServerMessage::Error {
                 id: Some(id),
@@ -379,17 +379,25 @@ impl Owner {
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
+                if let Some(id) = fault.id {
+                    self.prompts.refused(id, fault.to_string());
+                }
             }
             Inbound::Disconnected(error) => {
                 tracing::warn!(?error, "lost the daemon");
                 return Err(Failure::Lost.into());
             }
         }
+        // A refused Cancel waits for the lines that moved its turn, which may come after the refusal.
+        let again = RequestId::new_v4();
+        if let Some(turn_id) = self.prompts.retry(again, self.replicas.root()) {
+            self.send_cancel(again, turn_id);
+        }
         self.answer()
     }
 
     /// Submits the editor's text as a Composer Submission, as the TUI does.
-    fn prompt(&mut self, PromptCall { text, responder }: PromptCall) -> Result<(), Stop> {
+    fn prompt(&mut self, text: String, responder: Responder<PromptResponse>) -> Result<(), Stop> {
         let id = RequestId::new_v4();
         self.prompts.begin(id, self.replicas.root());
         self.answers.insert(id, responder);
@@ -471,8 +479,8 @@ impl Owner {
         }
         self.inputs.close();
         while let Ok(input) = self.inputs.try_recv() {
-            if let Input::Prompt(call) = input {
-                let _ = call.responder.respond_with_error(internal(reason));
+            if let Input::Prompt { responder, .. } = input {
+                let _ = responder.respond_with_error(internal(reason));
             }
         }
     }
@@ -485,10 +493,8 @@ impl Owner {
     /// Sends the editor all it lacks of the root, before the call that opened this thread is
     /// answered. Notifications sent before a response reach the editor before it.
     pub(super) fn replay(&mut self) -> Result<(), Error> {
-        self.send_updates().map_err(|stop| match stop {
-            Stop::Replaced => internal(REPLACED),
-            Stop::Failed(_) | Stop::Quiet => internal("the editor closed its connection"),
-        })
+        self.send_updates()
+            .map_err(|_| internal("the editor closed its connection"))
     }
 
     /// Sends the editor what it lacks of the root, unless the editor opened the session again: the

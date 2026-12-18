@@ -6,6 +6,7 @@ mod approvals;
 mod content;
 mod exit;
 mod failure;
+mod fall_back;
 mod follow;
 mod harness;
 mod new_session;

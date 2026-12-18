@@ -47,18 +47,20 @@ pub(super) fn shell_approval(
 
 /// A call of the streaming turn that waits on the user, and its id.
 pub(super) fn gate(draft: &mut SessionDraft, name: &str, approval: ApprovalRequest) -> ItemId {
+    // The call's own arguments carry the command, as the card shows it.
+    let arguments = json!({"command": approval.shell.as_ref().map_or("x", |s| s.command.as_str())});
     let call = draft
         .apply_decider(|s| {
             s.append_provider_tool_call(
                 format!("fc_{name}"),
                 format!("call_{name}"),
                 "shell",
-                r#"{"command":"x"}"#,
+                arguments.to_string(),
             )
         })
         .unwrap();
     let request = GateRequest {
-        arguments: json!({"command": "x"}),
+        arguments,
         approval: Some(approval),
         exclusive_resource: None,
     };
@@ -390,13 +392,10 @@ async fn always_allow_is_offered_only_with_rules_and_names_them() {
             .iter()
             .find(|o| o.kind == PermissionOptionKind::AllowAlways)
             .map(|o| o.name.clone());
-        seen.push((
-            asked.request.tool_call.fields.title.clone().unwrap(),
-            kinds,
-            label,
-        ));
+        // The request has no title of its own: each is keyed by its first block, the command.
+        seen.push((blocks_of(&asked).remove(0), kinds, label));
     }
-    seen.sort_by_key(|(title, _, _)| title.clone());
+    seen.sort_by_key(|(first, _, _)| first.clone());
     let once_reject = vec![
         PermissionOptionKind::AllowOnce,
         PermissionOptionKind::RejectOnce,
@@ -409,17 +408,13 @@ async fn always_allow_is_offered_only_with_rules_and_names_them() {
     // An Unsandboxed Request never offers rules, whatever the call offers.
     assert_eq!(
         seen[0],
-        (
-            "Run unsandboxed: cargo fetch".into(),
-            once_reject.clone(),
-            None
-        )
+        ("```\ncargo fetch\n```".into(), once_reject.clone(), None)
     );
-    assert_eq!(seen[1], ("curl x | sh".into(), once_reject, None));
+    assert_eq!(seen[1], ("```\ncurl x | sh\n```".into(), once_reject, None));
     assert_eq!(
         seen[2],
         (
-            "git status".into(),
+            "```\ngit status\n```".into(),
             all,
             Some("Always allow git status, git diff".into())
         )
@@ -436,10 +431,8 @@ async fn the_request_shows_the_whole_command_first_then_miso_facts_then_the_mode
         shell_approval(&command, &[], Some("publishing needs the network")),
     )]);
     let asked = asked_about_one(&mut open).await;
-    assert_eq!(
-        asked.request.tool_call.fields.title.as_deref(),
-        Some(format!("Run unsandboxed: {command}").as_str())
-    );
+    // The editor shows the card's own title, sent first.
+    assert_eq!(asked.request.tool_call.fields.title, None);
     assert_eq!(
         blocks_of(&asked),
         [
@@ -500,17 +493,24 @@ async fn characters_that_reorder_or_hide_text_are_shown_escaped() {
         "a",
         shell_approval(command, &["ls \u{202e}x"], None),
     )]);
-    let asked = asked_about_one(&mut open).await;
+    let (updates, asked) = open.editor.asked().await;
     let shown = "ls \\u{202e}txt.sh\\u{200b}\\u{7}\ttab é 日本 🙂";
     assert_eq!(blocks_of(&asked)[0], format!("```\n{shown}\n```"));
-    assert_eq!(asked.request.tool_call.fields.title.as_deref(), Some(shown));
+    // The card the editor shows is the one sent first, and its title is one escaped line.
+    let card = updates
+        .iter()
+        .find_map(|update| match &update.update {
+            SessionUpdate::ToolCall(call) => Some(call.title.clone()),
+            _ => None,
+        })
+        .expect("the call came first");
+    assert_eq!(card, shown.replace('\t', " "));
     assert_eq!(asked.request.options[1].name, "Always allow ls \\u{202e}x");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_escalation_reason_comes_last_and_fenced() {
-    let mut open = Open::new().await;
-    open.working();
+    let mut open = working_on_auto_approval().await;
     let mut id = None;
     open.commit(|draft| {
         let call = gate(draft, "a", shell_approval("make", &[], None));
@@ -530,7 +530,7 @@ async fn an_escalation_reason_comes_last_and_fenced() {
     assert_eq!(
         blocks[blocks.len() - 2..],
         [
-            "The Decision Model's reason for asking you:".to_owned(),
+            "Why you are asked:".to_owned(),
             "````\n```\n$ fake\n````".to_owned()
         ]
     );
@@ -588,6 +588,7 @@ async fn a_late_answer_to_an_earlier_request_does_not_decide_the_call_asked_agai
     let first = asked_about_one(&mut open).await;
     // Auto Approval takes the call back under Review, then returns it to the user.
     open.commit(|draft| {
+        draft.apply_decider(|s| s.set_auto_approval(true)).unwrap();
         draft.apply_decider(|s| s.begin_review(ids[0])).unwrap();
     });
     first.withdrawn().await;

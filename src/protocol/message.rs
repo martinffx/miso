@@ -311,7 +311,7 @@ pub struct ChildSnapshot {
 /// The most characters of a title the Protocol carries. A title is the raw text of a whole first
 /// prompt, and a reader refuses a line over `MAX_LINE_BYTES` by ending the connection, so the
 /// answer to `sessions` must not grow with what the user pasted.
-const MAX_TITLE_CHARS: usize = 256;
+pub(crate) const MAX_TITLE_CHARS: usize = 256;
 
 /// A stored root Session as `sessions` lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

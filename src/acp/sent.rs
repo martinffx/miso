@@ -19,10 +19,8 @@ use crate::agent::types::{
     Item, ItemId, Session, ToolItem, ToolKind, Turn, TurnId, UserTurn, UserTurnStatus,
 };
 use crate::identity::same_map;
+use crate::protocol::MAX_TITLE_CHARS;
 use crate::tool::context::ToolProgress;
-
-/// The longest title, in characters: the cut the `sessions` call makes.
-const TITLE_CHARS: usize = 256;
 
 /// One user item: a User Turn holds items from several Clients, and an item has no id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -178,7 +176,7 @@ impl Sent {
             return;
         }
         self.title_turn = Some(turn.clone());
-        let title = convert::one_line(&user.text(), TITLE_CHARS);
+        let title = convert::one_line(&user.text(), MAX_TITLE_CHARS);
         if title.is_some() && title != self.title {
             out.extend(title.clone().map(|title| {
                 SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new().title(title))

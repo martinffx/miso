@@ -9,7 +9,6 @@
 //! Session (its skills, agents, Modes, permission overview and Model, read from the Session's own
 //! Workspace Root), with the Client's own theme and settings from its config.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -75,7 +74,7 @@ impl ClientApp {
         let open = OpenParams {
             start: open_start(start),
             cwd,
-            env: env_map(&env),
+            env: env.utf8_vars(),
         };
         let Seated {
             client,
@@ -177,13 +176,6 @@ fn open_start(mode: StartupSessionMode) -> OpenStart {
         StartupSessionMode::Continue => OpenStart::Continue,
         StartupSessionMode::Resume(id) => OpenStart::Resume { id },
     }
-}
-
-/// The Client Environment as the wire carries it. A variable that is not UTF-8 is left out.
-fn env_map(env: &ClientEnv) -> BTreeMap<String, String> {
-    env.iter()
-        .filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value.to_str()?.to_owned())))
-        .collect()
 }
 
 /// Why the Client stopped for good, once it has.

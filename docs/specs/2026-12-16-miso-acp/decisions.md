@@ -57,3 +57,99 @@ Matching a user item to its prompt needs the turn and item a log line writes, an
 - **Answer:** Add `TurnHeader::user_items()`, and name the rule once as `RunOutcome::delivers_without_prompt()`, used by the loop, the Session and `acp::prompt`. Behaviour does not change.
 - **Why:** If the copies drifted, a prompt would hang or end early. Found by the batch 2 review.
 - **Source:** Loop batch 2
+
+## A2, src/acp/convert/approval.rs: `Always allow` refused at the rule limit leaves the call waiting and unasked
+
+- **Answer:** Leave it.
+- **Why:** It needs a Session that already holds 256 remembered rules (`ShellRules::with_added`). The call can still be answered in a TUI, and Stop still ends the prompt. Offering the option only when the rules fit would make the request depend on the root's rules for a case that does not happen in practice.
+- **Source:** Finish follow-up pass
+
+## P9, src/agent/agent_loop/root_subagents.rs: a result imported during `drain_children` loses its wake
+
+- **Answer:** Filed for the Agent loop. No change in src/acp.
+- **Why:** If another Client's Cancel races a Subagent's end while the root is otherwise idle, the result stays Pending with nothing to deliver it, so the prompt waits for the next prompt or Stop. The cause is in the loop, and a guess in `acp::prompt` would hide it.
+- **Source:** Finish follow-up pass
+
+## S1, S11, src/client.rs: `Sending` is shareable though one thread writes, and `ask` calls every failure Open
+
+- **Answer:** Filed as one client.rs tidy-up: `Sending(Socket)` with `send(&mut self)` (dropping the client tests that clone it), and `ask` returning the reason for `call` and `list_sessions` to wrap.
+- **Why:** Neither changes behaviour or a message, and both are outside src/acp.
+- **Source:** Finish follow-up pass
+
+## S4, src/acp/prompt/read.rs `wording`: the preparation failure reasons are worded twice
+
+- **Answer:** Filed: `Display` for `PreparationFailure` in src/agent/protocol.rs, used by acp and ui.
+- **Why:** It changes src/ui, which this design keeps unchanged. Both matches are exhaustive, so a new reason fails to compile rather than drifting.
+- **Source:** Finish follow-up pass
+
+## S7, V8, src/session_store: a `dyn Fn` picks between two behaviours, and tests call `probe_log` directly
+
+- **Answer:** Filed as one session_store tidy-up: a two-variant enum for a refused file (fail or skip), and the `probe()` test helper reading titles through `SessionStore::list()` while keeping every case.
+- **Why:** Neither changes behaviour, and both are outside src/acp.
+- **Source:** Finish follow-up pass
+
+## S8, src/acp/tests: taking up a User Turn is written out in several tests
+
+- **Answer:** Leave it.
+- **Why:** Most of the copies stop between the steps on purpose. The one true repeat is a block in tests/sessions.rs, and moving it into the harness touches four test files without changing what is tested.
+- **Source:** Finish follow-up pass
+
+## S15, src/agent/projection/tests/skill_and_todo_context.rs: a test passes without the sort it was written for
+
+- **Answer:** Leave it.
+- **Why:** It still checks that a replayed Session projects the same bytes, which the T1 decision relies on. The sort itself is guarded by `mixed_skill_preparation_preserves_order_and_repeated_invocations`.
+- **Source:** Finish follow-up pass
+
+## R2-2, plan.json T10 and T11: the tasks restate the old Prompt lifetime rules
+
+- **Answer:** design.md `Prompt lifetime` is the rule, and it replaces what T10 and T11 restate. plan.json is not edited.
+- **Why:** Both tasks are done, and a resumed run reads decisions.md before it selects tasks.
+- **Source:** Finish follow-up pass
+
+## R2-3, plan.json T17: a Subagent's waiting calls must be filtered with the root's Auto Approval
+
+- **Answer:** When T17 raises a Subagent's approvals in the editor, `requests::waiting` must read Auto Approval from the root, not from the child.
+- **Why:** `Session::auto_approval()` is always false for a Delegated Session (src/agent/types.rs), and every Subagent follows the root's toggle. Reading the child's flag would ask the editor about calls the loop is about to review, which A1 fixed for the root.
+- **Source:** Finish follow-up pass (for PR 2)
+
+## R2-4, src/acp/prompt.rs `failed_without_cancel`: an unrelated live error fails a steered prompt
+
+- **Answer:** Leave the code. design.md rule 3 now says that between a steering interrupt and the first event of the queued turn, any live error fails the steered prompt.
+- **Why:** The Session is then exactly as it is after a failed stream (DrainThenFail), and a live error names no request. Telling the two apart needs a request id on live errors, which widens the Protocol.
+- **Source:** Finish follow-up pass
+
+## R2-7, src/agent/agent_loop/feed_driver.rs: `Scenario::Pair` is close to `Stalled`
+
+- **Answer:** Leave it.
+- **Why:** They differ in what the first call says, and the tests that use them read that text.
+- **Source:** Finish follow-up pass
+
+## R2-8, src/agent/agent_loop/feed_driver.rs: the driver sends `Closed` when the root's Feed closes
+
+- **Answer:** Leave it.
+- **Why:** It sends what a Server sends, so a regression of P1 (acknowledging the last restoration of a root with no turns) shows up as the thread's own failure, not as a panic in the driver.
+- **Source:** Finish follow-up pass
+
+## R2-11, src/acp/prompt.rs `errored`: the log-write failure is recognised by its text
+
+- **Answer:** Leave it.
+- **Why:** A typed error variant would widen the Protocol. Both sides use the shared constant `LOG_WRITE_FAILED`, so they stay in step.
+- **Source:** Finish follow-up pass
+
+## Q1, src/acp/thread/editor.rs `leave_or_decline`: an editor without forms leaves another Client's question unanswered
+
+- **Answer:** Keep it. Without forms, the thread declines only the questions of a turn that took up one of its own prompts. Any other question, such as one a TUI's turn asked or one a loaded Session already holds, is left for a Client that shows it. With no such Client attached, the Session waits at that question, and a prompt sent meanwhile stays queued until Stop, which interrupts the old turn and lets the queued prompt run. design.md `Without editor support` now says so.
+- **Why:** Declining would take the answer away from a TUI that shows the question, and a Client cannot tell whether another is attached. Zed advertises forms, so this affects only editors without them. Declining once a prompt of ours queues behind the question would add a handling path for a rare case.
+- **Source:** Finish follow-up pass
+
+## T9, V1 and P6, src/acp/replicas.rs: Subagent copies had no reader, and a child delta that did not fold ended the thread
+
+- **Answer:** PR 1 keeps no copy of a Subagent, only which Subagents are unfinished, taken from the Snapshot and the root's `ChildStarted` and `ChildEnded`. A Subagent's own feed is ignored. T17 adds a Replica per Subagent once child threads show them, and there a child delta that does not fold must not end the root's thread.
+- **Why:** Nothing in PR 1 reads a child's content (`Replicas::child` was called only from tests), and folding it could end the whole thread when a child was joined mid-turn. The anti-patterns forbid state kept for a later phase.
+- **Source:** Finish follow-up pass
+
+## R2-1, src/acp/prompt.rs `stops`: a result fall-back with a Cancel and a Ready prompt behind it
+
+- **Answer:** Filed as miso-ruwf. No change in this PR.
+- **Why:** The review assumed the revert and the interrupt land in one commit; the loop writes them as separate commits (work.rs `stop()`), so the proposed guard would change nothing. Whether the Ready prompt is answered too early there needs a design call.
+- **Source:** Finish follow-up pass

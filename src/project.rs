@@ -266,6 +266,16 @@ impl ClientEnv {
         self.0.iter()
     }
 
+    /// The variables as the wire carries them. A variable whose name or value is not UTF-8 is left
+    /// out: JSON cannot carry it.
+    pub fn utf8_vars(&self) -> BTreeMap<String, String> {
+        self.iter()
+            .filter_map(|(name, value)| {
+                Some((name.to_str()?.to_owned(), value.to_str()?.to_owned()))
+            })
+            .collect()
+    }
+
     pub fn get(&self, key: &str) -> Option<&OsString> {
         self.0.get(OsStr::new(key))
     }

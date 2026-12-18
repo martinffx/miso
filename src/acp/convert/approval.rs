@@ -32,24 +32,22 @@ fn offered_rules(approval: &ApprovalRequest) -> Vec<String> {
 
 /// The question to the editor: the whole command, where and how it runs, the reason of an
 /// Unsandboxed Request or of an escalation, and the rules "Always allow" would add, in that
-/// option's label. The call is named by its Miso item id, as its updates are; the fields repeat
-/// what the editor needs in case it has not seen the call. What is shown never decides anything.
+/// option's label. The call is named by its Miso item id, as its updates are. There is no title:
+/// the editor shows the card's own, which was sent first. What is shown never decides anything.
 pub(in crate::acp) fn approval_request(
     session: &SessionId,
     tool: &ToolItem,
     approval: &ApprovalRequest,
 ) -> RequestPermissionRequest {
     let mut blocks = Vec::new();
-    let mut by_model = Vec::new();
-    let title = match &approval.shell {
+    let mut reasons = Vec::new();
+    match &approval.shell {
         Some(shell) => {
             blocks.push(fenced(&escaped(&shell.command)));
             let mut facts = Vec::new();
-            let mut title = escaped(&shell.command);
             if let Some(justification) = shell.justification.as_deref() {
-                title = format!("Run unsandboxed: {title}");
                 blocks.push("Runs unsandboxed, outside the Sandbox.".to_owned());
-                by_model.push((
+                reasons.push((
                     "The model's reason for running it unsandboxed:",
                     justification.as_str(),
                 ));
@@ -67,21 +65,17 @@ pub(in crate::acp) fn approval_request(
             if !facts.is_empty() {
                 blocks.push(fenced(&escaped(&facts.join("\n"))));
             }
-            title
         }
-        None => {
-            blocks.push(fenced(&escaped(&approval.details.to_string())));
-            escaped(&approval.title)
-        }
-    };
+        None => blocks.push(fenced(&escaped(&approval.details.to_string()))),
+    }
     let escalation = match tool.review() {
         Some(GateReview::Escalated(reason)) => Some(reason.as_str()),
         _ => None,
     };
     if let Some(reason) = escalation {
-        by_model.push(("The Decision Model's reason for asking you:", reason));
+        reasons.push(("Why you are asked:", reason));
     }
-    for (label, text) in by_model {
+    for (label, text) in reasons {
         blocks.push(label.to_owned());
         blocks.push(fenced(&escaped(text)));
     }
@@ -105,7 +99,6 @@ pub(in crate::acp) fn approval_request(
     ));
     let fields = ToolCallUpdateFields::new()
         .kind(super::kind(tool.kind()))
-        .title(title)
         .content(
             blocks
                 .into_iter()

@@ -19,7 +19,7 @@ mod text;
 
 pub(in crate::acp) use approval::{approval_decision, approval_request};
 pub(in crate::acp) use question::{question_form, question_reply};
-use text::fenced;
+use text::{escaped, fenced};
 
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::file_reference::{is_agent_reference, normalize_path};
@@ -126,7 +126,7 @@ fn title(tool: &ToolItem, arguments: Option<&Value>) -> String {
         arguments
             .and_then(|arguments| arguments.get(key))
             .and_then(Value::as_str)
-            .and_then(|text| one_line(text, TITLE_CHARS))
+            .and_then(|text| one_line(&escaped(text), TITLE_CHARS))
     };
     match tool.kind() {
         ToolKind::Read | ToolKind::Write | ToolKind::Edit => match argument("path") {
@@ -253,7 +253,9 @@ pub(super) fn prompt_text(
                     text.push(' ');
                 }
                 text.push_str(&next.text);
-                open = false;
+                if !next.text.is_empty() {
+                    open = false;
+                }
             }
             ContentBlock::ResourceLink(link) => match reference(&link.uri, file, agents) {
                 Some(reference) => {
@@ -268,6 +270,9 @@ pub(super) fn prompt_text(
                     open = true;
                 }
                 None => {
+                    if open {
+                        text.push(' ');
+                    }
                     let uri = defused(&link.uri, text.chars().next_back());
                     text.push_str(&uri);
                     open = false;

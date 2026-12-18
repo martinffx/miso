@@ -44,6 +44,7 @@ pub const MIN_SUPPORTED: &str = "0.1.0";
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, Writer};
 pub(crate) use encode::{Unfollowable, progress};
 pub use error::{Fault, RpcError, ServerError};
+pub(crate) use message::MAX_TITLE_CHARS;
 pub use message::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, FilesParams, GitParams,
     HelloParams, HelloResult, OpenParams, OpenStart, Opened, RequestParams, SandboxBackend,
