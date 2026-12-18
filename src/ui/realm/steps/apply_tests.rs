@@ -90,7 +90,10 @@ impl Rig {
     }
 
     fn notice(&self) -> Option<String> {
-        self.ui.borrow().select(|state| state.turn.notice.clone())
+        match self.ui.borrow().select(|state| state.turn.notice.clone()) {
+            Some(TurnSummary::Error(message) | TurnSummary::Notice(message)) => Some(message),
+            _ => None,
+        }
     }
 
     pub(super) fn dispatch(&self, action: UiAction) {
@@ -149,7 +152,9 @@ fn asking(session: &mut Session) {
 fn an_unchanged_session_runs_no_step() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    rig.dispatch(UiAction::Turn(TurnAction::Notice(Some("kept".into()))));
+    rig.dispatch(UiAction::Turn(TurnAction::Notice(Some(
+        TurnSummary::Error("kept".into()),
+    ))));
     rig.composer.borrow_mut().edit("typing", 6);
 
     let refocus = rig.observe();
@@ -164,7 +169,9 @@ fn an_unchanged_session_runs_no_step() {
 fn a_new_session_forgets_what_the_last_one_showed_and_asks_for_the_keyboard() {
     let mut rig = Rig::new();
     assert!(!rig.publish(|_| {}), "a first Session replaces nothing");
-    rig.dispatch(UiAction::Turn(TurnAction::Notice(Some("old".into()))));
+    rig.dispatch(UiAction::Turn(TurnAction::Notice(Some(
+        TurnSummary::Error("old".into()),
+    ))));
     rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
 
     assert!(rig.publish_new_session());

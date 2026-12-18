@@ -79,6 +79,7 @@ impl ClientApp {
         let Seated {
             client,
             standing,
+            daemon_version: _,
             opened,
             mut snapshot,
         } = Client::open_session(&target, &open).map_err(io::Error::other)?;
@@ -220,11 +221,11 @@ impl DaemonConnection for Link {
     }
 
     /// Blocks the frame while it connects, starting a Daemon if none is listening.
-    fn reconnect(&self, open: &OpenParams) -> io::Result<Snapshot> {
+    fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
         match Client::open_session(&self.target, open) {
             Ok(seated) => {
                 *self.client() = seated.client;
-                Ok(*seated.snapshot)
+                Ok((*seated.snapshot, Some(seated.daemon_version)))
             }
             Err(error) => {
                 self.ended.note(error.to_string());

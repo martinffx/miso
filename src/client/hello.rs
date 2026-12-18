@@ -87,12 +87,23 @@ impl Client {
     /// Daemon too old for this build, or one this build is too old for, is an error; any other is
     /// served, with how its version stands.
     pub fn connect_greeted(target: &Target) -> Result<(Self, Standing), ConnectError> {
+        let (client, standing, _) = Self::connect_greeted_with_version(target)?;
+        Ok((client, standing))
+    }
+
+    /// As `connect_greeted`, also returning the Daemon's own build version as it announced it.
+    pub(crate) fn connect_greeted_with_version(
+        target: &Target,
+    ) -> Result<(Self, Standing, Version), ConnectError> {
         let started = Instant::now();
         loop {
             let patience = target.patience.saturating_sub(started.elapsed());
             let mut client = Self::connect(&target.socket, &*target.launcher, patience)?;
             match client.greet(HELLO_PATIENCE)? {
-                Greeting::Answered(daemon) => return Ok((client, Standing::of(&daemon)?)),
+                Greeting::Answered(daemon) => {
+                    let standing = Standing::of(&daemon)?;
+                    return Ok((client, standing, daemon.version));
+                }
                 Greeting::Closed if started.elapsed() < target.patience => {
                     thread::sleep(super::RETRY_INTERVAL);
                 }

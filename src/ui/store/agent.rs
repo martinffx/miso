@@ -240,9 +240,15 @@ impl AgentStore {
     }
 
     /// Asks the Daemon to shut down (`/restart`). The connection then drops and the store
-    /// connects again, which starts a Daemon from this build.
-    pub(crate) fn restart(&mut self) {
-        self.remote.shutdown();
+    /// connects again, which starts a Daemon from this build. Returns whether the request was
+    /// sent.
+    pub(crate) fn restart(&mut self) -> bool {
+        self.remote.shutdown()
+    }
+
+    /// Takes the notice the Daemon left for the UI, if any.
+    pub(crate) fn take_notice(&mut self) -> Option<crate::ui::store::turn::TurnSummary> {
+        self.remote.take_notice()
     }
 
     /// The files of the latest `search_files`, once the Daemon has answered.

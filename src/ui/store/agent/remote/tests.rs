@@ -641,6 +641,28 @@ fn a_request_sent_on_a_dead_connection_is_failed_by_the_reconnect_and_the_agent_
 }
 
 #[test]
+fn a_restart_reports_the_build_it_reconnected_on() {
+    let mut rig = Rig::new();
+    let mut session = Session::default();
+    session.set_id_for_test(rig.root);
+    rig.wire.reconnects_with_version(
+        Ok(snapshot(session)),
+        semver::Version::parse("0.10.4+abc1234").unwrap(),
+    );
+
+    assert!(rig.store.restart());
+    rig.receive(Inbound::Disconnected(None));
+
+    assert_eq!(
+        rig.store.take_notice(),
+        Some(TurnSummary::Notice(
+            "Restarted on miso 0.10.4+abc1234".into()
+        ))
+    );
+    assert_eq!(rig.store.take_notice(), None);
+}
+
+#[test]
 fn a_reconnect_that_fails_ends_the_store_with_the_error() {
     let mut rig = Rig::new();
     rig.wire
@@ -920,4 +942,5 @@ mod additive;
 mod children;
 mod files;
 mod git;
+mod reload;
 mod restorations;

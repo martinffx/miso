@@ -32,6 +32,7 @@ use crate::protocol::{
     RpcError, ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams,
     ShutdownParams, Snapshot,
 };
+use semver::Version;
 
 /// How long a connect attempt waits before the next, while the Daemon comes up.
 const RETRY_INTERVAL: Duration = Duration::from_millis(25);
@@ -253,6 +254,8 @@ fn shutdown_daemon_at(target: &Target) -> Result<(), ConnectError> {
 pub struct Seated {
     pub client: Client,
     pub standing: Standing,
+    /// The Daemon's own build version from its `hello`.
+    pub daemon_version: Version,
     pub opened: Opened,
     /// The Session as the Daemon holds it now: what the Client folds updates onto.
     pub snapshot: Box<Snapshot>,
@@ -262,7 +265,7 @@ impl Client {
     /// Connects to the Daemon at `target` as at startup (starting one when none is listening),
     /// greets it, opens the Session `open` names and attaches to it.
     pub fn open_session(target: &Target, open: &OpenParams) -> Result<Seated, ConnectError> {
-        let (mut client, standing) = Self::connect_greeted(target)?;
+        let (mut client, standing, daemon_version) = Self::connect_greeted_with_version(target)?;
         let ServerResult::Opened(opened) = client.call(ClientCall::Open(open.clone()))? else {
             return Err(ConnectError::Open(
                 "the daemon answered open with something else".into(),
@@ -279,6 +282,7 @@ impl Client {
         Ok(Seated {
             client,
             standing,
+            daemon_version,
             opened,
             snapshot,
         })

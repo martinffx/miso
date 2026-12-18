@@ -5,7 +5,7 @@ use crate::command::registry::{RecognizedSlash, SlashCommandId, recognize};
 use crate::ui::realm::components::activity::activity_props;
 use crate::ui::store::agent::{SubmissionSource, agent_gone, auto_approval, composer_free, yolo};
 use crate::ui::store::composer::DraftKind;
-use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnSummary, write_turn};
+use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnSummary, write_notice, write_turn};
 use crate::ui::store::ui::{PickerRequest, UiAction, permissions_open};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::views::Activity;
@@ -126,13 +126,24 @@ pub(crate) fn send_submission(
     true
 }
 
+/// Shows a failure a local built-in hit before it could send anything.
+fn show_local_error(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, message: &str) {
+    write_notice(agent, ui, TurnSummary::Error(message.to_owned()));
+}
+
 /// Applies what `local` names. `/auto` (`set_auto_approval`), `/yolo` (`set_yolo`), `/restart`
 /// and `/exit` call the Agent Store; the others only update UI state.
 fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuiltin) {
     match local {
-        LocalBuiltin::Restart => agent.borrow_mut().restart(),
+        LocalBuiltin::Restart => {
+            if agent.borrow_mut().restart() {
+                write_notice(agent, ui, TurnSummary::Notice("Restarting daemon…".into()));
+            } else {
+                show_local_error(agent, ui, "could not ask the daemon to restart");
+            }
+        }
         LocalBuiltin::Exit => {
-            agent.borrow_mut().restart();
+            let _ = agent.borrow_mut().restart();
             ui.borrow_mut().dispatch(UiAction::Quit(true));
         }
         LocalBuiltin::Yolo => {

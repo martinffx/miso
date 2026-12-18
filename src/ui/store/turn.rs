@@ -45,6 +45,8 @@ pub enum TurnSummary {
     AwaitingToolResponse,
     Interrupted,
     Error(String),
+    /// A one-line success or progress notice, shown in the default style.
+    Notice(String),
 }
 
 impl TurnSummary {
@@ -115,6 +117,14 @@ impl TurnOverride {
     }
 }
 
+/// Keeps `summary` as the UI notice until the next submit and shows it now, over any stale
+/// override, while the turn inputs stay as they are.
+pub(crate) fn write_notice(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, summary: TurnSummary) {
+    ui.borrow_mut()
+        .dispatch(UiAction::Turn(TurnAction::Notice(Some(summary.clone()))));
+    write_turn(agent, ui, summary);
+}
+
 /// The UI writes a summary. It applies until the turn inputs change, so the last writer wins
 /// until the Session moves on. A free function over the two handles, so no store calls another.
 pub(crate) fn write_turn(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, summary: TurnSummary) {
@@ -132,8 +142,8 @@ pub(crate) fn write_turn(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, summa
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TurnState {
     pub turn_override: Option<TurnOverride>,
-    /// The failure message on show, kept across Session versions until the next submit.
-    pub notice: Option<String>,
+    /// The error or info notice on show, kept across Session versions until the next submit.
+    pub notice: Option<TurnSummary>,
     /// The Interrupted hold: the ordinal, among assistant turns, of the cancelled turn. Held
     /// until that turn settles; `None` when no interruption is being held, and for good once
     /// released.
@@ -161,8 +171,8 @@ pub(crate) struct TurnState {
 pub(crate) enum TurnAction {
     /// The UI wrote a summary over the current turn inputs.
     Override(TurnOverride),
-    /// A failure to keep on show until the next submit, or none.
-    Notice(Option<String>),
+    /// An error or info notice to keep on show until the next submit, or none.
+    Notice(Option<TurnSummary>),
     /// An interruption to hold, or none.
     Hold(Option<usize>),
     /// This Agent error was acted on.
@@ -374,7 +384,7 @@ fn shown_summary(
         return TurnSummary::Error(error.to_string());
     }
     if let Some(notice) = &state.notice {
-        return TurnSummary::Error(notice.clone());
+        return notice.clone();
     }
     if state.hold.is_some() && from_session.is_active() {
         return TurnSummary::Interrupted;
@@ -526,7 +536,9 @@ mod tests {
         agent.publish(|s| apply_start_assistant_turn(s).unwrap());
         let state = TurnState::default()
             .reduce(TurnAction::Hold(Some(0)))
-            .reduce(TurnAction::Notice(Some("notice".into())));
+            .reduce(TurnAction::Notice(Some(TurnSummary::Error(
+                "notice".into(),
+            ))));
 
         assert_eq!(agent.shown(&state), TurnSummary::Error("notice".into()));
         agent.publish(|s| s.live_mut().set_error(AgentError::Other("boom".into())));

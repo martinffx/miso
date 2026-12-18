@@ -43,7 +43,7 @@ pub(crate) fn activity_props(
         (_, summary) => summary,
     };
     // A failure is shown over an interruption.
-    let interrupted = hold && !matches!(turn, TurnSummary::Error(_));
+    let interrupted = hold && !matches!(turn, TurnSummary::Error(_) | TurnSummary::Notice(_));
     ActivityProps::new(
         turn,
         interrupted,
@@ -196,14 +196,11 @@ mod tests {
         let ui = Shared::new(UiStore::default());
         let wire = crate::ui::store::agent::remote::fake::FakeConnection::default();
         let agent = Shared::new(crate::ui::store::test_support::detached_over(&wire));
-        ui.borrow_mut().dispatch(UiAction::Turn(TurnAction::Notice(Some(
-            "boom".into(),
-        ))));
-        let mut row = ActivityRow::new(
-            agent,
-            ui,
-            Shared::new(SessionTurnMemo::default()),
-        );
+        ui.borrow_mut()
+            .dispatch(UiAction::Turn(TurnAction::Notice(Some(
+                TurnSummary::Error("boom".into()),
+            ))));
+        let mut row = ActivityRow::new(agent, ui, Shared::new(SessionTurnMemo::default()));
 
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 1)).unwrap();
@@ -211,9 +208,7 @@ mod tests {
             .draw(|frame| row.view(frame, frame.area()))
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
-        let text = (0..20)
-            .map(|x| buffer[(x, 0)].symbol())
-            .collect::<String>();
+        let text = (0..20).map(|x| buffer[(x, 0)].symbol()).collect::<String>();
         let theme = crate::ui::theme::default_theme();
         assert_eq!(text.trim_end(), "error: boom");
         assert_eq!(buffer[(0, 0)].fg, theme.error_accent.fg.unwrap());
