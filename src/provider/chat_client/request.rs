@@ -1,7 +1,7 @@
 use crate::agent::projection::{PromptProjection, PromptTurn};
 use crate::agent::types::CallSettings;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ChatRequest {
@@ -11,6 +11,8 @@ pub(crate) struct ChatRequest {
     messages: Vec<ChatMessage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<ChatTool>,
+    #[serde(flatten)]
+    pub(super) extra_body: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -153,5 +155,6 @@ pub(crate) fn build_request(projection: &PromptProjection, settings: &CallSettin
                 },
             })
             .collect(),
+        extra_body: Map::new(),
     }
 }

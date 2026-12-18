@@ -16,6 +16,7 @@ use crate::provider::types::{ProviderError, ProviderEvent};
 use futures::{Stream, StreamExt};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderName, HeaderValue};
 use reqwest_middleware::ClientWithMiddleware;
+use serde_json::{Map, Value};
 use std::pin::Pin;
 use uuid::Uuid;
 
@@ -29,6 +30,7 @@ pub(crate) struct ChatClient {
     backend_label: String,
     url: String,
     extra_headers: Vec<(HeaderName, HeaderValue)>,
+    extra_body: Map<String, Value>,
 }
 
 impl ChatClient {
@@ -37,12 +39,14 @@ impl ChatClient {
         backend_label: &str,
         url: String,
         extra_headers: Vec<(HeaderName, HeaderValue)>,
+        extra_body: Map<String, Value>,
     ) -> Self {
         Self {
             provider_label: provider_label.to_string(),
             backend_label: backend_label.to_string(),
             url,
             extra_headers,
+            extra_body,
         }
     }
 
@@ -58,7 +62,8 @@ impl ChatClient {
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
-        let request = build_request(projection, settings);
+        let mut request = build_request(projection, settings);
+        request.extra_body = self.extra_body.clone();
         let mut headers =
             ProviderDefinition::resolve_extra_headers(&self.extra_headers, session_id);
         // Miso's own headers are set after the extra headers and win over them.

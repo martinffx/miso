@@ -8,8 +8,21 @@ use reqwest::Response;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderName, HeaderValue};
 use reqwest_middleware::ClientWithMiddleware;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use uuid::Uuid;
+
+/// The top-level keys Miso sets in a Responses request body; a configured profile's `body`
+/// table may not set any of them.
+pub(crate) const RESPONSES_BODY_FIELDS: [&str; 8] = [
+    "model",
+    "input",
+    "stream",
+    "store",
+    "instructions",
+    "reasoning",
+    "include",
+    "tools",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ResponsesRequest {
@@ -25,6 +38,8 @@ pub(crate) struct ResponsesRequest {
     pub(crate) include: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) tools: Vec<ResponsesToolDefinition>,
+    #[serde(flatten)]
+    pub(crate) extra_body: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -177,6 +192,7 @@ pub(crate) fn build_request(
         reasoning,
         include,
         tools,
+        extra_body: Map::new(),
     }
 }
 

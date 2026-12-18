@@ -330,6 +330,7 @@ pub fn build_provider_from_definition(
         build_definition_http_client(&token, definition.credential_header(), provider_label)?;
     let base_url = definition.base_url();
     let extra_headers = definition.extra_headers();
+    let extra_body = definition.extra_body().clone();
     let provider_client = match definition.endpoint() {
         Endpoint::Responses => ProviderClient::Responses(
             ResponsesClient::new(ResponsesBackendPolicy {
@@ -342,13 +343,15 @@ pub fn build_provider_from_definition(
                 auto_reasoning_continuity: false,
                 model_not_found: None,
             })
-            .with_extra_headers(extra_headers),
-        )
+            .with_extra_headers(extra_headers)
+            .with_extra_body(extra_body),
+        ),
         Endpoint::ChatCompletions => ProviderClient::Chat(ChatClient::new(
             provider_label,
             backend_label,
             format!("{base_url}/chat/completions"),
             extra_headers,
+            extra_body,
         )),
     };
     Ok(ActiveProvider::Configured(ConfiguredProvider {

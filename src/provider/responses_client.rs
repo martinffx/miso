@@ -19,12 +19,13 @@ use futures::{Stream, StreamExt};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Response, StatusCode};
 use reqwest_middleware::ClientWithMiddleware;
+use serde_json::{Map, Value};
 use std::pin::Pin;
 use uuid::Uuid;
 
 pub(crate) use crate::provider::sse::SseDecoder;
 pub(crate) use events::{process_sse_messages, stream_end_error};
-pub(crate) use request::{ResponsesRequest, build_request};
+pub(crate) use request::{RESPONSES_BODY_FIELDS, ResponsesRequest, build_request};
 
 // Reached only from `#[cfg(test)]` code (this module's tests and the
 // `openai`/`openrouter` test helpers).
@@ -57,6 +58,7 @@ pub(crate) struct ResponsesBackendPolicy {
 pub(crate) struct ResponsesClient {
     policy: ResponsesBackendPolicy,
     extra_headers: Vec<(HeaderName, HeaderValue)>,
+    extra_body: Map<String, Value>,
 }
 
 /// Maps a non-2xx Responses reply to a [`ProviderError`] for `policy`'s labels.
@@ -82,6 +84,7 @@ impl ResponsesClient {
         Self {
             policy,
             extra_headers: Vec::new(),
+            extra_body: Map::new(),
         }
     }
 
@@ -94,6 +97,12 @@ impl ResponsesClient {
         self
     }
 
+    /// Extra top-level request-body fields, merged last into every request.
+    pub(crate) fn with_extra_body(mut self, extra_body: Map<String, Value>) -> Self {
+        self.extra_body = extra_body;
+        self
+    }
+
     pub(crate) fn backend_label(&self) -> &str {
         &self.policy.backend_label
     }
@@ -103,7 +112,9 @@ impl ResponsesClient {
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> ResponsesRequest {
-        build_request(projection, settings, &self.policy)
+        let mut request = build_request(projection, settings, &self.policy);
+        request.extra_body = self.extra_body.clone();
+        request
     }
 
     pub(crate) async fn send_request(

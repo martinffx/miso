@@ -460,3 +460,106 @@ async fn extra_headers_do_not_replace_misos_own_headers() {
         "my-gateway"
     );
 }
+
+fn extra_body(pairs: &[(&str, Value)]) -> serde_json::Map<String, Value> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), value.clone()))
+        .collect()
+}
+
+async fn sent_body(extra_body: serde_json::Map<String, Value>) -> (String, Value) {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(CHAT_OK))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let definition = crate::config::ProviderDefinition::configured(
+        server.uri(),
+        crate::config::Endpoint::ChatCompletions,
+        "CF_TOKEN",
+    )
+    .with_extra_body(extra_body);
+    let provider = crate::provider::factory::build_provider_from_definition(
+        &definition,
+        crate::auth::SecretValue::from("configured-token"),
+        "cf",
+        "cf",
+    )
+    .unwrap();
+    let projection = PromptProjection::new(
+        SystemContext::from_prompt_body("sys"),
+        vec![
+            PromptTurn::User {
+                content: "first".into(),
+            },
+            PromptTurn::Assistant {
+                content: "reply".into(),
+            },
+            PromptTurn::User {
+                content: "second".into(),
+            },
+        ],
+    );
+    let events: Vec<_> = provider
+        .stream(&scope(Uuid::nil()), &projection, &CallSettings::default())
+        .await
+        .collect()
+        .await;
+    assert!(
+        matches!(events.last(), Some(ProviderEvent::Done { .. })),
+        "{events:?}"
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let raw = String::from_utf8(requests[0].body.clone()).unwrap();
+    let body = serde_json::from_str(&raw).unwrap();
+    (raw, body)
+}
+
+#[tokio::test]
+async fn extra_body_fields_are_present_and_merged_last() {
+    let (raw, body) = sent_body(extra_body(&[
+        ("reasoning_format", json!("parsed")),
+        ("nested", json!({"a": 1})),
+    ]))
+    .await;
+
+    assert_eq!(body["reasoning_format"], "parsed");
+    assert_eq!(body["nested"], json!({"a": 1}));
+    let extra = raw.find("\"reasoning_format\"").unwrap();
+    for own in ["model", "stream", "stream_options", "messages"] {
+        assert!(
+            raw.find(&format!("\"{own}\"")).unwrap() < extra,
+            "{own} must precede extra body fields: {raw}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn extra_body_fields_do_not_change_misos_own_fields() {
+    let (_, baseline) = sent_body(serde_json::Map::new()).await;
+    let (_, mut with_extra) = sent_body(extra_body(&[("reasoning_format", json!("parsed"))])).await;
+
+    assert_eq!(
+        with_extra
+            .as_object_mut()
+            .unwrap()
+            .remove("reasoning_format"),
+        Some(json!("parsed"))
+    );
+    assert_eq!(with_extra, baseline);
+    assert_eq!(baseline["model"], CallSettings::default().model.model());
+    assert_eq!(baseline["stream"], true);
+    assert_eq!(baseline["stream_options"], json!({"include_usage": true}));
+    let messages = baseline["messages"].as_array().unwrap();
+    assert_eq!(messages[0], json!({"role": "system", "content": "sys"}));
+    assert_eq!(messages[1], json!({"role": "user", "content": "first"}));
+    assert_eq!(
+        messages[2],
+        json!({"role": "assistant", "content": "reply"})
+    );
+    assert_eq!(messages[3], json!({"role": "user", "content": "second"}));
+    assert_eq!(messages.len(), 5);
+}
