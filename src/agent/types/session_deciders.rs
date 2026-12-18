@@ -185,11 +185,22 @@ impl Session {
                 | Turn::Summary(_) => None,
             })
             .collect();
-        let removed = selected
+        // Only results with a turn that is not selected after them move; results already at the
+        // tail are updated in place. The unlogged streaming turn counts: a result before it must
+        // end up after it.
+        let tail_start = self
+            .turns
             .iter()
-            .map(|result| SessionEvent::TurnRemoved { turn_id: result.id });
-        // The last logged turn once the selected ones are gone, then each moved result after the
-        // one before it.
+            .rposition(|turn| !selected.iter().any(|r| r.id == turn.id()))
+            .map_or(0, |last| last + 1);
+        let removed = self
+            .turns
+            .iter()
+            .take(tail_start)
+            .filter(|turn| selected.iter().any(|r| r.id == turn.id()))
+            .map(|turn| SessionEvent::TurnRemoved { turn_id: turn.id() });
+        // The last logged turn once the selected ones are gone, then each result after the one
+        // before it.
         let mut previous = self
             .turns
             .iter()

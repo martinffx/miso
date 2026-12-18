@@ -94,10 +94,9 @@ fn selecting_child_results_moves_them_to_the_end_on_replay() {
         &decided.events[..],
         [
             SessionEvent::TurnRemoved { turn_id: a },
-            SessionEvent::TurnRemoved { turn_id: b },
             SessionEvent::TurnUpserted { turn: TurnHeader::DelegatedResult(c), .. },
             SessionEvent::TurnUpserted { turn: TurnHeader::DelegatedResult(d), .. },
-        ] if *a == first_id && *b == second_id && c.id == first_id && d.id == second_id
+        ] if *a == first_id && c.id == first_id && d.id == second_id
     ));
 
     let replayed = replay(&parent, &decided.events);
@@ -109,6 +108,44 @@ fn selecting_child_results_moves_them_to_the_end_on_replay() {
         Turn::Assistant(_)
     ));
     assert_eq!(result_ids(&replayed), [first_id, second_id]);
+    assert_eq!(
+        deliveries(&replayed),
+        [
+            ResultDeliveryState::Submitting,
+            ResultDeliveryState::Submitting
+        ]
+    );
+}
+
+#[test]
+fn selecting_child_results_already_at_the_tail_does_not_remove_them() {
+    let mut parent = Session::default();
+    apply_start_assistant_turn(&mut parent).unwrap();
+    apply_response_text(&mut parent, "reply").unwrap();
+    apply_decider(&mut parent, |s| s.finalize_assistant_turn()).unwrap();
+    let first = child_of(&parent, Some(completed("first")));
+    assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&first)));
+    let second = child_of(&parent, Some(completed("second")));
+    assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&second)));
+    let before = result_ids(&parent);
+
+    let decided = parent.select_child_results(true);
+    assert!(
+        !decided
+            .events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::TurnRemoved { .. })),
+        "{:?}",
+        decided.events
+    );
+    assert_eq!(decided.events.len(), 2);
+
+    let replayed = replay(&parent, &decided.events);
+    assert_eq!(result_ids(&replayed), before);
+    assert!(matches!(
+        &**replayed.turns().front().unwrap(),
+        Turn::Assistant(_)
+    ));
     assert_eq!(
         deliveries(&replayed),
         [
