@@ -71,7 +71,10 @@ async fn a_crash_after_the_subagent_took_it_gives_delivered_and_the_model_sees_i
     .await;
 
     assert_eq!(rig.recorded().len(), 1);
-    assert_eq!(rig.recorded()[0].delivery(), &MessageDelivery::Delivered);
+    assert_eq!(
+        rig.recorded()[0].delivery(),
+        &DelegatedMessageStatus::Delivered
+    );
     assert_eq!(
         rig.recorded()[0].content(),
         &MessageContent::Text(first.into())
@@ -107,7 +110,7 @@ async fn a_crash_before_the_subagent_took_it_gives_not_delivered_with_its_text_v
     assert_eq!(recorded.len(), 1);
     assert_eq!(
         recorded[0].delivery(),
-        &MessageDelivery::NotDelivered {
+        &DelegatedMessageStatus::NotDelivered {
             reason: REASON.into()
         }
     );

@@ -258,9 +258,11 @@ impl Viewer {
         self.inspector.on(&key(code));
     }
 
-    /// What Enter does once a message to the viewed child is sent: follow the latest output.
+    /// Enter after a message to the viewed child: it follows the latest output.
     fn follow(&mut self) {
-        self.inspector.state.update(InspectorMsg::End);
+        let to = viewed(&self.ui).expect("a child is viewed");
+        send_to(self, to);
+        self.key(Key::Enter);
     }
 
     /// Pages up until the first row shows.

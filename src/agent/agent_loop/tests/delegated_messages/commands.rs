@@ -51,7 +51,7 @@ async fn main_records_the_command_as_the_users_and_never_its_output() {
         recorded[0].content(),
         &MessageContent::UserShellCall(command.into())
     );
-    assert_eq!(recorded[0].delivery(), &MessageDelivery::Delivered);
+    assert_eq!(recorded[0].delivery(), &DelegatedMessageStatus::Delivered);
     rig.follower
         .child_until(child, |s| format!("{s:?}").contains("out-2"))
         .await;
@@ -94,7 +94,7 @@ async fn over_the_limit_the_command_is_refused_recorded_not_delivered_and_never_
     assert_eq!(rejected(&reply(answer).await), Some(limit.clone()));
     assert_eq!(
         rig.recorded()[0].delivery(),
-        &MessageDelivery::NotDelivered {
+        &DelegatedMessageStatus::NotDelivered {
             reason: limit.to_string()
         }
     );
@@ -129,7 +129,10 @@ async fn a_retry_in_flight_and_after_it_settled_runs_the_command_once_and_gets_t
         0,
         "nothing runs before the record is on disk"
     );
-    assert_eq!(rig.recorded()[0].delivery(), &MessageDelivery::Sending);
+    assert_eq!(
+        rig.recorded()[0].delivery(),
+        &DelegatedMessageStatus::Sending
+    );
     rig.resume_writer();
 
     let (original, retry) = (reply(original).await, reply(retry).await);
@@ -171,7 +174,10 @@ async fn ctrl_c_while_mains_log_flush_is_held_refuses_the_command_and_starts_not
 
     let (_, message) = rig.request(child, shell("touch ran"));
     tokio::time::sleep(SETTLE).await;
-    assert_eq!(rig.recorded()[0].delivery(), &MessageDelivery::Sending);
+    assert_eq!(
+        rig.recorded()[0].delivery(),
+        &DelegatedMessageStatus::Sending
+    );
     let stop = rig.ctrl_c();
     tokio::time::sleep(SETTLE).await;
     rig.resume_writer();
@@ -181,7 +187,7 @@ async fn ctrl_c_while_mains_log_flush_is_held_refuses_the_command_and_starts_not
     assert!(matches!(reply(stop).await, Reply::Accepted { .. }));
     assert_eq!(
         rig.recorded()[0].delivery(),
-        &MessageDelivery::NotDelivered {
+        &DelegatedMessageStatus::NotDelivered {
             reason: Rejection::ChildNotWaiting.to_string()
         }
     );

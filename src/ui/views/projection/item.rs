@@ -10,7 +10,8 @@ use super::runs::{SKILL_TITLE_PREFIX, mark_runs};
 use super::tool_input::{QuestionPayload, SkillFields, ToolHeader};
 use crate::agent::shell::{ShellOutputChunk, ShellResult, parse_shell_input};
 use crate::agent::types::{
-    DelegatedMessageTurn, Item, MessageContent, MessageDelivery, ReasoningItemStatus, ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
+    DelegatedMessageStatus, DelegatedMessageTurn, Item, MessageContent, ReasoningItemStatus,
+    ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
 };
 #[cfg(test)]
 use crate::agent::types::{Session, Turn};
@@ -99,9 +100,9 @@ pub(super) fn project_delegated_message_blocks(message: &DelegatedMessageTurn) -
         MessageContent::Stop => ("stop", Vec::new()),
     };
     let state = match message.delivery() {
-        MessageDelivery::Sending => " · sending",
-        MessageDelivery::Delivered => "",
-        MessageDelivery::NotDelivered { reason } => {
+        DelegatedMessageStatus::Sending => " · sending",
+        DelegatedMessageStatus::Delivered => "",
+        DelegatedMessageStatus::NotDelivered { reason } => {
             body.push(RenderedContentBlock::Pre(pre_block(reason, false)));
             " · not delivered"
         }

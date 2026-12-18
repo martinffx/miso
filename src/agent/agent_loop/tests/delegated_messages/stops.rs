@@ -23,7 +23,7 @@ async fn a_stop_that_reaches_a_running_subagent_is_recorded_once_and_does_not_wa
     let recorded = rig.recorded();
     assert_eq!(recorded_ids(&recorded), [id]);
     assert_eq!(recorded[0].content(), &MessageContent::Stop);
-    assert_eq!(recorded[0].delivery(), &MessageDelivery::Delivered);
+    assert_eq!(recorded[0].delivery(), &DelegatedMessageStatus::Delivered);
 
     // A retry is answered again, and records nothing twice.
     let again = reply(rig.request_as(id, child, stop)).await;

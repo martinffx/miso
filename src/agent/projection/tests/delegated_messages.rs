@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::types::{
-    AssignmentProvenance, CallSettings, DelegatedAssignment, DelegatedMessageTurn,
-    DelegationMetadata, MessageContent, MessageDelivery, apply_certain_decider,
+    AssignmentProvenance, CallSettings, DelegatedAssignment, DelegatedMessageStatus,
+    DelegatedMessageTurn, DelegationMetadata, MessageContent, apply_certain_decider,
 };
 
 fn subagent_of(root: &Session) -> Session {
@@ -55,7 +55,7 @@ fn a_message_is_a_note_that_says_it_went_directly_to_the_subagent() {
     )]);
     let id = say(&mut session, "use the other file");
     apply_certain_decider(&mut session, |s| {
-        s.settle_delegated_message(id, MessageDelivery::Delivered)
+        s.settle_delegated_message(id, DelegatedMessageStatus::Delivered)
     });
 
     let prompt = notes(&session);
@@ -128,7 +128,7 @@ fn a_note_before_an_open_turn_stays_so_the_prompt_prefix_does_not_move() {
 fn a_stop_is_a_note_too_and_a_not_delivered_one_says_why() {
     let mut turn = DelegatedMessageTurn::for_test(
         MessageContent::Stop,
-        MessageDelivery::NotDelivered {
+        DelegatedMessageStatus::NotDelivered {
             reason: "it had finished".into(),
         },
     );

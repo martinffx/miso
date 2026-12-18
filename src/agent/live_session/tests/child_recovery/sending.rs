@@ -6,7 +6,7 @@ use super::*;
 use crate::agent::agent_loop::accept_message;
 use crate::agent::protocol::{Message, Sender};
 use crate::agent::types::event::Rejection;
-use crate::agent::types::{MessageContent, MessageDelivery};
+use crate::agent::types::{DelegatedMessageStatus, MessageContent};
 
 /// A root that recorded each `(id, child, text)` as sending, and was never told what became of it.
 fn root_sending(root: &mut Session, sent: &[(Uuid, &Session, &str)]) {
@@ -52,7 +52,7 @@ fn reopen(store: &SessionStore, root: &Session) -> LiveSession {
     LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(root.id())).unwrap()
 }
 
-fn delivery(live: &LiveSession, id: Uuid) -> MessageDelivery {
+fn delivery(live: &LiveSession, id: Uuid) -> DelegatedMessageStatus {
     live.session()
         .delegated_message(id)
         .expect("the record stays")
@@ -60,9 +60,9 @@ fn delivery(live: &LiveSession, id: Uuid) -> MessageDelivery {
         .clone()
 }
 
-fn not_delivered(delivery: &MessageDelivery) -> &str {
+fn not_delivered(delivery: &DelegatedMessageStatus) -> &str {
     match delivery {
-        MessageDelivery::NotDelivered { reason } => reason,
+        DelegatedMessageStatus::NotDelivered { reason } => reason,
         other => panic!("expected not delivered, got {other:?}"),
     }
 }
@@ -107,7 +107,7 @@ async fn a_message_the_subagent_accepted_is_delivered() {
 
     let live = reopen(&store, &root);
 
-    assert_eq!(delivery(&live, id), MessageDelivery::Delivered);
+    assert_eq!(delivery(&live, id), DelegatedMessageStatus::Delivered);
 }
 
 #[tokio::test]
@@ -203,7 +203,7 @@ async fn each_sending_message_is_settled_by_its_own_subagents_log() {
 
     let live = reopen(&store, &root);
 
-    assert_eq!(delivery(&live, to_first), MessageDelivery::Delivered);
+    assert_eq!(delivery(&live, to_first), DelegatedMessageStatus::Delivered);
     assert!(not_delivered(&delivery(&live, also_to_first)).contains("Miso stopped"));
     assert!(not_delivered(&delivery(&live, to_second)).contains("Miso stopped"));
 }
@@ -231,7 +231,7 @@ async fn reopening_twice_changes_nothing_the_second_time() {
     assert_eq!(first, second);
     assert_eq!(
         again.delegated_message(taken).unwrap().delivery(),
-        &MessageDelivery::Delivered
+        &DelegatedMessageStatus::Delivered
     );
 }
 
@@ -266,7 +266,7 @@ async fn a_message_still_loading_when_the_subagent_crashed_counts_as_delivered_a
 
     let live = reopen(&store, &root);
 
-    assert_eq!(delivery(&live, id), MessageDelivery::Delivered);
+    assert_eq!(delivery(&live, id), DelegatedMessageStatus::Delivered);
     assert_eq!(
         live.session().delegated_message(id).unwrap().content(),
         &MessageContent::Text(text.into())

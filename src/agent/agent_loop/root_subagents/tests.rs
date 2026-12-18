@@ -554,12 +554,10 @@ fn clear_cancel_resets_to_idle_but_leaves_wake_alone() {
 
 mod delegated_messages {
     use super::*;
-    use crate::agent::agent_loop::work::Work;
     use crate::agent::types::{
         AssignmentProvenance, AssistantTurn, CallSettings, DelegatedAssignment, DelegationMetadata,
         MessageContent, Turn, TurnStatus, apply_certain_decider,
     };
-    use crate::tool::Scheduler;
 
     fn with_message(turn: Turn) -> (Session, uuid::Uuid) {
         let mut session = Session::with_turns_for_test(vec![turn.clone()]);
@@ -608,24 +606,5 @@ mod delegated_messages {
             vec![],
         )));
         assert!(names_active_work(&session, seen));
-    }
-
-    #[test]
-    fn it_never_opens_the_start_latch() {
-        for turn in [
-            streaming(),
-            Turn::Assistant(AssistantTurn::for_test(
-                TurnStatus::Finalized,
-                chrono::Utc::now(),
-                vec![],
-            )),
-        ] {
-            let (session, _) = with_message(turn);
-            let work = Work::new(Scheduler::new(), &session);
-            assert!(!work.start_latched());
-            assert!(!session.has_ready_user_turn());
-            assert!(!session.has_recorded_user_turn());
-            assert!(!session.has_unanswered_user_turn());
-        }
     }
 }

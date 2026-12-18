@@ -67,7 +67,7 @@ async fn at_the_limit_the_message_is_refused_and_the_listed_outcome_stays() {
     let recorded = rig.recorded();
     assert_eq!(
         recorded[0].delivery(),
-        &MessageDelivery::NotDelivered {
+        &DelegatedMessageStatus::NotDelivered {
             reason: limit.to_string()
         }
     );
@@ -105,7 +105,7 @@ async fn a_missing_agent_definition_refuses_the_message() {
     );
     assert_eq!(
         rig.recorded()[0].delivery(),
-        &MessageDelivery::NotDelivered {
+        &DelegatedMessageStatus::NotDelivered {
             reason: reason.to_string()
         }
     );
@@ -128,7 +128,10 @@ async fn when_main_cannot_write_its_log_nothing_reaches_the_subagent() {
     assert!(why.starts_with("main's log could not be written"), "{why}");
     // The failed log cannot take the settle either, so the transcript is left sending; the
     // message is never recorded as delivered.
-    assert_ne!(rig.recorded()[0].delivery(), &MessageDelivery::Delivered);
+    assert_ne!(
+        rig.recorded()[0].delivery(),
+        &DelegatedMessageStatus::Delivered
+    );
     tokio::time::sleep(SETTLE).await;
     let seen = rig.follower.child_until(child, |_| true).await;
     assert!(!user_texts(&seen).contains(&"never sent".into()));

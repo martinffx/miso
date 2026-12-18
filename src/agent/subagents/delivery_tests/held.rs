@@ -62,19 +62,53 @@ async fn a_users_and_a_tools_held_message_each_get_their_own_answer_once() {
 
     let called = tokio::time::timeout(WAIT, call).await.unwrap().unwrap();
     assert_eq!(called, Ok(Received::Started));
-    assert_eq!(rig.settled(&user).await, Ok(()));
-    rig.finished().await;
+    // The user's message is settled once, and the tool's never by event.
+    let mut reported = Vec::new();
+    rig.event(|event| match event {
+        ChildEvent::MessageSettled {
+            message_id,
+            outcome,
+            ..
+        } => {
+            reported.push((message_id, outcome));
+            None
+        }
+        ChildEvent::Finished { .. } => Some(()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(reported, [(user.id, Ok(()))]);
     assert_eq!(rig.calls_made(), 2, "one call answers both");
     for text in ["MSG-USER", "MSG-TOOL"] {
         assert_eq!(rig.prompt(1).matches(text).count(), 1, "{text}");
     }
-    // Nothing more is reported: the user's message was settled once, the tool's never by event.
-    while let Ok(event) = rig.events.try_recv() {
-        assert!(
-            !matches!(event, ChildEvent::MessageSettled { .. }),
-            "{event:?}"
-        );
-    }
+}
+
+#[tokio::test]
+async fn a_cancelled_calls_message_held_beside_a_users_is_dropped_while_the_restart_opens() {
+    let (mut rig, mut entered, hold) = rig_holding_the_restart(vec![says("a"), says("b")]);
+    let id = rig.spawn().await;
+    rig.finished().await;
+    let (user, tool) = (message("MSG-USER"), message("MSG-TOOL"));
+
+    assert_eq!(rig.handle.deliver(id, user.clone()).await, Delivery::Held);
+    let call = tokio::spawn({
+        let (handle, tool) = (rig.handle.clone(), tool.clone());
+        async move { handle.deliver_waiting(id, tool).await }
+    });
+    after_earlier_requests(&rig, id).await;
+    rig.handle.confirm(id, Confirmation::Imported);
+    tokio::time::timeout(WAIT, entered.recv()).await.unwrap();
+    // The call ends while the restart waits for its provider.
+    call.abort();
+    let _ = call.await;
+    hold.send(()).unwrap();
+
+    assert_eq!(rig.settled(&user).await, Ok(()));
+    rig.finished().await;
+    let prompt = rig.prompt(1);
+    assert_eq!(prompt.matches("MSG-USER").count(), 1, "{prompt}");
+    assert!(!prompt.contains("MSG-TOOL"), "{prompt}");
 }
 
 #[tokio::test]

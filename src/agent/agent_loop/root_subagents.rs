@@ -447,7 +447,7 @@ pub(super) async fn route_command(
             let handle = children.owner.handle();
             children
                 .sending
-                .send_to_subagent(handle, skills, live, request_id, session_id, input);
+                .deliver_user_input(handle, skills, live, request_id, session_id, input);
         }
         return None;
     }

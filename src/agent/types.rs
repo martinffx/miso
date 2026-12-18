@@ -29,7 +29,7 @@ mod turn_header;
 mod usage;
 mod user_turn;
 
-pub use delegated_message::{DelegatedMessageTurn, MessageContent, MessageDelivery};
+pub use delegated_message::{DelegatedMessageStatus, DelegatedMessageTurn, MessageContent};
 pub(crate) use delegation::SessionKind;
 pub use delegation::{
     AgentColor, AssignmentProvenance, DelegatedAssignment, DelegatedResultTurn, DelegationMetadata,
