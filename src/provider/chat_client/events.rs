@@ -1,13 +1,13 @@
 //! Decodes a Chat Completions `chat.completion.chunk` SSE stream into [`ProviderEvent`]s.
 //!
-//! Only `choices[0].delta.content`, `choices[0].delta.tool_calls[]`,
+//! Only `choices[0].delta.content`, `choices[0].delta.reasoning`,
+//! `choices[0].delta.reasoning_content`, `choices[0].delta.tool_calls[]`,
 //! `choices[0].finish_reason`, top-level `usage` and a top-level `error` are
-//! read; everything else (`reasoning_content`, `role`, empty `choices` without
-//! usage) is ignored.
+//! read; everything else (`role`, empty `choices` without usage) is ignored.
 
 use crate::provider::sse::{SseDecoder, SseMessage};
 use crate::provider::types::{
-    ProviderError, ProviderEvent, ProviderUsage, StopReason, TokenCounts,
+    ProviderError, ProviderEvent, ProviderReasoningItem, ProviderUsage, StopReason, TokenCounts,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -62,6 +62,8 @@ struct Choice {
 #[derive(Debug, Deserialize)]
 struct Delta {
     content: Option<String>,
+    reasoning: Option<String>,
+    reasoning_content: Option<String>,
     tool_calls: Option<Vec<ToolCallFragment>>,
 }
 
@@ -87,13 +89,14 @@ struct OpenCall {
 
 enum StreamState {
     /// No terminal event yet. `calls` are the tool calls opened so far, `usage_emitted` says
-    /// whether a chunk's `usage` has already become a usage event, and `stop_reason` is the
+    /// whether a chunk's `usage` has already become a usage event, `stop_reason` is the
     /// `finish_reason` whose `Done` waits for `[DONE]` or the body's end so a following usage
-    /// chunk is still read.
+    /// chunk is still read, and `reasoning` is the text accumulated for the open reasoning item.
     Streaming {
         calls: Vec<OpenCall>,
         usage_emitted: bool,
         stop_reason: Option<StopReason>,
+        reasoning: Option<String>,
     },
     /// `Done` or `Error` has been emitted; nothing follows.
     Finished,
@@ -115,6 +118,7 @@ impl Default for ChatStreamDecoder {
                 calls: Vec::new(),
                 usage_emitted: false,
                 stop_reason: None,
+                reasoning: None,
             },
         }
     }
@@ -139,17 +143,21 @@ impl ChatStreamDecoder {
             calls,
             usage_emitted,
             stop_reason,
+            reasoning,
         } = &mut self.state
         else {
             return Vec::new();
         };
         let outcome = if message.data == "[DONE]" {
-            Outcome::Terminal(vec![ProviderEvent::Done {
+            let mut events = Vec::new();
+            complete_reasoning(reasoning, &mut events);
+            events.push(ProviderEvent::Done {
                 stop_reason: stop_reason.take().unwrap_or(StopReason::EndTurn),
-            }])
+            });
+            Outcome::Terminal(events)
         } else {
             match serde_json::from_str::<Chunk>(&message.data) {
-                Ok(chunk) => apply_chunk(calls, usage_emitted, stop_reason, chunk),
+                Ok(chunk) => apply_chunk(calls, usage_emitted, stop_reason, reasoning, chunk),
                 Err(err) => Outcome::Terminal(vec![ProviderEvent::Error(ProviderError::Parse(
                     format!("invalid Chat Completions chunk: {err}"),
                 ))]),
@@ -198,6 +206,7 @@ fn apply_chunk(
     calls: &mut Vec<OpenCall>,
     usage_emitted: &mut bool,
     stop_reason: &mut Option<StopReason>,
+    reasoning: &mut Option<String>,
     chunk: Chunk,
 ) -> Outcome {
     let Chunk {
@@ -219,10 +228,32 @@ fn apply_chunk(
         && let Some(choice) = choices.and_then(|choices| choices.into_iter().next())
     {
         if let Some(delta) = choice.delta {
-            if let Some(text) = delta.content.filter(|text| !text.is_empty()) {
+            let Delta {
+                content,
+                reasoning: reasoning_field,
+                reasoning_content,
+                tool_calls,
+            } = delta;
+            let reasoning_text = reasoning_field
+                .filter(|text| !text.is_empty())
+                .or_else(|| reasoning_content.filter(|text| !text.is_empty()));
+            if let Some(text) = reasoning_text {
+                if reasoning.is_none() {
+                    events.push(ProviderEvent::ReasoningStarted { provider_id: None });
+                    *reasoning = Some(String::new());
+                }
+                if let Some(reasoning) = reasoning.as_mut() {
+                    reasoning.push_str(&text);
+                }
+                events.push(ProviderEvent::ReasoningSummaryDelta {
+                    provider_id: None,
+                    delta: text,
+                });
+            }
+            if let Some(text) = content.filter(|text| !text.is_empty()) {
                 events.push(ProviderEvent::TextDelta(text));
             }
-            for fragment in delta.tool_calls.into_iter().flatten() {
+            for fragment in tool_calls.into_iter().flatten() {
                 if let Err(err) = apply_fragment(calls, fragment, &mut events) {
                     events.push(ProviderEvent::Error(err));
                     return Outcome::Terminal(events);
@@ -231,6 +262,7 @@ fn apply_chunk(
         }
 
         if let Some(reason) = choice.finish_reason.filter(|reason| !reason.is_empty()) {
+            complete_reasoning(reasoning, &mut events);
             let reason = match reason.as_str() {
                 "stop" | "tool_calls" => StopReason::EndTurn,
                 // Open calls are left to the Agent loop's incomplete-call handling.
@@ -259,6 +291,18 @@ fn apply_chunk(
         events.push(ProviderEvent::Usage(usage));
     }
     Outcome::Continue(events)
+}
+
+/// Closes the open reasoning item, if any, with the text accumulated for it.
+fn complete_reasoning(reasoning: &mut Option<String>, events: &mut Vec<ProviderEvent>) {
+    if let Some(text) = reasoning.take() {
+        events.push(ProviderEvent::ReasoningDone(ProviderReasoningItem {
+            provider_id: None,
+            summaries: vec![text],
+            content: Vec::new(),
+            encrypted_content: None,
+        }));
+    }
 }
 
 fn apply_fragment(
