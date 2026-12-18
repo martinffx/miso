@@ -100,7 +100,7 @@ fn load(composer: &mut Composer, text: &str) {
 fn remember(composer: &Composer, text: &str) {
     let mut store = composer.store.borrow_mut();
     store.edit(text, text.chars().count());
-    assert!(store.settle(text, DraftKind::Prompt));
+    assert!(store.settle(None, text, DraftKind::Prompt));
 }
 
 /// Every keystroke so far reached the store: it holds the text the editor shows.

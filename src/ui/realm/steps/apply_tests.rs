@@ -71,6 +71,7 @@ impl Rig {
         let source = SubmissionSource::Composer {
             draft: text.into(),
             kind: crate::ui::store::composer::DraftKind::Prompt,
+            agent: None,
         };
         let id = self.agent.borrow_mut().submit(text.into(), source).unwrap();
         self.sent.try_recv().unwrap();
@@ -720,6 +721,7 @@ fn a_pure_ui_built_in_typed_in_the_composer_is_recorded_like_any_turn() {
         SubmissionSource::Composer {
             draft: "/help".into(),
             kind: crate::ui::store::composer::DraftKind::Prompt,
+            agent: None,
         },
     ));
 
