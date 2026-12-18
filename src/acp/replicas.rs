@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use uuid::Uuid;
 
+use crate::acp::convert::Work;
 use crate::acp::requests::Waiting;
 use crate::agent::live_session::attach::SessionUpdate;
 use crate::agent::replica::{NeedsAttach, Replica};
@@ -58,8 +59,7 @@ pub(super) struct Subagent<'a> {
     pub(super) id: Uuid,
     pub(super) delegation: &'a DelegationMetadata,
     pub(super) session: &'a Session,
-    pub(super) running: bool,
-    pub(super) outcome: Option<&'a RunOutcome>,
+    pub(super) work: Work<'a>,
 }
 
 /// The Sessions a thread follows: the root, each Subagent, and which Subagents are unfinished,
@@ -178,8 +178,11 @@ impl Replicas {
             id: child.id,
             delegation: &child.delegation,
             session: child.replica.session(),
-            running: self.unfinished.contains(&child.id),
-            outcome: child.outcome.as_ref(),
+            work: if self.unfinished.contains(&child.id) {
+                Work::Running
+            } else {
+                Work::Idle(child.outcome.as_ref())
+            },
         })
     }
 

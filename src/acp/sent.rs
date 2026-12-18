@@ -75,10 +75,14 @@ pub(super) struct Sent {
     title: Option<String>,
     /// The turn `title` was read from.
     title_turn: Option<Arc<Turn>>,
-    /// What config options are built from; none until the thread offers any, and then
-    /// `options` is what the editor has of them.
-    offer: Option<Offer>,
-    options: Option<Vec<SessionConfigOption>>,
+    /// What config options are built from; none until the thread offers any.
+    offering: Option<Offering>,
+}
+
+/// An offer of config options, and what the editor has of them.
+struct Offering {
+    offer: Offer,
+    sent: Option<Vec<SessionConfigOption>>,
 }
 
 impl Sent {
@@ -94,31 +98,30 @@ impl Sent {
             usage: None,
             title: None,
             title_turn: None,
-            offer: None,
-            options: None,
+            offering: None,
         }
     }
 
     /// The editor is offered config options from `offer` on. Their first sending is `options`.
     pub(super) fn offering(mut self, offer: Offer) -> Self {
-        self.offer = Some(offer);
+        self.offering = Some(Offering { offer, sent: None });
         self
     }
 
     /// The options for `session`, which count as sent: the answer to the call that opens a thread
     /// or changes an option. Empty when none are offered.
     pub(super) fn options(&mut self, session: &Session) -> Vec<SessionConfigOption> {
-        let Some(offer) = &self.offer else {
+        let Some(offering) = &mut self.offering else {
             return Vec::new();
         };
-        let options = convert::config_options(session, offer);
-        self.options = Some(options.clone());
+        let options = convert::config_options(session, &offering.offer);
+        offering.sent = Some(options.clone());
         options
     }
 
     /// Which providers are signed in, as read: their models are offered from the next compare.
     pub(super) fn signed_in(&mut self, statuses: Vec<ProviderStatus>) {
-        if let Some(offer) = &mut self.offer {
+        if let Some(Offering { offer, .. }) = &mut self.offering {
             offer.providers = Some(statuses);
         }
     }
@@ -187,13 +190,13 @@ impl Sent {
             out.push(SessionUpdate::UsageUpdate(usage.clone()));
             self.usage = Some(usage);
         }
-        if let Some(offer) = &self.offer {
-            let options = convert::config_options(session, offer);
-            if self.options.as_ref() != Some(&options) {
+        if let Some(offering) = &mut self.offering {
+            let options = convert::config_options(session, &offering.offer);
+            if offering.sent.as_ref() != Some(&options) {
                 out.push(SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(
                     options.clone(),
                 )));
-                self.options = Some(options);
+                offering.sent = Some(options);
             }
         }
         out

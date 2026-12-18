@@ -11,6 +11,7 @@ use super::{TITLE_CHARS, one_line};
 use crate::agent::types::{DelegationMetadata, RunOutcome};
 
 /// What a Subagent is doing, as the editor is told.
+#[derive(Clone, Copy)]
 pub(in crate::acp) enum Work<'a> {
     Running,
     /// Not running, and how it ended when that is known.
@@ -18,12 +19,12 @@ pub(in crate::acp) enum Work<'a> {
 }
 
 /// The update for Subagent `id` on the root's thread. `named` gives its title and description, which the
-/// first update about it carries; `work` says what it does, when that changed. It advertises no
+/// first update about it carries; `work` says what it does. It advertises no
 /// capabilities, so the editor cannot change or cancel it.
 pub(in crate::acp) fn subagent_update(
     id: Uuid,
     named: Option<&DelegationMetadata>,
-    work: Option<Work<'_>>,
+    work: Work<'_>,
 ) -> SessionUpdate {
     let line = |text: &str| one_line(&escaped(text), TITLE_CHARS);
     let mut update = SubagentUpdate::new(id.to_string());
@@ -32,14 +33,12 @@ pub(in crate::acp) fn subagent_update(
             .title(line(&delegation.label))
             .description(line(&delegation.definition));
     }
-    if let Some(work) = work {
-        update = update.state(match work {
-            Work::Running => StateUpdate::Running(RunningStateUpdate::new()),
-            Work::Idle(outcome) => {
-                StateUpdate::Idle(IdleStateUpdate::new().stop_reason(outcome.map(stop_reason)))
-            }
-        });
-    }
+    update = update.state(match work {
+        Work::Running => StateUpdate::Running(RunningStateUpdate::new()),
+        Work::Idle(outcome) => {
+            StateUpdate::Idle(IdleStateUpdate::new().stop_reason(outcome.map(stop_reason)))
+        }
+    });
     SessionUpdate::SubagentUpdate(update)
 }
 

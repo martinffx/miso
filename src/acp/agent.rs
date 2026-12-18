@@ -1,8 +1,8 @@
 //! The ACP end of `miso acp`: registers the handlers and negotiates v1.
 //!
 //! `session/new`, `session/list`, `session/load`, `session/resume`, `session/prompt`,
-//! `session/cancel` and `session/set_config_option` are the session methods so far: the SDK answers the other requests
-//! method-not-found.
+//! `session/cancel` and `session/set_config_option` are the session methods so far: the SDK
+//! answers the other requests method-not-found.
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
