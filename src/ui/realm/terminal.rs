@@ -36,13 +36,11 @@ fn initial_viewport_area(screen_size: (u16, u16), desired_height: u16, cursor_y:
 fn next_viewport_area(previous: Rect, screen_size: (u16, u16), desired_height: u16) -> Rect {
     let height = desired_height.min(screen_size.1).max(1);
     let width = screen_size.0;
-    let lowest_y = screen_size.1.saturating_sub(height);
-    // Once the live area touches the bottom of the screen it stays there, whatever its height.
-    let y = if previous.bottom() >= screen_size.1 {
-        lowest_y
-    } else {
-        previous.y.min(lowest_y)
-    };
+    let mut y = previous.y.min(screen_size.1.saturating_sub(height));
+    let bottom = y.saturating_add(height);
+    if bottom > screen_size.1 {
+        y = screen_size.1.saturating_sub(height);
+    }
 
     Rect::new(0, y, width, height)
 }
@@ -57,20 +55,6 @@ fn stale_rows_after_shrink(previous: Rect, next: Rect) -> Option<Rect> {
         next.bottom(),
         previous.width.max(next.width),
         previous.bottom().saturating_sub(next.bottom()),
-    ))
-}
-
-/// The rows a shrink that kept the bottom row frees above the new viewport.
-fn stale_rows_above_after_shrink(previous: Rect, next: Rect) -> Option<Rect> {
-    if next.y <= previous.y {
-        return None;
-    }
-
-    Some(Rect::new(
-        previous.x.min(next.x),
-        previous.y,
-        previous.width.max(next.width),
-        next.y - previous.y,
     ))
 }
 
@@ -215,11 +199,19 @@ fn insert_history_lines<B: Backend>(
                 draw_y,
                 draw_height,
             } => {
+                // A terminal ignores a scroll region of one row and scrolls the whole screen,
+                // so a single history row above the live area scrolls with the live area's
+                // first row, and the live area is then repainted.
+                let one_row = viewport_area.y == 1;
+                let region_end = viewport_area.y + u16::from(one_row);
                 terminal
                     .backend_mut()
-                    .scroll_region_up(0..viewport_area.y, draw_height)
+                    .scroll_region_up(0..region_end, draw_height)
                     .map_err(io_error)?;
                 remaining = draw_history_lines(terminal, width, draw_y, draw_height, remaining)?;
+                if one_row {
+                    terminal.resize(*viewport_area).map_err(io_error)?;
+                }
             }
             HistoryInsertStep::FullHeight { draw_height } => {
                 // A terminal can report no rows (a pty before its first resize): nothing scrolls.
@@ -440,13 +432,7 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
                 scroll_rows_for_viewport_growth(previous_area, next_area),
                 screen_size.1,
             )?;
-            for stale_area in [
-                stale_rows_after_shrink(previous_area, next_area),
-                stale_rows_above_after_shrink(previous_area, next_area),
-            ]
-            .into_iter()
-            .flatten()
-            {
+            if let Some(stale_area) = stale_rows_after_shrink(previous_area, next_area) {
                 self.clear_rect(stale_area)?;
             }
             self.viewport_area = next_area;

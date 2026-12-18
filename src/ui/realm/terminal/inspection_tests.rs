@@ -132,8 +132,8 @@ impl Replay {
             .collect()
     }
 
-    /// Every row of the scrollback, oldest first, then the visible rows.
-    fn everything(&mut self) -> Vec<String> {
+    /// Every row of the scrollback, oldest first.
+    fn scrollback(&mut self) -> Vec<String> {
         let screen = self.parser.screen_mut();
         screen.set_scrollback(usize::MAX);
         let kept = screen.scrollback();
@@ -148,108 +148,108 @@ impl Replay {
             );
         }
         screen.set_scrollback(0);
+        all
+    }
+
+    /// Every row of the scrollback, oldest first, then the visible rows.
+    fn everything(&mut self) -> Vec<String> {
+        let mut all = self.scrollback();
         all.extend(self.rows());
         all
     }
 
-    fn assert_history_touches_the_live_area(&self, live: u16) {
-        let rows = self.rows();
-        assert!(
-            !rows[usize::from(HEIGHT - live) - 1].is_empty(),
-            "a gap above the live area: {rows:#?}"
-        );
+    /// The first visible row of the live area drawn by `draw_main`.
+    fn live_top(&self) -> Option<usize> {
+        self.rows()
+            .iter()
+            .position(|row| row.starts_with("live ") || row == "FOOTER")
     }
 
-    fn assert_live_area_is_pinned_to_the_bottom(&mut self, live: u16) {
+    /// What the terminal shows as history: the scrollback, then the visible rows above the live
+    /// area. Fails when the live area is missing or a live row is left anywhere else.
+    fn history_rows(&mut self, live: u16) -> Result<Vec<String>, String> {
         let rows = self.rows();
-        let top = usize::from(HEIGHT - live);
-        let expected: Vec<String> = (0..live - 1)
-            .map(|row| format!("live {row}"))
-            .chain(["FOOTER".to_string()])
-            .collect();
-        assert_eq!(&rows[top..], expected.as_slice(), "{rows:#?}");
-        assert!(
-            rows[..top].iter().all(|row| !row.contains("live ")
-                && !row.contains("FOOTER")
-                && !row.contains("INSPECT")),
-            "{rows:#?}"
-        );
+        let top = self.live_top().ok_or(format!("no live area: {rows:#?}"))?;
+        let bottom = top + usize::from(live);
+        if bottom > rows.len() || rows[bottom..].iter().any(|row| !row.is_empty()) {
+            return Err(format!("rows under the live area: {rows:#?}"));
+        }
+        let mut history = self.scrollback();
+        history.extend(rows[..top].iter().cloned());
+        match history
+            .iter()
+            .any(|row| row.starts_with("live ") || row == "FOOTER" || row.contains("INSPECT"))
+        {
+            true => Err(format!("a live row in the history: {history:#?}")),
+            false => Ok(history),
+        }
+    }
+
+    /// The terminal reads exactly `expected` as history, with one live area of `live` rows and
+    /// no old footer or inspector frame left behind.
+    fn assert_history(&mut self, live: u16, expected: &[String]) {
+        assert_eq!(self.history_rows(live).as_deref(), Ok(expected));
         let all = self.everything();
         assert_eq!(
-            all.iter().filter(|row| row.contains("FOOTER")).count(),
+            all.iter().filter(|row| *row == "FOOTER").count(),
             1,
             "an old footer frame is left behind: {all:#?}"
         );
-        assert!(all.iter().all(|row| !row.contains("INSPECT")), "{all:#?}");
     }
 }
 
-#[test]
-fn main_returns_to_the_bottom_after_a_subagents_view_while_its_height_grew() {
-    let mut screen = Replay::new(4);
-    screen.draw_main(4);
-    screen.history(&["fresh a", "fresh b"]);
-    screen.draw_main(4);
+fn numbered(prefix: &str, range: std::ops::Range<usize>) -> Vec<String> {
+    range.map(|n| format!("{prefix} {n:02}")).collect()
+}
+
+/// Twelve lines of history and two fresh ones, then a Subagent's view, then main's frame again at
+/// `back` rows instead of `live`.
+fn returns_from_a_subagents_view(live: u16, back: u16) {
+    let mut screen = Replay::new(live);
+    screen.draw_main(live);
+    screen.history(&["fresh 00", "fresh 01"]);
+    screen.draw_main(live);
 
     screen.inspect(true);
     screen.draw_inspector();
     screen.inspect(false);
-    // A Subagent started while it was viewed: the Agent List grows the root's frame.
-    screen.draw_main(7);
+    screen.draw_main(back);
 
-    screen.assert_live_area_is_pinned_to_the_bottom(7);
-    screen.assert_history_touches_the_live_area(7);
-    let all = screen.everything();
-    assert!(all.contains(&"fresh b".to_string()), "{all:#?}");
-    assert!(all.contains(&"history 11".to_string()), "{all:#?}");
+    let mut expected = numbered("history", 0..12);
+    expected.extend(numbered("fresh", 0..2));
+    screen.assert_history(back, &expected);
 }
 
 #[test]
-fn main_returns_to_the_bottom_after_a_subagents_view_while_its_height_shrank() {
-    let mut screen = Replay::new(7);
-    screen.draw_main(7);
-    screen.history(&["fresh a", "fresh b"]);
-    screen.draw_main(7);
-
-    screen.inspect(true);
-    screen.draw_inspector();
-    screen.inspect(false);
-    screen.draw_main(4);
-
-    screen.assert_live_area_is_pinned_to_the_bottom(4);
+fn main_returns_without_a_gap_after_a_subagents_view_while_its_height_grew() {
+    returns_from_a_subagents_view(4, 7);
 }
 
 #[test]
-fn main_returns_to_the_bottom_when_its_height_did_not_change() {
-    let mut screen = Replay::new(5);
-    screen.draw_main(5);
-    screen.history(&["fresh a"]);
-    screen.draw_main(5);
-
-    screen.inspect(true);
-    screen.draw_inspector();
-    screen.inspect(false);
-    screen.draw_main(5);
-
-    screen.assert_live_area_is_pinned_to_the_bottom(5);
-    screen.assert_history_touches_the_live_area(5);
+fn main_returns_without_a_gap_after_a_subagents_view_while_its_height_shrank() {
+    returns_from_a_subagents_view(7, 4);
 }
 
 #[test]
-fn a_shrinking_live_area_keeps_its_bottom_row_and_clears_the_rows_it_frees() {
+fn main_returns_without_a_gap_when_its_height_did_not_change() {
+    returns_from_a_subagents_view(5, 5);
+}
+
+#[test]
+fn a_shrinking_live_area_keeps_its_top_row_and_leaves_the_rows_it_frees_empty() {
     let mut screen = Replay::new(7);
     screen.draw_main(7);
 
     screen.draw_main(4);
 
     let rows = screen.rows();
+    assert_eq!(rows[..3], ["history 09", "history 10", "history 11"]);
     assert_eq!(
-        &rows[6..],
+        &rows[3..7],
         ["live 0", "live 1", "live 2", "FOOTER"],
         "{rows:#?}"
     );
-    assert!(rows[3..6].iter().all(String::is_empty), "{rows:#?}");
-    assert_eq!(rows[..3], ["history 09", "history 10", "history 11"]);
+    assert!(rows[7..].iter().all(String::is_empty), "{rows:#?}");
 }
 
 #[test]
@@ -288,10 +288,22 @@ fn main_returns_to_where_it_was_after_a_subagents_view_when_the_screen_was_not_f
 }
 
 #[test]
-fn a_shrink_at_the_bottom_keeps_the_bottom_row() {
+fn a_shrink_at_the_bottom_keeps_the_top_row() {
     assert_eq!(
         next_viewport_area(Rect::new(0, 10, 80, 14), (80, 24), 8),
-        Rect::new(0, 16, 80, 8)
+        Rect::new(0, 10, 80, 8)
+    );
+}
+
+#[test]
+fn growth_moves_the_top_row_up_only_when_the_area_would_leave_the_screen() {
+    assert_eq!(
+        next_viewport_area(Rect::new(0, 10, 80, 8), (80, 24), 12),
+        Rect::new(0, 10, 80, 12)
+    );
+    assert_eq!(
+        next_viewport_area(Rect::new(0, 10, 80, 8), (80, 24), 20),
+        Rect::new(0, 4, 80, 20)
     );
 }
 
@@ -304,14 +316,139 @@ fn a_shrink_above_the_bottom_keeps_the_top_row() {
 }
 
 #[test]
-fn the_rows_a_bottom_shrink_frees_are_above_the_new_viewport() {
-    let previous = Rect::new(0, 10, 80, 14);
-    let next = Rect::new(0, 16, 80, 8);
+fn history_inserted_after_a_shrink_at_the_bottom_leaves_no_gap() {
+    let mut screen = Replay::new(7);
+    screen.draw_main(7);
+    screen.draw_main(4);
+    screen.history(&["fresh 00", "fresh 01"]);
+    screen.draw_main(4);
 
-    assert_eq!(
-        stale_rows_above_after_shrink(previous, next),
-        Some(Rect::new(0, 10, 80, 6))
-    );
-    assert_eq!(stale_rows_after_shrink(previous, next), None);
-    assert_eq!(stale_rows_above_after_shrink(next, previous), None);
+    let mut expected = numbered("history", 0..12);
+    expected.extend(numbered("fresh", 0..2));
+    assert_eq!(screen.history_rows(4), Ok(expected));
+}
+
+/// One step of a session at the terminal, as the run loop makes them.
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    /// Main's frame at this many rows.
+    Draw(u16),
+    /// This many fresh history lines.
+    History(u16),
+    /// A Subagent's view, then main's frame at this many rows.
+    Inspect(u16),
+}
+
+/// A small deterministic generator, so a failing seed replays.
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn below(&mut self, bound: u16) -> u16 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % u64::from(bound)) as u16
+    }
+
+    /// Mostly small heights, often the whole screen so a shrink follows it.
+    fn height(&mut self) -> u16 {
+        match self.below(4) {
+            0 => HEIGHT,
+            _ => 1 + self.below(HEIGHT),
+        }
+    }
+
+    fn op(&mut self) -> Op {
+        match self.below(6) {
+            0..=2 => Op::Draw(self.height()),
+            3 | 4 => Op::History(1 + self.below(3)),
+            _ => Op::Inspect(self.height()),
+        }
+    }
+}
+
+/// Runs `ops` from `lines` of history and `live` reserved rows. Checks after every step that the
+/// terminal reads exactly the history inserted so far, in order, and returns what it did not.
+fn replay(lines: u16, live: u16, ops: &[Op]) -> Result<(), String> {
+    let mut screen = Replay::after(lines, live);
+    let mut expected = numbered("history", 0..usize::from(lines));
+    let mut height = live;
+    screen.draw_main(height);
+    let mut fresh = 0;
+    for (step, op) in ops.iter().enumerate() {
+        match *op {
+            Op::Draw(rows) => height = rows,
+            // A live area as tall as the screen has no room to insert above.
+            Op::History(count) if height < HEIGHT => {
+                let new = numbered("fresh", fresh..fresh + usize::from(count));
+                fresh += usize::from(count);
+                let refs: Vec<&str> = new.iter().map(String::as_str).collect();
+                screen.history(&refs);
+                expected.extend(new);
+            }
+            Op::History(_) => {}
+            Op::Inspect(rows) => {
+                screen.inspect(true);
+                screen.draw_inspector();
+                screen.inspect(false);
+                height = rows;
+            }
+        }
+        screen.draw_main(height);
+        let history = screen
+            .history_rows(height)
+            .map_err(|why| format!("step {step} {op:?}: {why}"))?;
+        if history != expected {
+            return Err(format!(
+                "step {step} {op:?}: expected {expected:#?}, got {history:#?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Drops every step that the failure does not need.
+fn shortest_failure(lines: u16, live: u16, mut ops: Vec<Op>, mut why: String) -> (Vec<Op>, String) {
+    let mut at = 0;
+    while at < ops.len() {
+        let mut fewer = ops.clone();
+        fewer.remove(at);
+        match replay(lines, live, &fewer) {
+            Err(still) => {
+                ops = fewer;
+                why = still;
+            }
+            Ok(()) => at += 1,
+        }
+    }
+    (ops, why)
+}
+
+#[test]
+fn random_sequences_leave_exactly_the_inserted_history_in_scrollback() {
+    for seed in 1..=300u64 {
+        let mut random = Xorshift(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let lines = random.below(13);
+        let live = 2 + random.below(6);
+        let ops: Vec<Op> = (0..30).map(|_| random.op()).collect();
+        if let Err(why) = replay(lines, live, &ops) {
+            let (ops, why) = shortest_failure(lines, live, ops, why);
+            panic!("seed {seed}, {lines} lines, {live} live rows, {ops:?}: {why}");
+        }
+    }
+}
+
+/// The shortest failure the random sequences found: with one row above the live area, a scroll
+/// region of that one row is ignored by a terminal, which scrolled the whole screen instead.
+#[test]
+fn history_inserted_with_one_row_above_the_live_area_does_not_scroll_the_live_area_away() {
+    let ops = [
+        Op::Draw(9),
+        Op::History(2),
+        Op::History(3),
+        Op::History(2),
+        Op::History(2),
+    ];
+
+    assert_eq!(replay(11, 2, &ops), Ok(()));
 }
