@@ -20,9 +20,7 @@ use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::AgentError;
 use crate::agent::shell_permissions::LoopRules;
 use crate::agent::types::event::{Rejection, SessionDraft};
-use crate::agent::types::{
-    Approver, GateReview, ItemId, ReviewReason, Session, ToolItem, ToolItemStatus,
-};
+use crate::agent::types::{Approver, ItemId, ReviewReason, Session, ToolItem, ToolItemStatus};
 use crate::auth::{CredentialStatus, Readiness, credential_status};
 use crate::config::{ConfigState, ModelId, ProviderKind, SavedDefaults};
 use crate::identity::Same;
