@@ -5,8 +5,10 @@
 
 use crate::identity::same_by_eq;
 use crate::ui::store::turn::TurnSummary;
+use crate::ui::theme::UiTheme;
 use crate::ui::views::text::SafeText;
 use crate::ui::views::thinking_indicator::{Working, live_activity_status};
+use ratatui::style::Style;
 
 /// What the UI is busy with, derived from the turn and any pending submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +125,16 @@ impl ActivityProps {
                 format!("error: {}", SafeText::from_raw(err).as_str())
             }
             _ => String::new(),
+        }
+    }
+
+    /// The row's style: the error colour while it shows an error, else the default style.
+    pub(crate) fn style(&self, theme: &UiTheme) -> Style {
+        let reading_files = !self.disconnected && self.materializing;
+        if !reading_files && self.activity() == Activity::Error {
+            theme.error_accent
+        } else {
+            Style::default()
         }
     }
 }
@@ -360,5 +372,32 @@ mod tests {
             row(props(TurnSummary::Error("bad\u{1b}[31mred".into()))),
             "error: badred"
         );
+    }
+
+    #[test]
+    fn only_an_error_row_uses_the_error_colour() {
+        let theme = crate::ui::theme::default_theme();
+        assert_eq!(
+            props(TurnSummary::Error("boom".into())).style(&theme),
+            theme.error_accent
+        );
+        for quiet in [
+            props(TurnSummary::Idle),
+            props(TurnSummary::Interrupted),
+            streaming(0),
+        ] {
+            assert_eq!(quiet.style(&theme), Style::default(), "{quiet:?}");
+        }
+        // File preparation still reads files after a Provider error, so it is not an error row.
+        let reading = ActivityProps::new(
+            TurnSummary::Error("provider".into()),
+            false,
+            false,
+            true,
+            false,
+            false,
+            0,
+        );
+        assert_eq!(reading.style(&theme), Style::default());
     }
 }
