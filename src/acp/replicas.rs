@@ -1,13 +1,17 @@
-//! The Sessions a thread follows: the root, and which Subagents are unfinished.
+//! The Sessions a thread follows: the root, each Subagent, and which Subagents are unfinished.
 //! No IO: what a failure means is the owner's.
 
 use std::collections::HashSet;
 
 use uuid::Uuid;
 
+use crate::acp::requests::Waiting;
 use crate::agent::live_session::attach::SessionUpdate;
 use crate::agent::replica::{NeedsAttach, Replica};
-use crate::agent::types::{Item, LiveChange, Session, ToolItemStatus, Turn};
+use crate::agent::types::{
+    DelegationMetadata, Item, LiveChange, RunOutcome, Session, ToolItemStatus, Turn,
+};
+use crate::identity::Same;
 use crate::protocol::{ChildSnapshot, Snapshot, Unfollowable, Update};
 use crate::tool::ToolResult;
 
@@ -24,8 +28,29 @@ pub(super) enum Failure {
     Fold(#[from] NeedsAttach),
 }
 
-/// The Sessions a thread follows: the root, and which Subagents are unfinished, from the Daemon's
-/// updates. No IO: what a failure means is the owner's.
+/// A Subagent, folded from its own feed.
+struct Child {
+    id: Uuid,
+    /// As the root announced it, or its Snapshot listed it.
+    delegation: DelegationMetadata,
+    replica: Replica,
+    /// False once an update of its feed did not fold: it stays as it was, and the thread goes on.
+    following: bool,
+    /// How it ended, once the root has said so or its Snapshot showed.
+    outcome: Option<RunOutcome>,
+}
+
+/// A Subagent as the thread shows it.
+pub(super) struct Subagent<'a> {
+    pub(super) id: Uuid,
+    pub(super) delegation: &'a DelegationMetadata,
+    pub(super) session: &'a Session,
+    pub(super) running: bool,
+    pub(super) outcome: Option<&'a RunOutcome>,
+}
+
+/// The Sessions a thread follows: the root, each Subagent, and which Subagents are unfinished,
+/// from the Daemon's updates. No IO: what a failure means is the owner's.
 pub(super) struct Replicas {
     root_id: Uuid,
     root: Replica,
@@ -36,6 +61,8 @@ pub(super) struct Replicas {
     /// The Subagents the root's Session already named when it was opened. A loaded Session can
     /// name an old one whose log the Snapshot does not hold, which this thread never sees.
     named: HashSet<Uuid>,
+    /// The Subagents the thread follows, in the order they were seen.
+    children: Vec<Child>,
 }
 
 impl Replicas {
@@ -53,12 +80,13 @@ impl Replicas {
         let imported = imported_results(&session);
         let mut seen = HashSet::new();
         let mut unfinished = HashSet::new();
+        let mut followed = Vec::new();
         for child in children {
             let ChildSnapshot {
                 session_id,
+                seq,
                 session,
                 live,
-                ..
             } = child;
             let session = live
                 .iter()
@@ -74,6 +102,18 @@ impl Replicas {
             if !ended {
                 unfinished.insert(session_id);
             }
+            match session.delegation().cloned() {
+                Some(delegation) => followed.push(Child {
+                    id: session_id,
+                    outcome: delegation.outcome().cloned(),
+                    delegation,
+                    replica: Replica::new(seq, session),
+                    following: true,
+                }),
+                None => {
+                    tracing::warn!(%session_id, "a snapshot listed a child that is not a subagent")
+                }
+            }
         }
         Self {
             root_id: session.id(),
@@ -81,6 +121,7 @@ impl Replicas {
             named: spawned(&session).collect(),
             root: Replica::new(seq, session),
             unfinished,
+            children: followed,
         }
     }
 
@@ -105,40 +146,114 @@ impl Replicas {
         })
     }
 
-    /// Folds an update of the root. A Subagent's own feed is not folded until something shows it
-    /// (PR 2), so it can never end the thread.
-    pub(super) fn apply(&mut self, id: Uuid, update: Update) -> Result<(), Failure> {
+    /// The Subagents, which the thread shows however they ended, in the order they were seen.
+    pub(super) fn subagents(&self) -> impl Iterator<Item = Subagent<'_>> {
+        self.children.iter().map(|child| Subagent {
+            id: child.id,
+            delegation: &child.delegation,
+            session: child.replica.session(),
+            running: self.unfinished.contains(&child.id),
+            outcome: child.outcome.as_ref(),
+        })
+    }
+
+    /// The Sessions whose calls may wait on the user: the root, and the Subagents that run and are
+    /// followed. A Subagent that ended has nothing left to decide, and one that is not followed
+    /// shows a state that may be old.
+    pub(super) fn waiting(&self) -> Waiting<'_> {
+        let children = self
+            .children
+            .iter()
+            .filter(|child| child.following && self.unfinished.contains(&child.id))
+            .map(|child| child.replica.session())
+            .collect();
+        Waiting::new(self.root(), children)
+    }
+
+    /// Folds an update of the feed of Session `id`, and whether anything the thread shows changed.
+    /// A Subagent's feed that does not fold is no longer followed, and never ends the thread;
+    /// a feed nobody announced is ignored.
+    pub(super) fn apply(&mut self, id: Uuid, update: Update) -> Result<bool, Failure> {
         if id != self.root_id {
-            return Ok(());
+            return Ok(self.apply_to_child(id, update));
         }
         let update =
             SessionUpdate::try_from(update).map_err(|unfollowable| match unfollowable {
                 Unfollowable::Closed => Failure::Closed,
                 Unfollowable::Lagged => Failure::Lagged,
             })?;
+        let before = self.root.session().clone();
         self.root.apply(&update)?;
+        let mut changed = !self.root.session().same(&before);
         if let SessionUpdate::Live { change, .. } = &update {
-            self.announced(change);
+            changed |= self.announced(change);
         }
-        Ok(())
+        Ok(changed)
     }
 
-    /// The root announced or ended a Subagent.
-    fn announced(&mut self, change: &LiveChange) {
-        match change {
-            LiveChange::ChildStarted { session_id, .. } => {
-                self.seen.insert(*session_id);
-                self.unfinished.insert(*session_id);
+    fn apply_to_child(&mut self, id: Uuid, update: Update) -> bool {
+        let Some(child) = self.children.iter_mut().find(|child| child.id == id) else {
+            return false;
+        };
+        // A feed that closes or lags is told by the root's `ChildEnded`, or by its own lag.
+        let Ok(update) = SessionUpdate::try_from(update) else {
+            return false;
+        };
+        if !child.following {
+            return false;
+        }
+        let before = child.replica.session().clone();
+        match child.replica.apply(&update) {
+            Ok(()) => !child.replica.session().same(&before),
+            Err(error) => {
+                tracing::warn!(%error, %id, "a subagent's update did not fold; no longer following it");
+                child.following = false;
+                true
             }
-            LiveChange::ChildEnded { session_id, .. } => {
+        }
+    }
+
+    /// The root announced or ended a Subagent; whether that changed which are unfinished or
+    /// which the thread follows.
+    fn announced(&mut self, change: &LiveChange) -> bool {
+        match change {
+            LiveChange::ChildStarted {
+                session_id,
+                delegation,
+            } => {
                 self.seen.insert(*session_id);
-                self.unfinished.remove(session_id);
+                let listed = self.children.iter().any(|child| child.id == *session_id);
+                if !listed {
+                    // Its feed follows with a `Created` line that fills in the whole Session.
+                    self.children.push(Child {
+                        id: *session_id,
+                        delegation: delegation.clone(),
+                        replica: Replica::new(0, Session::default()),
+                        following: true,
+                        outcome: None,
+                    });
+                }
+                self.unfinished.insert(*session_id) || !listed
+            }
+            LiveChange::ChildEnded {
+                session_id,
+                outcome,
+            } => {
+                self.seen.insert(*session_id);
+                if let Some(child) = self
+                    .children
+                    .iter_mut()
+                    .find(|child| child.id == *session_id)
+                {
+                    child.outcome = Some(outcome.clone());
+                }
+                self.unfinished.remove(session_id)
             }
             LiveChange::Mode(_)
             | LiveChange::Config(_)
             | LiveChange::Error(_)
             | LiveChange::PreparationFailed { .. }
-            | LiveChange::TurnOutput(_) => {}
+            | LiveChange::TurnOutput(_) => false,
         }
     }
 }

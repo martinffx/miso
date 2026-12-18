@@ -18,4 +18,5 @@ mod real_loop;
 mod sessions;
 mod stop;
 mod streaming;
+mod subagents;
 mod unfinished;

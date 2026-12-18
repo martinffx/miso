@@ -3,10 +3,11 @@
 use chrono::Utc;
 
 use crate::agent::protocol::RequestId;
-use crate::agent::types::event::{DraftUpdate, SessionDraft};
+use crate::agent::types::event::{DraftUpdate, SessionDraft, SessionEvent};
 use crate::agent::types::{Session, UserMessage};
 use crate::protocol::Update;
 use crate::session_store::log::LogLine;
+use crate::session_store::test_origin;
 
 /// The lines a User Turn from another Client takes, numbered from `after`, and the Session they
 /// leave.
@@ -60,6 +61,28 @@ impl Script {
 
     pub(crate) fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// The first line of a Subagent's feed, which carries the whole Session as it is now.
+    pub(crate) fn created(&mut self) -> Update {
+        self.seq += 1;
+        let event = SessionEvent::Created {
+            id: self.session.id(),
+            kind: self.session.kind().clone(),
+            origin: test_origin(),
+            branch: None,
+            created_at: Utc::now(),
+            session: Box::new(self.session.clone()),
+        };
+        Update::Committed {
+            lines: vec![LogLine {
+                seq: self.seq,
+                at: Utc::now(),
+                request_id: None,
+                event,
+                end: true,
+            }],
+        }
     }
 
     /// Runs `steps` on a draft and returns what the Feed sends for them; their lines carry

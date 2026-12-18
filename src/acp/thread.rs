@@ -10,6 +10,11 @@
 //! Session run on plain OS threads, because a runtime waits for its blocking tasks when it drops:
 //! the read ends when the owner lets go of its connection, which the editor hanging up does.
 //!
+//! Each Subagent is a child thread when the editor shows them: announced on the root's thread before
+//! anything else is sent for it, then followed from a Replica of its own, and set idle when it
+//! ends. Its approvals are asked on it. Without child threads, nothing of it is shown, and its
+//! approvals are asked on the root's thread, though the decision still goes to the Subagent.
+//!
 //! Until a lost connection is recovered, a lag, a closed feed, an update that does not fold and a
 //! lost Daemon each end the thread. It keeps the reason and answers later calls with it.
 //!
@@ -50,7 +55,6 @@ use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::{Action, RequestId};
 use crate::agent::types::{ItemId, LiveChange, TurnId};
 use crate::client::{self, Client as Daemon, Inbound, Receiving};
-use crate::identity::Same;
 use crate::protocol::{
     ClientCall, ClientMessage, RequestParams, ServerMessage, ServerResult, Update,
 };
@@ -63,8 +67,11 @@ const REASON_GRACE: Duration = Duration::from_millis(300);
 /// Why a thread that the editor opened again has ended.
 const REPLACED: &str = "this session was opened again";
 
+mod children;
 mod editor;
 mod options;
+
+pub(super) use children::{Children, Subagents};
 
 /// What the owner of a thread is told.
 enum Input {
@@ -82,8 +89,10 @@ enum Input {
     },
     /// The editor opened this session again: wakes an owner that waits.
     Replaced,
-    /// The editor answered request `ticket` about `item`; `None` when it decided nothing.
+    /// The editor answered request `ticket` about `item` of Session `session`; `None` when it
+    /// decided nothing.
     Answered {
+        session: Uuid,
         item: ItemId,
         ticket: Uuid,
         action: Option<Action>,
@@ -150,6 +159,8 @@ impl Workspace {
 pub(super) struct Editor {
     pub(super) commands: Option<AvailableCommandsUpdate>,
     pub(super) forms: Forms,
+    /// What it has of the Subagents it shows as child threads.
+    pub(super) children: Children,
     /// What it is told when the thread starts, because it cannot show it.
     pub(super) notice: Option<String>,
 }
@@ -257,6 +268,7 @@ pub(super) struct Owner {
     /// What the editor is asked, by the tool item it is about.
     requests: Requests,
     forms: Forms,
+    children: Children,
     /// The editor's open `session/set_config_option` calls, by the request that asked for each.
     changes: HashMap<RequestId, Responder<SetSessionConfigOptionResponse>>,
     providers: options::Read,
@@ -283,6 +295,7 @@ impl Owner {
         let Editor {
             commands,
             forms,
+            children,
             notice,
         } = editor;
         let (sending, receiving) = client.split();
@@ -302,6 +315,7 @@ impl Owner {
             prompts: PromptCalls::default(),
             requests: Requests::default(),
             forms,
+            children,
             changes: HashMap::new(),
             providers: options::Read::Wanted,
             feed: feed.downgrade(),
@@ -380,10 +394,11 @@ impl Owner {
                 Some(Input::Change { action, responder }) => self.change(action, responder),
                 Some(Input::Replaced) => return Err(Stop::Replaced),
                 Some(Input::Answered {
+                    session,
                     item,
                     ticket,
                     action,
-                }) => self.answered(item, ticket, action),
+                }) => self.answered(session, item, ticket, action),
                 None => return Ok(()),
             }
         }
@@ -404,7 +419,7 @@ impl Owner {
                     } if session_id == before.id() => Some(error.clone()),
                     _ => None,
                 };
-                self.replicas.apply(session_id, update)?;
+                let changed = self.replicas.apply(session_id, update)?;
                 if let Some(lines) = lines {
                     self.prompts
                         .committed(&lines, &before, self.replicas.root());
@@ -412,7 +427,7 @@ impl Owner {
                 if let Some(error) = error {
                     self.prompts.errored(&error, self.replicas.root());
                 }
-                if !self.replicas.root().same(&before) {
+                if changed {
                     self.send_updates()?;
                     self.acknowledge();
                     self.sync_requests();
@@ -505,10 +520,12 @@ impl Owner {
 
     /// Sends `action` for the root as request `id`; whether the writer is still there.
     fn send(&self, id: RequestId, action: Action) -> bool {
-        let call = ClientCall::Request(RequestParams {
-            session_id: self.replicas.root().id(),
-            action,
-        });
+        self.send_to(self.replicas.root().id(), id, action)
+    }
+
+    /// Sends `action` for Session `session`, the root or one of its Subagents, as request `id`.
+    fn send_to(&self, session_id: Uuid, id: RequestId, action: Action) -> bool {
+        let call = ClientCall::Request(RequestParams { session_id, action });
         self.outbox.send(ClientMessage { id, call }).is_ok()
     }
 
@@ -575,9 +592,13 @@ impl Owner {
         if self.failure.get().is_some() {
             return Err(Stop::Replaced);
         }
-        for update in self.sent.compare(self.replicas.root(), self.prompts.ours()) {
+        let root = self.sent.compare(self.replicas.root(), self.prompts.ours());
+        let on_root = root.into_iter().map(|update| (None, update));
+        for (child, update) in on_root.chain(self.children.compare(&self.replicas)) {
+            let session =
+                child.map_or_else(|| self.id.clone(), |id| SessionId::new(id.to_string()));
             self.cx
-                .send_notification(SessionNotification::new(self.id.clone(), update))
+                .send_notification(SessionNotification::new(session, update))
                 .map_err(|_| Stop::Quiet)?;
         }
         Ok(())
