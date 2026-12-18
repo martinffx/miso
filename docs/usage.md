@@ -1228,7 +1228,7 @@ Servers Prompt after the trust prompt, if that applies. It lists each server's c
 arguments, or its URL, the names of the `env` or `headers` entries it sets and the `${VAR}` names it
 reads. It never shows a variable's value. Read it before you approve: the servers run as you, outside
 the sandbox, and an approved file can read any variable of your environment. No server starts while
-the question is open. A file with no server that could start does not ask.
+the question is open. A file with no entry that parses does not ask.
 
 Choose `Start servers` or `Don't start`. Either answer is saved in `miso.toml` with the SHA-256 of
 the file you were shown:
