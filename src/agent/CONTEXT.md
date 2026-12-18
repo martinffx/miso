@@ -87,7 +87,7 @@ The tokens and cost of one Provider Call. Its cost is Billed (the Provider charg
 _Avoid_: Call stats, call metrics.
 
 **Session Usage**:
-A Session's running totals of Call Usage, including the usage of Subagents it has received, and the Context Fill of its last call. A Subagent's usage counts toward its Delegating Session's totals.
+A Session's running totals of Call Usage, including the usage of Subagents it has received, and the Context Fill of its last call. A Subagent's usage counts toward its Delegating Session's totals once its Assignment settles; the total shown while a Subagent runs also includes what its open Assignment has spent so far.
 _Avoid_: Session cost, usage stats.
 
 **Turn Output**:
