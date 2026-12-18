@@ -176,3 +176,12 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
 - **Why:** Config loading and saving take the model names as an argument, so every caller changes
   with the signature. The daemon's config owner orders saves, so it is where the names are kept.
 - **Source:** Loop batch 2 gate
+
+## T9: carrying the extra headers reaches the Responses client's own module
+
+- **Answer:** T9 also owns `src/provider/responses_client.rs`. The Responses client gained a field
+  for the extra headers and a way to set them.
+- **Why:** The client is constructed in the built-in providers, so the headers cannot be attached
+  where the request is sent without that field. The plan's list named the request module, not the
+  client's own module.
+- **Source:** Loop batch 3

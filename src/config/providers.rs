@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use http::HeaderName;
-use http::header::{ACCEPT, CONTENT_TYPE};
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use http::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use uuid::Uuid;
 
 use super::{
     CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, ModelId, OPENAI_API_KEY_PROVIDER,
@@ -186,6 +187,7 @@ pub struct ProviderDefinition {
     kind: ProviderDefinitionKind,
     models_dev: Vec<String>,
     models: Vec<String>,
+    extra_headers: Vec<(HeaderName, HeaderValue)>,
     url_override: bool,
 }
 
@@ -202,6 +204,7 @@ impl ProviderDefinition {
             kind,
             models_dev: Vec::new(),
             models: Vec::new(),
+            extra_headers: Vec::new(),
             url_override: false,
         }
     }
@@ -251,6 +254,11 @@ impl ProviderDefinition {
         self
     }
 
+    pub fn with_extra_headers(mut self, extra_headers: Vec<(HeaderName, HeaderValue)>) -> Self {
+        self.extra_headers = extra_headers;
+        self
+    }
+
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
@@ -275,6 +283,45 @@ impl ProviderDefinition {
     /// Models beyond the models.dev mapping.
     pub fn models(&self) -> &[String] {
         &self.models
+    }
+
+    /// The extra request headers this profile sends: configured headers except any name Miso
+    /// sets itself (the credential, `Accept`, `Content-Type`), which win over an extra header
+    /// of the same name.
+    pub fn extra_headers(&self) -> Vec<(HeaderName, HeaderValue)> {
+        let is_miso_own = |name: &HeaderName| {
+            let credential = match &self.credential_header {
+                CredentialHeader::Bearer => &AUTHORIZATION,
+                CredentialHeader::Named(name) => name,
+            };
+            name == credential || name == ACCEPT || name == CONTENT_TYPE
+        };
+        self.extra_headers
+            .iter()
+            .filter(|(name, _)| !is_miso_own(name))
+            .cloned()
+            .collect()
+    }
+
+    /// The extra headers for one request: `{session_id}` in a value is replaced with
+    /// `session_id`, and each value stays marked sensitive so it never appears in Debug output.
+    pub fn resolve_extra_headers(
+        headers: &[(HeaderName, HeaderValue)],
+        session_id: Uuid,
+    ) -> HeaderMap {
+        let session_id = session_id.to_string();
+        let mut resolved = HeaderMap::with_capacity(headers.len());
+        for (name, value) in headers {
+            let raw = value
+                .to_str()
+                .expect("a parsed extra header value is visible ASCII");
+            let mut resolved_value =
+                HeaderValue::from_str(&raw.replace("{session_id}", &session_id))
+                    .expect("a Session ID is valid in a header value");
+            resolved_value.set_sensitive(true);
+            resolved.insert(name.clone(), resolved_value);
+        }
+        resolved
     }
 
     /// Whether a built-in profile's base URL came from a `[openrouter]` or `[openai]` override.
@@ -454,9 +501,11 @@ fn parse_entry(
     let models_dev =
         parse_string_list(table, &key, "models_dev")?.unwrap_or_else(|| vec![name.to_string()]);
     let models = parse_string_list(table, &key, "models")?.unwrap_or_default();
+    let extra_headers = parse_headers(table, &key)?;
     let mut definition = ProviderDefinition::configured(url, endpoint, credential)
         .with_models_dev(models_dev)
-        .with_models(models);
+        .with_models(models)
+        .with_extra_headers(extra_headers);
     if let Some(header) = table.get("credential_header") {
         let header = header
             .as_str()
@@ -479,6 +528,31 @@ fn parse_entry(
 fn built_in_default_model(raw: &str) -> ModelId {
     raw.parse()
         .expect("a built-in default model is a valid Model ID")
+}
+
+/// Reads the optional `headers` table from the entry, parsing each header name and value once.
+/// An error names `key.headers.<header>`.
+fn parse_headers(table: &toml::Table, key: &str) -> Result<Vec<(HeaderName, HeaderValue)>, String> {
+    let Some(value) = table.get("headers") else {
+        return Ok(Vec::new());
+    };
+    let path = format!("{key}.headers");
+    let entries = value
+        .as_table()
+        .ok_or_else(|| format!("{path}: expected a table"))?;
+    let mut headers = Vec::with_capacity(entries.len());
+    for (name, value) in entries {
+        let entry_path = format!("{path}.{name}");
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|err| format!("{entry_path}: {err}"))?;
+        let raw = value
+            .as_str()
+            .ok_or_else(|| format!("{entry_path}: expected a string"))?;
+        let mut value = HeaderValue::from_str(raw).map_err(|err| format!("{entry_path}: {err}"))?;
+        value.set_sensitive(true);
+        headers.push((name, value));
+    }
+    Ok(headers)
 }
 
 /// Reads an optional array of non-empty strings from the entry, error naming `key.field`.

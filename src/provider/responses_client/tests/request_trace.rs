@@ -1,6 +1,8 @@
 use super::*;
 use crate::provider::responses_client::request::send_request;
-use reqwest::header::{AUTHORIZATION, HeaderValue};
+use crate::provider::trait_def::Provider;
+use futures::StreamExt;
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use std::io;
 use std::sync::{Arc, Mutex};
 use tracing::Level;
@@ -17,6 +19,15 @@ impl io::Write for LogWriter {
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+fn scope(session_id: Uuid) -> crate::provider::types::CallScope {
+    crate::provider::types::CallScope {
+        session_id,
+        workspace_root: std::path::PathBuf::from("/work"),
+        env: crate::project::ClientEnv::default(),
+        purpose: crate::provider::types::CallPurpose::Conversation,
     }
 }
 
@@ -66,7 +77,7 @@ async fn logged_at(level: Level) -> String {
     let _second_dispatcher = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
     let client = reqwest_middleware::ClientBuilder::new(reqwest::Client::new()).build();
-    send_request(&client, &policy, Uuid::new_v4(), &request)
+    send_request(&client, &policy, Uuid::new_v4(), &[], &request)
         .await
         .unwrap();
 
@@ -87,4 +98,109 @@ async fn the_request_body_is_not_logged_below_trace_level() {
     let log = logged_at(Level::DEBUG).await;
 
     assert!(!log.contains("body-marker"), "{log}");
+}
+
+const RESPONSES_OK: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n\
+                            data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+
+fn extra_headers(pairs: &[(&str, &str)]) -> Vec<(HeaderName, HeaderValue)> {
+    pairs
+        .iter()
+        .map(|(name, value)| (name.parse().unwrap(), HeaderValue::from_str(value).unwrap()))
+        .collect()
+}
+
+async fn sent_headers(extra: &[(&str, &str)], session_id: Uuid) -> HeaderMap {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(RESPONSES_OK))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let definition = crate::config::ProviderDefinition::configured(
+        server.uri(),
+        crate::config::Endpoint::Responses,
+        "CF_TOKEN",
+    )
+    .with_extra_headers(extra_headers(extra));
+    let provider = crate::provider::factory::build_provider_from_definition(
+        &definition,
+        crate::auth::SecretValue::from("configured-token"),
+        "cf",
+        "cf",
+    )
+    .unwrap();
+    let events: Vec<_> = provider
+        .stream(
+            &scope(session_id),
+            &projection(
+                "",
+                vec![PromptTurn::User {
+                    content: "hi".into(),
+                }],
+            ),
+            &CallSettings::default(),
+        )
+        .await
+        .collect()
+        .await;
+    assert!(
+        matches!(events.last(), Some(ProviderEvent::Done { .. })),
+        "{events:?}"
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    requests[0].headers.clone()
+}
+
+#[tokio::test]
+async fn an_extra_header_reaches_the_request() {
+    let headers = sent_headers(&[("cf-aig-gateway-id", "my-gateway")], Uuid::nil()).await;
+
+    assert_eq!(
+        headers.get("cf-aig-gateway-id").unwrap().to_str().unwrap(),
+        "my-gateway"
+    );
+}
+
+#[tokio::test]
+async fn session_id_in_an_extra_header_is_replaced_with_the_sessions_id() {
+    let session_id = Uuid::new_v4();
+    let headers = sent_headers(&[("x-opencode-session", "miso-{session_id}")], session_id).await;
+
+    assert_eq!(
+        headers.get("x-opencode-session").unwrap().to_str().unwrap(),
+        format!("miso-{session_id}")
+    );
+}
+
+#[tokio::test]
+async fn extra_headers_do_not_replace_misos_own_headers() {
+    let headers = sent_headers(
+        &[
+            ("accept", "application/json"),
+            ("content-type", "text/plain"),
+            ("authorization", "Bearer wrong"),
+            ("cf-aig-gateway-id", "my-gateway"),
+        ],
+        Uuid::nil(),
+    )
+    .await;
+
+    assert_eq!(
+        headers.get("accept").unwrap().to_str().unwrap(),
+        "text/event-stream"
+    );
+    assert_eq!(
+        headers.get("content-type").unwrap().to_str().unwrap(),
+        "application/json"
+    );
+    assert_eq!(
+        headers.get("authorization").unwrap().to_str().unwrap(),
+        "Bearer configured-token"
+    );
+    assert_eq!(
+        headers.get("cf-aig-gateway-id").unwrap().to_str().unwrap(),
+        "my-gateway"
+    );
 }

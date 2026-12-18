@@ -9,9 +9,15 @@ use crate::agent::types::{
 use crate::config::ModelId;
 use crate::prompt::SystemContext;
 use crate::provider::chat_client::build_request;
+use crate::provider::trait_def::Provider;
+use crate::provider::types::ProviderEvent;
 use chrono::DateTime;
+use futures::StreamExt;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 use uuid::Uuid;
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn at() -> chrono::DateTime<chrono::Utc> {
     DateTime::from_timestamp(1_700_000_000, 0).unwrap()
@@ -342,4 +348,115 @@ fn stream_options_ask_for_usage() {
     let body = body("", vec![user("hello")]);
 
     assert_eq!(body["stream_options"], json!({"include_usage": true}));
+}
+
+const CHAT_OK: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n\
+                       data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+
+fn extra_headers(pairs: &[(&str, &str)]) -> Vec<(HeaderName, HeaderValue)> {
+    pairs
+        .iter()
+        .map(|(name, value)| (name.parse().unwrap(), HeaderValue::from_str(value).unwrap()))
+        .collect()
+}
+
+fn scope(session_id: Uuid) -> crate::provider::types::CallScope {
+    crate::provider::types::CallScope {
+        session_id,
+        workspace_root: std::path::PathBuf::from("/work"),
+        env: crate::project::ClientEnv::default(),
+        purpose: crate::provider::types::CallPurpose::Conversation,
+    }
+}
+
+async fn sent_headers(extra: &[(&str, &str)], session_id: Uuid) -> HeaderMap {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(CHAT_OK))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let definition = crate::config::ProviderDefinition::configured(
+        server.uri(),
+        crate::config::Endpoint::ChatCompletions,
+        "CF_TOKEN",
+    )
+    .with_extra_headers(extra_headers(extra));
+    let provider = crate::provider::factory::build_provider_from_definition(
+        &definition,
+        crate::auth::SecretValue::from("configured-token"),
+        "cf",
+        "cf",
+    )
+    .unwrap();
+    let projection = PromptProjection::new(
+        SystemContext::from_prompt_body(""),
+        vec![PromptTurn::User {
+            content: "hi".into(),
+        }],
+    );
+    let events: Vec<_> = provider
+        .stream(&scope(session_id), &projection, &CallSettings::default())
+        .await
+        .collect()
+        .await;
+    assert!(
+        matches!(events.last(), Some(ProviderEvent::Done { .. })),
+        "{events:?}"
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    requests[0].headers.clone()
+}
+
+#[tokio::test]
+async fn an_extra_header_reaches_the_request() {
+    let headers = sent_headers(&[("cf-aig-gateway-id", "my-gateway")], Uuid::nil()).await;
+
+    assert_eq!(
+        headers.get("cf-aig-gateway-id").unwrap().to_str().unwrap(),
+        "my-gateway"
+    );
+}
+
+#[tokio::test]
+async fn session_id_in_an_extra_header_is_replaced_with_the_sessions_id() {
+    let session_id = Uuid::new_v4();
+    let headers = sent_headers(&[("x-opencode-session", "miso-{session_id}")], session_id).await;
+
+    assert_eq!(
+        headers.get("x-opencode-session").unwrap().to_str().unwrap(),
+        format!("miso-{session_id}")
+    );
+}
+
+#[tokio::test]
+async fn extra_headers_do_not_replace_misos_own_headers() {
+    let headers = sent_headers(
+        &[
+            ("accept", "application/json"),
+            ("content-type", "text/plain"),
+            ("authorization", "Bearer wrong"),
+            ("cf-aig-gateway-id", "my-gateway"),
+        ],
+        Uuid::nil(),
+    )
+    .await;
+
+    assert_eq!(
+        headers.get("accept").unwrap().to_str().unwrap(),
+        "text/event-stream"
+    );
+    assert_eq!(
+        headers.get("content-type").unwrap().to_str().unwrap(),
+        "application/json"
+    );
+    assert_eq!(
+        headers.get("authorization").unwrap().to_str().unwrap(),
+        "Bearer configured-token"
+    );
+    assert_eq!(
+        headers.get("cf-aig-gateway-id").unwrap().to_str().unwrap(),
+        "my-gateway"
+    );
 }

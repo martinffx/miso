@@ -10,10 +10,11 @@ mod request;
 
 use crate::agent::projection::PromptProjection;
 use crate::agent::types::CallSettings;
+use crate::config::ProviderDefinition;
 use crate::provider::http_errors;
 use crate::provider::types::{ProviderError, ProviderEvent};
 use futures::{Stream, StreamExt};
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderName, HeaderValue};
 use reqwest_middleware::ClientWithMiddleware;
 use std::pin::Pin;
 use uuid::Uuid;
@@ -27,14 +28,21 @@ pub(crate) struct ChatClient {
     provider_label: String,
     backend_label: String,
     url: String,
+    extra_headers: Vec<(HeaderName, HeaderValue)>,
 }
 
 impl ChatClient {
-    pub(crate) fn new(provider_label: &str, backend_label: &str, url: String) -> Self {
+    pub(crate) fn new(
+        provider_label: &str,
+        backend_label: &str,
+        url: String,
+        extra_headers: Vec<(HeaderName, HeaderValue)>,
+    ) -> Self {
         Self {
             provider_label: provider_label.to_string(),
             backend_label: backend_label.to_string(),
             url,
+            extra_headers,
         }
     }
 
@@ -46,11 +54,16 @@ impl ChatClient {
     pub(crate) async fn stream(
         &self,
         client: &ClientWithMiddleware,
-        _session_id: Uuid,
+        session_id: Uuid,
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
         let request = build_request(projection, settings);
+        let mut headers =
+            ProviderDefinition::resolve_extra_headers(&self.extra_headers, session_id);
+        // Miso's own headers are set after the extra headers and win over them.
+        headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
 
         tracing::info!(
             provider = self.provider_label.to_lowercase(),
@@ -63,8 +76,7 @@ impl ChatClient {
 
         let response = match client
             .post(&self.url)
-            .header(ACCEPT, "text/event-stream")
-            .header(CONTENT_TYPE, "application/json")
+            .headers(headers)
             .json(&request)
             .send()
             .await
