@@ -153,6 +153,19 @@ fn restore_cancelled_materialization(
     Ok(true)
 }
 
+/// Removes the User Turns a Cancel stopped before the model's first event, and a materialization
+/// cancelled with them, and queues their text for the Composer: one Session update.
+fn restore_unsent_user_turns(
+    live: &mut LiveSession,
+    materialization: &mut Option<MaterializationCoordinator>,
+) -> Result<(), AgentError> {
+    *materialization = None;
+    live.change(|draft| {
+        draft.apply_certain_decider(Session::restore_unsent_user_turns);
+        Ok(())
+    })
+}
+
 /// The tool and materialization machinery a loop drives, plus the start latch saying whether the
 /// next provider call may start.
 pub(super) struct Work {
@@ -627,18 +640,21 @@ impl Work {
         live.change(|draft| draft.apply_certain_decider(Session::revert_child_results));
         self.shell_answer_due = false;
         match at {
-            StopPoint::Cancel(CallStage::Starting { continuation_start }) => {
+            StopPoint::Cancel(CallStage::Starting {
+                continuation_start: false,
+            }) => {
+                // Nothing was sent: the messages go back to the Composer, not to the next call.
+                restore_unsent_user_turns(live, &mut self.materialization)?;
+                self.drain(live).await?;
+                self.close();
+            }
+            StopPoint::Cancel(CallStage::Starting {
+                continuation_start: true,
+            }) => {
                 restore_cancelled_materialization(live, &mut self.materialization)?;
                 self.drain(live).await?;
-                if continuation_start {
-                    live.change(assistant_turns::interrupt);
-                    self.after_interrupt(live.session());
-                } else {
-                    if live.session().has_submitting_user_turn() {
-                        live.change(revert_submitting_user_turns)?;
-                    }
-                    self.close();
-                }
+                live.change(assistant_turns::interrupt);
+                self.after_interrupt(live.session());
             }
             StopPoint::Cancel(CallStage::Idle) => {
                 let had_materialization =
@@ -653,11 +669,17 @@ impl Work {
                 }
             }
             StopPoint::Cancel(CallStage::Streaming) => {
-                restore_cancelled_materialization(live, &mut self.materialization)?;
-                self.drain(live).await?;
-                if recover_or_interrupt(live)? {
+                if live.session().has_submitting_user_turn()
+                    && !live.session().has_active_assistant_turn()
+                {
+                    // No event arrived, so no Assistant Turn took the messages up.
+                    restore_unsent_user_turns(live, &mut self.materialization)?;
+                    self.drain(live).await?;
                     self.close();
                 } else {
+                    restore_cancelled_materialization(live, &mut self.materialization)?;
+                    self.drain(live).await?;
+                    live.change(assistant_turns::interrupt);
                     self.after_interrupt(live.session());
                 }
             }

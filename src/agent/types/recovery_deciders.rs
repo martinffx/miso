@@ -60,11 +60,61 @@ impl Session {
     /// Removes every Materializing user turn and records its text for restoration, oldest first.
     /// The value is what was restored.
     pub(crate) fn recover_materializing_user_turns(&self) -> Decided<Vec<RestoredUserTurn>> {
-        let restored: Vec<RestoredUserTurn> = self
+        let restored = self.restorations_of(|user| user.status == UserTurnStatus::Materializing);
+        if restored.is_empty() {
+            return Decided {
+                value: restored,
+                events: Vec::new(),
+                accumulation: None,
+            };
+        }
+        let mut accumulation: Accumulation = self.intake.accumulation;
+        accumulation.close();
+        Decided {
+            value: restored.clone(),
+            events: self.removal_events(&restored),
+            accumulation: Some(accumulation),
+        }
+    }
+
+    /// For a Cancel before the model's first event: removes every Submitting and Ready user turn
+    /// and every one still reading files, and records their text for restoration in Session
+    /// order. A turn holding a User Shell Call is never restored: a Submitting one goes back to
+    /// Recorded, and a running one is left for the stop to settle. The value is what was restored.
+    pub(crate) fn restore_unsent_user_turns(&self) -> Decided<Vec<RestoredUserTurn>> {
+        let restored = self.restorations_of(|user| {
+            user.shell_item().is_none()
+                && matches!(
+                    user.status,
+                    UserTurnStatus::Submitting
+                        | UserTurnStatus::Ready
+                        | UserTurnStatus::Materializing
+                )
+        });
+        let mut events: Vec<SessionEvent> = self
             .turns
             .iter()
             .filter_map(|turn| turn.as_user())
-            .filter(|user| user.status == UserTurnStatus::Materializing)
+            .filter(|user| user.status == UserTurnStatus::Submitting && user.shell_item().is_some())
+            .map(|user| user_header(self, user.with_status(UserTurnStatus::Recorded)))
+            .collect();
+        if !restored.is_empty() {
+            events.extend(self.removal_events(&restored));
+        }
+        // Folding `TurnRemoved` closes accumulation on a removed turn.
+        Decided {
+            value: restored,
+            events,
+            accumulation: None,
+        }
+    }
+
+    /// The text of every user turn `picks` accepts, oldest first.
+    fn restorations_of(&self, picks: impl Fn(&super::UserTurn) -> bool) -> Vec<RestoredUserTurn> {
+        self.turns
+            .iter()
+            .filter_map(|turn| turn.as_user())
+            .filter(|user| picks(user))
             .map(|user| RestoredUserTurn {
                 turn_id: user.id,
                 items: user
@@ -73,14 +123,11 @@ impl Session {
                     .map(|item| item.text().to_owned())
                     .collect(),
             })
-            .collect();
-        if restored.is_empty() {
-            return Decided {
-                value: restored,
-                events: Vec::new(),
-                accumulation: None,
-            };
-        }
+            .collect()
+    }
+
+    /// Removes `restored` and queues them behind the restorations already pending.
+    fn removal_events(&self, restored: &[RestoredUserTurn]) -> Vec<SessionEvent> {
         let mut restorations = self.intake.pending_restorations.clone();
         restorations.extend(restored.iter().cloned());
         let mut events: Vec<SessionEvent> = restored
@@ -92,13 +139,7 @@ impl Session {
         events.push(SessionEvent::SessionSet(SessionField::Restorations(
             restorations,
         )));
-        let mut accumulation: Accumulation = self.intake.accumulation;
-        accumulation.close();
-        Decided {
-            value: restored,
-            events,
-            accumulation: Some(accumulation),
-        }
+        events
     }
 
     /// Interrupts every Streaming or AwaitingToolResponse assistant turn, cancelling its open

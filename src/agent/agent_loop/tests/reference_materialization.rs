@@ -395,3 +395,61 @@ async fn a_follower_sees_the_restoration_lines_before_the_preparation_failure() 
         "the lines restoring the text precede the PreparationFailed"
     );
 }
+
+/// A Cancel before the model's first event takes back the message in flight and a follow-up still
+/// reading files, in the order they were typed.
+#[tokio::test]
+async fn cancel_before_the_first_event_restores_the_materializing_follow_up_with_the_rest() {
+    let read = Arc::new(HoldTool::new("read"));
+    // The stream of a call stays open, with no event, while `calls` holds its sender.
+    let (provider_calls, _calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(
+        ChannelProvider(provider_calls),
+        Arc::new(inert_provider()),
+        vec![read.clone() as Arc<dyn crate::tool::Tool>],
+    );
+    let submit = |text: &str| Action::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: text.into(),
+    };
+    harness.send(submit("first"));
+    harness
+        .session_until(|session| session.has_submitting_user_turn())
+        .await;
+    harness.send(submit("second @context.txt"));
+    tokio::time::timeout(std::time::Duration::from_secs(2), read.entered.notified())
+        .await
+        .unwrap();
+
+    let reply = harness.request(harness.cancel_action());
+    // The held read ends once the Cancel has stopped it.
+    read.release.notify_one();
+    let restored = harness
+        .session_until(|session| session.pending_restorations().len() == 2)
+        .await;
+
+    let texts: Vec<_> = restored
+        .pending_restorations()
+        .iter()
+        .map(|turn| turn.items.clone())
+        .collect();
+    assert_eq!(texts, [vec!["first"], vec!["second @context.txt"]]);
+    assert!(restored.turns().is_empty());
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(2), reply)
+        .await
+        .unwrap()
+        .unwrap();
+    let crate::agent::protocol::Reply::Accepted {
+        outcome: Some(crate::agent::protocol::Outcome::Restored { turn_ids }),
+        ..
+    } = reply
+    else {
+        panic!("the Cancel's reply names the restorations: {reply:?}");
+    };
+    let expected: Vec<_> = restored
+        .pending_restorations()
+        .iter()
+        .map(|turn| turn.turn_id)
+        .collect();
+    assert_eq!(turn_ids, expected);
+}

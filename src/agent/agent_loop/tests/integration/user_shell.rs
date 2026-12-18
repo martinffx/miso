@@ -462,6 +462,50 @@ async fn a_prompt_typed_after_a_cancelled_shell_call_is_sent_with_its_partial_ou
     agent.shutdown().await;
 }
 
+/// A Cancel before the model's first event restores the prompts queued behind a call, but never a
+/// turn holding a User Shell Call: that one stays Recorded and rides with the next prompt.
+#[tokio::test]
+async fn cancel_before_the_first_event_restores_prompts_but_keeps_the_shell_turn_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let agent = ShellTestAgent::start(
+        &store,
+        dir.path(),
+        StartupSessionMode::New,
+        vec![StreamScript::Hanging(Vec::new()), done_script()],
+    );
+    // The shell call ends and its turn goes to the model, which has not replied yet.
+    agent.commands.send(submit_shell("echo hi")).unwrap();
+    wait_for_published(5_000, |session| session.has_submitting_user_turn()).await;
+    agent
+        .commands
+        .send(submit_prompt("typed meanwhile"))
+        .unwrap();
+    wait_for_published(2_000, |session| session.has_ready_user_turn()).await;
+
+    agent.commands.send(cancel_current()).unwrap();
+    let session =
+        wait_for_published(2_000, |session| !session.pending_restorations().is_empty()).await;
+
+    assert_eq!(user_turn_statuses(&session), [UserTurnStatus::Recorded]);
+    assert_eq!(
+        session
+            .pending_restorations()
+            .iter()
+            .map(|turn| turn.items.clone())
+            .collect::<Vec<_>>(),
+        [vec!["typed meanwhile".to_string()]]
+    );
+    agent.commands.send(submit_prompt("and now")).unwrap();
+    wait_for_prompt_count(&agent.observations, 2).await;
+    let prompts = agent.observations.prompts.lock().unwrap().clone();
+    assert_eq!(
+        outline(&prompts[1]),
+        ["call: shell", "output: hi", "user: and now"]
+    );
+    agent.shutdown().await;
+}
+
 #[tokio::test]
 async fn new_session_settles_a_running_shell_call_in_the_old_sessions_log() {
     let dir = tempfile::tempdir().unwrap();
@@ -493,7 +537,8 @@ async fn shutdown_settles_a_running_shell_call_in_the_session_log() {
 }
 
 #[tokio::test]
-async fn cancel_while_a_call_carrying_a_recorded_turn_starts_reverts_it_and_starts_no_call() {
+async fn cancel_while_a_call_carrying_a_recorded_turn_starts_restores_the_prompt_and_starts_no_call()
+ {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let mut session = Session::default();
@@ -517,13 +562,13 @@ async fn cancel_while_a_call_carrying_a_recorded_turn_starts_reverts_it_and_star
     commands.send(submit_prompt("go")).unwrap();
     wait_for_published(2_000, |session| session.has_submitting_user_turn()).await;
     commands.send(cancel_current()).unwrap();
-    let reverted = wait_for_published(2_000, |session| !session.has_submitting_user_turn()).await;
+    let reverted =
+        wait_for_published(2_000, |session| !session.pending_restorations().is_empty()).await;
 
-    assert_eq!(
-        user_turn_statuses(&reverted),
-        [UserTurnStatus::Recorded, UserTurnStatus::Ready]
-    );
-    // Nothing starts again: the turns stay queued.
+    // The prompt goes back to the Composer; the shell turn stays Recorded.
+    assert_eq!(user_turn_statuses(&reverted), [UserTurnStatus::Recorded]);
+    assert_eq!(reverted.pending_restorations()[0].items, ["go"]);
+    // Nothing starts again: the Recorded turn stays queued.
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(!last_published().has_submitting_user_turn());
     drop(commands);

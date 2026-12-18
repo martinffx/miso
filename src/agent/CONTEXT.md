@@ -33,7 +33,7 @@ The Session-wide state for taking in user messages: the open accumulation, meani
 _Avoid_: Composer state, input queue.
 
 **Pending Restoration**:
-A Session entry retaining a removed User Turn's identity and ordered text until the UI acknowledges insertion into the Composer. It is excluded from conversation and Provider projections.
+A Session entry retaining a removed User Turn's identity and ordered text until the UI acknowledges insertion into the Composer. It is excluded from conversation and Provider projections. A rejected or cancelled User Turn becomes one, and so does every User Turn a Cancel stops before the model's first Event.
 _Avoid_: User Turn, persisted Composer draft.
 
 **Source Hash**:
@@ -334,7 +334,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 - Only a `Ready User Turn` or a `Recorded User Turn` is actionable Steering: either ends an Assistant Turn at a tool boundary. `Pending` and `Materializing` turns do not interrupt Assistant work.
 - Startup prepares recovered `Pending User Turn`s. These never-submitted turns remain open for accumulation while preparation runs; recovered Ready snapshots remain closed to new input.
 - A Provider call may select an ordered batch of `Ready User Turn`s and `Recorded User Turn`s; a Recorded one opens a call only when its User Shell Call ran to its end. The selected turns become `Submitting` together, then become `Done` together when the first Provider Event arrives.
-- If a Provider call fails before its first Event, every selected `Submitting User Turn` returns to `Ready` (`Recorded` when it holds a User Shell Call) without merging with later Turns.
+- If a Provider call fails before its first Event, every selected `Submitting User Turn` returns to `Ready` (`Recorded` when it holds a User Shell Call) without merging with later Turns. A Cancel before the first Event does not: it removes every `Submitting User Turn` and every `Ready User Turn` queued behind it, and a Materializing one stopped with them, and records each as a Pending Restoration in Session order in one Session update, so none is sent with the next message. A turn holding a User Shell Call is never restored: it becomes or stays `Recorded`. A Cancel after the first Event, or one during an Assistant Continuation, still sends queued Ready turns.
 - User-requested File Reference reads may run while Assistant work is active. They have priority over queued Provider-requested tools but never preempt running work or a mutation commit.
 - User-requested Tool Items have no Provider Item identity because the Provider did not originate them. Their persisted Call identity correlates native call/output projection.
 - After an accepted Provider stream fails or ends unexpectedly, cancel only Provider tool work, drain committing mutations, and interrupt the previous Assistant Turn. User-requested reads continue; the next durably Ready batch submits automatically. Pre-acceptance failure retains Ready snapshots without an automatic retry loop.
@@ -402,7 +402,8 @@ flowchart TD
     Materializing --> ReadyTurn[Ready User Turn]
     ReadyTurn --> SafeBoundary{First safe boundary?}
     SafeBoundary -->|assistant terminal| SubmitReady[Submit Ready User Turn batch]
-    SafeBoundary -->|cancel| SubmitReady
+    SafeBoundary -->|cancel after the first Event| SubmitReady
+    SafeBoundary -->|cancel before the first Event| Restored[Pending Restorations]
     SafeBoundary -->|tool reaches terminal with ready steering| InterruptOld[Interrupt previous Assistant Turn]
     InterruptOld --> SubmitReady
 ```
