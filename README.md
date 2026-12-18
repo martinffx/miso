@@ -38,7 +38,7 @@ Binaries are not signed yet. If macOS blocks one you downloaded in a browser, ru
 ```sh
 miso auth openai       # sign in with your OpenAI account (or: miso auth openrouter)
 miso auth logout openai # remove a saved credential
-claude auth login      # or use a Claude plan through Claude Code, with model claude-agent/opus
+claude auth login      # or use a Claude plan through Claude Code, with model claude-agent/claude-opus-5-5
 miso                   # start a new session in the current project
 miso --continue        # reopen the latest session of this workspace root
 miso --resume <uuid>   # reopen one exact session, from any worktree of the project (miso prints the command on exit)
@@ -49,7 +49,7 @@ miso --version
 Configuration lives in `~/.config/miso/miso.toml` (or under `$XDG_CONFIG_HOME`):
 
 ```toml
-model = "openai/gpt-6.2-sol"   # or e.g. openrouter/moonshotai/kimi-k3, claude-agent/opus
+model = "openai/gpt-6.2-sol"   # or e.g. openrouter/moonshotai/kimi-k3, claude-agent/claude-opus-5-5
 theme = "catppuccin"
 # decision_model = "openai/gpt-6-luna"  # optional Model ID for automated approval review
 # auto_approval = false                 # default for new sessions; requires decision_model

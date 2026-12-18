@@ -298,3 +298,18 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
 - **Tracked:** the Cloudflare live check (Q6) by `miso-ddca.13`; the `/exit` restart note by
   `miso-ddca.20`.
 - **Source:** `rs` on the whole-branch review
+
+## Merge of origin/main: claude-agent is a Provider Kind beside the Provider Table
+
+- **Answer:** `origin/main` was merged (not rebased), keeping all branch commits and resolving each
+  conflict once. `claude-agent` (ADR-0019) does not fit the Provider Table: it has no URL, Endpoint
+  or credential. A separate `ProviderKind { Http(ProviderId), ClaudeAgent }` sits beside the
+  HTTP-only table; `ProviderKind::resolve` is the one place a name becomes a kind, and
+  `claude-agent` is a reserved name. `ProviderPool` keeps the whole `Config`, so
+  `with_claude_code_prompt` is gone. `claude-agent` takes models, context windows and an
+  API-equivalent cost from models.dev `anthropic`; its default is `claude-agent/claude-opus-5-5`
+  and the aliases still pass through to Claude Code without data. ADR-0020 and the provider glossary
+  record it.
+- **Why:** a merge resolves each conflict once and needs no force-push; a separate enum keeps every
+  HTTP provider configuration, so it is not the "closed enum plus one open variant" ADR-0020 rejects.
+- **Source:** grill session with the user
