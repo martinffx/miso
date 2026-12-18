@@ -92,6 +92,7 @@ fn snapshot(session: Session) -> Snapshot {
         live: Vec::new(),
         children: Vec::new(),
         mcp: None,
+        project_servers: None,
     }
 }
 
@@ -181,6 +182,7 @@ fn saved(model: &str, effort: Option<Effort>) -> Arc<ConfigState> {
         auto_approval: false,
         sandbox_mode: Default::default(),
         projects: Default::default(),
+        project_servers: Default::default(),
     };
     Arc::new(ConfigState::new(
         saved,
@@ -215,6 +217,7 @@ fn the_snapshot_the_store_starts_from_is_its_root() {
         live: vec![LiveChange::Mode("plan".into())],
         children: Vec::new(),
         mcp: None,
+        project_servers: None,
     });
 
     assert_eq!(rig.store.root().map(Session::id), Some(rig.root));
@@ -361,6 +364,7 @@ fn lagged_attaches_again_and_the_snapshot_replaces_the_copy() {
             live: vec![LiveChange::Mode("plan".into())],
             children: Vec::new(),
             mcp: None,
+            project_servers: None,
         })),
     ));
     assert_eq!(todo_texts(&rig.session()), ["fresh"]);

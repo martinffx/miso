@@ -9,12 +9,18 @@ use std::path::{Path, PathBuf};
 
 mod edit;
 mod mcp;
+mod mcp_json;
+mod project_servers;
 mod sandbox;
 mod settings;
 mod spinner_verbs;
 mod trust;
 pub use edit::save;
 pub use mcp::{MAX_ECHO_CHARS, McpConfig, McpProblem, ResolvedMcpServer, ResolvedTransport};
+pub use mcp_json::{
+    ProjectServerSummary, ProjectServersSummary, ServerTarget, load as load_project_servers,
+};
+pub use project_servers::{FileHash, ProjectServerDecision, ServerAnswer};
 pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
 pub use spinner_verbs::SpinnerVerbs;

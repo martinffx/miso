@@ -32,7 +32,7 @@ The Store of the draft the user is writing: its text and cursor, the hint for a 
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, whether the Trust Prompt is open, and whether the permissions panel is open. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, and whether the permissions panel is open. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -56,7 +56,7 @@ The pure function that lays out the Components for the Screen and draws them: it
 _Avoid_: Layout manager, root component.
 
 **Screen**:
-What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), then the Config Prompt when it is open, then the Trust Prompt.
+What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), then the Config Prompt when it is open, then the Trust Prompt, then the Project Servers Prompt.
 _Avoid_: Page, mode.
 
 **Viewed Agent**:
@@ -268,6 +268,10 @@ _Avoid_: Config Panel, overlay, page, preferences, settings screen.
 **Trust Prompt**:
 The prompt in the prompt band that asks whether the Workspace Root is trusted (Directory Trust); it opens at startup for an undecided root while a Sandbox is active, and with `/trust`.
 _Avoid_: Trust dialog, onboarding screen.
+
+**Project Servers Prompt**:
+The prompt in the prompt band that asks whether to start the MCP servers a repo's `.mcp.json` defines, listing each server's command or URL and the names it reads or sets. It comes after the Trust Prompt, opens for each root whose Daemon says the question applies, and is a Project Server Decision's question. Esc saves nothing, so the next Session asks again.
+_Avoid_: MCP dialog, server approval.
 
 **Tab**:
 One form of the Config Prompt. It is not a Screen and not a Modal.

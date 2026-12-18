@@ -51,6 +51,7 @@ impl Snapshot {
             seq,
             live: live_changes(session.live(), true),
             mcp: session.live().mcp().cloned(),
+            project_servers: session.live().project_servers().cloned(),
             session,
             children,
         }

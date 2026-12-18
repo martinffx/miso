@@ -251,6 +251,10 @@ impl TrustPrompt {
                 .dispatch(UiAction::AwaitTrust(key, trust));
         } else {
             self.answer = Answer::Saved { before };
+            if trust == DirectoryTrust::Untrusted {
+                // The root stays as it is, so a repo's servers are not to be asked about.
+                self.ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
+            }
             self.sync();
         }
     }

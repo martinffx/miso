@@ -160,6 +160,9 @@ fn config_file_save_round_trips_every_setting_through_load() {
             Setting::AutoApproval(v) => assert_eq!(saved.auto_approval, v),
             Setting::SandboxMode(v) => assert_eq!(saved.sandbox_mode, v),
             Setting::ProjectTrust(key, trust) => assert_eq!(saved.projects[&key], trust),
+            Setting::ProjectServers(key, decision) => {
+                assert_eq!(saved.project_servers[&key], decision);
+            }
         }
     }
 }

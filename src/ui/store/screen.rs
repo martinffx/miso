@@ -7,7 +7,8 @@ use crate::agent::types::Session;
 use crate::ui::store::AgentStore;
 use crate::ui::store::agent::{WaitingKind, waiting_kind};
 use crate::ui::store::ui::{
-    UiState, config_open, inspected, modal_picker_open, permissions_open, trust_open,
+    UiState, config_open, inspected, modal_picker_open, permissions_open, project_servers_open,
+    trust_open,
 };
 
 /// Which prompt is on screen.
@@ -17,6 +18,7 @@ pub(crate) enum PromptKind {
     Question,
     Config,
     Trust,
+    ProjectServers,
 }
 
 impl From<WaitingKind> for PromptKind {
@@ -71,16 +73,18 @@ impl Screen {
 
 /// Selector: the prompt shown over the base. What the Agent waits on comes first (the head
 /// session's approvals, then its question), then the Config Prompt when it is open, then the
-/// Trust Prompt.
+/// Trust Prompt, then the Project Servers Prompt, which is asked after it.
 pub(crate) fn shown_prompt(
     waiting: Option<WaitingKind>,
     config_open: bool,
     trust_open: bool,
+    project_servers_open: bool,
 ) -> Option<PromptKind> {
     waiting
         .map(PromptKind::from)
         .or(config_open.then_some(PromptKind::Config))
         .or(trust_open.then_some(PromptKind::Trust))
+        .or(project_servers_open.then_some(PromptKind::ProjectServers))
 }
 
 /// Selector: the Screen for the published Session (`None` before the first publish), the child
@@ -115,7 +119,12 @@ pub(crate) fn screen(
 
 /// Selector: the Screen the Agent Store's pinned Session and the UI Store's facts make.
 pub(crate) fn current(agent: &AgentStore, ui: &UiState) -> Screen {
-    let prompt = shown_prompt(waiting_kind(agent.state()), config_open(ui), trust_open(ui));
+    let prompt = shown_prompt(
+        waiting_kind(agent.state()),
+        config_open(ui),
+        trust_open(ui),
+        project_servers_open(ui),
+    );
     screen(
         agent.root(),
         inspected(ui),
@@ -169,7 +178,7 @@ mod tests {
         ];
         for (waiting, config_open, trust_open, expected) in table {
             assert_eq!(
-                shown_prompt(waiting, config_open, trust_open),
+                shown_prompt(waiting, config_open, trust_open, false),
                 expected,
                 "{waiting:?} config_open={config_open} trust_open={trust_open}"
             );

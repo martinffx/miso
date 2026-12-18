@@ -62,14 +62,14 @@ env = { FAKE_LOG = "{dir}/fake.log", FAKE_NAME = "fake", PATH = "/usr/bin:/bin" 
     rules: &["fake/*"],
 };
 
-const ECHO: &str = "mcp__fake__echo";
+pub(super) const ECHO: &str = "mcp__fake__echo";
 
-fn client_env() -> ClientEnv {
+pub(super) fn client_env() -> ClientEnv {
     ClientEnv::from_vars([("SHELL", "/bin/sh"), ("PATH", "/usr/bin:/bin")])
 }
 
 /// Kills what a failed test left behind: the processes whose pids the servers wrote.
-struct Pids(PathBuf);
+pub(super) struct Pids(pub(super) PathBuf);
 
 impl Pids {
     fn pid(&self, file: &str) -> Option<i32> {
@@ -119,7 +119,7 @@ fn alive(pid: i32) -> bool {
     }
 }
 
-async fn gone(what: &str, pid: i32) {
+pub(super) async fn gone(what: &str, pid: i32) {
     for _ in 0..500 {
         if !alive(pid) {
             return;
@@ -129,7 +129,7 @@ async fn gone(what: &str, pid: i32) {
     panic!("{what} (pid {pid}) is still running");
 }
 
-fn write_server(f: &Fixture) {
+pub(super) fn write_server(f: &Fixture) {
     std::fs::write(f.tmp.path().join("server.sh"), SERVER).unwrap();
 }
 
@@ -140,14 +140,14 @@ async fn fixture(script: Script, mcp: McpSetup) -> (Fixture, Pids) {
     (f, pids)
 }
 
-async fn open(f: &Fixture) -> Attached {
+pub(super) async fn open(f: &Fixture) -> Attached {
     f.registry
         .open(OpenStart::New, f.launch(), client_env())
         .await
         .unwrap()
 }
 
-async fn submit(attached: &Attached, text: &str) {
+pub(super) async fn submit(attached: &Attached, text: &str) {
     let (reply, answered) = ReplySender::channel();
     attached
         .send(Command::Request {
@@ -164,7 +164,7 @@ async fn submit(attached: &Attached, text: &str) {
 }
 
 /// Waits until every server of the root has an outcome, and returns it.
-async fn settled(attached: &Attached) -> McpState {
+pub(super) async fn settled(attached: &Attached) -> McpState {
     let session = until_session(attached, |session| {
         session.live().mcp().is_some_and(|state| {
             !state.servers.is_empty()
@@ -178,7 +178,7 @@ async fn settled(attached: &Attached) -> McpState {
     (**session.live().mcp().unwrap()).clone()
 }
 
-fn status<'a>(state: &'a McpState, name: &str) -> &'a McpStatus {
+pub(super) fn status<'a>(state: &'a McpState, name: &str) -> &'a McpStatus {
     &state
         .servers
         .iter()
@@ -209,7 +209,7 @@ fn tool_results(session: &Session) -> Vec<(String, String)> {
 }
 
 /// The names of the tools in the last request the model got.
-async fn offered(f: &Fixture) -> Vec<String> {
+pub(super) async fn offered(f: &Fixture) -> Vec<String> {
     let requests = f.model.received_requests().await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
     body["tools"]

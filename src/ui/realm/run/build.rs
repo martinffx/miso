@@ -16,6 +16,7 @@ use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
 use crate::ui::realm::components::permissions::PermissionsPanel;
 use crate::ui::realm::components::picker::Picker;
+use crate::ui::realm::components::project_servers_prompt::ProjectServersPrompt;
 use crate::ui::realm::components::prompt::{Clock, WallClock, system_clock, system_wall_clock};
 use crate::ui::realm::components::question_prompt::QuestionPrompt;
 use crate::ui::realm::components::status_bar::StatusBar;
@@ -152,6 +153,13 @@ impl<T: MisoTerminal> Runtime<T> {
             &opts.selection_metadata.sandbox,
             opts.clock.clone(),
         );
+        let project_servers_prompt = ProjectServersPrompt::new(
+            agent.clone(),
+            ui.clone(),
+            opts.selection_metadata.workspace_root.clone(),
+            opts.selection_metadata.home.clone(),
+            opts.clock.clone(),
+        );
         let mut app = Self::app_with_composer(composer, parts.listener_cfg)?;
         // The approval, question, Config and Trust prompts: each is the prompt on screen while it is
         // shown, drawing itself, taking its keys and answering the layout's `Measure`.
@@ -159,6 +167,11 @@ impl<T: MisoTerminal> Runtime<T> {
         app.mount(Id::Question, Box::new(question_prompt), Vec::new())?;
         app.mount(Id::Config, Box::new(config_prompt), Vec::new())?;
         app.mount(Id::Trust, Box::new(trust_prompt), Vec::new())?;
+        app.mount(
+            Id::ProjectServers,
+            Box::new(project_servers_prompt),
+            Vec::new(),
+        )?;
         // A folder nobody has decided on is asked about before the first turn.
         let metadata = &opts.selection_metadata;
         let standing = trust_prompt::standing(

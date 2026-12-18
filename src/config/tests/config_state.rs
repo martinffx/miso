@@ -84,6 +84,7 @@ fn saved_defaults_ignore_env_overrides() {
             auto_approval: false,
             sandbox_mode: SandboxMode::On,
             projects: Projects::new(),
+            project_servers: Default::default(),
         }
     );
 }

@@ -6,7 +6,7 @@ use crate::config::mcp::{
 use crate::project::ClientEnv;
 use std::time::Duration;
 
-fn parsed(text: &str) -> McpConfig {
+pub(super) fn parsed(text: &str) -> McpConfig {
     let table: toml::Table = text.parse().unwrap();
     parse_mcp(table.get("mcp"))
 }
