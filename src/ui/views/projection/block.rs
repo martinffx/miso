@@ -142,6 +142,8 @@ pub(crate) struct ItemCard {
     pub(crate) body: Vec<RenderedContentBlock>,
     /// The output of a running shell call, drawn under its header in both Verbosity modes.
     pub(crate) tail: Option<ShellTail>,
+    /// Whether `body` is drawn in `Verbosity::Quiet` too: the user's own delegated message.
+    pub(crate) body_in_quiet: bool,
     pub(crate) repeat: Repeat,
 }
 

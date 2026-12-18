@@ -24,8 +24,8 @@ This is the second spec promised by `docs/specs/2026-12-12-agent-rows/design.md`
 
 ## Terminology
 
-- **Subagent** (changed): a lasting child Session of a Delegating Session. It is running or idle, and
-  works through Assignments one at a time.
+- **Subagent** (changed): a lasting child Session of a Delegating Session. It is running, ending
+  (main has not confirmed its last result) or idle, and works through Assignments one at a time.
 - **Assignment** (new): one piece of a Subagent's work, opened by a start, or by a message or
   User Shell Call to an idle Subagent, and ending in one Delegated Result. A message or User Shell Call
   to a running Subagent joins the open Assignment.
@@ -202,7 +202,7 @@ Session. Messaging is then the same before and after a restart, and an idle Suba
 | `src/agent/types/delegation.rs`, `session_deciders.rs` | – | Assignments, Delegated Message |
 | `src/ui/store/composer.rs` | 226 | Drafts per Session |
 | `src/ui/store/screen.rs` | 218 | List focus |
-| `src/ui/views/agent_rows.rs` | 450 | Nothing net: columns go in a new file |
+| `src/ui/views/agent_rows.rs` | 450 | Columns in a new file; the main row and its tests stay here |
 | `src/ui/realm/layout.rs` | 396 | Composer and working line in a Subagent's view |
 
 ### Seams and tests

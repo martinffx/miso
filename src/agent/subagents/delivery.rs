@@ -55,6 +55,17 @@ pub(crate) enum Confirmation {
     Failed,
 }
 
+impl Confirmation {
+    /// Whether main's log holds the result: imported, and the flush of main's log succeeded.
+    pub(crate) fn of<E>(imported: bool, flushed: &Result<(), E>) -> Self {
+        if imported && flushed.is_ok() {
+            Self::Imported
+        } else {
+            Self::Failed
+        }
+    }
+}
+
 /// How a held message ended: `Ok` when a new Assignment opened on it.
 pub(crate) type Settlement = Result<(), Rejection>;
 
@@ -107,13 +118,6 @@ impl Delivery {
 }
 
 impl SubagentHandle {
-    /// Delivers `message` to Subagent `id` and answers at once: it steered a running loop, started
-    /// the next Assignment, is held for one (a `MessageSettled` event follows) or is refused.
-    #[cfg(test)]
-    pub async fn deliver(&self, id: Uuid, message: Message) -> Delivery {
-        answered(self.begin_delivery(id, message)).await
-    }
-
     /// Hands `message` to the coordinator at once, without waiting for its answer, so a caller can
     /// order the hand-over against its other requests and wait for the answer afterwards.
     pub fn begin_delivery(&self, id: Uuid, message: Message) -> oneshot::Receiver<Delivery> {
@@ -158,7 +162,7 @@ impl SubagentHandle {
 }
 
 /// The answer to a delivery sent with `begin_delivery`.
-async fn answered(answer: oneshot::Receiver<Delivery>) -> Delivery {
+pub(crate) async fn answered(answer: oneshot::Receiver<Delivery>) -> Delivery {
     answer
         .await
         .unwrap_or_else(|_| Delivery::Refused(Rejection::DeliveryFailed(closed().to_string())))
@@ -469,12 +473,12 @@ impl Deliveries {
         let (commands_tx, commands) = mpsc::unbounded_channel();
         // Not read until the new Assignment is open: a message sent before then is held.
         // review-decision: a message held while this restart opens waits until the Assignment it
-        // opens has ended, and the user's reply (the UI's one Composer lock) waits with it: handing
-        // it to the loop once it serves needs a new path from the restart task to the coordinator,
-        // for a window of one log reopen and provider resolve that one Client cannot reach alone.
-        // Reconsider if main is seen sending one idle Subagent two messages in one response, the
-        // user is seen sending from two attached Clients at once, or a restart's reopen or
-        // provider resolve becomes slow.
+        // opens has ended, and the user's reply waits with it: handing it to the loop once it
+        // serves needs a new path from the restart task to the coordinator. Main's `subagent`
+        // message tool makes the window reachable (two message calls for one idle Subagent in one
+        // response, or two attached Clients at once), so the `message` tool description tells the
+        // model to send one message per Subagent per response. Reconsider if steering in this
+        // window becomes required, or if a restart's reopen or provider resolve becomes slow.
         let servicing = Arc::new(AtomicBool::new(false));
         states.insert(
             id,

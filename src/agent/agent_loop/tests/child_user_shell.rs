@@ -5,7 +5,7 @@
 
 use super::delegated_messages::{Rig, SETTLE, Setup, WAIT, shell_context};
 use super::*;
-use crate::agent::subagents::Delivery;
+use crate::agent::subagents::delivery::Delivery;
 use crate::agent::types::{RunOutcome, ToolItem, ToolItemStatus};
 use crate::provider::types::{ProviderEvent, StopReason};
 use std::path::Path;

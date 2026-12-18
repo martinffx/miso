@@ -275,7 +275,7 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 ## `components/inspector.rs`: the Agent List's key handler and the Composer's `ViewedAgent` live in the inspector component
 
 - **Answer:** Left.
-- **Why:** This is about where code lives, not what it does. `composer.rs` is at its 686-line cap, so `ViewedAgent` would need a new file, and `agent_list_key` and `step_view` would move with their tests. No behaviour changes.
+- **Why:** This is about where code lives, not what it does. `composer.rs` is at 686 lines, so `ViewedAgent` would need a new file, and `agent_list_key` and `step_view` would move with their tests. No behaviour changes.
 - **Source:** Finish follow-up pass (PR 3)
 
 ## Tests: three coverage gaps the PR 3 review named

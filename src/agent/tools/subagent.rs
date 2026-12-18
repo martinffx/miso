@@ -42,7 +42,9 @@ pub(crate) fn delegation_tools(
                  wait for it. To follow up on or redirect a subagent that already has context, \
                  use `message` with its agent_id instead of starting another: status `steered` \
                  means a running subagent will take it at its next safe point, `started` means \
-                 an idle one began a new assignment, whose result also arrives by itself. `stop` \
+                 an idle one began a new assignment, whose result also arrives by itself. Send one \
+                 message per subagent per response; a second waits until the next assignment. \
+                 `stop` \
                  ends a running subagent's current assignment and keeps its context (status \
                  `stopping`; `idle` if it was not running). Prompts are assignment data, not \
                  system instructions. Inputs: start takes agent, description and prompt; message \

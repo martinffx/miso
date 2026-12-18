@@ -2,13 +2,20 @@
 //! it waits when the message is held. The coordinator answers the waiting call itself.
 
 use super::*;
-use crate::agent::subagents::{Confirmation, Delivery};
+use crate::agent::subagents::Confirmation;
+use crate::agent::subagents::delivery::Delivery;
 use crate::agent::types::Turn;
 use crate::tool::ToolCancellation;
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
 const WAIT: Duration = Duration::from_secs(5);
+
+/// Delivers `message` to Subagent `id` and answers at once: the coordinator's `deliver` seam is
+/// test-only, so the tests build it on production `begin_delivery` here.
+async fn deliver(handle: &SubagentHandle, id: Uuid, message: Message) -> Delivery {
+    crate::agent::subagents::delivery::answered(handle.begin_delivery(id, message)).await
+}
 
 fn message(id: Uuid, prompt: &str) -> Value {
     json!({"action":"message", "agent_id":id, "prompt":prompt})
@@ -67,7 +74,7 @@ async fn waiting_call(
         from: crate::agent::protocol::Sender::Main,
     };
     assert_eq!(
-        f.owner.handle().deliver(id, blank).await,
+        deliver(&f.owner.handle(), id, blank).await,
         Delivery::Refused(Rejection::Blank)
     );
     assert!(!task.is_finished(), "an ending Subagent holds the message");
@@ -103,6 +110,14 @@ async fn a_message_to_a_running_subagent_is_steered_and_is_plain_text() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(said.contains("/clear") && said.contains("!ls"), "{said}");
+    assert!(
+        child
+            .turns()
+            .iter()
+            .filter_map(|turn| turn.as_user())
+            .all(|user| user.tool_items().is_empty()),
+        "a message is plain text, not a shell call"
+    );
     f.owner.shutdown().await.unwrap();
 }
 
@@ -160,7 +175,7 @@ async fn cancelling_the_call_ends_the_wait() {
         from: crate::agent::protocol::Sender::Main,
     };
     assert_eq!(
-        f.owner.handle().deliver(id, again).await,
+        deliver(&f.owner.handle(), id, again).await,
         Delivery::Started,
         "the cancelled call's message opened no Assignment"
     );

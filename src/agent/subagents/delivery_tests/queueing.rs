@@ -15,8 +15,8 @@ async fn held_messages_that_name_no_file_open_one_assignment_as_plain_text() {
         message("MSG-TWO bump @latest"),
     );
 
-    assert_eq!(rig.handle.deliver(id, one.clone()).await, Delivery::Held);
-    assert_eq!(rig.handle.deliver(id, two.clone()).await, Delivery::Held);
+    assert_eq!(deliver(&rig.handle, id, one.clone()).await, Delivery::Held);
+    assert_eq!(deliver(&rig.handle, id, two.clone()).await, Delivery::Held);
     rig.handle.confirm(id, Confirmation::Imported);
     let (first, second) = (rig.settled(&one).await, rig.settled(&two).await);
     let ended = rig.finished().await;
@@ -40,14 +40,14 @@ async fn wherever_a_crash_cuts_the_log_no_message_is_left_half_queued() {
     rig.call_started().await;
 
     assert_eq!(
-        rig.handle.deliver(id, message("MSG-STEER")).await,
+        deliver(&rig.handle, id, message("MSG-STEER")).await,
         Delivery::Steered
     );
     open.send(()).unwrap();
     rig.finished().await;
     rig.handle.confirm(id, Confirmation::Imported);
     assert_eq!(
-        rig.handle.deliver(id, message("MSG-START")).await,
+        deliver(&rig.handle, id, message("MSG-START")).await,
         Delivery::Started
     );
     rig.finished().await;
@@ -95,7 +95,7 @@ async fn todos_left_after_a_new_assignment(status: TodoStatus) -> usize {
     let parent = rig.owner.delegating_session_id;
     let id = stored_idle(&rig.store, parent, "general", vec![todo]);
     rig.handle.set_context(context());
-    let delivery = rig.handle.deliver(id, message("MSG-NEXT")).await;
+    let delivery = deliver(&rig.handle, id, message("MSG-NEXT")).await;
     assert_eq!(delivery, Delivery::Started);
     rig.finished().await.todos().len()
 }

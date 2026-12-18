@@ -270,9 +270,10 @@ impl From<Result<Option<SessionUpdate>, Lagged>> for Read {
 // review-decision: catch-up replays a child's committed lines, not its earlier live updates — Live
 // Changes emitted before its ChildStarted reaches the Server (its first Mode, an early Error) are
 // not replayed, and a child joined mid-turn shows its first streamed turn only once that turn
-// commits; nothing reads a child's live state today, and a child's failure also arrives as
-// ChildEnded{Failed}. Reconsider if the UI shows a child's mode or error, or when the P3 Client
-// shows a child's turn as it streams.
+// commits; a child's failure also arrives as ChildEnded{Failed}. The InspectorView reads
+// child.live().error(), which a reattach fills in, so an early error before a reattach is an
+// accepted narrow gap. Reconsider if the inspector must show an early error before a reattach,
+// or when the P3 Client shows a child's turn as it streams.
 /// What a running or finished child has logged so far, and its feed if it is still running (its
 /// log is read only when it has no feed, so it has finished);
 /// `None` when it can be neither followed nor read, which the Client recovers from by attaching

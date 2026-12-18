@@ -9,7 +9,7 @@ use super::*;
 async fn after_earlier_requests(rig: &Rig, id: Uuid) {
     tokio::task::yield_now().await;
     assert_eq!(
-        rig.handle.deliver(id, message(" ")).await,
+        deliver(&rig.handle, id, message(" ")).await,
         Delivery::Refused(Rejection::Blank)
     );
 }
@@ -52,7 +52,7 @@ async fn a_users_and_a_tools_held_message_each_get_their_own_answer_once() {
     rig.finished().await;
     let (user, tool) = (message("MSG-USER"), message("MSG-TOOL"));
 
-    assert_eq!(rig.handle.deliver(id, user.clone()).await, Delivery::Held);
+    assert_eq!(deliver(&rig.handle, id, user.clone()).await, Delivery::Held);
     let call = tokio::spawn({
         let (handle, tool) = (rig.handle.clone(), tool.clone());
         async move { handle.deliver_waiting(id, tool).await }
@@ -91,7 +91,7 @@ async fn a_cancelled_calls_message_held_beside_a_users_is_dropped_while_the_rest
     rig.finished().await;
     let (user, tool) = (message("MSG-USER"), message("MSG-TOOL"));
 
-    assert_eq!(rig.handle.deliver(id, user.clone()).await, Delivery::Held);
+    assert_eq!(deliver(&rig.handle, id, user.clone()).await, Delivery::Held);
     let call = tokio::spawn({
         let (handle, tool) = (rig.handle.clone(), tool.clone());
         async move { handle.deliver_waiting(id, tool).await }
@@ -125,7 +125,7 @@ async fn held_before_the_loop_stopped_reading_then_handed_back_then_later_ones()
     );
 
     // Held while the restart has not opened its Assignment: nothing reads the loop's queue yet.
-    assert_eq!(rig.handle.deliver(id, before).await, Delivery::Held);
+    assert_eq!(deliver(&rig.handle, id, before).await, Delivery::Held);
     hold.send(()).unwrap();
     assert_eq!(starting.await.unwrap(), Delivery::Started);
     rig.call_started().await;
@@ -133,11 +133,11 @@ async fn held_before_the_loop_stopped_reading_then_handed_back_then_later_ones()
     // The stop and the message reach the loop one after the other: it stops on the first and
     // never reads the second, which is handed back.
     let (stopped, delivery) =
-        tokio::join!(rig.handle.stop(id), rig.handle.deliver(id, handed.clone()));
+        tokio::join!(rig.handle.stop(id), deliver(&rig.handle, id, handed.clone()));
     assert_eq!(stopped.unwrap(), StopStatus::Cancelling);
     assert_eq!(delivery, Delivery::Steered);
     // The loop has stopped reading and its task has not yet ended.
-    assert_eq!(rig.handle.deliver(id, after).await, Delivery::Held);
+    assert_eq!(deliver(&rig.handle, id, after).await, Delivery::Held);
     rig.finished().await;
     rig.handle.confirm(id, Confirmation::Imported);
     let ended = rig.finished().await;

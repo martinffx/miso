@@ -250,14 +250,7 @@ impl RootSubagents {
             if let Err(error) = &flushed {
                 tracing::warn!(%error, "main's log did not flush after a Subagent's result");
             }
-            handle.confirm(
-                child,
-                if imported && flushed.is_ok() {
-                    Confirmation::Imported
-                } else {
-                    Confirmation::Failed
-                },
-            );
+            handle.confirm(child, Confirmation::of(imported, &flushed));
         });
     }
 
@@ -321,14 +314,10 @@ pub(super) async fn drain_children(
             live.report_write_failure(error);
         }
         for (child, importable) in finished {
-            children.owner.handle().confirm(
-                child,
-                if importable && flushed.is_ok() {
-                    Confirmation::Imported
-                } else {
-                    Confirmation::Failed
-                },
-            );
+            children
+                .owner
+                .handle()
+                .confirm(child, Confirmation::of(importable, &flushed));
         }
     }
     drained

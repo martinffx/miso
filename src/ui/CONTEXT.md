@@ -64,7 +64,7 @@ The root or child whose Session Projection the UI currently displays. Highlighti
 _Avoid_: Active Session, resumed child.
 
 **Agent List**:
-The rows under the Mode Line: an Agent Row for `main`, then one for each running Subagent and for the Viewed Agent once it has finished. With no Subagent rows nothing is drawn, `main` included. Its columns are the name, the latest activity, then the elapsed time and output tokens of the agent's Current Run, right-aligned; the activity is cut first. The list takes one row per Agent, at most 6 (`main` and five more), under a blank row, with no fixed height; rows past the sixth scroll to keep the Viewed Agent's row shown and a `+N more` row counts the rest.
+The rows under the Mode Line: an Agent Row for `main`, then one for each running Subagent and for the Viewed Agent once it has finished. With no Subagent rows nothing is drawn, `main` included. Its columns are the name, the latest activity, then the elapsed time and output tokens of the agent's Current Run, right-aligned; the activity is cut first. The list takes one row per Agent, at most 6 (`main` and five more), under a blank row, with no fixed height; rows past the sixth scroll to keep the Viewed Agent's row shown, and the `+N more` row counts the rest and is one of the six.
 _Avoid_: Agent Block, task list.
 
 **List Focus**:

@@ -130,8 +130,8 @@ pub(crate) fn screen(
     (list_shown, list_asked): (bool, bool),
 ) -> Screen {
     let base = match inspecting {
-        Some(child) if lists_child(session, child) => Base::Inspector(child),
         _ if permissions_open => Base::Permissions,
+        Some(child) if lists_child(session, child) => Base::Inspector(child),
         _ => Base::Root,
     };
     let agent_list = match (list_shown && base != Base::Permissions, list_asked) {
@@ -172,7 +172,7 @@ pub(crate) fn current(agent: &AgentStore, ui: &UiState) -> Screen {
 }
 
 fn lists_child(session: Option<&Session>, child: uuid::Uuid) -> bool {
-    session.is_some_and(|session| session.live().children().iter().any(|(id, _)| *id == child))
+    session.is_some_and(|session| session.live().child(child).is_some())
 }
 
 #[cfg(test)]

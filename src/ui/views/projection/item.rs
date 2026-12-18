@@ -115,6 +115,7 @@ pub(super) fn project_delegated_message_blocks(message: &DelegatedMessageTurn) -
         badge: None,
         body,
         tail: None,
+        body_in_quiet: true,
         repeat: Repeat::Single,
     })]
 }
@@ -146,6 +147,7 @@ fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
             ))]
         },
         tail: None,
+        body_in_quiet: false,
         repeat: Repeat::Single,
     }
 }
@@ -251,6 +253,7 @@ fn project_assistant_item_block(
                     badge: None,
                     body: Vec::new(),
                     tail: None,
+                    body_in_quiet: false,
                     repeat: Repeat::Single,
                 }),
                 streaming: AssistantBlockStreaming::ItemCard {
@@ -379,6 +382,7 @@ fn tool_card_block(
             badge: Some(BadgeRender::from_tool(tool)),
             body,
             tail,
+            body_in_quiet: false,
             repeat: Repeat::Single,
         }),
         streaming: AssistantBlockStreaming::ItemCard {

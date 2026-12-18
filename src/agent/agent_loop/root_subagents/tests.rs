@@ -75,21 +75,6 @@ fn a_drained_request_replays_the_roots_own_settled_reply() {
 }
 
 #[test]
-fn a_drained_retry_of_a_message_to_a_child_replays_the_roots_reply() {
-    let (_dir, mut live) = live();
-    let id = uuid::Uuid::new_v4();
-    let (reply, _receiver) = ReplySender::channel();
-    assert!(live.begin_request(id, reply));
-    live.finish_request();
-    let original = live.settled_reply(id).expect("the request is settled");
-
-    let (command, mut receiver) = request(uuid::Uuid::new_v4(), id, Action::SetMode("plan".into()));
-    answer_drained(command, &live, None);
-
-    assert_eq!(receiver.try_recv().unwrap(), original);
-}
-
-#[test]
 fn a_drained_approval_is_refused_as_not_waiting() {
     let (_dir, live) = live();
     let (command, mut receiver) = request(uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), approval());

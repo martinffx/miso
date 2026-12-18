@@ -2,7 +2,8 @@
 //! switches provider: no Subagent starts because of it afterwards, and the Client is answered.
 
 use super::*;
-use crate::agent::subagents::{Delivery, StopStatus};
+use crate::agent::subagents::StopStatus;
+use crate::agent::subagents::delivery::Delivery;
 
 /// A root reopened with `setup`, whose only Subagent is idle with its result in main's log.
 async fn with_an_idle_child(setup: Setup) -> (Rig, Uuid) {
@@ -259,7 +260,8 @@ async fn a_handed_back_message_refused_by_a_drain_leaves_its_first_recorded_stat
         from: Sender::User { skill: None },
     };
     let handle = rig.handle();
-    let (stopped, delivery) = tokio::join!(handle.stop(child), handle.deliver(child, handed_back));
+    let (stopped, delivery) =
+        tokio::join!(handle.stop(child), deliver(&handle, child, handed_back));
     assert_eq!(stopped.unwrap(), StopStatus::Cancelling);
     assert_eq!(delivery, Delivery::Steered);
     tokio::time::timeout(WAIT, rig.ended.notified())

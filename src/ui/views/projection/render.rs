@@ -149,7 +149,7 @@ fn render_item_card(
         lines.extend(render_shell_tail(tail, theme, width));
     }
 
-    if verbosity == Verbosity::Quiet {
+    if verbosity == Verbosity::Quiet && !card.body_in_quiet {
         return lines;
     }
 

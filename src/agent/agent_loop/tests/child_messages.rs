@@ -9,9 +9,10 @@ use crate::agent::live_session::attach::ChildFeeds;
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
 use crate::agent::projection::PromptProjection;
 use crate::agent::protocol::{Message, PreparationFailure, PreparationFailureReason, Sender};
+use crate::agent::subagents::delivery::{Delivery, answered};
 use crate::agent::subagents::{
-    ChildEvent, Confirmation, CoordinatorConfig, Delivery, LaunchContext, SpawnRequest,
-    SubagentCoordinator, SubagentHandle,
+    ChildEvent, Confirmation, CoordinatorConfig, LaunchContext, SpawnRequest, SubagentCoordinator,
+    SubagentHandle,
 };
 use crate::agent::types::event::SessionEvent;
 use crate::agent::types::{RunOutcome, SkillRequest, UserTurn, UserTurnStatus};
@@ -29,6 +30,12 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 const WAIT: Duration = Duration::from_secs(5);
+
+/// Delivers `message` to Subagent `id` and answers at once: the coordinator's `deliver` seam is
+/// test-only, so the tests build it on production `begin_delivery` here.
+async fn deliver(handle: &SubagentHandle, id: Uuid, message: Message) -> Delivery {
+    answered(handle.begin_delivery(id, message)).await
+}
 
 /// One scripted model call: the text it answers once its gate, if it has one, opens.
 struct Call {
@@ -422,7 +429,7 @@ async fn run(path: Path, setup: Setup, messages: &[Message]) -> Run {
         Path::Steered => {
             rig.call_started().await;
             for message in messages {
-                let delivery = rig.handle.deliver(id, message.clone()).await;
+                let delivery = deliver(&rig.handle, id, message.clone()).await;
                 assert_eq!(delivery, Delivery::Steered);
             }
             gate.unwrap().send(()).unwrap();
@@ -433,13 +440,13 @@ async fn run(path: Path, setup: Setup, messages: &[Message]) -> Run {
             let [message] = messages else {
                 panic!("one message starts an idle Subagent");
             };
-            let delivery = rig.handle.deliver(id, message.clone()).await;
+            let delivery = deliver(&rig.handle, id, message.clone()).await;
             assert_eq!(delivery, Delivery::Started);
         }
         Path::Held => {
             rig.finished().await;
             for message in messages {
-                let delivery = rig.handle.deliver(id, message.clone()).await;
+                let delivery = deliver(&rig.handle, id, message.clone()).await;
                 assert_eq!(delivery, Delivery::Held);
             }
             rig.handle.confirm(id, Confirmation::Imported);
@@ -671,7 +678,7 @@ async fn a_steered_message_is_accepted_under_its_request_id_and_a_repeat_adds_no
     rig.call_started().await;
 
     assert_eq!(
-        rig.handle.deliver(id, message.clone()).await,
+        deliver(&rig.handle, id, message.clone()).await,
         Delivery::Steered
     );
     // Taken, and visible in the log, before the model's first call ends.
@@ -687,7 +694,7 @@ async fn a_steered_message_is_accepted_under_its_request_id_and_a_repeat_adds_no
     .await
     .expect("the Subagent logs the message under its Request ID");
     assert_eq!(
-        rig.handle.deliver(id, message.clone()).await,
+        deliver(&rig.handle, id, message.clone()).await,
         Delivery::Steered
     );
     open.send(()).unwrap();
@@ -706,7 +713,7 @@ async fn a_started_message_is_accepted_under_its_request_id_and_a_repeat_opens_n
     assert_eq!(ended.delegation().unwrap().assignment_number(), 1);
 
     rig.handle.confirm(id, Confirmation::Imported);
-    let again = rig.handle.deliver(id, message.clone()).await;
+    let again = deliver(&rig.handle, id, message.clone()).await;
 
     assert!(matches!(again, Delivery::Refused(_)), "{again:?}");
     assert_eq!(accepted(&rig, id, &message).await, lines);

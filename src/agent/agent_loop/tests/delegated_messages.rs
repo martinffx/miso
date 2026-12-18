@@ -9,7 +9,8 @@ use super::*;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::StartupSessionMode;
 use crate::agent::live_session::attach::ChildFeeds;
-use crate::agent::protocol::{Reply, ReplySender};
+use crate::agent::protocol::{Message, Reply, ReplySender};
+use crate::agent::subagents::delivery::{Delivery, answered};
 use crate::agent::subagents::{
     ChildEvent, CoordinatorConfig, LaunchContext, SpawnRequest, SubagentCoordinator, SubagentHandle,
 };
@@ -38,6 +39,12 @@ mod stops;
 pub(super) const WAIT: Duration = Duration::from_secs(5);
 /// Long enough for the loop to take what it was sent and for a task to run as far as it can.
 pub(super) const SETTLE: Duration = Duration::from_millis(250);
+
+/// Delivers `message` to Subagent `id` and answers at once: the coordinator's `deliver` seam is
+/// test-only, so the tests build it on production `begin_delivery` here.
+pub(super) async fn deliver(handle: &SubagentHandle, id: Uuid, message: Message) -> Delivery {
+    answered(handle.begin_delivery(id, message)).await
+}
 
 /// A Subagent's model: answers `done` once `open` says so, and counts its calls. Before that its
 /// stream says nothing, so the Subagent is running.
@@ -489,18 +496,13 @@ impl Rig {
     }
 
     /// Delivers `command` to Subagent `child` as the user's `!cmd`, under Request ID `id`.
-    pub(super) async fn command(
-        &self,
-        child: Uuid,
-        id: Uuid,
-        command: &str,
-    ) -> crate::agent::subagents::Delivery {
+    pub(super) async fn command(&self, child: Uuid, id: Uuid, command: &str) -> Delivery {
         let message = crate::agent::protocol::Message {
             id,
             text: command.into(),
             from: crate::agent::protocol::Sender::UserShellCall,
         };
-        self.handle().deliver(child, message).await
+        deliver(&self.handle(), child, message).await
     }
 
     pub(super) fn release(&self) {

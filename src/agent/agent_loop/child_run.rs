@@ -257,9 +257,6 @@ impl ChildRun {
         work: &mut Work,
         message: &Message,
     ) -> Result<(), AgentError> {
-        if fresh_child_assignment(live.session()) {
-            live.change(super::assistant_turns::start)?;
-        }
         if matches!(message.from, Sender::UserShellCall) {
             // A known id (a retry, or taken before a restart) runs nothing.
             if live.begin_request(message.id, ReplySender::channel().0) {

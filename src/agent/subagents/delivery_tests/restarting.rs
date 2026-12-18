@@ -35,7 +35,7 @@ pub(super) async fn restarting(
     entered: &mut mpsc::UnboundedReceiver<()>,
 ) -> JoinHandle<Delivery> {
     let handle = rig.handle.clone();
-    let delivery = tokio::spawn(async move { handle.deliver(id, message).await });
+    let delivery = tokio::spawn(async move { deliver(&handle, id, message).await });
     tokio::time::timeout(WAIT, entered.recv()).await.unwrap();
     delivery
 }
@@ -51,7 +51,7 @@ pub(super) async fn idle(rig: &mut Rig) -> Uuid {
 /// The Subagent takes a message again, and nothing opened an Assignment before this one.
 async fn starts_assignment_one(rig: &mut Rig, id: Uuid) {
     assert_eq!(rig.calls_made(), 1);
-    let delivery = rig.handle.deliver(id, message("MSG-AGAIN")).await;
+    let delivery = deliver(&rig.handle, id, message("MSG-AGAIN")).await;
     let ended = rig.finished().await;
     assert_eq!(delivery, Delivery::Started);
     assert_eq!(ended.delegation().unwrap().assignment_number(), 1);
@@ -99,7 +99,7 @@ async fn a_message_held_behind_a_restart_that_opens_nothing_is_refused() {
     let id = idle(&mut rig).await;
     let _first = restarting(&rig, id, message("MSG-FIRST"), &mut entered).await;
     let behind = message("MSG-BEHIND");
-    assert_eq!(rig.handle.deliver(id, behind.clone()).await, Delivery::Held);
+    assert_eq!(deliver(&rig.handle, id, behind.clone()).await, Delivery::Held);
 
     rig.handle.stop(id).await.unwrap();
 
@@ -113,7 +113,7 @@ async fn a_message_whose_caller_is_gone_before_the_restart_opens_is_not_delivere
     let first = restarting(&rig, id, message("MSG-FIRST"), &mut entered).await;
     // Held behind it, so its refusal says the restart is over.
     let behind = message("MSG-BEHIND");
-    assert_eq!(rig.handle.deliver(id, behind.clone()).await, Delivery::Held);
+    assert_eq!(deliver(&rig.handle, id, behind.clone()).await, Delivery::Held);
 
     first.abort();
     let _ = first.await;
@@ -145,7 +145,7 @@ async fn a_restart_keeps_the_model_and_effort_the_subagent_launched_with() {
 
     // Main has changed its own Model since.
     rig.handle.set_context(context());
-    rig.handle.deliver(id, message("MSG-AGAIN")).await;
+    deliver(&rig.handle, id, message("MSG-AGAIN")).await;
     let ended = rig.finished().await;
 
     assert_eq!(*ended.settings(), launched);
@@ -162,7 +162,7 @@ async fn a_message_held_while_a_restart_starts_opens_the_next_assignment_once() 
     let starting = restarting(&rig, id, message("MSG-ONE"), &mut entered).await;
 
     // The restart has not opened its Assignment: nothing reads the Subagent's queue yet.
-    let held = rig.handle.deliver(id, second.clone()).await;
+    let held = deliver(&rig.handle, id, second.clone()).await;
     hold.send(()).unwrap();
     let started = tokio::time::timeout(WAIT, starting).await.unwrap().unwrap();
     rig.finished().await;
@@ -217,7 +217,7 @@ async fn a_message_to_a_definition_that_is_gone_is_refused_naming_it() {
     let id = stored_idle(&rig.store, rig.owner.delegating_session_id, "ghost", vec![]);
     rig.handle.set_context(context());
 
-    let delivery = rig.handle.deliver(id, message("MSG-GONE")).await;
+    let delivery = deliver(&rig.handle, id, message("MSG-GONE")).await;
 
     assert_eq!(
         delivery,
@@ -241,11 +241,8 @@ async fn a_message_to_a_stored_idle_subagent_starts_it_and_a_stranger_is_refused
     );
     rig.handle.set_context(context());
 
-    let stranger = rig
-        .handle
-        .deliver(Uuid::new_v4(), message("MSG-NOBODY"))
-        .await;
-    let delivery = rig.handle.deliver(id, message("MSG-STORED")).await;
+    let stranger = deliver(&rig.handle, Uuid::new_v4(), message("MSG-NOBODY")).await;
+    let delivery = deliver(&rig.handle, id, message("MSG-STORED")).await;
     let ended = rig.finished().await;
 
     assert_eq!(stranger, Delivery::Refused(Rejection::UnknownSession));
@@ -271,7 +268,7 @@ fn a_stop_read_from_the_store_behind_a_message_stops_the_restart() {
 
         let (delivery, stopped) = tokio::time::timeout(WAIT, async {
             tokio::join!(
-                rig.handle.deliver(id, message("MSG-STOPPED")),
+                deliver(&rig.handle, id, message("MSG-STOPPED")),
                 rig.handle.stop(id)
             )
         })
@@ -299,7 +296,7 @@ async fn a_message_to_a_stored_idle_subagent_whose_log_is_held_is_refused_and_fr
     )
     .unwrap();
 
-    let delivery = rig.handle.deliver(id, message("MSG-LOCKED")).await;
+    let delivery = deliver(&rig.handle, id, message("MSG-LOCKED")).await;
     let spawned = rig.handle.spawn(request(), context()).await;
 
     let Delivery::Refused(Rejection::DeliveryFailed(reason)) = delivery else {
@@ -323,7 +320,7 @@ async fn a_restart_that_panics_refuses_the_held_message_and_frees_the_slot() {
     let id = rig.spawn().await;
     rig.finished().await;
     let held = message("MSG-HELD");
-    assert_eq!(rig.handle.deliver(id, held.clone()).await, Delivery::Held);
+    assert_eq!(deliver(&rig.handle, id, held.clone()).await, Delivery::Held);
 
     rig.handle.confirm(id, Confirmation::Imported);
     let settled = rig.settled(&held).await;
@@ -335,7 +332,7 @@ async fn a_restart_that_panics_refuses_the_held_message_and_frees_the_slot() {
         .await;
     // The failed restart is a Subagent that ended, to be confirmed like any other.
     rig.handle.confirm(id, Confirmation::Imported);
-    let again = rig.handle.deliver(id, message("MSG-AGAIN")).await;
+    let again = deliver(&rig.handle, id, message("MSG-AGAIN")).await;
 
     assert!(
         matches!(settled, Err(Rejection::DeliveryFailed(_))),
