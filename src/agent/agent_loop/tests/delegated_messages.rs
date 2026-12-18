@@ -27,6 +27,7 @@ use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+mod crashes;
 mod drains;
 mod loads;
 mod refusals;
@@ -41,6 +42,8 @@ pub(super) const SETTLE: Duration = Duration::from_millis(250);
 /// stream says nothing, so the Subagent is running.
 pub(super) struct Child {
     calls: Arc<AtomicUsize>,
+    /// The user text of each prompt it was sent, one list per call.
+    prompts: Arc<Mutex<Vec<Vec<String>>>>,
     open: watch::Receiver<bool>,
 }
 
@@ -48,10 +51,20 @@ impl Provider for Child {
     async fn stream(
         &self,
         _: Uuid,
-        _: &crate::agent::projection::PromptProjection,
+        prompt: &crate::agent::projection::PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.prompts.lock().unwrap().push(
+            prompt
+                .turns()
+                .iter()
+                .filter_map(|turn| match turn {
+                    crate::agent::projection::PromptTurn::User { content } => Some(content.clone()),
+                    _ => None,
+                })
+                .collect(),
+        );
         let mut open = self.open.clone();
         Box::pin(futures::StreamExt::flatten(futures::stream::once(
             async move {
@@ -112,6 +125,7 @@ pub(super) struct Rig {
     run: JoinHandle<Result<Session, AgentError>>,
     handle: Arc<Mutex<Option<SubagentHandle>>>,
     pub(super) child_calls: Arc<AtomicUsize>,
+    pub(super) child_prompts: Arc<Mutex<Vec<Vec<String>>>>,
     open: watch::Sender<bool>,
     pub(super) ended: Arc<Notify>,
     release: Arc<Notify>,
@@ -242,9 +256,11 @@ impl Rig {
             dir.path(),
         ));
         let child_calls = Arc::new(AtomicUsize::new(0));
+        let child_prompts = Arc::new(Mutex::new(Vec::new()));
         let (open, gate) = watch::channel(setup.child_answers);
         let child = Arc::new(Child {
             calls: child_calls.clone(),
+            prompts: child_prompts.clone(),
             open: gate,
         });
         let (ended, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
@@ -346,6 +362,7 @@ impl Rig {
             run,
             handle,
             child_calls,
+            child_prompts,
             open,
             ended,
             release,
