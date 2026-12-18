@@ -588,6 +588,17 @@ impl Session {
             .last()
     }
 
+    /// How many delegated results are being delivered right now.
+    pub(in crate::agent) fn submitting_child_result_count(&self) -> usize {
+        self.turns
+            .iter()
+            .filter(|turn| {
+                turn.as_delegated_result()
+                    .is_some_and(|result| result.delivery_is(ResultDeliveryState::Submitting))
+            })
+            .count()
+    }
+
     fn has_child_delivery(&self, state: ResultDeliveryState) -> bool {
         self.turns.iter().any(|turn| {
             turn.as_delegated_result()

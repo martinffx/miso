@@ -369,9 +369,12 @@ fn apply_event(
     {
         live.change(accept_submitting_turn_on_first_provider_event)?;
     }
-    let rejected_children = live.session().has_submitting_child_results()
-        && matches!(&maybe_event, None | Some(ProviderEvent::Error(_)));
-    if rejected_children {
+    let rejected_children = if matches!(&maybe_event, None | Some(ProviderEvent::Error(_))) {
+        live.session().submitting_child_result_count()
+    } else {
+        0
+    };
+    if rejected_children > 0 {
         live.change(|draft| draft.apply_certain_decider(Session::revert_child_results));
     }
     let mut outcome = CallOutcome::default();
@@ -535,17 +538,25 @@ fn call_usage(usage: ProviderUsage, info: Option<ModelInfo>) -> CallUsage {
 /// drain.
 fn stream_failed(
     live: &mut LiveSession,
-    rejected_children: bool,
+    rejected_children: usize,
     error: Option<ProviderError>,
 ) -> Result<AfterEvent, AgentError> {
-    if (live.session().has_submitting_user_turn() || rejected_children)
+    if (live.session().has_submitting_user_turn() || rejected_children > 0)
         && !live.session().is_in_flight()
     {
         if live.session().has_submitting_user_turn() {
             live.change(revert_submitting_user_turns)?;
         }
         if let Some(error) = error {
-            send_error(live, AgentError::Provider(error));
+            let error = match rejected_children {
+                0 => AgentError::Provider(error),
+                count => AgentError::Other(format!(
+                    "delivering {count} Subagent result{} failed: {}",
+                    if count == 1 { "" } else { "s" },
+                    AgentError::Provider(error)
+                )),
+            };
+            send_error(live, error);
         }
         return Ok(AfterEvent::Close);
     }

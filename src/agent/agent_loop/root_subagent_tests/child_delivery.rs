@@ -345,6 +345,111 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
     }
 }
 
+/// A provider failure before the first event of a wake that carries Delegated Results rolls
+/// them back to Pending and shows an error that names the delivery. A later wake that also
+/// fails leaves the error set.
+#[tokio::test]
+async fn failed_child_delivery_names_the_delivery_in_the_live_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut follower = Follower::attach(runtime.feed_handle());
+    let root = follower.session().id();
+    let factory_store = store.clone();
+    let mut children = RootSubagents::new(
+        root,
+        Box::new(move |id| {
+            SubagentCoordinator::start_with(
+                CoordinatorConfig {
+                    models: crate::model_catalog::ModelCatalog::empty(),
+                    delegating_session_id: id,
+                    store: factory_store.clone(),
+                    catalog: Arc::new(AgentCatalog::default()),
+                    limits: ToolLimits::default(),
+                    admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+                    max_concurrent: 4,
+                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                    auto_approval: None,
+                },
+                |_| async { Ok(Arc::new(UnusedProvider)) },
+                crate::agent::live_session::attach::ChildFeeds::default(),
+            )
+        }),
+    );
+    let (child_tx, child_rx) = mpsc::unbounded_channel();
+    children.replace_events(child_rx);
+    let (calls, mut prompts) = mpsc::unbounded_channel();
+    let (commands, input) = root_channel(root);
+    let run = tokio::spawn(run_agent_loop(LoopConfig {
+        wiring: LoopWiring {
+            catalog: Some(Arc::new(AgentCatalog::default())),
+            subagents: Some(children),
+            ..LoopWiring::default()
+        },
+        ..LoopConfig::new(
+            input,
+            DeliveryProvider(calls),
+            runtime,
+            Arc::new(ToolRegistry::default()),
+        )
+    }));
+    let provider_error = || {
+        ProviderEvent::Error(crate::provider::types::ProviderError::Credential(
+            "403 forbidden".into(),
+        ))
+    };
+    let mut fail_wake = async |follower: &mut Follower, child: Session| {
+        let id = child.id();
+        seed(&store, &child);
+        child_tx
+            .send(ChildEvent::Finished {
+                delegating_session_id: root,
+                child_session_id: id,
+                result: Ok(child),
+            })
+            .unwrap();
+        child_result_taken(follower, id).await;
+        let (_, stream) = tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        stream.send(provider_error()).unwrap();
+    };
+    let done = |text: &str| RunOutcome::Completed {
+        response: text.into(),
+    };
+
+    fail_wake(&mut follower, terminal_child(root, done("one"))).await;
+    let session = follower
+        .session_until_within(std::time::Duration::from_secs(2), |session| {
+            session.live().error().is_some() && !session.has_submitting_child_results()
+        })
+        .await;
+    assert_eq!(
+        session.live().error().unwrap().to_string(),
+        "delivering 1 Subagent result failed: Provider error: 403 forbidden"
+    );
+    assert!(session.has_pending_child_results());
+
+    fail_wake(&mut follower, terminal_child(root, done("two"))).await;
+    let session = follower
+        .session_until_within(std::time::Duration::from_secs(2), |session| {
+            session.has_pending_child_results() && !session.has_submitting_child_results()
+        })
+        .await;
+    assert!(
+        session
+            .live()
+            .error()
+            .unwrap()
+            .to_string()
+            .starts_with("delivering 2 Subagent results failed")
+    );
+    assert!(session.has_pending_child_results());
+    commands.send_command(Command::Shutdown).unwrap();
+    run.await.unwrap().unwrap();
+}
+
 /// A child result delivered while the root is mid tool-continuation used to be
 /// spliced into that continuation's own prompt (`select_child_results` ran
 /// unconditionally). It must instead stay hidden until the continuation's turn
