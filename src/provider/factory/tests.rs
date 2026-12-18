@@ -624,7 +624,7 @@ async fn a_configured_profile_credential_header_sends_the_raw_token() {
         &server.uri(),
         Endpoint::ChatCompletions,
         "CF_TOKEN",
-        Some(CredentialHeader::Named("x-api-key".to_string())),
+        Some(CredentialHeader::Named("x-api-key".parse().unwrap())),
     );
     let provider = build_provider(
         &config,
@@ -963,7 +963,7 @@ async fn named_credential_header_sends_the_raw_token() {
         .mount(&server)
         .await;
     let definition = definition(&server, Endpoint::Responses)
-        .with_credential_header(CredentialHeader::Named("x-api-key".to_string()));
+        .with_credential_header(CredentialHeader::Named("x-api-key".parse().unwrap()));
     let provider = build_provider_from_definition(
         &definition,
         SecretValue::from(TEST_TOKEN),

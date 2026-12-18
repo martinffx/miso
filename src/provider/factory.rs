@@ -14,7 +14,7 @@ use crate::provider::types::{
     CallScope, DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
 };
 use futures::Stream;
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
 use reqwest_tracing::TracingMiddleware;
 use std::collections::HashMap;
@@ -355,14 +355,7 @@ fn build_definition_http_client(
     let token = token.expose_secret();
     let (name, value) = match credential_header {
         CredentialHeader::Bearer => (AUTHORIZATION, format!("Bearer {token}")),
-        CredentialHeader::Named(name) => (
-            HeaderName::from_bytes(name.as_bytes()).map_err(|err| {
-                ProviderError::Configuration(format!(
-                    "invalid {provider_label} credential header name: {err}"
-                ))
-            })?,
-            token.to_string(),
-        ),
+        CredentialHeader::Named(name) => (name.clone(), token.to_string()),
     };
     let mut value = HeaderValue::from_str(&value).map_err(|err| {
         ProviderError::Credential(format!("invalid {provider_label} credential header: {err}"))

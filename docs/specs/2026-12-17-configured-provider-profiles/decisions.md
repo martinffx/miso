@@ -85,3 +85,34 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
   it; the compiler forces the change. A boxed string cannot be `Copy`, and a name that could be
   would need the global name table the design rejected.
 - **Source:** Loop batch 1
+
+## T5: the agent-loop tests live in a new file
+
+- **Answer:** T5 creates `src/agent/agent_loop/chat_reasoning_tests.rs` and declares it in
+  `src/agent/agent_loop.rs`. `plan.json` lists both under T5.
+- **Why:** T5's validation requires two agent-loop tests, and `src/agent/agent_loop.rs`, which
+  declares the loop's test modules, was at 990 lines. The plan named no file for the tests.
+- **Source:** Loop batch 1 gate
+
+## Batch 1 review: the providers skill reference still describes the closed enum
+
+- **Answer:** T12 also owns `.agent/skills/miso-development/references/providers-and-auth.md`. It
+  still documents `ProviderKind` and the Cloudflare provider, and is rewritten for the open
+  provider name when T12 amends the glossary.
+- **Why:** No task owned the file, and the batch 1 review found it stale. The `.claude` copy of
+  the skill links to the `.agent` one.
+- **Source:** Loop batch 1 gate
+
+## Batch 1 gate: a model of a provider that is not configured is a config error
+
+- **Answer:** `model = "cf/llama-1"` and `MISO_MODEL=cf/llama-1` fail config load with an error
+  that names `cf` when `[providers.cf]` is absent. Only a model without a `/` falls back to the
+  default provider. A bare model name that contains a `/` is still allowed when the `provider`
+  key names its provider. The default model of a configured profile that is named without a
+  model is T7's work: its first model alphabetically, or the configured default when the list is
+  empty, for the `provider` key and for `MISO_PROVIDER` alike.
+- **Why:** The design opens a session on the default model with a warning only for a stored
+  session whose provider has vanished (US-7). With an open provider name, `cf/llama-1` always
+  reads as provider `cf`, so the old fallback for a bare model name would send the call to
+  another provider without saying so.
+- **Source:** Loop batch 1 gate

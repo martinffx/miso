@@ -162,7 +162,7 @@ fn combined_model_and_provider_plus_bare_model_resolve_to_the_same_model_id() {
 
 #[test]
 fn bare_model_without_provider_pairs_with_the_default_provider() {
-    for raw in ["gpt-5.5", "moonshotai/kimi-k2.6"] {
+    for raw in ["gpt-5.5", "gpt-6.1-sol"] {
         let config: Config = toml::from_str(&format!("model = \"{raw}\"")).unwrap();
         assert_eq!(config.model, ModelId::from_legacy(profile("openai"), raw));
     }
@@ -220,6 +220,108 @@ fn env_model_does_not_flip_a_file_configured_provider() {
     let config = load_with_env(file, &[("MISO_MODEL", "x")]).unwrap();
     assert_eq!(config.model.provider(), profile("openrouter"));
     assert_eq!(config.model.model(), "x");
+}
+
+const CF_ENTRY: &str = "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\n";
+
+fn load_state_with_env(contents: &str, env: &[(&str, &str)]) -> Result<LoadedConfig, ConfigError> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, contents).unwrap();
+    Config::load_with_state_from_env(&path, |key| {
+        env.iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.to_string())
+    })
+}
+
+#[test]
+fn env_provider_accepts_a_configured_profile_and_locks_the_model() {
+    let loaded = load_state_with_env(CF_ENTRY, &[("MISO_PROVIDER", "cf")]).unwrap();
+    assert!(loaded.config.providers.get(&profile("cf")).is_some());
+    let lock = loaded
+        .env_locks
+        .get(&SettingKey::Model)
+        .expect("the model is locked");
+    assert_eq!(lock.var, "MISO_PROVIDER");
+    assert_eq!(lock.value, loaded.config.model.to_string());
+    let state = ConfigState::new(
+        loaded.saved.clone(),
+        loaded.env_locks.clone(),
+        Path::new("/tmp/miso.toml"),
+    );
+    assert_eq!(state.effective_model(), loaded.config.model);
+}
+
+#[test]
+fn env_provider_rejects_a_name_without_a_configured_table() {
+    let err = load_with_env("", &[("MISO_PROVIDER", "cf")]).unwrap_err();
+    assert!(
+        matches!(&err, ConfigError::Validation(message)
+            if message == "unsupported provider 'cf'; supported providers: claude-agent, openai, openrouter"),
+        "{err}"
+    );
+}
+
+#[test]
+fn env_model_resolves_a_configured_profiles_model_when_its_table_exists() {
+    let config = load_with_env(CF_ENTRY, &[("MISO_MODEL", "cf/llama-1")]).unwrap();
+    assert_eq!(config.model.provider(), profile("cf"));
+    assert_eq!(config.model.model(), "llama-1");
+    assert_eq!(config.model.to_string(), "cf/llama-1");
+}
+
+#[test]
+fn env_model_rejects_a_provider_without_a_configured_table() {
+    let from_env = load_with_env("", &[("MISO_MODEL", "cf/llama-1")]).unwrap_err();
+    let from_file = load_with_env("model = \"cf/llama-1\"\n", &[]).unwrap_err();
+    for err in [from_env, from_file] {
+        assert!(
+            err.to_string().contains("unsupported provider 'cf'"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn a_bare_model_with_a_slash_is_accepted_when_the_provider_key_names_it() {
+    let config = load_with_env(
+        "provider = \"openrouter\"\nmodel = \"anthropic/claude-3.5-sonnet\"\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        config.model.to_string(),
+        "openrouter/anthropic/claude-3.5-sonnet"
+    );
+
+    let config = load_with_env(
+        &format!("provider = \"cf\"\nmodel = \"llama-1\"\n\n{CF_ENTRY}"),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(config.model.to_string(), "cf/llama-1");
+}
+
+#[test]
+fn openai_with_a_configured_profile_name_after_it_keeps_it_in_the_model() {
+    let config = load_with_env("model = \"openai/cf/llama-1\"\n", &[]).unwrap();
+    assert_eq!(config.model.provider(), profile("openai"));
+    assert_eq!(config.model.model(), "cf/llama-1");
+    assert_eq!(config.model.to_string(), "openai/cf/llama-1");
+}
+
+#[test]
+fn a_model_without_a_slash_falls_back_to_the_default_provider() {
+    let from_file = load_with_env("model = \"gpt-5.5\"\n", &[]).unwrap();
+    let from_env = load_with_env("", &[("MISO_MODEL", "gpt-5.5")]).unwrap();
+    for config in [from_file, from_env] {
+        assert_eq!(
+            config.model,
+            ModelId::from_legacy(profile("openai"), "gpt-5.5")
+        );
+        assert_eq!(config.model.to_string(), "openai/gpt-5.5");
+    }
 }
 
 #[test]
