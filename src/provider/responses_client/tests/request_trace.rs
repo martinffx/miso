@@ -111,18 +111,31 @@ fn extra_headers(pairs: &[(&str, &str)]) -> Vec<(HeaderName, HeaderValue)> {
 }
 
 async fn sent_headers(extra: &[(&str, &str)], session_id: Uuid) -> HeaderMap {
+    sent_headers_with_credential_header(extra, None, session_id).await
+}
+
+async fn sent_headers_with_credential_header(
+    extra: &[(&str, &str)],
+    credential_header: Option<&str>,
+    session_id: Uuid,
+) -> HeaderMap {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_string(RESPONSES_OK))
         .expect(1)
         .mount(&server)
         .await;
-    let definition = crate::config::ProviderDefinition::configured(
+    let mut definition = crate::config::ProviderDefinition::configured(
         server.uri(),
         crate::config::Endpoint::Responses,
         "CF_TOKEN",
     )
     .with_extra_headers(extra_headers(extra));
+    if let Some(name) = credential_header {
+        definition = definition.with_credential_header(crate::config::CredentialHeader::Named(
+            name.parse().unwrap(),
+        ));
+    }
     let provider = crate::provider::factory::build_provider_from_definition(
         &definition,
         crate::auth::SecretValue::from("configured-token"),
@@ -203,4 +216,18 @@ async fn extra_headers_do_not_replace_misos_own_headers() {
         headers.get("cf-aig-gateway-id").unwrap().to_str().unwrap(),
         "my-gateway"
     );
+}
+
+#[tokio::test]
+async fn extra_headers_do_not_replace_a_custom_credential_header() {
+    let headers = sent_headers_with_credential_header(
+        &[("x-api-key", "wrong")],
+        Some("x-api-key"),
+        Uuid::nil(),
+    )
+    .await;
+
+    let values: Vec<_> = headers.get_all("x-api-key").iter().collect();
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0].to_str().unwrap(), "configured-token");
 }

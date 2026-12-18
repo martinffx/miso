@@ -1,4 +1,6 @@
 use super::*;
+use crate::provider::chat_client::CHAT_OWNED_BODY_FIELDS;
+use crate::provider::responses_client::RESPONSES_BODY_FIELDS;
 
 #[test]
 fn load_from_missing_file_returns_defaults() {
@@ -236,7 +238,7 @@ fn a_newline_in_an_extra_header_value_is_rejected_naming_the_key() {
 
 #[test]
 fn each_chat_owned_body_key_is_rejected_naming_the_key() {
-    for key in ["model", "messages", "stream", "tools", "stream_options"] {
+    for key in CHAT_OWNED_BODY_FIELDS {
         let err = toml::from_str::<Config>(&format!(
             "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nbody = {{ {key} = \"x\" }}\n"
         ))
@@ -251,16 +253,7 @@ fn each_chat_owned_body_key_is_rejected_naming_the_key() {
 
 #[test]
 fn each_responses_owned_body_key_is_rejected_naming_the_key() {
-    for key in [
-        "model",
-        "input",
-        "stream",
-        "store",
-        "instructions",
-        "reasoning",
-        "include",
-        "tools",
-    ] {
+    for key in RESPONSES_BODY_FIELDS {
         let err = toml::from_str::<Config>(&format!(
             "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\nbody = {{ {key} = \"x\" }}\n"
         ))
@@ -315,6 +308,16 @@ fn a_non_table_body_is_rejected_naming_the_key() {
     .unwrap_err()
     .to_string();
     assert!(err.contains("providers.cf.body"), "{err}");
+}
+
+#[test]
+fn a_non_table_headers_is_rejected_naming_the_key() {
+    let err = toml::from_str::<Config>(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nheaders = \"gateway\"\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("providers.cf.headers"), "{err}");
 }
 
 #[test]
@@ -441,6 +444,26 @@ fn stream_usage_parses_on_a_chat_completions_profile() {
             ..
         }
     ));
+}
+
+#[test]
+fn a_reasoning_field_other_than_the_known_names_is_rejected_naming_the_key() {
+    let err = toml::from_str::<Config>(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nreasoning_field = \"thoughts\"\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("providers.cf.reasoning_field"), "{err}");
+}
+
+#[test]
+fn a_non_boolean_stream_usage_is_rejected_naming_the_key() {
+    let err = toml::from_str::<Config>(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nstream_usage = \"yes\"\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("providers.cf.stream_usage"), "{err}");
 }
 
 #[test]

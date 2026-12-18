@@ -204,8 +204,9 @@ pub enum ProviderDefinitionKind {
     Configured { credential: Box<str> },
 }
 
-/// A Provider Profile's base URL, Endpoint, credential placement and source, models.dev mapping
-/// and extra models. Parsed once at config load.
+/// A Provider Profile's base URL, Endpoint, credential placement and source, models.dev mapping,
+/// extra models, extra request headers and extra top-level request-body fields. The Endpoint
+/// carries the Chat Completions switches. Parsed once at config load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderDefinition {
     base_url: String,
@@ -266,6 +267,12 @@ impl ProviderDefinition {
                 credential: credential.into().into_boxed_str(),
             },
         )
+    }
+
+    /// Replaces the base URL with a built-in profile's URL override.
+    fn set_url_override(&mut self, base_url: impl Into<String>) {
+        self.base_url = base_url.into().trim_end_matches('/').to_string();
+        self.url_override = true;
     }
 
     fn with_models_dev(mut self, models_dev: Vec<String>) -> Self {
@@ -467,8 +474,7 @@ impl ProviderTable {
         let url = parse_url(raw, &key)?;
         let provider = ProviderId::new(profile).expect("a built-in profile name is valid");
         if let Some(definition) = self.definitions.get_mut(&provider) {
-            definition.base_url = url;
-            definition.url_override = true;
+            definition.set_url_override(url);
         }
         Ok(())
     }
@@ -494,8 +500,7 @@ impl ProviderTable {
         base_url: impl Into<String>,
     ) {
         if let Some(definition) = self.definitions.get_mut(&provider) {
-            definition.base_url = base_url.into().trim_end_matches('/').to_string();
-            definition.url_override = true;
+            definition.set_url_override(base_url);
         }
     }
 }
