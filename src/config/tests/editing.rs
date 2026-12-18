@@ -143,8 +143,10 @@ fn config_file_save_round_trips_every_setting_through_load() {
     for (setting, _) in all_settings() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("miso.toml");
-        edit::save(&path, &setting).unwrap();
-        let saved = Config::load_with_state_from(&path).unwrap().saved;
+        edit::save(&path, &setting, &ModelNames::default()).unwrap();
+        let saved = Config::load_with_state_from(&path, &ModelNames::default())
+            .unwrap()
+            .saved;
         match setting {
             Setting::Theme(v) => assert_eq!(saved.theme, v),
             Setting::Model(v) => assert_eq!(saved.model, v),
@@ -170,9 +172,17 @@ fn config_file_save_model_over_legacy_provider_round_trips() {
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, "provider = \"openrouter\"\nmodel = \"gpt-5.5\"\n").unwrap();
     let target = model("openai/gpt-6.1-sol");
-    edit::save(&path, &Setting::Model(target.clone())).unwrap();
+    edit::save(
+        &path,
+        &Setting::Model(target.clone()),
+        &ModelNames::default(),
+    )
+    .unwrap();
     assert_eq!(
-        Config::load_with_state_from(&path).unwrap().saved.model,
+        Config::load_with_state_from(&path, &ModelNames::default())
+            .unwrap()
+            .saved
+            .model,
         target
     );
 }
@@ -188,7 +198,12 @@ fn config_file_save_round_trips_a_configured_model_id_with_comments() {
     .unwrap();
     let target: ModelId = "cf/llama-1".parse().unwrap();
 
-    edit::save(&path, &Setting::Model(target.clone())).unwrap();
+    edit::save(
+        &path,
+        &Setting::Model(target.clone()),
+        &ModelNames::default(),
+    )
+    .unwrap();
 
     let contents = std::fs::read_to_string(&path).unwrap();
     assert!(
@@ -199,7 +214,7 @@ fn config_file_save_round_trips_a_configured_model_id_with_comments() {
         contents.contains("# my gateway\n[providers.cf]"),
         "{contents}"
     );
-    let loaded = Config::load_with_state_from(&path).unwrap();
+    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
     assert_eq!(loaded.config.model, target);
     assert_eq!(loaded.saved.model, target);
 }
@@ -209,7 +224,7 @@ fn config_file_save_returns_parse_error_and_leaves_file_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, "mode = = broken\n").unwrap();
-    let err = edit::save(&path, &Setting::Mode("plan".into())).unwrap_err();
+    let err = edit::save(&path, &Setting::Mode("plan".into()), &ModelNames::default()).unwrap_err();
     assert!(
         matches!(err, ConfigError::ParseError(ref p, _) if *p == path),
         "{err}"
@@ -225,7 +240,7 @@ fn config_file_save_fails_in_a_read_only_directory() {
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, "mode = \"code\"\n").unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-    let result = edit::save(&path, &Setting::Mode("plan".into()));
+    let result = edit::save(&path, &Setting::Mode("plan".into()), &ModelNames::default());
     let writable = std::fs::write(dir.path().join("probe"), "").is_ok();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     if writable {
@@ -243,7 +258,7 @@ fn config_file_save_through_symlink_keeps_link_and_edits_target() {
     let link = dir.path().join("miso.toml");
     std::fs::write(&target, "# keep\nmode = \"code\"\n").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    edit::save(&link, &Setting::Mode("plan".into())).unwrap();
+    edit::save(&link, &Setting::Mode("plan".into()), &ModelNames::default()).unwrap();
     assert!(
         std::fs::symlink_metadata(&link)
             .unwrap()
@@ -255,7 +270,10 @@ fn config_file_save_through_symlink_keeps_link_and_edits_target() {
         "# keep\nmode = \"plan\"\n"
     );
     assert_eq!(
-        Config::load_with_state_from(&link).unwrap().saved.mode,
+        Config::load_with_state_from(&link, &ModelNames::default())
+            .unwrap()
+            .saved
+            .mode,
         "plan"
     );
 }
@@ -264,8 +282,13 @@ fn config_file_save_through_symlink_keeps_link_and_edits_target() {
 fn edit_save_returns_the_saved_defaults_read_back() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
-    let saved = edit::save(&path, &Setting::Mode("plan".into())).unwrap();
-    assert_eq!(saved, Config::load_with_state_from(&path).unwrap().saved);
+    let saved = edit::save(&path, &Setting::Mode("plan".into()), &ModelNames::default()).unwrap();
+    assert_eq!(
+        saved,
+        Config::load_with_state_from(&path, &ModelNames::default())
+            .unwrap()
+            .saved
+    );
 }
 
 #[test]
@@ -280,7 +303,7 @@ fn edit_save_through_dangling_symlink_keeps_link_and_creates_target() {
     let dir = tempfile::tempdir().unwrap();
     let link = dir.path().join("miso.toml");
     std::os::unix::fs::symlink("real.toml", &link).unwrap();
-    edit::save(&link, &Setting::Mode("plan".into())).unwrap();
+    edit::save(&link, &Setting::Mode("plan".into()), &ModelNames::default()).unwrap();
     assert!(
         std::fs::symlink_metadata(&link)
             .unwrap()
@@ -297,7 +320,7 @@ fn edit_save_new_file_gets_umask_permissions_not_owner_only() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
-    edit::save(&path, &Setting::Mode("plan".into())).unwrap();
+    edit::save(&path, &Setting::Mode("plan".into()), &ModelNames::default()).unwrap();
     let plain = dir.path().join("plain");
     std::fs::write(&plain, "").unwrap();
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -312,7 +335,7 @@ fn edit_save_fails_on_a_read_only_file_and_leaves_it_unchanged() {
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, "mode = \"code\"\n").unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
-    let err = edit::save(&path, &Setting::Mode("plan".into())).unwrap_err();
+    let err = edit::save(&path, &Setting::Mode("plan".into()), &ModelNames::default()).unwrap_err();
     assert!(
         matches!(err, ConfigError::WriteError(_, ref e) if e.kind() == std::io::ErrorKind::PermissionDenied),
         "{err}"
@@ -464,16 +487,18 @@ fn config_file_save_decision_model_none_and_auto_approval_false_round_trip() {
     )
     .unwrap();
 
-    let saved = edit::save(&path, &Setting::DecisionModel(None)).unwrap();
+    let saved = edit::save(&path, &Setting::DecisionModel(None), &ModelNames::default()).unwrap();
     assert_eq!(saved.decision_model, None);
     assert!(saved.auto_approval);
     let contents = std::fs::read_to_string(&path).unwrap();
     assert!(contents.contains("# keep"), "{contents}");
     assert!(!contents.contains("decision_model"), "{contents}");
 
-    let saved = edit::save(&path, &Setting::AutoApproval(false)).unwrap();
+    let saved = edit::save(&path, &Setting::AutoApproval(false), &ModelNames::default()).unwrap();
     assert!(!saved.auto_approval);
-    let loaded = Config::load_with_state_from(&path).unwrap().saved;
+    let loaded = Config::load_with_state_from(&path, &ModelNames::default())
+        .unwrap()
+        .saved;
     assert_eq!(loaded.decision_model, None);
     assert!(!loaded.auto_approval);
 }
@@ -482,10 +507,10 @@ fn config_file_save_decision_model_none_and_auto_approval_false_round_trip() {
 fn config_file_save_auto_approval_true_without_decision_model_round_trips_saved_default() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
-    let saved = edit::save(&path, &Setting::AutoApproval(true)).unwrap();
+    let saved = edit::save(&path, &Setting::AutoApproval(true), &ModelNames::default()).unwrap();
     assert!(saved.auto_approval);
     assert_eq!(saved.decision_model, None);
 
-    let loaded = Config::load_with_state_from(&path).unwrap();
+    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
     assert!(loaded.saved.auto_approval);
 }

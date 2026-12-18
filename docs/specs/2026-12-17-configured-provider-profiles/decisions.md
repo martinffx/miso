@@ -150,3 +150,15 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
   only the table, the factory and the two providers. `src/provider/factory/tests.rs` is at 980
   lines, so the file-size limit leaves no room for the new tests beside the existing ones.
 - **Source:** Loop batch 2
+
+## T6, T7: validation tests and callers of the deleted static lists reach more test files
+
+- **Answer:** T6 also owns `src/agent/agent_loop/usage_tests.rs`, `src/config/tests/loading.rs` and
+  `src/model_catalog/tests.rs`. T7 also owns `src/config/tests/limits_and_defaults.rs`,
+  `src/config/tests/model_id.rs`, `src/ui/realm/components/config_prompt/tests.rs`,
+  `src/ui/realm/components/picker/tests.rs` and
+  `src/ui/realm/components/picker/tests/modal.rs`.
+- **Why:** Each task's validation names tests that live in those files, and T7 deletes
+  `models_for_provider`, which tests in those files called. The plan's lists named the test files
+  for neither.
+- **Source:** Loop batch 2 gate

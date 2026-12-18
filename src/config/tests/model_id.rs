@@ -110,7 +110,7 @@ fn removed_api_key_config_returns_migration_guidance() {
     let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
     writeln!(tmpfile, "api_key = \"sk-test\"").unwrap();
 
-    let err = Config::load_from(tmpfile.path()).unwrap_err();
+    let err = Config::load_from(tmpfile.path(), &ModelNames::default()).unwrap_err();
 
     assert_eq!(
         err.to_string(),
@@ -123,7 +123,7 @@ fn removed_endpoint_config_returns_migration_guidance() {
     let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
     writeln!(tmpfile, "endpoint = \"https://example.com/v1\"").unwrap();
 
-    let err = Config::load_from(tmpfile.path()).unwrap_err();
+    let err = Config::load_from(tmpfile.path(), &ModelNames::default()).unwrap_err();
 
     assert_eq!(
         err.to_string(),
@@ -228,11 +228,15 @@ fn load_state_with_env(contents: &str, env: &[(&str, &str)]) -> Result<LoadedCon
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, contents).unwrap();
-    Config::load_with_state_from_env(&path, |key| {
-        env.iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v.to_string())
-    })
+    Config::load_with_state_from_env(
+        &path,
+        |key| {
+            env.iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        },
+        &ModelNames::default(),
+    )
 }
 
 #[test]
@@ -351,7 +355,7 @@ fn load_state_with_names(
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, contents).unwrap();
-    Config::load_with_state_from_env_and_names(
+    Config::load_with_state_from_env(
         &path,
         |key| {
             env.iter()

@@ -255,7 +255,11 @@ impl AgentStore {
     /// Re-reads the Client's `miso.toml` and asks the Daemon to reload. A local config error
     /// leaves the running UI untouched and shows the error in the notice.
     pub(crate) fn reload(&mut self) -> bool {
-        match crate::config::Config::load_with_state_from(crate::config::config_path()) {
+        let model_names = crate::model_catalog::fetch::read_model_names();
+        match crate::config::Config::load_with_state_from(
+            crate::config::config_path(),
+            &model_names,
+        ) {
             Ok(loaded) => self.remote.reload(loaded),
             Err(error) => {
                 self.remote

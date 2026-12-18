@@ -34,11 +34,15 @@ fn load_with_env(contents: &str, env: &[(&str, &str)]) -> Result<Config, ConfigE
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, contents).unwrap();
-    Config::load_from_env(&path, |key| {
-        env.iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v.to_string())
-    })
+    Config::load_from_env(
+        &path,
+        |key| {
+            env.iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        },
+        &ModelNames::default(),
+    )
 }
 
 fn profile(name: &str) -> ProviderId {
@@ -104,11 +108,16 @@ fn saving_another_setting_keeps_claude_code_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, "claude_code_prompt = false\n").unwrap();
-    save(&path, &Setting::Theme("dracula".into())).unwrap();
+    save(
+        &path,
+        &Setting::Theme("dracula".into()),
+        &ModelNames::default(),
+    )
+    .unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("claude_code_prompt = false"), "{text}");
     assert!(
-        !Config::load_from_env(&path, |_| None)
+        !Config::load_from_env(&path, |_| None, &ModelNames::default())
             .unwrap()
             .claude_code_prompt
     );

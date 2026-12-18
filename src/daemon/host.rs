@@ -26,7 +26,8 @@ use crate::agent::tools::sandbox::probe;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{
-    Config, ConfigState, DirectoryTrust, LoadedConfig, SandboxMode, ToolLimits, TrustStanding,
+    Config, ConfigState, DirectoryTrust, LoadedConfig, ModelNames, SandboxMode, ToolLimits,
+    TrustStanding,
     home_of,
 };
 use crate::model_catalog::ModelCatalog;
@@ -47,6 +48,8 @@ pub(crate) struct HostInputs<'a> {
     pub config_state: ConfigState,
     /// The Providers every root shares.
     pub providers: ProviderPool,
+    /// The models.dev model names read at startup, passed to config saves.
+    pub model_names: ModelNames,
     /// The Model Catalog every root's Agent loops read.
     pub models: ModelCatalog,
 }
@@ -93,6 +96,7 @@ impl Host {
             auth_path,
             config_state,
             providers,
+            model_names,
             models,
         } = inputs;
         let _ = config;
@@ -100,7 +104,7 @@ impl Host {
             providers,
             prompt_modes: Arc::new(RwLock::new(prompt_modes)),
             auth_path,
-            config_owner: ConfigOwner::new(config_state),
+            config_owner: ConfigOwner::new(config_state, model_names),
             models,
             #[cfg(test)]
             folder: None,
@@ -147,7 +151,8 @@ impl Host {
 
     fn load_reload_blocking(&self) -> Result<(LoadedConfig, PromptModeRegistry), String> {
         let path = self.config_state().path.to_path_buf();
-        let loaded = Config::load_with_state_from(&path).map_err(|error| error.to_string())?;
+        let loaded = Config::load_with_state_from(&path, &self.config_owner.model_names())
+            .map_err(|error| error.to_string())?;
         let modes = loaded
             .config
             .load_prompt_mode_registry(&path)

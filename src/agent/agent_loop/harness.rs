@@ -526,10 +526,13 @@ impl LoopHarness {
         registry.register_all(tools).unwrap();
         let (commands, input) = mpsc::unbounded_channel();
         // Like a Host, which follows the one config owner its roots share.
-        let config =
-            runtime.session().live().config().map(|state| {
-                crate::agent::config_owner::ConfigOwner::new((**state).clone()).follow()
-            });
+        let config = runtime.session().live().config().map(|state| {
+            crate::agent::config_owner::ConfigOwner::new(
+                (**state).clone(),
+                crate::config::ModelNames::default(),
+            )
+            .follow()
+        });
         let run = tokio::spawn(run_agent_loop(LoopConfig {
             settings,
             skills,

@@ -572,35 +572,38 @@ pub struct LoadedConfig {
 }
 
 impl Config {
-    pub fn load_from<P: AsRef<Path>>(path: P) -> Result<Self, ConfigError> {
-        Self::load_from_env(path, |key| std::env::var(key).ok())
+    pub fn load_from<P: AsRef<Path>>(
+        path: P,
+        model_names: &ModelNames,
+    ) -> Result<Self, ConfigError> {
+        Self::load_from_env(path, |key| std::env::var(key).ok(), model_names)
     }
 
     /// `load_from` with an injectable environment, so env precedence can be
     /// tested without touching the process environment.
-    fn load_from_env<P, F>(path: P, get_env: F) -> Result<Self, ConfigError>
+    fn load_from_env<P, F>(
+        path: P,
+        get_env: F,
+        model_names: &ModelNames,
+    ) -> Result<Self, ConfigError>
     where
         P: AsRef<Path>,
         F: FnMut(&str) -> Option<String>,
     {
-        Self::load_with_state_from_env(path, get_env).map(|loaded| loaded.config)
+        Self::load_with_state_from_env(path, get_env, model_names).map(|loaded| loaded.config)
     }
 
     /// Loads the effective config together with the Saved Defaults and Env Locks.
-    pub fn load_with_state_from<P: AsRef<Path>>(path: P) -> Result<LoadedConfig, ConfigError> {
-        Self::load_with_state_from_env(path, |key| std::env::var(key).ok())
+    /// `model_names` are the models.dev names read once at startup.
+    pub fn load_with_state_from<P: AsRef<Path>>(
+        path: P,
+        model_names: &ModelNames,
+    ) -> Result<LoadedConfig, ConfigError> {
+        Self::load_with_state_from_env(path, |key| std::env::var(key).ok(), model_names)
     }
 
-    fn load_with_state_from_env<P, F>(path: P, get_env: F) -> Result<LoadedConfig, ConfigError>
-    where
-        P: AsRef<Path>,
-        F: FnMut(&str) -> Option<String>,
-    {
-        let model_names = crate::model_catalog::fetch::read_model_names();
-        Self::load_with_state_from_env_and_names(path, get_env, &model_names)
-    }
-
-    fn load_with_state_from_env_and_names<P, F>(
+    /// `load_with_state_from` with an injectable environment and model names.
+    fn load_with_state_from_env<P, F>(
         path: P,
         mut get_env: F,
         model_names: &ModelNames,

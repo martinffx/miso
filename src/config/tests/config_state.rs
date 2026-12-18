@@ -4,11 +4,15 @@ fn load_state(contents: &str, env: &[(&str, &str)]) -> Result<LoadedConfig, Conf
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, contents).unwrap();
-    Config::load_with_state_from_env(&path, |key| {
-        env.iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v.to_string())
-    })
+    Config::load_with_state_from_env(
+        &path,
+        |key| {
+            env.iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        },
+        &ModelNames::default(),
+    )
 }
 
 #[test]

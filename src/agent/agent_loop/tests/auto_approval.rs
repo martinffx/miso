@@ -47,7 +47,7 @@ pub(super) fn config_owner_with(decision_model: Option<ModelId>) -> ConfigOwner 
         decision_model,
         ..(*state.saved).clone()
     });
-    ConfigOwner::new(state)
+    ConfigOwner::new(state, crate::config::ModelNames::default())
 }
 
 pub(super) fn gated_shell_request(command: &str) -> ApprovalRequest {
@@ -271,7 +271,8 @@ impl AutoFixture {
             file.push_str(&format!("decision_model = \"{model}\"\n"));
         }
         std::fs::write(dir.path().join("miso.toml"), file).unwrap();
-        let config_owner = ConfigOwner::new(config_state.clone());
+        let config_owner =
+            ConfigOwner::new(config_state.clone(), crate::config::ModelNames::default());
         let config_follow = config_owner.follow();
         live.change(|draft| {
             draft.emit(LiveChange::Config(Arc::new(config_state)));
@@ -876,6 +877,7 @@ fn host_start_root_initializes_auto_approval_and_writes_no_log_for_empty_session
                 auth,
                 &Config::default(),
             ),
+            model_names: crate::config::ModelNames::default(),
             models: crate::model_catalog::ModelCatalog::empty(),
         });
         let startup = crate::startup::resolve_startup(
