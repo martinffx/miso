@@ -185,3 +185,13 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
   where the request is sent without that field. The plan's list named the request module, not the
   client's own module.
 - **Source:** Loop batch 3
+
+## T11: the Endpoint type's payload reaches three more files
+
+- **Answer:** T11 also owns `src/provider/factory.rs`, `src/provider/factory/tests.rs` and
+  `src/agent/agent_loop/provider_switch_tests.rs`. The Chat Completions Endpoint variant now
+  carries its three switches, so the Endpoint type can no longer be copied, and the places that
+  match on it or construct it changed with it.
+- **Why:** The plan's list named the parser, the Chat client and their tests. The compiler forces
+  the other three.
+- **Source:** Loop batch 3

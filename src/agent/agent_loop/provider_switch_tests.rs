@@ -741,7 +741,7 @@ async fn a_mid_session_switch_from_responses_to_a_configured_chat_profile_preser
         build_provider_from_definition(
             &ProviderDefinition::configured(
                 format!("{}/v1", chat.uri()),
-                Endpoint::ChatCompletions,
+                Endpoint::chat_completions(),
                 "CHAT_TOKEN",
             ),
             SecretValue::from("chat-token"),

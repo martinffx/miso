@@ -23,6 +23,27 @@ use uuid::Uuid;
 pub(crate) use events::ChatStreamDecoder;
 pub(crate) use request::build_request;
 
+/// The response field a Chat Completions provider carries reasoning text in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningField {
+    Reasoning,
+    ReasoningContent,
+}
+
+impl std::str::FromStr for ReasoningField {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw {
+            "reasoning" => Ok(Self::Reasoning),
+            "reasoning_content" => Ok(Self::ReasoningContent),
+            other => Err(format!(
+                "expected \"reasoning\" or \"reasoning_content\", got '{other}'"
+            )),
+        }
+    }
+}
+
 /// One Backend's Chat Completions URL plus the labels used in logs and error text.
 #[derive(Clone, Debug)]
 pub(crate) struct ChatClient {
@@ -31,6 +52,8 @@ pub(crate) struct ChatClient {
     url: String,
     extra_headers: Vec<(HeaderName, HeaderValue)>,
     extra_body: Map<String, Value>,
+    reasoning_field: Option<ReasoningField>,
+    stream_usage: bool,
 }
 
 impl ChatClient {
@@ -40,6 +63,8 @@ impl ChatClient {
         url: String,
         extra_headers: Vec<(HeaderName, HeaderValue)>,
         extra_body: Map<String, Value>,
+        reasoning_field: Option<ReasoningField>,
+        stream_usage: bool,
     ) -> Self {
         Self {
             provider_label: provider_label.to_string(),
@@ -47,6 +72,8 @@ impl ChatClient {
             url,
             extra_headers,
             extra_body,
+            reasoning_field,
+            stream_usage,
         }
     }
 
@@ -63,6 +90,7 @@ impl ChatClient {
         settings: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
         let mut request = build_request(projection, settings);
+        request.set_stream_usage(self.stream_usage);
         request.extra_body = self.extra_body.clone();
         let mut headers =
             ProviderDefinition::resolve_extra_headers(&self.extra_headers, session_id);
@@ -113,8 +141,9 @@ impl ChatClient {
             )]));
         }
 
+        let reasoning_field = self.reasoning_field;
         Box::pin(async_stream::stream! {
-            let mut decoder = ChatStreamDecoder::default();
+            let mut decoder = ChatStreamDecoder::new(reasoning_field);
             let mut bytes_stream = response.bytes_stream();
 
             while let Some(chunk) = bytes_stream.next().await {
