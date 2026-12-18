@@ -11,7 +11,6 @@ use crate::agent::types::{
     ReviewReason, RunOutcome,
 };
 use crate::model_catalog::ModelCatalog;
-use crate::project::Project;
 use crate::provider::types::{ProviderEvent, StopReason};
 use crate::session_store::SessionStore;
 use crate::tool::{ApprovalRequest, SharedAdmission, ShellApproval, Tool};
@@ -26,9 +25,9 @@ async fn within<F: std::future::Future>(fut: F) -> F::Output {
         .expect("timed out")
 }
 
-fn start_test_child() -> (tempfile::TempDir, SessionStore, LiveSession, Follower) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+fn start_test_child() -> (Arc<tempfile::TempDir>, SessionStore, LiveSession, Follower) {
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    let store = SessionStore::for_test_in(&dir);
     let parent = uuid::Uuid::new_v4();
     let session = Session::delegated_from(
         Session::default(),
@@ -135,7 +134,7 @@ struct AutoChild {
     view: Follower,
     commands: RootCommands,
     run: tokio::task::JoinHandle<Result<Session, AgentError>>,
-    _dir: tempfile::TempDir,
+    _dir: Arc<tempfile::TempDir>,
 }
 
 impl AutoChild {

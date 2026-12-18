@@ -262,11 +262,12 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
             std::fs::remove_file(package.join("SKILL.md")).unwrap();
         }
 
-        let state = tempfile::tempdir().unwrap();
+        let state = Arc::new(tempfile::tempdir().unwrap());
         let store = SessionStore::for_test(
             state.path().to_path_buf(),
             Project::from_cwd(workspace.path()).unwrap(),
-        );
+        )
+        .keeping(&state);
         let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let mut session = runtime.session().clone();
         let text = "/review plain arguments";

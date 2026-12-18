@@ -162,9 +162,9 @@ fn user_turn_text(turn: &Turn) -> Option<String> {
     turn.as_user().map(|user| user.text())
 }
 
-fn new_live() -> (tempfile::TempDir, LiveSession) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(dir.path().into(), project());
+fn new_live() -> (Arc<tempfile::TempDir>, LiveSession) {
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    let store = SessionStore::for_test(dir.path().into(), project()).keeping(&dir);
     let live = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     (dir, live)
 }

@@ -7,7 +7,6 @@ use crate::agent::live_session::{FlushHandle, StartupSessionMode};
 use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
 use crate::auth::CredentialStatus;
 use crate::config::ProviderKind;
-use crate::project::Project;
 use crate::provider::types::ProviderEvent;
 use crate::session_store::SessionStore;
 use crate::tool::{
@@ -96,7 +95,7 @@ pub(super) fn root_channel(root: uuid::Uuid) -> (RootCommands, mpsc::UnboundedRe
 /// against a private store, without repeating their setup boilerplate at
 /// every call site.
 pub(super) struct LoopHarness {
-    _dir: tempfile::TempDir,
+    dir: Arc<tempfile::TempDir>,
     pub(super) store: SessionStore,
     /// For `root`, the loop's own session id (same as `root`). For `child`,
     /// the synthetic parent id the child session was delegated from.
@@ -138,9 +137,8 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let store = SessionStore::for_test_in(&dir);
         let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         Self::spawn_root(
             dir,
@@ -167,9 +165,8 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let store = SessionStore::for_test_in(&dir);
         let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let state = openai_config_state(locks, &dir);
         runtime.change(|draft| draft.live_mut().set_config(Arc::new(state)));
@@ -190,7 +187,7 @@ impl LoopHarness {
 
     /// The `miso.toml` a harness built by `root_with_config` saves to.
     pub(super) fn config_path(&self) -> std::path::PathBuf {
-        self._dir.path().join("miso.toml")
+        self.dir.path().join("miso.toml")
     }
 
     /// A fresh root loop whose Session starts on `model`.
@@ -217,9 +214,8 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let store = SessionStore::for_test_in(&dir);
         let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let settings = CallSettings {
             model,
@@ -269,9 +265,8 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let store = SessionStore::for_test_in(&dir);
         let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         Self::spawn_root(
             dir,
@@ -317,9 +312,8 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let store = SessionStore::for_test_in(&dir);
         let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         // A root without turns has no log, so rule changes become durable only once the Session
         // holds one. Start from a Session that already does.
@@ -361,9 +355,8 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let store = SessionStore::for_test_in(&dir);
         let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         // The first durable commit opens the log, which the fault handle needs.
         runtime.change(|draft| crate::agent::live_session::add_turn(draft, "seed"));
@@ -394,7 +387,7 @@ impl LoopHarness {
     /// driving it, so activation (`prepare_activated_session`) runs through the
     /// real startup path instead of being called directly.
     pub(super) fn root_resumed<P, C>(
-        dir: tempfile::TempDir,
+        dir: impl Into<Arc<tempfile::TempDir>>,
         store: SessionStore,
         session_id: uuid::Uuid,
         provider: P,
@@ -417,7 +410,7 @@ impl LoopHarness {
     }
 
     pub(super) fn root_resumed_with_rules<P, C>(
-        dir: tempfile::TempDir,
+        dir: impl Into<Arc<tempfile::TempDir>>,
         store: SessionStore,
         session_id: uuid::Uuid,
         provider: P,
@@ -432,7 +425,7 @@ impl LoopHarness {
         let runtime =
             LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(session_id)).unwrap();
         Self::spawn_root(
-            dir,
+            dir.into(),
             store,
             runtime,
             provider,
@@ -451,7 +444,7 @@ impl LoopHarness {
         reason = "test harness setup is explicit and a parameter struct adds no clarity"
     )]
     fn spawn_root<P, C>(
-        dir: tempfile::TempDir,
+        dir: Arc<tempfile::TempDir>,
         store: SessionStore,
         mut runtime: LiveSession,
         provider: P,
@@ -552,7 +545,7 @@ impl LoopHarness {
             ..LoopConfig::new(input, provider, runtime, Arc::new(registry))
         }));
         Self {
-            _dir: dir,
+            dir,
             store,
             root,
             id: root,
@@ -590,9 +583,8 @@ impl LoopHarness {
         limits: ToolLimits,
         shell_rules: ShellPermissions,
     ) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let store = SessionStore::for_test_in(&dir);
         let parent = uuid::Uuid::new_v4();
         let session = Session::delegated_from(
             Session::default(),
@@ -632,7 +624,7 @@ impl LoopHarness {
             None,
         ));
         Self {
-            _dir: dir,
+            dir,
             store,
             root: parent,
             id,

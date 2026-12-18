@@ -12,7 +12,6 @@ use crate::agent::types::{
     CallSettings, Item, Session, ToolItemStatus, TurnStatus, UserTurnStatus,
 };
 use crate::config::ToolLimits;
-use crate::project::Project;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{CallScope, ProviderReasoningItem, StopReason};
 use crate::session_store::SessionStore;
@@ -80,7 +79,7 @@ impl Did {
 
 struct Chat {
     workspace: tempfile::TempDir,
-    store: tempfile::TempDir,
+    store: Arc<tempfile::TempDir>,
     run: tokio::task::JoinHandle<Result<Session, AgentError>>,
     session_id: Uuid,
     feed: FeedHandle,
@@ -107,14 +106,14 @@ impl Chat {
         .unwrap();
         Self::open(
             workspace,
-            tempfile::tempdir().unwrap(),
+            Arc::new(tempfile::tempdir().unwrap()),
             StartupSessionMode::New,
         )
     }
 
     fn open(
         workspace: tempfile::TempDir,
-        dir: tempfile::TempDir,
+        dir: Arc<tempfile::TempDir>,
         mode: StartupSessionMode,
     ) -> Self {
         let limits = ToolLimits::default();
@@ -132,8 +131,7 @@ impl Chat {
         )
         .unwrap();
 
-        let store =
-            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let store = SessionStore::for_test_in(&dir);
         let live = LiveSession::start_mode(store, mode).unwrap();
         let (commands, input) = mpsc::unbounded_channel();
         let (provider, calls) = mpsc::unbounded_channel();

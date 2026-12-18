@@ -134,6 +134,10 @@ pub struct SessionStore {
     project: Project,
     /// The v4 fallback at parse, and the origin the Live Session's writers stamp.
     origin: SessionOrigin,
+    /// A test's temp folder, kept until the last clone of this store is gone: a Live Session
+    /// replays its Session Log when dropped, which can be after the test has ended.
+    #[cfg(test)]
+    _folder: Option<std::sync::Arc<tempfile::TempDir>>,
 }
 
 impl SessionStore {
@@ -142,6 +146,24 @@ impl SessionStore {
             root,
             project,
             origin,
+            #[cfg(test)]
+            _folder: None,
+        }
+    }
+
+    /// Test constructor: a store in `folder` that keeps it alive with every clone.
+    #[cfg(test)]
+    pub(crate) fn for_test_in(folder: &std::sync::Arc<tempfile::TempDir>) -> Self {
+        let project = Project::from_cwd(folder.path()).unwrap();
+        Self::for_test(folder.path().into(), project).keeping(folder)
+    }
+
+    /// Test support: keeps `folder` alive with every clone of this store.
+    #[cfg(test)]
+    pub(crate) fn keeping(self, folder: &std::sync::Arc<tempfile::TempDir>) -> Self {
+        Self {
+            _folder: Some(folder.clone()),
+            ..self
         }
     }
 

@@ -8,8 +8,8 @@ fn a_panic_inside_a_change_never_commits_the_partial_change() {
         content: content.into(),
         status: TodoStatus::Todo,
     };
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(dir.path().to_path_buf(), project());
+    let dir = std::sync::Arc::new(tempfile::tempdir().unwrap());
+    let store = SessionStore::for_test(dir.path().to_path_buf(), project()).keeping(&dir);
     let mut live = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     live.change(|draft| {
         draft
