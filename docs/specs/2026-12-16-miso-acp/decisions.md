@@ -151,5 +151,5 @@ Matching a user item to its prompt needs the turn and item a log line writes, an
 ## R2-1, src/acp/prompt.rs `stops`: a result fall-back with a Cancel and a Ready prompt behind it
 
 - **Answer:** Filed as miso-ruwf. No change in this PR.
-- **Why:** The review assumed the revert and the interrupt land in one commit; the loop writes them as separate commits (work.rs `stop()`), so the proposed guard would change nothing. Whether the Ready prompt is answered too early there needs a design call.
+- **Why:** The follow-up implementer saw that `stop()` (work.rs) writes the revert and the interrupt as separate commits and left the guard out. The review of the follow-up fixes corrected this: a Cancel's commits are held for its request and broadcast as one batch (live_session.rs `commit`), so followers do see both in one update and the guard (no result fall-back marks a Ready prompt when the same update interrupts the root's Assistant Turn) would work. It was not applied in this PR because the follow-up pass runs once.
 - **Source:** Finish follow-up pass
