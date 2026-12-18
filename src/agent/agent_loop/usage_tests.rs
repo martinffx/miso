@@ -7,7 +7,7 @@ use super::*;
 use crate::agent::types::event::SessionEvent;
 use crate::agent::types::{CallCost, CallUsage, ContextFill, RunOutcome, SessionUsage};
 use crate::auth::CredentialStatus;
-use crate::config::ProviderId;
+use crate::config::{Config, ProviderId};
 use crate::model_catalog::Catalog;
 use crate::provider::types::{
     MicroUsd, ProviderError, ProviderEvent, ProviderUsage, StopReason, TokenCounts,
@@ -131,6 +131,31 @@ async fn an_unbilled_call_with_a_catalog_price_is_estimated_with_its_context_win
             }),
         }
     );
+}
+
+fn catalog_for_configured_profile() -> ModelCatalog {
+    let config: Config = toml::from_str(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"openai\"]\n",
+    )
+    .unwrap();
+    let models = ModelCatalog::with_providers(config.providers);
+    models.publish(Catalog::parse(CATALOG.as_bytes()).unwrap());
+    models
+}
+
+#[tokio::test]
+async fn a_configured_profiles_call_is_priced_from_its_mapping() {
+    // `cf` maps to models.dev's `openai`, so its `gpt-test` is priced and sized like openai's.
+    let usage = usage_of_one_call(
+        "cf/gpt-test",
+        catalog_for_configured_profile(),
+        usage_event(tokens(1000, 0, 100), None),
+    )
+    .await;
+
+    assert_eq!(usage.cost, MicroUsd(2800));
+    assert!(!usage.cost_incomplete);
+    assert_eq!(usage.last_call.unwrap().window, Some(400_000));
 }
 
 #[tokio::test]

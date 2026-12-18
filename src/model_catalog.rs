@@ -2,13 +2,12 @@
 //! Pure core (`Catalog::parse`, `Price::estimate`) plus a cheap-to-clone handle
 //! the Agent reads. It imports no Agent or UI types.
 
-use std::collections::HashMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use serde::Deserialize;
 use serde_json::Value;
 
-use crate::config::{LEGACY_OPENAI_PROVIDER, ModelId, OPENROUTER_PROVIDER};
+use crate::config::{ModelId, ProviderTable};
 use crate::provider::types::{MicroUsd, TokenCounts};
 
 pub mod fetch;
@@ -51,44 +50,31 @@ pub struct ModelInfo {
 #[error("models.dev document is not valid: {0}")]
 pub struct CatalogError(#[from] serde_json::Error);
 
-/// Models of the supported Provider Profiles, parsed from models.dev `api.json`.
+/// Models of every models.dev provider, parsed from models.dev `api.json`.
 #[derive(Debug, Default)]
 pub struct Catalog {
-    openai: HashMap<String, ModelInfo>,
-    openrouter: HashMap<String, ModelInfo>,
-}
-
-#[derive(Deserialize)]
-struct RawDocument {
-    openai: Option<Value>,
-    openrouter: Option<Value>,
+    providers: HashMap<String, HashMap<String, ModelInfo>>,
 }
 
 impl Catalog {
-    /// Keeps only the `openai` and `openrouter` providers. A bad entry yields
-    /// `None` fields; only an unparseable document is an error.
+    /// Keeps every models.dev provider. A bad entry yields `None` fields; only an
+    /// unparseable document is an error.
     pub fn parse(bytes: &[u8]) -> Result<Self, CatalogError> {
-        let doc: RawDocument = serde_json::from_slice(bytes)?;
+        let document: HashMap<String, Value> = serde_json::from_slice(bytes)?;
         Ok(Self {
-            openai: doc.openai.as_ref().map(parse_models).unwrap_or_default(),
-            openrouter: doc
-                .openrouter
-                .as_ref()
-                .map(parse_models)
-                .unwrap_or_default(),
+            providers: document
+                .iter()
+                .map(|(provider, entry)| (provider.clone(), parse_models(entry)))
+                .collect(),
         })
     }
 
-    fn get(&self, model: &ModelId) -> Option<ModelInfo> {
-        let provider = model.provider();
-        let models = match provider.as_str() {
-            LEGACY_OPENAI_PROVIDER => &self.openai,
-            OPENROUTER_PROVIDER => &self.openrouter,
-            // Only the built-in profiles have models.dev data until configured profiles map to it;
-            // `claude-agent` is a plan, not a per-token price, and Claude Code owns the window.
-            _ => return None,
-        };
-        models.get(model.model()).copied()
+    fn has_provider(&self, provider: &str) -> bool {
+        self.providers.contains_key(provider)
+    }
+
+    fn get(&self, provider: &str, model: &str) -> Option<ModelInfo> {
+        self.providers.get(provider)?.get(model).copied()
     }
 }
 
@@ -133,14 +119,34 @@ fn micro_usd(usd: &Value) -> Option<u64> {
 }
 
 /// A cheap-to-clone handle on the published Catalog. Empty until a catalog is published.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ModelCatalog {
+    /// Each Provider Profile's models.dev mapping.
+    providers: Arc<ProviderTable>,
     current: Arc<RwLock<Option<Arc<Catalog>>>>,
+    /// Models already warned as missing from the published catalog.
+    warned: Arc<Mutex<HashSet<String>>>,
+}
+
+impl Default for ModelCatalog {
+    fn default() -> Self {
+        Self::empty()
+    }
 }
 
 impl ModelCatalog {
+    /// A handle that resolves the built-in Provider Profiles' mappings.
     pub fn empty() -> Self {
-        Self::default()
+        Self::with_providers(ProviderTable::built_in())
+    }
+
+    /// A handle whose lookups resolve each Provider Profile's mapping from `providers`.
+    pub fn with_providers(providers: ProviderTable) -> Self {
+        Self {
+            providers: Arc::new(providers),
+            current: Arc::new(RwLock::new(None)),
+            warned: Arc::new(Mutex::new(HashSet::new())),
+        }
     }
 
     // review-decision: `loaded` is the planned public constructor (design.md "Handle", plan T3) that tests use to get a published handle in one step; production starts from `empty()` and the refresh calls `publish`. ADR-0003 forbids asserting on private fields or `cfg(test)`-only counters, not a public constructor that only tests call. Reconsider if the handle's interface is redesigned.
@@ -150,19 +156,63 @@ impl ModelCatalog {
         handle
     }
 
-    /// Replaces the published catalog; every clone of the handle sees it.
+    /// Replaces the published catalog; every clone of the handle sees it. Warns once for each
+    /// models.dev provider a profile maps to that the catalog lacks.
     pub(crate) fn publish(&self, catalog: Catalog) {
+        let catalog = Arc::new(catalog);
+        self.warn_missing_providers(&catalog);
         let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
-        *current = Some(Arc::new(catalog));
+        *current = Some(catalog);
+        self.warned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
+    fn warn_missing_providers(&self, catalog: &Catalog) {
+        let mut missing = BTreeSet::new();
+        for (_, definition) in self.providers.iter() {
+            for provider in definition.models_dev() {
+                if !catalog.has_provider(provider) {
+                    missing.insert(provider.as_str());
+                }
+            }
+        }
+        for provider in missing {
+            tracing::warn!(provider, "models.dev provider is not in the catalog");
+        }
+    }
+
+    /// The model's info from the first models.dev provider in its profile's mapping that has it.
+    /// Warns once per model when the published catalog has none of them.
     pub fn lookup(&self, model: &ModelId) -> Option<ModelInfo> {
         let catalog = self
             .current
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()?;
-        catalog.get(model)
+        let definition = self.providers.get(&model.provider())?;
+        for provider in definition.models_dev() {
+            if let Some(info) = catalog.get(provider, model.model()) {
+                return Some(info);
+            }
+        }
+        self.warn_missing_model(model);
+        None
+    }
+
+    fn warn_missing_model(&self, model: &ModelId) {
+        let first = self
+            .warned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(model.to_string());
+        if first {
+            tracing::warn!(
+                %model,
+                "model is not in the catalog for its Provider Profile's models.dev mapping"
+            );
+        }
     }
 }
 

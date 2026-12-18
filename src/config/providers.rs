@@ -137,14 +137,16 @@ pub enum ProviderDefinitionKind {
     Configured { credential: Box<str> },
 }
 
-/// A Provider Profile's base URL, Endpoint, credential placement and source, parsed once at
-/// config load.
+/// A Provider Profile's base URL, Endpoint, credential placement and source, models.dev mapping
+/// and extra models. Parsed once at config load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderDefinition {
     base_url: String,
     endpoint: Endpoint,
     credential_header: CredentialHeader,
     kind: ProviderDefinitionKind,
+    models_dev: Vec<String>,
+    models: Vec<String>,
 }
 
 impl ProviderDefinition {
@@ -158,6 +160,8 @@ impl ProviderDefinition {
             endpoint,
             credential_header: CredentialHeader::Bearer,
             kind,
+            models_dev: Vec::new(),
+            models: Vec::new(),
         }
     }
 
@@ -191,6 +195,16 @@ impl ProviderDefinition {
         )
     }
 
+    fn with_models_dev(mut self, models_dev: Vec<String>) -> Self {
+        self.models_dev = models_dev;
+        self
+    }
+
+    fn with_models(mut self, models: Vec<String>) -> Self {
+        self.models = models;
+        self
+    }
+
     pub fn with_credential_header(mut self, credential_header: CredentialHeader) -> Self {
         self.credential_header = credential_header;
         self
@@ -211,6 +225,16 @@ impl ProviderDefinition {
     pub fn kind(&self) -> &ProviderDefinitionKind {
         &self.kind
     }
+
+    /// The models.dev providers this profile maps to, in order.
+    pub fn models_dev(&self) -> &[String] {
+        &self.models_dev
+    }
+
+    /// Models beyond the models.dev mapping.
+    pub fn models(&self) -> &[String] {
+        &self.models
+    }
 }
 
 /// The Provider Profiles this build knows: the built-in `openai` and `openrouter` definitions and
@@ -230,7 +254,8 @@ impl ProviderTable {
                     "https://api.openai.com/v1",
                     Endpoint::Responses,
                     built_in_default_model("openai/gpt-6.2-sol"),
-                ),
+                )
+                .with_models_dev(vec![LEGACY_OPENAI_PROVIDER.to_string()]),
             ),
             (
                 ProviderId(OPENROUTER_PROVIDER.into()),
@@ -238,7 +263,8 @@ impl ProviderTable {
                     "https://openrouter.ai/api/v1",
                     Endpoint::Responses,
                     built_in_default_model(super::DEFAULT_MODEL),
-                ),
+                )
+                .with_models_dev(vec![OPENROUTER_PROVIDER.to_string()]),
             ),
         ]);
         Self { definitions }
@@ -311,7 +337,12 @@ fn parse_entry(
     if credential.trim().is_empty() {
         return Err(format!("{key}.credential: must not be empty"));
     }
-    let mut definition = ProviderDefinition::configured(url, endpoint, credential);
+    let models_dev =
+        parse_string_list(table, &key, "models_dev")?.unwrap_or_else(|| vec![name.to_string()]);
+    let models = parse_string_list(table, &key, "models")?.unwrap_or_default();
+    let mut definition = ProviderDefinition::configured(url, endpoint, credential)
+        .with_models_dev(models_dev)
+        .with_models(models);
     if let Some(header) = table.get("credential_header") {
         let header = header
             .as_str()
@@ -334,6 +365,32 @@ fn parse_entry(
 fn built_in_default_model(raw: &str) -> ModelId {
     raw.parse()
         .expect("a built-in default model is a valid Model ID")
+}
+
+/// Reads an optional array of non-empty strings from the entry, error naming `key.field`.
+fn parse_string_list(
+    table: &toml::Table,
+    key: &str,
+    field: &str,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(value) = table.get(field) else {
+        return Ok(None);
+    };
+    let path = format!("{key}.{field}");
+    let items = value
+        .as_array()
+        .ok_or_else(|| format!("{path}: expected an array of strings"))?;
+    let mut strings = Vec::with_capacity(items.len());
+    for item in items {
+        let raw = item
+            .as_str()
+            .ok_or_else(|| format!("{path}: expected an array of strings"))?;
+        if raw.trim().is_empty() {
+            return Err(format!("{path}: entries must not be empty"));
+        }
+        strings.push(raw.to_string());
+    }
+    Ok(Some(strings))
 }
 
 /// Checks the config URL rule: an absolute `https` URL with no query, fragment, username or
