@@ -197,6 +197,7 @@ fn user_turns_produce_user_blocks() {
         projected.blocks,
         vec![RenderBlock::UserBlock(UserBlock {
             text: "ship it".to_string(),
+            queued: false,
         })]
     );
 }

@@ -5,6 +5,7 @@ fn user_block_lines_are_padded_and_styled_to_stream_width() {
     let blocks = RenderedBlocks {
         blocks: vec![RenderBlock::UserBlock(UserBlock {
             text: "ship".to_string(),
+            queued: false,
         })],
     };
     let theme = default_theme();
@@ -23,6 +24,7 @@ fn multi_line_user_turns_retain_consistent_indentation() {
     let blocks = RenderedBlocks {
         blocks: vec![RenderBlock::UserBlock(UserBlock {
             text: "first\nsecond".to_string(),
+            queued: false,
         })],
     };
 
@@ -39,6 +41,7 @@ fn wrapped_session_text_reserves_a_right_margin_before_wrapping() {
         &RenderedBlocks {
             blocks: vec![RenderBlock::UserBlock(UserBlock {
                 text: "123456789".to_string(),
+                queued: false,
             })],
         },
         &theme,
@@ -68,6 +71,7 @@ fn wrapped_session_text_uses_terminal_display_width() {
         &RenderedBlocks {
             blocks: vec![RenderBlock::UserBlock(UserBlock {
                 text: "ab界cd".to_string(),
+                queued: false,
             })],
         },
         &default_theme(),
@@ -111,4 +115,32 @@ fn streaming_running_tool_items_remain_unstable() {
     let rendered = render_session_lines(&session);
 
     assert_eq!(rendered.stable_line_count, 0);
+}
+
+#[test]
+fn queued_user_turns_are_dimmed_and_other_turns_keep_the_user_text_style() {
+    let theme = default_theme();
+    let cases = [
+        (UserTurnStatus::Pending, true),
+        (UserTurnStatus::Ready, true),
+        (UserTurnStatus::Submitting, true),
+        (UserTurnStatus::Materializing, false),
+        (UserTurnStatus::Done, false),
+    ];
+
+    for (status, queued) in cases {
+        let mut session = Session::default();
+        session
+            .turns_mut_for_test()
+            .push(user_turn_with_items(Uuid::new_v4(), &["ship"], status));
+        let rendered = render_session_lines_with_style(&session, &theme, 20);
+        let line = &rendered.to_vec()[0];
+        let expected = if queued {
+            theme.muted
+        } else {
+            theme.user_block_text
+        };
+        assert_eq!(line.style, theme.user_block, "{status:?}");
+        assert_eq!(first_span_style(line), expected, "{status:?}");
+    }
 }

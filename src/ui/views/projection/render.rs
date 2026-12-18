@@ -68,6 +68,11 @@ fn render_user_block(user: &UserBlock, theme: &UiTheme, width: u16) -> Vec<Rende
     let (marker, continuation) = ("> ", "  ");
     let indent_width = display_width(marker);
     let content_width = content_width(width, indent_width);
+    let text_style = if user.queued {
+        theme.muted
+    } else {
+        theme.user_block_text
+    };
     let mut lines = Vec::new();
 
     for (index, logical_line) in split_and_wrap_lines(&user.text, content_width)
@@ -84,7 +89,7 @@ fn render_user_block(user: &UserBlock, theme: &UiTheme, width: u16) -> Vec<Rende
         lines.push(
             Line::from(Span::styled(
                 format!("{indent}{logical_line}{padding}"),
-                theme.user_block_text,
+                text_style,
             ))
             .style(theme.user_block),
         );
