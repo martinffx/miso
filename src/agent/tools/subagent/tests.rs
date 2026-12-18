@@ -329,6 +329,21 @@ async fn every_action_is_offered_in_every_mode_and_asks_for_no_approval() {
 }
 
 #[tokio::test]
+async fn the_tool_has_no_shell_action_so_a_command_is_only_ever_the_users() {
+    let f = fixture(true);
+    for mode in ["code", "plan"] {
+        let refused =
+            f.registry
+                .lookup("subagent", &json!({"action":"shell", "command":"ls"}), mode);
+        assert!(
+            matches!(&refused, Err(ToolError::Failure { message, .. }) if message.contains("shell")),
+            "{mode}: an action named shell is refused"
+        );
+    }
+    f.owner.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn immutable_receipt_precedes_answer_and_persists_originating_call() {
     let mut f = fixture(true);
     let receipt = execute(

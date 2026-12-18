@@ -3,7 +3,7 @@
 
 use super::active_choice::ActiveChoice;
 use super::work::Work;
-use super::{LoopEnv, TurnActivity};
+use super::{LoopEnv, LoopRole, TurnActivity};
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::file_reference::parse_file_references_with_catalog;
@@ -79,12 +79,16 @@ pub(super) async fn handle_submission<P>(
 // Subagent's restart can open on a Materializing turn that nothing is loading yet; it loads
 // now, closed to further input.
 pub(super) async fn prepare_activated_session(
+    role: &mut LoopRole,
     env: &LoopEnv,
     live: &mut LiveSession,
     work: &mut Work,
 ) -> Result<(), AgentError> {
     let catalog = env.catalog.as_deref();
     work.resync(live.session());
+    if let LoopRole::Child(run) = role {
+        run.run_start(env, live, work)?;
+    }
     let Some(turn_id) = live.session().pending_user_turn_id() else {
         return match live.session().materializing_user_turn_id() {
             Some(turn_id) => work.prepare_user_turn(env, live, turn_id, true),

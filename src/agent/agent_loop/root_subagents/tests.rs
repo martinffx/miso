@@ -21,6 +21,7 @@ fn handoff(replies: SharedReplies) -> ChildHandoff {
         servicing: Arc::new(AtomicBool::new(false)),
         replies,
         handed_back: Default::default(),
+        start: Vec::new(),
     }
 }
 

@@ -91,6 +91,11 @@ pub(super) fn project_delegated_message_blocks(message: &DelegatedMessageTurn) -
             "message",
             vec![RenderedContentBlock::Pre(pre_block(text, false))],
         ),
+        // The command, never its output: that stays in the Subagent.
+        MessageContent::UserShellCall(command) => (
+            "shell",
+            vec![RenderedContentBlock::Pre(pre_block(command, false))],
+        ),
         MessageContent::Stop => ("stop", Vec::new()),
     };
     let state = match message.delivery() {

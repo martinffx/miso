@@ -131,3 +131,18 @@ fn a_stop_shows_as_a_stop_call() {
 
     assert_eq!(texts, ["> subagent(stop @general)"]);
 }
+
+#[test]
+fn a_user_shell_call_shows_its_command_marked_as_the_users_and_never_its_output() {
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(Turn::DelegatedMessage(
+        crate::agent::types::DelegatedMessageTurn::for_test(
+            MessageContent::UserShellCall("git status".into()),
+            MessageDelivery::Delivered,
+        ),
+    ));
+
+    let texts = line_texts(&rendered(&session).to_vec());
+
+    assert_eq!(texts, ["> subagent(shell @general)", "  - git status"]);
+}

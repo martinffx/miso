@@ -10,6 +10,7 @@ use crate::agent::definitions::{AgentCatalog, ChildSettings};
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{Action, AgentError, Command, Message, ReplySender, Sender};
 use crate::agent::shell_permissions::{LoopRules, RememberSink, ShellPermissions};
+use crate::agent::subagents::ChildHandoff;
 use crate::agent::types::event::SessionDraft;
 use crate::agent::types::{
     Accumulation, InterruptCause, RunOutcome, Session, SessionKind, TurnId, TurnStatus, UserMessage,
@@ -67,11 +68,12 @@ pub(super) fn child_action_allowed(session: &Session, action: &Action) -> bool {
 }
 
 /// Whether a child loop may run on `session`: a fresh Assignment, or an open one that a User Turn
-/// is queued in. A settled Assignment has nothing to run.
-fn runnable_assignment(session: &Session) -> bool {
+/// is queued in or the restart handed a command to run. A settled Assignment has nothing to run.
+fn runnable_assignment(session: &Session, handoff: Option<&ChildHandoff>) -> bool {
     fresh_child_assignment(session)
         || (session.delegation().is_some_and(|d| !d.is_settled())
-            && session.has_unanswered_user_turn())
+            && (session.has_unanswered_user_turn()
+                || handoff.is_some_and(|handoff| !handoff.start.is_empty())))
 }
 
 /// Queues `message` in the Subagent's Session and returns the User Turn the caller must load
@@ -97,6 +99,9 @@ pub(crate) fn queue_message(
             };
             let loads = message_needs_preparation(&text, catalog);
             (text, loads)
+        }
+        Sender::UserShellCall => {
+            return Err(AgentError::Other("a command is run, not queued".into()));
         }
     };
     let loading = if loads {
@@ -168,12 +173,12 @@ pub(crate) async fn child_task_with_handoff<P: Provider + Send + Sync + 'static>
     shell_rules: ShellPermissions,
     models: ModelCatalog,
     remember: Option<RememberSink>,
-    handoff: Option<crate::agent::subagents::ChildHandoff>,
+    handoff: Option<ChildHandoff>,
     auto_approval: Option<AutoApproval<P>>,
     env: ClientEnv,
     catalog: Option<Arc<AgentCatalog>>,
 ) -> Result<Session, AgentError> {
-    if !runnable_assignment(live.session()) {
+    if !runnable_assignment(live.session(), handoff.as_ref()) {
         return Err(AgentError::Config(
             "child execution requires an open Assignment: a fresh delegated Session, or one \
              with a User Turn queued"
@@ -215,11 +220,36 @@ pub(super) struct ChildRun {
     /// rather than surfaced immediately so it can still lose to a later loop
     /// or drain error at settlement, which is what actually happened.
     provider_failure: Option<String>,
+    /// The user's commands the restart handed over, run before the loop reads anything.
+    start: Vec<Message>,
 }
 
 impl ChildRun {
+    pub(super) fn new(handoff: Option<&ChildHandoff>) -> Self {
+        Self {
+            provider_failure: None,
+            start: handoff
+                .map(|handoff| handoff.start.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Runs the commands a restart opened this Assignment for. They run before the loop's first
+    /// look, so its exit test never sees an Assignment with nothing running and nothing queued.
+    pub(super) fn run_start(
+        &mut self,
+        env: &LoopEnv,
+        live: &mut LiveSession,
+        work: &mut Work,
+    ) -> Result<(), AgentError> {
+        std::mem::take(&mut self.start)
+            .iter()
+            .try_for_each(|command| self.take_message(env, live, work, command))
+    }
+
     /// Takes a delivered message into the Assignment. Before the model's first event the
     /// Assignment has no turns: the first Assistant Turn starts now, so the message steers it.
+    /// A command runs at once, once: its Request ID is begun here and finished by the call.
     pub(super) fn take_message(
         &self,
         env: &LoopEnv,
@@ -229,6 +259,13 @@ impl ChildRun {
     ) -> Result<(), AgentError> {
         if fresh_child_assignment(live.session()) {
             live.change(super::assistant_turns::start)?;
+        }
+        if matches!(message.from, Sender::UserShellCall) {
+            // A known id (a retry, or taken before a restart) runs nothing.
+            if live.begin_request(message.id, ReplySender::channel().0) {
+                work.submit_shell(&env.registry, live, &message.text);
+            }
+            return Ok(());
         }
         match accept_message(live, message, env.catalog.as_deref())? {
             Some(turn_id) => work.prepare_user_turn(env, live, turn_id, true),

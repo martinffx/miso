@@ -210,3 +210,19 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Why:** Nothing was sent in the first case, and the Subagent did nothing wrong in the second. The third follows
   the plan's rule (taken means delivered) and keeps T12 to one check.
 - **Source:** Batch 4 review
+
+## T16: a Subagent in plan Mode, or whose Agent Definition leaves out `shell`, has no shell tool
+
+- **Answer:** A Subagent's tool registry keeps a second list, the Delegating Session's whole set, that only a User
+  Shell Call reads. The model's tools and prompt do not change. A user's File Reference and Skill still follow the
+  Agent Definition's list.
+- **Why:** The design runs `!cmd` in any Mode, as in main, where a command the user types is not the model's tool
+  call. Widening `@file` the same way would change a recorded choice, so it is left.
+- **Source:** T16
+
+## T16: texts and commands held together open one Assignment out of arrival order
+
+- **Answer:** The texts open the Assignment and the commands run at the loop's first look. A crash between opening
+  it and taking a command leaves an empty Assignment, settled Interrupted, and the command not delivered.
+- **Why:** Keeping both in one order needs a second path through the restart for a case of milliseconds.
+- **Source:** T16

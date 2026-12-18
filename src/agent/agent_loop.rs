@@ -370,7 +370,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
                 "a delegated child session cannot own a subagent coordinator".into(),
             ));
         }
-        SessionKind::Delegated(_) => LoopRole::Child(ChildRun::default()),
+        SessionKind::Delegated(_) => LoopRole::Child(ChildRun::new(handoff.as_ref())),
     };
     let choice = ActiveChoice::new(
         provider,
@@ -481,7 +481,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
     state: &mut LoopState<P>,
     command_rx: &mut mpsc::UnboundedReceiver<Command>,
 ) -> Result<(), AgentError> {
-    prepare_activated_session(&state.env, live, &mut state.work).await?;
+    prepare_activated_session(role, &state.env, live, &mut state.work).await?;
 
     let mut last_review_session: Option<Session> = None;
     let mut rule_watch = RuleWatch::new(state.env.rules.reader());

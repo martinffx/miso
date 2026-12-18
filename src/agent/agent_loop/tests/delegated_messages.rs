@@ -44,7 +44,38 @@ pub(super) struct Child {
     calls: Arc<AtomicUsize>,
     /// The user text of each prompt it was sent, one list per call.
     prompts: Arc<Mutex<Vec<Vec<String>>>>,
+    /// What each call was sent besides the user text.
+    seen: Arc<Mutex<Vec<Seen>>>,
     open: watch::Receiver<bool>,
+}
+
+/// What one call of a Subagent's model was sent: its turns as `user: text`, `call: shell` and
+/// `output: text` lines, the tools it was offered and its system context.
+pub(super) struct Seen {
+    pub(super) outline: Vec<String>,
+    pub(super) tools: Vec<String>,
+    pub(super) system: String,
+}
+
+fn outline(turns: &[crate::agent::projection::PromptTurn]) -> Vec<String> {
+    use crate::agent::projection::PromptTurn;
+    turns
+        .iter()
+        .map(|turn| match turn {
+            PromptTurn::User { content } => format!("user: {content}"),
+            PromptTurn::Assistant { content } => format!("assistant: {content}"),
+            PromptTurn::ToolCall { name, .. } => format!("call: {name}"),
+            PromptTurn::ToolOutput { output, .. } => {
+                // A shell result reads `exit code: N`, then `stdout:` and what the command
+                // printed; show just that.
+                let printed = output
+                    .split_once("stdout:\n")
+                    .map_or(output.as_str(), |(_, printed)| printed);
+                format!("output: {}", printed.trim())
+            }
+            PromptTurn::Reasoning { .. } => "reasoning".to_string(),
+        })
+        .collect()
 }
 
 impl Provider for Child {
@@ -55,6 +86,11 @@ impl Provider for Child {
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.seen.lock().unwrap().push(Seen {
+            outline: outline(prompt.turns()),
+            tools: prompt.tool_names(),
+            system: format!("{:?}", prompt.system_context()),
+        });
         self.prompts.lock().unwrap().push(
             prompt
                 .turns()
@@ -98,6 +134,9 @@ pub(super) struct Setup {
     pub(super) agents: Vec<&'static str>,
     /// Skills the root knows, by name.
     pub(super) skills: Vec<&'static str>,
+    /// Whether the root has the workspace tools (the shell among them), as a real root does, so
+    /// the Subagents a restart makes can run the user's commands.
+    pub(super) workspace_tools: bool,
 }
 
 impl Default for Setup {
@@ -111,6 +150,7 @@ impl Default for Setup {
             limit: 4,
             agents: Vec::new(),
             skills: Vec::new(),
+            workspace_tools: false,
         }
     }
 }
@@ -126,6 +166,7 @@ pub(super) struct Rig {
     handle: Arc<Mutex<Option<SubagentHandle>>>,
     pub(super) child_calls: Arc<AtomicUsize>,
     pub(super) child_prompts: Arc<Mutex<Vec<Vec<String>>>>,
+    pub(super) child_seen: Arc<Mutex<Vec<Seen>>>,
     open: watch::Sender<bool>,
     pub(super) ended: Arc<Notify>,
     release: Arc<Notify>,
@@ -171,6 +212,22 @@ impl Stopped {
             LiveSession::start_mode(self.store.clone(), StartupSessionMode::Resume(self.root))
                 .unwrap();
         Rig::boot(self.dir, self.store, runtime, setup)
+    }
+}
+
+/// A launch context whose tools are the real workspace tools, run by `/bin/sh` in `workspace`,
+/// for a Subagent that runs in Mode `mode`.
+pub(super) fn shell_context(workspace: &std::path::Path, mode: &str) -> LaunchContext {
+    LaunchContext {
+        mode: PromptModeRegistry::built_in().get(mode).unwrap().clone(),
+        tools: crate::agent::tools::workspace_tools(
+            workspace.to_path_buf(),
+            std::path::PathBuf::from("/bin/sh"),
+            &ToolLimits::default(),
+            Arc::default(),
+        )
+        .unwrap(),
+        ..context()
     }
 }
 
@@ -257,10 +314,12 @@ impl Rig {
         ));
         let child_calls = Arc::new(AtomicUsize::new(0));
         let child_prompts = Arc::new(Mutex::new(Vec::new()));
+        let child_seen = Arc::new(Mutex::new(Vec::new()));
         let (open, gate) = watch::channel(setup.child_answers);
         let child = Arc::new(Child {
             calls: child_calls.clone(),
             prompts: child_prompts.clone(),
+            seen: child_seen.clone(),
             open: gate,
         });
         let (ended, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
@@ -315,7 +374,20 @@ impl Rig {
             })
         };
         let children = RootSubagents::new(root, factory);
-        let mut registry = ToolRegistry::default();
+        let mut registry = if setup.workspace_tools {
+            crate::agent::tools::runtime_tools(
+                dir.path().to_path_buf(),
+                std::path::PathBuf::from("/bin/sh"),
+                crate::project::ClientEnv::capture(),
+                &ToolLimits::default(),
+                Arc::default(),
+                &[],
+                crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+            )
+            .unwrap()
+        } else {
+            ToolRegistry::default()
+        };
         registry
             .register_all(delegation_tools(&catalog, children.binding()))
             .unwrap();
@@ -363,6 +435,7 @@ impl Rig {
             handle,
             child_calls,
             child_prompts,
+            child_seen,
             open,
             ended,
             release,
@@ -373,7 +446,7 @@ impl Rig {
         }
     }
 
-    fn handle(&self) -> SubagentHandle {
+    pub(super) fn handle(&self) -> SubagentHandle {
         self.handle
             .lock()
             .unwrap()
@@ -407,6 +480,26 @@ impl Rig {
     /// Lets the Subagents' model answer.
     pub(super) fn open(&self) {
         self.open.send_replace(true);
+    }
+
+    /// Makes the Subagents' model say nothing again.
+    pub(super) fn close(&self) {
+        self.open.send_replace(false);
+    }
+
+    /// Delivers `command` to Subagent `child` as the user's `!cmd`, under Request ID `id`.
+    pub(super) async fn command(
+        &self,
+        child: Uuid,
+        id: Uuid,
+        command: &str,
+    ) -> crate::agent::subagents::Delivery {
+        let message = crate::agent::protocol::Message {
+            id,
+            text: command.into(),
+            from: crate::agent::protocol::Sender::UserShellCall,
+        };
+        self.handle().deliver(child, message).await
     }
 
     pub(super) fn release(&self) {

@@ -81,6 +81,9 @@ pub(crate) struct ChildHandoff {
     pub(crate) replies: SharedReplies,
     /// Where a loop that stops reading puts the messages still queued for it.
     pub(crate) handed_back: HandedBack,
+    /// The user's commands the restart opened or joined: the loop runs them before it reads
+    /// anything.
+    pub(crate) start: Vec<Message>,
 }
 
 /// Locks a mutex, tolerating a poisoned one: a child's reply index is only ever inserted into or

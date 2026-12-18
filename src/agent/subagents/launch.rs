@@ -8,7 +8,7 @@ use crate::agent::agent_loop::{accept_message, queue_message};
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::LiveSession;
 use crate::agent::live_session::attach::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
-use crate::agent::protocol::{AgentError, Command, Message, ReplySender};
+use crate::agent::protocol::{AgentError, Command, Message, ReplySender, Sender};
 use crate::agent::replica::Replica;
 use crate::agent::types::Session;
 use crate::agent::types::event::Rejection;
@@ -123,7 +123,7 @@ where
         messages,
         mut settings,
         mut commands,
-        handoff,
+        mut handoff,
     } = restart;
     let unchanged = |messages: HeldMessages, settled, reason| {
         messages.settle(Err(reason));
@@ -182,19 +182,29 @@ where
         }
     };
     let catalog = Some(&*wiring.config.catalog);
-    let queued: Vec<&Message> = messages.messages().collect();
-    let Some((first, later)) = queued.split_first() else {
+    // The user's commands are not queued as input: the loop runs them before it reads anything.
+    // Texts and commands held together are not kept in arrival order: the texts open the
+    // Assignment, and the commands run at the loop's first look.
+    let (commands_held, texts): (Vec<&Message>, Vec<&Message>) = messages
+        .messages()
+        .partition(|message| matches!(message.from, Sender::UserShellCall));
+    if commands_held.is_empty() && texts.is_empty() {
         live.close().await;
         return unchanged(
             messages,
             settled,
             Rejection::DeliveryFailed("there is no message to start on".into()),
         );
+    }
+    let (first, later) = match texts.split_first() {
+        Some((first, later)) => (Some(*first), later),
+        None => (None, &texts[..]),
     };
     if let Err(error) = open_assignment(&mut live, first, catalog) {
         live.close().await;
         return unchanged(messages, settled, Rejection::DeliveryFailed(error));
     }
+    handoff.start = commands_held.into_iter().cloned().collect();
     let feed = wiring.register(&live);
     // Each further message is a request of its own, so a crash between two leaves the first
     // delivered and the second not.
@@ -215,12 +225,18 @@ where
 
 /// Opens the next Assignment and takes its first message in the same commit, so the log never
 /// holds an Assignment without the message that opened it. A message the Subagent has already
-/// taken opens nothing.
+/// taken opens nothing. With no `first` (a restart for commands alone) the Assignment opens
+/// alone: the command is taken, under its own Request ID, when the loop runs it.
 fn open_assignment(
     live: &mut LiveSession,
-    first: &Message,
+    first: Option<&Message>,
     catalog: Option<&AgentCatalog>,
 ) -> Result<(), String> {
+    let Some(first) = first else {
+        return live
+            .change(|draft| draft.apply_decider(|s| s.open_assignment()))
+            .map_err(|e| e.to_string());
+    };
     if !live.begin_request(first.id, ReplySender::channel().0) {
         return Err("the Subagent already took that message".into());
     }
