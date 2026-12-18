@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 
 use agent_client_protocol::v1::schema::{
     ClientCapabilities, ElicitationAction, ElicitationCapabilities, ElicitationMode,
-    ElicitationPropertySchema, ElicitationScope, SessionUpdate,
+    ElicitationPropertySchema, ElicitationScope, SessionUpdate, StopReason,
 };
 use serde_json::json;
+use uuid::Uuid;
 
 use super::approvals::{await_response, gate, shell_approval};
 use super::harness::{Daemon, Editor, Seen, Stored, submitted};
@@ -453,6 +454,46 @@ async fn a_withdrawn_form_that_comes_back_cancelled_does_not_decline_the_questio
     form.withdrawn().await;
     form.answer(ElicitationAction::Cancel);
     open.nothing_decided().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_clients_stop_that_withdraws_our_prompts_question_answers_cancelled() {
+    let mut open = Open::with_forms().await;
+    let (prompted, request) = open.prompt("ask me");
+    open.accept(request);
+    open.type_in(Some(request), "ask me");
+    open.take_up();
+    open.asks(ONE);
+    let (_, form) = open.editor.form().await;
+
+    // A Cancel by a TUI interrupts the question and the turn in one commit.
+    open.interrupt(Some(Uuid::new_v4()));
+    form.withdrawn().await;
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_clients_stop_that_withdraws_a_question_leaves_a_queued_prompt_running() {
+    let mut open = Open::with_forms().await;
+    let (first, one) = open.prompt("ask me");
+    open.accept(one);
+    open.type_in(Some(one), "ask me");
+    open.take_up();
+    open.asks(ONE);
+    let (_, form) = open.editor.form().await;
+    let (second, two) = open.prompt("and then lint");
+    open.accept(two);
+    open.type_in(Some(two), "and then lint");
+
+    open.interrupt(Some(Uuid::new_v4()));
+    form.withdrawn().await;
+    assert_eq!(first.answer().await.unwrap(), StopReason::Cancelled);
+
+    open.take_up();
+    open.say("linting");
+    open.finish();
+    assert_eq!(second.answer().await.unwrap(), StopReason::EndTurn);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

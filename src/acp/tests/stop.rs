@@ -454,6 +454,12 @@ async fn a_tuis_restored_text_is_not_acknowledged() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restoration_that_mixes_our_text_with_a_tuis_is_not_acknowledged() {
     let mut open = Open::new().await;
+    // The root has a turn, so only the mix withholds the acknowledgement.
+    open.type_in(None, "earlier");
+    open.take_up();
+    open.say("synced");
+    open.heard("synced").await;
+    open.finish();
     let (prompted, request) = open.prompt("mine");
     open.accept(request);
     let theirs = open.script.commit(None, |draft| {

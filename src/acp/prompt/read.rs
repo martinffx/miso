@@ -47,8 +47,9 @@ pub(super) fn taken_up(status: UserTurnStatus) -> bool {
 }
 
 /// Whether a call that waited for the user in `before` (an approval, or the questions) is settled
-/// in `after` by anything but being cancelled: it was decided or answered. That is steering, which
-/// ends the turn at a tool boundary, and not a Cancel, which cancels what waits.
+/// in `after` by a decision or an answer (Completed, Denied or Failed). That is steering, which
+/// ends the turn at a tool boundary. A Cancel, by any Client, withdraws what waits instead, as
+/// Cancelled or Interrupted.
 pub(super) fn decided_between(before: &Session, after: &Session) -> bool {
     let waiting = before
         .gated_calls()
@@ -56,9 +57,13 @@ pub(super) fn decided_between(before: &Session, after: &Session) -> bool {
         .map(ToolItem::id)
         .chain(before.asked_questions().into_iter().map(|(id, _)| id));
     waiting.into_iter().any(|id| {
-        after
-            .tool_item_status(id)
-            .is_some_and(|status| !status.is_open() && status != ToolItemStatus::Cancelled)
+        after.tool_item_status(id).is_some_and(|status| {
+            !status.is_open()
+                && !matches!(
+                    status,
+                    ToolItemStatus::Cancelled | ToolItemStatus::Interrupted
+                )
+        })
     })
 }
 
