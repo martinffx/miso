@@ -193,7 +193,6 @@ mod tests {
         let mut view = InspectorView::default();
         view.apply_props(InspectorProps {
             child: Some(child.clone()),
-            outcome: None,
             width: 60,
             tick: 0,
             theme: UiTheme::default(),

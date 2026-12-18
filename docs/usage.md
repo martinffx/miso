@@ -849,9 +849,10 @@ offered the `subagent` tool. The tool has no action that runs a shell command;
 only you can run one in a child, with `!cmd` in its view (below).
 
 To message a child yourself, view it and type in its Composer. Your text goes to
-it as you wrote it, with `@file` references and skills working there, and main's
-transcript shows a `subagent` call marked as yours. A `!cmd` there runs in the
-child without approval, in any Mode. It joins the child's open assignment or
+it as you wrote it, with `@file` references and skills working there when the
+child's agent definition allows `read` (for files) or `skill` (for skills), and
+main's transcript shows a `subagent` call marked as yours. A `!cmd` there runs in
+the child without approval, in any Mode. It joins the child's open assignment or
 opens one, the child answers its output, and main's transcript shows the
 command, not its output. Stopping the child kills the command and keeps its
 partial output. Built-in commands such as `/clear` or `/model` typed in a

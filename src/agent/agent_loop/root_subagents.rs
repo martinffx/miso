@@ -409,7 +409,7 @@ pub(super) enum Routed {
 /// effect; a retried request is answered from the index of whichever Session owns it. A user's
 /// text addressed to a child is read here, once, and delivered by `delegated_messages`.
 pub(super) async fn route_command(
-    subagents: Option<&mut RootSubagents>,
+    mut subagents: Option<&mut RootSubagents>,
     skills: &crate::skills::SkillCatalog,
     command: Command,
     live: &mut LiveSession,
@@ -441,7 +441,6 @@ pub(super) async fn route_command(
         }
         return Some(Routed::Action(action));
     }
-    let mut subagents = subagents;
     if let (Some(input), Some(children)) = (UserInput::of(&action), subagents.as_deref_mut()) {
         if live.begin_request(request_id, reply) {
             let handle = children.owner.handle();
@@ -514,13 +513,13 @@ fn not_waiting(is_decision: bool, is_cancel: bool) -> Rejection {
 /// an unsettled one gets the same refusal `route_command` gives a stopped child, and that refusal is
 /// written to the shared index so a same-id retry replays it.
 pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Option<&ChildHandoff>) {
-    let (request_id, session_id, reply, action) = match command {
+    let (request_id, reply, action) = match command {
         Command::Request {
             request_id,
-            session_id,
             reply,
             action,
-        } => (request_id, session_id, reply, action),
+            ..
+        } => (request_id, reply, action),
         // Not accepted, so not refused either: the coordinator holds it for the next Assignment.
         Command::Deliver(message) => {
             if let Some(handoff) = handoff {
@@ -543,11 +542,7 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
                 .get(&request_id)
                 .cloned()
         })
-        .or_else(|| {
-            (session_id == live.session().id())
-                .then(|| live.settled_reply(request_id))
-                .flatten()
-        });
+        .or_else(|| live.settled_reply(request_id));
     if let Some(settled) = settled {
         reply.send(settled);
         return;
@@ -594,10 +589,8 @@ fn announce_child(draft: &mut SessionDraft, child: &Session) {
     let listed = draft
         .session()
         .live()
-        .children()
-        .iter()
-        .find(|(id, _)| *id == child.id())
-        .map(|(_, held)| held.delegation().map_or(0, |held| held.assignment_number()));
+        .child(child.id())
+        .map(|held| held.delegation().map_or(0, |held| held.assignment_number()));
     if listed.is_none_or(|held| held < delegation.assignment_number()) {
         draft.emit(LiveChange::ChildStarted {
             session_id: child.id(),
@@ -621,9 +614,8 @@ fn would_settle_listed(live: &LiveSession, child: &Session) -> bool {
         && live
             .session()
             .live()
-            .children()
-            .iter()
-            .any(|(id, listed)| *id == child.id() && !settled(listed))
+            .child(child.id())
+            .is_some_and(|listed| !settled(listed))
 }
 
 /// Applies a child event to the root's Live Session; true when it brought in a result main should
@@ -709,15 +701,14 @@ pub(super) fn forward_child_event(
                         // A child the root never listed has no delegation to announce, and one
                         // whose listed copy already settled keeps that outcome: followers see no
                         // end for either.
-                        let ends = draft
-                            .session()
-                            .live()
-                            .children()
-                            .iter()
-                            .any(|(id, listed)| {
-                                *id == child_session_id
-                                    && listed.delegation().is_none_or(|run| !run.is_settled())
-                            });
+                        let ends =
+                            draft
+                                .session()
+                                .live()
+                                .child(child_session_id)
+                                .is_some_and(|listed| {
+                                    listed.delegation().is_none_or(|run| !run.is_settled())
+                                });
                         draft.live_mut().fail_child(child_session_id, error);
                         if ends {
                             draft.emit(LiveChange::ChildEnded {

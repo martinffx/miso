@@ -126,13 +126,12 @@ fn a_note_before_an_open_turn_stays_so_the_prompt_prefix_does_not_move() {
 
 #[test]
 fn a_stop_is_a_note_too_and_a_not_delivered_one_says_why() {
-    let mut turn = DelegatedMessageTurn::for_test(
+    let turn = DelegatedMessageTurn::for_test(
         MessageContent::Stop,
         DelegatedMessageStatus::NotDelivered {
             reason: "it had finished".into(),
         },
     );
-    turn = turn.clone();
     let session = Session::with_turns_for_test(vec![Turn::DelegatedMessage(turn)]);
 
     let prompt = notes(&session);

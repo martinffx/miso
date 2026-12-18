@@ -13,9 +13,9 @@ struct RegisteredTool {
 #[derive(Default, Clone)]
 pub struct ToolRegistry {
     entries: Vec<Arc<RegisteredTool>>,
-    /// Where `lookup_for_user` searches when this is a Subagent's registry: the parent's whole
-    /// set, because what the user types is not limited to the tools the model is offered. The
-    /// model's own lookup never reads it.
+    /// Where `lookup_for_user` searches when this is a Subagent's registry: the parent's tools
+    /// for every Session (none root-only), because what the user types is not limited to the
+    /// tools the model is offered. The model's own lookup never reads it.
     user: Option<Arc<ToolRegistry>>,
 }
 
@@ -91,7 +91,19 @@ impl ToolRegistry {
                 })
                 .cloned()
                 .collect(),
-            user: Some(self.user.clone().unwrap_or_else(|| Arc::new(self.clone()))),
+            user: Some(self.user.clone().unwrap_or_else(|| {
+                Arc::new(Self {
+                    entries: self
+                        .entries
+                        .iter()
+                        .filter(|entry| {
+                            entry.implementation.definition().scope == ToolScope::AllSessions
+                        })
+                        .cloned()
+                        .collect(),
+                    user: None,
+                })
+            })),
         }
     }
 
@@ -367,6 +379,12 @@ mod tests {
                 .map(|d| d.name.as_str())
                 .collect::<Vec<_>>(),
             ["write"]
+        );
+        assert!(
+            parent
+                .for_child("code", None)
+                .lookup_for_user("totally_unreserved_name", &json!({}))
+                .is_err()
         );
     }
 

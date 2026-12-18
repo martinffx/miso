@@ -10,7 +10,7 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | `AgentStore` (pinned root, named actions that send each `Command`, Agent-gone error; slices: `prompts.rs`, `children.rs`, `submission.rs`) | `src/ui/store/agent.rs`, `src/ui/store/agent/` |
 | `UiStore` (reducer: `UiState`, `UiAction`, selectors) | `src/ui/store/ui.rs` (picker slice: `ui/picker.rs`) |
 | `Shared<S>` handle | `src/ui/store.rs` |
-| `Screen { base, prompt, keys }` | `src/ui/store/screen.rs` |
+| `Screen { base, prompt, keys, agent_list, modal_picker }` | `src/ui/store/screen.rs` |
 | Derived turn summary (`shown_turn`, `TurnState`) | `src/ui/store/turn.rs` |
 | Frame steps (free functions gated on their slice; `steps::apply`) | `src/ui/realm/steps.rs`, `steps/` |
 | Props and row-building over the Session, and the pure helpers they use (`projection/`, `text.rs`, `footer.rs`, `agent_header.rs`, `thinking_indicator.rs`); `views` imports nothing from `realm` | `src/ui/views/` (`checklist.rs` has the `Memo` example) |
@@ -23,7 +23,7 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | Prompt queue and ownership types (`PromptQueue`, `PromptHead`, `Owner`, `WaitingKind`; held by the Agent Store's prompts slice) | `src/ui/store/agent/prompt_queue.rs`; the interrupt a prompt takes is `prompt_interrupt` in `src/ui/realm/interrupt.rs` |
 | Child sessions and the inspector's state | the children are the Agent Store's (`src/ui/store/agent/children.rs`); the inspected child is a UI Store fact; `src/ui/realm/agents.rs` holds the pure picker rows, Agent Row order and inspector props |
 | Theme | `src/ui/theme.rs`; the active theme is a UI Store fact (`ActiveTheme`) that components read in their draw and the Composer selects it too |
-| Composer Store: the draft, the cursor, Composer History and the argument hint; every writer of the draft goes through it | `src/ui/store/composer.rs` (`history.rs`) |
+| Composer Store: each agent's draft (text, cursor, kind and argument hint) and Composer History, which is main's alone; every writer of a draft goes through it | `src/ui/store/composer.rs` (`history.rs`) |
 | TextEditor: the plain editing core the Composer and the prompt notes share | `src/ui/realm/components/text_editor.rs` |
 
 ## The Runtime holds no UI state

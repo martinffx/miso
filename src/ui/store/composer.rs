@@ -120,6 +120,14 @@ impl ComposerStore {
         self.viewed
     }
 
+    /// Every unsent draft's text, the shown one and the parked ones, skipping empty ones.
+    pub(crate) fn unsent(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.shown)
+            .chain(self.parked.values())
+            .map(|draft| &*draft.text)
+            .filter(|text| !text.is_empty())
+    }
+
     /// Shows the draft of `agent`, parking the one shown. A blank draft is not kept, so only
     /// drafts with something written stay.
     pub(crate) fn view(&mut self, agent: Option<Uuid>) {

@@ -168,9 +168,9 @@ where
         _ = commands.recv() => None,
         result = (wiring.resolve)(settings.call_settings.model.provider().to_string()) => Some(result),
     };
-    let abandoned = messages.drop_abandoned();
+    messages.drop_abandoned();
     let provider = match provider {
-        Some(Ok(provider)) if !abandoned => provider,
+        Some(Ok(provider)) => provider,
         other => {
             let reason = match other {
                 Some(Err(error)) => Rejection::DeliveryFailed(error.to_string()),

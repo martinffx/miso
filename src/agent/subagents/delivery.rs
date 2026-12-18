@@ -202,11 +202,9 @@ impl HeldMessages {
         self.held.iter().map(|held| &held.message)
     }
 
-    /// Drops the messages whose caller has stopped waiting, as `confirm` does, and says whether
-    /// none is left to open an Assignment on.
-    pub(super) fn drop_abandoned(&mut self) -> bool {
+    /// Drops the messages whose caller has stopped waiting, as `confirm` does.
+    pub(super) fn drop_abandoned(&mut self) {
         self.held.retain(|held| !held.is_abandoned());
-        self.held.is_empty()
     }
 
     pub(super) fn settle(mut self, outcome: Settlement) {
@@ -473,9 +471,10 @@ impl Deliveries {
         // review-decision: a message held while this restart opens waits until the Assignment it
         // opens has ended, and the user's reply (the UI's one Composer lock) waits with it: handing
         // it to the loop once it serves needs a new path from the restart task to the coordinator,
-        // for a window of one log reopen and provider resolve that the user cannot reach alone.
-        // Reconsider if main is seen sending one idle Subagent two messages in one response, or a
-        // restart's reopen or provider resolve becomes slow.
+        // for a window of one log reopen and provider resolve that one Client cannot reach alone.
+        // Reconsider if main is seen sending one idle Subagent two messages in one response, the
+        // user is seen sending from two attached Clients at once, or a restart's reopen or
+        // provider resolve becomes slow.
         let servicing = Arc::new(AtomicBool::new(false));
         states.insert(
             id,

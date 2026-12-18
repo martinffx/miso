@@ -10,6 +10,10 @@ fn rendered(session: &Session) -> RenderedSession {
 
 /// A Session of a finished turn, a message to a Subagent that is still sending, and a later turn.
 fn session_with_sending_message() -> (Session, Uuid) {
+    session_with_sending_text("use the other file")
+}
+
+fn session_with_sending_text(text: &str) -> (Session, Uuid) {
     let mut session = Session::default();
     session
         .turns_mut_for_test()
@@ -30,11 +34,7 @@ fn session_with_sending_message() -> (Session, Uuid) {
     );
     let id = Uuid::new_v4();
     apply_certain_decider(&mut session, |s| {
-        s.record_delegated_message(
-            id,
-            &child,
-            MessageContent::Text("use the other file".into()),
-        )
+        s.record_delegated_message(id, &child, MessageContent::Text(text.into()))
     });
     session
         .turns_mut_for_test()
@@ -115,6 +115,26 @@ fn a_refused_message_commits_with_its_reason() {
     assert!(texts.iter().any(|line| line.contains("not delivered")));
     assert!(texts.iter().any(|line| line.contains("no such Subagent")));
     assert_eq!(rendered.stable_line_count, rendered.len());
+}
+
+#[test]
+fn a_long_message_not_delivered_still_shows_its_reason() {
+    let (mut session, id) = session_with_sending_text("l1\nl2\nl3\nl4\nl5\nl6");
+    apply_certain_decider(&mut session, |s| {
+        s.settle_delegated_message(
+            id,
+            DelegatedMessageStatus::NotDelivered {
+                reason: "no such Subagent".into(),
+            },
+        )
+    });
+
+    let texts = line_texts(&rendered(&session).to_vec());
+
+    assert!(
+        texts.iter().any(|line| line.contains("no such Subagent")),
+        "{texts:?}"
+    );
 }
 
 #[test]

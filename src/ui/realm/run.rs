@@ -256,10 +256,8 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// The Agent is gone: quit if nothing is left to send, else show the channel-closed error.
     /// Idempotent, so a later frame that sees the Agent still gone does nothing. What is left to
-    /// send is main's draft, whichever agent is viewed: it is shown for the step, and the
-    /// keyboard's re-derivation that follows shows the Viewed Agent's again.
+    /// send is every agent's draft, the Viewed Agent's and each parked one.
     fn on_agent_closed(&mut self) {
-        self.composer_store.borrow_mut().view(None);
         steps::agent_closed(
             &self.agent,
             &self.ui,

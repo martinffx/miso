@@ -219,6 +219,9 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Why:** The design runs `!cmd` in any Mode, as in main, where a command the user types is not the model's tool
   call. Widening `@file` the same way would change a recorded choice, so it is left.
 - **Source:** T16
+- **Update:** The second list leaves out the Delegating Session's root-only tools (`subagent`, `question`). A User
+  Shell Call needs only `shell`, and a Subagent's registry no longer holds main's `subagent` tool, which formed a
+  reference cycle through the Spawn Binding.
 
 ## T16: texts and commands held together open one Assignment out of arrival order
 
@@ -226,6 +229,9 @@ Decisions spec-loop took in the human's place. Review each in the PR.
   it and taking a command leaves an empty Assignment, settled Interrupted, and the command not delivered.
 - **Why:** Keeping both in one order needs a second path through the restart for a case of milliseconds.
 - **Source:** T16
+- **Update:** The restart answers each command `started` before its loop takes it. A crash in that window can also
+  leave the command recorded delivered in main's transcript though it never ran, because reopening checks only
+  messages still sending. One main had not yet settled is not delivered on reopening.
 
 
 ## `delivery.rs`: a message that reaches an idle Subagent while its restart opens waits for the whole next Assignment
@@ -236,8 +242,9 @@ Decisions spec-loop took in the human's place. Review each in the PR.
   pins. Until then the user's reply waits, so the UI's one awaiting submission locks the Composer in every view; Ctrl-C
   in that Subagent's view, or an interrupt in main, ends the wait. A held `message` call keeps main's turn waiting the
   same way.
-- **Why:** The window is one log reopen and provider resolve. The user cannot reach it alone: their message that starts
-  a restart keeps the Composer locked until the Assignment opens. It needs main's call and the user's Enter inside that
+- **Why:** The window is one log reopen and provider resolve. From one Client the user cannot reach it alone: their message
+  that starts a restart keeps that Client's Composer locked until the Assignment opens. A second attached Client
+  (ADR-0015) has its own lock. It needs main's call and the user's Enter inside that
   window, or main sending one Subagent two messages in one response. Taking the message into the opening Assignment
   needs a new hand-over from the restart task to the coordinator, or held state shared with it, and rewrites two tests
   and the order the earlier `delivery.rs` decision set. A Composer lock per agent rewrites the UI's single awaiting
@@ -251,3 +258,56 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Why:** `src/agent/CONTEXT.md` lists "send" as an _Avoid_ word for Message Delivery, which means steered, started,
   held or refused, not a Delegated Message's sending, delivered or not delivered; `<Thing>Status` is the house pattern.
 - **Source:** Finish review round 1 (PR 3)
+
+
+## `delegated_messages.rs`: a blank or over-limit `!cmd` for a Subagent is recorded before it is refused
+
+- **Answer:** Left. Such a command is recorded as sending and settles not delivered, with the coordinator's reason (blank or too large).
+- **Why:** Only Miso's UI sends `SubmitShell`, and its Composer refuses a blank or over-limit Shell Draft before sending. Main's own `!cmd` path does not check either. The record left behind is true.
+- **Source:** Finish follow-up pass (PR 3)
+
+## `child_run.rs`: `Message` can hold a command, and three places branch on `Sender::UserShellCall`
+
+- **Answer:** Left. `queue_message` refuses a command at run time; `take_message` and the restart route commands before it.
+- **Why:** Every caller routes commands first and all three sites are tested. Splitting the command out of `Message` changes the coordinator's held list and the restart for no change in behaviour. Reconsider if a fourth site branches on it.
+- **Source:** Finish follow-up pass (PR 3)
+
+## `components/inspector.rs`: the Agent List's key handler and the Composer's `ViewedAgent` live in the inspector component
+
+- **Answer:** Left.
+- **Why:** This is about where code lives, not what it does. `composer.rs` is at its 686-line cap, so `ViewedAgent` would need a new file, and `agent_list_key` and `step_view` would move with their tests. No behaviour changes.
+- **Source:** Finish follow-up pass (PR 3)
+
+## Tests: three coverage gaps the PR 3 review named
+
+- **Answer:** Left. No test is added for a message the coordinator holds when main drains (`drains.rs`); reopening a root whose Subagent log is unreadable while a message is sending (`lookup.rs`); or a Composer Picker, a Modal and the Which-key popup in a Subagent's view (`app.rs`).
+- **Why:** The coordinator's refusal is pinned by `a_drain_refuses_held_messages_without_waiting_for_a_confirmation` and `a_confirmation_during_a_drain_opens_no_assignment_and_refuses_the_held_message`, and main's side by `a_message_nobody_reports_is_refused_when_the_drain_ends`; in main's loop rig the refusal queues behind the held `Finished`, so a test there would pin the rig's ordering. `a_corrupt_subagent_log_does_not_fail_the_reopen_and_its_message_is_not_delivered` covers the unreadable log. No plan task asks for the Picker, Modal or Which-key frames; the lost Agent with a Subagent in view is now tested.
+- **Source:** Finish follow-up pass (PR 3)
+
+## `views/projection/item.rs`: main's transcript names a Delegated Message's target by Agent Definition only
+
+- **Answer:** Left. The card reads `message @explore`, without the Subagent's label.
+- **Why:** US-2 asks only for a `subagent` call marked as the user's. Main's model gets both the label and the definition in the note. Adding the label is a wording choice for the human. Reconsider if two Subagents of one definition are common.
+- **Source:** Finish follow-up pass (PR 3)
+
+## `root_subagents.rs`: `Sending::is_empty` exists only for a `debug_assert` in `refresh`
+
+- **Answer:** Left.
+- **Why:** The assert is the clear error at the one place the drain's guarantee matters: where `/clear` drops the old receiver. It costs nothing in release builds.
+- **Source:** Finish follow-up pass (PR 3)
+
+## `delivery.rs`: the restart's review-decision comment restates its decisions.md entry
+
+- **Answer:** Left. Only its premise is corrected (from one Client).
+- **Why:** By contract, a `review-decision:` comment keeps its concern, rationale and reconsider condition beside the code. The decisions.md entry is the record the PR reviews.
+- **Source:** Finish follow-up pass (PR 3)
+
+## `components/inspector/tests.rs`: two End tests pass with the test helper `follow()` emptied
+
+- **Answer:** Left. `end_before_the_first_draw_lands_at_the_bottom` and
+  `end_after_a_row_key_in_one_batch_reaches_the_next_rows_bottom` stay.
+- **Why:** The pass planned to delete them as covered by three other tests, but a check showed those three do not all
+  fail when following breaks (emptying `follow()` fails only `end_then_page_up_moves_a_page_even_in_one_wake`;
+  emptying `follow_viewed()` fails a different set). Deleting them on that evidence would weaken the suite. They still
+  pin that opening a view and a row key land at the bottom.
+- **Source:** Finish follow-up pass (PR 3)

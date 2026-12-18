@@ -156,6 +156,12 @@ impl LiveState {
         &self.children
     }
 
+    pub fn child(&self, id: Uuid) -> Option<&Session> {
+        self.children
+            .iter()
+            .find_map(|(child, session)| (*child == id).then_some(session))
+    }
+
     pub fn turn_output(&self) -> &TurnOutput {
         &self.turn_output
     }
