@@ -6,6 +6,7 @@ use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{agent_error, agent_gone, awaiting, waits_on_user};
 use crate::ui::store::turn::{CurrentRun, TurnSummary};
 use crate::ui::store::turn::{SessionTurnMemo, selected_turn};
+use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::ActivityProps;
 use crate::ui::views::text::SafeText;
@@ -141,8 +142,10 @@ fn bottom_row(area: Rect) -> Rect {
 impl Component for ActivityRow {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
         let text = self.current_text();
+        let theme = self.ui.borrow().select(theme);
+        let style = activity_props(&self.agent, &self.ui, &self.session_turn).style(&theme);
         // The top row stays blank so the text stands off the Checklist.
-        frame.render_widget(Paragraph::new(&*text), bottom_row(area));
+        frame.render_widget(Paragraph::new(&*text).style(style), bottom_row(area));
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
@@ -170,6 +173,7 @@ impl AppComponent<UiMsg, NoUserEvent> for ActivityRow {
 mod tests {
     use super::*;
     use crate::ui::store::agent::SubmissionSource;
+    use crate::ui::store::turn::TurnAction;
     use crate::ui::store::ui::UiAction;
 
     /// The row the Activity Row draws.
@@ -185,6 +189,34 @@ mod tests {
             .collect::<String>()
             .trim_end()
             .to_string()
+    }
+
+    #[test]
+    fn an_error_row_is_drawn_in_the_error_colour() {
+        let ui = Shared::new(UiStore::default());
+        let wire = crate::ui::store::agent::remote::fake::FakeConnection::default();
+        let agent = Shared::new(crate::ui::store::test_support::detached_over(&wire));
+        ui.borrow_mut().dispatch(UiAction::Turn(TurnAction::Notice(Some(
+            "boom".into(),
+        ))));
+        let mut row = ActivityRow::new(
+            agent,
+            ui,
+            Shared::new(SessionTurnMemo::default()),
+        );
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 1)).unwrap();
+        terminal
+            .draw(|frame| row.view(frame, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text = (0..20)
+            .map(|x| buffer[(x, 0)].symbol())
+            .collect::<String>();
+        let theme = crate::ui::theme::default_theme();
+        assert_eq!(text.trim_end(), "error: boom");
+        assert_eq!(buffer[(0, 0)].fg, theme.error_accent.fg.unwrap());
     }
 
     #[test]
