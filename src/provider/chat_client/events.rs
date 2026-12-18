@@ -112,12 +112,6 @@ pub(crate) struct ChatStreamDecoder {
     reasoning_field: Option<ReasoningField>,
 }
 
-impl Default for ChatStreamDecoder {
-    fn default() -> Self {
-        Self::new(None)
-    }
-}
-
 impl ChatStreamDecoder {
     /// A decoder that reads reasoning from `reasoning_field`, or from `reasoning` and
     /// `reasoning_content` when it is unset.

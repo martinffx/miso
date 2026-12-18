@@ -154,6 +154,7 @@ pub enum Endpoint {
     /// no effect until Miso sends an output-token limit.
     ChatCompletions {
         reasoning_field: Option<ReasoningField>,
+        // review-decision: token_limit_field is parsed and documented but has no request effect — the approved schema deliberately reserves it until Miso sends an output-token limit. Reconsider if output-token limits are implemented or the provider-config schema is revised.
         token_limit_field: Option<String>,
         stream_usage: bool,
     },
