@@ -216,7 +216,7 @@ first exits or crashes.
 
 Every root Session records its Model ID, and resuming
 restores it, so the next message goes to that provider. Other settings come from
-your current config; a Session saved before this change has no Model ID and uses your config.
+your current config; a Session saved before this change has no Model ID and uses your config. A Session whose profile was removed from the config resumes on the default model.
 If that provider has no credential (you logged out, or the variable is unset), or its login has
 expired and cannot be renewed, the Session still opens and shows the error with the fix. The same
 goes for a new Session. A message sent meanwhile fails and stays queued; it goes out with the next call, after you log in
@@ -895,6 +895,8 @@ Frontmatter keys are exactly `name`, `color`, `description`, `provider`, `model`
     A definition written before Model IDs with `model: openai/gpt-5.5` and no
     `provider` used to inherit an OpenRouter parent; add `provider: openrouter` to
     keep that.
+  - An agent definition `model: vendor/model` now pins the provider `vendor`. For an
+    OpenRouter model, write `openrouter/vendor/model` or set `provider: openrouter`.
   - The legacy `provider` key plus a bare `model` also pins that provider;
     overriding `provider` requires `model`.
   - `tools` is a YAML list of Miso tool names from the [Tools](#tools) table:
@@ -961,7 +963,7 @@ rejected, not truncated.
 
 ## Providers and models
 
-A model is named by its **Model ID**: the provider, a slash, then the model sent to that provider, such as `openai/gpt-6.2-sol` or `openrouter/moonshotai/kimi-k3`. Only the first segment names the provider. `model` in `miso.toml`, `MISO_MODEL` and an agent definition's `model` all take a Model ID. Any model ID the provider serves works in all three. `/model` and `/config` list a provider's models from the [models.dev](https://models.dev) cache, read once when the daemon starts: on a first run, before the cache is fetched, `/model` lists only the active model, and the full list appears after Miso restarts.
+A model is named by its **Model ID**: the provider, a slash, then the model sent to that provider, such as `openai/gpt-6.2-sol` or `openrouter/moonshotai/kimi-k3`. Only the first segment names the provider. `model` in `miso.toml`, `MISO_MODEL` and an agent definition's `model` all take a Model ID. Any model ID the provider serves works in all three. `/model` and `/config` list a provider's models from the [models.dev](https://models.dev) cache, read when each client starts: on a first run, before the cache is fetched, `/model` lists only the active model, and the full list appears after Miso restarts.
 
 | Provider | Set up with |
 | --- | --- |
@@ -989,13 +991,13 @@ yours does not include the one you picked, the error says so: pick another, such
 
 ### Configured providers
 
-Any provider that speaks the OpenAI Responses or Chat Completions API can be added as a `[providers.<name>]` table in `miso.toml`. The table name is the profile's name: non-empty, without `/`, and not `openai`, `openrouter`, `openai_oauth` or `openai_api_key`. Select one of its models with `/model`, set `model` to a Model ID, or name the profile with `provider` or `MISO_PROVIDER`.
+Any provider that speaks the OpenAI Responses or Chat Completions API can be added as a `[providers.<name>]` table in `miso.toml`. The table name is the profile's name: non-empty, without `/`, and not `openai`, `openrouter`, `openai_oauth` or `openai_api_key`. Select one of its models with `/model`, set `model` to a Model ID, or name the profile with `provider`. `MISO_PROVIDER` pairs with the file's `model`: to switch to a configured profile by environment, set `MISO_MODEL` (for example `MISO_MODEL=cf/<model>`).
 
 | Key | Meaning | Default |
 | --- | --- | --- |
 | `url` | Base address; Miso requests `{url}/responses` or `{url}/chat/completions`. Absolute `https`, no query, fragment, username or password; a trailing `/` is trimmed. | Required |
 | `endpoint` | `responses` or `chat_completions` | Required |
-| `credential` | Name of the environment variable holding the token (letters, digits and `_`, not starting with a digit); a value that is not such a name is rejected, never logged | Required |
+| `credential` | Name of the environment variable holding the token (letters, digits and `_`, not starting with a digit); a value that is not such a name is rejected, never logged; a name not ending in `_KEY`, `_TOKEN` or `_SECRET` stays visible to sandboxed shell calls | Required |
 | `credential_header` | Valid header name carrying the raw token instead of `Authorization: Bearer <token>`; `accept` and `content-type` are rejected because Miso sets those headers itself | Bearer |
 | `models_dev` | models.dev providers to map to, in order; the first with a model supplies its price and limits; names non-empty | The entry's own name |
 | `models` | Extra models beyond the mapping, listed after it; names non-empty | None |
@@ -1007,7 +1009,7 @@ Any provider that speaks the OpenAI Responses or Chat Completions API can be add
 
 A faulty name, `url`, `endpoint`, `credential`, header, model list, body field or switch fails config load with an error naming its key. The switches `reasoning_field`, `token_limit_field` and `stream_usage` are rejected on a `responses` entry. A profile reads its token from its environment variable: when unset, `/provider` shows the profile unavailable with a hint naming it, and a call started with it unset fails naming it. The token never appears in logs. Clients for configured profiles do not follow redirects.
 
-A profile named without a model (`provider = "cf"` or `MISO_PROVIDER=cf`) uses a built-in profile's own default model, or a configured profile's first model alphabetically from its mapping then extra models; with an empty list it uses the config's default model. The built-in defaults are `openai/gpt-6.2-sol` and `openrouter/deepseek/deepseek-v4.1-flash-1017`. A models.dev provider or model the cache lacks logs a warning; the model works without price or limits. A new or edited `[providers.<name>]` entry or URL override takes effect only after Miso restarts: exit Miso and start it again.
+A profile named without a model (`provider = "cf"`) uses a built-in profile's own default model, or a configured profile's first model alphabetically from its mapping then extra models; with an empty list it uses the config's default model. The built-in defaults are `openai/gpt-6.2-sol` and `openrouter/deepseek/deepseek-v4.1-flash-1017`. A models.dev provider or model the cache lacks logs a warning; the model works without price or limits. A new or edited `[providers.<name>]` entry or URL override takes effect only after Miso restarts: exit Miso and start it again.
 
 ### Built-in URL overrides
 
@@ -1019,7 +1021,7 @@ Example entries for Cloudflare AI Gateway, Modal, Fireworks, Together, Groq, Dee
 
 Changing the model within the current provider works at any time. Changing provider only works while the assistant is idle (otherwise: "finish or stop the current turn first"). If the new provider's credential cannot be resolved the switch fails and nothing changes. A Session opened without a credential for its provider leaves it the same way: pick a provider (or, after logging in, a model of the same provider) with `/provider` or `/model`. Running child agents keep the provider they launched with. Reasoning from one provider is not replayed to another; switching back restores the earlier provider's reasoning.
 
-Reasoning effort has no picker: set `reasoning_effort` or `MISO_REASONING_EFFORT`.
+Reasoning effort has no picker: set `reasoning_effort` or `MISO_REASONING_EFFORT`. It is not sent on Chat Completions.
 
 ### Claude plans
 

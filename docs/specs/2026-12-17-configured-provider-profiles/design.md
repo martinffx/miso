@@ -428,7 +428,7 @@ Rules applied when config loads:
   `[openai] url applies only to the API key credential; remove the override or log out of
   OpenAI OAuth`. The OAuth backend is never redirected.
 - One warning is logged at startup for each override. It names the profile and the URL, and
-  says that requests and the credential go there.
+  says that model calls and the credential go there.
 
 ### Chat Completions stream
 
@@ -508,5 +508,5 @@ The work lands as a series of stacked commits.
    path, and a reasoning item is saved.
 4. No release tag exists today (checked 2026-12-17), so `MIN_SUPPORTED` stays `0.1.0`. Re-check
    the tags at merge.
-5. Answered. The work lands on `feat/provider-cf-ai-gateway`, one commit per task, in PR #101,
-   which is retitled. The Cloudflare epic and its superseded issues are closed.
+5. Superseded. The work is delivered as stacked draft PRs, one per phase; see the first entry in
+   `decisions.md`. (It first said: one commit per task on `feat/provider-cf-ai-gateway`, in PR #101.)

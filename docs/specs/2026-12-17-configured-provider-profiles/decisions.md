@@ -275,3 +275,26 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
 - **Why:** Each fix is small and stays inside the approved design. Each item left would cost more
   than the risk it removes, or would change the design.
 - **Source:** Finish follow-up pass
+
+## Review response (`rs`) on the whole branch
+
+- **Answer:** Fixed in two commits on the top branch. Blocking: `ProviderDefinition::models()` is
+  deleted (tests assert through `model_names`), and `ModelCatalog::publish` is `pub(crate)` again
+  with the binary-crate test that needed it deleted. Behaviour: a saved model is kept only when its
+  profile is in the daemon's Provider Table, and a config save checks a decision model against that
+  table; `credential` must be an environment variable name and an error never echoes the value; the
+  client no longer re-checks the stored model the daemon resolved; the `[cloudflare]` migration
+  error is removed. Small items: a failed Decisions call is labelled "Decisions"; the provider
+  pool, the subagent resolver and `provider_statuses` take a parsed `ProviderId` and
+  `FromStr for ProviderId` is deleted; `store_api_key` is inlined; `load_auth_store_for` takes a
+  definition and the pool shares one auth-store helper; Chat `build_request` takes `stream_usage`;
+  `for_api_key_at` is test-only again; the URL override warning says "model calls and the
+  credential"; two duplicate usage tests are deleted; `docs/usage.md`, the design, the provider
+  glossary (Credential Header) and the Responses client module doc are corrected.
+- **Left as they are:** M6, S4, S10, S13, S17, S21, S24, T1, T2, T5, T7 and N2 (each costs more than
+  it buys).
+- **Decision recorded:** Chat chunks deserialize strictly, unlike the lenient Responses decoder. A
+  `review-decision` comment at the chunk structs says when to reconsider.
+- **Tracked:** the Cloudflare live check (Q6) by `miso-ddca.13`; the `/exit` restart note by
+  `miso-ddca.20`.
+- **Source:** `rs` on the whole-branch review
