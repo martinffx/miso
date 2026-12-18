@@ -2,8 +2,9 @@
 //! environment overrides) and the Env Locks that record which overrides are in force.
 
 use super::{
-    AgentsConfig, DirectoryTrust, ModelId, Projects, ProviderId, SandboxMode, ToolLimits, TrustKey,
-    default_log_level, default_mode, effective_log_filter, resolve_model,
+    AgentsConfig, DirectoryTrust, ModelId, ModelNames, Projects, ProviderId, ProviderTable,
+    SandboxMode, ToolLimits, TrustKey, default_log_level, default_mode, effective_log_filter,
+    resolve_model,
 };
 use crate::agent::types::Effort;
 use crate::identity::Same;
@@ -200,14 +201,19 @@ impl SavedDefaults {
     /// Reads the file's values leniently: a value that is missing or unsupported falls back to
     /// its default, because an environment override may be what makes the config load at all.
     /// `Config` validation still rejects what the effective config cannot use.
-    pub(super) fn from_file(table: &toml::Table) -> Self {
+    pub(super) fn from_file(table: &toml::Table, model_names: &ModelNames) -> Self {
         let text = |key: &str| table.get(key).and_then(toml::Value::as_str);
         let provider = text("provider").and_then(|raw| ProviderId::from_spelling(raw).ok());
+        let providers =
+            ProviderTable::parse(table.get("providers").and_then(toml::Value::as_table))
+                .unwrap_or_else(|_| ProviderTable::built_in());
         let model = text("model")
             .and_then(|model| {
                 resolve_model(provider.clone(), super::default_provider(), model).ok()
             })
-            .unwrap_or_else(|| super::default_model_for(provider.as_ref()));
+            .unwrap_or_else(|| {
+                super::default_model_for(provider.as_ref(), &providers, model_names)
+            });
         let max_concurrent = table
             .get("agents")
             .and_then(|agents| agents.get("max_concurrent"))

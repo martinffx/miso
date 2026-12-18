@@ -17,7 +17,7 @@ mod trust;
 pub use edit::save;
 pub use provider_kind::ProviderKind;
 pub use providers::{
-    CredentialHeader, Endpoint, ProviderDefinition, ProviderDefinitionKind, ProviderId,
+    CredentialHeader, Endpoint, ModelNames, ProviderDefinition, ProviderDefinitionKind, ProviderId,
     ProviderIdError, ProviderTable,
 };
 pub use sandbox::SandboxMode;
@@ -339,10 +339,8 @@ struct RawConfig {
     providers: Option<toml::Table>,
 }
 
-impl TryFrom<RawConfig> for Config {
-    type Error = String;
-
-    fn try_from(raw: RawConfig) -> Result<Self, Self::Error> {
+impl Config {
+    fn try_from_raw(raw: RawConfig, model_names: &ModelNames) -> Result<Self, String> {
         let providers = ProviderTable::parse(raw.providers.as_ref())?;
         let provider = raw
             .provider
@@ -355,7 +353,7 @@ impl TryFrom<RawConfig> for Config {
                 known_model_provider(&model, &providers)?;
                 model
             }
-            None => default_model_for(provider.as_ref()),
+            None => default_model_for(provider.as_ref(), &providers, model_names),
         };
         // Rejects a malformed value; the parsed model is read through Saved Defaults.
         if let Some(raw) = raw.decision_model.as_deref() {
@@ -378,6 +376,14 @@ impl TryFrom<RawConfig> for Config {
             keymap: crate::keymap::Keymap::default(),
             providers,
         })
+    }
+}
+
+impl TryFrom<RawConfig> for Config {
+    type Error = String;
+
+    fn try_from(raw: RawConfig) -> Result<Self, Self::Error> {
+        Self::try_from_raw(raw, &ModelNames::default())
     }
 }
 
@@ -493,23 +499,35 @@ fn default_model() -> ModelId {
         .expect("DEFAULT_MODEL is a valid Model ID")
 }
 
-/// The default model, or the first catalog entry when a config names a different provider
-/// without a model.
+/// The default model: the config's default when no profile is named, a built-in's constant when
+/// its profile is named, or a configured profile's first model alphabetically, falling back to
+/// the config's default when the profile lists no models.
 // review-decision: a configured provider with no cached models can fall back to OpenRouter and fail on OpenRouter credentials — the approved empty-list rule explicitly selects the configured default for both provider config and MISO_PROVIDER, so rejecting it would change that contract. Reconsider if the empty-list default-model rule is reopened.
-fn default_model_for(provider: Option<&ProviderId>) -> ModelId {
+fn default_model_for(
+    provider: Option<&ProviderId>,
+    providers: &ProviderTable,
+    names: &ModelNames,
+) -> ModelId {
     let default = default_model();
-    let built_in = ProviderTable::built_in();
-    if let Some(definition) = provider.and_then(|provider| built_in.get(provider))
-        && let ProviderDefinitionKind::BuiltIn { default_model } = definition.kind()
-    {
-        return default_model.clone();
+    let Some(provider) = provider else {
+        return default;
+    };
+    let Some(kind) = ProviderKind::resolve(provider, providers) else {
+        return default;
+    };
+    if let Some(model) = kind.default_model() {
+        return model;
     }
-    match provider {
-        Some(provider) if provider != &default.provider() => models_for_provider(provider.as_str())
-            .into_iter()
-            .next()
+    let Some(definition) = providers.get(provider) else {
+        return default;
+    };
+    match definition.kind() {
+        ProviderDefinitionKind::BuiltIn { default_model } => default_model.clone(),
+        ProviderDefinitionKind::Configured { .. } => definition
+            .model_names(names)
+            .first()
+            .map(|model| ModelId::from_legacy(provider.clone(), model))
             .unwrap_or(default),
-        _ => default,
     }
 }
 
@@ -519,59 +537,6 @@ fn default_mode() -> String {
 
 pub(crate) fn default_file_reference_git_timeout_ms() -> u64 {
     DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS
-}
-
-pub fn models_for_provider(provider: &str) -> Vec<ModelId> {
-    let Ok(provider) = ProviderId::from_spelling(provider) else {
-        return Vec::new();
-    };
-    let models: &[&str] = match provider.as_str() {
-        LEGACY_OPENAI_PROVIDER => &[
-            "gpt-6.2-sol",
-            "gpt-6.2-astra",
-            "gpt-6.1-terra",
-            "gpt-6-luna",
-        ],
-        OPENROUTER_PROVIDER => &[
-            "moonshotai/kimi-k3.1-pro",
-            "moonshotai/kimi-k3",
-            "anthropic/claude-fable-5.2",
-            "anthropic/claude-opus-5.5",
-            "anthropic/claude-sonnet-5.5",
-            "anthropic/claude-haiku-5.5",
-            "openai/gpt-6.2-sol",
-            "openai/gpt-6-luna",
-            "google/gemini-4-neon",
-            "google/gemini-4-hydrogen",
-            "meta/muse-wonder",
-            "amazon/ergo-1.0",
-            "stepfun/step-5",
-            "z-ai/glm-5.4",
-            "z-ai/glm-5.3",
-            "z-ai/glm-5.3-flash",
-            "qwen/qwen4-max",
-            "qwen/qwen4-35b-a3b",
-            "deepseek/deepseek-v4.1-flash-1017",
-            "minimax/minimax-m4",
-            "minimax/minimax-m3.1-flash",
-            "xiaomi/mimo-v2.6-pro",
-            "xiaomi/mimo-v2.6-flash",
-            "tencent/hy4",
-            "tencent/hy4-flash",
-            "thinkingmachines/inkling-2-small",
-            "mistralai/mistral-large-4-0",
-            "mistralai/codestral-2508",
-        ],
-        CLAUDE_AGENT_PROVIDER => &["opus", "sonnet", "haiku", "fable"],
-        _ => return Vec::new(),
-    };
-    models
-        .iter()
-        .map(|model| ModelId {
-            provider: provider.clone(),
-            model: (*model).into(),
-        })
-        .collect()
 }
 
 fn removed_config_key_error(key: &str) -> ConfigError {
@@ -588,13 +553,14 @@ fn removed_config_key_error(key: &str) -> ConfigError {
     }
 }
 
-/// A load's results: the effective `Config`, the file's values apart from env overrides, and
-/// the overrides that were in force.
+/// A load's results: the effective `Config`, the file's values apart from env overrides, the
+/// overrides that were in force and the models.dev model names read at startup.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadedConfig {
     pub config: Config,
     pub saved: SavedDefaults,
     pub env_locks: std::collections::BTreeMap<SettingKey, EnvLock>,
+    pub model_names: ModelNames,
 }
 
 impl Config {
@@ -617,7 +583,20 @@ impl Config {
         Self::load_with_state_from_env(path, |key| std::env::var(key).ok())
     }
 
-    fn load_with_state_from_env<P, F>(path: P, mut get_env: F) -> Result<LoadedConfig, ConfigError>
+    fn load_with_state_from_env<P, F>(path: P, get_env: F) -> Result<LoadedConfig, ConfigError>
+    where
+        P: AsRef<Path>,
+        F: FnMut(&str) -> Option<String>,
+    {
+        let model_names = crate::model_catalog::fetch::read_model_names();
+        Self::load_with_state_from_env_and_names(path, get_env, &model_names)
+    }
+
+    fn load_with_state_from_env_and_names<P, F>(
+        path: P,
+        mut get_env: F,
+        model_names: &ModelNames,
+    ) -> Result<LoadedConfig, ConfigError>
     where
         P: AsRef<Path>,
         F: FnMut(&str) -> Option<String>,
@@ -639,8 +618,8 @@ impl Config {
         // may be ParseError: then parse a `keybinds: Option<toml::Table>` RawConfig field in
         // TryFrom and delete parse_keybinds.
         let keymap = parse_keybinds(table.get("keybinds"))?;
-        let saved = SavedDefaults::from_file(&table);
-        let mut config = Self::parse_table(path, &contents, &mut table, &mut get_env)?;
+        let saved = SavedDefaults::from_file(&table, model_names);
+        let mut config = Self::parse_table(path, &contents, &mut table, &mut get_env, model_names)?;
         config.keymap = keymap;
         config.apply_env_overrides_from(&mut get_env)?;
         config.validate()?;
@@ -654,6 +633,7 @@ impl Config {
             config,
             saved,
             env_locks,
+            model_names: model_names.clone(),
         })
     }
 
@@ -668,35 +648,41 @@ impl Config {
         contents: &str,
         table: &mut toml::Table,
         mut get_env: F,
+        model_names: &ModelNames,
     ) -> Result<Config, ConfigError>
     where
         F: FnMut(&str) -> Option<String>,
     {
         let parse_error =
             |e: toml::de::Error| ConfigError::ParseError(path.to_path_buf(), e.into());
+        let custom_error = |message: String| -> ConfigError {
+            let error: toml::de::Error = serde::de::Error::custom(message);
+            ConfigError::ParseError(path.to_path_buf(), error.into())
+        };
         let env_provider = get_env("MISO_PROVIDER");
         let env_model = get_env("MISO_MODEL");
-        // No override: parse the original text so errors keep their
-        // line/column spans.
-        if env_provider.is_none() && env_model.is_none() {
-            return toml::from_str(contents).map_err(parse_error);
-        }
-        if let Some(raw) = env_provider {
-            let provider = known_env_provider(&raw, table).map_err(ConfigError::Validation)?;
-            table.insert(
-                "provider".to_string(),
-                toml::Value::String(provider.to_string()),
-            );
-        }
-        if let Some(model) = env_model {
-            if model.trim().is_empty() {
-                return Err(ConfigError::Validation(
-                    "model must not be empty".to_string(),
-                ));
+        let raw: RawConfig = if env_provider.is_none() && env_model.is_none() {
+            // Parse the original text so errors keep their line/column spans.
+            toml::from_str(contents).map_err(parse_error)?
+        } else {
+            if let Some(raw) = env_provider {
+                let provider = known_env_provider(&raw, table).map_err(ConfigError::Validation)?;
+                table.insert(
+                    "provider".to_string(),
+                    toml::Value::String(provider.to_string()),
+                );
             }
-            table.insert("model".to_string(), toml::Value::String(model));
-        }
-        std::mem::take(table).try_into().map_err(parse_error)
+            if let Some(model) = env_model {
+                if model.trim().is_empty() {
+                    return Err(ConfigError::Validation(
+                        "model must not be empty".to_string(),
+                    ));
+                }
+                table.insert("model".to_string(), toml::Value::String(model));
+            }
+            std::mem::take(table).try_into().map_err(parse_error)?
+        };
+        Config::try_from_raw(raw, model_names).map_err(custom_error)
     }
 
     fn apply_env_overrides_from<F>(&mut self, mut get_env: F) -> Result<(), ConfigError>

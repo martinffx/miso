@@ -35,7 +35,7 @@ pub fn save(path: &Path, setting: &Setting) -> Result<SavedDefaults, ConfigError
     let table = updated
         .parse::<toml::Table>()
         .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e.into()))?;
-    let saved = SavedDefaults::from_file(&table);
+    let saved = SavedDefaults::from_file(&table, &crate::model_catalog::fetch::read_model_names());
     let dir = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

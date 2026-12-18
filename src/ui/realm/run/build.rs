@@ -107,6 +107,10 @@ impl<T: MisoTerminal> Runtime<T> {
         ));
         ui.borrow_mut()
             .dispatch(UiAction::Keymap(opts.selection_metadata.keymap.clone()));
+        ui.borrow_mut().dispatch(UiAction::ProviderModels {
+            provider_table: opts.selection_metadata.provider_table.clone(),
+            model_names: opts.selection_metadata.model_names.clone(),
+        });
         let agent = Shared::new(opts.agent);
         let composer_store =
             Shared::new(ComposerStore::new(opts.selection_metadata.skills.clone()));

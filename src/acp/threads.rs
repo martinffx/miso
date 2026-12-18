@@ -17,7 +17,7 @@ use agent_client_protocol::{Client, Error, ErrorCode, JsonRpcResponse};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::convert::{self, Offer, Toggles};
+use super::convert::{self, Models, Offer, Toggles};
 use super::error::invalid_params;
 use super::replicas::Replicas;
 use super::sent::Sent;
@@ -40,6 +40,8 @@ pub(super) struct Threads {
     support: Arc<OnceLock<Support>>,
     /// The environment every Session is opened with, captured once.
     env: Arc<ClientEnv>,
+    /// The profiles and models the editor can pick from.
+    models: Models,
 }
 
 /// What the editor shows: forms, on/off options and child threads.
@@ -57,6 +59,7 @@ impl Threads {
             open: Arc::default(),
             support: Arc::default(),
             env: Arc::new(ClientEnv::capture()),
+            models: Models::default(),
         }
     }
 
@@ -67,6 +70,12 @@ impl Threads {
             env: Arc::new(env),
             ..self
         }
+    }
+
+    /// The profiles and models offered are `models`, not the built-in table's.
+    pub(super) fn with_models(mut self, models: Models) -> Self {
+        self.models = models;
+        self
     }
 
     /// The editor initialized: what it shows is read once, here.
@@ -261,7 +270,7 @@ impl Threads {
             }),
             Err(error) => Err(error),
         };
-        let mut owner = match settled.and_then(|settled| seat(cx, settled, &opening, support)) {
+        let mut owner = match settled.and_then(|settled| seat(cx, settled, &opening, support, self.models.clone())) {
             Ok((thread, owner)) => {
                 let replaced = self.open().insert(owner.session(), thread);
                 if let Some(replaced) = replaced {
@@ -410,6 +419,7 @@ fn seat(
     settled: Settled,
     opening: &Opening,
     support: Support,
+    models: Models,
 ) -> Result<(Thread, Owner), Error> {
     let Settled {
         seated,
@@ -470,6 +480,7 @@ fn seat(
         modes: opened.catalogs.modes.clone(),
         default_model: opened.catalogs.model.clone(),
         toggles,
+        models,
         providers: None,
     };
     let editor = Editor {

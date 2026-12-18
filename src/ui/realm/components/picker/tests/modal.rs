@@ -4,7 +4,7 @@
 use super::*;
 use crate::agent::protocol::ProviderStatus;
 use crate::auth::CredentialStatus;
-use crate::config::{ConfigState, EnvLock, ProviderId, Setting, SettingKey};
+use crate::config::{ConfigState, EnvLock, ModelNames, ProviderId, Setting, SettingKey};
 use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::submit::send_submission;
 use crate::ui::store::agent::SubmissionSource;
@@ -12,6 +12,7 @@ use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_ch
 use crate::ui::store::turn::{SessionTurnMemo, TurnSummary, shown_turn};
 use crate::ui::store::ui::ActiveTheme;
 use crate::ui::store::ui::{inspected, modal_picker_open};
+use std::collections::BTreeMap;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
 impl Fixture {
@@ -229,7 +230,7 @@ fn the_providers_chain_saves_its_model_pick_with_a_config() {
 
     assert_eq!(
         fixture.sent_commands(),
-        ["openrouter/moonshotai/kimi-k3.1-pro"
+        ["openrouter/anthropic/claude-opus-5.5"
             .parse()
             .map(|model| Action::SetSetting(Setting::Model(model)))
             .unwrap()]
@@ -560,7 +561,7 @@ fn the_providers_chain_picks_a_provider_then_one_of_its_models() {
     fixture.presses(Key::Enter);
     assert_eq!(
         fixture.sent_commands(),
-        ["openrouter/moonshotai/kimi-k3.1-pro"
+        ["openrouter/anthropic/claude-opus-5.5"
             .parse()
             .map(Action::SetModel)
             .unwrap()]
@@ -676,6 +677,101 @@ fn a_child_published_while_another_modal_is_open_changes_none_of_its_rows() {
     assert_eq!(fixture.drawn(), rows);
 }
 
+#[test]
+fn a_configured_profile_lists_its_mapping_then_its_extra_models() {
+    let config: crate::config::Config = toml::from_str(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"dev\"]\nmodels = [\"extra/b\", \"extra/a\"]\n",
+    )
+    .unwrap();
+    let names = ModelNames::new(BTreeMap::from([(
+        "dev".to_string(),
+        vec!["zeta".to_string(), "alpha".to_string()],
+    )]));
+    let mut live = LiveFixture::new();
+    live.edit(|session| crate::agent::types::apply_model(session, "cf/alpha".parse().unwrap()));
+    let mut fixture = fixture_over(live.store(), live.receiver())
+        .with_model_sources(config.providers.clone(), names);
+    fixture.asks_for(PickerKind::Models);
+
+    let drawn = fixture.drawn();
+    let order: Vec<usize> = ["alpha", "zeta", "extra/a", "extra/b"]
+        .iter()
+        .map(|label| {
+            drawn
+                .find(label)
+                .unwrap_or_else(|| panic!("{label} is listed:\n{drawn}"))
+        })
+        .collect();
+    assert!(
+        order.windows(2).all(|pair| pair[0] < pair[1]),
+        "mapping then extra models, each alphabetical:\n{drawn}"
+    );
+}
+
+#[test]
+fn built_ins_list_every_models_dev_model_alphabetically() {
+    let (table, names) = test_model_sources();
+    for (provider, model, expected) in [
+        (
+            "openai",
+            "gpt-6.1-sol",
+            [
+                "openai/gpt-6-luna",
+                "openai/gpt-6.1-sol",
+                "openai/gpt-6.2-sol",
+            ],
+        ),
+        (
+            "openrouter",
+            "moonshotai/kimi-k3",
+            [
+                "anthropic/claude-opus-5.5",
+                "moonshotai/kimi-k3",
+                "moonshotai/kimi-k3.1-pro",
+            ],
+        ),
+    ] {
+        let mut fixture = fixture_on(&format!("{provider}/{model}"))
+            .with_model_sources(table.clone(), names.clone());
+        fixture.asks_for(PickerKind::Models);
+
+        let drawn = fixture.drawn();
+        let order: Vec<usize> = expected
+            .iter()
+            .map(|label| {
+                drawn
+                    .find(label)
+                    .unwrap_or_else(|| panic!("{label} is listed for {provider}:\n{drawn}"))
+            })
+            .collect();
+        assert!(
+            order.windows(2).all(|pair| pair[0] < pair[1]),
+            "{provider} lists every model alphabetically:\n{drawn}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_cache_lists_no_models_for_a_configured_profile() {
+    let config: crate::config::Config = toml::from_str(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\n",
+    )
+    .unwrap();
+    let mut fixture = fixture().with_model_sources(config.providers.clone(), ModelNames::default());
+    fixture.asks_for_providers(vec![ProviderStatus {
+        kind: ProviderId::new("cf").unwrap(),
+        status: CredentialStatus::Available,
+        current: false,
+    }]);
+    fixture.presses(Key::Enter);
+    fixture.presses(Key::Enter);
+
+    assert!(
+        fixture.sent_commands().is_empty(),
+        "no model is listed from an empty cache"
+    );
+}
+
 /// A Picker over an Agent whose Session is on `model`, as a Client's always is.
 fn fixture_on(model: &str) -> Fixture {
     let mut live = LiveFixture::new();
@@ -733,13 +829,13 @@ fn a_model_pick_is_pending_so_the_picker_reopens_on_it_before_the_session_carrie
     fixture.presses(Key::Enter);
     assert_eq!(
         fixture.sent_commands(),
-        ["openai/gpt-6-luna".parse().map(Action::SetModel).unwrap()]
+        ["openai/gpt-6.2-sol".parse().map(Action::SetModel).unwrap()]
     );
     assert!(!fixture.is_open());
     fixture.asks_for(PickerKind::Models);
 
     let row = current_row(&fixture.drawn());
-    assert!(row.contains("openai/gpt-6-luna"), "{row}");
+    assert!(row.contains("openai/gpt-6.2-sol"), "{row}");
     assert!(
         row.starts_with(crate::ui::realm::slash::render::PICKER_HIGHLIGHT_SYMBOL),
         "it reopens with the pending model highlighted: {row}"

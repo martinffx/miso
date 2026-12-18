@@ -8,11 +8,12 @@ use agent_client_protocol::v1::schema::{
 };
 
 use super::harness::{Conn, Daemon, Editor, Script, Seen, chunk_text, with_toggles};
+use crate::acp::convert::Models;
 use crate::acp::threads::Threads;
 use crate::agent::protocol::{Action, AgentError, Rejection, Reply};
 use crate::agent::types::event::SessionDraft;
 use crate::agent::types::{LiveChange, Session};
-use crate::config::{ModelId, models_for_provider};
+use crate::config::{ModelId, ModelNames, ProviderTable};
 use crate::protocol::{Catalogs, Update};
 
 struct Opened {
@@ -25,9 +26,24 @@ struct Opened {
     options: Vec<SessionConfigOption>,
 }
 
+/// The models the editor can pick from: the built-in profiles with a fixed list of names each.
+fn models() -> Models {
+    let names = |models: &[&str]| models.iter().map(ToString::to_string).collect::<Vec<_>>();
+    Models {
+        table: std::sync::Arc::new(ProviderTable::built_in()),
+        names: std::sync::Arc::new(ModelNames::new(std::collections::BTreeMap::from([
+            ("openai".to_owned(), names(&["gpt-6.2-sol", "gpt-6-luna"])),
+            (
+                "openrouter".to_owned(),
+                names(&["qwen/qwen4-max", "moonshotai/kimi-k3"]),
+            ),
+        ]))),
+    }
+}
+
 async fn open_with(daemon: Daemon, session: Session, capabilities: ClientCapabilities) -> Opened {
     daemon.seat_next(session);
-    let threads = Threads::new(daemon.target());
+    let threads = Threads::new(daemon.target()).with_models(models());
     let editor = Editor::connect_with(&threads, capabilities).await;
     let (id, options) = editor
         .new_session_options(tempfile::tempdir().unwrap().path())
@@ -318,10 +334,7 @@ async fn models_are_grouped_by_signed_in_provider_and_the_active_model_is_always
     let after = groups(&next_options(&mut opened.editor).await);
     let names: Vec<_> = after.iter().map(|(group, _)| group.as_str()).collect();
     assert_eq!(names, ["openai", "openrouter"]);
-    let openai: Vec<_> = models_for_provider("openai")
-        .iter()
-        .map(ToString::to_string)
-        .collect();
+    let openai = ["openai/gpt-6-luna", "openai/gpt-6.2-sol"];
     assert_eq!(after[0].1, openai);
     assert!(
         after[1]

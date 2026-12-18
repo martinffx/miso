@@ -178,6 +178,33 @@ fn config_file_save_model_over_legacy_provider_round_trips() {
 }
 
 #[test]
+fn config_file_save_round_trips_a_configured_model_id_with_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(
+        &path,
+        "# the model in use\nmodel = \"openai/gpt-6.2-sol\"\n\n# my gateway\n[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\n",
+    )
+    .unwrap();
+    let target: ModelId = "cf/llama-1".parse().unwrap();
+
+    edit::save(&path, &Setting::Model(target.clone())).unwrap();
+
+    let contents = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        contents.contains("# the model in use\nmodel = \"cf/llama-1\""),
+        "{contents}"
+    );
+    assert!(
+        contents.contains("# my gateway\n[providers.cf]"),
+        "{contents}"
+    );
+    let loaded = Config::load_with_state_from(&path).unwrap();
+    assert_eq!(loaded.config.model, target);
+    assert_eq!(loaded.saved.model, target);
+}
+
+#[test]
 fn config_file_save_returns_parse_error_and_leaves_file_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
@@ -392,7 +419,7 @@ fn edit_set_creates_missing_tables_for_nested_and_permission_keys() {
     );
     let out = edit::set("mode = \"code\"\n", &Setting::ShellRules(vec!["ls".into()])).unwrap();
     assert_eq!(
-        SavedDefaults::from_file(&out.parse().unwrap()).shell_rules,
+        SavedDefaults::from_file(&out.parse().unwrap(), &ModelNames::default()).shell_rules,
         ["ls"]
     );
 }

@@ -116,3 +116,27 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
   reads as provider `cf`, so the old fallback for a bare model name would send the call to
   another provider without saying so.
 - **Source:** Loop batch 1 gate
+
+## T7: the default model of a built-in profile is the one the code uses today
+
+- **Answer:** The built-in `openrouter` definition holds `openrouter/deepseek/deepseek-v4.1-flash-1017`
+  as its default model, and `openai` holds `openai/gpt-6.2-sol`. The design and the plan named
+  `openrouter/moonshotai/kimi-k3.1-pro` for OpenRouter; both now name the DeepSeek model.
+- **Why:** The design's rule is that a built-in "keeps the default model it has today". Today
+  `openrouter` named without a model selects the config's default model,
+  `openrouter/deepseek/deepseek-v4.1-flash-1017`, and three tests assert it. The other name was the
+  first entry of the static list this task deletes.
+- **Source:** Loop batch 2
+
+## T7: the startup wiring and the saved defaults reach seven more files
+
+- **Answer:** T7 also owns `src/app.rs`, `src/ui/realm/run/startup.rs`, `src/ui/realm/run/build.rs`,
+  `src/app/remote/tests.rs`, `src/config/edit.rs`, `src/config/tests/loading.rs` and
+  `src/config/tests/editing.rs`. The model names and the profile definitions travel from the
+  client's inputs through the startup metadata, and the UI Store is seeded where it is created.
+  The saved defaults receive the names instead of reading the cache themselves. A test of the
+  construction in `src/main.rs` proves that a configured profile's call is priced in production.
+- **Why:** The plan's wiring pattern (`run_client`, `ClientInputs`, `selection_metadata`) is defined
+  in those files, and no file in T7's list could reach the UI Store. The handle the Agent prices
+  with is cloned into every child loop, so a test of the production construction covers them all.
+- **Source:** Loop batch 2

@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::protocol::Action;
 use crate::auth::CredentialStatus;
-use crate::config::{EnvLock, SandboxMode};
+use crate::config::{EnvLock, ModelNames, ProviderTable, SandboxMode};
 use crate::ui::realm::components::prompt::{system_clock, test_support};
 use crate::ui::store::test_support::LiveFixture;
 use crate::ui::store::ui::{UiAction, config_open};
@@ -34,6 +34,23 @@ fn saved(state: &mut ConfigState, mutate: impl FnOnce(&mut crate::config::SavedD
     let mut saved = (*state.saved).clone();
     mutate(&mut saved);
     state.saved = Arc::new(saved);
+}
+
+/// The model names the Config Prompt lists from in these tests: `anthropic/claude-opus-5.5` is
+/// the fourth openrouter model alphabetically.
+fn model_names() -> ModelNames {
+    ModelNames::new(BTreeMap::from([
+        ("openai".to_string(), vec!["gpt-6.2-sol".to_string()]),
+        (
+            "openrouter".to_string(),
+            vec![
+                "anthropic/claude-opus-5.5".to_string(),
+                "0-a".to_string(),
+                "1-b".to_string(),
+                "2-c".to_string(),
+            ],
+        ),
+    ]))
 }
 
 fn providers() -> Vec<ProviderStatus> {
@@ -72,6 +89,10 @@ fn rig_with(config: Option<ConfigState>, keymap: Option<Arc<crate::keymap::Keyma
     if let Some(keymap) = keymap {
         ui.borrow_mut().dispatch(UiAction::Keymap(keymap));
     }
+    ui.borrow_mut().dispatch(UiAction::ProviderModels {
+        provider_table: ProviderTable::built_in(),
+        model_names: model_names(),
+    });
     ui.borrow_mut().dispatch(UiAction::OpenConfig(providers()));
     let mut rig = Rig {
         prompt: ConfigPrompt::new(
@@ -322,6 +343,49 @@ fn provider_then_model_saves_the_pair() {
     let expected: ModelId = "openrouter/anthropic/claude-opus-5.5".parse().unwrap();
     assert_eq!(rig.sent(), vec![Setting::Model(expected)]);
     assert!(shows(&rig.draw(), "provider:"));
+}
+
+#[test]
+fn a_configured_profiles_model_list_shows_its_mapping_then_its_extra_models() {
+    let config: crate::config::Config = toml::from_str(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"dev\"]\nmodels = [\"extra/b\", \"extra/a\"]\n",
+    )
+    .unwrap();
+    let names = ModelNames::new(BTreeMap::from([(
+        "dev".to_string(),
+        vec!["zeta".to_string(), "alpha".to_string()],
+    )]));
+    let mut rig = rig(Some(state(|state| {
+        saved(state, |saved| saved.model = "cf/alpha".parse().unwrap())
+    })));
+    rig.ui.borrow_mut().dispatch(UiAction::ProviderModels {
+        provider_table: config.providers,
+        model_names: names,
+    });
+    rig.ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenConfig(vec![ProviderStatus {
+            kind: ProviderId::new("cf").unwrap(),
+            status: CredentialStatus::Available,
+            current: true,
+        }]));
+    go_to(&mut rig, 1);
+    down(&mut rig, 1);
+    rig.tap(Key::Enter);
+
+    let screen = rig.draw().join("\n");
+    let order: Vec<usize> = ["alpha", "zeta", "extra/a", "extra/b"]
+        .iter()
+        .map(|label| {
+            screen
+                .find(label)
+                .unwrap_or_else(|| panic!("{label} is listed:\n{screen}"))
+        })
+        .collect();
+    assert!(
+        order.windows(2).all(|pair| pair[0] < pair[1]),
+        "mapping then extra models, each alphabetical:\n{screen}"
+    );
 }
 
 #[test]

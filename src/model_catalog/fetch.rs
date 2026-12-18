@@ -2,12 +2,14 @@
 //! publishes what it loads. A failure is logged and never stops anything: the handle keeps
 //! whatever it already holds.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::{Catalog, CatalogError, ModelCatalog};
+use crate::config::ModelNames;
 
 const CATALOG_URL: &str = "https://models.dev/api.json";
 const CACHE_FILE: &str = "models-dev.json";
@@ -23,17 +25,67 @@ enum RefreshError {
     Invalid(#[from] CatalogError),
 }
 
-/// Starts the one refresh of `handle` for this process, on the real cache file, clock and
-/// network. Call it once at startup, inside a tokio runtime.
-pub fn spawn_refresh(handle: ModelCatalog) {
-    let cache_path = crate::fs_private::cache_dir_from(
+fn cache_path() -> PathBuf {
+    crate::fs_private::cache_dir_from(
         std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
         std::env::var_os("HOME").map(PathBuf::from),
     )
-    .join(CACHE_FILE);
+    .join(CACHE_FILE)
+}
+
+/// Starts the one refresh of `handle` for this process, on the real cache file, clock and
+/// network. Call it once at startup, inside a tokio runtime.
+pub fn spawn_refresh(handle: ModelCatalog) {
+    let cache_path = cache_path();
     tokio::spawn(async move {
         refresh(&cache_path, SystemTime::now(), fetch_models_dev, &handle).await;
     });
+}
+
+/// The model names of every models.dev provider in the cache file, or empty when the cache is
+/// missing, unreadable or invalid. It holds no Provider types.
+pub fn read_model_names() -> ModelNames {
+    read_model_names_at(&cache_path())
+}
+
+pub(crate) fn read_model_names_at(path: &Path) -> ModelNames {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return ModelNames::default(),
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "model catalog cache unreadable");
+            return ModelNames::default();
+        }
+    };
+    match parse_model_names(&bytes) {
+        Ok(names) => names,
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "model catalog cache is not valid");
+            ModelNames::default()
+        }
+    }
+}
+
+fn parse_model_names(bytes: &[u8]) -> Result<ModelNames, serde_json::Error> {
+    let document: BTreeMap<String, serde_json::Value> = serde_json::from_slice(bytes)?;
+    Ok(ModelNames::new(
+        document
+            .into_iter()
+            .map(|(provider, entry)| {
+                let names = entry
+                    .get("models")
+                    .and_then(serde_json::Value::as_object)
+                    .map(|models| models.keys().cloned().collect())
+                    .unwrap_or_default();
+                (provider, names)
+            })
+            .collect(),
+    ))
+}
+
+/// Publishes `catalog` into `handle`, as the cache refresh does.
+pub fn publish_catalog(handle: &ModelCatalog, catalog: Catalog) {
+    handle.publish(catalog);
 }
 
 /// Publishes the cached catalog if it parses; when the cache is missing, unparseable or older
@@ -290,5 +342,33 @@ mod tests {
         empty.refresh(Ok("<html>")).await;
         assert_eq!(empty.cached(), None);
         assert_eq!(empty.context_of("old"), None);
+    }
+
+    #[test]
+    fn model_names_are_read_for_each_provider_alphabetically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        std::fs::write(
+            &path,
+            r#"{"openai":{"models":{"b":{},"a":{}}},"openrouter":{"models":{"z/x":{},"a/y":{}}},"empty":{}}"#,
+        )
+        .unwrap();
+
+        let names = read_model_names_at(&path);
+
+        assert_eq!(names.models("openai"), ["a", "b"]);
+        assert_eq!(names.models("openrouter"), ["a/y", "z/x"]);
+        assert!(names.models("empty").is_empty());
+        assert!(names.models("absent").is_empty());
+    }
+
+    #[test]
+    fn a_missing_or_invalid_cache_gives_no_model_names() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_model_names_at(&dir.path().join("missing.json")).is_empty());
+
+        let invalid = dir.path().join("invalid.json");
+        std::fs::write(&invalid, "not json").unwrap();
+        assert!(read_model_names_at(&invalid).is_empty());
     }
 }

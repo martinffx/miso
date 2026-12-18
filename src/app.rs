@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 use crate::agent::definitions::AgentCatalog;
-use crate::config::Config;
+use crate::config::{Config, ModelNames};
 use crate::prompt::ModeCatalogEntry;
 use crate::protocol::SandboxStatus;
 use crate::skills::SkillCatalog;
@@ -23,10 +23,12 @@ pub struct MisoUi {
 
 /// What the UI shows at startup, from `config` and from what the Session resolved: the Modes, the
 /// Skill Catalog, the Workspace Root and the permission overview.
+#[allow(clippy::too_many_arguments)]
 fn selection_metadata(
     config: &Config,
     modes: Vec<ModeCatalogEntry>,
     skills: Arc<SkillCatalog>,
+    model_names: &ModelNames,
     workspace_root: &Path,
     permissions: PermissionsOverview,
     load_warnings: Vec<LoadWarning>,
@@ -39,6 +41,8 @@ fn selection_metadata(
     };
     StartupSelectionMetadata {
         skills,
+        provider_table: config.providers.clone(),
+        model_names: model_names.clone(),
         provider_profile: config.model.provider().to_string(),
         current_model: crate::ui::realm::slash::catalog::picker_model_name(&config.model),
         current_theme,

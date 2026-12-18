@@ -20,7 +20,7 @@ use crate::agent::protocol::AgentError;
 use crate::agent::types::LiveChange;
 use crate::client::hello::{Standing, Target};
 use crate::client::{Client, DetachedDaemon, Inbound, Seated};
-use crate::config::{Config, home_of};
+use crate::config::{Config, ModelNames, home_of};
 use crate::project::ClientEnv;
 use crate::protocol::{Catalogs, ClientMessage, OpenParams, OpenStart, Snapshot};
 use crate::ui::realm::LoadWarning;
@@ -33,6 +33,8 @@ use uuid::Uuid;
 pub struct ClientInputs<'a> {
     pub theme: UiTheme,
     pub config: &'a Config,
+    /// The models.dev model names read at startup.
+    pub model_names: &'a ModelNames,
     /// New, Continue or Resume, as the command line chose.
     pub start: StartupSessionMode,
     /// Turn Yolo Mode on for the Session once it is open (`--yolo`).
@@ -66,6 +68,7 @@ impl ClientApp {
         let ClientInputs {
             theme,
             config,
+            model_names,
             start,
             yolo,
             cwd,
@@ -118,6 +121,7 @@ impl ClientApp {
             &config,
             modes,
             Arc::new(skills),
+            model_names,
             opened.origin.workspace_root(),
             permissions,
             LoadWarning::collect(&mode_diagnostics, &agents),

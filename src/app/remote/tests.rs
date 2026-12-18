@@ -193,11 +193,13 @@ fn connect_yolo(
     yolo: bool,
 ) -> io::Result<ClientApp> {
     let config = Config::default();
+    let model_names = crate::config::ModelNames::default();
     ClientApp::connect(
         daemon.target(),
         ClientInputs {
             theme: crate::ui::theme::default_theme(),
             config: &config,
+            model_names: &model_names,
             start,
             yolo,
             cwd: cwd(),

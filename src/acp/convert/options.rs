@@ -1,6 +1,8 @@
 //! The config options: the model, the mode, Yolo Mode and Auto Approval, and the action an
 //! editor's change of one becomes.
 
+use std::sync::Arc;
+
 use agent_client_protocol::Error;
 use agent_client_protocol::v1::schema::{
     ClientCapabilities, SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
@@ -12,7 +14,7 @@ use crate::agent::live_session::stored_model;
 use crate::agent::protocol::{Action, ProviderStatus};
 use crate::agent::types::Session;
 use crate::auth::CredentialStatus;
-use crate::config::{CLAUDE_AGENT_PROVIDER, ModelId, ProviderId, models_for_provider};
+use crate::config::{ModelId, ModelNames, ProviderId, ProviderKind, ProviderTable};
 use crate::prompt::ModeCatalogEntry;
 
 const MODEL: &str = "model";
@@ -43,6 +45,23 @@ impl From<&ClientCapabilities> for Toggles {
     }
 }
 
+/// The profiles and models the editor can pick from: the Provider Table and the model names the
+/// `miso acp` process loaded.
+#[derive(Debug, Clone)]
+pub(in crate::acp) struct Models {
+    pub(in crate::acp) table: Arc<ProviderTable>,
+    pub(in crate::acp) names: Arc<ModelNames>,
+}
+
+impl Default for Models {
+    fn default() -> Self {
+        Self {
+            table: Arc::new(ProviderTable::built_in()),
+            names: Arc::default(),
+        }
+    }
+}
+
 /// What the editor can pick from, beside the Session's own values.
 #[derive(Debug, Clone)]
 pub(in crate::acp) struct Offer {
@@ -50,6 +69,7 @@ pub(in crate::acp) struct Offer {
     /// The Model a Session that stores none starts with.
     pub(in crate::acp) default_model: ModelId,
     pub(in crate::acp) toggles: Toggles,
+    pub(in crate::acp) models: Models,
     /// Which providers are signed in, once read. Until then only the active one is listed.
     pub(in crate::acp) providers: Option<Vec<ProviderStatus>>,
 }
@@ -87,25 +107,18 @@ fn active_model(session: &Session, offer: &Offer) -> ModelId {
 
 fn model_option(session: &Session, offer: &Offer) -> SessionConfigOption {
     let active = active_model(session, offer);
-    let active_provider = active.provider();
-    // The Daemon's own list of profiles; until it is read, only the active one.
-    let mut providers: Vec<ProviderId> = offer
-        .providers
+    let Models { table, names } = &offer.models;
+    let groups = ProviderKind::all(table)
         .iter()
-        .flatten()
-        .map(|status| status.kind.clone())
-        .collect();
-    if !providers.contains(&active_provider) {
-        providers.push(active_provider.clone());
-    }
-    // The table's profiles in name order, then `claude-agent`: the order of `ProviderKind::all`.
-    providers.sort_by_key(|id| (id.as_str() == CLAUDE_AGENT_PROVIDER, id.clone()));
-    let groups = providers
-        .iter()
-        .filter(|id| **id == active_provider || signed_in(offer, id))
-        .map(|id| {
-            let mut models = models_for_provider(id.as_str());
-            if *id == active_provider && !models.contains(&active) {
+        .map(|kind| (kind.id(), kind))
+        .filter(|(id, _)| *id == active.provider() || signed_in(offer, id))
+        .map(|(id, kind)| {
+            let mut models: Vec<ModelId> = kind
+                .model_names(table, names)
+                .iter()
+                .map(|name| ModelId::from_legacy(id.clone(), name))
+                .collect();
+            if id == active.provider() && !models.contains(&active) {
                 models.insert(0, active.clone());
             }
             let options = models

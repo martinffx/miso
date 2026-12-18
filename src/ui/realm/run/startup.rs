@@ -3,12 +3,17 @@
 use std::sync::Arc;
 
 pub use crate::agent::shell_permissions::PermissionsOverview;
+use crate::config::{ModelNames, ProviderTable};
 use crate::prompt::ModeCatalogEntry;
 use crate::protocol::SandboxStatus;
 
 #[derive(Debug, Clone)]
 pub struct StartupSelectionMetadata {
     pub skills: Arc<crate::skills::SkillCatalog>,
+    /// The built-in and configured Provider Profiles: each profile's mapping and extra models.
+    pub provider_table: ProviderTable,
+    /// The model names of each models.dev provider, read from the cache at startup.
+    pub model_names: ModelNames,
     pub provider_profile: String,
     pub current_model: String,
     pub current_theme: String,
@@ -72,8 +77,15 @@ impl LoadWarning {
 
 impl Default for StartupSelectionMetadata {
     fn default() -> Self {
+        let provider_table = ProviderTable::built_in();
+        let model_names = ModelNames::new(std::collections::BTreeMap::from([(
+            "openai".to_string(),
+            vec!["gpt-5.5".to_string(), "gpt-6-luna".to_string()],
+        )]));
         Self {
             skills: Arc::default(),
+            provider_table,
+            model_names,
             provider_profile: crate::config::OPENAI_OAUTH_PROVIDER.to_string(),
             current_model: "openai/gpt-5.5".to_string(),
             current_theme: "default".to_string(),

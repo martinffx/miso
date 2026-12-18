@@ -1,10 +1,35 @@
 use super::*;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::Action;
+use crate::config::{ModelNames, ProviderTable};
 use crate::ui::realm::StartupSelectionMetadata;
 use crate::ui::store::agent::awaiting;
 use crate::ui::store::ui::{PickerKey, PickerRequest, UiAction, picker_open};
+use std::collections::BTreeMap;
 use tuirealm::event::Event;
+
+/// The provider table and model names the Picker tests list models from.
+fn test_model_sources() -> (ProviderTable, ModelNames) {
+    let names = ModelNames::new(BTreeMap::from([
+        (
+            "openai".to_string(),
+            vec![
+                "gpt-6-luna".to_string(),
+                "gpt-6.1-sol".to_string(),
+                "gpt-6.2-sol".to_string(),
+            ],
+        ),
+        (
+            "openrouter".to_string(),
+            vec![
+                "anthropic/claude-opus-5.5".to_string(),
+                "moonshotai/kimi-k3".to_string(),
+                "moonshotai/kimi-k3.1-pro".to_string(),
+            ],
+        ),
+    ]));
+    (ProviderTable::built_in(), names)
+}
 
 /// A Picker over real stores and an Agent that hands the Commands it is sent to `sent`. Its
 /// Skills are `review` (hint `<path>`) and `help`.
@@ -34,6 +59,11 @@ fn fixture_over(
     ));
     let agent = Shared::new(agent);
     let ui = Shared::new(UiStore::default());
+    let (provider_table, model_names) = test_model_sources();
+    ui.borrow_mut().dispatch(UiAction::ProviderModels {
+        provider_table,
+        model_names,
+    });
     let composer = Shared::new(ComposerStore::new(skills.clone()));
     let picker = Picker::new(
         agent.clone(),
@@ -64,6 +94,15 @@ impl Fixture {
             Arc::default(),
             startup,
         );
+        self
+    }
+
+    /// The Provider Table and model names the picker and `/config` list models from.
+    fn with_model_sources(self, provider_table: ProviderTable, model_names: ModelNames) -> Self {
+        self.ui.borrow_mut().dispatch(UiAction::ProviderModels {
+            provider_table,
+            model_names,
+        });
         self
     }
 

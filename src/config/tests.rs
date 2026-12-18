@@ -65,12 +65,12 @@ fn claude_agent_model_ids_round_trip_for_each_alias() {
         assert_eq!(id.model(), alias);
         assert_eq!(id.to_string(), raw);
     }
-    let catalog = models_for_provider("claude-agent");
+    let table = ProviderTable::built_in();
     assert_eq!(
-        catalog.iter().map(ModelId::model).collect::<Vec<_>>(),
+        ProviderKind::ClaudeAgent.model_names(&table, &ModelNames::default()),
         aliases
     );
-    assert!(ProviderKind::all(&ProviderTable::built_in()).contains(&ProviderKind::ClaudeAgent));
+    assert!(ProviderKind::all(&table).contains(&ProviderKind::ClaudeAgent));
 }
 
 #[test]
