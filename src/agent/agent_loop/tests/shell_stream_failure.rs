@@ -114,15 +114,16 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
         None,
     )
     .unwrap();
+    let env = LoopEnv {
+        catalog: None,
+        instruction_set: Arc::new(instruction_set),
+        registry,
+        tool_limits,
+        skills: Arc::new(skills),
+        rules: Arc::new(rules),
+    };
     handle_submission(
-        LoopEnv {
-            catalog: None,
-            instruction_set: &instruction_set,
-            registry: &registry,
-            tool_limits: &tool_limits,
-            skills: &skills,
-            rules: &rules,
-        },
+        &env,
         &choice,
         &mut runtime,
         &mut work,

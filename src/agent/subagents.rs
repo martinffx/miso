@@ -110,7 +110,7 @@ fn deliver_child_command(
 ) -> ChildCommand {
     let request_id = match &command {
         Command::Request { request_id, .. } => *request_id,
-        Command::Shutdown => return ChildCommand::Unknown,
+        Command::Shutdown | Command::Reload(_) => return ChildCommand::Unknown,
     };
     // A retry of a request the child already settled is answered with the original reply,
     // whichever side of exit the child is on. The child wrote it into this index as it settled it.
@@ -204,11 +204,21 @@ pub(crate) struct CoordinatorConfig {
     pub auto_approval: Option<ChildAutoApproval>,
 }
 
+/// The Coordinator fields `/reload` refreshes for future child launches.
+#[derive(Clone)]
+pub(crate) struct CoordinatorUpdate {
+    pub catalog: Arc<AgentCatalog>,
+    pub limits: ToolLimits,
+    pub max_concurrent: usize,
+    pub shell_rules: ShellPermissions,
+}
+
 type Reply<T> = oneshot::Sender<Result<T, AgentError>>;
 enum Request {
     Spawn(SpawnRequest, Box<LaunchContext>, Reply<SpawnReceipt>),
     Stop(Uuid, Reply<StopStatus>),
     Command(Uuid, Box<Command>, Reply<ChildCommand>),
+    Update(CoordinatorUpdate, Reply<()>),
     Drain {
         close: bool,
         reply: Option<Reply<()>>,
@@ -352,6 +362,14 @@ impl SubagentCoordinator {
             .map_err(|_| closed())?;
         rx.await.map_err(|_| closed())?
     }
+    pub async fn update(&self, update: CoordinatorUpdate) -> Result<(), AgentError> {
+        let (tx, rx) = oneshot::channel();
+        self.handle
+            .tx
+            .send(Request::Update(update, tx))
+            .map_err(|_| closed())?;
+        rx.await.map_err(|_| closed())?
+    }
     pub async fn cancel_all(&self) -> Result<(), AgentError> {
         self.drain(false).await
     }
@@ -446,7 +464,7 @@ impl CoordinatorLifecycle {
 }
 
 async fn coordinate<P, F, Fut>(
-    config: CoordinatorConfig,
+    mut config: CoordinatorConfig,
     resolve: Arc<F>,
     mut requests: mpsc::UnboundedReceiver<Request>,
     events: mpsc::UnboundedSender<ChildEvent>,
@@ -605,7 +623,7 @@ async fn coordinate<P, F, Fut>(
                 Some(Request::Command(id, command, reply)) => {
                     let client_reply = match &*command {
                         Command::Request { reply, .. } => reply.clone(),
-                        Command::Shutdown => {
+                        Command::Shutdown | Command::Reload(_) => {
                             let _ = reply.send(Ok(ChildCommand::Unknown));
                             continue;
                         }
@@ -613,6 +631,13 @@ async fn coordinate<P, F, Fut>(
                     let outcome =
                         deliver_child_command(&active, &terminal, id, *command, &client_reply);
                     let _ = reply.send(Ok(outcome));
+                }
+                Some(Request::Update(update, reply)) => {
+                    config.catalog = update.catalog;
+                    config.limits = update.limits;
+                    config.max_concurrent = update.max_concurrent;
+                    config.shell_rules = update.shell_rules;
+                    let _ = reply.send(Ok(()));
                 }
                 Some(Request::Drain { close, reply }) => {
                     lifecycle.request_drain(close);

@@ -211,6 +211,14 @@ impl ConfigPrompt {
         prompt
     }
 
+    /// Applies reloaded Modes to the Config Panel rows.
+    pub(crate) fn reload_modes(&mut self, modes: Vec<ModeCatalogEntry>) {
+        self.modes = modes;
+        if self.config.is_some() {
+            self.refresh();
+        }
+    }
+
     fn fresh_panel(theme: ActiveTheme, clock: Clock, keymap: Arc<Keymap>) -> PromptPanel<TabKey> {
         let mut panel = PromptPanel::new(theme, clock)
             .with_keymap(keymap)

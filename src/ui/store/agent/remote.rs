@@ -30,13 +30,14 @@ use crate::agent::replica::{NeedsAttach, Replica};
 use crate::agent::types::event::{Rejection, SessionDraft, SessionEvent, SessionField};
 use crate::agent::types::{CallSettings, LiveChange, RestoredUserTurn, Session, TurnId};
 use crate::client::Inbound;
+use crate::config::LoadedConfig;
 use crate::file_search::FileReference;
 use crate::git_snapshot::GitSnapshot;
 use crate::identity::Same;
 use crate::protocol::{
-    AttachParams, ClientCall, ClientMessage, FilesParams, GitParams, OpenParams, OpenStart,
-    RequestParams, RpcError, ServerMessage, ServerResult, ShutdownParams, Snapshot, Unfollowable,
-    Update,
+    AttachParams, Catalogs, ClientCall, ClientMessage, FilesParams, GitParams, OpenParams,
+    OpenStart, ReloadParams, RequestParams, RpcError, ServerMessage, ServerResult, ShutdownParams,
+    Snapshot, Unfollowable, Update,
 };
 use crate::ui::store::turn::TurnSummary;
 use std::collections::{HashMap, HashSet};
@@ -60,6 +61,13 @@ pub(crate) trait DaemonConnection: Send {
     /// answering the Snapshot and the Daemon's build version. The connection is the new one from
     /// then on.
     fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)>;
+}
+
+/// The Client-visible result of a successful `/reload`: the root's fresh catalogs and the
+/// Client's newly read config, applied together by the next frame.
+pub(crate) struct Reloaded {
+    pub(crate) catalogs: Catalogs,
+    pub(crate) config: LoadedConfig,
 }
 
 /// Whether the copy is being replaced by a Snapshot the store asked for. Updates that arrive
@@ -128,6 +136,10 @@ pub(super) struct Remote {
     restarting: bool,
     /// A UI notice received from the Daemon, waiting for the next frame to take it.
     notice: Option<TurnSummary>,
+    /// A `/reload` sent and awaiting its answer, with the Client config to apply on success.
+    reloading: Option<(RequestId, LoadedConfig)>,
+    /// A successful `/reload` result waiting for the next frame to apply it.
+    reloaded: Option<Reloaded>,
 }
 
 impl std::fmt::Debug for Remote {
@@ -159,6 +171,8 @@ impl Remote {
             lost: false,
             restarting: false,
             notice: None,
+            reloading: None,
+            reloaded: None,
         };
         remote.fold_snapshot(snapshot);
         // review-decision: only restorations pending in the first Snapshot are entitled (crash
@@ -298,6 +312,39 @@ impl Remote {
         self.notice.take()
     }
 
+    /// Leaves `notice` for the next frame to show.
+    pub(super) fn queue_notice(&mut self, notice: TurnSummary) {
+        self.notice = Some(notice);
+    }
+
+    /// Sends `/reload` with the Client config to apply once the Daemon answers successfully.
+    pub(super) fn reload(&mut self, config: LoadedConfig) -> bool {
+        if self.lost || self.reloading.is_some() {
+            self.notice = Some(TurnSummary::Error(
+                "could not reload: the daemon is not reachable".into(),
+            ));
+            return false;
+        }
+        let id = Uuid::new_v4();
+        let call = ClientCall::Reload(ReloadParams {
+            session_id: self.root,
+        });
+        if self.send_call(id, call) {
+            self.reloading = Some((id, config));
+            true
+        } else {
+            self.notice = Some(TurnSummary::Error(
+                "could not ask the daemon to reload".into(),
+            ));
+            false
+        }
+    }
+
+    /// Takes a successful `/reload` result waiting for the UI to apply.
+    pub(super) fn take_reloaded(&mut self) -> Option<Reloaded> {
+        self.reloaded.take()
+    }
+
     fn send_call(&self, id: RequestId, call: ClientCall) -> bool {
         self.connection.send(&ClientMessage { id, call }).is_ok()
     }
@@ -343,6 +390,11 @@ impl Remote {
     fn reconnect(&mut self) {
         self.abandon_git();
         self.abandon_files();
+        if self.reloading.take().is_some() {
+            self.notice = Some(TurnSummary::Error(
+                "the daemon restarted during /reload; run /reload again".into(),
+            ));
+        }
         // A dropped sender would leave its submission awaiting for good: answer each as refused.
         let mut failed = Vec::new();
         for (id, sender) in self.replies.drain() {
@@ -425,6 +477,17 @@ impl Remote {
             ServerResult::Git(snapshot) if self.git == Git::Asked(id) => {
                 self.git = Git::Answered(snapshot);
             }
+            ServerResult::Reloaded(catalogs) => {
+                if let Some((asked, config)) = self.reloading.take()
+                    && asked == id
+                {
+                    self.reloaded = Some(Reloaded {
+                        catalogs: *catalogs,
+                        config,
+                    });
+                    self.notice = Some(TurnSummary::Notice("Reloaded".into()));
+                }
+            }
             ServerResult::Opened(_)
             | ServerResult::Snapshot(_)
             | ServerResult::Hello(_)
@@ -479,7 +542,14 @@ impl Remote {
     /// The Daemon refused call `id`. A request changed nothing; a refused reopen is the end of
     /// the Session for this Client.
     fn refused(&mut self, id: RequestId, error: &RpcError) {
-        if self.git == Git::Asked(id) {
+        if self
+            .reloading
+            .as_ref()
+            .is_some_and(|(asked, _)| *asked == id)
+        {
+            self.reloading = None;
+            self.notice = Some(TurnSummary::Error(format!("could not reload: {error}")));
+        } else if self.git == Git::Asked(id) {
             // A refused probe is a failed one: the Status Bar keeps its snapshot.
             tracing::warn!(%error, "the daemon refused a git probe");
             self.git = Git::Answered(None);

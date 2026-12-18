@@ -50,7 +50,7 @@ use crate::file_search::{FileReferenceSearchOptions, discover_file_references};
 use crate::git_snapshot;
 use crate::project::ClientEnv;
 use crate::protocol::{
-    AttachParams, ClientCall, ClientMessage, HelloResult, OpenParams, Opened, Reader,
+    AttachParams, ClientCall, ClientMessage, HelloResult, OpenParams, Opened, Reader, ReloadParams,
     RequestParams, RpcError, ServerError, ServerMessage, ServerResult, SessionsParams, Writer,
 };
 
@@ -181,6 +181,7 @@ impl<'a> Serving<'a> {
             },
             ClientCall::Git(params) => return self.git(id, params.session_id),
             ClientCall::Sessions(params) => return self.sessions(id, params),
+            ClientCall::Reload(params) => self.reload(params).await,
             ClientCall::Shutdown(_) => self.shutdown(),
         };
         Some(match result {
@@ -232,6 +233,22 @@ impl<'a> Serving<'a> {
                 Err(rpc_error(error))
             }
         }
+    }
+
+    /// Re-reads config, Modes, project inputs and per-root resources for every live root and
+    /// answers the open root's fresh catalogs. No live root or invalid config is an error, and
+    /// the old config keeps running.
+    async fn reload(&mut self, _params: ReloadParams) -> Result<ServerResult, RpcError> {
+        let attached = match &self.stage {
+            Stage::Open(attached) => attached,
+            Stage::Fresh => return Err(hello_first()),
+            Stage::Greeted => return Err(RpcError::Server(ServerError::NotLive)),
+        };
+        self.registry
+            .reload()
+            .await
+            .map_err(|message| RpcError::Server(ServerError::Io { message }))?;
+        Ok(ServerResult::Reloaded(Box::new(attached.catalogs())))
     }
 
     /// Starts following the open root, in place of any follow the Client had. The response is

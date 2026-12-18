@@ -47,9 +47,9 @@ pub use error::{Fault, RpcError, ServerError};
 pub(crate) use message::MAX_TITLE_CHARS;
 pub use message::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, FilesParams, GitParams,
-    HelloParams, HelloResult, OpenParams, OpenStart, Opened, RequestParams, SandboxBackend,
-    SandboxStatus, ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams,
-    Snapshot, Update,
+    HelloParams, HelloResult, OpenParams, OpenStart, Opened, ReloadParams, RequestParams,
+    SandboxBackend, SandboxStatus, ServerMessage, ServerResult, SessionEntry, SessionsParams,
+    ShutdownParams, Snapshot, Update,
 };
 
 #[cfg(test)]

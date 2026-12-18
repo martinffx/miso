@@ -125,6 +125,12 @@ impl Composer {
         self
     }
 
+    /// Applies reloaded Modes to Shift-Tab cycling.
+    pub(crate) fn reload_modes(&mut self, modes: Vec<ModeCatalogEntry>, mode: String) {
+        self.modes = modes;
+        self.startup_mode = mode;
+    }
+
     /// Reads time from `clock` instead of the wall clock.
     pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
         self.interrupter = self.interrupter.with_clock(clock.clone());

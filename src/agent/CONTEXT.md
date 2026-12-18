@@ -313,7 +313,7 @@ Why a request changed nothing, such as not idle, turn moved, not waiting or unkn
 _Avoid_: refusal error.
 
 **Composer Submission**:
-One exact raw Composer text value with a correlation ID. The Agent resolves it once into ordinary user input, an explicit Skill request, or a built-in it acts on (`/provider`, `/config`, `/clear`, `/quit`). Only the first two create a User Turn. The pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, `/auto`, `/restart` and `/exit` on the daemon build, a bare `/`) resolve in the Client and are not submitted.
+One exact raw Composer text value with a correlation ID. The Agent resolves it once into ordinary user input, an explicit Skill request, or a built-in it acts on (`/provider`, `/config`, `/clear`, `/quit`). Only the first two create a User Turn. The pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, `/auto`, `/reload`, `/restart` and `/exit` on the daemon build, a bare `/`) resolve in the Client and are not submitted.
 _Avoid_: Enqueue, prepared message, UI-parsed command.
 
 ## Operational Rules

@@ -18,6 +18,8 @@ enum LocalBuiltin {
     Auto,
     /// Flips Yolo Mode on the root Session.
     Yolo,
+    /// Re-reads config and project inputs for the Client and the Daemon's live roots.
+    Reload,
     /// Stops the Daemon, so the Client starts one from its own binary.
     Restart,
     /// Stops the Daemon and quits.
@@ -41,6 +43,7 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
                 SlashCommandId::Trust => Some(LocalBuiltin::Trust),
                 SlashCommandId::Auto => Some(LocalBuiltin::Auto),
                 SlashCommandId::Yolo => Some(Yolo),
+                SlashCommandId::Reload => Some(LocalBuiltin::Reload),
                 SlashCommandId::Restart => Some(LocalBuiltin::Restart),
                 SlashCommandId::Exit => Some(LocalBuiltin::Exit),
                 SlashCommandId::Provider
@@ -135,6 +138,9 @@ fn show_local_error(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, message: &
 /// and `/exit` call the Agent Store; the others only update UI state.
 fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuiltin) {
     match local {
+        LocalBuiltin::Reload => {
+            let _ = agent.borrow_mut().reload();
+        }
         LocalBuiltin::Restart => {
             if agent.borrow_mut().restart() {
                 write_notice(agent, ui, TurnSummary::Notice("Restarting daemon…".into()));

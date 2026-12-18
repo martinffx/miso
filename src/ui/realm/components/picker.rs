@@ -125,6 +125,18 @@ impl Picker {
         self.catalog = Some(catalog);
     }
 
+    /// Applies freshly reloaded catalogs and startup metadata to future picker opens.
+    pub(crate) fn reload(
+        &mut self,
+        skills: Arc<SkillCatalog>,
+        startup: StartupSelectionMetadata,
+        catalog: Arc<AgentCatalog>,
+    ) {
+        self.skills = skills;
+        self.startup = startup;
+        self.catalog = Some(catalog);
+    }
+
     /// The open picker, unless the UI Store no longer asks for it (a prompt took the screen, or
     /// something closed it): it is then closed to the layout and the draw at once, and the Picker
     /// takes the request in on its next event.

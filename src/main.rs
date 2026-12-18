@@ -145,6 +145,10 @@ fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
         miso::config::effective_log_filter(&config.log_level, |key| std::env::var(key).ok());
 
     let env_filter = EnvFilter::new(&log_level);
+    let (filter_layer, filter_handle) = tracing_subscriber::reload::Layer::new(env_filter);
+    miso::logging::set_reload_filter(move |filter| {
+        let _ = filter_handle.modify(|current| *current = EnvFilter::new(filter));
+    });
 
     let log_path = miso::config::log_path();
     if let Some(dir) = log_path.parent() {
@@ -166,7 +170,7 @@ fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
         _ => "tui",
     }));
     tracing_subscriber::registry()
-        .with(env_filter)
+        .with(filter_layer)
         .with(layer)
         .init();
     tracing::info!("tracing initialized");

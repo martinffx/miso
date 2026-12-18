@@ -4,7 +4,7 @@ use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{Action, AgentError, Command, Reply};
 use crate::agent::shell_permissions::LoopRules;
 use crate::agent::subagents::{
-    ChildCommand, ChildEvent, ChildHandoff, LaunchContext, SubagentCoordinator,
+    ChildCommand, ChildEvent, ChildHandoff, CoordinatorUpdate, LaunchContext, SubagentCoordinator,
 };
 use crate::agent::tools::subagent::{SharedSpawnBinding, SpawnBinding};
 use crate::agent::types::event::{Rejection, SessionDraft};
@@ -85,8 +85,12 @@ pub(super) struct RootSubagents {
     factory: CoordinatorFactory,
     binding: SharedSpawnBinding,
     signal: ChildSignal,
+    /// The current Coordinator values, shared with the factory so a fresh Coordinator after
+    /// `/clear` starts from the reloaded ones too; `None` for test roots.
+    shared: Option<Arc<RwLock<CoordinatorUpdate>>>,
 }
 impl RootSubagents {
+    #[cfg(test)]
     pub(super) fn new(id: uuid::Uuid, factory: CoordinatorFactory) -> Self {
         let (owner, events) = factory(id);
         Self {
@@ -96,7 +100,39 @@ impl RootSubagents {
             factory,
             binding: Arc::new(RwLock::new(None)),
             signal: ChildSignal::Idle,
+            shared: None,
         }
+    }
+
+    pub(super) fn new_reloadable(
+        id: uuid::Uuid,
+        factory: CoordinatorFactory,
+        shared: Arc<RwLock<CoordinatorUpdate>>,
+    ) -> Self {
+        let (owner, events) = factory(id);
+        Self {
+            last_launch_generation: None,
+            owner,
+            events,
+            factory,
+            binding: Arc::new(RwLock::new(None)),
+            signal: ChildSignal::Idle,
+            shared: Some(shared),
+        }
+    }
+
+    /// Applies reloaded values to the current Coordinator and the template future ones copy.
+    pub(super) async fn reload(&mut self, update: CoordinatorUpdate) -> Result<(), AgentError> {
+        if let Some(shared) = &self.shared {
+            *shared.write().unwrap_or_else(|poison| poison.into_inner()) = update.clone();
+        }
+        self.invalidate_launch();
+        self.owner.update(update).await
+    }
+
+    /// Makes the next refresh rebuild the child Launch Context even if no generation input moved.
+    pub(super) fn invalidate_launch(&mut self) {
+        self.last_launch_generation = None;
     }
     pub(super) fn binding(&self) -> SharedSpawnBinding {
         self.binding.clone()
@@ -131,7 +167,7 @@ impl RootSubagents {
         session: &'a Session,
         (settings, prompt_mode): (&CallSettings, &PromptMode),
         call: &ProviderCall,
-        env: LoopEnv<'_>,
+        env: &LoopEnv,
     ) -> impl std::future::Future<Output = Result<(), AgentError>> + Send + use<'a> {
         let generation = (
             session.id(),
@@ -147,7 +183,7 @@ impl RootSubagents {
                 settings: settings.clone(),
                 tools: Arc::new(env.registry.for_child(prompt_mode.id(), None)),
                 mode: prompt_mode,
-                instructions: env.instruction_set.clone(),
+                instructions: (*env.instruction_set).clone(),
             };
             (context, call.tool_call_ids())
         });
@@ -299,6 +335,7 @@ pub(super) async fn route_command(
             cancel_children(subagents, live);
             return Some(Routed::Shutdown);
         }
+        Command::Reload(_) => return None,
     };
     if session_id == root {
         if !live.begin_request(request_id, reply) {

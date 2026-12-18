@@ -165,6 +165,17 @@ impl SharedAdmission {
         }
     }
 
+    /// Changes the shared execution capacity for future admissions.
+    pub(crate) fn set_capacity(&self, capacity: NonZeroUsize) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.capacity == capacity.get() {
+            return;
+        }
+        state.capacity = capacity.get();
+        drop(state);
+        self.changed.send_replace(());
+    }
+
     fn queue(&self, id: ItemId, work: SchedulerWork, resource: Option<PathBuf>) {
         self.state
             .lock()
@@ -291,6 +302,12 @@ impl Scheduler {
             admission_changed,
             limits: limits.clone(),
         }
+    }
+
+    /// Swaps in reloaded limits for future invocations; running calls keep their own snapshot.
+    pub(crate) fn update_limits(&mut self, limits: &ToolLimits) {
+        self.limits = limits.clone();
+        self.admission.set_capacity(limits.concurrent_tools);
     }
 
     pub(crate) fn admit(&mut self, invocation: ToolInvocation) {

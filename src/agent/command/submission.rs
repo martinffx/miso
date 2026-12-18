@@ -69,7 +69,8 @@ fn builtin_for(id: SlashCommandId) -> Builtin {
         | SlashCommandId::Permissions
         | SlashCommandId::Auto
         | SlashCommandId::Yolo
-        | SlashCommandId::Trust => Builtin::ClientOnly,
+        | SlashCommandId::Trust
+        | SlashCommandId::Reload => Builtin::ClientOnly,
         SlashCommandId::Restart | SlashCommandId::Exit => Builtin::ClientOnly,
         SlashCommandId::Provider => Builtin::ChooseProvider,
         SlashCommandId::Config => Builtin::OpenConfig,

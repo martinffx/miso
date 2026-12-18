@@ -60,6 +60,11 @@ impl PermissionsPanel {
         }
     }
 
+    /// Applies reloaded Default and Config rule sources.
+    pub(crate) fn reload_sources(&mut self, sources: Arc<PermissionsSources>) {
+        self.sources = sources;
+    }
+
     /// A new opening from closed drops the selection, the rule being typed, the error and the
     /// scroll: the panel is mounted once and shows only while the UI Store has it open.
     fn follow_opening(&mut self) {

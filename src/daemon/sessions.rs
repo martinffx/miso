@@ -13,7 +13,8 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
@@ -25,7 +26,13 @@ use crate::agent::agent_loop::RootClose;
 use crate::agent::live_session::attach::FeedHandle;
 use crate::agent::live_session::{LiveSessionError, StartupSessionMode};
 use crate::agent::protocol::{AgentError, Command};
+use crate::agent::reload::RootReload;
+use crate::agent::shell_permissions::ShellRules;
+use crate::agent::tools::sandbox::launch::ShellSandbox;
+use crate::agent::tools::sandbox::probe;
 use crate::agent::types::CallSettings;
+use crate::agent::workspace_scope::ReadRoot;
+use crate::config::{DirectoryTrust, TrustStanding, home_of};
 use crate::project::{ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths};
 use crate::protocol::{Catalogs, OpenStart, SessionEntry};
 use crate::session_store::{SessionStore, SessionStoreError};
@@ -126,10 +133,80 @@ impl SessionRegistry {
         self.0.roots.lock().keys().copied().collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn config_state_for_test(&self) -> Arc<crate::config::ConfigState> {
+        self.0.host.config_state()
+    }
+
     /// How long `files` and `git` let a `git` call run: the Saved Default as of now.
     pub(crate) fn git_timeout(&self) -> Duration {
         let saved = self.0.host.config_state();
         Duration::from_millis(saved.saved.file_reference_git_timeout_ms.get())
+    }
+
+    /// Re-reads config, Modes, instruction files, skills, agent definitions and per-root
+    /// resources, then swaps them into every live root for future turns and tool calls.
+    pub(crate) async fn reload(&self) -> Result<(), String> {
+        let (loaded, modes) = self.0.host.load_reload().await?;
+        let saved = loaded.saved.clone();
+        let config_path = self.0.host.config_state().path.to_path_buf();
+        let auth_path = self.0.host.auth_path().to_path_buf();
+        let roots: Vec<Arc<LiveRoot>> = self
+            .0
+            .roots
+            .lock()
+            .values()
+            .filter_map(|slot| match slot {
+                Slot::Live(root) => Some(root.clone()),
+                Slot::Starting(_) | Slot::Closing(_) => None,
+            })
+            .collect();
+        let mut prepared = Vec::with_capacity(roots.len());
+        for root in roots {
+            let old = root
+                .context
+                .read()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone();
+            let saved = saved.clone();
+            let config_path = config_path.clone();
+            let auth_path = auth_path.clone();
+            let built = tokio::task::spawn_blocking(move || {
+                prepare_root_reload(&old, &saved, &config_path, &auth_path)
+            })
+            .await
+            .map_err(|error| error.to_string())??;
+            prepared.push((root, built));
+        }
+        let config = self.0.host.commit_reload(loaded, modes);
+        for (root, built) in prepared {
+            let PreparedRoot {
+                context,
+                tool_limits,
+                shell_rules,
+                read_roots,
+                sandbox,
+                max_children,
+                git_allowed,
+            } = built;
+            let reload = RootReload {
+                config: config.clone(),
+                prompt_modes: self.0.host.prompt_modes(),
+                context: context.clone(),
+                tool_limits,
+                shell_rules,
+                read_roots,
+                sandbox,
+                max_children,
+            };
+            *root
+                .context
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner()) = context;
+            root.git_allowed.store(git_allowed, Ordering::SeqCst);
+            let _ = root.commands.send(Command::Reload(Box::new(reload)));
+        }
+        Ok(())
     }
 
     /// The seat for a root, found or started on a task of its own: a Client that stops waiting
@@ -260,8 +337,8 @@ impl SessionRegistry {
             id,
             commands,
             feed: root.live_session.feed_handle(),
-            context: root.context.clone(),
-            git_allowed: root.git_allowed(),
+            context: RwLock::new(root.context.clone()),
+            git_allowed: AtomicBool::new(root.git_allowed()),
             clients: watch::Sender::new(0),
             closing: Mutex::default(),
         });
@@ -309,19 +386,29 @@ impl Attached {
     }
 
     /// The Workspace Root, Instruction Set, Skill Catalog and Agent Catalog the root runs in.
-    pub(crate) fn context(&self) -> &Arc<ProjectContext> {
-        &self.seat.0.context
+    pub(crate) fn context(&self) -> Arc<ProjectContext> {
+        self.seat
+            .0
+            .context
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
     }
 
     /// How long `files` and `git` let a `git` call run in this root, or `None` when Miso may not
     /// run `git` there: a root that is untrusted while a Sandbox is active.
     pub(crate) fn git_timeout(&self) -> Option<Duration> {
-        self.seat.0.git_allowed.then(|| self.registry.git_timeout())
+        self.seat
+            .0
+            .git_allowed
+            .load(Ordering::SeqCst)
+            .then(|| self.registry.git_timeout())
     }
 
     /// The catalogs of the root's own context, not of the Client that opened it.
     pub(crate) fn catalogs(&self) -> Catalogs {
-        self.registry.0.host.catalogs(self.context())
+        let context = self.context();
+        self.registry.0.host.catalogs(&context)
     }
 
     /// Follows the root without a command to its loop.
@@ -392,14 +479,78 @@ struct LiveRoot {
     id: Uuid,
     commands: mpsc::UnboundedSender<Command>,
     feed: FeedHandle,
-    context: Arc<ProjectContext>,
+    context: RwLock<Arc<ProjectContext>>,
     /// Whether Miso may run its own `git` in the root (see `Root::git_allowed`).
-    git_allowed: bool,
+    git_allowed: AtomicBool,
     /// How many seats are held; changed only through `Seat`.
     clients: watch::Sender<usize>,
     /// The hold on this root's Closing slot, kept here until its loop has ended. Set, under the
     /// roots lock, by the loop's close handshake.
     closing: Mutex<Option<Pending>>,
+}
+
+struct PreparedRoot {
+    context: Arc<ProjectContext>,
+    tool_limits: crate::config::ToolLimits,
+    shell_rules: ShellRules,
+    read_roots: Vec<ReadRoot>,
+    sandbox: Arc<ShellSandbox>,
+    max_children: usize,
+    git_allowed: bool,
+}
+
+fn prepare_root_reload(
+    old: &ProjectContext,
+    saved: &crate::config::SavedDefaults,
+    config_path: &Path,
+    auth_path: &Path,
+) -> Result<PreparedRoot, String> {
+    let user = UserPaths {
+        config_path: config_path.to_path_buf(),
+        home: home_of(&old.env),
+    };
+    let context = Arc::new(
+        ProjectContext::resolve(
+            old.origin.clone(),
+            old.env.clone(),
+            &user,
+            &saved.tool_limits,
+            old.origin.launch_directory(),
+        )
+        .map_err(|error| error.to_string())?,
+    );
+    let workspace_root = context.origin.workspace_root();
+    let root_path = workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| workspace_root.to_path_buf());
+    let trust = TrustStanding::of(
+        &root_path,
+        home_of(&context.env).as_deref(),
+        &saved.projects,
+    )
+    .effective();
+    let sandbox = Arc::new(
+        probe::shell_sandbox(
+            saved.sandbox_mode,
+            workspace_root,
+            &context.env,
+            auth_path,
+            &crate::fs_private::runtime_dir(),
+            trust,
+        )
+        .map_err(|error| error.to_string())?,
+    );
+    let git_allowed = !matches!(sandbox.active_trust(), Some(DirectoryTrust::Untrusted));
+    let read_roots = ReadRoot::resolve_all(&saved.read_roots, &context.env);
+    Ok(PreparedRoot {
+        context,
+        tool_limits: saved.tool_limits.clone(),
+        shell_rules: ShellRules::lenient(saved.shell_rules.clone()),
+        read_roots,
+        sandbox,
+        max_children: saved.max_concurrent_agents.get(),
+        git_allowed,
+    })
 }
 
 /// Where a root is in its life.

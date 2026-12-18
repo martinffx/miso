@@ -7,8 +7,8 @@
 //! and are read from the host process's environment.
 
 use std::io;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use tokio::task::JoinHandle;
 
@@ -26,7 +26,8 @@ use crate::agent::tools::sandbox::probe;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{
-    Config, ConfigState, DirectoryTrust, SandboxMode, ToolLimits, TrustStanding, home_of,
+    Config, ConfigState, DirectoryTrust, LoadedConfig, SandboxMode, ToolLimits, TrustStanding,
+    home_of,
 };
 use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;
@@ -73,7 +74,7 @@ fn sandbox_status(
 
 /// The process-wide state every root shares.
 pub(crate) struct Host {
-    prompt_modes: PromptModeRegistry,
+    prompt_modes: Arc<RwLock<PromptModeRegistry>>,
     providers: ProviderPool,
     auth_path: PathBuf,
     config_owner: ConfigOwner,
@@ -97,7 +98,7 @@ impl Host {
                 auth_path.clone(),
             )
             .with_claude_code_prompt(config.claude_code_prompt),
-            prompt_modes,
+            prompt_modes: Arc::new(RwLock::new(prompt_modes)),
             auth_path,
             config_owner: ConfigOwner::new(config_state),
             models,
@@ -109,6 +110,59 @@ impl Host {
         self.config_owner.follow().current()
     }
 
+    /// The prompt Modes the process currently serves.
+    pub(crate) fn prompt_modes(&self) -> PromptModeRegistry {
+        self.prompt_modes
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn auth_path(&self) -> &Path {
+        &self.auth_path
+    }
+
+    /// Re-reads and validates `miso.toml` and the configured Mode prompts without publishing
+    /// them, so a caller can prepare every root before committing. A failure changes nothing.
+    pub(crate) async fn load_reload(
+        self: &Arc<Self>,
+    ) -> Result<(LoadedConfig, PromptModeRegistry), String> {
+        let host = Arc::clone(self);
+        tokio::task::spawn_blocking(move || host.load_reload_blocking())
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    fn load_reload_blocking(&self) -> Result<(LoadedConfig, PromptModeRegistry), String> {
+        let path = self.config_state().path.to_path_buf();
+        let loaded = Config::load_with_state_from(&path).map_err(|error| error.to_string())?;
+        let modes = loaded
+            .config
+            .load_prompt_mode_registry(&path)
+            .map_err(|error| error.to_string())?;
+        Ok((loaded, modes))
+    }
+
+    /// Publishes a reloaded config and Mode registry to every root and future root.
+    pub(crate) fn commit_reload(
+        &self,
+        loaded: LoadedConfig,
+        modes: PromptModeRegistry,
+    ) -> Arc<ConfigState> {
+        let path = self.config_state().path.to_path_buf();
+        let log_filter = crate::config::effective_log_filter(&loaded.config.log_level, |key| {
+            std::env::var(key).ok()
+        })
+        .0;
+        self.config_owner.publish_loaded(&path, &loaded);
+        *self
+            .prompt_modes
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = modes;
+        crate::logging::reload_filter(&log_filter);
+        self.config_state()
+    }
+
     /// The catalogs of the Session `context` was resolved for: its skills and agents, the Modes,
     /// the Saved Defaults' permission rules with the read roots expanded from the Session's own
     /// Client Environment, and the Model a Session starts with when it stores none.
@@ -118,11 +172,12 @@ impl Host {
             .iter()
             .map(|root| root.path().to_path_buf())
             .collect();
+        let modes = self.prompt_modes();
         crate::protocol::Catalogs {
             skills: (*context.skills).clone(),
             agents: (*context.agents).clone(),
-            modes: self.prompt_modes.entries(),
-            mode_diagnostics: self.prompt_modes.diagnostics().to_vec(),
+            modes: modes.entries(),
+            mode_diagnostics: modes.diagnostics().to_vec(),
             permissions: crate::agent::shell_permissions::PermissionsOverview::new(
                 &state.saved.shell_rules,
                 state.path.to_path_buf(),
@@ -204,7 +259,7 @@ impl Host {
             providers: self.providers.clone(),
             initial_settings: settings,
             live_session,
-            prompt_modes: self.prompt_modes.clone(),
+            prompt_modes: self.prompt_modes(),
             initial_mode_id: saved.mode.clone(),
             context,
             tool_limits: saved.tool_limits.clone(),

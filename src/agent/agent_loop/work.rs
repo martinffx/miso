@@ -220,6 +220,11 @@ impl Work {
         self.submission = Some(submission_id);
     }
 
+    /// Swaps in reloaded limits for future tool invocations.
+    pub(super) fn reload_limits(&mut self, limits: &crate::config::ToolLimits) {
+        self.scheduler.update_limits(limits);
+    }
+
     // --- reading ---
 
     /// Whether the scheduler has nothing running or queued.
@@ -513,17 +518,11 @@ impl Work {
     /// re-reads the latch.
     pub(super) fn prepare_user_turn(
         &mut self,
-        env: LoopEnv<'_>,
+        env: &LoopEnv,
         live: &mut LiveSession,
         turn_id: TurnId,
         needs_preparation: bool,
     ) -> Result<(), AgentError> {
-        let LoopEnv {
-            catalog,
-            registry,
-            tool_limits,
-            ..
-        } = env;
         let status = live
             .session()
             .user_turn(turn_id)
@@ -551,7 +550,12 @@ impl Work {
             .materialization
             .as_mut()
             .expect("materialization coordinator was initialized")
-            .prepare_with_catalog(turn, registry, tool_limits, catalog);
+            .prepare_with_catalog(
+                turn,
+                &env.registry,
+                &env.tool_limits,
+                env.catalog.as_deref(),
+            );
         for invocation in update.invocations {
             self.scheduler.admit_user_materialization(invocation);
         }

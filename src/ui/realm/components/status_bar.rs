@@ -58,6 +58,11 @@ impl StatusBar {
         }
     }
 
+    /// Applies the reloaded startup model as the fallback before a Session names one.
+    pub(crate) fn set_startup_model(&mut self, model: String) {
+        self.startup_model = model;
+    }
+
     /// The line for the props the stores hold now on a row `width` cells wide, built only when
     /// the props or the width changed since the last call; an unchanged line is the same `Arc`.
     pub(crate) fn current_line(&mut self, width: u16) -> Arc<Line<'static>> {
