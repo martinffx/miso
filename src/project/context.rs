@@ -1,6 +1,6 @@
 use super::{ClientEnv, Project, ProjectError, SessionOrigin};
 use crate::agent::definitions::AgentCatalog;
-use crate::config::ToolLimits;
+use crate::config::{ProviderTable, ToolLimits};
 use crate::instructions::{InstructionSet, load_instruction_set};
 use crate::skills::SkillCatalog;
 use std::path::{Path, PathBuf};
@@ -34,6 +34,7 @@ impl ProjectContext {
         env: ClientEnv,
         user: &UserPaths,
         limits: &ToolLimits,
+        providers: &ProviderTable,
         current_dir: &Path,
     ) -> Result<Self, ProjectError> {
         if !dir_exists(origin.workspace_root())? {
@@ -70,6 +71,7 @@ impl ProjectContext {
         let agents = Arc::new(AgentCatalog::load(
             &user.config_path,
             origin.workspace_root(),
+            providers,
         ));
         for warning in &instruction_warnings {
             tracing::warn!(
@@ -148,6 +150,7 @@ mod tests {
             ClientEnv::from_vars([("SHELL", "/bin/zsh")]),
             &f.user,
             &ToolLimits::default(),
+            &ProviderTable::built_in(),
             cwd,
         )
     }

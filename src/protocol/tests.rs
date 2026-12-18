@@ -634,6 +634,7 @@ fn opened_catalogs_with_skills_agents_and_rules_round_trip() {
         agents: crate::agent::definitions::AgentCatalog::load(
             &root.path().join("miso.toml"),
             root.path(),
+            &crate::config::ProviderTable::built_in(),
         ),
         permissions: crate::agent::shell_permissions::PermissionsOverview::new(
             &["cargo test *".to_owned()],

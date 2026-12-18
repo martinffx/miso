@@ -89,6 +89,7 @@ impl Fixture {
             },
             env,
             &ToolLimits::default(),
+            &crate::config::ProviderTable::built_in(),
             launch,
             mode,
         )
@@ -632,6 +633,64 @@ fn saved_auto_approval_without_a_decision_model_starts_off_with_an_error() {
         session.live().error().map(|error| error.to_string()),
         Some("Config error: auto_approval disabled: set decision_model".to_owned())
     );
+}
+
+fn root_with_configured_decision_model(f: &Fixture, credential: &str) -> Root {
+    let config: Config = toml::from_str(&format!(
+        "model = \"cf/llama-1\"\ndecision_model = \"cf/llama-1\"\nauto_approval = true\n\n[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"{credential}\"\n"
+    ))
+    .unwrap();
+    let mut state = saved_as(&config, &f.config_path());
+    state.saved = Arc::new(SavedDefaults {
+        auto_approval: true,
+        decision_model: Some("cf/llama-1".parse().unwrap()),
+        ..(*state.saved).clone()
+    });
+    let provider = Arc::new(ActiveProvider::OpenAi(
+        OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
+    ));
+    let host = Host::new(HostInputs {
+        config: &config,
+        prompt_modes: PromptModeRegistry::built_in(),
+        auth_path: f.tmp.path().join("auth.json"),
+        config_state: state,
+        providers: seeded(&config, &provider),
+        models: ModelCatalog::empty(),
+    });
+    host.start_root(
+        f.startup(&f.launch("work"), sh()),
+        CallSettings::default(),
+        provider,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_configured_decision_model_with_an_unset_variable_starts_without_auto_approval() {
+    let f = Fixture::new();
+    let variable = format!("MISO_TEST_UNSET_{}", uuid::Uuid::new_v4());
+
+    let root = root_with_configured_decision_model(&f, &variable);
+
+    let session = root.live_session.session();
+    assert!(!session.auto_approval());
+    let error = session
+        .live()
+        .error()
+        .map(|error| error.to_string())
+        .expect("missing configured decision-model credentials emit an error");
+    assert!(error.contains(&variable), "{error}");
+}
+
+#[test]
+fn a_configured_decision_model_with_a_set_variable_starts_with_auto_approval() {
+    let f = Fixture::new();
+
+    let root = root_with_configured_decision_model(&f, "PATH");
+
+    let session = root.live_session.session();
+    assert!(session.auto_approval());
+    assert!(session.live().error().is_none());
 }
 
 #[test]

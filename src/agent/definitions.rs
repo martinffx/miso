@@ -1,5 +1,5 @@
 use crate::agent::types::{AgentColor, CallSettings, Effort};
-use crate::config::{ModelId, ModelSetting, ProviderId, parse_model_setting};
+use crate::config::{ModelId, ModelSetting, ProviderId, ProviderTable, parse_model_setting};
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptMode;
 use crate::skills::read_bounded_regular_file;
@@ -168,7 +168,7 @@ impl Default for AgentCatalog {
 }
 
 impl AgentCatalog {
-    pub fn load(config_path: &Path, workspace: &Path) -> Self {
+    pub fn load(config_path: &Path, workspace: &Path, providers: &ProviderTable) -> Self {
         let mut catalog = Self::default();
         // Personal definitions are the user's own files; symlinks (e.g. a
         // dotfiles-managed directory) are followed and overriding built-in
@@ -180,11 +180,12 @@ impl AgentCatalog {
                 .join("agents"),
             true,
             false,
+            providers,
         );
         // Workspace definitions come from a cloned repository and are untrusted:
         // symlinks are refused, and overriding an existing definition (including
         // `general`) is diagnosed so a silent identity swap is visible.
-        catalog.load_directory(&workspace.join(".miso/agents"), false, true);
+        catalog.load_directory(&workspace.join(".miso/agents"), false, true, providers);
         catalog
     }
 
@@ -214,6 +215,7 @@ impl AgentCatalog {
         directory: &Path,
         follow_symlinks: bool,
         warn_on_external_override: bool,
+        providers: &ProviderTable,
     ) {
         let entries = match fs::read_dir(directory) {
             Ok(entries) => entries,
@@ -269,6 +271,13 @@ impl AgentCatalog {
                 });
             match result {
                 Ok(definition) => {
+                    if let Some(ModelSetting::Pinned(model)) = &definition.model {
+                        let provider = model.provider();
+                        if providers.get(&provider).is_none() {
+                            self.diagnose(path, format!("unsupported provider '{provider}'"));
+                            continue;
+                        }
+                    }
                     let name = definition.name.clone();
                     if let Some(previous_path) = seen_in_directory.get(&name) {
                         self.diagnose(
@@ -614,7 +623,11 @@ mod tests {
                 .replace("purple", "blue"),
         )
         .unwrap();
-        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        let catalog = AgentCatalog::load(
+            &dir.path().join("miso.toml"),
+            dir.path(),
+            &ProviderTable::built_in(),
+        );
         let reviewer = catalog.get("Reviewer").unwrap();
         assert_eq!(reviewer.description, "Workspace");
         assert_eq!(reviewer.color, Some(AgentColor::Blue));
@@ -625,7 +638,11 @@ mod tests {
             source.replace("purple", "invalid"),
         )
         .unwrap();
-        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        let catalog = AgentCatalog::load(
+            &dir.path().join("miso.toml"),
+            dir.path(),
+            &ProviderTable::built_in(),
+        );
         assert_eq!(
             catalog.get("Reviewer").unwrap().color,
             Some(AgentColor::Purple)
@@ -636,7 +653,11 @@ mod tests {
     #[test]
     fn missing_directories_preserve_general() {
         let dir = tempfile::tempdir().unwrap();
-        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        let catalog = AgentCatalog::load(
+            &dir.path().join("miso.toml"),
+            dir.path(),
+            &ProviderTable::built_in(),
+        );
         assert_eq!(catalog.definitions().count(), 1);
         let general = catalog.get("general").unwrap();
         assert!(!general.description.is_empty());
@@ -662,7 +683,11 @@ mod tests {
         fs::write(workspace.join("review.md"), "invalid").unwrap();
         fs::write(workspace.join("other.txt"), YAML).unwrap();
         fs::write(workspace.join("nested/hidden.md"), YAML).unwrap();
-        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        let catalog = AgentCatalog::load(
+            &dir.path().join("miso.toml"),
+            dir.path(),
+            &ProviderTable::built_in(),
+        );
         assert_eq!(catalog.get("general").unwrap().description, "Workspace");
         assert_eq!(catalog.get("review").unwrap().description, "Reviews code");
         assert_eq!(catalog.definitions().count(), 2);
@@ -674,10 +699,18 @@ mod tests {
         assert_eq!(catalog.diagnostics()[1].path, workspace.join("review.md"));
         fs::write(workspace.join("general.md"), "invalid").unwrap();
         assert_eq!(catalog.get("general").unwrap().description, "Workspace");
-        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        let catalog = AgentCatalog::load(
+            &dir.path().join("miso.toml"),
+            dir.path(),
+            &ProviderTable::built_in(),
+        );
         assert_eq!(catalog.get("general").unwrap().description, "Reviews code");
         fs::write(personal.join("general.md"), "invalid").unwrap();
-        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        let catalog = AgentCatalog::load(
+            &dir.path().join("miso.toml"),
+            dir.path(),
+            &ProviderTable::built_in(),
+        );
         assert!(catalog.get("general").is_some());
     }
 
@@ -722,7 +755,11 @@ mod tests {
             format!("---\ndescription: {padding}\n---\nbody"),
         )
         .unwrap();
-        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        let catalog = AgentCatalog::load(
+            &dir.path().join("miso.toml"),
+            dir.path(),
+            &ProviderTable::built_in(),
+        );
         assert!(catalog.get("huge").is_none());
         assert_eq!(catalog.diagnostics().len(), 1);
         assert!(catalog.diagnostics()[0].message.contains("exceeds"));
@@ -745,8 +782,12 @@ mod tests {
         let workspace_root = dir.path().to_path_buf();
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            tx.send(AgentCatalog::load(&config_path, &workspace_root))
-                .unwrap()
+            tx.send(AgentCatalog::load(
+                &config_path,
+                &workspace_root,
+                &ProviderTable::built_in(),
+            ))
+            .unwrap()
         });
         let result = rx.recv_timeout(std::time::Duration::from_secs(1));
         if result.is_err() {
@@ -767,7 +808,11 @@ mod tests {
         let workspace = dir.path().join(".miso/agents");
         fs::create_dir_all(&workspace).unwrap();
         std::os::unix::fs::symlink(&outside, workspace.join("linked.md")).unwrap();
-        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        let catalog = AgentCatalog::load(
+            &dir.path().join("miso.toml"),
+            dir.path(),
+            &ProviderTable::built_in(),
+        );
         assert!(catalog.get("linked").is_none());
         assert_eq!(catalog.diagnostics().len(), 1);
         assert!(catalog.diagnostics()[0].message.contains("symlink"));
@@ -782,8 +827,61 @@ mod tests {
         let personal = dir.path().join("agents");
         fs::create_dir_all(&personal).unwrap();
         std::os::unix::fs::symlink(&outside, personal.join("linked.md")).unwrap();
-        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        let catalog = AgentCatalog::load(
+            &dir.path().join("miso.toml"),
+            dir.path(),
+            &ProviderTable::built_in(),
+        );
         assert!(catalog.get("linked").is_some());
+        assert!(catalog.diagnostics().is_empty());
+    }
+
+    #[test]
+    fn a_pinned_provider_not_in_the_table_is_rejected_and_diagnosed() {
+        let dir = tempfile::tempdir().unwrap();
+        let personal = dir.path().join("agents");
+        fs::create_dir_all(&personal).unwrap();
+        fs::write(
+            personal.join("openrai.md"),
+            "---\ndescription: Uses OpenRAI\nprovider: openrai\nmodel: llama-1\n---\nbody",
+        )
+        .unwrap();
+
+        let catalog = AgentCatalog::load(
+            &dir.path().join("miso.toml"),
+            dir.path(),
+            &ProviderTable::built_in(),
+        );
+
+        assert!(catalog.get("openrai").is_none());
+        assert_eq!(catalog.diagnostics().len(), 1);
+        assert_eq!(catalog.diagnostics()[0].path, personal.join("openrai.md"));
+        assert!(
+            catalog.diagnostics()[0].message.contains("openrai"),
+            "{}",
+            catalog.diagnostics()[0].message
+        );
+    }
+
+    #[test]
+    fn a_pinned_configured_provider_in_the_table_is_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let personal = dir.path().join("agents");
+        fs::create_dir_all(&personal).unwrap();
+        fs::write(
+            personal.join("review.md"),
+            "---\ndescription: Reviews code\nprovider: cf\nmodel: llama-1\n---\nbody",
+        )
+        .unwrap();
+        let raw: toml::Table = toml::from_str(
+            "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\n",
+        )
+        .unwrap();
+        let providers = ProviderTable::parse(Some(&raw)).unwrap();
+
+        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path(), &providers);
+
+        assert!(catalog.get("review").is_some());
         assert!(catalog.diagnostics().is_empty());
     }
 
@@ -802,7 +900,11 @@ mod tests {
             "---\nname: shared\ndescription: Second\n---\nbody",
         )
         .unwrap();
-        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path());
+        let catalog = AgentCatalog::load(
+            &dir.path().join("miso.toml"),
+            dir.path(),
+            &ProviderTable::built_in(),
+        );
         assert_eq!(catalog.get("shared").unwrap().description, "Second");
         assert_eq!(catalog.diagnostics().len(), 1);
         assert_eq!(catalog.diagnostics()[0].path, personal.join("z-second.md"));

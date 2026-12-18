@@ -13,6 +13,10 @@ fn provider_id(name: &str) -> ProviderId {
     name.parse().unwrap()
 }
 
+fn built_in_definition(base_url: impl Into<String>, endpoint: Endpoint) -> ProviderDefinition {
+    ProviderDefinition::built_in(base_url, endpoint, "openai/gpt-6.2-sol".parse().unwrap())
+}
+
 #[tokio::test]
 async fn pool_shares_seeded_provider_and_lazily_resolves_alternates() {
     let config = Config::default();
@@ -844,7 +848,7 @@ const RESPONSES_OK: &str = "data: {\"type\":\"response.output_text.delta\",\"del
                             data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
 
 fn definition(server: &MockServer, endpoint: Endpoint) -> ProviderDefinition {
-    ProviderDefinition::new(format!("{}{BASE_PATH}", server.uri()), endpoint)
+    built_in_definition(format!("{}{BASE_PATH}", server.uri()), endpoint)
 }
 
 fn definition_provider(server: &MockServer, endpoint: Endpoint) -> ActiveProvider {
@@ -952,7 +956,7 @@ async fn chat_completions_definition_posts_to_chat_completions_with_bearer() {
 fn configured_providers_mark_the_bearer_token_sensitive_in_debug_output() {
     for endpoint in [Endpoint::Responses, Endpoint::ChatCompletions] {
         let provider = build_provider_from_definition(
-            &ProviderDefinition::new("https://gateway.example.com/v1", endpoint),
+            &built_in_definition("https://gateway.example.com/v1", endpoint),
             SecretValue::from("secret-token"),
             TEST_PROVIDER_LABEL,
             TEST_BACKEND_LABEL,
@@ -1094,7 +1098,7 @@ async fn redirects_are_not_followed_and_become_api_errors() {
 fn empty_token_is_a_credential_error() {
     for token in ["", "   "] {
         let err = build_provider_from_definition(
-            &ProviderDefinition::new("https://gateway.example.com/v1", Endpoint::Responses),
+            &built_in_definition("https://gateway.example.com/v1", Endpoint::Responses),
             SecretValue::from(token),
             TEST_PROVIDER_LABEL,
             TEST_BACKEND_LABEL,

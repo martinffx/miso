@@ -280,6 +280,7 @@ fn the_banner_and_pickers_show_the_daemons_catalogs_for_the_session() {
         agents: crate::agent::definitions::AgentCatalog::load(
             &root.path().join("miso.toml"),
             root.path(),
+            &crate::config::ProviderTable::built_in(),
         ),
         skills: crate::skills::SkillCatalog::discover(
             None,

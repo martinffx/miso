@@ -447,6 +447,7 @@ async fn model_execution_observes_durable_startup_and_completion_releases_capaci
     config.catalog = Arc::new(AgentCatalog::load(
         &dir.path().join("miso.toml"),
         dir.path(),
+        &crate::config::ProviderTable::built_in(),
     ));
     let request = || SpawnRequest {
         definition: "Reviewer".into(),

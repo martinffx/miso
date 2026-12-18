@@ -44,17 +44,6 @@ impl<P> ProviderSwitch<P> {
     }
 }
 
-/// Loads the auth store at `auth_path`, falling back to an empty store on read/parse failure.
-pub(crate) fn load_auth_store_or_default(auth_path: &std::path::Path) -> crate::auth::AuthStore {
-    match crate::auth::load_auth_store(auth_path) {
-        Ok(store) => store,
-        Err(err) => {
-            tracing::warn!(error = %err, "failed to load auth store for provider statuses");
-            Default::default()
-        }
-    }
-}
-
 impl ProviderSwitch<Arc<ActiveProvider>> {
     /// The production switch: providers and statuses both come from `providers`.
     // auth_path is unused since statuses moved to ProviderPool; removal tracked separately.

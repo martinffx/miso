@@ -886,6 +886,7 @@ fn host_start_root_initializes_auto_approval_and_writes_no_log_for_empty_session
             },
             ClientEnv::from_vars([("SHELL", "/bin/sh")]),
             &ToolLimits::default(),
+            &crate::config::ProviderTable::built_in(),
             &launch,
             StartupSessionMode::New,
         )
