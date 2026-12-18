@@ -4,7 +4,9 @@
 //! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
 use crate::agent::protocol::ProviderStatus;
-use crate::config::{DirectoryTrust, ModelNames, ProviderTable, SpinnerVerbs, TrustKey};
+use crate::config::{
+    DirectoryTrust, ModelNames, ProjectServerDecision, ProviderTable, SpinnerVerbs, TrustKey,
+};
 use crate::keymap::{Chord, KeyAction, Keymap};
 use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
@@ -149,6 +151,13 @@ pub(crate) struct UiState {
     /// An answer sent from a Session with no turns, whose fresh Session waits until the published
     /// config shows it, so the new root reads the decision.
     pub trust_awaited: Option<(TrustKey, DirectoryTrust)>,
+    /// The Project Servers Prompt is open.
+    pub project_servers_open: bool,
+    /// How many times it was opened from closed: the prompt resets when this moves.
+    pub project_servers_opens: u64,
+    /// An approval sent from a Session with no turns, whose fresh Session waits until the published
+    /// config shows it.
+    pub project_servers_awaited: Option<(TrustKey, ProjectServerDecision)>,
     /// What was asked of the pickers.
     pub picker: PickerRequests,
     /// The user's key bindings, set once at startup.
@@ -185,6 +194,9 @@ impl Default for UiState {
             trust_open: false,
             trust_opens: 0,
             trust_awaited: None,
+            project_servers_open: false,
+            project_servers_opens: 0,
+            project_servers_awaited: None,
             picker: PickerRequests::default(),
             keymap: Arc::new(Keymap::default()),
             key_hints: KeyHints::default(),
@@ -254,6 +266,13 @@ pub(crate) enum UiAction {
     /// A Trust Prompt answer was sent from a Session with no turns: a fresh Session follows once
     /// the published config shows it.
     AwaitTrust(TrustKey, DirectoryTrust),
+    /// A root's `.mcp.json` is to be asked about: the Project Servers Prompt opens.
+    OpenProjectServers,
+    /// The Project Servers Prompt closed.
+    CloseProjectServers,
+    /// An approval was sent from a Session with no turns: a fresh Session follows once the
+    /// published config shows it.
+    AwaitProjectServers(TrustKey, ProjectServerDecision),
     /// A picker is asked for.
     OpenPicker(PickerRequest),
     /// The picker is closed, or no picker is wanted.
@@ -317,6 +336,22 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
         },
         UiAction::AwaitTrust(key, trust) => UiState {
             trust_awaited: Some((key, trust)),
+            ..state
+        },
+        UiAction::OpenProjectServers => UiState {
+            project_servers_opens: state.project_servers_opens
+                + u64::from(!state.project_servers_open),
+            project_servers_open: true,
+            project_servers_awaited: None,
+            ..state
+        },
+        UiAction::CloseProjectServers => UiState {
+            project_servers_open: false,
+            project_servers_awaited: None,
+            ..state
+        },
+        UiAction::AwaitProjectServers(key, decision) => UiState {
+            project_servers_awaited: Some((key, decision)),
             ..state
         },
         UiAction::OpenPicker(request) => UiState {
@@ -533,6 +568,23 @@ pub(crate) fn trust_awaited(state: &UiState) -> Option<(TrustKey, DirectoryTrust
 /// Selector: how many times the Trust Prompt was opened from closed.
 pub(crate) fn trust_opens(state: &UiState) -> u64 {
     state.trust_opens
+}
+
+/// Selector: whether the Project Servers Prompt is open.
+pub(crate) fn project_servers_open(state: &UiState) -> bool {
+    state.project_servers_open
+}
+
+/// Selector: the approval whose fresh Session awaits the published config.
+pub(crate) fn project_servers_awaited(
+    state: &UiState,
+) -> Option<(TrustKey, ProjectServerDecision)> {
+    state.project_servers_awaited.clone()
+}
+
+/// Selector: how many times the Project Servers Prompt was opened from closed.
+pub(crate) fn project_servers_opens(state: &UiState) -> u64 {
+    state.project_servers_opens
 }
 
 /// The reducer state, and the Stream Section beside it: it renders at the state's

@@ -307,6 +307,7 @@ impl Conn {
                         live: held(&state.live).clone(),
                         children,
                         mcp: None,
+                        project_servers: None,
                     };
                     conn.send(&ServerMessage::ok(
                         id,
@@ -460,6 +461,7 @@ impl Conn {
             live: self.live.clone(),
             children: Vec::new(),
             mcp: None,
+            project_servers: None,
         };
         self.serve_attach(snapshot);
         open

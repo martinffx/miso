@@ -6,6 +6,7 @@ pub mod global_events;
 pub mod inspector;
 pub mod mcp_status;
 pub mod mode_line;
+pub mod project_servers_prompt;
 pub mod status_bar;
 pub mod stream_section;
 pub(crate) mod text_editor;

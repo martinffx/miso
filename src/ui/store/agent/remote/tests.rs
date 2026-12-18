@@ -92,6 +92,7 @@ fn snapshot(session: Session) -> Snapshot {
         live: Vec::new(),
         children: Vec::new(),
         mcp: None,
+        project_servers: None,
     }
 }
 
@@ -216,6 +217,7 @@ fn the_snapshot_the_store_starts_from_is_its_root() {
         live: vec![LiveChange::Mode("plan".into())],
         children: Vec::new(),
         mcp: None,
+        project_servers: None,
     });
 
     assert_eq!(rig.store.root().map(Session::id), Some(rig.root));
@@ -362,6 +364,7 @@ fn lagged_attaches_again_and_the_snapshot_replaces_the_copy() {
             live: vec![LiveChange::Mode("plan".into())],
             children: Vec::new(),
             mcp: None,
+            project_servers: None,
         })),
     ));
     assert_eq!(todo_texts(&rig.session()), ["fresh"]);

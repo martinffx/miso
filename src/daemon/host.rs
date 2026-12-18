@@ -361,7 +361,8 @@ pub(crate) struct Root {
     models: ModelCatalog,
     /// The MCP servers to start before the loop does.
     mcp: McpConfig,
-    /// What the user is to be asked about the root's `.mcp.json`, when the question applies.
+    /// What the user is to be asked about the root's `.mcp.json`, when the question applies. The
+    /// registry hands it to the Clients that attach.
     pub(crate) project_servers_summary: Option<ProjectServersSummary>,
     /// How the root's loop closes itself; the daemon's registry sets it; a root spawned
     /// outside the registry (host tests) has none.
@@ -401,12 +402,6 @@ impl Root {
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
     ) -> JoinHandle<Result<(), AgentError>> {
         let registry = self.tool_registry();
-        if let Some(summary) = &self.project_servers_summary {
-            tracing::info!(
-                servers = summary.servers.len(),
-                "a `.mcp.json` waits for the user's answer, so none of its servers start"
-            );
-        }
         tokio::spawn(async move {
             let mut registry = registry?;
             let live_session = &mut self.live_session;

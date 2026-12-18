@@ -17,6 +17,7 @@ pub enum Id {
     Permissions,
     Config,
     Trust,
+    ProjectServers,
     GlobalEvents,
     AgentInspector,
 }

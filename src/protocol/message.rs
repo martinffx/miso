@@ -10,7 +10,7 @@ use crate::agent::shell_permissions::PermissionsOverview;
 use crate::agent::types::event::LiveDelta;
 use crate::agent::types::{LiveChange, McpState};
 use crate::agent::types::{RawSession, Session};
-use crate::config::ModelId;
+use crate::config::{ModelId, ProjectServersSummary};
 use crate::file_search::FileReference;
 use crate::git_snapshot::GitSnapshot;
 use crate::project::SessionOrigin;
@@ -310,6 +310,12 @@ pub struct Snapshot {
     /// root has no servers and no MCP problems.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<std::sync::Arc<McpState>>,
+    /// What the user is to be asked about the root's `.mcp.json`, applied after `live` as
+    /// `LiveChange::ProjectServers`. A field of its own for the same reason as `mcp`, and per
+    /// root, so a Client that opens a fresh root with `/clear` learns of it too. Absent when the
+    /// question does not apply, and from a Daemon that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_servers: Option<std::sync::Arc<ProjectServersSummary>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

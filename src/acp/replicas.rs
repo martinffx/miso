@@ -87,6 +87,7 @@ impl Replicas {
             live,
             children,
             mcp: _,
+            project_servers: _,
         } = snapshot;
         let session = live
             .iter()
@@ -278,6 +279,7 @@ impl Replicas {
             | LiveChange::Error(_)
             | LiveChange::PreparationFailed { .. }
             | LiveChange::Mcp(_)
+            | LiveChange::ProjectServers(_)
             | LiveChange::TurnOutput(_) => false,
         }
     }
