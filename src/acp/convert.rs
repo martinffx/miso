@@ -14,10 +14,12 @@ use url::Url;
 use super::error::invalid_params;
 
 mod approval;
+mod options;
 mod question;
 mod text;
 
 pub(in crate::acp) use approval::{approval_decision, approval_request};
+pub(in crate::acp) use options::{Offer, Toggles, config_options, option_action, toggles_notice};
 pub(in crate::acp) use question::{question_form, question_reply};
 use text::{escaped, fenced};
 

@@ -1,7 +1,7 @@
 //! The ACP end of `miso acp`: registers the handlers and negotiates v1.
 //!
-//! `session/new`, `session/list`, `session/load`, `session/resume`, `session/prompt` and
-//! `session/cancel` are the session methods so far: the SDK answers the other requests
+//! `session/new`, `session/list`, `session/load`, `session/resume`, `session/prompt`,
+//! `session/cancel` and `session/set_config_option` are the session methods so far: the SDK answers the other requests
 //! method-not-found.
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -9,6 +9,7 @@ use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, Implementation, InitializeRequest, InitializeResponse,
     ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
     ResumeSessionRequest, SessionCapabilities, SessionListCapabilities, SessionResumeCapabilities,
+    SetSessionConfigOptionRequest,
 };
 use agent_client_protocol::{Agent, ConnectTo, Result};
 
@@ -24,6 +25,7 @@ pub(super) async fn serve(
     let (loads, resumes, lists) = (threads.clone(), threads.clone(), threads.clone());
     let prompts = threads.clone();
     let cancels = threads.clone();
+    let options = threads.clone();
     Agent
         .v1()
         .name("miso")
@@ -82,6 +84,13 @@ pub(super) async fn serve(
         .on_receive_request(
             // The thread answers when the prompt has ended, so nothing here waits.
             async move |request: PromptRequest, responder, _| prompts.prompt(request, responder),
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            // The Daemon answers when it has decided, so nothing here waits.
+            async move |request: SetSessionConfigOptionRequest, responder, _| {
+                options.set_config_option(request, responder)
+            },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_notification(

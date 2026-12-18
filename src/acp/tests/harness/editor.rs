@@ -8,13 +8,15 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::Responder;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationRequest,
-    CreateElicitationResponse, ElicitationAcceptAction, ElicitationAction, ElicitationCapabilities,
-    ElicitationContentValue, ElicitationFormCapabilities, ElicitationMode, ElicitationSchema,
-    InitializeRequest, ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
+    BooleanConfigOptionCapabilities, CancelNotification, ClientCapabilities,
+    ClientSessionCapabilities, ContentBlock, CreateElicitationRequest, CreateElicitationResponse,
+    ElicitationAcceptAction, ElicitationAction, ElicitationCapabilities, ElicitationContentValue,
+    ElicitationFormCapabilities, ElicitationMode, ElicitationSchema, InitializeRequest,
+    ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    ResumeSessionRequest, SelectedPermissionOutcome, SessionId, SessionInfo, SessionNotification,
-    SessionUpdate, StopReason,
+    ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigOption, SessionConfigOptionValue,
+    SessionConfigOptionsCapabilities, SessionId, SessionInfo, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, StopReason,
 };
 use agent_client_protocol::{Agent, Channel, Client, Error};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
@@ -229,6 +231,24 @@ impl Editor {
         &self,
         request: NewSessionRequest,
     ) -> Result<SessionId, Error> {
+        let opened = self.new_session_response(request).await?;
+        Ok(opened.0)
+    }
+
+    /// `session/new`, which must be answered: the session id and the config options it came with.
+    pub(crate) async fn new_session_options(
+        &self,
+        cwd: &Path,
+    ) -> (SessionId, Vec<SessionConfigOption>) {
+        self.new_session_response(NewSessionRequest::new(cwd))
+            .await
+            .expect("session/new is answered")
+    }
+
+    async fn new_session_response(
+        &self,
+        request: NewSessionRequest,
+    ) -> Result<(SessionId, Vec<SessionConfigOption>), Error> {
         let (answer, answered) = oneshot::channel();
         let log = self.log.clone();
         self.cx
@@ -237,11 +257,38 @@ impl Editor {
                 if let Ok(response) = &result {
                     let _ = log.send(Seen::Opened(response.session_id.clone()));
                 }
-                let _ = answer.send(result.map(|response| response.session_id));
+                let _ = answer.send(result.map(|response| {
+                    (
+                        response.session_id,
+                        response.config_options.unwrap_or_default(),
+                    )
+                }));
                 Ok(())
             })
             .unwrap();
         within("session/new", answered).await.unwrap()
+    }
+
+    /// `session/set_config_option`, sent without waiting for its answer.
+    pub(crate) fn set_option(
+        &self,
+        session: &SessionId,
+        option: &str,
+        value: impl Into<SessionConfigOptionValue>,
+    ) -> Changed {
+        let (answer, answered) = oneshot::channel();
+        self.cx
+            .prepare_request(SetSessionConfigOptionRequest::new(
+                session.clone(),
+                option.to_owned(),
+                value,
+            ))
+            .on_receiving_result(move |result| async move {
+                let _ = answer.send(result.map(|response| response.config_options));
+                Ok(())
+            })
+            .unwrap();
+        Changed(answered)
     }
 
     /// `session/new` with `params` as they are, which may not be a request at all.
@@ -435,6 +482,16 @@ impl Prompted {
     }
 }
 
+/// A `session/set_config_option` that has been sent.
+pub(crate) struct Changed(oneshot::Receiver<Result<Vec<SessionConfigOption>, Error>>);
+
+impl Changed {
+    /// The answer, which must come: the options as they are, or why the change was refused.
+    pub(crate) async fn answer(self) -> Result<Vec<SessionConfigOption>, Error> {
+        within("the change to be answered", self.0).await.unwrap()
+    }
+}
+
 /// Capabilities that include forms.
 pub(crate) fn with_forms() -> ClientCapabilities {
     let forms = ElicitationCapabilities::new().form(ElicitationFormCapabilities::new());
@@ -454,4 +511,11 @@ pub(crate) fn chunk_text(update: &SessionUpdate) -> Option<&str> {
         ContentBlock::Text(text) => Some(&text.text),
         _ => None,
     }
+}
+
+/// Capabilities that include on/off options.
+pub(crate) fn with_toggles() -> ClientCapabilities {
+    let options =
+        SessionConfigOptionsCapabilities::new().boolean(BooleanConfigOptionCapabilities::new());
+    ClientCapabilities::new().session(ClientSessionCapabilities::new().config_options(options))
 }

@@ -10,11 +10,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::{
-    ContentChunk, MessageId, Plan, SessionInfoUpdate, SessionUpdate, ToolCall, ToolCallUpdate,
-    ToolCallUpdateFields, UsageUpdate,
+    ConfigOptionUpdate, ContentChunk, MessageId, Plan, SessionConfigOption, SessionInfoUpdate,
+    SessionUpdate, ToolCall, ToolCallUpdate, ToolCallUpdateFields, UsageUpdate,
 };
 
-use super::convert;
+use super::convert::{self, Offer};
+use crate::agent::protocol::ProviderStatus;
 use crate::agent::types::{
     Item, ItemId, Session, ToolItem, ToolKind, Turn, TurnId, UserTurn, UserTurnStatus,
 };
@@ -74,6 +75,10 @@ pub(super) struct Sent {
     title: Option<String>,
     /// The turn `title` was read from.
     title_turn: Option<Arc<Turn>>,
+    /// What config options are built from; none until the thread offers any, and then
+    /// `options` is what the editor has of them.
+    offer: Option<Offer>,
+    options: Option<Vec<SessionConfigOption>>,
 }
 
 impl Sent {
@@ -89,6 +94,32 @@ impl Sent {
             usage: None,
             title: None,
             title_turn: None,
+            offer: None,
+            options: None,
+        }
+    }
+
+    /// The editor is offered config options from `offer` on. Their first sending is `options`.
+    pub(super) fn offering(mut self, offer: Offer) -> Self {
+        self.offer = Some(offer);
+        self
+    }
+
+    /// The options for `session`, which count as sent: the answer to the call that opens a thread
+    /// or changes an option. Empty when none are offered.
+    pub(super) fn options(&mut self, session: &Session) -> Vec<SessionConfigOption> {
+        let Some(offer) = &self.offer else {
+            return Vec::new();
+        };
+        let options = convert::config_options(session, offer);
+        self.options = Some(options.clone());
+        options
+    }
+
+    /// Which providers are signed in, as read: their models are offered from the next compare.
+    pub(super) fn signed_in(&mut self, statuses: Vec<ProviderStatus>) {
+        if let Some(offer) = &mut self.offer {
+            offer.providers = Some(statuses);
         }
     }
 
@@ -155,6 +186,15 @@ impl Sent {
         {
             out.push(SessionUpdate::UsageUpdate(usage.clone()));
             self.usage = Some(usage);
+        }
+        if let Some(offer) = &self.offer {
+            let options = convert::config_options(session, offer);
+            if self.options.as_ref() != Some(&options) {
+                out.push(SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(
+                    options.clone(),
+                )));
+                self.options = Some(options);
+            }
         }
         out
     }

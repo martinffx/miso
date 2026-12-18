@@ -13,6 +13,10 @@
 //! Until a lost connection is recovered, a lag, a closed feed, an update that does not fold and a
 //! lost Daemon each end the thread. It keeps the reason and answers later calls with it.
 //!
+//! The editor's changes of an option go to the Daemon as the requests they are, and are answered
+//! when it replies. Which providers are signed in is read once with a `/config` submission, when the
+//! Session shows no error or preparation failure, which a submission would clear for every Client.
+//!
 //! The editor can open a session it has open already (`session/load` after `session/new`, or a
 //! thread reopened). The new thread takes the id and the old one ends the same way, with the reason
 //! `REPLACED`: its connection closes and its open prompts get that error. It cancels nothing, so
@@ -27,8 +31,9 @@ use std::thread;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
-    AvailableCommandsUpdate, ClientCapabilities, ContentBlock, PromptResponse, SessionId,
-    SessionNotification, SessionUpdate, StopReason,
+    AvailableCommandsUpdate, ClientCapabilities, ContentBlock, ContentChunk, PromptResponse,
+    SessionConfigId, SessionConfigOption, SessionConfigOptionValue, SessionId, SessionNotification,
+    SessionUpdate, SetSessionConfigOptionResponse, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error};
@@ -59,6 +64,7 @@ const REASON_GRACE: Duration = Duration::from_millis(300);
 const REPLACED: &str = "this session was opened again";
 
 mod editor;
+mod options;
 
 /// What the owner of a thread is told.
 enum Input {
@@ -69,6 +75,11 @@ enum Input {
         responder: Responder<PromptResponse>,
     },
     Cancel,
+    /// `session/set_config_option`, as the action it asks for.
+    Change {
+        action: Action,
+        responder: Responder<SetSessionConfigOptionResponse>,
+    },
     /// The editor opened this session again: wakes an owner that waits.
     Replaced,
     /// The editor answered request `ticket` about `item`; `None` when it decided nothing.
@@ -139,6 +150,8 @@ impl Workspace {
 pub(super) struct Editor {
     pub(super) commands: Option<AvailableCommandsUpdate>,
     pub(super) forms: Forms,
+    /// What it is told when the thread starts, because it cannot show it.
+    pub(super) notice: Option<String>,
 }
 
 /// An open thread, as the editor's calls reach it.
@@ -191,6 +204,30 @@ impl Thread {
         responder.respond_with_error(internal(reason))
     }
 
+    /// `session/set_config_option`: the owner answers `responder` when the Daemon has. A change
+    /// that names no option or a value the option cannot take is refused here.
+    pub(super) fn set_option(
+        &self,
+        option: &SessionConfigId,
+        value: &SessionConfigOptionValue,
+        responder: Responder<SetSessionConfigOptionResponse>,
+    ) -> Result<(), Error> {
+        if let Some(reason) = self.failure() {
+            return responder.respond_with_error(internal(reason));
+        }
+        let action = match convert::option_action(&option.0, value) {
+            Ok(action) => action,
+            Err(error) => return responder.respond_with_error(error),
+        };
+        let Err(mpsc::error::SendError(Input::Change { responder, .. })) =
+            self.inputs.send(Input::Change { action, responder })
+        else {
+            return Ok(());
+        };
+        let reason = self.failure().unwrap_or("this session has ended");
+        responder.respond_with_error(internal(reason))
+    }
+
     /// `session/cancel`, a notification: nobody is told if there is nothing to stop.
     pub(super) fn cancel(&self) {
         if let Some(reason) = self.failure() {
@@ -207,6 +244,8 @@ pub(super) struct Owner {
     cx: ConnectionTo<Client>,
     /// The Skills offered as commands, until `start` sends them.
     commands: Option<AvailableCommandsUpdate>,
+    /// What the editor is told once, when `start` runs.
+    notice: Option<String>,
     /// Calls for the Daemon, written in order by a thread of its own so that the owner never waits
     /// on the socket. Dropping it ends that thread and closes the connection, which releases the
     /// read of the Daemon.
@@ -218,6 +257,9 @@ pub(super) struct Owner {
     /// What the editor is asked, by the tool item it is about.
     requests: Requests,
     forms: Forms,
+    /// The editor's open `session/set_config_option` calls, by the request that asked for each.
+    changes: HashMap<RequestId, Responder<SetSessionConfigOptionResponse>>,
+    providers: options::Read,
     /// Where the editor's answers go. Weak, so that it does not keep the owner's inputs open.
     feed: mpsc::WeakUnboundedSender<Input>,
     /// The editor's open `session/prompt` calls, by the request that submitted each.
@@ -238,7 +280,11 @@ impl Owner {
         workspace: Workspace,
         editor: Editor,
     ) -> Result<(Thread, Self), Error> {
-        let Editor { commands, forms } = editor;
+        let Editor {
+            commands,
+            forms,
+            notice,
+        } = editor;
         let (sending, receiving) = client.split();
         let (feed, inputs) = mpsc::unbounded_channel();
         read_daemon(receiving, feed.clone()).map_err(Error::into_internal_error)?;
@@ -248,6 +294,7 @@ impl Owner {
             id,
             cx,
             commands,
+            notice,
             outbox,
             inputs,
             replicas,
@@ -255,6 +302,8 @@ impl Owner {
             prompts: PromptCalls::default(),
             requests: Requests::default(),
             forms,
+            changes: HashMap::new(),
+            providers: options::Read::Wanted,
             feed: feed.downgrade(),
             answers: HashMap::new(),
             failure: failure.clone(),
@@ -268,11 +317,17 @@ impl Owner {
     }
 
     /// Offers the Skills as commands, which the Session's catalog fixes for as long as it is live,
-    /// then runs the owner on the editor's connection, ending with it. Called after the call that
-    /// opened the thread was answered, so the editor has its id.
+    /// and says what the editor cannot show, then runs the owner on the editor's connection,
+    /// ending with it. Called after the call that opened the thread was answered, so the editor
+    /// has its id.
     pub(super) fn start(mut self) -> Result<(), Error> {
         if let Some(commands) = self.commands.take() {
             let update = SessionUpdate::AvailableCommandsUpdate(commands);
+            self.cx
+                .send_notification(SessionNotification::new(self.id.clone(), update))?;
+        }
+        if let Some(notice) = self.notice.take() {
+            let update = SessionUpdate::AgentMessageChunk(ContentChunk::new(notice.into()));
             self.cx
                 .send_notification(SessionNotification::new(self.id.clone(), update))?;
         }
@@ -299,6 +354,7 @@ impl Owner {
     async fn follow(&mut self) -> Result<(), Stop> {
         self.send_updates()?;
         self.sync_requests();
+        self.read_providers();
         // When the prompts that wait for a reason give up: messages that change nothing do not
         // push it back.
         let mut deadline: Option<tokio::time::Instant> = None;
@@ -321,6 +377,7 @@ impl Owner {
                 Some(Input::Daemon(inbound)) => self.daemon(inbound)?,
                 Some(Input::Prompt { text, responder }) => self.prompt(text, responder)?,
                 Some(Input::Cancel) => self.cancel(),
+                Some(Input::Change { action, responder }) => self.change(action, responder),
                 Some(Input::Replaced) => return Err(Stop::Replaced),
                 Some(Input::Answered {
                     item,
@@ -359,25 +416,28 @@ impl Owner {
                     self.send_updates()?;
                     self.acknowledge();
                     self.sync_requests();
+                    self.read_providers();
                 }
             }
             Inbound::Message(ServerMessage::Result {
                 id,
                 result: ServerResult::Reply(reply),
             }) => {
-                self.prompts.replied(id, &reply);
+                if self.settled(id, &reply)? {
+                    self.send_updates()?;
+                } else {
+                    self.prompts.replied(id, &reply);
+                }
             }
             Inbound::Message(ServerMessage::Error {
                 id: Some(id),
                 error,
-            }) => {
-                self.prompts.refused(id, error.to_string());
-            }
+            }) => self.refused(id, error.to_string()),
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
                 if let Some(id) = fault.id {
-                    self.prompts.refused(id, fault.to_string());
+                    self.refused(id, fault.to_string());
                 }
             }
             Inbound::Disconnected(error) => {
@@ -467,17 +527,27 @@ impl Owner {
         Ok(())
     }
 
-    /// Ends every prompt, open or still on its way, with the reason the thread ended.
+    /// Ends every prompt and change of an option, open or still on its way, with the reason the
+    /// thread ended.
     fn fail_prompts(&mut self, reason: &str) {
         for (id, _) in self.prompts.fail_all(reason) {
             if let Some(responder) = self.answers.remove(&id) {
                 let _ = responder.respond_with_error(internal(reason));
             }
         }
+        for (_, responder) in self.changes.drain() {
+            let _ = responder.respond_with_error(internal(reason));
+        }
         self.inputs.close();
         while let Ok(input) = self.inputs.try_recv() {
-            if let Input::Prompt { responder, .. } = input {
-                let _ = responder.respond_with_error(internal(reason));
+            match input {
+                Input::Prompt { responder, .. } => {
+                    let _ = responder.respond_with_error(internal(reason));
+                }
+                Input::Change { responder, .. } => {
+                    let _ = responder.respond_with_error(internal(reason));
+                }
+                _ => {}
             }
         }
     }
@@ -485,6 +555,11 @@ impl Owner {
     /// The id of the Session this thread follows.
     pub(super) fn session(&self) -> Uuid {
         self.replicas.root().id()
+    }
+
+    /// The options the editor is answered a call that opens this thread with.
+    pub(super) fn options(&mut self) -> Vec<SessionConfigOption> {
+        self.sent.options(self.replicas.root())
     }
 
     /// Sends the editor all it lacks of the root, before the call that opened this thread is

@@ -11,6 +11,7 @@ mod follow;
 mod harness;
 mod new_session;
 mod open;
+mod options;
 mod prompt;
 mod questions;
 mod real_loop;
