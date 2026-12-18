@@ -123,6 +123,8 @@ async fn extra_body_fields_do_not_change_misos_own_fields() {
 
 #[test]
 fn responses_owned_body_fields_cover_every_field_the_request_serializes() {
+    // Every field must be set: a field left `None` or empty is not serialized, so it would not
+    // be guarded.
     let request = ResponsesRequest {
         model: "gpt-6".into(),
         input: vec![ResponsesInputItem::Message(ResponsesInputMessage {

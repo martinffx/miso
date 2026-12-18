@@ -140,7 +140,10 @@ struct OAuthProviderContext {
 /// How `OpenAiProvider::new` authenticates: each variant carries exactly the
 /// data that mode needs, so mismatched combinations cannot be constructed.
 enum OpenAiAuthInput {
-    ApiKey(SecretValue),
+    ApiKey {
+        api_key: SecretValue,
+        no_redirects: bool,
+    },
     OAuth(OAuthProviderContext),
 }
 
@@ -179,10 +182,12 @@ impl OpenAiProvider {
         no_redirects: bool,
     ) -> Result<Self, ProviderError> {
         Self::new(
-            OpenAiAuthInput::ApiKey(api_key),
+            OpenAiAuthInput::ApiKey {
+                api_key,
+                no_redirects,
+            },
             OpenAiBackend::PublicApi,
             responses_url,
-            no_redirects,
         )
     }
 
@@ -197,7 +202,6 @@ impl OpenAiProvider {
             }),
             OpenAiBackend::ChatGptCodex,
             OPENAI_CODEX_RESPONSES_URL.to_string(),
-            false,
         )
     }
 
@@ -205,10 +209,9 @@ impl OpenAiProvider {
         auth: OpenAiAuthInput,
         backend: OpenAiBackend,
         responses_url: String,
-        no_redirects: bool,
     ) -> Result<Self, ProviderError> {
         let bearer_token = match &auth {
-            OpenAiAuthInput::ApiKey(api_key) => api_key,
+            OpenAiAuthInput::ApiKey { api_key, .. } => api_key,
             OpenAiAuthInput::OAuth(ctx) => &ctx.credentials.access,
         };
         if bearer_token.expose_secret().trim().is_empty() {
@@ -218,7 +221,10 @@ impl OpenAiProvider {
         }
 
         let credentials = match auth {
-            OpenAiAuthInput::ApiKey(api_key) => OpenAiCredentials::ApiKey(build_client(
+            OpenAiAuthInput::ApiKey {
+                api_key,
+                no_redirects,
+            } => OpenAiCredentials::ApiKey(build_client(
                 api_key.expose_secret(),
                 None,
                 no_redirects,
