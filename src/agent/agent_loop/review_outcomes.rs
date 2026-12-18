@@ -332,7 +332,7 @@ pub(super) fn set_auto_approval<P>(
     auto_approval: Option<&AutoApproval<P>>,
     toggle: Option<&watch::Sender<bool>>,
     enabled: bool,
-) {
+) -> bool {
     if enabled {
         let Some((auto, model)) =
             auto_approval.and_then(|auto| auto.current_decision_model().map(|model| (auto, model)))
@@ -340,15 +340,15 @@ pub(super) fn set_auto_approval<P>(
             live.record_rejection(Rejection::AutoApprovalUnavailable(
                 "set decision_model to use auto approval".into(),
             ));
-            return;
+            return false;
         };
         let status = auto.credential_status(model.provider());
         if let Readiness::Blocked(hint) = status.readiness(model.provider()) {
             live.record_rejection(Rejection::AutoApprovalUnavailable(hint.to_owned()));
-            return;
+            return false;
         }
     }
-    apply_auto_approval_change(live, toggle, enabled, "auto approval turned off");
+    apply_auto_approval_change(live, toggle, enabled, "auto approval turned off")
 }
 
 /// Applies the Saved Defaults' Auto Approval choice on `/reload`: a valid `true` turns it on, a
@@ -366,7 +366,7 @@ pub(super) fn apply_on_reload<P>(
         send_error(live, error);
     }
     if live.session().auto_approval() != desired {
-        apply_auto_approval_change(live, toggle, desired, "auto approval turned off");
+        let _ = apply_auto_approval_change(live, toggle, desired, "auto approval turned off");
     }
 }
 
@@ -380,7 +380,7 @@ pub(super) fn on_config_saved(
     if config.saved.decision_model.is_some() || !live.session().auto_approval() {
         return;
     }
-    apply_auto_approval_change(live, toggle, false, "decision_model cleared");
+    let _ = apply_auto_approval_change(live, toggle, false, "decision_model cleared");
 }
 
 /// Wakes a child loop when the root's auto-approval toggle changes. Inactive for the root (which
@@ -482,7 +482,7 @@ fn apply_auto_approval_change(
     toggle: Option<&watch::Sender<bool>>,
     enabled: bool,
     escalate_reason: &str,
-) {
+) -> bool {
     let reviewing = if enabled {
         Vec::new()
     } else {
@@ -491,13 +491,14 @@ fn apply_auto_approval_change(
     let mut draft = live.draft();
     if let Err(err) = draft.apply_decider(|s| s.set_auto_approval(enabled)) {
         send_error(live, AgentError::Other(err.to_string()));
-        return;
+        return false;
     }
     if !apply_escalate_reviewing(live, &mut draft, &reviewing, escalate_reason) {
-        return;
+        return false;
     }
     live.commit_or_report(draft);
     if let Some(toggle) = toggle {
         toggle.send_replace(enabled);
     }
+    true
 }

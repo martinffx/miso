@@ -13,6 +13,55 @@ use std::time::Duration;
 use uuid::Uuid;
 
 #[tokio::test]
+async fn accepted_set_auto_approval_saves_auto_approval_and_a_refused_one_writes_nothing() {
+    let mut fx = AutoFixture::start(
+        FixtureOptions {
+            initial_auto: false,
+            saved_auto: false,
+            ..FixtureOptions::default()
+        },
+        Arc::new(ScriptedCallProvider::scripted(vec![])),
+        vec![],
+    );
+    let path = fx.config_owner.follow().current().path.to_path_buf();
+    let reply = fx.request(Action::SetAutoApproval(true));
+    assert!(matches!(
+        within("enable auto approval reply", reply).await.unwrap(),
+        Reply::Accepted { .. }
+    ));
+    fx.session_until(|s| {
+        s.live()
+            .config()
+            .is_some_and(|config| config.saved.auto_approval)
+    })
+    .await;
+    let file = std::fs::read_to_string(&path).unwrap();
+    assert!(file.contains("auto_approval = true"), "{file}");
+    fx.shutdown().await;
+
+    let mut refused = AutoFixture::start(
+        FixtureOptions {
+            initial_auto: false,
+            saved_auto: false,
+            decision_model: None,
+            ..FixtureOptions::default()
+        },
+        Arc::new(ScriptedCallProvider::scripted(vec![])),
+        vec![],
+    );
+    let path = refused.config_owner.follow().current().path.to_path_buf();
+    let reply = refused.request(Action::SetAutoApproval(true));
+    assert!(matches!(
+        within("refused auto approval reply", reply).await.unwrap(),
+        Reply::Rejected {
+            reason: Rejection::AutoApprovalUnavailable(_)
+        }
+    ));
+    assert!(!path.exists(), "a refused toggle must write nothing");
+    refused.shutdown().await;
+}
+
+#[tokio::test]
 async fn set_auto_approval_true_reviews_manual_call_and_leaves_escalated_call_escalated() {
     let hold = Arc::new(HoldTool::new("shell").approval(gated_shell_request("cargo test")));
     let (rev_tx, mut rev_calls) = mpsc::unbounded_channel();
