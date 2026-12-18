@@ -632,7 +632,7 @@ fn claude_agent_without_claude_shows_the_hint_and_still_opens_its_models() {
         fixture.presses(Key::Enter);
 
         assert!(fixture.is_open(), "{shown}");
-        assert!(fixture.drawn().contains("opus"), "{shown}");
+        assert!(fixture.drawn().contains("claude-opus-5-5"), "{shown}");
         assert_ne!(
             fixture.turn_summary(),
             TurnSummary::Error("claude-agent has no credential: install Claude Code".to_string())
@@ -640,7 +640,10 @@ fn claude_agent_without_claude_shows_the_hint_and_still_opens_its_models() {
         fixture.presses(Key::Enter);
         assert_eq!(
             fixture.sent_commands(),
-            ["claude-agent/opus".parse().map(Action::SetModel).unwrap()]
+            ["claude-agent/claude-opus-5-5"
+                .parse()
+                .map(Action::SetModel)
+                .unwrap()]
         );
     }
 }

@@ -3,8 +3,11 @@
 
 use super::{CLAUDE_AGENT_PROVIDER, ModelId, ModelNames, ProviderId, ProviderTable};
 
-/// The aliases Claude Code accepts as a model, which it resolves itself.
-const CLAUDE_AGENT_ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
+/// The models.dev provider `claude-agent` takes its models, context windows and prices from.
+const CLAUDE_AGENT_MODELS_DEV: &str = "anthropic";
+/// The model `claude-agent` starts on when none is named. Claude Code's own aliases (`opus`,
+/// `sonnet`, ...) still work as Model IDs, but have no window or price.
+const CLAUDE_AGENT_DEFAULT_MODEL: &str = "claude-opus-5-5";
 
 /// A Provider Profile's Provider Kind. HTTP profiles are configuration in the Provider Table;
 /// `claude-agent` is written in code because it has no URL, Endpoint or credential. Resolve a name
@@ -42,6 +45,18 @@ impl ProviderKind {
         }
     }
 
+    /// The models.dev providers whose models, windows and prices this profile uses, first match
+    /// winning.
+    pub fn models_dev(&self, table: &ProviderTable) -> Vec<String> {
+        match self {
+            Self::Http(id) => table
+                .get(id)
+                .map(|definition| definition.models_dev().to_vec())
+                .unwrap_or_default(),
+            Self::ClaudeAgent => vec![CLAUDE_AGENT_MODELS_DEV.to_owned()],
+        }
+    }
+
     /// The model names the pickers list for this profile.
     pub fn model_names(&self, table: &ProviderTable, names: &ModelNames) -> Vec<String> {
         match self {
@@ -49,7 +64,7 @@ impl ProviderKind {
                 .get(id)
                 .map(|definition| definition.model_names(names))
                 .unwrap_or_default(),
-            Self::ClaudeAgent => CLAUDE_AGENT_ALIASES.map(String::from).to_vec(),
+            Self::ClaudeAgent => names.models(CLAUDE_AGENT_MODELS_DEV).to_vec(),
         }
     }
 
@@ -60,7 +75,7 @@ impl ProviderKind {
             Self::Http(_) => None,
             Self::ClaudeAgent => Some(ModelId::from_legacy(
                 claude_agent_id(),
-                CLAUDE_AGENT_ALIASES[0],
+                CLAUDE_AGENT_DEFAULT_MODEL,
             )),
         }
     }
@@ -117,11 +132,22 @@ mod model_name_tests {
     use super::*;
 
     #[test]
-    fn claude_agent_lists_its_aliases() {
+    fn claude_agent_lists_the_anthropic_models_of_the_cache() {
         let table = ProviderTable::built_in();
+        let names = ModelNames::new(
+            [(
+                "anthropic".to_owned(),
+                vec!["claude-sonnet-5-5".to_owned(), "claude-opus-5-5".to_owned()],
+            )]
+            .into(),
+        );
         assert_eq!(
-            ProviderKind::ClaudeAgent.model_names(&table, &ModelNames::default()),
-            ["opus", "sonnet", "haiku", "fable"]
+            ProviderKind::ClaudeAgent.model_names(&table, &names),
+            ["claude-opus-5-5", "claude-sonnet-5-5"]
+        );
+        assert_eq!(
+            ProviderKind::ClaudeAgent.models_dev(&table),
+            ["anthropic".to_owned()]
         );
     }
 }

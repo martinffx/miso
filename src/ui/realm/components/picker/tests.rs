@@ -19,6 +19,7 @@ fn test_model_sources() -> (ProviderTable, ModelNames) {
                 "gpt-6.2-sol".to_string(),
             ],
         ),
+        ("anthropic".to_string(), vec!["claude-opus-5-5".to_string()]),
         (
             "openrouter".to_string(),
             vec![

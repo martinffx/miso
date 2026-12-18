@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use serde_json::Value;
 
-use crate::config::{ModelId, ProviderTable};
+use crate::config::{ModelId, ProviderKind, ProviderTable};
 use crate::provider::types::{MicroUsd, TokenCounts};
 
 pub mod fetch;
@@ -167,10 +167,10 @@ impl ModelCatalog {
 
     fn warn_missing_providers(&self, catalog: &Catalog) {
         let mut missing = BTreeSet::new();
-        for (_, definition) in self.providers.iter() {
-            for provider in definition.models_dev() {
-                if !catalog.has_provider(provider) {
-                    missing.insert(provider.as_str());
+        for kind in ProviderKind::all(&self.providers) {
+            for provider in kind.models_dev(&self.providers) {
+                if !catalog.has_provider(&provider) {
+                    missing.insert(provider);
                 }
             }
         }
@@ -187,9 +187,9 @@ impl ModelCatalog {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()?;
-        let definition = self.providers.get(&model.provider())?;
-        for provider in definition.models_dev() {
-            if let Some(info) = catalog.get(provider, model.model()) {
+        let kind = ProviderKind::resolve(&model.provider(), &self.providers)?;
+        for provider in kind.models_dev(&self.providers) {
+            if let Some(info) = catalog.get(&provider, model.model()) {
                 return Some(info);
             }
         }
@@ -219,12 +219,28 @@ mod tests;
 mod claude_agent_tests {
     use super::*;
 
+    const DOC: &[u8] = br#"{
+        "anthropic":{"models":{"claude-opus-5-5":{"cost":{"input":5,"output":25},"limit":{"context":200000}}}},
+        "claude-agent":{"models":{"opus":{"cost":{"input":1,"output":2},"limit":{"context":9}}}}}"#;
+
+    fn catalog() -> ModelCatalog {
+        ModelCatalog::loaded(Catalog::parse(DOC).unwrap())
+    }
+
     #[test]
-    fn claude_agent_models_have_no_price_or_window_even_when_the_document_names_them() {
-        let doc = br#"{"openai":{"models":{"opus":{"cost":{"input":1,"output":2},"limit":{"context":9}}}},
-            "claude-agent":{"models":{"opus":{"cost":{"input":1,"output":2},"limit":{"context":9}}}}}"#;
-        let catalog = ModelCatalog::loaded(Catalog::parse(doc).unwrap());
-        assert!(catalog.lookup(&"openai/opus".parse().unwrap()).is_some());
-        assert_eq!(catalog.lookup(&"claude-agent/opus".parse().unwrap()), None);
+    fn a_claude_agent_model_takes_its_window_and_price_from_models_dev_anthropic() {
+        let info = catalog()
+            .lookup(&"claude-agent/claude-opus-5-5".parse().unwrap())
+            .unwrap();
+        assert_eq!(info.context, Some(200_000));
+        assert_eq!(info.price.unwrap().input, 5_000_000);
+    }
+
+    #[test]
+    fn a_claude_code_alias_has_no_window_or_price_even_when_the_document_names_it() {
+        assert_eq!(
+            catalog().lookup(&"claude-agent/opus".parse().unwrap()),
+            None
+        );
     }
 }

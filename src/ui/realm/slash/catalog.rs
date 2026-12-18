@@ -183,6 +183,26 @@ mod tests {
     }
 
     #[test]
+    fn claude_agent_lists_the_anthropic_models_of_the_cache() {
+        let names = ModelNames::new(BTreeMap::from([(
+            "anthropic".to_string(),
+            vec![
+                "claude-opus-5-5".to_string(),
+                "claude-haiku-5-5".to_string(),
+            ],
+        )]));
+        let items = model_picker_items(&provider_id("claude-agent"), &test_table(), &names, "");
+        let values: Vec<_> = items.iter().map(|item| item.value.as_str()).collect();
+        assert_eq!(
+            values,
+            [
+                "claude-agent/claude-haiku-5-5",
+                "claude-agent/claude-opus-5-5"
+            ]
+        );
+    }
+
+    #[test]
     fn openai_profiles_include_gpt_6_2_sol() {
         let (table, names) = (test_table(), test_names());
         for provider in [OPENAI_OAUTH_PROVIDER, OPENAI_API_KEY_PROVIDER] {

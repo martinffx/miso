@@ -14,14 +14,18 @@ _Avoid_: Custom provider key, profile identifier.
 
 **Provider Definition**:
 The URL, Endpoint, credential, models.dev mapping, extra models and request overrides of a Provider Profile. A built-in profile's definition also names the behaviour config cannot express: OAuth login, billed-cost reporting and Decisions.
-_Avoid_: Provider kind, backend config.
+_Avoid_: backend config.
+
+**Provider Kind**:
+How Miso reaches a Provider Profile: over an HTTP API, from a Provider Definition in the Provider Table, or by driving a local agent process, as `claude-agent` does. Each Provider Profile has exactly one Provider Kind, resolved from its name in one place.
+_Avoid_: Provider type, provider enum.
 
 **Provider Table**:
-The Provider Profiles and Provider Definitions a Miso build knows: the built-in profiles and every configured profile, with any URL Override applied.
+The HTTP Provider Profiles and their Provider Definitions a Miso build knows: the built-in profiles and every configured profile, with any URL Override applied. `claude-agent` is not in it.
 _Avoid_: Provider registry, provider enum.
 
 **models.dev Mapping**:
-The ordered models.dev providers a Provider Definition maps to. A Provider Profile lists their models, and a model's price and context window come from the first mapped provider that has it.
+The ordered models.dev providers a Provider Definition maps to; `claude-agent` maps to `anthropic`. A Provider Profile lists their models, and a model's price and context window come from the first mapped provider that has it.
 _Avoid_: Provider catalog, model list.
 
 **URL Override**:
