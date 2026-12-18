@@ -14,7 +14,7 @@ use super::{
     CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, ModelId, OPENAI_API_KEY_PROVIDER,
     OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER,
 };
-use crate::provider::chat_client::ReasoningField;
+use crate::provider::chat_client::{CHAT_OWNED_BODY_FIELDS, ReasoningField};
 use crate::provider::responses_client::RESPONSES_BODY_FIELDS;
 
 /// The names a configured `[providers.<name>]` table entry may not use.
@@ -25,11 +25,6 @@ const RESERVED_NAMES: [&str; 5] = [
     OPENAI_OAUTH_PROVIDER,
     OPENAI_API_KEY_PROVIDER,
 ];
-
-/// The keys Miso sets in a Chat Completions request body; a configured profile's `body` table
-/// may not set them.
-const CHAT_OWNED_BODY_FIELDS: [&str; 5] =
-    ["model", "messages", "stream", "tools", "stream_options"];
 
 /// The config keys that apply only to the Chat Completions Endpoint.
 const CHAT_SWITCH_KEYS: [&str; 3] = ["reasoning_field", "token_limit_field", "stream_usage"];
@@ -356,12 +351,13 @@ impl ProviderDefinition {
         let session_id = session_id.to_string();
         let mut resolved = HeaderMap::with_capacity(headers.len());
         for (name, value) in headers {
-            let raw = value
-                .to_str()
-                .expect("a parsed extra header value is visible ASCII");
+            // `parse_headers` accepts only visible ASCII (or a tab) in a configured extra
+            // header value, so the bytes are valid UTF-8 and replacing `{session_id}` with a
+            // UUID keeps them valid in a header value.
+            let raw = String::from_utf8_lossy(value.as_bytes());
             let mut resolved_value =
                 HeaderValue::from_str(&raw.replace("{session_id}", &session_id))
-                    .expect("a Session ID is valid in a header value");
+                    .expect("config load accepts only visible ASCII extra header values");
             resolved_value.set_sensitive(true);
             resolved.insert(name.clone(), resolved_value);
         }
@@ -654,11 +650,23 @@ fn parse_headers(table: &toml::Table, key: &str) -> Result<Vec<(HeaderName, Head
         let raw = value
             .as_str()
             .ok_or_else(|| format!("{entry_path}: expected a string"))?;
+        if !raw.bytes().all(is_visible_header_byte) {
+            return Err(format!(
+                "{entry_path}: header value must be visible ASCII or a tab"
+            ));
+        }
         let mut value = HeaderValue::from_str(raw).map_err(|err| format!("{entry_path}: {err}"))?;
         value.set_sensitive(true);
         headers.push((name, value));
     }
     Ok(headers)
+}
+
+/// Whether `byte` may appear in a configured extra header value: visible ASCII (space through
+/// `~`) or a tab. `HeaderValue::to_str` accepts exactly these bytes, so a value that passes
+/// `parse_headers` never fails to convert back to a string.
+fn is_visible_header_byte(byte: u8) -> bool {
+    matches!(byte, b'\t' | 0x20..=0x7e)
 }
 
 /// Reads the optional `body` table from the entry, rejecting keys Miso sets or keys that would

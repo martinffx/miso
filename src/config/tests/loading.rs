@@ -215,6 +215,26 @@ fn an_invalid_extra_header_name_is_rejected_naming_the_key() {
 }
 
 #[test]
+fn a_non_ascii_extra_header_value_is_rejected_naming_the_key() {
+    let err = toml::from_str::<Config>(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nheaders = { \"x-title\" = \"caf\u{e9}\" }\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("providers.cf.headers.x-title"), "{err}");
+}
+
+#[test]
+fn a_newline_in_an_extra_header_value_is_rejected_naming_the_key() {
+    let err = toml::from_str::<Config>(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nheaders = { \"x-title\" = \"two\\nlines\" }\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("providers.cf.headers.x-title"), "{err}");
+}
+
+#[test]
 fn each_chat_owned_body_key_is_rejected_naming_the_key() {
     for key in ["model", "messages", "stream", "tools", "stream_options"] {
         let err = toml::from_str::<Config>(&format!(

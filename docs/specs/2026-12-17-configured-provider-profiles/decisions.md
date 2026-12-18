@@ -195,3 +195,15 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
 - **Why:** The plan's list named the parser, the Chat client and their tests. The compiler forces
   the other three.
 - **Source:** Loop batch 3
+
+## T9, T10, T11: carrying a definition's new settings reaches four more files
+
+- **Answer:** T9, T10 and T11 also changed `src/config/tests/loading.rs`, `src/provider/factory.rs`,
+  `src/provider/chat_client.rs` and `src/provider/responses_client.rs`. T9 and T10 changed
+  `src/provider/factory.rs`; T10 and T11 changed `src/provider/chat_client.rs`; T10 changed
+  `src/provider/responses_client.rs`.
+- **Why:** Each task adds a setting to the provider definition that must reach a request. The
+  factory builds the clients from the definition, and each client's own module is where the
+  setting is stored. The plan's lists named the parsers and the request modules, not the modules
+  that carry the settings.
+- **Source:** Loop batch 3 gate

@@ -8,7 +8,10 @@ use crate::agent::types::{
 };
 use crate::config::ModelId;
 use crate::prompt::SystemContext;
-use crate::provider::chat_client::build_request;
+use crate::provider::chat_client::request::{
+    ChatFunctionDefinition, ChatMessage, ChatRequest, ChatStreamOptions, ChatTool,
+};
+use crate::provider::chat_client::{CHAT_OWNED_BODY_FIELDS, build_request};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
 use chrono::DateTime;
@@ -327,6 +330,45 @@ fn tools_serialize_as_functions_in_registration_order() {
 fn no_tools_omits_the_tools_key() {
     let projection = PromptProjection::new(SystemContext::from_prompt_body(""), vec![]);
     assert!(body_of(projection).get("tools").is_none());
+}
+
+#[test]
+fn chat_owned_body_fields_cover_every_field_the_request_serializes() {
+    let request = ChatRequest {
+        model: "gpt-6".into(),
+        stream: true,
+        stream_options: Some(ChatStreamOptions {
+            include_usage: true,
+        }),
+        messages: vec![ChatMessage::User {
+            content: "hi".into(),
+        }],
+        tools: vec![ChatTool {
+            kind: "function",
+            function: ChatFunctionDefinition {
+                name: "read".into(),
+                description: "read a file".into(),
+                parameters: json!({}),
+            },
+        }],
+        extra_body: serde_json::Map::new(),
+    };
+
+    let mut keys: Vec<String> = serde_json::to_value(&request)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    let mut owned: Vec<String> = CHAT_OWNED_BODY_FIELDS
+        .iter()
+        .map(|field| field.to_string())
+        .collect();
+    owned.sort();
+
+    assert_eq!(keys, owned);
 }
 
 #[test]

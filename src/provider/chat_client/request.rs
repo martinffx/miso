@@ -3,27 +3,32 @@ use crate::agent::types::CallSettings;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+/// The top-level keys Miso sets in a Chat Completions request body; a configured profile's
+/// `body` table may not set any of them.
+pub(crate) const CHAT_OWNED_BODY_FIELDS: [&str; 5] =
+    ["model", "messages", "stream", "tools", "stream_options"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ChatRequest {
-    model: String,
-    stream: bool,
+    pub(super) model: String,
+    pub(super) stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    stream_options: Option<ChatStreamOptions>,
-    messages: Vec<ChatMessage>,
+    pub(super) stream_options: Option<ChatStreamOptions>,
+    pub(super) messages: Vec<ChatMessage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    tools: Vec<ChatTool>,
+    pub(super) tools: Vec<ChatTool>,
     #[serde(flatten)]
     pub(super) extra_body: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct ChatStreamOptions {
-    include_usage: bool,
+pub(super) struct ChatStreamOptions {
+    pub(super) include_usage: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "role", rename_all = "lowercase")]
-enum ChatMessage {
+pub(super) enum ChatMessage {
     System {
         content: String,
     },
@@ -51,31 +56,31 @@ fn one_tool_call<S: serde::Serializer>(call: &ChatToolCall, s: S) -> Result<S::O
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct ChatToolCall {
-    id: String,
+pub(super) struct ChatToolCall {
+    pub(super) id: String,
     #[serde(rename = "type")]
-    kind: &'static str,
-    function: ChatCalledFunction,
+    pub(super) kind: &'static str,
+    pub(super) function: ChatCalledFunction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct ChatCalledFunction {
-    name: String,
-    arguments: String,
+pub(super) struct ChatCalledFunction {
+    pub(super) name: String,
+    pub(super) arguments: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct ChatTool {
+pub(super) struct ChatTool {
     #[serde(rename = "type")]
-    kind: &'static str,
-    function: ChatFunctionDefinition,
+    pub(super) kind: &'static str,
+    pub(super) function: ChatFunctionDefinition,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct ChatFunctionDefinition {
-    name: String,
-    description: String,
-    parameters: Value,
+pub(super) struct ChatFunctionDefinition {
+    pub(super) name: String,
+    pub(super) description: String,
+    pub(super) parameters: Value,
 }
 
 /// Builds the Chat Completions request for `projection`.

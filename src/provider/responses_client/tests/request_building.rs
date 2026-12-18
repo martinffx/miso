@@ -2,6 +2,7 @@ use super::*;
 use crate::auth::SecretValue;
 use crate::config::{Endpoint, ProviderDefinition};
 use crate::provider::factory::build_provider_from_definition;
+use crate::provider::responses_client::request::ResponsesToolDefinition;
 use crate::provider::trait_def::Provider;
 use futures::StreamExt;
 use uuid::Uuid;
@@ -118,6 +119,49 @@ async fn extra_body_fields_do_not_change_misos_own_fields() {
     assert_eq!(input[0]["content"][0]["text"], "first");
     assert_eq!(input[1]["content"][0]["text"], "reply");
     assert_eq!(input[2]["content"][0]["text"], "second");
+}
+
+#[test]
+fn responses_owned_body_fields_cover_every_field_the_request_serializes() {
+    let request = ResponsesRequest {
+        model: "gpt-6".into(),
+        input: vec![ResponsesInputItem::Message(ResponsesInputMessage {
+            kind: "message",
+            role: "user".into(),
+            content: vec![ResponsesContentPart::InputText { text: "hi".into() }],
+        })],
+        stream: true,
+        store: false,
+        instructions: Some("instructions".into()),
+        reasoning: Some(ResponsesReasoning {
+            effort: Some(ResponsesReasoningEffort::High),
+            summary: Some("auto"),
+        }),
+        include: vec!["reasoning.encrypted_content".into()],
+        tools: vec![ResponsesToolDefinition {
+            kind: "function",
+            name: "read".into(),
+            description: "read a file".into(),
+            parameters: Value::Object(serde_json::Map::new()),
+        }],
+        extra_body: serde_json::Map::new(),
+    };
+
+    let mut keys: Vec<String> = serde_json::to_value(&request)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    let mut owned: Vec<String> = RESPONSES_BODY_FIELDS
+        .iter()
+        .map(|field| field.to_string())
+        .collect();
+    owned.sort();
+
+    assert_eq!(keys, owned);
 }
 
 #[test]
