@@ -116,3 +116,12 @@
 - **The two `*_then_tool` hangs:** `cut_in_tool_resume_then_tool` and `cut_toolonly_retry_then_tool` were not Miso's. The 6-run summary came from a harness (`steer.py`) that did not answer the resumed turn's second, real tool call before sending TEXT3, so Claude Code waited for it. With that call answered, as Miso does (call 3 carries its result), all runs of both cases end with one `result` naming TEXT1 and TEXT2, then TEXT3 gets its own. The test `a_resumed_turn_that_goes_on_to_a_tool_is_answered_by_the_end` pins it and passes without a change.
 - **Evidence:** `summary-steer-2.1.352.txt` and `steer.py`; test `a_result_that_answers_only_an_older_text_does_not_end_the_call`.
 - **Source:** Follow-up miso-hsdd
+
+## After the run: stop `claude` with a SIGTERM first (miso-bymo)
+
+- **Answer:** Dropping a `ClaudeProcess` sends SIGTERM to `claude` alone and returns at once. A detached thread waits up to `stop_grace` (3 s in Miso, a `StartOptions` field so tests can shorten it) for the leader to exit, then SIGKILLs the whole group and reaps it. The group kill follows an exit too, so children do not outlive it. It runs while the leader is still unreaped (found with `waitid` and `WNOWAIT`), so the group id cannot belong to anything else. No exit was seen is still the only case that signals.
+- **Why:** Measured on 2.1.352 in a sandbox with made-up tokens and a fake token server (`summary-bymo-2.1.352.txt`): a SIGKILL of the group between the OAuth token rotating and `claude` saving it left the user signed out (8 of 8). SIGTERM saved it when the token reply took under about 2 s (8 of 8) and failed at 2.8 s, where `claude` gives up after 2 s. Closing stdin always saved it but lets the whole turn finish. An idle stop takes 5 to 50 ms, so the grace costs a cancel nothing.
+- **Miso ending in the grace:** the thread ends with it. `claude` has its SIGTERM and exits on its own about 5 s after its parent.
+- **Not done:** if the thread cannot start, the child is killed at once by `KillOnDrop`, as before. A reply slower than 2 s still loses the login.
+- **Source:** Follow-up miso-bymo
+

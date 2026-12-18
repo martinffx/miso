@@ -82,7 +82,7 @@ Job: run one `claude` conversation and expose it as messages and tool calls.
 - `send_user(text)`, which delivers text exactly as written, `answer_tool(id, output)`, `next()`.
 - Serves one in-process MCP server, named by the caller (`miso` here), over the control channel: `initialize`, `tools/list`, `tools/call`. Calls are matched by their `claudecode/toolUseId`. A `tools/call` waits, without a timeout, until `answer_tool` supplies its result. Results may arrive before the call does, since Claude runs these calls one at a time.
 - Wire input is parsed once into typed messages. Unknown message types are logged and skipped; unknown control requests get an error reply.
-- Dropping it kills the process group.
+- Dropping it stops `claude` without blocking: SIGTERM, then a kill of the process group after a 3 s grace.
 
 Not ported: hooks, permissions callbacks, sessions, resume, interrupt, live model change.
 
@@ -101,7 +101,7 @@ Holds live processes by Session id. For each call it picks one of:
 - **History match** compares what the process has seen with the projection. Reasoning is dropped and neighbouring assistant text joined. Tool calls are matched by id and name, with arguments compared as JSON and none equal to `{}`. When unsure, it does not match.
 - **Calls Claude did not make** (`@file`, skills, `!cmd`) are passed on as tagged text. Delegated results count as user text.
 - **Closing a process is always safe**, because Miso's Session can rebuild it. That one rule covers restarts, cancel, errors, provider switches and compaction.
-- **Cancel** kills the process; the next message replays history. This avoids porting interrupt-and-drain. A stream dropped after `Done` is not a cancel.
+- **Cancel** stops the process; the next message replays history. This avoids porting interrupt-and-drain. A stream dropped after `Done` is not a cancel.
 - **Lifetime:** closed when the Session ends and after 5 idle minutes, never while waiting on tools.
 - **Reviews** use a throwaway process and never touch the live one.
 

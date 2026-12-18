@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -70,6 +70,8 @@ pub struct StartOptions {
     pub tools: Vec<ToolDef>,
     pub system_prompt: SystemPrompt,
     pub handshake_timeout: Duration,
+    /// How long a stopped `claude` may take to exit after a SIGTERM before its group is killed.
+    pub stop_grace: Duration,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -112,9 +114,12 @@ struct Exit {
     unknown_option: bool,
 }
 
-/// One conversation with `claude`. Dropping it kills the whole process group.
+/// One conversation with `claude`. Dropping it stops `claude` at once and for good, without
+/// blocking: a SIGTERM, then a kill of the whole process group after `stop_grace` (see [`Drop`]).
 pub struct ClaudeProcess {
-    child: Box<dyn ChildWrapper>,
+    /// `None` only once [`Drop`] has handed it to the thread that stops it.
+    child: Option<Box<dyn ChildWrapper>>,
+    stop_grace: Duration,
     lines: mpsc::UnboundedSender<String>,
     tools: Arc<Tools>,
     messages: mpsc::UnboundedReceiver<Result<Message, ParseError>>,
@@ -205,7 +210,8 @@ impl ClaudeProcess {
             lines.clone(),
         ));
         Ok(Self {
-            child,
+            child: Some(child),
+            stop_grace: options.stop_grace,
             lines,
             tools: tools.clone(),
             messages,
@@ -277,12 +283,10 @@ impl ClaudeProcess {
     }
 
     async fn wait_exit(&mut self) -> Exit {
-        let code = self
-            .child
-            .wait()
-            .await
-            .ok()
-            .and_then(|s: ExitStatus| s.code());
+        let code = match self.child.as_mut() {
+            Some(child) => child.wait().await.ok().and_then(|s: ExitStatus| s.code()),
+            None => None,
+        };
         let unknown_option = tokio::time::timeout(Duration::from_secs(1), &mut self.stderr)
             .await
             .is_ok_and(|seen| seen.unwrap_or(false));
@@ -296,15 +300,66 @@ impl ClaudeProcess {
 }
 
 impl Drop for ClaudeProcess {
+    /// Never blocks. `claude` gets a SIGTERM, which lets it save a login it has just refreshed
+    /// (a SIGKILL in that moment loses it), and its group is killed after `stop_grace` if it has
+    /// not exited. Once the exit was seen the group is reaped and its id may be reused, so it is
+    /// left alone. If Miso itself ends during the grace, `claude` ends on its own a few seconds
+    /// after its parent.
     fn drop(&mut self) {
-        // `KillOnDrop` alone would kill only the child; this kills the whole group. Once the
-        // exit was seen the group is reaped and its id may be reused, so it is left alone.
-        if self.exit.is_none() {
-            let _ = self.child.start_kill();
-        }
         self.stderr.abort();
         self.tasks.iter().for_each(JoinHandle::abort);
+        if self.exit.is_none()
+            && let Some(child) = self.child.take()
+        {
+            stop(child, self.stop_grace);
+        }
     }
+}
+
+const SIGTERM: i32 = 15;
+const STOP_POLL: Duration = Duration::from_millis(10);
+
+/// Ends `child`, a process group leader that has not been seen to exit, without blocking the caller.
+fn stop(child: Box<dyn ChildWrapper>, grace: Duration) {
+    // To `claude` alone: its own children are for it to stop, and the group follows below.
+    let Some(pid) = child.id() else { return };
+    let _ = child.inner().signal(SIGTERM);
+    let reaper = std::thread::Builder::new()
+        .name("claude-stop".into())
+        .spawn(move || reap(child, pid, grace));
+    if let Err(error) = reaper {
+        // Without a thread the group cannot wait out the grace. The child goes with `KillOnDrop`.
+        tracing::debug!(%error, "claude stop thread not started");
+    }
+}
+
+/// Waits for the leader to exit or the grace to pass, kills what is left of the group, reaps it.
+fn reap(mut child: Box<dyn ChildWrapper>, pid: u32, grace: Duration) {
+    let deadline = Instant::now() + grace;
+    while Instant::now() < deadline && !has_exited(pid) {
+        std::thread::sleep(STOP_POLL);
+    }
+    // The leader has not been reaped, so its pid is still the id of our group and nothing else
+    // can have it: the kill cannot reach another group.
+    let _ = child.start_kill();
+    for _ in 0..500 {
+        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+            return;
+        }
+        std::thread::sleep(STOP_POLL);
+    }
+}
+
+/// Whether `pid` has exited, without reaping it.
+fn has_exited(pid: u32) -> bool {
+    // SAFETY: `siginfo_t` is plain data that an all-zero value fits; `waitid` writes it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let id: libc::id_t = pid;
+    let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: `info` is a valid, writable `siginfo_t`.
+    let rc = unsafe { libc::waitid(libc::P_PID, id, &mut info, flags) };
+    // 0 with `si_signo` set is a child that can be waited for; an error is no such child.
+    rc != 0 || info.si_signo == libc::SIGCHLD
 }
 
 fn check(init: &Initialized) -> Result<(), Error> {
