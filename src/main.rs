@@ -370,7 +370,6 @@ fn run_acp(
 }
 
 /// Runs `miso daemon`: the Agent daemon in the foreground, until it idles out or is signalled.
-#[allow(clippy::too_many_arguments)]
 fn run_daemon(
     lock: miso::daemon::InstanceLock,
     config: miso::config::Config,

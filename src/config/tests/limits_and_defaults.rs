@@ -135,7 +135,8 @@ fn blank_cached_model_names_produce_no_model_picker_rows() {
         vec!["".to_string(), "   ".to_string()],
     )]));
 
-    let rows = crate::ui::realm::slash::model_picker_items("cf", &config.providers, &names, "");
+    let rows =
+        crate::ui::realm::slash::model_picker_items(&profile("cf"), &config.providers, &names, "");
 
     assert!(rows.is_empty());
 }

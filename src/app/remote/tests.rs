@@ -12,6 +12,7 @@ use crate::agent::todo::{TodoItem, TodoStatus};
 use crate::agent::types::event::{SessionEvent, SessionField};
 use crate::agent::types::{LiveChange, Session};
 use crate::client::Launcher;
+use crate::config::{ProviderId, ProviderTable};
 use crate::protocol::{
     Catalogs, HelloResult, Incoming, Opened, RpcError, ServerError, ServerMessage, ServerResult,
     Snapshot, Update,
@@ -184,22 +185,32 @@ fn cwd() -> PathBuf {
 }
 
 fn connect(daemon: &FakeDaemon, start: StartupSessionMode) -> io::Result<ClientApp> {
-    connect_yolo(daemon, start, false)
+    connect_yolo(
+        daemon,
+        start,
+        false,
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
 }
 
 fn connect_yolo(
     daemon: &FakeDaemon,
     start: StartupSessionMode,
     yolo: bool,
+    providers: &ProviderTable,
+    model_names: &ModelNames,
 ) -> io::Result<ClientApp> {
-    let config = Config::default();
-    let model_names = crate::config::ModelNames::default();
+    let config = Config {
+        providers: providers.clone(),
+        ..Config::default()
+    };
     ClientApp::connect(
         daemon.target(),
         ClientInputs {
             theme: crate::ui::theme::default_theme(),
             config: &config,
-            model_names: &model_names,
+            model_names,
             start,
             yolo,
             cwd: cwd(),
@@ -241,6 +252,49 @@ fn each_start_opens_with_its_open_start_the_clients_directory_and_environment() 
         // The store follows the Session the Snapshot carries.
         assert_eq!(app.store.select(Session::id), Some(daemon.session.id()));
     }
+}
+
+#[test]
+fn a_configured_provider_and_its_model_names_reach_the_selection_metadata() {
+    let daemon = FakeDaemon::start(|_, conn| {
+        conn.seat();
+        conn.hold();
+    });
+    let raw: toml::Table = toml::from_str(
+        "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"dev\"]\nmodels = [\"extra/b\"]\n",
+    )
+    .unwrap();
+    let providers = ProviderTable::parse(Some(&raw)).unwrap();
+    let model_names = ModelNames::new(std::collections::BTreeMap::from([(
+        "dev".to_string(),
+        vec!["zeta".to_string(), "alpha".to_string()],
+    )]));
+
+    let app = connect_yolo(
+        &daemon,
+        StartupSessionMode::New,
+        false,
+        &providers,
+        &model_names,
+    )
+    .unwrap();
+
+    let shown = &app.ui.selection_metadata;
+    let definition = shown
+        .provider_table
+        .get(&ProviderId::new("cf").unwrap())
+        .expect("the configured profile reached the UI");
+    assert_eq!(
+        definition.model_names(&shown.model_names),
+        ["alpha", "zeta", "extra/b"]
+    );
+    let names: Vec<_> = shown
+        .model_names
+        .models("dev")
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(names, ["alpha", "zeta"]);
 }
 
 #[test]
@@ -657,7 +711,14 @@ fn yolo_sends_set_yolo_after_the_session_is_open() {
         conn.hold();
     });
 
-    let _app = connect_yolo(&daemon, StartupSessionMode::New, true).unwrap();
+    let _app = connect_yolo(
+        &daemon,
+        StartupSessionMode::New,
+        true,
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap();
 
     let deadline = Instant::now() + PATIENCE;
     while daemon.calls().len() < 4 && Instant::now() < deadline {
@@ -677,7 +738,14 @@ fn without_yolo_no_set_yolo_is_sent() {
         conn.read();
     });
 
-    let mut app = connect_yolo(&daemon, StartupSessionMode::New, false).unwrap();
+    let mut app = connect_yolo(
+        &daemon,
+        StartupSessionMode::New,
+        false,
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap();
     // A sentinel request: once it arrives, anything sent at connect would have arrived before it.
     assert!(app.store.set_mode("plan".into()));
 
@@ -705,7 +773,14 @@ fn a_daemon_that_refuses_set_yolo_shows_that_yolo_is_off() {
         ));
         conn.hold();
     });
-    let mut app = connect_yolo(&daemon, StartupSessionMode::New, true).unwrap();
+    let mut app = connect_yolo(
+        &daemon,
+        StartupSessionMode::New,
+        true,
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap();
 
     drain_until(&mut app, |app| shown_error(app).is_some());
 
@@ -719,7 +794,14 @@ fn a_daemon_that_refuses_set_yolo_shows_that_yolo_is_off() {
 fn a_daemon_from_another_build_adds_that_yolo_may_be_off() {
     let daemon = daemon_of("0.2.0+newer", "0.1.0");
 
-    let app = connect_yolo(&daemon, StartupSessionMode::New, true).unwrap();
+    let app = connect_yolo(
+        &daemon,
+        StartupSessionMode::New,
+        true,
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap();
 
     assert_eq!(
         shown_error(&app).as_deref(),

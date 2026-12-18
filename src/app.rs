@@ -23,7 +23,10 @@ pub struct MisoUi {
 
 /// What the UI shows at startup, from `config` and from what the Session resolved: the Modes, the
 /// Skill Catalog, the Workspace Root and the permission overview.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the arguments are the startup inputs it hands on to the UI"
+)]
 fn selection_metadata(
     config: &Config,
     modes: Vec<ModeCatalogEntry>,

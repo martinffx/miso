@@ -72,25 +72,18 @@ pub fn profile_models(
 /// back with `FromStr`; its label is the model as the picker shows it. `active_model` is the
 /// current model as the picker spells it, added when it is not one of the provider's models.
 pub fn model_picker_items(
-    provider: &str,
+    provider: &ProviderId,
     providers: &ProviderTable,
     model_names: &ModelNames,
     active_model: &str,
 ) -> Vec<PickerItem> {
-    let mut models = ProviderId::from_spelling(provider)
-        .map(|provider| {
-            profile_models(&provider, providers, model_names)
-                .iter()
-                .map(|model| (model.to_string(), picker_model_name(model)))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let mut models = profile_models(provider, providers, model_names)
+        .iter()
+        .map(|model| (model.to_string(), picker_model_name(model)))
+        .collect::<Vec<_>>();
 
     if !active_model.trim().is_empty() && !models.iter().any(|(_, label)| label == active_model) {
-        let value = match ProviderId::from_spelling(provider) {
-            Ok(provider) => ModelId::from_legacy(provider, active_model).to_string(),
-            Err(_) => active_model.to_string(),
-        };
+        let value = ModelId::from_legacy(provider.clone(), active_model).to_string();
         models.push((value, active_model.to_string()));
     }
 
@@ -185,11 +178,16 @@ mod tests {
         ProviderTable::built_in()
     }
 
+    fn provider_id(name: &str) -> ProviderId {
+        ProviderId::from_spelling(name).unwrap()
+    }
+
     #[test]
     fn openai_profiles_include_gpt_6_2_sol() {
         let (table, names) = (test_table(), test_names());
         for provider in [OPENAI_OAUTH_PROVIDER, OPENAI_API_KEY_PROVIDER] {
-            let models = model_picker_items(provider, &table, &names, "openai/gpt-6.2-sol");
+            let models =
+                model_picker_items(&provider_id(provider), &table, &names, "openai/gpt-6.2-sol");
             assert!(models.iter().any(|item| item.value == "openai/gpt-6.2-sol"));
         }
     }
@@ -197,7 +195,12 @@ mod tests {
     #[test]
     fn openrouter_includes_kimi_k3() {
         let (table, names) = (test_table(), test_names());
-        let models = model_picker_items(OPENROUTER_PROVIDER, &table, &names, "moonshotai/kimi-k3");
+        let models = model_picker_items(
+            &provider_id(OPENROUTER_PROVIDER),
+            &table,
+            &names,
+            "moonshotai/kimi-k3",
+        );
         assert!(models.iter().any(|item| {
             item.value == "openrouter/moonshotai/kimi-k3" && item.label == "moonshotai/kimi-k3"
         }));
@@ -206,7 +209,12 @@ mod tests {
     #[test]
     fn current_model_is_included_when_missing_from_defaults() {
         let (table, names) = (test_table(), test_names());
-        let models = model_picker_items(OPENAI_OAUTH_PROVIDER, &table, &names, "custom/model");
+        let models = model_picker_items(
+            &provider_id(OPENAI_OAUTH_PROVIDER),
+            &table,
+            &names,
+            "custom/model",
+        );
         assert!(
             models
                 .iter()
@@ -217,7 +225,7 @@ mod tests {
     #[test]
     fn built_ins_list_every_models_dev_model_alphabetically() {
         let (table, names) = (test_table(), test_names());
-        let openai = model_picker_items("openai", &table, &names, "");
+        let openai = model_picker_items(&provider_id("openai"), &table, &names, "");
         let labels: Vec<_> = openai.iter().map(|item| item.label.as_str()).collect();
         assert_eq!(
             labels,
@@ -227,7 +235,7 @@ mod tests {
                 "openai/gpt-6.2-sol",
             ]
         );
-        let openrouter = model_picker_items("openrouter", &table, &names, "");
+        let openrouter = model_picker_items(&provider_id("openrouter"), &table, &names, "");
         let labels: Vec<_> = openrouter.iter().map(|item| item.label.as_str()).collect();
         assert_eq!(
             labels,
@@ -250,7 +258,7 @@ mod tests {
             "dev".to_string(),
             vec!["zeta".to_string(), "alpha".to_string()],
         )]));
-        let items = model_picker_items("cf", &config.providers, &names, "alpha");
+        let items = model_picker_items(&provider_id("cf"), &config.providers, &names, "alpha");
         let labels: Vec<_> = items.iter().map(|item| item.label.as_str()).collect();
         assert_eq!(labels, ["alpha", "zeta", "extra/a", "extra/b"]);
         assert_eq!(items[0].value, "cf/alpha");
@@ -265,7 +273,7 @@ mod tests {
         .unwrap();
         let empty = ModelNames::default();
         assert!(
-            model_picker_items("cf", &config.providers, &empty, "").is_empty(),
+            model_picker_items(&provider_id("cf"), &config.providers, &empty, "").is_empty(),
             "a configured profile with no cached models and no active model lists nothing"
         );
         assert_eq!(
@@ -368,7 +376,7 @@ mod tests {
 
     #[test]
     fn a_configured_profile_lists_only_its_active_model_labelled_by_model_name() {
-        let items = model_picker_items("cf", &test_table(), &test_names(), "llama-1");
+        let items = model_picker_items(&provider_id("cf"), &test_table(), &test_names(), "llama-1");
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].value, "cf/llama-1");
@@ -403,12 +411,7 @@ mod tests {
             let current = picker_model_name(&configured);
             assert_eq!(current, expected);
 
-            let catalog = model_picker_items(
-                &configured.provider().to_string(),
-                &providers,
-                &names,
-                &current,
-            );
+            let catalog = model_picker_items(&configured.provider(), &providers, &names, &current);
             let marked: Vec<_> = catalog.iter().filter(|item| item.current).collect();
             assert_eq!(marked.len(), 1, "exactly one Current entry for {current}");
             assert_eq!(marked[0].label, expected);
@@ -419,19 +422,13 @@ mod tests {
             ModelId::from_legacy(ProviderId::new("openai").unwrap(), "gpt-6.2-sol");
         assert_eq!(
             model_picker_items(
-                &openai_default.provider().to_string(),
+                &openai_default.provider(),
                 &providers,
                 &names,
                 &picker_model_name(&openai_default),
             )
             .len(),
-            model_picker_items(
-                &openai_default.provider().to_string(),
-                &providers,
-                &names,
-                ""
-            )
-            .len(),
+            model_picker_items(&openai_default.provider(), &providers, &names, "").len(),
         );
     }
 }
