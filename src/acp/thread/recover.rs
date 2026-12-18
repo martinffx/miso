@@ -130,10 +130,13 @@ impl Owner {
         Ok(())
     }
 
-    /// The connection dropped: connects again, once, and resumes the Session on it. What was
-    /// running is failed and never sent again.
+    /// The connection dropped: connects again, once, and resumes the Session on it. The changes of
+    /// an option in flight are failed, for their replies are lost. A prompt stays open: the new
+    /// Daemon continues its turn, and it ends with it, unless the Snapshot has no item of it. Nothing is
+    /// sent again.
     pub(super) async fn reconnect(&mut self) -> Result<(), Stop> {
-        self.fail_running(&Failure::Lost.to_string());
+        let lost = Failure::Lost.to_string();
+        self.fail_changes(&lost);
         self.recovery = Recovery::Following;
         if matches!(self.providers, Read::Asked(_)) {
             self.providers = Read::Wanted;
@@ -150,7 +153,9 @@ impl Owner {
         // Dropping the old outbox closes the old connection.
         self.outbox =
             write_daemon(sending).map_err(|error| Failure::Reconnect(error.to_string()))?;
-        self.resnapshot(*seated.snapshot)
+        self.resnapshot(*seated.snapshot)?;
+        self.prompts.unreached(&lost);
+        Ok(())
     }
 
     /// Follows `snapshot` instead, and sends the editor what it lacks.

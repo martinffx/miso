@@ -1,6 +1,7 @@
 //! A thread that falls behind, loses its feed or its Daemon attaches again or connects again, and
 //! the editor is sent what it lacks: no text twice, none missing. A prompt that was running when
-//! the Daemon was lost fails, and nothing is sent again.
+//! the Daemon was lost stays open across the reconnect and ends with the turn the new Daemon
+//! continues, unless the Snapshot has no item of it; nothing is sent again.
 
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use uuid::Uuid;
 use super::approvals::{await_response, gate, shell_approval};
 use super::follow::{started, subagent};
 use super::harness::{
-    Conn, Editor, Script, Seen, Stored, chunk_text, take_up, with_subagents, with_toggles,
+    Conn, Editor, Prompted, Script, Seen, Stored, chunk_text, take_up, with_subagents, with_toggles,
 };
 use super::open::{Open, start_reply};
 use crate::agent::protocol::Reply;
@@ -134,13 +135,12 @@ async fn a_prompt_whose_lines_were_missed_is_matched_by_its_text() {
     assert_eq!(echoed.count(), 0, "{updates:?}");
 }
 
-/// A thread with a prompt running, which the Daemon loses while it still holds the Session as it
-/// then was, with "away" said that the editor has not been sent. The prompt's answer, the new
-/// Daemon connection and the id of the editor's second prompt.
+/// A thread with a prompt that the Daemon never answered, which the Daemon loses while it still
+/// holds the Session as it then was, with "away" said that the editor has not been sent. The
+/// prompt's answer and the new Daemon connection.
 async fn after_a_lost_daemon(open: &mut Open) -> (Conn, Result<StopReason, String>) {
     open.tell("hi");
-    let (prompted, request) = open.prompt("go on");
-    open.accept(request);
+    let (prompted, _request) = open.prompt("go on");
     assert_eq!(texts(&mut open.editor, 1).await, ["hi"]);
     let reply = open.script.commit(None, start_reply);
     let _away = open.script.commit(None, |draft| {
@@ -162,7 +162,7 @@ async fn after_a_lost_daemon(open: &mut Open) -> (Conn, Result<StopReason, Strin
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_running_prompt_fails_on_a_lost_daemon_and_nothing_is_sent_again() {
+async fn a_prompt_the_daemon_never_took_fails_on_a_lost_daemon_and_nothing_is_sent_again() {
     let mut open = Open::new().await;
 
     let (mut second, answer) = after_a_lost_daemon(&mut open).await;
@@ -173,6 +173,104 @@ async fn a_running_prompt_fails_on_a_lost_daemon_and_nothing_is_sent_again() {
     assert_eq!(texts(&mut open.editor, 1).await, ["away"]);
     let _next = open.editor.prompt(&open.id, "again");
     assert_eq!(second.next_prompt().1, "again");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_accepted_prompt_the_new_snapshot_lacks_fails_on_a_lost_daemon() {
+    let mut open = Open::new().await;
+    // The Session has a turn, so that it can be resumed.
+    open.tell("hi");
+    assert_eq!(texts(&mut open.editor, 1).await, ["hi"]);
+    let (prompted, request) = open.prompt("go on");
+    open.accept(request);
+    // Its lines never came, and the Snapshot holds no such item.
+    open._daemon.store(vec![Stored {
+        session: open.script.session().clone(),
+        children: Vec::new(),
+    }]);
+
+    open.conn.hang_up();
+
+    let error = prompted.answer().await.unwrap_err();
+    assert!(error.message.contains("lost"), "{error:?}");
+    open.conn = open._daemon.seated();
+    let _next = open.editor.prompt(&open.id, "again");
+    assert_eq!(open.conn.next_prompt().1, "again");
+}
+
+/// A thread with prompt "go on" taken up and streaming "partial", which the Daemon loses while it
+/// still holds that turn, and the thread has connected again: `open.conn` is the new connection.
+async fn lost_mid_turn(open: &mut Open) -> Prompted {
+    let (prompted, request) = open.prompt("go on");
+    open.accept(request);
+    open.type_in(Some(request), "go on");
+    open.take_up();
+    open.say("partial");
+    assert_eq!(texts(&mut open.editor, 1).await, ["partial"]);
+    open._daemon.store(vec![Stored {
+        session: open.script.session().clone(),
+        children: Vec::new(),
+    }]);
+
+    open.conn.hang_up();
+
+    open.conn = open._daemon.seated();
+    open.script = Script::new(open.conn.session());
+    prompted
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_prompt_ends_with_the_turn_the_new_daemon_continues_and_nothing_is_sent_again() {
+    let mut open = Open::new().await;
+    let mut prompted = lost_mid_turn(&mut open).await;
+    assert!(
+        prompted.still_open().await,
+        "it stays open across the reconnect"
+    );
+
+    open.say(" and more");
+    open.finish();
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
+    // The first call on the new connection is the next prompt, not "go on" again.
+    let _next = open.editor.prompt(&open.id, "again");
+    assert_eq!(open.conn.next_prompt().1, "again");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_after_a_reconnect_cancels_the_recovered_turn() {
+    let mut open = Open::new().await;
+    let prompted = lost_mid_turn(&mut open).await;
+
+    open.editor.cancel(&open.id);
+    let (cancel, named) = open.conn.next_cancel();
+    assert_eq!(
+        named,
+        open.latest_turn(),
+        "the turn the new Daemon continues"
+    );
+    open.interrupt(Some(cancel));
+    open.accept_cancel(cancel);
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_reconnect_fails_the_open_prompt_with_the_reason() {
+    let mut open = Open::new().await;
+    let (prompted, request) = open.prompt("go on");
+    open.accept(request);
+    open.type_in(Some(request), "go on");
+    open.take_up();
+    // The Daemon stores nothing, so it cannot resume the Session.
+
+    open.conn.hang_up();
+
+    let error = prompted.answer().await.unwrap_err();
+    assert!(
+        error.message.contains("could not connect again"),
+        "{error:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -181,7 +181,7 @@ If the save fails, the thread continues untrusted and says so. If the stored Ses
 
 ### Failures
 
-- **Daemon lost:** reconnect once, as the TUI does, and compare against the new Snapshot. A running prompt fails with an error, and nothing is resent. A lost Session with no turns is not reopened under a new id; the thread's later calls fail. If the reconnect fails, they fail too.
+- **Daemon lost:** reconnect once, as the TUI does, and compare against the new Snapshot. A running prompt stays open and ends when the recovered turn settles, so Stop still works on it; it fails only if the reconnect fails. Nothing is resent. A lost Session with no turns is not reopened under a new id; the thread's later calls fail. If the reconnect fails, they fail too.
 - **Daemon cannot start** (no credential, for example): the error names `miso auth` and the log path.
 - **Stdout carries only ACP.** Logs go to `miso.log`.
 
