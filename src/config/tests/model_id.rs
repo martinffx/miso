@@ -127,7 +127,24 @@ fn removed_endpoint_config_returns_migration_guidance() {
 
     assert_eq!(
         err.to_string(),
-        "config key 'endpoint' has been removed; custom OpenAI endpoints are no longer supported"
+        "config key 'endpoint' has been removed; set the base URL with `[openai] url` or a `[providers.<name>]` entry instead"
+    );
+}
+
+#[test]
+fn removed_cloudflare_config_returns_migration_guidance() {
+    let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
+    writeln!(
+        tmpfile,
+        "[cloudflare]\nurl = \"https://gateway.example.com/v1\""
+    )
+    .unwrap();
+
+    let err = Config::load_from(tmpfile.path(), &ModelNames::default()).unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "config key 'cloudflare' has been removed; configure Cloudflare as a Provider Profile with a `[providers.<name>]` entry instead"
     );
 }
 

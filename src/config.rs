@@ -239,7 +239,7 @@ pub enum ModelSetting {
 
 /// Reads a model setting. With a provider, the pair is the legacy two-key form and pins that
 /// provider; without one, `<provider>/<model>` pins itself and any other string is a bare model.
-/// Parsed once, here, so `Config` and agent definitions share the one rule.
+/// Parsed once, here, so agent definitions apply the one rule.
 pub fn parse_model_setting(
     provider: Option<ProviderId>,
     raw: &str,
@@ -406,7 +406,10 @@ fn known_provider(raw: &str, providers: &ProviderTable) -> Result<ProviderId, St
     Ok(provider)
 }
 
-fn known_model_provider(model: &ModelId, providers: &ProviderTable) -> Result<(), String> {
+pub(crate) fn known_model_provider(
+    model: &ModelId,
+    providers: &ProviderTable,
+) -> Result<(), String> {
     let provider = model.provider();
     if ProviderKind::resolve(&provider, providers).is_none() {
         return Err(unsupported_provider(provider.as_str(), providers));
@@ -420,7 +423,9 @@ fn unsupported_provider(raw: &str, providers: &ProviderTable) -> String {
         .map(|kind| kind.id().to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    format!("unsupported provider '{raw}'; supported providers: {supported}")
+    format!(
+        "unsupported provider '{raw}'; supported providers: {supported}; add a Provider Profile with `[providers.<name>]` in miso.toml"
+    )
 }
 
 /// Validates `MISO_PROVIDER` before deserialization, against the built-in profiles and the
@@ -556,7 +561,11 @@ fn removed_config_key_error(key: &str) -> ConfigError {
                 .to_string(),
         ),
         "endpoint" => ConfigError::Validation(
-            "config key 'endpoint' has been removed; custom OpenAI endpoints are no longer supported"
+            "config key 'endpoint' has been removed; set the base URL with `[openai] url` or a `[providers.<name>]` entry instead"
+                .to_string(),
+        ),
+        "cloudflare" => ConfigError::Validation(
+            "config key 'cloudflare' has been removed; configure Cloudflare as a Provider Profile with a `[providers.<name>]` entry instead"
                 .to_string(),
         ),
         _ => ConfigError::Validation(format!("unsupported config key '{key}'")),
@@ -819,7 +828,7 @@ fn prompt_dir(config_path: &Path) -> PathBuf {
 }
 
 fn reject_removed_keys(table: &toml::Table) -> Result<(), ConfigError> {
-    for key in ["api_key", "endpoint"] {
+    for key in ["api_key", "endpoint", "cloudflare"] {
         if table.contains_key(key) {
             return Err(removed_config_key_error(key));
         }

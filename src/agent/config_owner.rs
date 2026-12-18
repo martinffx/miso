@@ -12,7 +12,7 @@ pub(crate) struct ConfigOwner {
     /// Held while a save reads, edits and replaces the file, so two roots never interleave.
     saving: Arc<Mutex<()>>,
     /// The models.dev model names read at startup, passed to each save's saved defaults.
-    model_names: ModelNames,
+    model_names: Arc<ModelNames>,
 }
 
 impl ConfigOwner {
@@ -20,13 +20,13 @@ impl ConfigOwner {
         Self {
             state: Arc::new(watch::Sender::new(Arc::new(state))),
             saving: Arc::default(),
-            model_names,
+            model_names: Arc::new(model_names),
         }
     }
 
     /// The models.dev model names read at startup.
-    pub(crate) fn model_names(&self) -> ModelNames {
-        self.model_names.clone()
+    pub(crate) fn model_names(&self) -> Arc<ModelNames> {
+        Arc::clone(&self.model_names)
     }
 
     /// A reader that has seen the state as of now.

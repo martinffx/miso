@@ -633,7 +633,7 @@ async fn configured_profile_carries_reasoning_and_usage_from_the_stream() {
         }],
     );
     let events: Vec<_> = provider
-        .stream(Uuid::nil(), &projection, &CallSettings::default())
+        .stream(&scope(Uuid::nil()), &projection, &CallSettings::default())
         .await
         .collect()
         .await;

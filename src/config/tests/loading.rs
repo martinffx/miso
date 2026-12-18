@@ -447,6 +447,44 @@ fn stream_usage_parses_on_a_chat_completions_profile() {
 }
 
 #[test]
+fn a_misspelled_provider_switch_is_rejected_naming_the_key() {
+    let err = toml::from_str::<Config>(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nstream_usge = false\n",
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(err.contains("providers.cf.stream_usge"), "{err}");
+}
+
+#[test]
+fn an_unknown_key_in_an_override_table_is_rejected_naming_the_key() {
+    for table in ["openai", "openrouter"] {
+        let err = toml::from_str::<Config>(&format!(
+            "[{table}]\nurl = \"https://proxy.example/v1\"\nproxey = true\n"
+        ))
+        .unwrap_err()
+        .to_string();
+
+        assert!(err.contains(&format!("{table}.proxey")), "{table}: {err}");
+    }
+}
+
+#[test]
+fn a_provider_name_with_a_slash_is_reported_by_provider_id() {
+    let err = toml::from_str::<Config>(
+        "[providers.\"acme/gateway\"]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\n",
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(
+        err.contains("provider name 'acme/gateway' must not contain '/'"),
+        "{err}"
+    );
+}
+
+#[test]
 fn a_reasoning_field_other_than_the_known_names_is_rejected_naming_the_key() {
     let err = toml::from_str::<Config>(
         "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nreasoning_field = \"thoughts\"\n",
@@ -616,33 +654,21 @@ fn built_in_url_override_rejections_name_the_override_key() {
 }
 
 #[test]
-fn a_configured_provider_rejects_accept_as_its_credential_header() {
-    let raw: toml::Table = toml::from_str(
-        "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\ncredential_header = \"accept\"\n",
-    )
-    .unwrap();
+fn a_configured_provider_rejects_accept_and_content_type_as_its_credential_header() {
+    for header in ["accept", "content-type"] {
+        let raw: toml::Table = toml::from_str(&format!(
+            "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\ncredential_header = \"{header}\"\n"
+        ))
+        .unwrap();
 
-    let err = ProviderTable::parse(Some(&raw)).unwrap_err();
+        let err = ProviderTable::parse(Some(&raw)).unwrap_err();
 
-    assert_eq!(
-        err,
-        "providers.cf.credential_header: Miso sets this header itself and it cannot carry the credential"
-    );
-}
-
-#[test]
-fn a_configured_provider_rejects_content_type_as_its_credential_header() {
-    let raw: toml::Table = toml::from_str(
-        "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\ncredential_header = \"content-type\"\n",
-    )
-    .unwrap();
-
-    let err = ProviderTable::parse(Some(&raw)).unwrap_err();
-
-    assert_eq!(
-        err,
-        "providers.cf.credential_header: Miso sets this header itself and it cannot carry the credential"
-    );
+        assert_eq!(
+            err,
+            "providers.cf.credential_header: Miso sets this header itself and it cannot carry the credential",
+            "{header}"
+        );
+    }
 }
 
 #[test]

@@ -143,16 +143,12 @@ impl ProviderPool {
     }
 
     /// Resolve credentials only for an uncached provider, without a fallback.
-    pub async fn get(&self, provider: &str) -> Result<Arc<ActiveProvider>, ProviderError> {
-        let provider = ProviderId::new(provider)
-            .map_err(|err| ProviderError::Configuration(err.to_string()))?;
-        let profile = ProviderId::from_spelling(provider.as_str())
-            .map_err(|err| ProviderError::Configuration(err.to_string()))?;
-        if ProviderKind::resolve(&profile, &self.config.providers).is_none() {
-            return Err(ProviderError::Configuration(missing_profile_hint(&profile)));
+    pub async fn get(&self, provider: &ProviderId) -> Result<Arc<ActiveProvider>, ProviderError> {
+        if ProviderKind::resolve(provider, &self.config.providers).is_none() {
+            return Err(ProviderError::Configuration(missing_profile_hint(provider)));
         }
-        self.get_with(&provider, || {
-            let profile = profile.clone();
+        self.get_with(provider, || {
+            let profile = provider.clone();
             async move {
                 // Only the provider matters in this pairing; the model is a placeholder.
                 let config = Config {
@@ -162,33 +158,20 @@ impl ProviderPool {
                     ),
                     ..(*self.config).clone()
                 };
-                let store = crate::auth::load_auth_store_for(
-                    self.config.providers.get(&profile),
-                    &self.auth_path,
-                )
-                .map_err(|err| {
-                    tracing::warn!(provider = %profile, error = %err, "failed to load auth store");
-                    ProviderError::Credential(format!(
-                        "credentials unavailable for provider {profile}"
-                    ))
-                })?;
-                let auth = crate::auth::resolve_credentials_for_startup(
-                    &config,
-                    &store,
-                    &self.auth_path,
-                )
-                .await
-                .map_err(|err| {
-                    tracing::warn!(provider = %profile, error = %err, "credential resolution failed");
-                    match err {
-                        crate::auth::AuthError::MissingCredentials(message) => {
-                            ProviderError::Credential(message)
-                        }
-                        _ => ProviderError::Credential(format!(
-                            "credentials unavailable for provider {profile}"
-                        )),
-                    }
-                })?;
+                let auth =
+                    crate::auth::resolve_credentials_for_startup(&config, &self.auth_path)
+                        .await
+                        .map_err(|err| {
+                            tracing::warn!(provider = %profile, error = %err, "credential resolution failed");
+                            match err {
+                                crate::auth::AuthError::MissingCredentials(message) => {
+                                    ProviderError::Credential(message)
+                                }
+                                _ => ProviderError::Credential(format!(
+                                    "credentials unavailable for provider {profile}"
+                                )),
+                            }
+                        })?;
                 build_provider(&config, &auth, &self.auth_path)
             }
         })
@@ -202,7 +185,7 @@ impl ProviderPool {
         &self,
         provider: &ProviderId,
     ) -> Result<Arc<ActiveProvider>, ProviderError> {
-        match self.get(provider.as_str()).await {
+        match self.get(provider).await {
             Err(ProviderError::Credential(_)) => {
                 crate::auth::load_auth_store(&self.auth_path)
                     .map_err(|err| ProviderError::Credential(err.to_string()))?;
@@ -223,11 +206,6 @@ impl ProviderPool {
         }
     }
 
-    /// Whether `provider` is a Provider Profile in the config captured at startup.
-    pub(crate) fn has(&self, provider: &ProviderId) -> bool {
-        ProviderKind::resolve(provider, &self.config.providers).is_some()
-    }
-
     /// The startup Provider Table.
     pub(crate) fn table(&self) -> &ProviderTable {
         &self.config.providers
@@ -235,7 +213,8 @@ impl ProviderPool {
 
     /// `provider`'s local Credential status from the auth store and the environment.
     pub(crate) fn credential_status(&self, provider: &ProviderId) -> CredentialStatus {
-        let store = match crate::auth::load_auth_store(&self.auth_path) {
+        let definition = self.config.providers.get(provider);
+        let store = match crate::auth::load_auth_store_for(definition, &self.auth_path) {
             Ok(store) => store,
             Err(err) => {
                 tracing::warn!(error = %err, "failed to load auth store for provider statuses");
@@ -261,19 +240,21 @@ impl ProviderPool {
         &self,
         mut get_env: impl FnMut(&str) -> Option<String>,
     ) -> Vec<(ProviderId, CredentialStatus)> {
-        let store = match crate::auth::load_auth_store(&self.auth_path) {
-            Ok(store) => store,
-            Err(err) => {
-                tracing::warn!(error = %err, "failed to load auth store for provider statuses");
-                Default::default()
-            }
-        };
         let table = &self.config.providers;
         ProviderKind::all(table)
             .iter()
             .map(|kind| {
+                let id = kind.id();
+                let store =
+                    match crate::auth::load_auth_store_for(table.get(&id), &self.auth_path) {
+                        Ok(store) => store,
+                        Err(err) => {
+                            tracing::warn!(error = %err, "failed to load auth store for provider statuses");
+                            Default::default()
+                        }
+                    };
                 let status = credential_status(kind, table, &store, &mut get_env);
-                (kind.id(), status)
+                (id, status)
             })
             .collect()
     }

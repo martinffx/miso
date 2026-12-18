@@ -24,7 +24,7 @@ use uuid::Uuid;
 use super::host::Host;
 use crate::agent::agent_loop::RootClose;
 use crate::agent::live_session::attach::FeedHandle;
-use crate::agent::live_session::{LiveSessionError, StartupSessionMode};
+use crate::agent::live_session::{LiveSessionError, StartupSessionMode, resolve_stored_model};
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::reload::RootReload;
 use crate::agent::shell_permissions::ShellRules;
@@ -315,15 +315,8 @@ impl SessionRegistry {
             .await,
         )??;
         let model = match startup.model() {
-            Some(stored) if host.providers().has(&stored.provider()) => stored.clone(),
             Some(stored) => {
-                let default = defaults.effective_model();
-                tracing::warn!(
-                    stored = %stored,
-                    default = %default,
-                    "the stored Model ID names a Provider Profile not in the config; using the default model"
-                );
-                default
+                resolve_stored_model(stored, defaults.effective_model(), host.providers().table())
             }
             None => defaults.effective_model(),
         };

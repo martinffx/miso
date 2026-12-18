@@ -5,25 +5,6 @@ use super::*;
 use crate::agent::types::{Item, TurnStatus};
 use crate::provider::types::{ProviderEvent, ProviderReasoningItem, StopReason};
 
-fn unused_provider() -> Arc<ChannelProvider> {
-    let (tx, _rx) = mpsc::unbounded_channel();
-    Arc::new(ChannelProvider(tx))
-}
-
-fn harness() -> (
-    LoopHarness,
-    mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>,
-) {
-    let (streams_tx, streams) = mpsc::unbounded_channel();
-    let harness = LoopHarness::root_with_models(
-        model("gateway/vendor/model"),
-        ModelCatalog::empty(),
-        ChannelProvider(streams_tx),
-        unused_provider(),
-    );
-    (harness, streams)
-}
-
 async fn wait_finalized(harness: &mut LoopHarness, turns: usize, response: &str) -> Session {
     harness
         .session_until(|session| {
@@ -40,10 +21,16 @@ async fn wait_finalized(harness: &mut LoopHarness, turns: usize, response: &str)
 
 #[tokio::test]
 async fn reasoning_summary_is_saved_and_tagged_with_its_provider() {
-    let (mut harness, mut streams) = harness();
+    let (streams_tx, mut streams) = mpsc::unbounded_channel();
+    let (unused_tx, _unused_rx) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root_on_model(
+        model("gateway/vendor/model"),
+        ChannelProvider(streams_tx),
+        Arc::new(ChannelProvider(unused_tx)),
+    );
     submit(&harness, "hello");
 
-    let writer = streams.recv().await.expect("a provider call starts");
+    let stream = streams.recv().await.expect("a provider call starts");
     for event in [
         ProviderEvent::ReasoningStarted {
             provider_id: Some("rs_1".into()),
@@ -63,9 +50,9 @@ async fn reasoning_summary_is_saved_and_tagged_with_its_provider() {
             stop_reason: StopReason::EndTurn,
         },
     ] {
-        writer.send(event).unwrap();
+        stream.send(event).unwrap();
     }
-    drop(writer);
+    drop(stream);
 
     let session = wait_finalized(&mut harness, 2, "first answer").await;
 

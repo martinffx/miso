@@ -15,9 +15,9 @@ async fn a_configured_profile_is_built_with_a_malformed_credential_file() {
     let root = Arc::new(ActiveProvider::OpenAi(
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
-    let pool = ProviderPool::new(crate::config::OPENAI_API_KEY_PROVIDER, root, path, &config);
+    let pool = ProviderPool::new(LEGACY_OPENAI_PROVIDER, root, path, &config);
 
-    let provider = pool.get("cf").await.unwrap();
+    let provider = pool.get(&ProviderId::new("cf").unwrap()).await.unwrap();
 
     assert!(matches!(*provider, ActiveProvider::Configured(_)));
 }
@@ -66,4 +66,54 @@ fn empty_token_is_a_credential_error() {
             "{token:?}: {err:?}"
         );
     }
+}
+
+#[derive(Clone)]
+struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_configured_profiles_status_does_not_read_a_malformed_credential_file() {
+    let variable = format!("MISO_TEST_UNSET_{}", Uuid::new_v4());
+    let config: Config = toml::from_str(&format!(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"{variable}\"\n"
+    ))
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    std::fs::write(&path, "{not-json").unwrap();
+    let root = Arc::new(ActiveProvider::OpenAi(
+        OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
+    ));
+    let pool = ProviderPool::new(crate::config::LEGACY_OPENAI_PROVIDER, root, path, &config);
+
+    let logs = LogWriter(Arc::new(std::sync::Mutex::new(Vec::new())));
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    let status = pool.credential_status(&ProviderId::new("cf").unwrap());
+    drop(guard);
+    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+
+    assert_eq!(
+        status,
+        crate::auth::CredentialStatus::Missing {
+            hint: format!("cf credentials not found; set {variable}")
+        }
+    );
+    assert!(!output.contains("failed to load auth store"), "{output}");
 }

@@ -52,12 +52,7 @@ impl ProviderSwitch<Arc<ActiveProvider>> {
         Self::new(
             move |provider| {
                 let providers = providers.clone();
-                Box::pin(async move {
-                    providers
-                        .get(provider.as_str())
-                        .await
-                        .map_err(AgentError::from)
-                })
+                Box::pin(async move { providers.get(&provider).await.map_err(AgentError::from) })
             },
             move || statuses.statuses(),
         )

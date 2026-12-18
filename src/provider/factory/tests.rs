@@ -13,8 +13,8 @@ fn provider_id(name: &str) -> ProviderId {
     name.parse().unwrap()
 }
 
-fn built_in_definition(base_url: impl Into<String>, endpoint: Endpoint) -> ProviderDefinition {
-    ProviderDefinition::built_in(base_url, endpoint, "openai/gpt-6.2-sol".parse().unwrap())
+fn configured_definition(base_url: impl Into<String>, endpoint: Endpoint) -> ProviderDefinition {
+    ProviderDefinition::configured(base_url, endpoint, "CF_TOKEN")
 }
 
 #[tokio::test]
@@ -37,16 +37,15 @@ async fn pool_shares_seeded_provider_and_lazily_resolves_alternates() {
         .unwrap(),
     );
     let pool = ProviderPool::new(
-        crate::config::OPENAI_API_KEY_PROVIDER,
+        LEGACY_OPENAI_PROVIDER,
         root.clone(),
         Path::new("unused").to_path_buf(),
         &Config::default(),
     );
     let reused = pool
-        .get_with(
-            &provider_id(crate::config::OPENAI_API_KEY_PROVIDER),
-            || async { panic!("seeded providers must not resolve credentials again") },
-        )
+        .get_with(&provider_id("openai"), || async {
+            panic!("seeded providers must not resolve credentials again")
+        })
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&root, &reused));
@@ -98,20 +97,18 @@ async fn pool_resolves_oauth_lazily_through_auth_boundary_and_shares_instance() 
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     let pool = ProviderPool::new(
-        crate::config::OPENAI_API_KEY_PROVIDER,
+        crate::config::OPENROUTER_PROVIDER,
         root.clone(),
         path.clone(),
         &Config::default(),
     );
     assert!(Arc::ptr_eq(
         &root,
-        &pool
-            .get(crate::config::OPENAI_API_KEY_PROVIDER)
-            .await
-            .unwrap()
+        &pool.get(&provider_id("openrouter")).await.unwrap()
     ));
+    let openai = provider_id("openai");
     assert!(matches!(
-        pool.get(crate::config::OPENAI_OAUTH_PROVIDER).await,
+        pool.get(&openai).await,
         Err(ProviderError::Credential(_))
     ));
     let mut store = AuthStore::default();
@@ -126,7 +123,7 @@ async fn pool_resolves_oauth_lazily_through_auth_boundary_and_shares_instance() 
     );
     store.write_to(&path).unwrap();
     assert!(matches!(
-        pool.get(crate::config::OPENAI_OAUTH_PROVIDER).await,
+        pool.get(&openai).await,
         Err(ProviderError::Credential(_))
     ));
     store.insert(
@@ -140,10 +137,7 @@ async fn pool_resolves_oauth_lazily_through_auth_boundary_and_shares_instance() 
     );
     store.write_to(&path).unwrap();
     let cloned_pool = pool.clone();
-    let (first, second) = tokio::join!(
-        pool.get(crate::config::OPENAI_OAUTH_PROVIDER),
-        cloned_pool.get(crate::config::OPENAI_OAUTH_PROVIDER)
-    );
+    let (first, second) = tokio::join!(pool.get(&openai), cloned_pool.get(&openai));
     let (first, second) = (first.unwrap(), second.unwrap());
     assert!(Arc::ptr_eq(&first, &second));
     assert!(!Arc::ptr_eq(&root, &first));
@@ -155,7 +149,7 @@ async fn pool_does_not_cache_invalid_alternate_credentials() {
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     let pool = ProviderPool::new(
-        crate::config::OPENAI_API_KEY_PROVIDER,
+        LEGACY_OPENAI_PROVIDER,
         root,
         Path::new("unused").to_path_buf(),
         &Config::default(),
@@ -188,7 +182,7 @@ async fn one_slow_build_does_not_block_a_different_providers_lookup() {
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     let pool = ProviderPool::new(
-        crate::config::OPENAI_API_KEY_PROVIDER,
+        LEGACY_OPENAI_PROVIDER,
         root,
         Path::new("unused").to_path_buf(),
         &Config::default(),
@@ -295,7 +289,7 @@ async fn credential_errors_are_generic_and_do_not_leak_the_auth_store_path() {
     let auth_path = dir.path().join("auth.json");
     std::fs::write(&auth_path, "{not-json").unwrap();
     let pool = ProviderPool::new(
-        crate::config::OPENAI_API_KEY_PROVIDER,
+        LEGACY_OPENAI_PROVIDER,
         Arc::new(
             build_provider(
                 &Config {
@@ -316,10 +310,7 @@ async fn credential_errors_are_generic_and_do_not_leak_the_auth_store_path() {
         &Config::default(),
     );
 
-    let err = pool
-        .get(crate::config::OPENROUTER_PROVIDER)
-        .await
-        .unwrap_err();
+    let err = pool.get(&provider_id("openrouter")).await.unwrap_err();
 
     let message = err.to_string();
     assert!(
@@ -373,12 +364,7 @@ fn seeded_pool_with(auth_path: std::path::PathBuf, config: &Config) -> ProviderP
     let root = Arc::new(ActiveProvider::OpenAi(
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
-    ProviderPool::new(
-        crate::config::OPENAI_API_KEY_PROVIDER,
-        root,
-        auth_path,
-        config,
-    )
+    ProviderPool::new(LEGACY_OPENAI_PROVIDER, root, auth_path, config)
 }
 
 #[derive(Clone)]
@@ -517,7 +503,10 @@ async fn get_fails_naming_the_configured_variable_when_it_is_unset() {
         None,
     );
 
-    let err = seeded_pool_with(path, &config).get("cf").await.unwrap_err();
+    let err = seeded_pool_with(path, &config)
+        .get(&provider_id("cf"))
+        .await
+        .unwrap_err();
 
     assert!(matches!(&err, ProviderError::Credential(_)), "{err:?}");
     assert!(err.to_string().contains(&variable), "{err}");
@@ -528,7 +517,7 @@ async fn get_fails_with_a_hint_to_add_a_profile_the_daemon_does_not_have_and_res
     let dir = tempfile::tempdir().unwrap();
 
     let err = seeded_pool(dir.path().join("missing.json"))
-        .get("acme")
+        .get(&provider_id("acme"))
         .await
         .unwrap_err();
 
@@ -728,7 +717,7 @@ async fn get_builds_an_uncached_provider_from_the_pools_auth_path() {
     store.write_to(&path).unwrap();
 
     let provider = seeded_pool(path)
-        .get(crate::config::OPENROUTER_PROVIDER)
+        .get(&provider_id("openrouter"))
         .await
         .unwrap();
 
@@ -747,7 +736,7 @@ const RESPONSES_OK: &str = "data: {\"type\":\"response.output_text.delta\",\"del
                             data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
 
 fn definition(server: &MockServer, endpoint: Endpoint) -> ProviderDefinition {
-    built_in_definition(format!("{}{BASE_PATH}", server.uri()), endpoint)
+    configured_definition(format!("{}{BASE_PATH}", server.uri()), endpoint)
 }
 
 fn definition_provider(server: &MockServer, endpoint: Endpoint) -> ActiveProvider {
@@ -855,7 +844,7 @@ async fn chat_completions_definition_posts_to_chat_completions_with_bearer() {
 fn configured_providers_mark_the_bearer_token_sensitive_in_debug_output() {
     for endpoint in [Endpoint::Responses, Endpoint::chat_completions()] {
         let provider = build_provider_from_definition(
-            &built_in_definition("https://gateway.example.com/v1", endpoint.clone()),
+            &configured_definition("https://gateway.example.com/v1", endpoint.clone()),
             SecretValue::from("secret-token"),
             TEST_PROVIDER_LABEL,
             TEST_BACKEND_LABEL,
