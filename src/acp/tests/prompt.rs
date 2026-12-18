@@ -325,7 +325,7 @@ async fn a_request_the_daemon_refuses_is_an_error() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_live_error_fails_the_prompt_and_one_from_before_it_does_not() {
+async fn a_live_error_fails_the_prompt_it_stopped_and_one_from_before_it_does_not() {
     let mut open = Open::new().await;
     open.conn.update(Update::Live {
         after_seq: 0,
@@ -349,6 +349,8 @@ async fn a_live_error_fails_the_prompt_and_one_from_before_it_does_not() {
     open.accept(request);
     open.type_in(Some(request), "again");
     open.take_up();
+    open.say("partial");
+    open.interrupt(None);
     open.conn.update(Update::Live {
         after_seq: 0,
         change: LiveChange::Error(Some(AgentError::Other("provider down".into()))),

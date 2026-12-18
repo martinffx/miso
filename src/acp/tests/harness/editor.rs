@@ -328,6 +328,14 @@ impl Editor {
             .expect("the editor's log is open")
     }
 
+    /// The next thing the editor is sent, if it comes within `wait`.
+    pub(crate) async fn next_within(&mut self, wait: Duration) -> Option<Seen> {
+        tokio::time::timeout(wait, self.seen.recv())
+            .await
+            .ok()
+            .map(|seen| seen.expect("the editor's log is open"))
+    }
+
     /// The next `n` updates, passing over the answers to `session/new`.
     pub(crate) async fn updates(&mut self, n: usize) -> Vec<SessionNotification> {
         let mut updates = Vec::new();
@@ -412,6 +420,11 @@ impl Prompted {
     /// The answer, which must come.
     pub(crate) async fn answer(self) -> Result<StopReason, Error> {
         within("the prompt to be answered", self.0).await.unwrap()
+    }
+
+    /// The answer, if it has come.
+    pub(crate) fn answered(&mut self) -> Option<Result<StopReason, Error>> {
+        self.0.try_recv().ok()
     }
 
     /// Whether the prompt is still unanswered after a moment.

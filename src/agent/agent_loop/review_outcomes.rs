@@ -28,7 +28,6 @@ use crate::config::{ConfigState, ModelId, ProviderKind, SavedDefaults};
 use crate::identity::Same;
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
-use crate::tool::ShellApproval;
 
 /// Checks current local or environment credential status for `kind`.
 fn provider_credential_status(auth_path: &std::path::Path, kind: ProviderKind) -> CredentialStatus {
@@ -256,13 +255,7 @@ fn begin_reviews(live: &mut LiveSession) {
         .session()
         .gated_calls()
         .into_iter()
-        .filter(|tool| tool.review().is_some_and(GateReview::is_manual))
-        .filter(|tool| {
-            !tool
-                .approval()
-                .and_then(|approval| approval.shell.as_ref())
-                .is_some_and(ShellApproval::user_only)
-        })
+        .filter(|tool| tool.awaits_review())
         .map(ToolItem::id)
         .collect();
     if ids.is_empty() {

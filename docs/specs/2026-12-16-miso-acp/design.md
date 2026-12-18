@@ -110,15 +110,15 @@ The agent loop and `src/ui` do not change. `src/acp` imports neither `ui` nor `p
 
 1. `session/prompt` sends `SubmitComposer`. Its `Accepted` seqs name the User Turn.
 2. A user item is ours when its log line carries our `request_id`, whether the line arrives before or after the reply. Ours are not echoed to the editor; the others, from other Clients, are sent as `user_message_chunk`. This is decided per item. After a fresh Snapshot, an unmatched prompt is matched by its item text.
-3. The prompt answers when its User Turn has been taken up and everything has settled: the root has no queued turn, open turn or open tool item, no Subagent is unfinished, and no Delegated Result is waiting to be answered. A call parked on an approval or question keeps it open, so `Session::is_executing` alone is not the test. A Delegated Result that will not be delivered without new input does not hold it open.
+3. The prompt answers when its User Turn has been taken up and everything has settled: the root has no queued turn, open turn or open tool item, no Subagent is unfinished, the reply to what the loop last took up has begun, and no Delegated Result is waiting to be answered. A call parked on an approval or question keeps it open, so `Session::is_executing` alone is not the test. A Delegated Result that will not be delivered without new input does not hold it open.
    - Finished: `end_turn`.
-   - Interrupted or cancelled, by any Client: `cancelled`. The outcome is read from the last Assistant Turn once settled, because steering also leaves Interrupted turns.
-   - Live error, or a `Rejected` or `Failed` reply: a JSON-RPC error with its message.
+   - Interrupted or cancelled, by any Client: `cancelled`. The outcome is read from the last Assistant Turn once settled, because steering also leaves Interrupted turns. A decision or an answer that settles the last waiting call of a turn, with a prompt queued, ends the turn in the same commit as steering, and is not a Cancel.
+   - A live error that stopped the prompt's own turn with no Cancel behind it (the turn was taken back, fell back to the queue or was interrupted), or a `Rejected` or `Failed` reply: a JSON-RPC error with its message. The error is judged when it arrives. One that stops no turn of the prompt, such as a refused setting or a garbled tool call, ends nothing. The error that says the log could not be written ends every open prompt, because no more lines come.
    - A file or Skill that cannot be loaded, seen as our item in the Pending Restorations: an error with the `PreparationFailed` reasons.
 4. A prompt sent while work is running is queued as steering, as in the TUI.
-5. `session/cancel` sends `Cancel` for the latest turn. Once it is accepted, the prompts it stopped answer `cancelled` without waiting for the settle test. A prompt still queued runs on, as in the TUI.
-6. A User Turn or Delegated Result that falls back from Submitting to Ready or Pending no longer holds the prompt. It ends as `cancelled` after a Cancel by any Client, else as an error.
-7. If a Cancel restores queued text, the thread acknowledges the restoration so that it does not reappear in a TUI, but only when every item in it is ours.
+5. `session/cancel` sends `Cancel` for the latest turn. Once it is accepted, the prompts it stopped answer `cancelled` without waiting for the settle test. A prompt still queued runs on, as in the TUI, except when the call it stopped had not begun: nothing starts a queued turn then, so it ends as rule 6 says.
+6. A User Turn or Delegated Result that falls back from Submitting to Ready or Pending no longer holds the prompt. It ends as `cancelled` after a Cancel by any Client, else as an error. The loop then gives up starting, so the same ends every prompt whose own turn is Ready, whoever's turn fell back; one still loading runs when its load ends.
+7. If a Cancel restores queued text, the thread acknowledges the restoration so that it does not reappear in a TUI, but only when every item in it is ours and the root has a turn: a root with none keeps its log only for its restorations, so acknowledging the last deletes it and closes the Session. It is acknowledged with the next change that leaves the root a turn.
 
 These rules are a pure state machine in `src/acp/prompt.rs`.
 

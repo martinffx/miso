@@ -1,10 +1,12 @@
 //! What a prompt reads of a Session: where its turns stand, and what failed to load.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::agent::protocol::{PreparationFailure, PreparationFailureReason};
 use crate::agent::types::{
-    Item, ResultDeliveryState, Session, Turn, TurnId, TurnStatus, UserTurn, UserTurnStatus,
+    ResultDeliveryState, Session, ToolItem, ToolItemStatus, Turn, TurnId, TurnStatus, UserTurn,
+    UserTurnStatus,
 };
 
 /// What could not be loaded, and why, as the TUI words it.
@@ -44,19 +46,20 @@ pub(super) fn taken_up(status: UserTurnStatus) -> bool {
     matches!(status, UserTurnStatus::Submitting | UserTurnStatus::Done)
 }
 
-/// Whether the last Assistant Turn of `root` waits for tool responses with every call settled.
-pub(super) fn awaiting_settled(root: &Session) -> bool {
-    root.turns()
-        .iter()
-        .rev()
-        .find_map(|turn| turn.as_assistant())
-        .is_some_and(|turn| {
-            turn.status() == TurnStatus::AwaitingToolResponse
-                && !turn
-                    .items()
-                    .iter()
-                    .any(|item| matches!(&**item, Item::Tool(tool) if tool.status().is_open()))
-        })
+/// Whether a call that waited for the user in `before` (an approval, or the questions) is settled
+/// in `after` by anything but being cancelled: it was decided or answered. That is steering, which
+/// ends the turn at a tool boundary, and not a Cancel, which cancels what waits.
+pub(super) fn decided_between(before: &Session, after: &Session) -> bool {
+    let waiting = before
+        .gated_calls()
+        .into_iter()
+        .map(ToolItem::id)
+        .chain(before.asked_questions().into_iter().map(|(id, _)| id));
+    waiting.into_iter().any(|id| {
+        after
+            .tool_item_status(id)
+            .is_some_and(|status| !status.is_open() && status != ToolItemStatus::Cancelled)
+    })
 }
 
 /// The latest User Turn `id` of `root`; turns are looked up from the end, where the new ones are.
@@ -99,28 +102,57 @@ pub(super) fn interrupted_between(before: &Session, after: &Session) -> Option<T
         .then_some(id)
 }
 
-/// Whether nothing of `root` is still to run, for a prompt whose first item is in turn `first`.
-/// A Delegated Result in `undelivered` went back to Pending and nothing will deliver it.
-pub(super) fn settled(root: &Session, first: TurnId, undelivered: &HashSet<TurnId>) -> bool {
-    // Set from a Done User Turn or an Accepted Delegated Result at or after `first` until an
-    // Assistant Turn follows it.
-    let mut starting = false;
-    let mut from_first = false;
+/// The id of the last Assistant Turn of `root`; nil when it has none.
+pub(super) fn last_assistant_id(root: &Session) -> TurnId {
+    last_assistant(root).map_or(TurnId::nil(), |(id, _)| id)
+}
+
+/// Whether a User Turn that is Done in `after` was not in `before`, or a Delegated Result that is
+/// Accepted in `after` was not: the loop took something up, and starts its reply.
+pub(super) fn took_up_between(before: &Session, after: &Session) -> bool {
+    // Turns the commit did not touch are the same allocation, and are skipped.
+    let same = before
+        .turns()
+        .iter()
+        .zip(after.turns().iter())
+        .take_while(|(was, now)| Arc::ptr_eq(was, now))
+        .count();
+    after.turns().iter().skip(same).any(|turn| match &**turn {
+        Turn::User(user) => {
+            user.status() == UserTurnStatus::Done
+                && user_turn(before, user.id()).map(UserTurn::status) != Some(UserTurnStatus::Done)
+        }
+        Turn::DelegatedResult(_) => {
+            delivery(after, turn.id()) == Some(ResultDeliveryState::Accepted)
+                && delivery(before, turn.id()) != Some(ResultDeliveryState::Accepted)
+        }
+        Turn::Assistant(_) | Turn::Summary(_) => false,
+    })
+}
+
+/// Whether nothing of `root` is still to run. A Delegated Result in `undelivered` went back to
+/// Pending and nothing will deliver it. `replying` is the Assistant Turn that was last when the
+/// loop took something up, whose reply is a later one: it has not started while that is still the
+/// last.
+pub(super) fn settled(
+    root: &Session,
+    undelivered: &HashSet<TurnId>,
+    replying: Option<TurnId>,
+) -> bool {
     for turn in root.turns() {
-        from_first |= turn.id() == first;
         match &**turn {
             Turn::User(user) => match user.status() {
                 UserTurnStatus::Pending
                 | UserTurnStatus::Materializing
                 | UserTurnStatus::Ready
                 | UserTurnStatus::Submitting => return false,
-                UserTurnStatus::Done => starting |= from_first,
-                // A User Shell Call that ran, which starts a call only when the loop says so.
-                UserTurnStatus::Recorded => {}
+                // A Recorded one is a User Shell Call that ran, which starts a call only when the
+                // loop says so.
+                UserTurnStatus::Done | UserTurnStatus::Recorded => {}
             },
             Turn::Assistant(assistant) => match assistant.status() {
                 TurnStatus::Streaming | TurnStatus::AwaitingToolResponse => return false,
-                TurnStatus::Finalized | TurnStatus::Interrupted => starting = false,
+                TurnStatus::Finalized | TurnStatus::Interrupted => {}
             },
             Turn::DelegatedResult(result) => {
                 let result = result.attribution();
@@ -133,12 +165,11 @@ pub(super) fn settled(root: &Session, first: TurnId, undelivered: &HashSet<TurnI
                     {
                         return false;
                     }
-                    ResultDeliveryState::Pending => {}
-                    ResultDeliveryState::Accepted => starting |= from_first,
+                    ResultDeliveryState::Pending | ResultDeliveryState::Accepted => {}
                 }
             }
             Turn::Summary(_) => {}
         }
     }
-    !starting
+    replying != Some(last_assistant_id(root))
 }

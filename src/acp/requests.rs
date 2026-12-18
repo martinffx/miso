@@ -41,10 +41,14 @@ pub(super) struct Requests {
     deciding: HashSet<RequestId>,
 }
 
-/// The calls that wait on the user, not those under Review.
+/// The calls that wait on the user, not those under Review, nor those the loop is about to put
+/// under it: with Auto Approval on, a call is committed waiting and `Manual`, and its review
+/// begins in the loop's next commit.
 fn waiting(root: &Session) -> impl Iterator<Item = (&ToolItem, &ApprovalRequest)> {
+    let reviewed = root.auto_approval();
     root.awaiting_approvals()
         .into_iter()
+        .filter(move |tool| !(reviewed && tool.awaits_review()))
         .filter_map(|tool| Some((tool, tool.approval()?)))
 }
 

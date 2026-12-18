@@ -12,8 +12,10 @@
 //! - A commit split around its deltas ends in a line with `end` set: until it has, `settled` is
 //!   false.
 //! - A User Turn goes Done and its Assistant Turn starts in one commit, but the start is a delta
-//!   sent after the line. A Delegated Result goes Accepted the same way. Until an Assistant Turn
-//!   follows the last of either, `settled` is false.
+//!   sent after the line. So is a Delegated Result that goes Accepted. When a commit takes
+//!   either up while no Assistant Turn is open, the last Assistant Turn is noted, and `settled` is
+//!   false until another one is. A commit that takes up both sends the result, the start, then
+//!   the User Turn, so the second finds the new turn open and notes nothing.
 //! - A child's result is imported, as a line, before its `ChildEnded`; an unfinished Subagent
 //!   is one the root has not ended, so the result holds the prompt from there on.
 //! - A Subagent is announced after the `spawn_agent` receipt, but the turn that spawned it stays
@@ -21,22 +23,25 @@
 //!
 //! How it ended is read from the last Assistant Turn once the Session has settled, because steering
 //! also leaves Interrupted turns. An Interrupted last turn is `cancelled` when a request that is
-//! none of our prompts (a Cancel, by us or another Client) interrupted it. A stream that fails or
-//! ends after it was taken up interrupts the turn with no request behind it, and reports its error,
-//! if any, in a later commit: that is a failure, whose reason is waited for until `quiet`.
-//! The same holds for a User Turn or Delegated Result that falls back from Submitting to the queue:
-//! it no longer holds the prompt.
+//! none of our prompts (a Cancel, by us or another Client) interrupted it, unless that request
+//! also decided or answered a call that waited: that is steering, in one commit with the
+//! interrupt. A stream that fails or ends after it was taken up interrupts the turn with no
+//! request behind it, and reports its error, if any, in a later commit: that is a failure, and
+//! the error ends the prompts it stopped when it arrives (`errored`); with none, its reason is
+//! waited for until `quiet`. The same holds for a User Turn or Delegated Result that falls back
+//! from Submitting to the queue: it no longer holds the prompt, nor any prompt whose own turn is
+//! Ready, for the loop gave up starting it.
 
 use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use self::read::{
-    awaiting_settled, delivery, interrupted_between, last_assistant_after, latest_turn, settled,
-    taken_up, user_turn, wording,
+    decided_between, delivery, interrupted_between, last_assistant_after, last_assistant_id,
+    latest_turn, settled, taken_up, took_up_between, user_turn, wording,
 };
 
 use super::sent::UserKey;
+use crate::agent::live_session::LOG_WRITE_FAILED;
 use crate::agent::protocol::{AgentError, Outcome, Reply, RequestId, SubmissionId};
 use crate::agent::types::event::{Rejection, SessionEvent};
 use crate::agent::types::{
@@ -59,13 +64,11 @@ pub(super) enum Answer {
 
 struct Prompt {
     id: RequestId,
-    /// The live error when the prompt was sent: it is not this prompt's.
-    stale_error: Option<Arc<AgentError>>,
     /// The preparation failures when the prompt was sent, likewise.
     stale_preparation: Option<SubmissionId>,
     /// The user items its lines created, in order.
     items: Vec<UserKey>,
-    /// Ended by its reply alone, or by a Cancel of ours.
+    /// Ended by its reply alone, by a Cancel of ours, or by the error that was its failure.
     ended: Option<Answer>,
     /// Its turn fell back from Submitting to the queue, or was taken back, or a Delegated Result
     /// it waited for did; whether a Cancel did it.
@@ -107,6 +110,10 @@ pub(super) struct Prompts {
     cancelled: HashSet<TurnId>,
     /// The Delegated Results that went back to Pending without being delivered.
     undelivered: HashSet<TurnId>,
+    /// The last Assistant Turn when the loop last took up a turn or a result with none open: its
+    /// reply is a later one, and is not here while that is still the last. Nil when there was
+    /// none.
+    replying: Option<TurnId>,
     /// The Pending Restorations already acknowledged.
     acknowledged: HashSet<TurnId>,
     /// Nothing more came for a while: stop waiting for a reason.
@@ -124,7 +131,6 @@ impl Prompts {
         }
         self.open.push(Prompt {
             id,
-            stale_error: root.live().error().cloned(),
             stale_preparation: root.live().preparation_submission(),
             items: Vec::new(),
             ended: None,
@@ -149,6 +155,14 @@ impl Prompts {
             self.mid_commit = !last.end;
         }
         self.claim(lines, before);
+        if lines
+            .iter()
+            .any(|line| matches!(line.event, SessionEvent::TurnUpserted { .. }))
+            && !before.has_active_assistant_turn()
+            && took_up_between(before, after)
+        {
+            self.replying = Some(last_assistant_id(before));
+        }
         if !self.open.is_empty() {
             self.stops(lines, before, after);
         }
@@ -186,10 +200,10 @@ impl Prompts {
             line.request_id
                 .is_some_and(|id| !self.requests.contains(&id))
         });
-        // Only a decision or steering ends a turn whose calls have all settled, so that is not a
-        // Cancel, which finds something to cancel.
+        // A decision or an answer that settled the last call of a turn ends it as steering, in one
+        // commit with the interrupt: that is not a Cancel, which cancels what waits.
         if cancel
-            && !awaiting_settled(before)
+            && !decided_between(before, after)
             && let Some(turn) = interrupted_between(before, after)
         {
             self.cancelled.insert(turn);
@@ -205,6 +219,7 @@ impl Prompts {
                 }
             }
         }
+        let mut back = false;
         for prompt in &mut self.open {
             let Some(first) = prompt.items.first() else {
                 continue;
@@ -224,17 +239,33 @@ impl Prompts {
                 prompt.fell = Some(cancel);
             }
         }
+        back |= reverted(before, after);
         if lines
             .iter()
             .any(|line| matches!(line.event, SessionEvent::TurnUpserted { .. }))
         {
-            self.results_fell_back(cancel, before, after);
+            back |= self.results_fell_back(cancel, before, after);
+        }
+        if back {
+            // Whichever turn or result went back, the loop gave up its start latch, and nothing
+            // starts a turn that is already Ready. A turn still loading resyncs it at its end.
+            for prompt in &mut self.open {
+                let ready = prompt
+                    .items
+                    .first()
+                    .and_then(|key| user_turn(after, key.turn))
+                    .is_some_and(|turn| turn.status() == UserTurnStatus::Ready);
+                if ready {
+                    prompt.fell.get_or_insert(cancel);
+                }
+            }
         }
     }
 
     /// Results delivered in `before` and back to Pending in `after` no longer hold the prompts
-    /// that were waiting for their answer.
-    fn results_fell_back(&mut self, cancel: bool, before: &Session, after: &Session) {
+    /// that were waiting for their answer. Whether there were any.
+    fn results_fell_back(&mut self, cancel: bool, before: &Session, after: &Session) -> bool {
+        let mut fell = false;
         for turn in before.turns().iter().rev() {
             let Turn::DelegatedResult(result) = &**turn else {
                 continue;
@@ -244,6 +275,7 @@ impl Prompts {
             {
                 continue;
             }
+            fell = true;
             self.undelivered.insert(turn.id());
             for prompt in &mut self.open {
                 let first = prompt
@@ -255,6 +287,7 @@ impl Prompts {
                 }
             }
         }
+        fell
     }
 
     /// The open prompts whose turn the loop has taken up, and not those still queued behind.
@@ -362,8 +395,13 @@ impl Prompts {
     }
 
     /// The Pending Restorations of `root` whose every item is ours and that have not been
-    /// returned before, to be acknowledged. One that mixes items stays for the TUI.
+    /// returned before, to be acknowledged. One that mixes items stays for the TUI. None while
+    /// the root has no turns: acknowledging the last restoration of such a root deletes its log,
+    /// which closes the Session for every Client; the next turn lets it go.
     pub(super) fn acknowledgeable(&mut self, root: &Session) -> Vec<TurnId> {
+        if root.turns().is_empty() {
+            return Vec::new();
+        }
         let ours: Vec<TurnId> = root
             .pending_restorations()
             .iter()
@@ -381,6 +419,44 @@ impl Prompts {
             .collect();
         self.acknowledged.extend(&ours);
         ours
+    }
+
+    /// The root reported a new live error `error`. It is the failure of the prompts that were
+    /// stopped without a Cancel: their turn was taken back, fell back to the queue, or was
+    /// interrupted. A prompt that runs on or is queued behind them is not told of it, and neither
+    /// is one whose turn goes on after a refusal. A log that could not be written ends every
+    /// prompt, because it sends no more lines.
+    pub(super) fn errored(&mut self, error: &AgentError, root: &Session) {
+        let broken = matches!(error, AgentError::Other(text) if text == LOG_WRITE_FAILED);
+        let message = error.to_string();
+        let failed: Vec<bool> = self
+            .open
+            .iter()
+            .map(|prompt| broken || self.failed_without_cancel(prompt, root))
+            .collect();
+        for (prompt, failed) in self.open.iter_mut().zip(failed) {
+            if failed {
+                prompt.ended.get_or_insert(Answer::Failed(message.clone()));
+            }
+        }
+    }
+
+    /// Whether `prompt` was stopped, and not by a Cancel.
+    fn failed_without_cancel(&self, prompt: &Prompt, root: &Session) -> bool {
+        if prompt.fell == Some(false) {
+            return true;
+        }
+        let Some(first) = prompt.items.first().map(|key| key.turn) else {
+            return false;
+        };
+        match user_turn(root, first) {
+            None => prompt.fell.is_none(),
+            Some(turn) if turn.status() == UserTurnStatus::Done => matches!(
+                last_assistant_after(root, first),
+                Some((id, TurnStatus::Interrupted)) if !self.cancelled.contains(&id)
+            ),
+            Some(_) => false,
+        }
     }
 
     /// Nothing more came for a while: the prompts that wait for the reason of their failure give
@@ -442,15 +518,6 @@ impl Prompts {
                 _ => Verdict::Done(ended.clone()),
             };
         }
-        // Not this prompt's own failure to wait out: an error ends the turn.
-        if let Some(error) = root.live().error()
-            && !prompt
-                .stale_error
-                .as_ref()
-                .is_some_and(|stale| Arc::ptr_eq(stale, error))
-        {
-            return Verdict::Done(Answer::Failed(error.to_string()));
-        }
         let Some(first) = prompt.items.first().map(|key| key.turn) else {
             return Verdict::Open;
         };
@@ -461,7 +528,7 @@ impl Prompts {
             (Some(by_cancel), _) => return self.stopped(by_cancel, CALL_FAILED),
             (None, Some(_)) => {}
         }
-        if self.mid_commit || !settled(root, first, &self.undelivered) || **unfinished {
+        if self.mid_commit || !settled(root, &self.undelivered, self.replying) || **unfinished {
             return Verdict::Open;
         }
         match last_assistant_after(root, first) {
@@ -497,6 +564,16 @@ impl Prompts {
         }
         self.stopped(false, NOT_PREPARED)
     }
+}
+
+/// Whether a User Turn that was Submitting in `before` is back in the queue in `after`.
+fn reverted(before: &Session, after: &Session) -> bool {
+    before.submitting_user_turn_ids().into_iter().any(|id| {
+        matches!(
+            user_turn(after, id).map(UserTurn::status),
+            Some(UserTurnStatus::Pending | UserTurnStatus::Ready)
+        )
+    })
 }
 
 /// Whether the root has work a Cancel would stop.

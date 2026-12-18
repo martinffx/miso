@@ -7,7 +7,7 @@ use agent_client_protocol::v1::schema::{
 };
 use serde_json::json;
 
-use super::harness::{Asked, Daemon, Editor, Seen, Stored, submitted};
+use super::harness::{Asked, Daemon, Editor, Stored, submitted};
 use super::open::{Open, start_reply};
 use crate::acp::threads::Threads;
 use crate::agent::protocol::{Action, Decision, Reply};
@@ -244,29 +244,36 @@ async fn an_answered_call_is_not_asked_again_while_the_daemon_applies_the_decisi
 
 // ---- When the editor is asked
 
+/// The root has Auto Approval on, and an assistant turn is streaming.
+async fn working_on_auto_approval() -> Open {
+    let mut open = Open::new().await;
+    open.commit(|draft| {
+        draft.apply_decider(|s| s.set_auto_approval(true)).unwrap();
+    });
+    open.working();
+    open
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_is_asked_while_the_decision_model_reviews_and_one_request_after_it_escalates() {
-    let mut open = Open::new().await;
-    open.working();
+    let mut open = working_on_auto_approval().await;
+    // The loop commits the call waiting and `Manual`, and begins its review in a commit of its own.
     let mut ids = Vec::new();
     open.commit(|draft| {
-        let call = gate(
+        ids.push(gate(
             draft,
             "a",
             shell_approval("make deploy", &["make deploy"], None),
-        );
+        ));
         await_response(draft);
-        draft.apply_decider(|s| s.begin_review(call)).unwrap();
-        ids.push(call);
     });
-    // The editor has the call, and nothing is asked of it while it is under review.
-    loop {
-        match open.editor.next().await {
-            Seen::Update(update) if matches!(update.update, SessionUpdate::ToolCall(_)) => break,
-            Seen::Asked(_) => panic!("asked while under review"),
-            _ => {}
-        }
-    }
+    open.tell("between the gate and the review");
+    open.editor
+        .nothing_before("between the gate and the review")
+        .await;
+    open.commit(|draft| {
+        draft.apply_decider(|s| s.begin_review(ids[0])).unwrap();
+    });
     open.tell("while reviewing");
     open.editor.nothing_before("while reviewing").await;
 
@@ -289,6 +296,22 @@ async fn nothing_is_asked_while_the_decision_model_reviews_and_one_request_after
     });
     open.tell("once");
     open.editor.nothing_before("once").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unsandboxed_request_is_asked_at_once_for_the_decision_model_never_reviews_one() {
+    let mut open = working_on_auto_approval().await;
+    let ids = open.wait(vec![(
+        "a",
+        shell_approval("make deploy", &[], Some("it needs the network")),
+    )]);
+
+    let (_, asked) = open.editor.asked().await;
+
+    assert_eq!(
+        asked.request.tool_call.tool_call_id.to_string(),
+        ids[0].to_string()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
