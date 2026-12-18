@@ -33,7 +33,9 @@ pub(crate) fn status_bar_props(
     StatusBarProps {
         model: model_name(&agent, startup_model, ModelId::to_string),
         git,
-        usage: agent.select(|session| *session.usage()).unwrap_or_default(),
+        usage: agent
+            .select(|session| session.usage_with_running_subagents())
+            .unwrap_or_default(),
         theme: theme.clone(),
     }
 }
@@ -268,6 +270,58 @@ mod tests {
             "the usage ends one cell from the right edge"
         );
         assert_eq!(wide(&mut bar), wide(&mut bar), "a second draw is the same");
+    }
+
+    #[test]
+    fn a_running_subagents_usage_joins_the_total_and_is_not_counted_twice_once_it_settles() {
+        use crate::agent::types::RunOutcome;
+        use crate::ui::store::test_support::{
+            child_with_outcome, deliver, publish_child, with_outcome,
+        };
+        let ui = Shared::new(UiStore::default());
+        let mut agent = agent();
+        agent.record_call(500, 20, 420_000);
+        let total = |agent: &Agent| {
+            status_bar_props(&agent.store, &ui, "startup", &UiTheme::default()).usage
+        };
+
+        let mut child = child_with_outcome(agent._fixture.live.session(), "general", None);
+        apply_certain_decider(&mut child, |s| {
+            s.record_usage(CallUsage {
+                tokens: {
+                    let mut tokens = SessionUsage::default().tokens;
+                    tokens.input = 1_000;
+                    tokens.output = 100;
+                    tokens
+                },
+                cost: CallCost::Billed(crate::provider::types::MicroUsd(2_000_000)),
+                context: ContextFill {
+                    used: 1_100,
+                    window: None,
+                },
+            })
+        });
+        {
+            let mut store = agent.store.borrow_mut();
+            publish_child(&mut agent._fixture, &mut store, child.clone());
+        }
+        let running = total(&agent);
+        assert_eq!(running.tokens.input, 1_500);
+        assert_eq!(running.tokens.output, 120);
+        assert_eq!(running.cost.0, 2_420_000);
+
+        let settled = with_outcome(
+            &child,
+            Some(RunOutcome::Completed {
+                response: "done".into(),
+            }),
+        );
+        {
+            let mut store = agent.store.borrow_mut();
+            publish_child(&mut agent._fixture, &mut store, settled.clone());
+            deliver(&mut agent._fixture, &mut store, &settled);
+        }
+        assert_eq!(total(&agent), running, "a settled Subagent is counted once");
     }
 
     #[test]

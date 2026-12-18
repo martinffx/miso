@@ -194,7 +194,7 @@ The viewport-only line above the Composer that shows generic in-flight assistant
 _Avoid_: Thought content, status metadata.
 
 **Status Bar**:
-The one-line footer under the Composer that shows the active model's own name (its Model ID without the provider path), the Git branch and the diff stat, then the Session Usage and Context Fill (see the Agent glossary), for example `gpt-5   ⎇ main  (+3,-1)   72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42`. Those read the Context Fill, input, output and cached tokens, and the cost (`+` after it when some of it is unknown). In a narrow terminal the Context Fill is the part that always stays. It leaves out the usage when the Session has none, the cost when nothing is known, and the Context Fill's percentage when the model's limit is unknown. It carries no interruption or error state. A picker replaces it while open.
+The one-line footer under the Composer that shows the active model's own name (its Model ID without the provider path), the Git branch and the diff stat, then the Session Usage, which includes what running Subagents have spent, and Context Fill (see the Agent glossary), for example `gpt-5   ⎇ main  (+3,-1)   72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42`. Those read the Context Fill, input, output and cached tokens, and the cost (`+` after it when some of it is unknown). In a narrow terminal the Context Fill is the part that always stays. It leaves out the usage when the Session has none, the cost when nothing is known, and the Context Fill's percentage when the model's limit is unknown. It carries no interruption or error state. A picker replaces it while open.
 _Avoid_: Footer status text, generic loading indicator, durable thought content.
 
 **Mode Line**:

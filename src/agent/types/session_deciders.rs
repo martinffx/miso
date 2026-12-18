@@ -71,6 +71,20 @@ fn usage_since(total: &SessionUsage, baseline: &SessionUsage) -> SessionUsage {
     }
 }
 
+impl Session {
+    /// Session Usage plus what each running Subagent has spent in its open Assignment so far. A
+    /// settled Assignment is already absorbed, so it adds nothing here.
+    pub fn usage_with_running_subagents(&self) -> SessionUsage {
+        let mut total = self.usage;
+        for (_, child) in self.live().children() {
+            if let Some(AssignmentState::Open { start }) = child.delegation().map(|d| d.state()) {
+                total.absorb(usage_since(child.usage(), &start.usage));
+            }
+        }
+        total
+    }
+}
+
 impl ApplyError {
     /// The message for a refused request: the session rule's own wording, without the framing
     /// that names the event.
