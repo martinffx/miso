@@ -335,6 +335,7 @@ fn seat(
     let Seated {
         client,
         standing,
+        daemon_version: _,
         opened,
         snapshot,
     } = seated;

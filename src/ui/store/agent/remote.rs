@@ -38,6 +38,7 @@ use crate::protocol::{
     RequestParams, RpcError, ServerMessage, ServerResult, ShutdownParams, Snapshot, Unfollowable,
     Update,
 };
+use crate::ui::store::turn::TurnSummary;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use uuid::Uuid;
@@ -56,8 +57,9 @@ pub(crate) trait DaemonConnection: Send {
     /// What arrived since the last call, without waiting.
     fn drain(&self) -> Vec<Inbound>;
     /// Connects as on startup (starting a Daemon if none is listening), opens `open` and attaches,
-    /// answering the Snapshot. The connection is the new one from then on.
-    fn reconnect(&self, open: &OpenParams) -> io::Result<Snapshot>;
+    /// answering the Snapshot and the Daemon's build version. The connection is the new one from
+    /// then on.
+    fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)>;
 }
 
 /// Whether the copy is being replaced by a Snapshot the store asked for. Updates that arrive
@@ -121,6 +123,11 @@ pub(super) struct Remote {
     submissions: HashSet<SubmissionId>,
     /// The connection dropped and connecting again failed.
     lost: bool,
+    /// `/restart` asked the Daemon to stop: the next successful reconnect reports the build it
+    /// came back on.
+    restarting: bool,
+    /// A UI notice received from the Daemon, waiting for the next frame to take it.
+    notice: Option<TurnSummary>,
 }
 
 impl std::fmt::Debug for Remote {
@@ -150,6 +157,8 @@ impl Remote {
             appeared: Vec::new(),
             submissions: HashSet::new(),
             lost: false,
+            restarting: false,
+            notice: None,
         };
         remote.fold_snapshot(snapshot);
         // review-decision: only restorations pending in the first Snapshot are entitled (crash
@@ -272,12 +281,21 @@ impl Remote {
     }
 
     /// Asks the Daemon to shut down. Its answer needs no one: the connection then drops, and the
-    /// reconnect that follows starts the next Daemon.
-    pub(super) fn shutdown(&mut self) {
+    /// reconnect that follows starts the next Daemon. Returns whether the request was sent.
+    pub(super) fn shutdown(&mut self) -> bool {
         let call = ClientCall::Shutdown(ShutdownParams {});
-        if !self.send_call(Uuid::new_v4(), call) {
+        let sent = self.send_call(Uuid::new_v4(), call);
+        if sent {
+            self.restarting = true;
+        } else {
             tracing::warn!("could not ask the daemon to shut down");
         }
+        sent
+    }
+
+    /// Takes the notice the Daemon left for the UI, if any.
+    pub(super) fn take_notice(&mut self) -> Option<TurnSummary> {
+        self.notice.take()
     }
 
     fn send_call(&self, id: RequestId, call: ClientCall) -> bool {
@@ -347,7 +365,7 @@ impl Remote {
             ..self.open.clone()
         };
         match self.connection.reconnect(&open) {
-            Ok(snapshot) => {
+            Ok((snapshot, version)) => {
                 self.fold_snapshot(snapshot);
                 // After the fold, which replaces the copy the error would be shown on. A Session
                 // the Daemon reports with yolo on took the request before the drop.
@@ -357,8 +375,19 @@ impl Remote {
                 for id in failed {
                     self.yolo_refused(id);
                 }
+                if self.restarting {
+                    self.restarting = false;
+                    let message = version.map_or_else(
+                        || "Restarted".to_string(),
+                        |version| format!("Restarted on miso {version}"),
+                    );
+                    self.notice = Some(TurnSummary::Notice(message));
+                }
             }
-            Err(error) => self.lose(&format!("lost the daemon: {error}")),
+            Err(error) => {
+                self.restarting = false;
+                self.lose(&format!("lost the daemon: {error}"));
+            }
         }
     }
 

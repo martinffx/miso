@@ -17,6 +17,7 @@ pub(crate) enum Activity {
     Streaming,
     Interrupted,
     Error,
+    Notice,
     Idle,
 }
 
@@ -83,6 +84,7 @@ impl ActivityProps {
             _ if self.interrupted => Activity::Interrupted,
             TurnSummary::Interrupted => Activity::Interrupted,
             TurnSummary::Error(_) => Activity::Error,
+            TurnSummary::Notice(_) => Activity::Notice,
             _ if self.awaiting => Activity::Awaiting,
             TurnSummary::Streaming => Activity::Streaming,
             TurnSummary::AwaitingToolResponse if self.prompting => Activity::Idle,
@@ -93,10 +95,12 @@ impl ActivityProps {
 
     /// Whether the row takes a line of the layout.
     pub(crate) fn visible(&self) -> bool {
-        matches!(self.activity(), Activity::Interrupted | Activity::Error)
-            || (!self.disconnected
-                && (self.materializing
-                    || matches!(self.activity(), Activity::Awaiting | Activity::Streaming)))
+        matches!(
+            self.activity(),
+            Activity::Interrupted | Activity::Error | Activity::Notice
+        ) || (!self.disconnected
+            && (self.materializing
+                || matches!(self.activity(), Activity::Awaiting | Activity::Streaming)))
     }
 
     fn spinner_shows(&self) -> bool {
@@ -114,7 +118,9 @@ impl ActivityProps {
             Activity::Awaiting | Activity::Streaming => {
                 live_activity_status(self.phase, self.working.as_ref())
             }
-            Activity::Interrupted | Activity::Error | Activity::Idle => self.exception_text(),
+            Activity::Interrupted | Activity::Error | Activity::Notice | Activity::Idle => {
+                self.exception_text()
+            }
         }
     }
 
@@ -123,6 +129,9 @@ impl ActivityProps {
             (Activity::Interrupted, _) => "interrupted".to_string(),
             (Activity::Error, TurnSummary::Error(err)) => {
                 format!("error: {}", SafeText::from_raw(err).as_str())
+            }
+            (Activity::Notice, TurnSummary::Notice(notice)) => {
+                SafeText::from_raw(notice).into_string()
             }
             _ => String::new(),
         }
@@ -375,6 +384,15 @@ mod tests {
     }
 
     #[test]
+    fn an_info_notice_shows_its_text_without_the_error_colour() {
+        let theme = crate::ui::theme::default_theme();
+        let notice = props(TurnSummary::Notice("Restarted on miso 0.10.4".into()));
+        assert_eq!(row(notice.clone()), "Restarted on miso 0.10.4");
+        assert!(notice.visible());
+        assert_eq!(notice.style(&theme), Style::default());
+    }
+
+    #[test]
     fn only_an_error_row_uses_the_error_colour() {
         let theme = crate::ui::theme::default_theme();
         assert_eq!(
@@ -384,6 +402,7 @@ mod tests {
         for quiet in [
             props(TurnSummary::Idle),
             props(TurnSummary::Interrupted),
+            props(TurnSummary::Notice("done".into())),
             streaming(0),
         ] {
             assert_eq!(quiet.style(&theme), Style::default(), "{quiet:?}");

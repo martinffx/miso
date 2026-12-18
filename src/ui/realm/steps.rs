@@ -386,7 +386,10 @@ fn reset_for_new_session(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
 
 /// Shows a failure message and keeps it on show across Session versions until the next submit.
 fn show_failure(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, message: String) {
-    dispatch_turn(ui, TurnAction::Notice(Some(message.clone())));
+    dispatch_turn(
+        ui,
+        TurnAction::Notice(Some(TurnSummary::Error(message.clone()))),
+    );
     write_turn(agent, ui, TurnSummary::Error(message));
 }
 

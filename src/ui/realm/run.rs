@@ -24,7 +24,7 @@ use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, RealmApp, UiMsg};
 use crate::ui::store::agent::waits_on_user;
 use crate::ui::store::screen::{Base, Keys, Screen};
-use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn};
+use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn, write_notice};
 #[cfg(test)]
 use crate::ui::store::turn::{TurnSummary, write_turn};
 use crate::ui::store::ui::{UiAction, quit, terminal_size};
@@ -156,6 +156,10 @@ impl<T: MisoTerminal> Runtime<T> {
         self.read_terminal_size();
         // What the Daemon sent since the last frame, folded in before the frame observes the Agent.
         self.agent.borrow_mut().drain_inbound();
+        let notice = self.agent.borrow_mut().take_notice();
+        if let Some(notice) = notice {
+            write_notice(&self.agent, &self.ui, notice);
+        }
         self.take_daemon_git();
         self.observe_agent();
     }

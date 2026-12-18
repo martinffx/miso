@@ -41,7 +41,10 @@ impl AutoRig {
     }
 
     fn notice(&self) -> Option<String> {
-        self.ui.borrow().select(|state| state.turn.notice.clone())
+        match self.ui.borrow().select(|state| state.turn.notice.clone()) {
+            Some(TurnSummary::Error(message) | TurnSummary::Notice(message)) => Some(message),
+            _ => None,
+        }
     }
 
     fn shown_summary(&self) -> TurnSummary {

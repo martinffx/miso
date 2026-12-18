@@ -13,7 +13,7 @@ struct Wire {
     sent: Vec<ClientMessage>,
     stopped: bool,
     /// What the next reconnects answer, and the opens they were asked for.
-    reconnecting: VecDeque<Result<Snapshot, String>>,
+    reconnecting: VecDeque<Result<(Snapshot, Option<semver::Version>), String>>,
     reopened: Vec<OpenParams>,
 }
 
@@ -38,7 +38,20 @@ impl FakeConnection {
 
     /// Makes the next reconnect answer `answer`.
     pub(crate) fn reconnects_with(&self, answer: Result<Snapshot, String>) {
-        self.wire().reconnecting.push_back(answer);
+        self.wire()
+            .reconnecting
+            .push_back(answer.map(|snapshot| (snapshot, None)));
+    }
+
+    /// Makes the next reconnect answer `answer` on a Daemon built as `version`.
+    pub(crate) fn reconnects_with_version(
+        &self,
+        answer: Result<Snapshot, String>,
+        version: semver::Version,
+    ) {
+        self.wire()
+            .reconnecting
+            .push_back(answer.map(|snapshot| (snapshot, Some(version))));
     }
 
     /// The opens each reconnect was asked for, oldest first.
@@ -66,7 +79,7 @@ impl DaemonConnection for FakeConnection {
         self.wire().arriving.drain(..).collect()
     }
 
-    fn reconnect(&self, open: &OpenParams) -> io::Result<Snapshot> {
+    fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
         let mut wire = self.wire();
         wire.reopened.push(open.clone());
         match wire.reconnecting.pop_front() {
