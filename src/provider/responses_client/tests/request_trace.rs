@@ -231,3 +231,57 @@ async fn extra_headers_do_not_replace_a_custom_credential_header() {
     assert_eq!(values.len(), 1);
     assert_eq!(values[0].to_str().unwrap(), "configured-token");
 }
+
+#[tokio::test]
+async fn a_backend_header_reaches_the_request_and_an_extra_header_of_the_same_name_does_not_replace_it()
+ {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(RESPONSES_OK))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let policy = ResponsesBackendPolicy {
+        responses_url: format!("{}/v1/responses", server.uri()),
+        request_headers: |_session_id| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                HeaderName::from_static("x-backend-header"),
+                HeaderValue::from_static("from-policy"),
+            );
+            Ok(headers)
+        },
+        ..test_policy()
+    };
+    let client = reqwest_middleware::ClientBuilder::new(reqwest::Client::new()).build();
+    let provider = ResponsesClient::new(policy)
+        .with_extra_headers(extra_headers(&[("x-backend-header", "from-extra")]));
+    let events: Vec<_> = provider
+        .stream(
+            &client,
+            Uuid::nil(),
+            &projection(
+                "",
+                vec![PromptTurn::User {
+                    content: "hi".into(),
+                }],
+            ),
+            &CallSettings::default(),
+        )
+        .await
+        .collect()
+        .await;
+    assert!(
+        matches!(events.last(), Some(ProviderEvent::Done { .. })),
+        "{events:?}"
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let values: Vec<_> = requests[0]
+        .headers
+        .get_all("x-backend-header")
+        .iter()
+        .collect();
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0].to_str().unwrap(), "from-policy");
+}

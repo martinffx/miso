@@ -8,9 +8,11 @@ use crate::agent::types::{
 };
 use crate::config::ModelId;
 use crate::prompt::SystemContext;
-use crate::provider::chat_client::{CHAT_OWNED_BODY_FIELDS, build_request};
+use crate::provider::chat_client::{CHAT_OWNED_BODY_FIELDS, ReasoningField, build_request};
 use crate::provider::trait_def::Provider;
-use crate::provider::types::ProviderEvent;
+use crate::provider::types::{
+    ProviderEvent, ProviderReasoningItem, ProviderUsage, StopReason, TokenCounts,
+};
 use chrono::DateTime;
 use futures::StreamExt;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -594,6 +596,76 @@ async fn stream_usage_false_omits_stream_options() {
 
     assert!(body.get("stream_options").is_none(), "{body}");
     assert_eq!(body["stream"], true);
+}
+
+const CHAT_REASONING_AND_USAGE: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"weighing\"}}]}\n\n\
+                                        data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"}}]}\n\n\
+                                        data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+                                        data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"prompt_tokens_details\":{\"cached_tokens\":10},\"completion_tokens\":50}}\n\n\
+                                        data: [DONE]\n\n";
+
+#[tokio::test]
+async fn configured_profile_carries_reasoning_and_usage_from_the_stream() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(CHAT_REASONING_AND_USAGE))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let endpoint = crate::config::Endpoint::ChatCompletions {
+        reasoning_field: Some(ReasoningField::ReasoningContent),
+        token_limit_field: None,
+        stream_usage: true,
+    };
+    let definition =
+        crate::config::ProviderDefinition::configured(server.uri(), endpoint, "CF_TOKEN");
+    let provider = crate::provider::factory::build_provider_from_definition(
+        &definition,
+        crate::auth::SecretValue::from("configured-token"),
+        "cf",
+        "cf",
+    )
+    .unwrap();
+    let projection = PromptProjection::new(
+        SystemContext::from_prompt_body(""),
+        vec![PromptTurn::User {
+            content: "hi".into(),
+        }],
+    );
+    let events: Vec<_> = provider
+        .stream(Uuid::nil(), &projection, &CallSettings::default())
+        .await
+        .collect()
+        .await;
+
+    assert_eq!(
+        events,
+        vec![
+            ProviderEvent::ReasoningStarted { provider_id: None },
+            ProviderEvent::ReasoningSummaryDelta {
+                provider_id: None,
+                delta: "weighing".into(),
+            },
+            ProviderEvent::ReasoningDone(ProviderReasoningItem {
+                provider_id: None,
+                summaries: vec!["weighing".into()],
+                content: Vec::new(),
+                encrypted_content: None,
+            }),
+            ProviderEvent::TextDelta("answer".into()),
+            ProviderEvent::Usage(ProviderUsage {
+                tokens: TokenCounts {
+                    input: 100,
+                    cached: 10,
+                    output: 50,
+                },
+                billed: None,
+            }),
+            ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            },
+        ]
+    );
 }
 
 #[tokio::test]

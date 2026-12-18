@@ -470,11 +470,13 @@ fn reasoning_interleaves_with_text_and_tool_calls() {
         vec![
             reasoning_started(),
             reasoning_summary("first"),
+            reasoning_done("first"),
             ProviderEvent::TextDelta("hello".into()),
+            reasoning_started(),
             reasoning_summary("second"),
+            reasoning_done("second"),
             started("call_a", "read"),
             args_delta("call_a", "{}"),
-            reasoning_done("firstsecond"),
             args_done("call_a", "{}"),
             done(StopReason::EndTurn),
         ]
