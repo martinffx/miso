@@ -7,17 +7,19 @@ use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 
 use uuid::Uuid;
 
 use super::WAIT;
-use crate::agent::protocol::{Action, Reply, RequestId};
-use crate::agent::types::{Session, TurnId};
+use crate::agent::protocol::{Action, Outcome, ProviderStatus, Reply, RequestId};
+use crate::agent::types::{LiveChange, Session, TurnId};
+use crate::auth::CredentialStatus;
 use crate::client::Launcher;
 use crate::client::hello::Target;
+use crate::config::ProviderKind;
 use crate::project::SessionOrigin;
 use crate::protocol::{
     Catalogs, ChildSnapshot, ClientCall, ClientMessage, HelloResult, Incoming, OpenParams,
@@ -62,6 +64,8 @@ struct State {
     sessions: Mutex<Result<Vec<SessionEntry>, RpcError>>,
     /// Every call but `hello`, in the order they arrived.
     asked: Mutex<Vec<ClientCall>>,
+    /// The live state every Snapshot carries, which a Session's own serde skips.
+    live: Mutex<Vec<LiveChange>>,
 }
 
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -93,6 +97,7 @@ impl Daemon {
             stored: Mutex::default(),
             sessions: Mutex::new(Ok(Vec::new())),
             asked: Mutex::default(),
+            live: Mutex::default(),
         });
         let stopped = Arc::new(AtomicBool::new(false));
         let (seat, seated) = mpsc::channel();
@@ -131,6 +136,12 @@ impl Daemon {
     /// This Daemon, which also stores `stored`.
     pub(crate) fn and_storing(self, stored: Vec<Stored>) -> Self {
         *held(&self.state.stored) = stored;
+        self
+    }
+
+    /// This Daemon, whose Snapshots also carry `live`: the state of a Session that is already live.
+    pub(crate) fn showing(self, live: Vec<LiveChange>) -> Self {
+        *held(&self.state.live) = live;
         self
     }
 
@@ -191,12 +202,38 @@ impl Drop for Daemon {
 }
 
 /// The Daemon's end of one Client's connection, after it opened and attached its Session.
+///
+/// The thread reads which providers are signed in with a `/config` submission when it opens. The
+/// `Conn` answers it as it reads the thread's calls, so a test sees only the calls it is about,
+/// unless it asks for the read itself (`config_read`).
 pub(crate) struct Conn {
     session: Session,
     /// What the Client asked to open.
     pub(crate) opened_with: OpenParams,
     lines: BufReader<UnixStream>,
     stream: UnixStream,
+    /// What a `/config` is answered with.
+    statuses: Vec<ProviderStatus>,
+    /// How many `/config` submissions were answered on the way to the calls the test read.
+    config_reads: Arc<AtomicUsize>,
+}
+
+/// Whether `call` is the `/config` submission with which a thread reads the provider statuses.
+fn is_config_read(call: &ClientMessage) -> bool {
+    matches!(
+        &call.call,
+        ClientCall::Request(request)
+            if matches!(&request.action, Action::SubmitComposer { text, .. } if text == "/config")
+    )
+}
+
+/// The reply to a `/config` that lists `statuses`.
+fn config_reply(id: RequestId, statuses: &[ProviderStatus]) -> ServerMessage {
+    let reply = Reply::Accepted {
+        seqs: 1..=1,
+        outcome: Some(Outcome::Config(statuses.to_vec())),
+    };
+    ServerMessage::ok(id, ServerResult::Reply(reply))
 }
 
 impl Conn {
@@ -213,6 +250,12 @@ impl Conn {
             },
             lines: BufReader::new(stream.try_clone().unwrap()),
             stream,
+            statuses: vec![ProviderStatus {
+                kind: state.catalogs.model.provider(),
+                status: CredentialStatus::Available,
+                current: true,
+            }],
+            config_reads: Arc::default(),
         };
         let mut children = Vec::new();
         loop {
@@ -249,7 +292,7 @@ impl Conn {
                     let snapshot = Snapshot {
                         seq: 0,
                         session: conn.session.clone(),
-                        live: Vec::new(),
+                        live: held(&state.live).clone(),
                         children,
                     };
                     conn.send(&ServerMessage::ok(
@@ -293,13 +336,59 @@ impl Conn {
         self.send(&ServerMessage::SessionUpdate { session_id, update });
     }
 
-    /// The next call the Client sends, which the Daemon has to answer. It waits on the socket, so
-    /// the test must run on the multi-thread runtime, where the agent goes on meanwhile.
+    /// The next call the Client sends, which the Daemon has to answer, not counting the `/config`
+    /// reads, which are answered on the way. It waits on the socket, so the test must run on the
+    /// multi-thread runtime, where the agent goes on meanwhile.
     pub(crate) fn next_call(&mut self) -> ClientMessage {
+        loop {
+            let call = self.next_raw();
+            if !is_config_read(&call) {
+                return call;
+            }
+            self.config_reads.fetch_add(1, Ordering::SeqCst);
+            self.send(&config_reply(call.id, &self.statuses.clone()));
+        }
+    }
+
+    fn next_raw(&mut self) -> ClientMessage {
         let mut line = String::new();
         tokio::task::block_in_place(|| self.lines.read_line(&mut line))
             .expect("the Client sent a call");
         ClientMessage::parse(&line).unwrap_or_else(|fault| panic!("{fault}: {line}"))
+    }
+
+    /// Signs in exactly `kinds`, which the next `/config` read says. The first is the Session's
+    /// own provider.
+    pub(crate) fn sign_in(&mut self, kinds: &[ProviderKind]) {
+        self.statuses = kinds
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| ProviderStatus {
+                kind: *kind,
+                status: CredentialStatus::Available,
+                current: index == 0,
+            })
+            .collect();
+    }
+
+    /// Reads the next call, which must be the thread's `/config` read, and answers it.
+    pub(crate) fn serve_config_read(&mut self) {
+        let call = self.next_raw();
+        assert!(is_config_read(&call), "the Client reads the providers");
+        self.send(&config_reply(call.id, &self.statuses.clone()));
+    }
+
+    /// Reads the next call, which must be the thread's `/config` read, and refuses it.
+    pub(crate) fn refuse_config_read(&mut self) {
+        let call = self.next_raw();
+        assert!(is_config_read(&call), "the Client reads the providers");
+        let reason = crate::agent::protocol::Rejection::ProviderUnavailable;
+        self.reply(call.id, Reply::Rejected { reason });
+    }
+
+    /// How many `/config` reads were answered while the test read other calls.
+    pub(crate) fn config_reads(&self) -> usize {
+        self.config_reads.load(Ordering::SeqCst)
     }
 
     /// Hands every call the Client sends from now on to the returned receiver, from a thread of
@@ -308,6 +397,7 @@ impl Conn {
     pub(crate) fn calls(&mut self) -> mpsc::Receiver<ClientMessage> {
         let spare = BufReader::new(self.stream.try_clone().unwrap());
         let mut lines = std::mem::replace(&mut self.lines, spare);
+        let (mut stream, statuses) = (self.stream.try_clone().unwrap(), self.statuses.clone());
         let (calls, received) = mpsc::channel();
         thread::spawn(move || {
             let mut line = String::new();
@@ -318,7 +408,12 @@ impl Conn {
                         let call = ClientMessage::parse(&line)
                             .unwrap_or_else(|fault| panic!("{fault}: {line}"));
                         line.clear();
-                        if calls.send(call).is_err() {
+                        if is_config_read(&call) {
+                            let mut reply =
+                                serde_json::to_vec(&config_reply(call.id, &statuses)).unwrap();
+                            reply.push(b'\n');
+                            let _ = stream.write_all(&reply);
+                        } else if calls.send(call).is_err() {
                             break;
                         }
                     }
@@ -426,7 +521,12 @@ impl Conn {
             let mut line = String::new();
             match self.lines.read_line(&mut line) {
                 Ok(0) => return sent,
-                Ok(_) => sent.push(ClientMessage::parse(&line).unwrap()),
+                Ok(_) => {
+                    let call = ClientMessage::parse(&line).unwrap();
+                    if !is_config_read(&call) {
+                        sent.push(call);
+                    }
+                }
                 Err(error) => panic!("the Client did not close the connection: {error}"),
             }
         }

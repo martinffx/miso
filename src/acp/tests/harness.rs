@@ -11,7 +11,7 @@ mod editor;
 mod script;
 
 pub(crate) use daemon::{Conn, Daemon, Silent, Stored};
-pub(crate) use editor::{Asked, Editor, Prompted, Seen, chunk_text, with_forms};
+pub(crate) use editor::{Asked, Editor, Prompted, Seen, chunk_text, with_forms, with_toggles};
 pub(crate) use script::{Script, submitted, take_up};
 
 /// How long any wait lasts before the test fails.

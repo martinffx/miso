@@ -9,14 +9,15 @@ use std::thread;
 use agent_client_protocol::v1::schema::{
     ClientCapabilities, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
     LoadSessionResponse, McpServer, NewSessionRequest, NewSessionResponse, PromptRequest,
-    PromptResponse, ResumeSessionRequest, ResumeSessionResponse, SessionId, SessionInfo,
+    PromptResponse, ResumeSessionRequest, ResumeSessionResponse, SessionConfigOption, SessionId,
+    SessionInfo, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Client, Error, ErrorCode, JsonRpcResponse};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::convert;
+use super::convert::{self, Offer, Toggles};
 use super::error::invalid_params;
 use super::replicas::Replicas;
 use super::sent::Sent;
@@ -33,7 +34,14 @@ pub(super) struct Threads {
     target: Arc<Target>,
     open: Arc<Mutex<HashMap<Uuid, Thread>>>,
     /// What the editor said it shows, when it initialized.
-    forms: Arc<OnceLock<Forms>>,
+    support: Arc<OnceLock<Support>>,
+}
+
+/// What the editor shows: forms, and on/off options.
+#[derive(Clone, Copy, Default)]
+struct Support {
+    forms: Forms,
+    toggles: Toggles,
 }
 
 impl Threads {
@@ -41,13 +49,16 @@ impl Threads {
         Self {
             target: Arc::new(target),
             open: Arc::default(),
-            forms: Arc::default(),
+            support: Arc::default(),
         }
     }
 
-    /// The editor initialized: whether it shows forms is read once, here.
+    /// The editor initialized: what it shows is read once, here.
     pub(super) fn initialized(&self, capabilities: &ClientCapabilities) {
-        let _ = self.forms.set(Forms::from(capabilities));
+        let _ = self.support.set(Support {
+            forms: Forms::from(capabilities),
+            toggles: Toggles::from(capabilities),
+        });
     }
 
     /// The thread with ACP session id `id`.
@@ -74,6 +85,20 @@ impl Threads {
         thread.prompt(&request.prompt, responder)
     }
 
+    /// `session/set_config_option`: sends the change to the thread's root. The thread answers
+    /// `responder` when the Daemon has.
+    pub(super) fn set_config_option(
+        &self,
+        request: SetSessionConfigOptionRequest,
+        responder: Responder<SetSessionConfigOptionResponse>,
+    ) -> Result<(), Error> {
+        let Some(thread) = self.get(&request.session_id) else {
+            let message = format!("unknown session {}", request.session_id);
+            return responder.respond_with_error(invalid_params(message));
+        };
+        thread.set_option(&request.config_id, &request.value, responder)
+    }
+
     /// `session/cancel`: stops what the thread's root is running. A thread that is unknown, has
     /// ended or has nothing running is only logged: a notification has no answer.
     pub(super) fn cancel(&self, id: &SessionId) {
@@ -95,7 +120,8 @@ impl Threads {
             cwd, mcp_servers, ..
         } = request;
         ignoring(&mcp_servers);
-        let answer = |id: &SessionId| NewSessionResponse::new(id.clone());
+        let answer =
+            |id: &SessionId, options| NewSessionResponse::new(id.clone()).config_options(options);
         self.open_thread(Opening::New, cwd, responder, answer, cx)
             .await
     }
@@ -118,7 +144,8 @@ impl Threads {
         let opening = Opening::stored(session_id, History::Replay);
         match opening {
             Ok(opening) => {
-                let answer = |_: &SessionId| LoadSessionResponse::new();
+                let answer =
+                    |_: &SessionId, options| LoadSessionResponse::new().config_options(options);
                 self.open_thread(opening, cwd, responder, answer, cx).await
             }
             Err(error) => responder.respond_with_error(error),
@@ -143,7 +170,8 @@ impl Threads {
         let opening = Opening::stored(session_id, History::Skip);
         match opening {
             Ok(opening) => {
-                let answer = |_: &SessionId| ResumeSessionResponse::new();
+                let answer =
+                    |_: &SessionId, options| ResumeSessionResponse::new().config_options(options);
                 self.open_thread(opening, cwd, responder, answer, cx).await
             }
             Err(error) => responder.respond_with_error(error),
@@ -181,7 +209,7 @@ impl Threads {
         opening: Opening,
         cwd: PathBuf,
         responder: Responder<R>,
-        answer: impl FnOnce(&SessionId) -> R,
+        answer: impl FnOnce(&SessionId, Vec<SessionConfigOption>) -> R,
         cx: ConnectionTo<Client>,
     ) -> Result<(), Error> {
         let target = self.target.clone();
@@ -189,8 +217,8 @@ impl Threads {
         let seated = off_thread(move || open(&target, start, cwd))
             .await
             .and_then(|seated| seated);
-        let forms = self.forms.get().copied().unwrap_or_default();
-        let mut owner = match seated.and_then(|seated| seat(cx, seated, &opening, forms)) {
+        let support = self.support.get().copied().unwrap_or_default();
+        let mut owner = match seated.and_then(|seated| seat(cx, seated, &opening, support)) {
             Ok((thread, owner)) => {
                 let replaced = self.open().insert(owner.session(), thread);
                 if let Some(replaced) = replaced {
@@ -200,12 +228,14 @@ impl Threads {
             }
             Err(error) => return responder.respond_with_error(error),
         };
+        // What the answer says of the options counts as sent, so it comes before the replay.
+        let options = owner.options();
         if opening.replays()
             && let Err(error) = owner.replay()
         {
             return responder.respond_with_error(error);
         }
-        responder.respond(answer(&owner.id))?;
+        responder.respond(answer(&owner.id, options))?;
         owner.start()
     }
 }
@@ -330,7 +360,7 @@ fn seat(
     cx: ConnectionTo<Client>,
     seated: Seated,
     opening: &Opening,
-    forms: Forms,
+    support: Support,
 ) -> Result<(Thread, Owner), Error> {
     let Seated {
         client,
@@ -362,8 +392,31 @@ fn seat(
             },
         ),
     };
-    let editor = Editor { commands, forms };
-    Owner::new(id, cx, client, replicas, sent, workspace, editor)
+    let Support { forms, toggles } = support;
+    let notice = match toggles {
+        Toggles::Unsupported => convert::toggles_notice(replicas.root()),
+        Toggles::Supported => None,
+    };
+    let offer = Offer {
+        modes: opened.catalogs.modes.clone(),
+        default_model: opened.catalogs.model.clone(),
+        toggles,
+        providers: None,
+    };
+    let editor = Editor {
+        commands,
+        forms,
+        notice,
+    };
+    Owner::new(
+        id,
+        cx,
+        client,
+        replicas,
+        sent.offering(offer),
+        workspace,
+        editor,
+    )
 }
 
 /// Runs the blocking `work` on a thread of its own, not a runtime's.

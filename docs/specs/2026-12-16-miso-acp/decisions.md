@@ -153,3 +153,9 @@ Matching a user item to its prompt needs the turn and item a log line writes, an
 - **Answer:** Filed as miso-ruwf. No change in this PR.
 - **Why:** The follow-up implementer saw that `stop()` (work.rs) writes the revert and the interrupt as separate commits and left the guard out. The review of the follow-up fixes corrected this: a Cancel's commits are held for its request and broadcast as one batch (live_session.rs `commit`), so followers do see both in one update and the guard (no result fall-back marks a Ready prompt when the same update interrupts the root's Assistant Turn) would work. It was not applied in this PR because the follow-up pass runs once.
 - **Source:** Finish follow-up pass
+
+## PR 2 start: plan file lists name files PR 1 split
+
+- **Answer:** For T16-T21, a task that owns `src/acp/thread.rs`, `src/acp/tests.rs`, `src/acp/convert.rs` or `src/acp/sent.rs` also owns their submodules (`src/acp/thread/`, `src/acp/tests/`, `src/acp/convert/`, `src/acp/sent/`) and the units PR 1 split out of the thread: `src/acp/threads.rs`, `src/acp/replicas.rs` and `src/acp/requests.rs`. T16 lists main's `claude-agent` provider like any other signed-in provider.
+- **Why:** PR 1 split those files to stay under the size limit (design.md unit table: threads, replicas, requests). The plan's behaviour and scope are unchanged; only the paths moved. `feat/acp` was rebased onto main, which added the `claude-agent` provider kind.
+- **Source:** spec-loop Start, PR 2
