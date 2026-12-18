@@ -204,12 +204,19 @@ pub(super) async fn dispatch_command<P: Provider>(
             }
         }
         Action::SetAutoApproval(enabled) => {
-            review_outcomes::set_auto_approval(
+            let accepted = review_outcomes::set_auto_approval(
                 live,
                 auto_approval.as_ref(),
                 auto_approval_toggle.as_ref(),
                 enabled,
             );
+            if accepted
+                && live.session().live().config().is_some()
+                && let Some(request) =
+                    config_saves::request(crate::config::Setting::AutoApproval(enabled), live)
+            {
+                saves.commit(request);
+            }
         }
     }
     Ok(Next::Continue)
