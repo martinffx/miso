@@ -54,12 +54,9 @@ pub(super) async fn log_of(harness: &LoopHarness) -> Vec<LogLine> {
     read_log(&harness.store.log_path(harness.id)).unwrap()
 }
 
-pub(super) fn seeded_store() -> (tempfile::TempDir, SessionStore, uuid::Uuid) {
-    let state = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(
-        state.path().to_path_buf(),
-        Project::from_cwd(state.path()).unwrap(),
-    );
+pub(super) fn seeded_store() -> (Arc<tempfile::TempDir>, SessionStore, uuid::Uuid) {
+    let state = Arc::new(tempfile::tempdir().unwrap());
+    let store = SessionStore::for_test_in(&state);
     let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let session = runtime.session().clone();
     seed(&store, &session);

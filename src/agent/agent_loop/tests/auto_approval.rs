@@ -10,7 +10,7 @@ use crate::agent::types::{GateReview, ReviewReason, ToolItemStatus};
 use crate::agent::workspace_scope::WorkspaceScope;
 use crate::config::{Config, ConfigState, ModelId, SavedDefaults, SettingKey};
 use crate::daemon::host::{Host, HostInputs};
-use crate::project::{ClientEnv, Project, UserPaths};
+use crate::project::{ClientEnv, UserPaths};
 use crate::prompt::PromptModeRegistry;
 use crate::provider::factory::ActiveProvider;
 use crate::provider::openai::OpenAiProvider;
@@ -207,7 +207,7 @@ impl Provider for ScriptedCallProvider {
 }
 
 pub(super) struct AutoFixture {
-    _dir: tempfile::TempDir,
+    _dir: Arc<tempfile::TempDir>,
     store: SessionStore,
     pub(super) view: Follower,
     pub(super) feed: FeedHandle,
@@ -249,9 +249,8 @@ impl AutoFixture {
         decision_provider: Arc<ScriptedCallProvider>,
         tools: Vec<Arc<dyn Tool>>,
     ) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let store = SessionStore::for_test_in(&dir);
         let mut live = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let feed = live.feed_handle();
         let view = Follower::attach(feed.clone());

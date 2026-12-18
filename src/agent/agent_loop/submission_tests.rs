@@ -262,7 +262,7 @@ async fn client_only_builtin_while_streaming_does_not_interrupt_the_stream() {
 
 /// The loop wired with the published Session the UI receives.
 struct Forwarded {
-    _dir: tempfile::TempDir,
+    _dir: Arc<tempfile::TempDir>,
     store: crate::session_store::SessionStore,
     root: uuid::Uuid,
     commands: RootCommands,
@@ -273,11 +273,8 @@ struct Forwarded {
 
 fn forwarded_root<P: Provider + Send + Sync + 'static>(provider: P) -> Forwarded {
     use crate::agent::live_session::StartupSessionMode;
-    let dir = tempfile::tempdir().unwrap();
-    let store = crate::session_store::SessionStore::for_test(
-        dir.path().into(),
-        crate::project::Project::from_cwd(dir.path()).unwrap(),
-    );
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    let store = crate::session_store::SessionStore::for_test_in(&dir);
     let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let view = Follower::attach(runtime.feed_handle());
     let flush = runtime.flush_handle();
@@ -745,13 +742,11 @@ async fn user_submission_clears_a_fully_completed_todo_list_but_keeps_incomplete
     use super::harness::{LoopHarness, seed};
     use crate::agent::todo::{TodoItem, TodoStatus};
     use crate::agent::types::apply_decider;
-    use crate::project::Project;
     use crate::session_store::SessionStore;
 
     fn seeded_harness(todos: Vec<TodoItem>) -> LoopHarness {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let store = SessionStore::for_test_in(&dir);
         let mut session = Session::default();
         apply_decider(&mut session, |s| s.replace_todos(todos)).unwrap();
         let id = session.id();

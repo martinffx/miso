@@ -12,12 +12,13 @@ use crate::agent::types::apply_decider;
 /// tempdir internally and never exposes it, so tests that need a real project
 /// workspace (actual files on disk for `@mention` materialization) construct
 /// the store themselves and resume it instead.
-fn seeded_root(workspace: &std::path::Path) -> (tempfile::TempDir, SessionStore, uuid::Uuid) {
-    let state = tempfile::tempdir().unwrap();
+fn seeded_root(workspace: &std::path::Path) -> (Arc<tempfile::TempDir>, SessionStore, uuid::Uuid) {
+    let state = Arc::new(tempfile::tempdir().unwrap());
     let store = SessionStore::for_test(
         state.path().to_path_buf(),
         Project::from_cwd(workspace).unwrap(),
-    );
+    )
+    .keeping(&state);
     let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let session = runtime.session().clone();
     let id = session.id();
@@ -230,11 +231,12 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
     let workspace = tempfile::tempdir().unwrap();
     std::fs::write(workspace.path().join("first.txt"), "first").unwrap();
     std::fs::write(workspace.path().join("second.txt"), "second").unwrap();
-    let state = tempfile::tempdir().unwrap();
+    let state = Arc::new(tempfile::tempdir().unwrap());
     let store = SessionStore::for_test(
         state.path().to_path_buf(),
         Project::from_cwd(workspace.path()).unwrap(),
-    );
+    )
+    .keeping(&state);
     let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut session = runtime.session().clone();
     let turn_id = apply_decider(&mut session, |s| {

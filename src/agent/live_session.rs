@@ -90,6 +90,10 @@ pub struct LiveSession {
     open_request: Option<OpenRequest>,
     /// What followers of this Session are sent.
     feed: attach::Feed,
+    /// Whether a test changed the Session without its log (`edit_for_test`), so the replay check
+    /// on drop is expected to fail.
+    #[cfg(test)]
+    edited_for_test: bool,
 }
 
 impl std::fmt::Debug for LiveSession {
@@ -301,6 +305,8 @@ impl LiveSession {
             requests: Arc::default(),
             open_request: None,
             feed,
+            #[cfg(test)]
+            edited_for_test: false,
         }
     }
 
@@ -413,6 +419,7 @@ impl LiveSession {
         let mut next = self.session.clone();
         let result = f(&mut next);
         self.replace_session_for_test(&next);
+        self.edited_for_test = true;
         result
     }
 
@@ -704,8 +711,11 @@ impl Drop for LiveSession {
         let path = log.path().to_path_buf();
         let synced = close_log(log);
         #[cfg(debug_assertions)]
-        if synced && !std::thread::panicking() {
-            self.assert_log_replays_to_published(&path);
+        if synced
+            && !std::thread::panicking()
+            && let Err(failure) = self.check_log_replays_to_published(&path)
+        {
+            self.fail_replay_check(&failure);
         }
         #[cfg(not(debug_assertions))]
         let _ = synced;
@@ -714,23 +724,41 @@ impl Drop for LiveSession {
 
 #[cfg(debug_assertions)]
 impl LiveSession {
-    /// Panics unless replaying the log at `path` gives the Session the writer holds.
-    fn assert_log_replays_to_published(&self, path: &std::path::Path) {
+    /// Whether replaying the log at `path` gives the Session the writer holds; what differs if not.
+    fn check_log_replays_to_published(&self, path: &std::path::Path) -> Result<(), String> {
         match crate::session_store::log::replay_log(path) {
             Ok(Some(replayed)) => match (replayed.durable_value(), self.session.durable_value()) {
-                (Ok(replayed), Ok(published)) => assert_eq!(
-                    replayed, published,
-                    "the session log does not replay to the published Session"
-                ),
-                (replayed, published) => panic!(
+                (Ok(replayed), Ok(published)) if replayed == published => Ok(()),
+                (Ok(replayed), Ok(published)) => Err(format!(
+                    "the session log does not replay to the published Session\n replayed: {replayed:?}\n published: {published:?}"
+                )),
+                (replayed, published) => Err(format!(
                     "a Session did not serialise for the replay check: replayed {:?}, published {:?}",
                     replayed.err(),
                     published.err()
-                ),
+                )),
             },
-            Ok(None) => {}
-            Err(error) => panic!("the session log does not replay: {error}"),
+            Ok(None) => Ok(()),
+            Err(error) => Err(format!("the session log does not replay: {error}")),
         }
+    }
+
+    /// Panics. In a test build it ends the run instead, unless the test edited this Session
+    /// without its log: a loop's task is dropped when the runtime shuts down, where the runtime
+    /// swallows its panic and the test would pass.
+    fn fail_replay_check(&self, failure: &str) -> ! {
+        #[cfg(test)]
+        if !self.edited_for_test {
+            use std::io::Write;
+            let thread = std::thread::current();
+            let _ = writeln!(
+                std::io::stderr(),
+                "thread '{}': {failure}",
+                thread.name().unwrap_or("unnamed")
+            );
+            std::process::exit(101);
+        }
+        panic!("{failure}");
     }
 }
 
