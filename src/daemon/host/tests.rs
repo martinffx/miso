@@ -470,7 +470,7 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
         auth_path: f.tmp.path().join("auth.json"),
         config_state: saved_as(&config, &f.config_path()),
         providers: seeded(&config, &provider),
-            model_names: crate::config::ModelNames::default(),
+        model_names: crate::config::ModelNames::default(),
         models: ModelCatalog::empty(),
     })
     .keeping(&f.tmp);
@@ -617,7 +617,7 @@ fn saved_auto_approval_without_a_decision_model_starts_off_with_an_error() {
         auth_path: f.tmp.path().join("auth.json"),
         config_state: state,
         providers: seeded(&config, &provider),
-            model_names: crate::config::ModelNames::default(),
+        model_names: crate::config::ModelNames::default(),
         models: ModelCatalog::empty(),
     })
     .keeping(&f.tmp);
@@ -658,7 +658,7 @@ fn root_with_configured_decision_model(f: &Fixture, credential: &str) -> Root {
         auth_path: f.tmp.path().join("auth.json"),
         config_state: state,
         providers: seeded(&config, &provider),
-            model_names: crate::config::ModelNames::default(),
+        model_names: crate::config::ModelNames::default(),
         models: ModelCatalog::empty(),
     });
     host.start_root(
@@ -766,7 +766,7 @@ async fn a_root_starts_in_the_configured_mode() {
         auth_path: f.tmp.path().join("auth.json"),
         config_state: saved_as(&config, &f.config_path()),
         providers: seeded(&config, &provider),
-            model_names: crate::config::ModelNames::default(),
+        model_names: crate::config::ModelNames::default(),
         models: ModelCatalog::empty(),
     })
     .keeping(&f.tmp);

@@ -277,8 +277,9 @@ fn default_provider() -> ProviderId {
 }
 
 /// Static configuration read once at startup.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-#[serde(try_from = "RawConfig")]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(test, serde(try_from = "RawConfig"))]
 pub struct Config {
     pub theme: String,
     pub log_level: String,
@@ -387,6 +388,7 @@ impl Config {
     }
 }
 
+#[cfg(test)]
 impl TryFrom<RawConfig> for Config {
     type Error = String;
 
@@ -561,14 +563,13 @@ fn removed_config_key_error(key: &str) -> ConfigError {
     }
 }
 
-/// A load's results: the effective `Config`, the file's values apart from env overrides, the
-/// overrides that were in force and the models.dev model names read at startup.
+/// A load's results: the effective `Config`, the file's values apart from env overrides and the
+/// overrides that were in force.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadedConfig {
     pub config: Config,
     pub saved: SavedDefaults,
     pub env_locks: std::collections::BTreeMap<SettingKey, EnvLock>,
-    pub model_names: ModelNames,
 }
 
 impl Config {
@@ -644,7 +645,6 @@ impl Config {
             config,
             saved,
             env_locks,
-            model_names: model_names.clone(),
         })
     }
 

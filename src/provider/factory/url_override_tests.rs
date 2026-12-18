@@ -61,7 +61,11 @@ fn nil_scope() -> CallScope {
 
 async fn collect_stream(provider: &ActiveProvider, model: ModelId) -> Vec<ProviderEvent> {
     provider
-        .stream(&nil_scope(), &projection(), &CallSettings::with_model(model))
+        .stream(
+            &nil_scope(),
+            &projection(),
+            &CallSettings::with_model(model),
+        )
         .await
         .collect()
         .await

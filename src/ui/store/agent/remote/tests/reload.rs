@@ -8,7 +8,6 @@ fn loaded_config() -> LoadedConfig {
         config: Config::default(),
         saved: (*state.saved).clone(),
         env_locks: Default::default(),
-        model_names: Default::default(),
     }
 }
 

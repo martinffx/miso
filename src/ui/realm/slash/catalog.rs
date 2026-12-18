@@ -1,4 +1,6 @@
-use crate::config::{LEGACY_OPENAI_PROVIDER, ModelId, ModelNames, ProviderId, ProviderTable};
+use crate::config::{
+    LEGACY_OPENAI_PROVIDER, ModelId, ModelNames, ProviderId, ProviderKind, ProviderTable,
+};
 use crate::ui::realm::slash::picker::PickerItem;
 
 pub use crate::prompt::ModeCatalogEntry;
@@ -57,11 +59,10 @@ pub fn profile_models(
     providers: &ProviderTable,
     model_names: &ModelNames,
 ) -> Vec<ModelId> {
-    let Some(definition) = providers.get(provider) else {
+    let Some(kind) = ProviderKind::resolve(provider, providers) else {
         return Vec::new();
     };
-    definition
-        .model_names(model_names)
+    kind.model_names(providers, model_names)
         .into_iter()
         .map(|name| ModelId::from_legacy(provider.clone(), &name))
         .collect()

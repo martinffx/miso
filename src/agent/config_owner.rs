@@ -104,11 +104,6 @@ impl ConfigFollow {
     pub(crate) fn owner(&self) -> ConfigOwner {
         self.owner.clone()
     }
-
-    /// The models.dev model names read at startup.
-    pub(crate) fn model_names(&self) -> ModelNames {
-        self.owner.model_names()
-    }
 }
 
 #[cfg(test)]
