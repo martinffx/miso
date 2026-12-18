@@ -59,8 +59,9 @@ pub(crate) fn activity_props(
 }
 
 /// Selector: the Activity Row's props for the Viewed Agent `id`: the working line of its own
-/// Session, with the clock and the spinner of the UI Store. It has no override, hold or failure
-/// notice, which belong to main, and shows nothing for a Subagent the root does not list.
+/// Session, with the clock and the spinner of the UI Store, and the failure on show (a refused
+/// message says why) over it. It has no override or hold, which belong to main, and shows nothing
+/// for a Subagent the root does not list.
 fn viewed_activity_props(
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
@@ -75,8 +76,9 @@ fn viewed_activity_props(
     };
     let session = view.session();
     let own = memo.of(session);
+    let notice = ui.borrow().select(|state| state.turn.notice.clone());
     ActivityProps::new(
-        own.summary,
+        notice.map_or(own.summary, TurnSummary::Error),
         false,
         agent_gone(state),
         own.materializing,

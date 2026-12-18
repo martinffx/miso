@@ -53,7 +53,7 @@ fn root_question_is_visible_during_child_inspection_and_restores_focus() {
     harness.child(root_id, child);
     harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    assert_eq!(harness.focus(), Some(Id::Composer));
 
     let id = present_question(&mut harness.model);
     // The question shows over the inspector and has the keyboard.
@@ -61,7 +61,7 @@ fn root_question_is_visible_during_child_inspection_and_restores_focus() {
     assert_eq!(harness.focus(), Some(Id::Question));
     assert!(frame.contains("Choose language"), "{frame}");
     complete_question(&mut harness.model, id);
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    assert_eq!(harness.focus(), Some(Id::Composer));
     harness.frame();
     assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
 }

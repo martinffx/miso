@@ -28,7 +28,7 @@ The UI's agent client: what the UI knows about the Agent. It holds the Replica o
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Agent handle.
 
 **Composer Store**:
-The Store of the drafts the user is writing: for each agent (main and each Subagent) its text, cursor, kind (prompt or Shell Draft) and the hint for a Skill's arguments, and, for main only, Composer History. The Viewed Agent's draft is the one shown; an agent with nothing written keeps no draft. Every writer of a draft goes through it, and it decides when an accepted submission clears the draft it was written for, even after the view changed, and when restored text goes ahead of main's draft.
+The Store of the drafts the user is writing: for each agent (main and each Subagent) its text, cursor, kind (prompt or Shell Draft) and the hint for a Skill's arguments, and, for main only, Composer History. The Viewed Agent's draft is the one shown, and the Composer shows it again after each event and frame, so leaving a view parks that agent's draft and brings back main's; an agent with nothing written keeps no draft. Every writer of a draft goes through it, and it decides when an accepted submission clears the draft it was written for, even after the view changed, and when restored text goes ahead of main's draft.
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
@@ -56,11 +56,11 @@ The pure function that lays out the Components for the Screen and draws them: it
 _Avoid_: Layout manager, root component.
 
 **Screen**:
-What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), then the Config Prompt when it is open, then the Trust Prompt.
+What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. The Composer has the keys over the root layout and over a Viewed Agent's inspector alike. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), then the Config Prompt when it is open, then the Trust Prompt.
 _Avoid_: Page, mode.
 
 **Viewed Agent**:
-The root or child whose Session Projection the UI currently displays. Highlighting an Agent Row, or choosing a child in `/agents`, views it without changing runtime ownership or execution.
+The root or child whose Session Projection the UI currently displays. Highlighting an Agent Row, or choosing a child in `/agents`, views it without changing runtime ownership or execution. A child's view fills the terminal like the root's: its transcript, the working line, the Composer, the Status Bar, the Mode Line and the Agent List, with no title or hint row of its own.
 _Avoid_: Active Session, resumed child.
 
 **Agent List**:
@@ -118,7 +118,7 @@ The interactive area where the user writes the next instruction.
 _Avoid_: Prompt box, editor.
 
 **Shell Draft**:
-A Composer draft whose text runs as a User Shell Call instead of being sent to the model. Typing or pasting `!` as the first character of an empty draft opens it: the `!` becomes the prompt glyph, the border takes the accent colour, and no picker opens, so File References and Slash Commands are not parsed. Esc, Ctrl-C or Backspace on an empty draft closes it and keeps any text as an ordinary draft; while it is open, the first Esc or Ctrl-C only closes it. Submitting closes it; Enter on an empty Shell Draft does nothing.
+A Composer draft whose text runs as a User Shell Call instead of being sent to the model. Typing or pasting `!` as the first character of an empty draft opens it: the `!` becomes the prompt glyph, the border takes the accent colour, and no picker opens, so File References and Slash Commands are not parsed. Esc, Ctrl-C or Backspace on an empty draft closes it and keeps any text as an ordinary draft; while it is open, the first Esc or Ctrl-C only closes it, in a Subagent's view too. The Agent does not yet accept one for a Subagent: the refusal keeps the text and the Shell Draft and shows its reason. Submitting closes it; Enter on an empty Shell Draft does nothing.
 _Avoid_: Shell mode, Bash mode.
 
 **Composer History**:
@@ -286,9 +286,10 @@ _Avoid_: Persistent settings screen, Agent control.
 - Once the Agent has disconnected nothing can answer a submission, so `/quit` exits locally. While it is connected, `/quit` exits the UI as soon as the Agent acknowledges it; the parent process then shuts the Agent down.
 
 - The Agent List sits under the Mode Line, after a blank row: `main` first, then one Agent Row per running Subagent; rows that do not fit collapse into "+N more" and keep the Viewed Agent's row shown. Identity colors remain consistent across rows, picker, Viewed Agent and scrollback.
-- Plain Down from an empty unlocked Composer views the first child in the Agent List. Up and Down then step between the children, and Up from the first child or Esc returns to the root. Composer History is root-only. `/agents` reaches finished children. Ctrl-C targets the Viewed Agent.
-- No Composer while viewing a child.
-- A Viewed Agent that is a child opens at its latest output and follows it. PgUp or Home holds the view; End, or scrolling down to the bottom, follows again. Switching to another child follows too.
+- Plain Down from an empty unlocked Composer views the first child in the Agent List. Plain Up and Down from a child's empty Composer then step between the children, and Up from the first child returns to the root. Composer History is root-only. `/agents` reaches finished children.
+- The Composer is shown while viewing a child, drawn as the root's is, with the placeholder `Message @name…` and the child's label in its top border in the child's identity color. A message goes to the Viewed Agent, the draft is the child's own and is kept per agent, and a refused message keeps its text and shows the reason. A prompt or a Modal replaces it as it does over the root.
+- Esc in a child's view, with no Shell Draft open and no prompt shown, returns to the root with its own draft. Ctrl-C stops the Viewed Agent only, and never arms the Exit Confirmation there; a first Esc or Ctrl-C only closes an open Shell Draft.
+- A Viewed Agent that is a child opens at its latest output and follows it. PgUp holds the view; PgDn to the bottom, or sending it a message, follows again. Switching to another child follows too.
 - A Subagent that finishes while not viewed leaves the rows; Native Scrollback gets one line with the outcome of each finished Assignment.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
 - Prompts keep immutable Session ownership. A prompt replaces the Composer and has the keyboard while shown; the Composer keeps its draft and gets the keyboard back when the prompt goes. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. A key the prompt does not bind is dropped, never typed into the Composer.

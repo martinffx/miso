@@ -65,6 +65,6 @@ fn the_down_key_on_an_empty_draft_views_the_first_agent_row_over_real_children()
 
     harness.key(Key::Down);
 
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    assert_eq!(harness.focus(), Some(Id::Composer));
     assert!(harness.frame().contains("Reviewer"), "{}", harness.frame());
 }

@@ -7,6 +7,7 @@ use crate::ui::store::agent::{
     ItemState, Owner, PromptHead, agent_error, agent_gone, awaiting, prompt_head, waiting_kind,
 };
 use crate::ui::store::composer::DraftKind;
+use crate::ui::store::screen;
 use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, TurnAction, TurnState, TurnSummary, selected_turn, write_turn,
 };
@@ -30,6 +31,10 @@ pub(crate) enum InterruptAction {
     CancelWork,
     /// Closes the open Shell Draft, keeping its text as a prompt draft.
     CloseShellDraft,
+    /// Stops the Subagent in view, and only it.
+    CancelViewed(uuid::Uuid),
+    /// Returns from the Subagent in view to main, leaving its draft where it is.
+    LeaveView,
     ClearDraft,
     ArmExit,
     Exit,
@@ -66,7 +71,7 @@ fn prompt_interrupt(head: Option<&PromptHead>, drawn: bool) -> Option<InterruptA
     Some(match head.owner {
         Owner::Root(session_id) => InterruptAction::CancelTurn(session_id),
         // A child's prompt: deny every waiting call rather than cancelling the child.
-        // Stopping a child remains available only from its own inspector (Ctrl-C there).
+        // Stopping a child remains available only from its own view (Ctrl-C there).
         Owner::Child(_) => InterruptAction::DenyCalls(
             head.calls
                 .iter()
@@ -79,7 +84,8 @@ fn prompt_interrupt(head: Option<&PromptHead>, drawn: bool) -> Option<InterruptA
 
 /// What `press` does, in order: the prompt on screen (a prompt not yet drawn acts like the
 /// Composer), an open Shell Draft (not while its submission awaits an answer: that is active
-/// work), active work, the draft, then the Exit Confirmation.
+/// work), then in a Subagent's view Ctrl-C stops it and Esc returns to main, whatever its work
+/// or draft. In main: active work, the draft, then the Exit Confirmation.
 pub(crate) fn interrupt_action(
     agent: &AgentStore,
     ui: &UiStore,
@@ -94,6 +100,12 @@ pub(crate) fn interrupt_action(
     let submission_awaits = awaiting(agent.state()).is_some();
     if composer.draft_kind() == DraftKind::Shell && !submission_awaits {
         return InterruptAction::CloseShellDraft;
+    }
+    if let Some(viewed) = ui.select(|state| screen::current(agent, state).viewed()) {
+        return match press.source {
+            InterruptSource::CtrlC => InterruptAction::CancelViewed(viewed),
+            InterruptSource::Esc => InterruptAction::LeaveView,
+        };
     }
     let has_active_work = submission_awaits
         || agent
@@ -197,6 +209,10 @@ impl Interrupter {
                 }
             }
             InterruptAction::CancelWork => self.cancel_work(),
+            InterruptAction::CancelViewed(child) => {
+                self.agent.borrow_mut().cancel(Some(child));
+            }
+            InterruptAction::LeaveView => self.ui.borrow_mut().dispatch(UiAction::Inspect(None)),
             InterruptAction::CloseShellDraft => {
                 self.composer.borrow_mut().close_shell();
                 self.ui.borrow_mut().dispatch(UiAction::DisarmExit);

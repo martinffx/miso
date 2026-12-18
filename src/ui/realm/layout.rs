@@ -153,12 +153,13 @@ impl Layout {
     }
 }
 
-/// The footer under the Agent Inspector: heights of the working line, the prompt, the Status
-/// Bar, the Mode Line and the Agent Rows.
+/// The footer under the Agent Inspector: heights of the working line, the prompt, the Composer,
+/// the Status Bar, the Mode Line and the Agent Rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct InspectorFooter {
     pub activity: u16,
     pub prompt: u16,
+    pub composer: u16,
     pub status: u16,
     pub agents: u16,
     pub mode_line: u16,
@@ -170,29 +171,41 @@ pub(super) struct InspectorAreas {
     pub transcript: Rect,
     pub activity: Rect,
     pub prompt: Rect,
+    pub composer: Rect,
     pub status: Rect,
     pub agents: Rect,
     pub mode_line: Rect,
 }
 
 /// Sizes the footer under the inspector with the root's rules: the working line, when it has
-/// something to say, keeps its rows only while the transcript keeps its minimum row; the Status
-/// Bar and Mode Line give way in a short terminal; the prompt takes the rows it wants, up to a
-/// cap, before the Agent Rows; and the Agent Rows get `rows_for` a third of the terminal at most,
-/// never the transcript's minimum row. There is no Composer to keep a row for.
+/// something to say, keeps its rows only while the transcript and the Composer keep theirs; the
+/// Status Bar and Mode Line give way in a short terminal, before the Composer's text row; the
+/// prompt takes the rows it wants, up to a cap, before the Agent Rows; and the Agent Rows get
+/// `rows_for` a third of the terminal at most, never the transcript's minimum row. The Composer
+/// wants `composer_lines` of text, or is `None` while a prompt or a Modal hides it. An open
+/// `picker` takes the Status Bar's place.
 pub(super) fn inspector_footer(
     terminal_height: u16,
     activity_visible: bool,
+    composer_lines: Option<u16>,
+    picker: Option<PickerFooter>,
     prompt_rows: u16,
     rows_for: impl FnOnce(u16) -> u16,
 ) -> InspectorFooter {
-    let activity = if activity_visible && terminal_height >= MIN_STREAM_HEIGHT + ACTIVITY_HEIGHT {
+    let composer_reserve = composer_lines.map_or(0, |_| MIN_COMPOSER_HEIGHT);
+    let activity = if activity_visible
+        && terminal_height >= MIN_STREAM_HEIGHT + ACTIVITY_HEIGHT + composer_reserve
+    {
         ACTIVITY_HEIGHT
     } else {
         0
     };
-    let (status, mode_line) = footer_rows_in(terminal_height, MIN_STREAM_HEIGHT + activity, None);
-    let available = terminal_height.saturating_sub(activity + status + mode_line);
+    let above = MIN_STREAM_HEIGHT + activity;
+    let (status, mode_line) = footer_rows_in(terminal_height, above + composer_reserve, picker);
+    let composer = composer_lines.map_or(0, |lines| {
+        composer_height(lines, terminal_height, above, status, mode_line)
+    });
+    let available = terminal_height.saturating_sub(activity + composer + status + mode_line);
     let prompt = prompt_band(prompt_rows, available);
     let agents = agents_band(
         agents_cap(terminal_height, available.saturating_sub(prompt)),
@@ -201,6 +214,7 @@ pub(super) fn inspector_footer(
     InspectorFooter {
         activity,
         prompt,
+        composer,
         status,
         agents,
         mode_line,
@@ -208,10 +222,15 @@ pub(super) fn inspector_footer(
 }
 
 /// Splits `area` for the inspector: the transcript keeps what the footer leaves, and the working
-/// line sits between it and the prompt.
+/// line sits between it and the prompt or the Composer.
 pub(super) fn inspector_areas(area: Rect, footer: InspectorFooter) -> InspectorAreas {
     let transcript = area.height.saturating_sub(
-        footer.activity + footer.prompt + footer.status + footer.agents + footer.mode_line,
+        footer.activity
+            + footer.prompt
+            + footer.composer
+            + footer.status
+            + footer.agents
+            + footer.mode_line,
     );
     let chunks = ratatui::layout::Layout::default()
         .direction(Direction::Vertical)
@@ -219,6 +238,7 @@ pub(super) fn inspector_areas(area: Rect, footer: InspectorFooter) -> InspectorA
             Constraint::Length(transcript),
             Constraint::Length(footer.activity),
             Constraint::Length(footer.prompt),
+            Constraint::Length(footer.composer),
             Constraint::Length(footer.status),
             Constraint::Length(footer.mode_line),
             Constraint::Length(footer.agents),
@@ -228,9 +248,10 @@ pub(super) fn inspector_areas(area: Rect, footer: InspectorFooter) -> InspectorA
         transcript: chunks[0],
         activity: chunks[1],
         prompt: chunks[2],
-        status: chunks[3],
-        mode_line: chunks[4],
-        agents: below_gap(chunks[5]),
+        composer: chunks[3],
+        status: chunks[4],
+        mode_line: chunks[5],
+        agents: below_gap(chunks[6]),
     }
 }
 
@@ -325,17 +346,19 @@ fn footer_rows_in(terminal_height: u16, fixed: u16, picker: Option<PickerFooter>
     (status, mode_line)
 }
 
+/// The Composer's rows for `line_count` lines of text, given the `above` rows that must stay free
+/// over it and the `status` and `mode_line` rows under it.
 fn composer_height(
     line_count: u16,
     terminal_height: u16,
-    activity_visible: bool,
+    above: u16,
     status: u16,
     mode_line: u16,
 ) -> u16 {
     let preferred_height = line_count
         .saturating_add(COMPOSER_BORDER_HEIGHT)
         .max(MIN_COMPOSER_HEIGHT);
-    let reserved_height = rows_above_composer(activity_visible) + status + mode_line;
+    let reserved_height = above + status + mode_line;
     let max_height = terminal_height
         .saturating_sub(reserved_height)
         .max(MIN_COMPOSER_HEIGHT);
@@ -364,7 +387,7 @@ fn pass(inputs: &LayoutInputs, terminal_height: u16) -> Layout {
         composer_height(
             inputs.composer_lines,
             terminal_height,
-            inputs.activity_visible,
+            rows_above_composer(inputs.activity_visible),
             status_height,
             mode_line_height,
         )

@@ -10,7 +10,7 @@ use crate::ui::store::agent::{ApprovalCall, SubmissionSource};
 use crate::ui::store::composer::DraftKind;
 use crate::ui::store::test_support::{self, LiveFixture};
 use crate::ui::store::turn::{TurnSummary, write_turn};
-use crate::ui::store::ui::{UiAction, exit_armed, quit};
+use crate::ui::store::ui::{UiAction, exit_armed, inspected, quit};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -607,4 +607,83 @@ fn a_shell_draft_awaiting_its_submission_is_not_closed_but_cancels_the_work() {
 
     assert_eq!(scene.press(Esc, false), CancelWork);
     assert_eq!(scene.press(CtrlC, false), CancelWork);
+}
+
+/// A Scene viewing a Subagent the root lists, with that agent's draft shown, as the Runtime's
+/// focus step leaves it.
+fn viewing_a_subagent(mut scene: Scene) -> (Scene, uuid::Uuid) {
+    let child =
+        test_support::child_with_outcome(scene.agent.borrow().root().unwrap(), "general", None);
+    let id = child.id();
+    scene._live.edit(|root| root.live_mut().put_child(child));
+    scene.agent.borrow_mut().drain_inbound();
+    scene.agent.borrow_mut().pin_root();
+    scene.agent.borrow_mut().observe_children();
+    scene.ui.borrow_mut().dispatch(UiAction::Inspect(Some(id)));
+    scene.composer.borrow_mut().view(Some(id));
+    (scene, id)
+}
+
+#[test]
+fn in_a_subagents_view_ctrl_c_stops_it_and_esc_returns_to_main_whatever_the_work_or_draft() {
+    for (name, scene) in [
+        ("an idle main", Scene::over(settled())),
+        ("streaming work", Scene::over(streaming())),
+        ("a draft", Scene::over(settled()).drafting("keep")),
+        ("an awaiting submission", Scene::over(settled()).awaiting()),
+    ] {
+        let (scene, viewed) = viewing_a_subagent(scene);
+
+        assert_eq!(scene.press(CtrlC, false), CancelViewed(viewed), "{name}");
+        assert_eq!(scene.press(Esc, false), LeaveView, "{name}");
+    }
+}
+
+#[test]
+fn in_a_subagents_view_a_shell_draft_closes_first_and_the_next_press_acts_on_the_view() {
+    for (source, then) in [(Esc, LeaveView), (CtrlC, CancelViewed(uuid::Uuid::nil()))] {
+        let (scene, viewed) = viewing_a_subagent(Scene::over(settled()));
+        let scene = shell_drafting(scene, "ls");
+
+        assert_eq!(scene.press(source, false), CloseShellDraft);
+        scene.interrupter().press(source, false);
+
+        assert_eq!(scene.composer.borrow().draft_kind(), DraftKind::Prompt);
+        assert_eq!(scene.composer.borrow().draft().to_string(), "ls", "kept");
+        let then = match then {
+            CancelViewed(_) => CancelViewed(viewed),
+            other => other,
+        };
+        assert_eq!(scene.press(source, false), then);
+    }
+}
+
+#[test]
+fn in_a_subagents_view_a_prompt_on_screen_is_interrupted_first_and_the_exit_never_arms() {
+    let (scene, _) = viewing_a_subagent(Scene::over(approving()));
+    assert_eq!(scene.press(Esc, true), CancelTurn(scene.root_id()));
+
+    let (scene, _) = viewing_a_subagent(Scene::over(settled()));
+    assert!(!matches!(scene.press(CtrlC, false), ArmExit | Exit));
+}
+
+#[test]
+fn carrying_out_the_view_interrupts_stops_only_the_viewed_subagent_or_returns_to_main() {
+    let (mut scene, viewed) = viewing_a_subagent(Scene::over(settled()));
+
+    scene.interrupter().press(CtrlC, false);
+    let requests = scene.requests();
+    assert!(
+        matches!(requests.as_slice(), [(to, Action::Cancel { .. })] if *to == viewed),
+        "{requests:?}"
+    );
+    assert_eq!(
+        scene.ui.borrow().select(inspected),
+        Some(viewed),
+        "still viewing"
+    );
+
+    scene.interrupter().press(Esc, false);
+    assert_eq!(scene.ui.borrow().select(inspected), None);
+    assert!(scene.requests().is_empty());
 }

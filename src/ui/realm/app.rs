@@ -7,6 +7,7 @@
 
 use std::io;
 
+use ratatui::Frame;
 use ratatui::layout::Rect;
 
 use super::components::Composer;
@@ -25,15 +26,23 @@ use super::terminal::MisoTerminal;
 use super::types::{Id, RealmApp};
 use crate::ui::store::screen::{Base, PromptKind, Screen};
 
+/// What takes the Status Bar's place: the open picker, else the Which-key popup.
+#[derive(Clone, Copy)]
+struct StatusBand {
+    /// The open picker.
+    picker: Option<PickerFooter>,
+    /// The Which-key popup, with no picker open.
+    which_key: bool,
+    /// What the layout reserves for either, `None` when the Status Bar stays.
+    footer: Option<PickerFooter>,
+}
+
 /// A frame's layout and the rows the prompt asked for before the layout capped them.
 pub(super) struct Measured {
     pub layout: Layout,
     /// What the prompt on screen wants, `None` with none.
     pub prompt_wanted: Option<u16>,
-    /// The open picker, which takes the Status Bar's place.
-    pub picker: Option<PickerFooter>,
-    /// The Which-key popup takes the Status Bar's place, with no picker open.
-    pub which_key: bool,
+    status: StatusBand,
 }
 
 /// Where each prompt is mounted.
@@ -87,6 +96,37 @@ fn picker_footer(app: &mut RealmApp, width: u16, modal: bool) -> Option<PickerFo
     (body_rows > 0).then_some(PickerFooter { modal, body_rows })
 }
 
+/// The picker or the Which-key popup that takes the Status Bar's place at `width`, if either does.
+fn status_band(app: &mut RealmApp, width: u16, modal: bool) -> StatusBand {
+    let picker = picker_footer(app, width, modal);
+    // A picker and a Pending Prefix never meet; if they do, the picker wins.
+    let which_key_rows = if picker.is_some() {
+        0
+    } else {
+        rows_of::<WhichKey>(app, Id::WhichKey, width)
+    };
+    let which_key = which_key_rows > 0;
+    StatusBand {
+        picker,
+        which_key,
+        footer: picker.or(which_key.then_some(PickerFooter {
+            modal: false,
+            body_rows: which_key_rows,
+        })),
+    }
+}
+
+/// Draws what is in the Status Bar's place into `area`.
+fn view_status(app: &mut RealmApp, frame: &mut Frame, area: Rect, band: StatusBand) {
+    if band.picker.is_some() {
+        app.view(&Id::Picker, frame, area);
+    } else if band.which_key {
+        app.view(&Id::WhichKey, frame, area);
+    } else {
+        app.view(&Id::StatusBar, frame, area);
+    }
+}
+
 /// The frame's layout at `width` by `height`.
 pub(super) fn measure(
     app: &mut RealmApp,
@@ -95,24 +135,13 @@ pub(super) fn measure(
 ) -> Measured {
     let stream_lines = rows_of::<Stream>(app, Id::Stream, width);
     let prompt_wanted = prompt_rows(app, screen.prompt, width);
-    let picker = picker_footer(app, width, screen.modal_picker);
-    // A picker and a Pending Prefix never meet; if they do, the picker wins.
-    let which_key_rows = if picker.is_some() {
-        0
-    } else {
-        rows_of::<WhichKey>(app, Id::WhichKey, width)
-    };
-    let which_key = which_key_rows > 0;
-    let footer = picker.or(which_key.then_some(PickerFooter {
-        modal: false,
-        body_rows: which_key_rows,
-    }));
+    let status = status_band(app, width, screen.modal_picker);
     let inputs = LayoutInputs {
         terminal_height: height,
         composer_lines: rows_of::<Composer>(app, Id::Composer, width),
         stream_lines,
         activity_visible: rows_of::<ActivityRow>(app, Id::ActivityRow, width) > 0,
-        picker: footer,
+        picker: status.footer,
         todo_rows: rows_of::<Checklist>(app, Id::Checklist, width),
         prompt_rows: prompt_wanted,
     };
@@ -123,8 +152,7 @@ pub(super) fn measure(
     Measured {
         layout,
         prompt_wanted,
-        picker,
-        which_key,
+        status,
     }
 }
 
@@ -138,14 +166,14 @@ pub(super) fn view<T: MisoTerminal>(
     let inspecting = matches!(screen.base, Base::Inspector(_));
     terminal.set_inspection(inspecting)?;
     if inspecting {
-        return view_inspector(app, terminal, screen.prompt, size);
+        return view_inspector(app, terminal, screen, size);
     }
     let (_, height) = size;
     let measured = measure(app, screen, size);
-    let (metrics, picker, which_key) = (measured.layout, measured.picker, measured.which_key);
+    let (metrics, status) = (measured.layout, measured.status);
     let prompt_wanted = measured.prompt_wanted.unwrap_or(0);
     let prompt_rows = prompt_wanted.min(layout::PROMPT_MAX_HEIGHT);
-    let modal_shown = picker.is_some_and(|picker| picker.modal);
+    let modal_shown = status.picker.is_some_and(|picker| picker.modal);
     let permissions_open = screen.base == Base::Permissions;
     // A prompt squeezed below a usable height cannot show what it asks about, so it takes
     // the whole frame and can be read.
@@ -181,6 +209,8 @@ pub(super) fn view<T: MisoTerminal>(
         }
         let areas = metrics.areas(frame.area());
 
+        // The inspector is given no area, so it sees that no child is viewed and forgets its scroll.
+        app.view(&Id::AgentInspector, frame, Rect::default());
         app.view(&Id::Stream, frame, areas.stream);
         app.view(&Id::ActivityRow, frame, areas.activity);
         app.view(&Id::Checklist, frame, areas.todos);
@@ -190,40 +220,47 @@ pub(super) fn view<T: MisoTerminal>(
         if !modal_shown {
             app.view(&Id::Composer, frame, areas.composer);
         }
-        if picker.is_some() {
-            app.view(&Id::Picker, frame, areas.status);
-        } else if which_key {
-            app.view(&Id::WhichKey, frame, areas.status);
-        } else {
-            app.view(&Id::StatusBar, frame, areas.status);
-        }
+        view_status(app, frame, areas.status, status);
         app.view(&Id::AgentRows, frame, areas.agents);
         app.view(&Id::ModeLine, frame, areas.mode_line);
     })
 }
 
-/// The Agent Inspector over the frame, with the prompt that is shown in a band under it and the
-/// working line, Status Bar, Mode Line and Agent Rows pinned below. There is no Composer.
+/// The Agent Inspector over the frame, with the working line, the prompt that is shown or else the
+/// Composer, the Status Bar, Mode Line and Agent Rows under it: the root's frame with the
+/// transcript of the Viewed Agent for its stream.
 fn view_inspector<T: MisoTerminal>(
     app: &mut RealmApp,
     terminal: &mut T,
-    prompt: Option<PromptKind>,
+    screen: &Screen,
     (width, height): (u16, u16),
 ) -> io::Result<()> {
-    let wanted = prompt_rows(app, prompt, width).unwrap_or(0);
+    let wanted = prompt_rows(app, screen.prompt, width).unwrap_or(0);
     let activity_visible = rows_of::<ActivityRow>(app, Id::ActivityRow, width) > 0;
-    let footer = layout::inspector_footer(height, activity_visible, wanted, |cap| {
-        component_mut::<AgentRows>(app, Id::AgentRows)
-            .map_or(0, |rows| rows.height_within(width, cap))
-    });
+    let status = status_band(app, width, screen.modal_picker);
+    // A prompt or a Modal takes the Composer's place.
+    let composer_lines = (screen.prompt.is_none() && !screen.modal_picker)
+        .then(|| rows_of::<Composer>(app, Id::Composer, width));
+    let footer = layout::inspector_footer(
+        height,
+        activity_visible,
+        composer_lines,
+        status.footer,
+        wanted,
+        |cap| {
+            component_mut::<AgentRows>(app, Id::AgentRows)
+                .map_or(0, |rows| rows.height_within(width, cap))
+        },
+    );
     terminal.draw_with_height(height, |frame| {
         let areas = layout::inspector_areas(frame.area(), footer);
         app.view(&Id::AgentInspector, frame, areas.transcript);
         app.view(&Id::ActivityRow, frame, areas.activity);
-        if let Some(kind) = prompt {
+        if let Some(kind) = screen.prompt {
             app.view(&prompt_id(kind), frame, areas.prompt);
         }
-        app.view(&Id::StatusBar, frame, areas.status);
+        app.view(&Id::Composer, frame, areas.composer);
+        view_status(app, frame, areas.status, status);
         app.view(&Id::AgentRows, frame, areas.agents);
         app.view(&Id::ModeLine, frame, areas.mode_line);
     })

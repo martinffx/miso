@@ -33,6 +33,7 @@ use crate::ui::theme::{UiTheme, name_for};
 use crate::ui::views::PermissionsSources;
 use tuirealm::application::{Application, ApplicationResult};
 use tuirealm::event::NoUserEvent;
+use tuirealm::event::{Key, KeyEvent};
 use tuirealm::listener::EventListenerCfg;
 use tuirealm::subscription::{EventClause, Sub, SubClause};
 
@@ -205,12 +206,20 @@ impl<T: MisoTerminal> Runtime<T> {
         )
     }
 
-    /// Mounts the Agent Inspector, which selects its props from the stores in its draw.
+    /// Mounts the Agent Inspector, which selects its props from the stores in its draw. The
+    /// Composer has the keys in a Subagent's view, so the inspector is handed the keys that
+    /// scroll its transcript or follow it: PgUp and PgDn, and Enter.
     fn mount_inspector(&mut self) -> ApplicationResult<()> {
+        let keys = [Key::PageUp, Key::PageDown, Key::Enter].map(|key| {
+            Sub::new(
+                EventClause::Keyboard(KeyEvent::from(key)),
+                SubClause::Always,
+            )
+        });
         self.app.mount(
             Id::AgentInspector,
             Box::new(AgentInspector::new(self.agent.clone(), self.ui.clone())),
-            Vec::new(),
+            keys.into(),
         )
     }
 
