@@ -74,7 +74,7 @@ struct Scripted(Mutex<VecDeque<Call>>);
 impl Provider for Scripted {
     async fn stream(
         &self,
-        _: Uuid,
+        _: &crate::provider::types::CallScope,
         _: &PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
