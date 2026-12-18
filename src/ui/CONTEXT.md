@@ -122,7 +122,7 @@ The interactive area where the user writes the next instruction.
 _Avoid_: Prompt box, editor.
 
 **Shell Draft**:
-A Composer draft whose text runs as a User Shell Call instead of being sent to the model. Typing or pasting `!` as the first character of an empty draft opens it: the `!` becomes the prompt glyph, the border takes the accent colour, and no picker opens, so File References and Slash Commands are not parsed. Esc, Ctrl-C or Backspace on an empty draft closes it and keeps any text as an ordinary draft; while it is open, the first Esc or Ctrl-C only closes it, in a Subagent's view too. The Agent does not yet accept one for a Subagent: the refusal keeps the text and the Shell Draft and shows its reason. Submitting closes it; Enter on an empty Shell Draft does nothing.
+A Composer draft whose text runs as a User Shell Call instead of being sent to the model. Typing or pasting `!` as the first character of an empty draft opens it: the `!` becomes the prompt glyph, the border takes the accent colour, and no picker opens, so File References and Slash Commands are not parsed. Esc, Ctrl-C or Backspace on an empty draft closes it and keeps any text as an ordinary draft; while it is open, the first Esc or Ctrl-C only closes it, in a Subagent's view too. In a Subagent's view it runs in that Subagent; a refusal keeps the text and the Shell Draft and shows its reason. Submitting closes it; Enter on an empty Shell Draft does nothing.
 _Avoid_: Shell mode, Bash mode.
 
 **Composer History**:

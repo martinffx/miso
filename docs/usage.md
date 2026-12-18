@@ -845,7 +845,15 @@ The `subagent` tool takes an `action`:
   (`stopping`); an idle child is left as it is (`idle`).
 
 An input that belongs to another action is an error naming it. A child is never
-offered the tool. You cannot message a child yourself yet.
+offered the tool, and it has no action that runs a shell command.
+
+To message a child yourself, view it and type in its Composer. Your text goes to
+it as you wrote it, with `@file` references and skills working there, and main's
+transcript shows a `subagent` call marked as yours. A `!cmd` there runs in the
+child without approval, in any Mode. It joins the child's open assignment or
+opens one, the child answers its output, and main's transcript shows the
+command, not its output. Stopping the child kills the command and keeps its
+partial output.
 
 ### Custom agents
 
