@@ -40,6 +40,12 @@ pub trait Provider {
     /// anything held for it. Sync, so a drop-based clean-up fits; does nothing by default.
     fn end_session(&self, _session_id: Uuid) {}
 
+    /// Why this provider cannot make calls until a credential exists, if so: it stands in for
+    /// one whose credential is missing. A switch to its own Provider Profile replaces it.
+    fn unavailable(&self) -> Option<&str> {
+        None
+    }
+
     /// Which API family serves `model` (the model name without its provider profile).
     /// Defaults to `Responses`; a provider that cannot tell keeps that behaviour.
     fn model_endpoint(&self, _model: &str) -> impl Future<Output = ModelEndpoint> + Send {
@@ -73,6 +79,10 @@ impl<P: Provider + Send + Sync> Provider for std::sync::Arc<P> {
 
     fn end_session(&self, session_id: Uuid) {
         self.as_ref().end_session(session_id);
+    }
+
+    fn unavailable(&self) -> Option<&str> {
+        self.as_ref().unavailable()
     }
 
     async fn model_endpoint(&self, model: &str) -> ModelEndpoint {

@@ -295,7 +295,10 @@ impl<P> ActiveChoice<P> {
     where
         P: Provider,
     {
-        if model.provider() == self.settings.model.provider() {
+        // A pick on the provider an Unavailable one stands in for resolves it again, so a login
+        // made since is picked up; the phases that hold the provider keep today's behaviour.
+        let same_provider = model.provider() == self.settings.model.provider();
+        if same_provider && (wait.is_none() || self.provider.unavailable().is_none()) {
             return self.apply_model(model, live);
         }
         let Some(mut wait) = wait else {

@@ -1,5 +1,5 @@
 use crate::agent::projection::PromptProjection;
-use crate::auth::ResolvedAuth;
+use crate::auth::{Readiness, ResolvedAuth};
 use crate::config::{Config, ProviderKind};
 use crate::provider::claude_agent::ClaudeAgentProvider;
 use crate::provider::openai::OpenAiProvider;
@@ -21,6 +21,10 @@ pub enum ActiveProvider {
     OpenAi(OpenAiProvider),
     OpenRouter(OpenRouterProvider),
     ClaudeAgent(ClaudeAgentProvider),
+    /// Stands in for a provider whose credential is missing, so a Session on it can still open
+    /// and switch away. Its one call fails with this reason, which names the fix. The pool never
+    /// holds one, so a login made later is picked up.
+    Unavailable(String),
 }
 
 /// Providers resolve in well under this even for a full network OAuth refresh
@@ -97,6 +101,29 @@ impl ProviderPool {
             build_provider(&config, &auth, &self.auth_path)
         })
         .await
+    }
+
+    /// Like `get`, but a provider whose credential is missing becomes `Unavailable` instead of an
+    /// error. Any other failure stays one. The result is never cached.
+    pub async fn get_or_unavailable(
+        &self,
+        kind: ProviderKind,
+    ) -> Result<Arc<ActiveProvider>, ProviderError> {
+        match self.get(kind.as_str()).await {
+            Err(ProviderError::Credential(_)) => {
+                let store = crate::auth::load_auth_store(&self.auth_path)
+                    .map_err(|err| ProviderError::Credential(err.to_string()))?;
+                let status =
+                    crate::auth::credential_status(kind, &store, |name| std::env::var(name).ok());
+                match status.readiness(kind) {
+                    Readiness::Blocked(hint) => Ok(Arc::new(ActiveProvider::Unavailable(format!(
+                        "{kind} has no credential: {hint}; or switch provider with /provider"
+                    )))),
+                    _ => self.get(kind.as_str()).await,
+                }
+            }
+            other => other,
+        }
     }
 
     async fn get_with<F, Fut>(
@@ -183,6 +210,18 @@ impl Provider for ActiveProvider {
             ActiveProvider::ClaudeAgent(provider) => {
                 provider.stream(scope, projection, settings).await
             }
+            ActiveProvider::Unavailable(reason) => {
+                Box::pin(futures::stream::once(std::future::ready(
+                    ProviderEvent::Error(ProviderError::Credential(reason.clone())),
+                )))
+            }
+        }
+    }
+
+    fn unavailable(&self) -> Option<&str> {
+        match self {
+            ActiveProvider::Unavailable(reason) => Some(reason),
+            _ => None,
         }
     }
 
@@ -191,6 +230,7 @@ impl Provider for ActiveProvider {
             ActiveProvider::OpenAi(provider) => provider.end_session(session_id),
             ActiveProvider::OpenRouter(provider) => provider.end_session(session_id),
             ActiveProvider::ClaudeAgent(provider) => provider.end_session(session_id),
+            ActiveProvider::Unavailable(_) => {}
         }
     }
 
@@ -199,6 +239,7 @@ impl Provider for ActiveProvider {
             ActiveProvider::OpenAi(provider) => provider.model_endpoint(model).await,
             ActiveProvider::OpenRouter(provider) => provider.model_endpoint(model).await,
             ActiveProvider::ClaudeAgent(provider) => provider.model_endpoint(model).await,
+            ActiveProvider::Unavailable(_) => ModelEndpoint::Responses,
         }
     }
 
@@ -211,6 +252,7 @@ impl Provider for ActiveProvider {
             ActiveProvider::OpenAi(provider) => provider.decide(model, request).await,
             ActiveProvider::OpenRouter(provider) => provider.decide(model, request).await,
             ActiveProvider::ClaudeAgent(provider) => provider.decide(model, request).await,
+            ActiveProvider::Unavailable(reason) => Err(ProviderError::Credential(reason.clone())),
         }
     }
 }
@@ -551,6 +593,89 @@ mod tests {
         assert!(
             !message.contains(&auth_path.display().to_string()),
             "error must not leak the auth-store path: {message}"
+        );
+    }
+
+    fn pool_over(auth_path: PathBuf) -> ProviderPool {
+        ProviderPool::new(
+            crate::config::OPENAI_API_KEY_PROVIDER,
+            Arc::new(ActiveProvider::OpenAi(
+                OpenAiProvider::for_api_key(SecretValue::from("seed")).unwrap(),
+            )),
+            auth_path,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_missing_credential_is_unavailable_with_the_fix_and_is_never_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth_path = dir.path().join("auth.json");
+        let pool = pool_over(auth_path.clone());
+
+        let provider = pool
+            .get_or_unavailable(ProviderKind::OpenRouter)
+            .await
+            .unwrap();
+
+        let reason = provider
+            .unavailable()
+            .expect("no credential, so unavailable");
+        assert!(reason.contains("miso auth openrouter"), "{reason}");
+        assert!(
+            !reason.contains(&auth_path.display().to_string()),
+            "the fix must not leak the auth-store path: {reason}"
+        );
+        let mut store = crate::auth::AuthStore::default();
+        store.insert(
+            crate::config::OPENROUTER_PROVIDER,
+            crate::auth::AuthRecord::ApiKey {
+                key: SecretValue::from("sk-or"),
+            },
+        );
+        store.write_to(&auth_path).unwrap();
+        let provider = pool
+            .get_or_unavailable(ProviderKind::OpenRouter)
+            .await
+            .unwrap();
+        assert!(matches!(*provider, ActiveProvider::OpenRouter(_)));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_auth_store_still_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth_path = dir.path().join("auth.json");
+        std::fs::write(&auth_path, "{not-json").unwrap();
+
+        let result = pool_over(auth_path)
+            .get_or_unavailable(ProviderKind::OpenRouter)
+            .await;
+
+        assert!(matches!(result, Err(ProviderError::Credential(_))));
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_provider_fails_its_one_call_with_the_reason() {
+        use futures::StreamExt;
+        let provider = ActiveProvider::Unavailable("no login".into());
+        let events: Vec<_> = provider
+            .stream(
+                &CallScope {
+                    session_id: Uuid::new_v4(),
+                    workspace_root: PathBuf::from("/work"),
+                    env: crate::project::ClientEnv::default(),
+                    purpose: crate::provider::types::CallPurpose::Conversation,
+                },
+                &PromptProjection::new(crate::prompt::SystemContext::from_prompt_body(""), vec![]),
+                &crate::agent::types::CallSettings::default(),
+            )
+            .await
+            .collect()
+            .await;
+        assert_eq!(
+            events,
+            [ProviderEvent::Error(ProviderError::Credential(
+                "no login".into()
+            ))]
         );
     }
 
