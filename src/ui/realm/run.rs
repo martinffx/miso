@@ -255,8 +255,11 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// The Agent is gone: quit if nothing is left to send, else show the channel-closed error.
-    /// Idempotent, so a later frame that sees the Agent still gone does nothing.
+    /// Idempotent, so a later frame that sees the Agent still gone does nothing. What is left to
+    /// send is main's draft, whichever agent is viewed: it is shown for the step, and the
+    /// keyboard's re-derivation that follows shows the Viewed Agent's again.
     fn on_agent_closed(&mut self) {
+        self.composer_store.borrow_mut().view(None);
         steps::agent_closed(
             &self.agent,
             &self.ui,
@@ -356,14 +359,17 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// Runs the shown-prompt step, derives who has the keys and gives them the keyboard if they
-    /// do not have it already. The one place the keyboard moves. `reassert` gives it again even then.
+    /// do not have it already. The one place the keyboard moves. `reassert` gives it again even
+    /// then. It also has the Composer show the draft of the Viewed Agent the Screen names, so
+    /// that every event and frame leaves the Composer, the Mode Line and the pickers on one draft.
     fn focus_keys(&mut self, reassert: bool) {
         let reassert = steps::shown_prompt(&self.agent, &self.ui) || reassert;
-        let target = match self.screen().keys {
+        let screen = self.screen();
+        self.composer_store.borrow_mut().view(screen.viewed());
+        let target = match screen.keys {
             Keys::Prompt(kind) => app::prompt_id(kind),
             Keys::Picker => Id::Picker,
             Keys::Permissions => Id::Permissions,
-            Keys::Inspector => Id::AgentInspector,
             Keys::Composer => Id::Composer,
         };
         if reassert || self.app.focus() != Some(&target) {

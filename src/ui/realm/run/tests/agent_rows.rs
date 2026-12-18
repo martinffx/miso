@@ -152,17 +152,22 @@ fn agent_row_badges_and_completion_follow_events_without_runtime_commands() {
     assert_eq!(agent_viewport_lines(&mut model, 80, 10).len(), 2);
     send_focused_key(&mut model, Key::Enter);
     model.draw();
+    // The view has no title, so no badge: the Composer's border carries the label in the
+    // identity colour, and the picker's filled badge is gone.
+    let viewing = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
     assert!(
-        model
-            .terminal
-            .as_ref()
-            .unwrap()
-            .buffer
-            .as_ref()
-            .unwrap()
+        viewing
             .content()
             .iter()
-            .any(|cell| cell.bg == badge.bg.unwrap())
+            .all(|cell| cell.bg != badge.bg.unwrap())
+    );
+    let border = (0..viewing.area.height)
+        .find(|row| buffer_row_string(viewing, *row).starts_with("─ Reviewing Authentication"))
+        .expect("the label in the Composer's border");
+    assert_eq!(
+        viewing[(2, border)].fg,
+        Color::Magenta,
+        "in its identity colour"
     );
     send_focused_key(&mut model, Key::Esc);
     assert!(rx.try_recv().is_err());
@@ -254,10 +259,10 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
         open_picker(&mut model, PickerKind::Agents);
         send_focused_key(&mut model, Key::Enter);
         model.draw();
+        let frame = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
         assert!(
-            buffer_row_string(model.terminal.as_ref().unwrap().buffer.as_ref().unwrap(), 0)
-                .contains("completed"),
-            "inspector width {width}"
+            buffer_row_string(frame, frame.area.height - 1).contains("completed"),
+            "the Viewed Agent's row in the inspector, width {width}"
         );
         // The Viewed Agent keeps one readable row, however narrow the terminal.
         let rows = agent_viewport_lines(&mut model, width, 10);

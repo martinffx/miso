@@ -32,7 +32,7 @@ fn a_prompt_over_the_inspector_is_visible_and_answerable() {
     let root = harness.root(Session::default());
     harness.child(root, viewport_child(&Session::new(), "Reviewer"));
     harness.inspect_first_agent();
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    assert_eq!(harness.focus(), Some(Id::Composer));
     let call = uuid::Uuid::new_v4();
 
     harness.waiting(root, vec![simple_call(call, "root call")]);

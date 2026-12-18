@@ -63,7 +63,7 @@ fn an_inspector_whose_child_is_gone_derives_to_the_root() {
     let root = harness.root(Session::new());
     let child = harness.child(root, viewport_child(&Session::new(), "Reviewer"));
     harness.inspect_first_agent();
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    assert_eq!(harness.focus(), Some(Id::Composer));
     assert_eq!(
         harness.model.screen().base,
         crate::ui::store::screen::Base::Inspector(child)
@@ -80,7 +80,7 @@ fn an_inspector_whose_child_is_gone_derives_to_the_root() {
     );
     assert_eq!(harness.focus(), Some(Id::Composer));
     assert!(
-        !harness.frame().contains("Ctrl-C stop viewed agent"),
+        !harness.frame().contains("Message @"),
         "the inspector is not drawn"
     );
 }

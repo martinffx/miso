@@ -1,12 +1,33 @@
 use super::*;
+use crate::ui::realm::components::inspector::AgentInspector;
+use tuirealm::component::AppComponent;
+use tuirealm::event::{Event, Key, KeyEvent};
 
-/// The frame down to the inspector's hint row: its transcript, without the footer below.
-fn above_footer(frame: &str) -> String {
-    let hint = frame
+/// The frame down to the Composer's top border: the transcript, without the Composer and the
+/// footer below.
+pub(super) fn above_composer(frame: &str) -> String {
+    let border = frame
         .lines()
-        .position(|row| row.starts_with("↑↓ agents"))
-        .map_or(frame.lines().count(), |at| at + 1);
-    frame.lines().take(hint).collect::<Vec<_>>().join("\n")
+        .position(|row| row.starts_with("─ "))
+        .unwrap_or_else(|| frame.lines().count());
+    frame.lines().take(border).collect::<Vec<_>>().join("\n")
+}
+
+/// A key in a Subagent's view as the Application routes it: to the Composer, which has the keys,
+/// and, for PgUp, PgDn and Enter, to the inspector, which is subscribed to them. The Composer
+/// sees it first, as it does in the Application.
+pub(super) fn key_in_view(harness: &mut UiHarness, code: Key) {
+    // The window height is known from the frame before it.
+    harness.frame();
+    harness.key(code);
+    if matches!(code, Key::PageUp | Key::PageDown | Key::Enter) {
+        let event = Event::Keyboard(KeyEvent::from(code));
+        harness
+            .model
+            .component_mut::<AgentInspector>(Id::AgentInspector)
+            .unwrap()
+            .on(&event);
+    }
 }
 
 #[test]
@@ -80,25 +101,27 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     harness.key(Key::Down);
     harness.key(Key::Enter);
 
-    // The view opens at the latest output; Home holds it at the top.
+    // The view opens at the latest output; PgUp holds it, here at the top.
     let opened = harness.frame();
     assert!(
-        above_footer(&opened).contains("transcript line 30"),
+        above_composer(&opened).contains("transcript line 30"),
         "{opened}"
     );
-    harness.key(Key::Home);
+    // The window is a few rows tall here, so it takes many pages.
+    for _ in 0..20 {
+        key_in_view(&mut harness, Key::PageUp);
+    }
     let inspecting_second = harness.frame();
     assert!(inspecting_second.contains("Recovered child"));
     assert!(inspecting_second.contains("Assignment from agent"));
-    assert!(inspecting_second.contains("Ctrl-C stop viewed agent"));
+    assert!(inspecting_second.contains("Message @general"));
     assert!(!inspecting_second.contains("draft stays"));
-    assert!(inspecting_second.contains("transcript line 1"));
     assert!(
-        !above_footer(&inspecting_second).contains("transcript line 30"),
+        !above_composer(&inspecting_second).contains("transcript line 30"),
         "{inspecting_second}"
     );
-    // The Status Bar, the Mode Line and the viewed child's Agent Row stay under the inspector;
-    // the Composer (and its draft, checked above) does not.
+    // The Composer, the Status Bar, the Mode Line and the viewed child's Agent Row stay under the
+    // transcript; the Composer is the child's own, not main's draft (checked above).
     let rows: Vec<_> = inspecting_second.lines().collect();
     let status = rows
         .iter()
@@ -116,21 +139,22 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
         1
     );
 
-    harness.key(Key::PageDown);
+    key_in_view(&mut harness, Key::PageDown);
     let scrolled = harness.frame();
     assert!(
         !scrolled.contains("Assignment from agent"),
         "PageDown must scroll past the assignment banner:\n{scrolled}"
     );
 
-    harness.key(Key::End);
+    for _ in 0..20 {
+        key_in_view(&mut harness, Key::PageDown);
+    }
     let bottom = harness.frame();
     assert!(
         bottom.contains("transcript line 30"),
-        "End must scroll to the bottom of the transcript:\n{bottom}"
+        "PageDown must scroll to the bottom of the transcript:\n{bottom}"
     );
 
-    harness.key(Key::Home);
     harness.key(Key::Left);
     assert!(
         harness.frame().contains("Recovered child"),
@@ -178,7 +202,7 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     assert!(rows.last().unwrap().contains("code mode"), "{prompting}");
 
     harness.clear_waiting(root_id);
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    assert_eq!(harness.focus(), Some(Id::Composer));
     // The inspector must still be showing the row selected before the
     // approval interlude, at the new terminal size. (A single word, since at
     // width 40 the label may wrap between words.)
@@ -193,10 +217,12 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
         "the row returns:\n{after_approval}"
     );
 
+    // Typing goes to the viewed child's own draft; Esc leaves it there and restores main's.
     harness.key(Key::Char('x'));
-    assert_eq!(harness.model.composer_text(), "draft stays");
+    assert_eq!(harness.model.composer_text(), "x");
     harness.key(Key::Esc);
     harness.frame();
+    assert_eq!(harness.model.composer_text(), "draft stays");
     assert_eq!(harness.focus(), Some(Id::Composer));
     assert_eq!(
         harness.model.agent.borrow().select(Session::id),
@@ -220,16 +246,16 @@ fn child_inspector_root_transition_restores_composer_without_history_leak() {
     harness.child(root_id, child);
     harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    assert_eq!(harness.focus(), Some(Id::Composer));
     let inspecting = harness.frame();
-    assert!(inspecting.contains("Ctrl-C stop viewed agent"));
+    assert!(inspecting.contains("Message @Reviewer"));
 
     // A brand-new root session (a different id, i.e. `/clear`) must force the
     // inspector closed and hand focus back to the composer.
     harness.root(Session::new());
     let after_new_session = harness.frame();
     assert_eq!(harness.focus(), Some(Id::Composer));
-    assert!(!after_new_session.contains("Ctrl-C stop viewed agent"));
+    assert!(!after_new_session.contains("Message @Reviewer"));
     assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
 }
 
@@ -253,14 +279,13 @@ fn inspector_on_a_long_transcript(height: u16) -> UiHarness {
     harness.child(root_id, child);
     harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    assert_eq!(harness.focus(), Some(Id::Composer));
     harness
 }
 
-/// The inspector's body rows: everything between the title and the footer.
+/// The inspector's body rows: everything above the Composer.
 fn inspector_body(frame: &str) -> Vec<String> {
-    let rows: Vec<_> = frame.lines().map(str::to_string).collect();
-    rows[1..rows.len() - 1].to_vec()
+    above_composer(frame).lines().map(str::to_string).collect()
 }
 
 #[test]
@@ -268,7 +293,9 @@ fn a_wake_with_an_inspector_scroll_and_a_resize_draws_exactly_once() {
     use tuirealm::event::Key;
     let mut harness = inspector_on_a_long_transcript(12);
     harness.frame();
-    harness.key(Key::End);
+    for _ in 0..5 {
+        key_in_view(&mut harness, Key::PageDown);
+    }
     harness.model.terminal.as_mut().unwrap().screen_height = Some(20);
 
     let before = harness.model.terminal.as_ref().unwrap().draws;
@@ -299,7 +326,7 @@ fn child_inspector_resize_does_not_recommit_existing_root_history() {
 
     harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    assert_eq!(harness.focus(), Some(Id::Composer));
     harness.model.terminal.as_mut().unwrap().width = 20;
     harness.frame();
     harness.key(Key::Esc);
@@ -322,7 +349,7 @@ fn a_viewed_child_that_finishes_keeps_its_row_until_leaving_and_esc_restores_the
         harness.key(Key::Char(ch));
     }
     harness.inspect_first_agent();
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    assert_eq!(harness.focus(), Some(Id::Composer));
 
     harness.update_child(child_id, |child| {
         apply_decider(child, |s| {
@@ -336,7 +363,7 @@ fn a_viewed_child_that_finishes_keeps_its_row_until_leaving_and_esc_restores_the
     assert!(
         finished
             .lines()
-            .any(|row| row.contains("Reviewing Authentication · completed")),
+            .any(|row| row.starts_with("● Reviewer") && row.contains("completed")),
         "the Viewed Agent keeps its row after finishing:\n{finished}"
     );
 

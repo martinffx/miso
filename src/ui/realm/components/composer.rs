@@ -1,7 +1,7 @@
 use crate::command::registry::{SlashCommandId, commands};
 use crate::input_limits::{INPUT_LIMIT_ERROR, input_fits};
 use crate::keymap::{Chord, EditCommand, KeyAction, Keymap, PickerKind as OpenerKind, Resolution};
-use crate::ui::realm::agents::agent_rows;
+use crate::ui::realm::components::inspector::{ViewedAgent, step_view};
 use crate::ui::realm::components::picker::picker_key;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
@@ -30,16 +30,6 @@ use tuirealm::ratatui::style::Style;
 use tuirealm::ratatui::text::{Line, Text};
 use tuirealm::ratatui::widgets::Paragraph;
 use tuirealm::state::State;
-
-/// A recall of Composer History: a cursor Up or Down that would leave the draft.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HistoryStep {
-    Older,
-    /// Only plain Down can view the first child in the Agent List; Ctrl+N cannot.
-    Newer {
-        views_agent: bool,
-    },
-}
 
 /// A controlled input over the Composer Store: each keystroke edits the editor and dispatches
 /// `edit`; when the store's draft is not the `Arc` the editor last matched, another writer
@@ -349,44 +339,40 @@ impl Composer {
         None
     }
 
-    /// Recalls Composer History, but only while the Composer is free: no submission awaits, and
-    /// no approval or question owns the keys. Down with nothing to recall on an empty draft views
-    /// the first child in the Agent List, if there is one.
-    fn recall(&mut self, step: HistoryStep) {
+    /// Recalls Composer History, which only main has, but only while the Composer is free: no
+    /// submission awaits, and no approval or question owns the keys. Up or Down with nothing to
+    /// recall on an empty draft steps the view along the Agent List, when `steps_list`.
+    fn recall(&mut self, direction: Direction, steps_list: bool) {
         if !composer_free(self.agent.borrow().state()) {
             return;
         }
-        let views_agent = match step {
-            HistoryStep::Older => {
-                self.store.borrow_mut().older();
-                false
-            }
-            HistoryStep::Newer { views_agent } => !self.store.borrow_mut().newer() && views_agent,
+        let down = direction == Direction::Down;
+        let mut history = self.store.borrow_mut();
+        let recalled = if down {
+            history.newer()
+        } else {
+            history.older()
         };
+        drop(history);
         self.resync();
-        let views_first = views_agent && self.store.borrow().draft().is_empty();
-        if views_first && let Some(id) = agent_rows(self.agent.borrow().state(), None).first() {
-            self.ui.borrow_mut().dispatch(UiAction::Inspect(Some(*id)));
+        if !recalled && steps_list && self.store.borrow().draft().is_empty() {
+            step_view(&self.agent, &self.ui, down);
         }
     }
 
-    /// The cursor move and history step for a key that moves the cursor up or down: the history
-    /// step is taken when the move leaves the cursor where it was.
-    fn history_step(&self, key: &KeyEvent) -> Option<(Direction, HistoryStep)> {
+    /// The cursor move for a key that moves the cursor up or down, and whether it may step the
+    /// Agent List: only plain Up and Down may, not Ctrl+P and Ctrl+N. The history step, or the
+    /// list step, is taken when the move leaves the cursor where it was.
+    fn history_step(&self, key: &KeyEvent) -> Option<(Direction, bool)> {
         // Only a chord bound directly recalls history; a modified arrow that falls back moves
         // the cursor but does not.
-        match self.keymap().resolve_exact(&[], Chord::from(key)) {
-            Resolution::Bound(KeyAction::Edit(EditCommand::CursorUp)) => {
-                Some((Direction::Up, HistoryStep::Older))
-            }
-            Resolution::Bound(KeyAction::Edit(EditCommand::CursorDown)) => Some((
-                Direction::Down,
-                HistoryStep::Newer {
-                    views_agent: key.code == Key::Down && key.modifiers.is_empty(),
-                },
-            )),
-            _ => None,
-        }
+        let direction = match self.keymap().resolve_exact(&[], Chord::from(key)) {
+            Resolution::Bound(KeyAction::Edit(EditCommand::CursorUp)) => Direction::Up,
+            Resolution::Bound(KeyAction::Edit(EditCommand::CursorDown)) => Direction::Down,
+            _ => return None,
+        };
+        let plain = key.modifiers.is_empty() && matches!(key.code, Key::Up | Key::Down);
+        Some((direction, plain))
     }
 
     /// The Composer Picker open beside the Composer, if the UI Store has one asked for.
@@ -476,6 +462,11 @@ impl Component for Composer {
         self.editor.blink();
         let theme = self.editor.theme().clone();
         let argument_hint = self.store.borrow().argument_hint().to_string();
+        let viewed = ViewedAgent::of(
+            self.agent.borrow().state(),
+            self.store.borrow().viewed(),
+            &theme,
+        );
 
         // A Shell Draft draws its border and prompt glyph in the accent colour.
         let shell = self.in_shell_draft();
@@ -485,8 +476,12 @@ impl Component for Composer {
             theme.secondary
         };
         let separator = "─".repeat(usize::from(area.width));
+        let top = viewed.as_ref().map_or_else(
+            || Line::styled(separator.as_str(), border),
+            |viewed| viewed.border(area.width, border),
+        );
         frame.render_widget(
-            Paragraph::new(separator.as_str()).style(border),
+            Paragraph::new(top),
             Rect::new(area.x, area.y, area.width, 1),
         );
 
@@ -523,15 +518,16 @@ impl Component for Composer {
             Rect::new(area.x, area.y + 1, area.width.min(2), content_height),
         );
 
-        self.editor.draw(
-            frame,
-            Rect::new(
-                area.x.saturating_add(2),
-                area.y + 1,
-                area.width.saturating_sub(2),
-                content_height,
-            ),
+        let text = Rect::new(
+            area.x.saturating_add(2),
+            area.y + 1,
+            area.width.saturating_sub(2),
+            content_height,
         );
+        self.editor.draw(frame, text);
+        if let Some(viewed) = viewed.filter(|_| self.editor.text().is_empty()) {
+            viewed.draw_placeholder(frame, text, theme.muted);
+        }
     }
 
     fn query<'a>(&'a self, attr: Attribute) -> Option<QueryResult<'a>> {
@@ -606,11 +602,11 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             self.clear_pending();
             return None;
         }
-        if !continuing && let Some((direction, step)) = self.history_step(key) {
+        if !continuing && let Some((direction, steps_list)) = self.history_step(key) {
             // The cursor steps through the draft's rows first; at an edge it stays and history
             // is recalled.
             match self.editor.edit(&EditAction::Move(direction)) {
-                CmdResult::NoChange => self.recall(step),
+                CmdResult::NoChange => self.recall(direction, steps_list),
                 moved => self.edited(moved),
             }
             return None;

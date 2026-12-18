@@ -1,13 +1,7 @@
 use super::*;
-use crate::agent::protocol::Action;
+use crate::ui::store::composer::DraftKind;
+use crate::ui::store::ui::PickerRequest;
 use tuirealm::event::{KeyEvent, KeyModifiers};
-
-fn inspector() -> AgentInspector {
-    AgentInspector::new(
-        Shared::new(crate::ui::store::test_support::detached()),
-        Shared::default(),
-    )
-}
 
 fn key(code: Key) -> Event<NoUserEvent> {
     Event::Keyboard(KeyEvent::new(code, KeyModifiers::NONE))
@@ -30,16 +24,6 @@ fn scroll_keys_scroll_without_a_message() {
 }
 
 #[test]
-fn esc_closes_the_inspector_through_the_ui_store() {
-    let mut inspector = inspector();
-    let viewed = uuid::Uuid::new_v4();
-    open(&mut inspector, viewed);
-    assert_eq!(inspector.ui.borrow().select(inspected), Some(viewed));
-    assert_eq!(inspector.on(&key(Key::Esc)), None);
-    assert_eq!(inspector.ui.borrow().select(inspected), None);
-}
-
-#[test]
 fn a_row_key_and_opening_start_following_afresh() {
     let mut viewer = viewer();
     let first = viewer.list("transcript", 30).id();
@@ -54,7 +38,7 @@ fn a_row_key_and_opening_start_following_afresh() {
     // Held, then a row key before the next draw: the next row follows its own end.
     viewer.key(Key::PageUp);
     viewer.key(Key::PageUp);
-    viewer.key(Key::Down);
+    viewer.step(true);
     let body = viewer.body(12);
     assert!(shows(&body, "other line 60"), "{body:?}");
 
@@ -75,7 +59,9 @@ fn closing_and_opening_the_same_child_again_follows_afresh() {
     let held = viewer.body(12);
     assert_ne!(held, following, "a page up moves the transcript");
 
-    viewer.key(Key::Esc);
+    // A frame while main is shown has the inspector forget its scroll.
+    viewer.ui.borrow_mut().dispatch(UiAction::Inspect(None));
+    viewer.body(0);
     viewer.open(id);
 
     assert_eq!(viewer.body(12), following);
@@ -83,10 +69,10 @@ fn closing_and_opening_the_same_child_again_follows_afresh() {
     assert_eq!(viewer.body(12), held);
 }
 
-/// An inspector over a fake Agent whose root lists two children, `first` launched before
-/// `second`; the commands the Agent receives come back on the receiver.
+/// Real stores whose root lists two children, `first` launched before `second`; the commands
+/// the Agent receives come back on the receiver.
 fn with_siblings() -> (
-    AgentInspector,
+    Shared<AgentStore>,
     Shared<UiStore>,
     crate::ui::store::test_support::ActionReceiver,
     [uuid::Uuid; 2],
@@ -100,63 +86,32 @@ fn with_siblings() -> (
     let second = child_with_outcome(fixture.live.session(), "second-agent", None);
     publish_child(&mut fixture, &mut agent, first.clone());
     publish_child(&mut fixture, &mut agent, second.clone());
-    let ui = Shared::<UiStore>::default();
-    let inspector = AgentInspector::new(Shared::new(agent), ui.clone());
-    (inspector, ui, rx, [first.id(), second.id()], fixture)
+    let ids = [first.id(), second.id()];
+    (Shared::new(agent), Shared::default(), rx, ids, fixture)
 }
 
 fn viewed(ui: &Shared<UiStore>) -> Option<uuid::Uuid> {
     ui.borrow().select(inspected)
 }
 
-fn ctrl_c() -> KeyEvent {
-    KeyEvent::new(Key::Char('c'), KeyModifiers::CONTROL)
-}
-
 #[test]
-fn keys_without_an_open_inspector_do_nothing() {
-    let (mut inspector, ui, mut rx, _, _fixture) = with_siblings();
-
-    for key in [
-        KeyEvent::new(Key::Esc, KeyModifiers::NONE),
-        KeyEvent::new(Key::Down, KeyModifiers::NONE),
-        KeyEvent::new(Key::Up, KeyModifiers::NONE),
-        ctrl_c(),
-    ] {
-        inspector.handle_key(key);
+fn stepping_with_no_rows_or_from_main_up_does_nothing() {
+    let fixture = crate::ui::store::test_support::LiveFixture::new();
+    let (agent, ui) = (Shared::new(fixture.store()), Shared::<UiStore>::default());
+    for down in [true, false] {
+        step_view(&agent, &ui, down);
+        assert_eq!(viewed(&ui), None);
     }
-
-    assert_eq!(viewed(&ui), None);
-    assert!(rx.try_recv().is_err());
-}
-
-#[test]
-fn esc_closes_the_inspector() {
-    let (mut inspector, ui, _rx, [first, _], _fixture) = with_siblings();
-    open(&mut inspector, first);
-    assert_eq!(viewed(&ui), Some(first));
-
-    inspector.handle_key(KeyEvent::new(Key::Esc, KeyModifiers::NONE));
-
-    assert_eq!(viewed(&ui), None);
-}
-
-#[test]
-fn ctrl_c_stops_the_viewed_child_without_closing() {
-    let (mut inspector, ui, mut rx, [first, _], _fixture) = with_siblings();
-    open(&mut inspector, first);
-
-    inspector.handle_key(ctrl_c());
-
-    assert_eq!(viewed(&ui), Some(first));
-    let (session_id, action) = rx.try_recv_to().unwrap();
-    assert_eq!(session_id, first);
-    assert!(matches!(action, Action::Cancel { .. }));
+    let (agent, ui, mut rx, _, _fixture) = with_siblings();
+    step_view(&agent, &ui, false);
+    assert_eq!(viewed(&ui), None, "Up in main stays in main");
+    assert!(rx.try_recv().is_err(), "viewing sends nothing");
 }
 
 #[test]
 fn scroll_keys_leave_the_inspector_open_and_send_nothing() {
-    let (mut inspector, ui, mut rx, [first, _], _fixture) = with_siblings();
+    let (agent, ui, mut rx, [first, _], _fixture) = with_siblings();
+    let mut inspector = AgentInspector::new(agent, ui.clone());
     open(&mut inspector, first);
 
     for code in [
@@ -166,6 +121,9 @@ fn scroll_keys_leave_the_inspector_open_and_send_nothing() {
         Key::PageDown,
         Key::Home,
         Key::End,
+        Key::Esc,
+        Key::Down,
+        Key::Up,
     ] {
         assert_eq!(inspector.on(&key(code)), None);
         assert_eq!(viewed(&ui), Some(first));
@@ -174,41 +132,73 @@ fn scroll_keys_leave_the_inspector_open_and_send_nothing() {
 }
 
 #[test]
-fn down_and_up_step_the_rows_and_up_from_the_first_returns_to_the_root() {
-    let (mut inspector, ui, _rx, [first, second], _fixture) = with_siblings();
-    open(&mut inspector, first);
+fn down_and_up_step_the_rows_and_up_from_the_first_returns_to_main() {
+    let (agent, ui, _rx, [first, second], _fixture) = with_siblings();
 
-    inspector.handle_key(KeyEvent::new(Key::Down, KeyModifiers::NONE));
+    step_view(&agent, &ui, true);
+    assert_eq!(
+        viewed(&ui),
+        Some(first),
+        "Down from main views the first row"
+    );
+    step_view(&agent, &ui, true);
     assert_eq!(viewed(&ui), Some(second));
-    inspector.handle_key(KeyEvent::new(Key::Down, KeyModifiers::NONE));
+    step_view(&agent, &ui, true);
     assert_eq!(viewed(&ui), Some(second), "Down on the last row stays");
-    inspector.handle_key(KeyEvent::new(Key::Up, KeyModifiers::NONE));
+    step_view(&agent, &ui, false);
     assert_eq!(viewed(&ui), Some(first));
-    inspector.handle_key(KeyEvent::new(Key::Up, KeyModifiers::NONE));
+    step_view(&agent, &ui, false);
     assert_eq!(viewed(&ui), None);
 }
 
 #[test]
-fn left_and_right_do_nothing() {
-    let (mut inspector, ui, mut rx, [first, _], _fixture) = with_siblings();
-    open(&mut inspector, first);
+fn up_or_down_from_a_child_without_a_row_returns_to_main() {
+    for down in [true, false] {
+        let (agent, ui, _rx, _, _fixture) = with_siblings();
+        ui.borrow_mut()
+            .dispatch(UiAction::Inspect(Some(uuid::Uuid::new_v4())));
 
-    for code in [Key::Left, Key::Right] {
-        assert_eq!(inspector.on(&key(code)), None);
-        assert_eq!(viewed(&ui), Some(first));
+        step_view(&agent, &ui, down);
+
+        assert_eq!(viewed(&ui), None);
     }
-    assert!(rx.try_recv().is_err());
 }
 
 #[test]
-fn up_or_down_from_a_child_without_a_row_returns_to_the_root() {
-    for code in [Key::Up, Key::Down] {
-        let (mut inspector, ui, _rx, _, _fixture) = with_siblings();
-        open(&mut inspector, uuid::Uuid::new_v4());
+fn the_viewed_subagent_names_its_placeholder_and_labels_the_border_in_its_colour() {
+    let (agent, _ui, _rx, [first, _], _fixture) = with_siblings();
+    let theme = UiTheme::default();
+    let agent = agent.borrow();
 
-        inspector.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    let viewed = ViewedAgent::of(agent.state(), Some(first), &theme).unwrap();
 
-        assert_eq!(viewed(&ui), None);
+    assert_eq!(viewed.placeholder(), "Message @first-agent…");
+    assert!(
+        ViewedAgent::of(agent.state(), None, &theme).is_none(),
+        "main has none"
+    );
+    let border = viewed.border(30, Style::default());
+    let text: String = border
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert_eq!(text, format!("─ first-agent label {}", "─".repeat(10)));
+    assert_eq!(
+        border.spans[1].style.fg,
+        Some(identity_color("first-agent", None, &theme))
+    );
+    assert!(ViewedAgent::of(agent.state(), Some(uuid::Uuid::new_v4()), &theme).is_none());
+}
+
+#[test]
+fn a_narrow_border_cuts_the_label_before_the_rule() {
+    let (agent, _ui, _rx, [first, _], _fixture) = with_siblings();
+    let viewed = ViewedAgent::of(agent.borrow().state(), Some(first), &UiTheme::default()).unwrap();
+    for width in 0..=12u16 {
+        let line = viewed.border(width, Style::default());
+        let drawn: usize = line.spans.iter().map(Span::width).sum();
+        assert!(drawn <= usize::from(width).max(3), "{width}: {drawn}");
     }
 }
 
@@ -268,12 +258,16 @@ impl Viewer {
         self.inspector.on(&key(code));
     }
 
-    /// Draws the inspector in `height` rows; the rows between the title and the hint.
+    /// Steps the view along the Agent List, as the Composer's Up and Down do.
+    fn step(&mut self, down: bool) {
+        step_view(&self.agent, &self.ui, down);
+    }
+
+    /// Draws the inspector over `height` rows: the transcript alone.
     fn body(&mut self, height: u16) -> Vec<String> {
         use crate::ui::realm::components::prompt::test_support::rows;
         self.ui.borrow_mut().dispatch(UiAction::Resized(40, height));
-        let rows = rows(40, height, |frame| self.inspector.view(frame, frame.area()));
-        rows[1..rows.len() - 1].to_vec()
+        rows(40, height, |frame| self.inspector.view(frame, frame.area()))
     }
 }
 
@@ -344,7 +338,7 @@ fn end_after_a_row_key_in_one_batch_reaches_the_next_rows_bottom() {
     viewer.list("other", 60);
     viewer.body(12);
 
-    viewer.key(Key::Down);
+    viewer.step(true);
     viewer.key(Key::End);
 
     let body = viewer.body(12);
@@ -501,4 +495,71 @@ fn a_page_up_before_the_first_draw_of_a_view_does_not_jump_to_the_top() {
     viewer.key(Key::PageUp);
     let body = viewer.body(12);
     assert!(shows(&body, "other line 60"), "{body:?}");
+}
+
+/// The user sent a message from the Composer of the viewed child `to`, which awaits the Agent.
+fn send_to(viewer: &Viewer, to: uuid::Uuid) {
+    let source = SubmissionSource::Composer {
+        draft: "hi".into(),
+        kind: DraftKind::Prompt,
+        agent: Some(to),
+    };
+    viewer
+        .agent
+        .borrow_mut()
+        .submit("hi".into(), source)
+        .unwrap();
+}
+
+#[test]
+fn sending_a_message_to_the_viewed_child_follows_its_output_again() {
+    let mut viewer = viewer();
+    let child = viewer.list("transcript", 30).id();
+    viewer.open(child);
+    viewer.body(12);
+    viewer.key(Key::PageUp);
+    let held = viewer.body(12);
+    assert!(!shows(&held, "transcript line 30"), "{held:?}");
+
+    // Enter that sent nothing, a blank or refused draft, leaves the view where it is.
+    viewer.key(Key::Enter);
+    assert_eq!(viewer.body(12), held);
+
+    send_to(&viewer, child);
+    viewer.key(Key::Enter);
+    let body = viewer.body(12);
+    assert!(shows(&body, "transcript line 30"), "{body:?}");
+}
+
+#[test]
+fn a_message_sent_to_another_agent_does_not_move_the_view() {
+    let mut viewer = viewer();
+    let child = viewer.list("transcript", 30).id();
+    viewer.open(child);
+    viewer.body(12);
+    viewer.key(Key::PageUp);
+    let held = viewer.body(12);
+
+    send_to(&viewer, uuid::Uuid::new_v4());
+    viewer.key(Key::Enter);
+
+    assert_eq!(viewer.body(12), held);
+}
+
+#[test]
+fn a_modal_that_has_the_keys_keeps_page_up_and_page_down() {
+    let mut viewer = on_a_long_transcript();
+    let following = viewer.body(12);
+    viewer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenPicker(PickerRequest::Help));
+
+    viewer.key(Key::PageUp);
+
+    assert_eq!(
+        viewer.body(12),
+        following,
+        "the Help Menu's, not the transcript's"
+    );
 }

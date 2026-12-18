@@ -1,7 +1,7 @@
 //! The Screen: what the UI shows and who receives keys, derived from the published Session and
 //! the stores (the permissions panel, the inspector, the shown prompt, a Modal picker), never
 //! stored. A prompt on screen has the keys and replaces the Composer; a Modal picker has the keys
-//! and hides it.
+//! and hides it. The Composer has the keys in a Viewed Agent's inspector as it does in the root.
 
 use crate::agent::types::Session;
 use crate::ui::store::AgentStore;
@@ -43,7 +43,6 @@ pub(crate) enum Base {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Keys {
     Composer,
-    Inspector,
     Permissions,
     /// A Modal picker: Help, Agents, Models, Modes, Themes or Providers.
     Picker,
@@ -60,6 +59,14 @@ pub(crate) struct Screen {
 }
 
 impl Screen {
+    /// The Subagent whose inspector is the base, `None` for main: the agent the Composer writes to.
+    pub(crate) fn viewed(&self) -> Option<uuid::Uuid> {
+        match self.base {
+            Base::Inspector(child) => Some(child),
+            Base::Root | Base::Permissions => None,
+        }
+    }
+
     /// Whether a prompt over the root layout takes the whole frame: the layout leaves it `room`
     /// rows, fewer than it needs (`min_rows`, or the `wanted` rows if that is less), so what it
     /// asks about could not be read. Over the permissions panel or the inspector the prompt keeps
@@ -102,8 +109,7 @@ pub(crate) fn screen(
         (Some(kind), _) => Keys::Prompt(kind),
         (None, _) if modal_picker => Keys::Picker,
         (None, Base::Permissions) => Keys::Permissions,
-        (None, Base::Inspector(_)) => Keys::Inspector,
-        (None, Base::Root) => Keys::Composer,
+        (None, Base::Root | Base::Inspector(_)) => Keys::Composer,
     };
     Screen {
         base,
@@ -220,6 +226,27 @@ mod tests {
         let screen = screen(None, Some(uuid::Uuid::new_v4()), false, None, false);
         assert_eq!(screen.base, Base::Root);
         assert_eq!(screen.keys, Keys::Composer);
+    }
+
+    #[test]
+    fn a_viewed_subagent_has_the_composer_keys_unless_a_prompt_or_modal_does() {
+        let mut session = Session::new();
+        let listed = crate::ui::store::test_support::child_with_outcome(&session, "general", None);
+        let child = listed.id();
+        session.live_mut().put_child(listed);
+        let screen = |prompt, modal| screen(Some(&session), Some(child), false, prompt, modal);
+
+        let viewing = screen(None, false);
+        assert_eq!(viewing.base, Base::Inspector(child));
+        assert_eq!(viewing.viewed(), Some(child));
+        assert_eq!(viewing.keys, Keys::Composer);
+        assert_eq!(
+            screen(Some(PromptKind::Approval), false).keys,
+            Keys::Prompt(PromptKind::Approval)
+        );
+        assert_eq!(screen(None, true).keys, Keys::Picker);
+        assert_eq!(super::screen(None, None, false, None, false).viewed(), None);
+        assert_eq!(super::screen(None, None, true, None, false).viewed(), None);
     }
 
     #[test]

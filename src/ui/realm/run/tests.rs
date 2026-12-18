@@ -38,6 +38,7 @@ mod agent_events;
 mod agent_rows;
 mod approval_queue;
 mod builtin_commands;
+mod child_composer;
 mod child_inspector;
 mod command_picker;
 mod composer_history;

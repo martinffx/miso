@@ -135,7 +135,7 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
         .join("\n");
     assert_eq!(history.matches("Root accumulated").count(), 1);
     assert!(!history.contains("Child"));
-    assert!(!after_close.contains("Ctrl-C stop viewed agent"));
+    assert!(!after_close.contains("Message @"));
     assert_eq!(
         harness
             .model

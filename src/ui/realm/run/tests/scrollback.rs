@@ -105,7 +105,7 @@ fn scrollback_receives_each_stable_line_once_across_resize_theme_change_and_the_
     check(&harness);
     harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    assert_eq!(harness.focus(), Some(Id::Composer));
     harness.model.terminal.as_mut().unwrap().width = 40;
     harness.frame();
     harness.key(Key::Esc);
