@@ -35,7 +35,7 @@ fn not_delivered(rig: &mut Rig, reason: &Rejection) {
     assert_eq!(recorded.len(), 1);
     assert_eq!(
         recorded[0].delivery(),
-        &MessageDelivery::NotDelivered {
+        &DelegatedMessageStatus::NotDelivered {
             reason: reason.to_string()
         }
     );
@@ -48,7 +48,10 @@ async fn ctrl_c_while_a_message_is_still_being_written_opens_no_assignment() {
     // Main's log is held, so the message is still being written when Ctrl-C arrives.
     let (id, message) = rig.text(child, "later");
     tokio::time::sleep(SETTLE).await;
-    assert_eq!(rig.recorded()[0].delivery(), &MessageDelivery::Sending);
+    assert_eq!(
+        rig.recorded()[0].delivery(),
+        &DelegatedMessageStatus::Sending
+    );
     let stopped = rig.ctrl_c();
     tokio::time::sleep(SETTLE).await;
     rig.resume_writer();
@@ -79,7 +82,10 @@ async fn after_ctrl_c_a_later_message_to_an_idle_subagent_still_starts_it() {
     let (_, answer) = rig.text(child, "later");
 
     assert!(is_accepted(&reply(answer).await));
-    assert_eq!(rig.recorded()[0].delivery(), &MessageDelivery::Delivered);
+    assert_eq!(
+        rig.recorded()[0].delivery(),
+        &DelegatedMessageStatus::Delivered
+    );
     rig.finish().await;
 }
 
@@ -113,7 +119,7 @@ async fn clear_while_a_message_is_still_being_written_opens_no_assignment() {
         .expect("the old Session records it");
     assert_eq!(
         held.delivery(),
-        &MessageDelivery::NotDelivered {
+        &DelegatedMessageStatus::NotDelivered {
             reason: Rejection::ChildNotWaiting.to_string()
         }
     );
@@ -141,7 +147,7 @@ async fn exit_while_a_message_is_still_being_written_answers_the_client() {
         .unwrap();
     assert_eq!(
         held.delivery(),
-        &MessageDelivery::NotDelivered {
+        &DelegatedMessageStatus::NotDelivered {
             reason: Rejection::ChildNotWaiting.to_string()
         }
     );
@@ -163,7 +169,10 @@ async fn a_message_nobody_reports_is_refused_when_the_drain_ends() {
     .await;
     let (_, message) = rig.text(child, "later");
     tokio::time::sleep(SETTLE).await;
-    assert_eq!(rig.recorded()[0].delivery(), &MessageDelivery::Sending);
+    assert_eq!(
+        rig.recorded()[0].delivery(),
+        &DelegatedMessageStatus::Sending
+    );
 
     rig.ctrl_c();
 
@@ -194,7 +203,10 @@ async fn a_message_in_flight_during_a_provider_switch_is_answered_once_it_ends()
 
     assert!(is_accepted(&reply(message).await));
     assert!(matches!(reply(switching).await, Reply::Accepted { .. }));
-    assert_eq!(rig.recorded()[0].delivery(), &MessageDelivery::Delivered);
+    assert_eq!(
+        rig.recorded()[0].delivery(),
+        &DelegatedMessageStatus::Delivered
+    );
     rig.finish().await;
 }
 
@@ -234,7 +246,10 @@ async fn a_handed_back_message_refused_by_a_drain_leaves_its_first_recorded_stat
     let child = rig.spawn("general").await;
     let (id, answer) = rig.text(child, "later");
     assert!(is_accepted(&reply(answer).await));
-    assert_eq!(rig.recorded()[0].delivery(), &MessageDelivery::Delivered);
+    assert_eq!(
+        rig.recorded()[0].delivery(),
+        &DelegatedMessageStatus::Delivered
+    );
 
     // The Subagent stops without reading the same message again, so the coordinator holds it as
     // one handed back, until main confirms the result: and Ctrl-C comes first.
@@ -256,6 +271,6 @@ async fn a_handed_back_message_refused_by_a_drain_leaves_its_first_recorded_stat
 
     let recorded = rig.recorded();
     assert_eq!(recorded.len(), 1);
-    assert_eq!(recorded[0].delivery(), &MessageDelivery::Delivered);
+    assert_eq!(recorded[0].delivery(), &DelegatedMessageStatus::Delivered);
     rig.finish().await;
 }

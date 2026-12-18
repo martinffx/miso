@@ -226,3 +226,28 @@ Decisions spec-loop took in the human's place. Review each in the PR.
   it and taking a command leaves an empty Assignment, settled Interrupted, and the command not delivered.
 - **Why:** Keeping both in one order needs a second path through the restart for a case of milliseconds.
 - **Source:** T16
+
+
+## `delivery.rs`: a message that reaches an idle Subagent while its restart opens waits for the whole next Assignment
+
+- **Answer:** Left, with a `review-decision:` comment in `Deliveries::begin_restart`. A user's message or `!cmd`, or
+  main's `message` call, that arrives after a restart has begun and before its loop serves is held, and opens the
+  Assignment after the one the restart opens, as `a_message_held_while_a_restart_starts_opens_the_next_assignment_once`
+  pins. Until then the user's reply waits, so the UI's one awaiting submission locks the Composer in every view; Ctrl-C
+  in that Subagent's view, or an interrupt in main, ends the wait. A held `message` call keeps main's turn waiting the
+  same way.
+- **Why:** The window is one log reopen and provider resolve. The user cannot reach it alone: their message that starts
+  a restart keeps the Composer locked until the Assignment opens. It needs main's call and the user's Enter inside that
+  window, or main sending one Subagent two messages in one response. Taking the message into the opening Assignment
+  needs a new hand-over from the restart task to the coordinator, or held state shared with it, and rewrites two tests
+  and the order the earlier `delivery.rs` decision set. A Composer lock per agent rewrites the UI's single awaiting
+  submission and still leaves the wait.
+- **Source:** Finish review round 1 (PR 3)
+
+## R1-14: the Delegated Message's state type took the glossary's Message Delivery name
+
+- **Answer:** Renamed `MessageDelivery` to `DelegatedMessageStatus`, `send_to_subagent` to `deliver_user_input` and
+  `send_delivery` to `begin_delivery`. The serialized field stays `delivery`, so the Session Log does not change.
+- **Why:** `src/agent/CONTEXT.md` lists "send" as an _Avoid_ word for Message Delivery, which means steered, started,
+  held or refused, not a Delegated Message's sending, delivered or not delivered; `<Thing>Status` is the house pattern.
+- **Source:** Finish review round 1 (PR 3)

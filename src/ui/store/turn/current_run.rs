@@ -101,11 +101,11 @@ mod tests {
 
     #[test]
     fn a_delegated_message_neither_starts_ends_nor_joins_a_run() {
-        use crate::agent::types::{DelegatedMessageTurn, MessageContent, MessageDelivery};
+        use crate::agent::types::{DelegatedMessageStatus, DelegatedMessageTurn, MessageContent};
         let message = || {
             Turn::DelegatedMessage(DelegatedMessageTurn::for_test(
                 MessageContent::Stop,
-                MessageDelivery::Sending,
+                DelegatedMessageStatus::Sending,
             ))
         };
         let (first, id) = user(at(0), UserTurnStatus::Done);

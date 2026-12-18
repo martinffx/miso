@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::types::{
-    AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, MessageContent,
-    MessageDelivery, apply_certain_decider,
+    AssignmentProvenance, CallSettings, DelegatedAssignment, DelegatedMessageStatus,
+    DelegationMetadata, MessageContent, apply_certain_decider,
 };
 
 fn rendered(session: &Session) -> RenderedSession {
@@ -71,7 +71,7 @@ fn scrollback_commits_it_once_in_its_settled_state_and_then_what_follows_in_orde
     let committed = first.next_committed_line_count;
 
     apply_certain_decider(&mut session, |s| {
-        s.settle_delegated_message(id, MessageDelivery::Delivered)
+        s.settle_delegated_message(id, DelegatedMessageStatus::Delivered)
     });
     let settled = rendered(&session);
     let second = plan_line_commit(&settled, committed);
@@ -103,7 +103,7 @@ fn a_refused_message_commits_with_its_reason() {
     apply_certain_decider(&mut session, |s| {
         s.settle_delegated_message(
             id,
-            MessageDelivery::NotDelivered {
+            DelegatedMessageStatus::NotDelivered {
                 reason: "no such Subagent".into(),
             },
         )
@@ -123,7 +123,7 @@ fn a_stop_shows_as_a_stop_call() {
     session.turns_mut_for_test().push(Turn::DelegatedMessage(
         crate::agent::types::DelegatedMessageTurn::for_test(
             MessageContent::Stop,
-            MessageDelivery::Delivered,
+            DelegatedMessageStatus::Delivered,
         ),
     ));
 
@@ -138,7 +138,7 @@ fn a_user_shell_call_shows_its_command_marked_as_the_users_and_never_its_output(
     session.turns_mut_for_test().push(Turn::DelegatedMessage(
         crate::agent::types::DelegatedMessageTurn::for_test(
             MessageContent::UserShellCall("git status".into()),
-            MessageDelivery::Delivered,
+            DelegatedMessageStatus::Delivered,
         ),
     ));
 

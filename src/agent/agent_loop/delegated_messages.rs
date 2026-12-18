@@ -15,7 +15,7 @@ use crate::agent::live_session::{LiveSession, SuspendedRequest};
 use crate::agent::protocol::{Action, Message, Outcome, RequestId, Sender};
 use crate::agent::subagents::{ChildEvent, SubagentHandle};
 use crate::agent::types::event::Rejection;
-use crate::agent::types::{MessageContent, MessageDelivery, Session};
+use crate::agent::types::{DelegatedMessageStatus, MessageContent, Session};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::task::JoinSet;
@@ -100,7 +100,7 @@ impl Sending {
     /// Answers a user's input addressed to Subagent `child_id` of this Session, once: the request
     /// is refused at once, answered from an earlier record of its id, or put aside until its
     /// message settles. The request is open when this is called.
-    pub(super) fn send_to_subagent(
+    pub(super) fn deliver_user_input(
         &mut self,
         handle: SubagentHandle,
         skills: &crate::skills::SkillCatalog,
@@ -137,13 +137,13 @@ impl Sending {
         // A retry after a restart that lost the index: the record, not the Subagent, answers it.
         if let Some(earlier) = live.session().delegated_message(request_id) {
             return match earlier.delivery().clone() {
-                MessageDelivery::Delivered => live.record_outcome(Outcome::UserTurn),
-                MessageDelivery::NotDelivered { reason } => {
+                DelegatedMessageStatus::Delivered => live.record_outcome(Outcome::UserTurn),
+                DelegatedMessageStatus::NotDelivered { reason } => {
                     live.record_rejection(Rejection::DeliveryFailed(reason));
                 }
-                MessageDelivery::Sending => live.record_rejection(Rejection::DeliveryFailed(
-                    "an earlier send is unsettled".into(),
-                )),
+                DelegatedMessageStatus::Sending => live.record_rejection(
+                    Rejection::DeliveryFailed("an earlier send is unsettled".into()),
+                ),
             };
         }
         // Put aside before anything is committed, so the record is written as it comes.
@@ -164,7 +164,7 @@ impl Sending {
             // The record is on disk before the Subagent can have the message.
             let sent = match flush.flush().await {
                 Ok(()) => gate
-                    .pass(|| handle.send_delivery(child_id, message))
+                    .pass(|| handle.begin_delivery(child_id, message))
                     .ok_or(Rejection::ChildNotWaiting),
                 Err(error) => Err(Rejection::DeliveryFailed(format!(
                     "main's log could not be written: {error}"
@@ -217,8 +217,8 @@ fn settling(id: RequestId, parked: SuspendedRequest) -> Parked {
         live.finish_request();
         live.resume_request(parked);
         let delivery = match outcome {
-            Ok(()) => MessageDelivery::Delivered,
-            Err(reason) => MessageDelivery::NotDelivered {
+            Ok(()) => DelegatedMessageStatus::Delivered,
+            Err(reason) => DelegatedMessageStatus::NotDelivered {
                 reason: reason.to_string(),
             },
         };
@@ -250,7 +250,7 @@ pub(super) fn record_stop(live: &mut LiveSession, id: RequestId, child: &Session
             .apply_certain_decider(|s| s.record_delegated_message(id, child, MessageContent::Stop))
         {
             draft.apply_certain_decider(|s| {
-                s.settle_delegated_message(id, MessageDelivery::Delivered)
+                s.settle_delegated_message(id, DelegatedMessageStatus::Delivered)
             });
         }
     });

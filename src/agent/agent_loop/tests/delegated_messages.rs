@@ -13,7 +13,7 @@ use crate::agent::protocol::{Reply, ReplySender};
 use crate::agent::subagents::{
     ChildEvent, CoordinatorConfig, LaunchContext, SpawnRequest, SubagentCoordinator, SubagentHandle,
 };
-use crate::agent::types::{DelegatedMessageTurn, MessageContent, MessageDelivery, TurnId};
+use crate::agent::types::{DelegatedMessageStatus, DelegatedMessageTurn, MessageContent, TurnId};
 use crate::project::Project;
 use crate::provider::types::{ProviderEvent, StopReason};
 use crate::session_store::SessionStore;
@@ -675,7 +675,7 @@ async fn the_subagent_gets_the_exact_text_and_main_makes_no_model_call() {
     let recorded = rig.recorded();
     assert_eq!(recorded_ids(&recorded), [id]);
     assert_eq!(recorded[0].content(), &MessageContent::Text(exact.into()));
-    assert_eq!(recorded[0].delivery(), &MessageDelivery::Delivered);
+    assert_eq!(recorded[0].delivery(), &DelegatedMessageStatus::Delivered);
     rig.finish().await;
 }
 
@@ -755,13 +755,16 @@ async fn main_keeps_serving_while_a_message_is_held() {
     assert!(matches!(served, Reply::Accepted { .. }), "{served:?}");
     let recorded = rig.recorded();
     assert_eq!(recorded.len(), 1);
-    assert_eq!(recorded[0].delivery(), &MessageDelivery::Sending);
+    assert_eq!(recorded[0].delivery(), &DelegatedMessageStatus::Sending);
     assert_eq!(rig.child_calls.load(Ordering::SeqCst), 1);
 
     // Main confirms the result; the message opens the next Assignment and settles.
     rig.release();
     assert!(is_accepted(&reply(held).await));
-    assert_eq!(rig.recorded()[0].delivery(), &MessageDelivery::Delivered);
+    assert_eq!(
+        rig.recorded()[0].delivery(),
+        &DelegatedMessageStatus::Delivered
+    );
     rig.finish().await;
 }
 

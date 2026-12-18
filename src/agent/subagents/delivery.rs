@@ -111,12 +111,12 @@ impl SubagentHandle {
     /// the next Assignment, is held for one (a `MessageSettled` event follows) or is refused.
     #[cfg(test)]
     pub async fn deliver(&self, id: Uuid, message: Message) -> Delivery {
-        answered(self.send_delivery(id, message)).await
+        answered(self.begin_delivery(id, message)).await
     }
 
     /// Hands `message` to the coordinator at once, without waiting for its answer, so a caller can
     /// order the hand-over against its other requests and wait for the answer afterwards.
-    pub fn send_delivery(&self, id: Uuid, message: Message) -> oneshot::Receiver<Delivery> {
+    pub fn begin_delivery(&self, id: Uuid, message: Message) -> oneshot::Receiver<Delivery> {
         let (tx, rx) = oneshot::channel();
         // A coordinator that is gone drops the request and its sender: the answer reads as closed.
         let _ = self
@@ -125,7 +125,7 @@ impl SubagentHandle {
         rx
     }
 
-    /// Waits for the answer to a `send_delivery` and reports how the message settled. A held
+    /// Waits for the answer to a `begin_delivery` and reports how the message settled. A held
     /// message is reported by the coordinator when it settles.
     pub async fn report_answer(&self, message_id: RequestId, answer: oneshot::Receiver<Delivery>) {
         if let Some(outcome) = answered(answer).await.settlement() {
@@ -157,7 +157,7 @@ impl SubagentHandle {
     }
 }
 
-/// The answer to a delivery sent with `send_delivery`.
+/// The answer to a delivery sent with `begin_delivery`.
 async fn answered(answer: oneshot::Receiver<Delivery>) -> Delivery {
     answer
         .await
@@ -202,9 +202,11 @@ impl HeldMessages {
         self.held.iter().map(|held| &held.message)
     }
 
-    /// Whether nobody is left to tell, so the restart should not open an Assignment.
-    pub(super) fn is_abandoned(&self) -> bool {
-        self.held.iter().all(Held::is_abandoned)
+    /// Drops the messages whose caller has stopped waiting, as `confirm` does, and says whether
+    /// none is left to open an Assignment on.
+    pub(super) fn drop_abandoned(&mut self) -> bool {
+        self.held.retain(|held| !held.is_abandoned());
+        self.held.is_empty()
     }
 
     pub(super) fn settle(mut self, outcome: Settlement) {
@@ -468,6 +470,12 @@ impl Deliveries {
         };
         let (commands_tx, commands) = mpsc::unbounded_channel();
         // Not read until the new Assignment is open: a message sent before then is held.
+        // review-decision: a message held while this restart opens waits until the Assignment it
+        // opens has ended, and the user's reply (the UI's one Composer lock) waits with it: handing
+        // it to the loop once it serves needs a new path from the restart task to the coordinator,
+        // for a window of one log reopen and provider resolve that the user cannot reach alone.
+        // Reconsider if main is seen sending one idle Subagent two messages in one response, or a
+        // restart's reopen or provider resolve becomes slow.
         let servicing = Arc::new(AtomicBool::new(false));
         states.insert(
             id,

@@ -38,7 +38,10 @@ async fn a_retry_while_the_message_is_in_flight_acts_once_and_gets_the_same_repl
     let retry = rig.text_as(id, child, "once");
     tokio::time::sleep(SETTLE).await;
     assert_eq!(rig.recorded().len(), 1);
-    assert_eq!(rig.recorded()[0].delivery(), &MessageDelivery::Sending);
+    assert_eq!(
+        rig.recorded()[0].delivery(),
+        &DelegatedMessageStatus::Sending
+    );
     assert_eq!(
         rig.child_calls.load(Ordering::SeqCst),
         0,
@@ -122,7 +125,10 @@ async fn a_retry_after_a_crash_before_the_settle_is_answered_from_the_settled_re
     std::fs::write(&path, lines.join("\n") + "\n").unwrap();
     let mut rig = stopped.resume(Setup::default());
     // Reopening settled it from the Subagent's log, which holds the message.
-    assert_eq!(rig.recorded()[0].delivery(), &MessageDelivery::Delivered);
+    assert_eq!(
+        rig.recorded()[0].delivery(),
+        &DelegatedMessageStatus::Delivered
+    );
 
     let retry = reply(rig.text_as(id, child, "once")).await;
 

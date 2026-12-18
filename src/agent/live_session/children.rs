@@ -5,7 +5,7 @@ use super::requests::Known;
 use super::{LiveSession, LiveSessionError, amend_log, close_log, created_event, lock};
 use crate::agent::protocol::Reply;
 use crate::agent::types::event::{SessionDraft, SessionEvent};
-use crate::agent::types::{MessageDelivery, RunOutcome, Session, SessionKind, Turn};
+use crate::agent::types::{DelegatedMessageStatus, RunOutcome, Session, SessionKind, Turn};
 use crate::session_store::log::{LogError, RequestId, SessionLog};
 use crate::session_store::{SessionStore, SessionStoreError};
 use std::collections::HashMap;
@@ -172,8 +172,8 @@ fn settle_sending_messages(store: &SessionStore, draft: &mut SessionDraft) {
                 })
         });
         let delivery = match answered.get(&id) {
-            Some(Reply::Accepted { .. }) => MessageDelivery::Delivered,
-            _ => MessageDelivery::NotDelivered {
+            Some(Reply::Accepted { .. }) => DelegatedMessageStatus::Delivered,
+            _ => DelegatedMessageStatus::NotDelivered {
                 reason: "Miso stopped before it was delivered".into(),
             },
         };
