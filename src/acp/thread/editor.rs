@@ -3,7 +3,6 @@
 //! what was asked still waits as it was.
 
 use agent_client_protocol::JsonRpcRequest;
-use agent_client_protocol::v1::schema::{ElicitationAction, RequestPermissionOutcome};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -13,12 +12,6 @@ use crate::acp::requests::Kind;
 use crate::agent::protocol::{Action, QuestionId, QuestionResponse, RequestId};
 use crate::agent::question::{QuestionReply, ValidatedQuestionRequest};
 use crate::agent::types::ItemId;
-
-/// What the editor answered.
-pub(super) enum Response {
-    Permission(RequestPermissionOutcome),
-    Form(ElicitationAction),
-}
 
 impl Owner {
     /// Asks the editor about each call or set of questions that waits on the user and that it was
@@ -42,17 +35,27 @@ impl Owner {
             })
             .collect();
         for (item, kind, request) in approvals {
-            self.ask(item, kind, request, &feed, |response| {
-                Response::Permission(response.outcome)
+            let Kind::Approval(approval) = &kind else {
+                continue;
+            };
+            let approval = approval.clone();
+            self.ask(item, kind, request, &feed, move |response| {
+                let decision = convert::approval_decision(&response.outcome, &approval)?;
+                Some(Action::ToolApproval {
+                    tool_item_id: item,
+                    decision,
+                })
             });
         }
         for (item, request) in self.requests.unasked_questions(self.replicas.root()) {
             match self.forms {
                 Forms::Supported => {
                     let form = convert::question_form(&self.id, item, &request);
-                    let kind = Kind::Questions(Box::new(request));
-                    self.ask(item, kind, form, &feed, |response| {
-                        Response::Form(response.action)
+                    let session_id = self.replicas.root().id();
+                    let kind = Kind::Questions(Box::new(request.clone()));
+                    self.ask(item, kind, form, &feed, move |response| {
+                        let reply = convert::question_reply(&response.action, &request)?;
+                        Some(question_response(session_id, item, reply))
                     });
                 }
                 Forms::Unsupported => self.leave_or_decline(item, request),
@@ -60,29 +63,29 @@ impl Owner {
         }
     }
 
-    /// Sends `request` about `item`, which waits as `kind` says. `response` reads what the editor
-    /// answers.
+    /// Sends `request` about `item`, which waits as `kind` says. `decide` turns what the editor
+    /// answers into the decision or answer to send, if it decides anything.
     fn ask<R: JsonRpcRequest>(
         &mut self,
         item: ItemId,
         kind: Kind,
         request: R,
         feed: &mpsc::UnboundedSender<Input>,
-        response: impl FnOnce(R::Response) -> Response + Send + 'static,
+        decide: impl FnOnce(R::Response) -> Option<Action> + Send + 'static,
     ) {
         let ticket = Uuid::new_v4();
         let prepared = self.cx.prepare_request(request);
         let handle = prepared.cancellation_handle();
         let feed = feed.clone();
         let sent = prepared.on_receiving_result(async move |result| {
-            let answer = result
+            let action = result
                 .inspect_err(|error| tracing::warn!(%error, "the editor's answer failed"))
                 .ok()
-                .map(response);
+                .and_then(decide);
             let _ = feed.send(Input::Answered {
                 item,
                 ticket,
-                answer,
+                action,
             });
             Ok(())
         });
@@ -99,59 +102,48 @@ impl Owner {
     /// questions are first seen.
     fn leave_or_decline(&mut self, item: ItemId, request: ValidatedQuestionRequest) {
         if self.prompts.running_ours(self.replicas.root()) {
-            let decline = self.question_response(item, QuestionReply::Declined {});
-            self.decide(decline);
+            let session_id = self.replicas.root().id();
+            self.decide(question_response(
+                session_id,
+                item,
+                QuestionReply::Declined {},
+            ));
         }
         self.requests.dealt_with(item, request);
     }
 
-    /// The editor answered request `ticket` about `item`; `None` when its answer failed. What is
-    /// sent follows what was asked, if it still waits as it was asked. A failed answer, a
-    /// cancelled permission request, an option that was not offered and an action this version
-    /// does not know send nothing, so that a Client that may still answer is not cut off. A
-    /// request we withdrew comes back cancelled and finds itself gone, so it is ignored.
-    pub(super) fn answered(&mut self, item: ItemId, ticket: Uuid, answer: Option<Response>) {
-        let Some(kind) = self.requests.answered(self.replicas.root(), item, ticket) else {
+    /// The editor answered request `ticket` about `item` with `action`, `None` when it decided
+    /// nothing. It is sent if the request is still open and the item still waits as it was asked.
+    /// A failed answer, a cancelled permission request, an option that was not offered and an
+    /// action this version does not know decide nothing, so that a Client that may still answer is
+    /// not cut off. A request we withdrew comes back cancelled and finds itself gone, so it is
+    /// ignored.
+    pub(super) fn answered(&mut self, item: ItemId, ticket: Uuid, action: Option<Action>) {
+        if !self.requests.answered(self.replicas.root(), item, ticket) {
             tracing::info!(%item, "ignoring an answer to a request that is gone");
             return;
-        };
-        let action = match (kind, answer) {
-            (Kind::Approval(approval), Some(Response::Permission(outcome))) => {
-                convert::approval_decision(&outcome, &approval).map(|decision| {
-                    Action::ToolApproval {
-                        tool_item_id: item,
-                        decision,
-                    }
-                })
-            }
-            (Kind::Questions(request), Some(Response::Form(action))) => {
-                convert::question_reply(&action, &request)
-                    .map(|reply| self.question_response(item, reply))
-            }
-            _ => None,
-        };
+        }
         match action {
             Some(action) => self.decide(action),
             None => tracing::info!(%item, "the editor decided nothing"),
         }
     }
 
-    fn question_response(&self, item: ItemId, reply: QuestionReply) -> Action {
-        Action::QuestionResponse(QuestionResponse {
-            id: QuestionId {
-                session_id: self.replicas.root().id(),
-                tool_item_id: item,
-            },
-            reply,
-        })
-    }
-
-    /// Sends the decision or answer `action`, whose reply is only logged.
+    /// Sends the decision or answer `action`. The reply is not read: a refusal because another
+    /// Client decided first or the call moved on changes nothing here.
     fn decide(&mut self, action: Action) {
-        let id = RequestId::new_v4();
-        self.requests.deciding(id);
-        if !self.send(id, action) {
+        if !self.send(RequestId::new_v4(), action) {
             tracing::warn!(session = %self.id, "could not send the decision");
         }
     }
+}
+
+fn question_response(session_id: Uuid, item: ItemId, reply: QuestionReply) -> Action {
+    Action::QuestionResponse(QuestionResponse {
+        id: QuestionId {
+            session_id,
+            tool_item_id: item,
+        },
+        reply,
+    })
 }
