@@ -271,26 +271,6 @@ async fn a_non_approval_action_to_a_child_that_is_not_waiting_is_rejected_as_chi
     harness.run_ended().await.unwrap();
 }
 
-#[tokio::test]
-async fn a_shell_submission_to_a_child_is_rejected_as_child_not_waiting() {
-    let (mut harness, child) = root_with_streaming_child().await;
-
-    let reply = reply_of(request_to(
-        &harness,
-        child,
-        uuid::Uuid::new_v4(),
-        Action::SubmitShell {
-            submission_id: uuid::Uuid::new_v4(),
-            command: "ls".into(),
-        },
-    ))
-    .await;
-
-    assert_eq!(reply, rejected(Rejection::ChildNotWaiting));
-    harness.send_command(Command::Shutdown);
-    harness.run_ended().await.unwrap();
-}
-
 /// A Cancel naming the latest turn of `child`, as the child's own Feed shows it.
 async fn cancel_of_child(harness: &mut LoopHarness, child: uuid::Uuid) -> Action {
     let session = harness.child_until(child, |_| true).await;

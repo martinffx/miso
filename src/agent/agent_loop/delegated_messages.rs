@@ -12,7 +12,7 @@
 use super::root_subagents::names_active_work;
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::live_session::{LiveSession, SuspendedRequest};
-use crate::agent::protocol::{Message, Outcome, RequestId, Sender};
+use crate::agent::protocol::{Action, Message, Outcome, RequestId, Sender};
 use crate::agent::subagents::{ChildEvent, SubagentHandle};
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{MessageContent, MessageDelivery, Session};
@@ -42,6 +42,22 @@ impl Gate {
     fn pass<T>(&self, hand_over: impl FnOnce() -> T) -> Option<T> {
         let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         (*state == GateState::Open).then(hand_over)
+    }
+}
+
+/// What the user typed for a Subagent: text, read once as a submission, or a command to run.
+pub(super) enum UserInput<'a> {
+    Text(&'a str),
+    Command(&'a str),
+}
+
+impl<'a> UserInput<'a> {
+    pub(super) fn of(action: &'a Action) -> Option<Self> {
+        match action {
+            Action::SubmitComposer { text, .. } => Some(Self::Text(text)),
+            Action::SubmitShell { command, .. } => Some(Self::Command(command)),
+            _ => None,
+        }
     }
 }
 
@@ -81,31 +97,39 @@ impl Sending {
         while self.tasks.join_next().await.is_some() {}
     }
 
-    /// Answers a user's text addressed to Subagent `child_id` of this Session, once: the request
+    /// Answers a user's input addressed to Subagent `child_id` of this Session, once: the request
     /// is refused at once, answered from an earlier record of its id, or put aside until its
     /// message settles. The request is open when this is called.
-    pub(super) fn text_to_subagent(
+    pub(super) fn send_to_subagent(
         &mut self,
         handle: SubagentHandle,
         skills: &crate::skills::SkillCatalog,
         live: &mut LiveSession,
         request_id: RequestId,
         child_id: Uuid,
-        text: &str,
+        input: UserInput<'_>,
     ) {
-        let message = match resolve_submission(text, skills) {
-            Ok(ResolvedSubmission::UserInput(text)) => Message {
+        let message = match input {
+            // A command is never parsed: no built-in, Skill or `@file`.
+            UserInput::Command(command) => Message {
                 id: request_id,
-                text: text.content,
-                from: Sender::User {
-                    skill: text.skill_request,
-                },
+                text: command.to_owned(),
+                from: Sender::UserShellCall,
             },
-            // A built-in acts on the whole Session, not on a Subagent.
-            Ok(ResolvedSubmission::Builtin(_)) => {
-                return live.record_rejection(Rejection::ChildNotWaiting);
-            }
-            Err(error) => return live.record_rejection(error),
+            UserInput::Text(text) => match resolve_submission(text, skills) {
+                Ok(ResolvedSubmission::UserInput(text)) => Message {
+                    id: request_id,
+                    text: text.content,
+                    from: Sender::User {
+                        skill: text.skill_request,
+                    },
+                },
+                // A built-in acts on the whole Session, not on a Subagent.
+                Ok(ResolvedSubmission::Builtin(_)) => {
+                    return live.record_rejection(Rejection::ChildNotWaiting);
+                }
+                Err(error) => return live.record_rejection(error),
+            },
         };
         let Some(child) = listed_child(live, child_id) else {
             return live.record_rejection(Rejection::UnknownSession);
@@ -124,7 +148,10 @@ impl Sending {
         }
         // Put aside before anything is committed, so the record is written as it comes.
         let parked = live.suspend_request();
-        let content = MessageContent::Text(message.text.clone());
+        let content = match message.from {
+            Sender::UserShellCall => MessageContent::UserShellCall(message.text.clone()),
+            Sender::Main | Sender::User { .. } => MessageContent::Text(message.text.clone()),
+        };
         if !live.change(|draft| {
             draft.apply_certain_decider(|s| s.record_delegated_message(request_id, &child, content))
         }) {

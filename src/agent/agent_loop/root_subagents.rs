@@ -1,4 +1,4 @@
-use super::delegated_messages::{Sending, record_stop, stopped_child};
+use super::delegated_messages::{Sending, UserInput, record_stop, stopped_child};
 use super::provider_call::ProviderCall;
 use super::{LoopEnv, LoopRole, SessionRuleChange, apply_session_rule_change, send_error};
 use crate::agent::live_session::{FlushHandle, LiveSession};
@@ -442,14 +442,12 @@ pub(super) async fn route_command(
         return Some(Routed::Action(action));
     }
     let mut subagents = subagents;
-    if let (Action::SubmitComposer { text, .. }, Some(children)) =
-        (&action, subagents.as_deref_mut())
-    {
+    if let (Some(input), Some(children)) = (UserInput::of(&action), subagents.as_deref_mut()) {
         if live.begin_request(request_id, reply) {
             let handle = children.owner.handle();
             children
                 .sending
-                .text_to_subagent(handle, skills, live, request_id, session_id, text);
+                .send_to_subagent(handle, skills, live, request_id, session_id, input);
         }
         return None;
     }
