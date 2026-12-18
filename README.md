@@ -36,7 +36,7 @@ Binaries are not signed yet. If macOS blocks one you downloaded in a browser, ru
 ## Quick start
 
 ```sh
-miso auth openai       # sign in with your OpenAI account (or: miso auth openrouter, miso auth cloudflare)
+miso auth openai       # sign in with your OpenAI account (or: miso auth openrouter)
 miso auth logout openai # remove a saved credential
 claude auth login      # or use a Claude plan through Claude Code, with model claude-agent/opus
 miso                   # start a new session in the current project
@@ -49,14 +49,32 @@ miso --version
 Configuration lives in `~/.config/miso/miso.toml` (or under `$XDG_CONFIG_HOME`):
 
 ```toml
-model = "openai/gpt-6.2-sol"   # or e.g. openrouter/moonshotai/kimi-k3, claude-agent/opus, cloudflare/moonshotai/kimi-k3
+model = "openai/gpt-6.2-sol"   # or e.g. openrouter/moonshotai/kimi-k3, claude-agent/opus
 theme = "catppuccin"
 # decision_model = "openai/gpt-6-luna"  # optional Model ID for automated approval review
 # auto_approval = false                 # default for new sessions; requires decision_model
 
+# Any Responses or Chat Completions provider can be configured; see docs/providers.md.
+# [providers.example]
+# url = "https://<provider-host>/v1"
+# endpoint = "chat_completions"         # or "responses"
+# credential = "EXAMPLE_API_KEY"       # the environment variable that holds the token
+
+# URL overrides for openrouter and openai log a warning at startup; requests and the credential go there.
+# [openrouter]
+# url = "https://<proxy-host>/api/v1"
+# [openai]                              # API key credential only; fails with a stored ChatGPT login
+# url = "https://<proxy-host>/v1"
+
 # [projects."/path/to/repo"]            # written by the trust prompt and /trust
 # trust = "trusted"                     # trusted | untrusted; untrusted folders get a read-only shell sandbox
 ```
+
+`[providers.<name>]` entries define a provider in `miso.toml`. Example entries
+for Cloudflare AI Gateway, Modal, Fireworks, Together, Groq, DeepInfra, Cerebras,
+Nebius Token Factory, Baseten, OpenCode Go and OpenCode Zen are in
+[docs/providers.md](docs/providers.md). The keys and rules are in
+[docs/usage.md](docs/usage.md#configured-providers).
 
 Type `/` for commands (including `/auto` to toggle automated approval review and `/trust` to trust or distrust the folder for the shell sandbox), `@` to
 attach a file, and `?` for help.
@@ -83,7 +101,8 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
   overrides and logs
 - [Modes](docs/usage.md#modes) and
   [instruction files](docs/usage.md#instruction-files): your system prompts
-- [Providers and models](docs/usage.md#providers-and-models): Model IDs and credentials
+- [Providers and models](docs/usage.md#providers-and-models): Model IDs, credentials and
+  configured providers ([named providers](docs/providers.md))
 - [Skills](docs/usage.md#skills) and [subagents](docs/usage.md#subagents):
   Markdown definitions you control
 - [File references](docs/usage.md#file-references): `@path` with ranked fuzzy search

@@ -669,7 +669,7 @@
           "files": {
             "reuse": [],
             "create": [
-              "docs/adr/0020-providers-are-configuration.md",
+              "docs/adr/0021-providers-are-configuration.md",
               "src/ui/realm/components/config_prompt/rows.rs (already created by T7)"
             ],
             "modify": [

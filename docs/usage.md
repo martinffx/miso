@@ -188,8 +188,7 @@ when no input limit is known), coloured green, yellow from 50% and red from 80%;
 and output tokens, cached tokens and the cost. In a narrow terminal parts drop out
 in this order: input and output tokens, diff counts, cached tokens, cost, branch. Last the
 model name is cut; the context fill stays. Subagent usage counts
-toward the parent Session. OpenRouter reports its own cost. Miso has no price or context-window data for Cloudflare
-models, so no cost or context fill percentage is shown. Other costs are
+toward the parent Session. OpenRouter reports its own cost. Other costs are
 estimated from [models.dev](https://models.dev) prices, which Miso caches at
 `$XDG_CACHE_HOME/miso/models-dev.json` (or `~/.cache/miso/models-dev.json`) and
 refreshes at startup when the cache is more than a day old. A `+` after the cost
@@ -962,22 +961,16 @@ rejected, not truncated.
 
 ## Providers and models
 
-A model is named by its **Model ID**: the provider, a slash, then the model sent
-to that provider, such as `openai/gpt-6.2-sol` or `openrouter/moonshotai/kimi-k3`.
-Only the first segment names the provider. `model` in `miso.toml`, `MISO_MODEL`
-and an agent definition's `model` all take a Model ID. Any model ID the provider
-serves works in all three; the `/model` and `/config` pickers show only a built-in
-curated subset.
+A model is named by its **Model ID**: the provider, a slash, then the model sent to that provider, such as `openai/gpt-6.2-sol` or `openrouter/moonshotai/kimi-k3`. Only the first segment names the provider. `model` in `miso.toml`, `MISO_MODEL` and an agent definition's `model` all take a Model ID. Any model ID the provider serves works in all three. `/model` and `/config` list a provider's models from the [models.dev](https://models.dev) cache, read once when the daemon starts: on a first run, before the cache is fetched, `/model` lists only the active model, and the full list appears after Miso restarts.
 
 | Provider | Set up with |
 | --- | --- |
-| `openai` (default) | `miso auth openai`, or `OPENAI_API_KEY` |
+| `openai` | `miso auth openai`, or `OPENAI_API_KEY` |
 | `openrouter` | `miso auth openrouter` or `OPENROUTER_API_KEY` |
+| a configured profile | a `[providers.<name>]` entry and the environment variable named in `credential` |
 | `claude-agent` | install [Claude Code](https://code.claude.com/docs) and run `claude auth login`; see [Claude plans](#claude-plans) |
-| `cloudflare` | `miso auth cloudflare` or `CLOUDFLARE_API_TOKEN`, plus `[cloudflare] url` |
 
-`miso auth logout <provider>` removes that provider's saved credential.
-Environment variables are unaffected.
+`miso auth logout <provider>` removes a saved credential for `openai` or `openrouter`. Environment variables are unaffected.
 
 Miso keeps its credentials in `$XDG_DATA_HOME/miso/auth.json`. Without `XDG_DATA_HOME` that is
 `~/.local/share/miso/auth.json` on Linux and `~/Library/Application Support/miso/auth.json` on
@@ -992,50 +985,39 @@ Which models a ChatGPT login may use depends on your ChatGPT plan, and `/model` 
 yours does not include the one you picked, the error says so: pick another, such as
 `openai/gpt-6-luna`.
 
-**Older configs still work.** `provider` plus a bare `model` (and `MISO_PROVIDER`
-with `MISO_MODEL`) give the same provider and model as before. The provider names
-`openai_oauth` and `openai_api_key` are accepted as aliases of `openai`.
-`openai_api_key` no longer means "API key only": a stored ChatGPT login is used
-before `OPENAI_API_KEY`. To use the key instead, run `miso auth logout openai`. A `model` that already starts with
-`openai/` or `claude-agent/` is not doubled. A `model` with no recognised provider prefix and no
-`provider` key is a model for the default provider.
-With a legacy `provider` key in `miso.toml`, `MISO_MODEL` is read as a bare model
-for that provider.
+**Older configs still work.** `provider` plus a bare `model` (and `MISO_PROVIDER` with `MISO_MODEL`) give the same provider and model as before. The provider names `openai_oauth` and `openai_api_key` are accepted as aliases of `openai`. `openai_api_key` no longer means "API key only": a stored ChatGPT login is used before `OPENAI_API_KEY`; to use the key instead, run `miso auth logout openai`. A `model` that already starts with `openai/` or `claude-agent/` is not doubled. A `model = "<vendor>/<model>"` whose provider is not configured fails config load with an error naming the provider. Only a model without a `/` falls back to the default provider (`openai`). A bare model name that contains a `/` is accepted when the `provider` key names its provider. With a legacy `provider` key in `miso.toml`, `MISO_MODEL` is read as a bare model for that provider.
 
-### Cloudflare
+### Configured providers
 
-`cloudflare` sends requests through your account's AI Gateway. Set its URL in
-`miso.toml`:
+Any provider that speaks the OpenAI Responses or Chat Completions API can be added as a `[providers.<name>]` table in `miso.toml`. The table name is the profile's name: non-empty, without `/`, and not `openai`, `openrouter`, `openai_oauth` or `openai_api_key`. Select one of its models with `/model`, set `model` to a Model ID, or name the profile with `provider` or `MISO_PROVIDER`.
 
-```toml
-[cloudflare]
-url = "https://api.cloudflare.com/client/v4/accounts/<account_id>/ai/v1"
-```
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `url` | Base address; Miso requests `{url}/responses` or `{url}/chat/completions`. Absolute `https`, no query, fragment, username or password; a trailing `/` is trimmed. | Required |
+| `endpoint` | `responses` or `chat_completions` | Required |
+| `credential` | Environment variable holding the token; must not be empty | Required |
+| `credential_header` | Valid header name carrying the raw token instead of `Authorization: Bearer <token>` | Bearer |
+| `models_dev` | models.dev providers to map to, in order; the first with a model supplies its price and limits; names non-empty | The entry's own name |
+| `models` | Extra models beyond the mapping, listed after it; names non-empty | None |
+| `headers` | Extra request headers with string values; `{session_id}` becomes the Session's ID. Miso's `Accept`, `Content-Type` and credential header win over a same-named entry. | None |
+| `body` | Extra top-level body fields, merged last. Rejected: Miso's own fields (`model`, `messages`, `stream`, `tools`, `stream_options` on Chat Completions; `model`, `input`, `stream`, `store`, `instructions`, `reasoning`, `include`, `tools` on Responses) and on Responses `previous_response_id` and `conversation`. | None |
+| `reasoning_field` | Chat Completions only: response field read as reasoning, `reasoning` or `reasoning_content` | Both |
+| `token_limit_field` | Chat Completions only: request field that would carry an output-token limit; parsed and stored, no effect until Miso sends one | None |
+| `stream_usage` | Chat Completions only: ask for token usage in the stream with `stream_options` and `include_usage` | `true` |
 
-- Requests use the account's `default` gateway.
-- The API token needs Account > Workers AI > Read.
-- Example models: `cloudflare/moonshotai/kimi-k3` and `cloudflare/@cf/qwen/qwen3.8-27b`.
-- Models served over Chat Completions show and replay no reasoning.
-- Miso has no price or context-window data for Cloudflare models, so no cost or context fill percentage is shown.
-- After editing `[cloudflare] url`, run `/restart`.
+A faulty name, `url`, `endpoint`, `credential`, header, model list, body field or switch fails config load with an error naming its key. The switches `reasoning_field`, `token_limit_field` and `stream_usage` are rejected on a `responses` entry. A profile reads its token from its environment variable: when unset, `/provider` shows the profile unavailable with a hint naming it, and a call started with it unset fails naming it. The token never appears in logs. Clients for configured profiles do not follow redirects.
 
-`/model` lists the models for the current provider and `/provider` lists the
-providers. `/provider` marks the current one and shows whether each has a
-credential; pick one with a credential, then pick one of its models. Picking a
-provider with no credential closes the picker and shows the error, with what to
-set up, in the Activity Row. `claude-agent` can always be picked: Miso only notes whether it found
-`claude`. The pick applies at once and is saved as the default `model` in
-`miso.toml`. With `MISO_MODEL` or `MISO_PROVIDER` set, or no config loaded, it lasts for this
-session only. The Status Bar shows the model's name without its provider.
+A profile named without a model (`provider = "cf"` or `MISO_PROVIDER=cf`) uses a built-in profile's own default model, or a configured profile's first model alphabetically from its mapping then extra models; with an empty list it uses the config's default model. The built-in defaults are `openai/gpt-6.2-sol` and `openrouter/deepseek/deepseek-v4.1-flash-1017`. A models.dev provider or model the cache lacks logs a warning; the model works without price or limits.
 
-Changing the model within the current provider works at any time. Changing
-provider only works while the assistant is idle (otherwise: "finish or stop the
-current turn first"). If the new provider's credential cannot be resolved the
-switch fails and nothing changes. A Session opened without a credential for its provider
-leaves it the same way: pick a provider (or, after logging in, a model of the same provider)
-with `/provider` or `/model`. Running child agents keep the provider they
-launched with. Reasoning from one provider is not replayed to another;
-switching back restores the earlier provider's reasoning.
+### Built-in URL overrides
+
+`[openrouter] url` and `[openai] url` replace the base URL used for model calls of that built-in profile; Miso appends the same Endpoint path. One warning is logged at startup for each override, naming the profile and URL, because requests and the credential go there. These clients do not follow redirects. `[openai] url` applies only to the API key credential: with a stored ChatGPT login, building the provider fails with an error naming `[openai] url`. OpenRouter's Decisions calls and its model lookup keep OpenRouter's addresses.
+
+Example entries for Cloudflare AI Gateway, Modal, Fireworks, Together, Groq, DeepInfra, Cerebras, Nebius Token Factory, Baseten, OpenCode Go and OpenCode Zen are in [docs/providers.md](providers.md).
+
+`/model` lists the current provider's models and `/provider` lists the profiles. `/provider` marks the current one and shows whether each has a credential; pick one with a credential, then pick one of its models. Picking a provider with no credential closes the picker and shows the error, with what to set up, in the Activity Row. `claude-agent` can always be picked: Miso only notes whether it found `claude`. A pick saves as the Saved Default when a config is loaded and the key is not env-locked; otherwise it applies to the current run only. The Status Bar shows the model's name without its provider.
+
+Changing the model within the current provider works at any time. Changing provider only works while the assistant is idle (otherwise: "finish or stop the current turn first"). If the new provider's credential cannot be resolved the switch fails and nothing changes. A Session opened without a credential for its provider leaves it the same way: pick a provider (or, after logging in, a model of the same provider) with `/provider` or `/model`. Running child agents keep the provider they launched with. Reasoning from one provider is not replayed to another; switching back restores the earlier provider's reasoning.
 
 Reasoning effort has no picker: set `reasoning_effort` or `MISO_REASONING_EFFORT`.
 

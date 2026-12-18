@@ -1,5 +1,7 @@
 # Cloudflare AI Gateway Provider
 
+> **Superseded** by [`docs/specs/2026-12-17-configured-provider-profiles/design.md`](../2026-12-17-configured-provider-profiles/design.md). The hard-coded `cloudflare` Provider Profile is replaced by a configured `[providers.<name>]` entry; see `docs/providers.md`.
+
 ## Problem
 
 - Miso reaches many vendors' models through one credential only via OpenRouter. Users who route
