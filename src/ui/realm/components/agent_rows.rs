@@ -1,10 +1,11 @@
 //! The Agent Rows Component draws the Agent List under the Mode Line: `main`, one line per
-//! running child, and the Viewed Agent.
+//! running child, and the Viewed Agent, with a cursor on the Viewed Agent while the list has the keys.
 
 use crate::ui::component::Memo;
 use crate::ui::realm::agents::agent_rows;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{AgentState, ChildrenSlice, child, children_slice};
+use crate::ui::store::screen::{Keys, current};
 use crate::ui::store::turn::{CurrentRun, SessionTurnMemo};
 use crate::ui::store::ui::{inspected, terminal_size, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
@@ -96,6 +97,7 @@ impl AgentRows {
         let now_secs = u64::try_from(now.timestamp()).unwrap_or(0);
         let now = DateTime::from_timestamp(now.timestamp(), 0).unwrap_or(now);
         let agent = self.agent.borrow();
+        let cursor = self.ui.borrow().select(|ui| current(&agent, ui).keys) == Keys::AgentList;
         let state = agent.state();
         let rows = self
             .rows
@@ -112,7 +114,7 @@ impl AgentRows {
                 Some(TurnProgress::of(now, root, run))
             })
         };
-        AgentRowsProps::new(rows, viewed, main, width, &theme)
+        AgentRowsProps::new(rows, viewed, main, width, &theme).with_cursor(cursor)
     }
 
     /// Rows taken at `width` within `cap`, the most the layout allows, 0 when there is nothing

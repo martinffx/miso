@@ -17,7 +17,7 @@ use crate::ui::views::projection::{
 };
 use crate::ui::views::text::one_line;
 use crate::ui::views::thinking_indicator::TurnProgress;
-use columns::{Activity, Entry, fit};
+use columns::{Activity, Entry, Mark, fit};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -45,6 +45,8 @@ pub(crate) struct AgentRowsProps {
     pub rows: imbl::Vector<AgentRow>,
     /// The Viewed Agent: its row carries the filled dot.
     pub viewed: Option<Uuid>,
+    /// The list has the keys: the Viewed Agent's row carries the cursor instead of the dot.
+    pub cursor: bool,
     /// The figures of main's Current Run, if it has one.
     pub main: Option<TurnProgress>,
     pub width: u16,
@@ -62,10 +64,16 @@ impl AgentRowsProps {
         Self {
             rows,
             viewed,
+            cursor: false,
             main,
             width,
             theme: theme.clone(),
         }
+    }
+
+    /// The same props with the cursor drawn or not.
+    pub(crate) fn with_cursor(self, cursor: bool) -> Self {
+        Self { cursor, ..self }
     }
 }
 
@@ -77,6 +85,7 @@ impl Same for AgentRowsProps {
                 && a.progress == b.progress
                 && a.session.same(&b.session)
         }) && self.viewed == other.viewed
+            && self.cursor == other.cursor
             && self.main == other.main
             && self.width == other.width
             && self.theme == other.theme
@@ -196,6 +205,15 @@ impl AgentRowsView {
     }
 }
 
+/// The mark of a row: the cursor is on the Viewed Agent's row.
+fn mark(viewed: bool, cursor: bool) -> Mark {
+    match (viewed, cursor) {
+        (false, _) => Mark::Other,
+        (true, false) => Mark::Viewed,
+        (true, true) => Mark::Cursor,
+    }
+}
+
 impl AgentRowsView {
     fn rebuild(&mut self, props: &AgentRowsProps) {
         if self.theme != props.theme {
@@ -237,7 +255,7 @@ impl AgentRowsView {
                 viewed_at = Some(entries.len() + 1);
             }
             entries.push(Entry {
-                viewed: props.viewed == Some(row.id),
+                mark: mark(props.viewed == Some(row.id), props.cursor),
                 marker_style,
                 name,
                 name_style: identity,
@@ -253,7 +271,7 @@ impl AgentRowsView {
             entries.insert(
                 0,
                 Entry {
-                    viewed,
+                    mark: mark(viewed, props.cursor),
                     marker_style: Style::default(),
                     name: "main".to_string(),
                     name_style: Style::default(),
@@ -320,6 +338,7 @@ mod tests {
                 })
                 .collect(),
             viewed,
+            cursor: false,
             main: None,
             width: 60,
             theme: UiTheme::default(),
@@ -371,6 +390,21 @@ mod tests {
         assert!(rows[2].starts_with("● beta"), "{rows:?}");
         view.sync(&props(&[a, b], None));
         assert!(text(view.lines(10))[0].starts_with("● main"));
+    }
+
+    #[test]
+    fn the_cursor_replaces_the_dot_on_the_viewed_row_only() {
+        let (a, b) = (child("alpha", None), child("beta", None));
+        let mut view = AgentRowsView::default();
+        view.sync(&props(&[a.clone(), b.clone()], Some(b.id())).with_cursor(true));
+        let rows = text(view.lines(10));
+        assert!(rows[0].starts_with("○ main"), "{rows:?}");
+        assert!(rows[1].starts_with("○ alpha"), "{rows:?}");
+        assert!(rows[2].starts_with("❯ beta"), "{rows:?}");
+        view.sync(&props(&[a, b], None).with_cursor(true));
+        let on_main = text(view.lines(10));
+        assert!(on_main[0].starts_with("❯ main"), "{on_main:?}");
+        assert!(on_main[1].starts_with("○ alpha"), "{on_main:?}");
     }
 
     #[test]

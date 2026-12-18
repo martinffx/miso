@@ -328,26 +328,6 @@ fn each_subagent_keeps_its_own_draft_across_switches() {
 }
 
 #[test]
-fn up_and_down_from_an_empty_composer_step_the_agent_list() {
-    let mut harness = UiHarness::with_terminal(FakeTerminal {
-        screen_height: Some(24),
-        ..Default::default()
-    });
-    let root = Session::new();
-    let root_id = harness.root(root.clone());
-    harness.child(root_id, child_with_lines(&root, "Alpha"));
-    harness.child(root_id, child_with_lines(&root, "Beta"));
-    harness.inspect_first_agent();
-
-    harness.key(Key::Down);
-    assert!(harness.frame().contains("Message @Beta"));
-    harness.key(Key::Up);
-    assert!(harness.frame().contains("Message @Alpha"));
-    harness.key(Key::Up);
-    assert!(!harness.frame().contains("Message @"), "back on main");
-}
-
-#[test]
 fn page_up_and_page_down_scroll_the_transcript_while_the_composer_keeps_the_keys() {
     let (mut harness, ..) = viewing("Reviewer");
     for _ in 0..5 {

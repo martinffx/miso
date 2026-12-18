@@ -1,13 +1,16 @@
 //! The Screen: what the UI shows and who receives keys, derived from the published Session and
 //! the stores (the permissions panel, the inspector, the shown prompt, a Modal picker), never
 //! stored. A prompt on screen has the keys and replaces the Composer; a Modal picker has the keys
-//! and hides it. The Composer has the keys in a Viewed Agent's inspector as it does in the root.
+//! and hides it. The Composer has the keys in a Viewed Agent's inspector as it does in the root,
+//! until the Agent List asks for them, which it can only while it shows.
 
 use crate::agent::types::Session;
 use crate::ui::store::AgentStore;
-use crate::ui::store::agent::{WaitingKind, waiting_kind};
+use crate::ui::store::agent::{
+    AgentState, ChildView, WaitingKind, children_in_launch_order, waiting_kind,
+};
 use crate::ui::store::ui::{
-    UiState, config_open, inspected, modal_picker_open, permissions_open, trust_open,
+    UiState, config_open, inspected, list_focus, modal_picker_open, permissions_open, trust_open,
 };
 
 /// Which prompt is on screen.
@@ -39,10 +42,23 @@ pub(crate) enum Base {
     Permissions,
 }
 
+/// The Agent List as the Screen sees it. A list with the keys exists only as a list that shows, so
+/// no state has the keys while the list is hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentList {
+    /// No row is drawn, `main` included: there is nothing to select, or the base does not draw it.
+    Hidden,
+    Shown,
+    /// Shown, and it has asked for the keys. A prompt or a Modal picker still outranks it.
+    Focused,
+}
+
 /// Who receives keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Keys {
     Composer,
+    /// The Agent List: Up and Down switch the Viewed Agent.
+    AgentList,
     Permissions,
     /// A Modal picker: Help, Agents, Models, Modes, Themes or Providers.
     Picker,
@@ -54,6 +70,7 @@ pub(crate) struct Screen {
     pub base: Base,
     pub prompt: Option<PromptKind>,
     pub keys: Keys,
+    pub agent_list: AgentList,
     /// Whether a Modal picker is open: it also hides the Composer.
     pub modal_picker: bool,
 }
@@ -90,31 +107,56 @@ pub(crate) fn shown_prompt(
         .or(trust_open.then_some(PromptKind::Trust))
 }
 
+/// Whether the Agent List draws a row for `view`: a Subagent still working, or the Viewed Agent
+/// whatever its state. The one rule that drawing, navigation and the Screen agree on.
+pub(crate) fn listed(view: &ChildView, viewed: Option<uuid::Uuid>) -> bool {
+    view.outcome().is_none() || viewed == Some(view.session().id())
+}
+
+/// Selector: whether the Agent List shows, that is, has a row for a Subagent.
+fn shows_list(agent: &AgentState, viewed: Option<uuid::Uuid>) -> bool {
+    children_in_launch_order(agent)
+        .into_iter()
+        .any(|view| listed(view, viewed))
+}
+
 /// Selector: the Screen for the published Session (`None` before the first publish), the child
-/// the inspector views, whether the permissions panel is open, the shown prompt and whether a
-/// Modal picker is open. An inspector whose child the Session no longer lists is the root.
+/// the inspector views, whether the permissions panel is open, the shown prompt, whether a
+/// Modal picker is open, whether the Agent List shows and whether it asked for the keys. An
+/// inspector whose child the Session no longer lists is the root. The permissions panel is drawn
+/// without the list.
 pub(crate) fn screen(
     session: Option<&Session>,
     inspecting: Option<uuid::Uuid>,
     permissions_open: bool,
     prompt: Option<PromptKind>,
     modal_picker: bool,
+    (list_shown, list_asked): (bool, bool),
 ) -> Screen {
     let base = match inspecting {
         Some(child) if lists_child(session, child) => Base::Inspector(child),
         _ if permissions_open => Base::Permissions,
         _ => Base::Root,
     };
+    let agent_list = match (list_shown && base != Base::Permissions, list_asked) {
+        (false, _) => AgentList::Hidden,
+        (true, false) => AgentList::Shown,
+        (true, true) => AgentList::Focused,
+    };
     let keys = match (prompt, base) {
         (Some(kind), _) => Keys::Prompt(kind),
         (None, _) if modal_picker => Keys::Picker,
         (None, Base::Permissions) => Keys::Permissions,
+        (None, Base::Root | Base::Inspector(_)) if agent_list == AgentList::Focused => {
+            Keys::AgentList
+        }
         (None, Base::Root | Base::Inspector(_)) => Keys::Composer,
     };
     Screen {
         base,
         prompt,
         keys,
+        agent_list,
         modal_picker,
     }
 }
@@ -122,12 +164,14 @@ pub(crate) fn screen(
 /// Selector: the Screen the Agent Store's pinned Session and the UI Store's facts make.
 pub(crate) fn current(agent: &AgentStore, ui: &UiState) -> Screen {
     let prompt = shown_prompt(waiting_kind(agent.state()), config_open(ui), trust_open(ui));
+    let viewed = inspected(ui);
     screen(
         agent.root(),
-        inspected(ui),
+        viewed,
         permissions_open(ui),
         prompt,
         modal_picker_open(ui),
+        (shows_list(agent.state(), viewed), list_focus(ui)),
     )
 }
 
@@ -138,6 +182,9 @@ fn lists_child(session: Option<&Session>, child: uuid::Uuid) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Agent List neither shows nor asks for the keys.
+    const NO_LIST: (bool, bool) = (false, false);
 
     #[test]
     fn the_shown_prompt_is_what_waits_then_config() {
@@ -184,7 +231,7 @@ mod tests {
 
     #[test]
     fn nothing_open_is_the_root_with_the_composer_keys() {
-        let screen = screen(None, None, false, None, false);
+        let screen = screen(None, None, false, None, false, NO_LIST);
         assert_eq!(screen.base, Base::Root);
         assert_eq!(screen.prompt, None);
         assert_eq!(screen.keys, Keys::Composer);
@@ -194,15 +241,18 @@ mod tests {
     fn a_prompt_has_the_keys_over_any_base() {
         let approval = Some(PromptKind::Approval);
         assert_eq!(
-            screen(None, None, false, approval, false).keys,
+            screen(None, None, false, approval, false, NO_LIST).keys,
             Keys::Prompt(PromptKind::Approval)
         );
-        assert_eq!(screen(None, None, false, None, false).keys, Keys::Composer);
+        assert_eq!(
+            screen(None, None, false, None, false, NO_LIST).keys,
+            Keys::Composer
+        );
     }
 
     #[test]
     fn a_question_over_an_open_permissions_panel_is_one_screen() {
-        let screen = screen(None, None, true, Some(PromptKind::Question), false);
+        let screen = screen(None, None, true, Some(PromptKind::Question), false, NO_LIST);
         assert_eq!(screen.base, Base::Permissions);
         assert_eq!(screen.prompt, Some(PromptKind::Question));
         assert_eq!(screen.keys, Keys::Prompt(PromptKind::Question));
@@ -210,20 +260,27 @@ mod tests {
 
     #[test]
     fn a_modal_picker_has_the_keys_unless_a_prompt_does() {
-        let picker = screen(None, None, false, None, true);
+        let picker = screen(None, None, false, None, true, NO_LIST);
         assert_eq!(picker.base, Base::Root);
         assert_eq!(picker.keys, Keys::Picker);
 
         let prompt = Some(PromptKind::Approval);
         assert_eq!(
-            screen(None, None, false, prompt, true).keys,
+            screen(None, None, false, prompt, true, NO_LIST).keys,
             Keys::Prompt(PromptKind::Approval)
         );
     }
 
     #[test]
     fn an_inspector_whose_child_is_not_listed_is_the_root() {
-        let screen = screen(None, Some(uuid::Uuid::new_v4()), false, None, false);
+        let screen = screen(
+            None,
+            Some(uuid::Uuid::new_v4()),
+            false,
+            None,
+            false,
+            NO_LIST,
+        );
         assert_eq!(screen.base, Base::Root);
         assert_eq!(screen.keys, Keys::Composer);
     }
@@ -234,7 +291,8 @@ mod tests {
         let listed = crate::ui::store::test_support::child_with_outcome(&session, "general", None);
         let child = listed.id();
         session.live_mut().put_child(listed);
-        let screen = |prompt, modal| screen(Some(&session), Some(child), false, prompt, modal);
+        let screen =
+            |prompt, modal| screen(Some(&session), Some(child), false, prompt, modal, NO_LIST);
 
         let viewing = screen(None, false);
         assert_eq!(viewing.base, Base::Inspector(child));
@@ -245,22 +303,81 @@ mod tests {
             Keys::Prompt(PromptKind::Approval)
         );
         assert_eq!(screen(None, true).keys, Keys::Picker);
-        assert_eq!(super::screen(None, None, false, None, false).viewed(), None);
-        assert_eq!(super::screen(None, None, true, None, false).viewed(), None);
+        assert_eq!(
+            super::screen(None, None, false, None, false, NO_LIST).viewed(),
+            None
+        );
+        assert_eq!(
+            super::screen(None, None, true, None, false, NO_LIST).viewed(),
+            None
+        );
     }
 
     #[test]
     fn a_prompt_over_the_root_fills_a_squeezed_frame() {
         for kind in [PromptKind::Approval, PromptKind::Question] {
             let prompt = Some(kind);
-            let root = screen(None, None, false, prompt, false);
+            let root = screen(None, None, false, prompt, false, NO_LIST);
             assert!(root.prompt_fills_frame(3, 4, 8));
             assert!(!root.prompt_fills_frame(4, 4, 8));
             assert!(
-                !screen(None, None, true, prompt, false).prompt_fills_frame(0, 4, 8),
+                !screen(None, None, true, prompt, false, NO_LIST).prompt_fills_frame(0, 4, 8),
                 "keeps its bottom band"
             );
         }
-        assert!(!screen(None, None, false, None, false).prompt_fills_frame(0, 4, 0));
+        assert!(!screen(None, None, false, None, false, NO_LIST).prompt_fills_frame(0, 4, 0));
+    }
+
+    #[test]
+    fn the_agent_list_has_the_keys_only_while_it_shows() {
+        let list = |shown, asked| screen(None, None, false, None, false, (shown, asked));
+
+        let focused = list(true, true);
+        assert_eq!(focused.keys, Keys::AgentList);
+        assert_eq!(focused.agent_list, AgentList::Focused);
+        // Showing without asking leaves the keys with the Composer.
+        assert_eq!(list(true, false).keys, Keys::Composer);
+        assert_eq!(list(true, false).agent_list, AgentList::Shown);
+        // Asking for the keys of a list that is hidden gets none.
+        let hidden = list(false, true);
+        assert_eq!(hidden.keys, Keys::Composer);
+        assert_eq!(hidden.agent_list, AgentList::Hidden);
+    }
+
+    #[test]
+    fn a_prompt_or_a_modal_outranks_the_agent_list_and_the_permissions_panel_hides_it() {
+        let asked = (true, true);
+        let approval = Some(PromptKind::Approval);
+        assert_eq!(
+            screen(None, None, false, approval, false, asked).keys,
+            Keys::Prompt(PromptKind::Approval)
+        );
+        assert_eq!(
+            screen(None, None, false, None, true, asked).keys,
+            Keys::Picker
+        );
+        let panel = screen(None, None, true, None, false, asked);
+        assert_eq!(panel.agent_list, AgentList::Hidden);
+        assert_eq!(panel.keys, Keys::Permissions);
+    }
+
+    #[test]
+    fn a_viewed_subagent_keeps_the_list_keys_it_asked_for() {
+        let mut session = Session::new();
+        let listed = crate::ui::store::test_support::child_with_outcome(&session, "general", None);
+        let child = listed.id();
+        session.live_mut().put_child(listed);
+
+        let screen = screen(
+            Some(&session),
+            Some(child),
+            false,
+            None,
+            false,
+            (true, true),
+        );
+
+        assert_eq!(screen.base, Base::Inspector(child));
+        assert_eq!(screen.keys, Keys::AgentList);
     }
 }

@@ -101,6 +101,8 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     let child_cancel = crate::ui::store::test_support::cancel_of(&child);
     let child_id = harness.child(root_id, child);
 
+    // The first Down gives the list the keys at main; the second views the child.
+    harness.key(Key::Down);
     harness.key(Key::Down);
     let inspecting = harness.frame();
     assert!(inspecting.contains("Child only"));

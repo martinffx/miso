@@ -458,23 +458,34 @@ and `○` the others. Each row has the agent name, its latest activity, then its
 elapsed time and output tokens on the right. On a narrow terminal the activity is cut first.
 The list takes at most a third of the height; the rest collapse into "+N more".
 A prompt on a short terminal takes the rows first. Press
-Down in an empty Composer (with no history recalled) to view the first child, or
-open `/agents` to choose any child, including finished ones.
+Down in an empty Composer (with no history left to recall) to give the list the
+keys: a `❯` cursor marks the agent you are viewing and the Mode Line reads
+`↑/↓ to select`. The list is hidden without children, so Down does nothing then.
+You can also open `/agents` to choose any child, including finished ones.
 
 | Keys | Action |
 | --- | --- |
-| Up/Down | Step between rows while viewing |
-| Up from the first child, Esc | Back to the root |
-| PageUp/PageDown, Home/End | Scroll the child's transcript; End follows new output again |
+| Down (empty Composer) | Give the list the keys, with the cursor on the viewed agent |
+| Up/Down (in the list) | View the previous / next agent; Up from the first child views main |
+| Enter, or any typing (in the list) | Move to the viewed agent's Composer; a typed character stays in it |
+| Esc (in the list) | Back to the root |
+| Up (in the root's Composer) | Recall history, as without children |
+| Esc (viewing a child) | Back to the root |
+| PageUp/PageDown | Scroll the child's transcript; reaching the bottom follows new output again |
 | Enter (in `/agents`) | View the selected child |
 | Ctrl+C (while viewing) | Stop that child |
 
-While you view a child its transcript fills the screen above the Status Bar, the
-rows and the Mode Line, with the child's own working line below it. The view opens
-at the latest output and follows it until you scroll up; scrolling back to the
-bottom follows again. There is no Composer, and the active Session does not
-change. Root output continues while you view and appears once on return. Approval
-requests name their owner and queue.
+A prompt takes the keys from the list while it is shown, and the list has them back
+once it is answered. When the list hides, because the last running child finished,
+the keys return to the Composer.
+
+While you view a child its transcript fills the screen above the Composer, the
+Status Bar, the Mode Line and the rows, with the child's own working line above the
+Composer. The view opens at the latest output and follows it until you scroll up;
+scrolling back to the bottom follows again. The Composer is the child's own, with the
+placeholder `Message @name…`; the active Session does not change. Root output
+continues while you view and appears once on return. Approval requests name their
+owner and queue.
 
 A child that finishes while you are not viewing it leaves the rows. A child you
 are viewing keeps its row until you leave. Each finished assignment adds one line to
