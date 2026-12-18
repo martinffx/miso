@@ -2,7 +2,7 @@
 //!
 //! The scenario comes from `FAKE_MODE` in the environment the child is started with, and the
 //! records land in the directory named by `FAKE_DIR`: `argv`, `env`, `cwd`, `first` (the first
-//! stdin line), `stdin` (the lines after it), `pid` and `grandchild`. Only shell built-ins are
+//! stdin line), `stdin` (the lines after it), `pid`, `grandchild` and, when a SIGTERM was trapped, `termed`. Only shell built-ins are
 //! used before the PATH is looked at, so the PATH given to it must also hold `/usr/bin:/bin`.
 // Each test file uses a subset of this helper.
 #![allow(dead_code)]
@@ -45,6 +45,18 @@ case "$FAKE_MODE" in
   flood)
     reply "$PLAN" 2.1.350
     yes '{"type":"note"}' | head -n 200000 ;;
+  term_saves)
+    sleep 60 &
+    echo $! > "$FAKE_DIR/grandchild"
+    trap 'echo term > "$FAKE_DIR/termed"; exit 0' TERM
+    reply "$PLAN" 2.1.350
+    while :; do sleep 0.05; done ;;
+  term_ignored)
+    sleep 60 &
+    echo $! > "$FAKE_DIR/grandchild"
+    trap '' TERM
+    reply "$PLAN" 2.1.350
+    while :; do sleep 0.05; done ;;
   grandchild)
     sleep 60 &
     echo $! > "$FAKE_DIR/grandchild"
@@ -109,6 +121,7 @@ impl Fake {
             tools: Vec::new(),
             system_prompt: SystemPrompt::Append("SYSTEM-PROMPT-TEXT".into()),
             handshake_timeout: Duration::from_secs(30),
+            stop_grace: Duration::from_secs(3),
         };
         Self { records, options }
     }

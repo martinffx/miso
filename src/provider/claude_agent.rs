@@ -29,6 +29,9 @@ pub mod history;
 const MCP_SERVER: &str = "miso";
 /// Well under the 30 s an Auto Approval review has in all; a start takes under a second.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// What `claude` gets, after a SIGTERM, to save a login it has just refreshed (it needs under
+/// 2 s) before it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(3);
 /// Claude Code cuts a longer tool description.
 const MAX_DESCRIPTION_CHARS: usize = 4096;
 /// How long a process may wait idle, once parked, before it is closed.
@@ -114,6 +117,7 @@ impl ClaudeAgentProvider {
                 SystemPrompt::Replace(prompt)
             },
             handshake_timeout: HANDSHAKE_TIMEOUT,
+            stop_grace: STOP_GRACE,
         }
     }
 }

@@ -322,6 +322,63 @@ async fn dropping_kills_the_child_and_its_grandchild() {
     panic!("still running after drop");
 }
 
+/// Waits (without a clock to wait on) until every pid is gone.
+async fn gone_within(pids: &[&str], limit: Duration) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < limit {
+        if pids.iter().all(|pid| !alive(pid)) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn dropping_gives_claude_a_sigterm_to_save_its_login_and_then_clears_its_group() {
+    let mut fake = Fake::new("term_saves");
+    // Far longer than the test waits: a SIGKILL after the grace cannot be what stops it.
+    fake.options.stop_grace = Duration::from_secs(60);
+    let process = fake.start().await.expect("start");
+    let (child, grandchild) = (fake.record("pid"), fake.record("grandchild"));
+    let (child, grandchild) = (child.trim(), grandchild.trim());
+    assert!(alive(child) && alive(grandchild));
+    drop(process);
+    assert!(gone_within(&[child, grandchild], Duration::from_secs(10)).await);
+    assert_eq!(fake.record("termed").trim(), "term");
+}
+
+#[tokio::test]
+async fn a_claude_that_ignores_sigterm_is_killed_with_its_group_after_the_grace() {
+    let mut fake = Fake::new("term_ignored");
+    fake.options.stop_grace = Duration::from_millis(600);
+    let process = fake.start().await.expect("start");
+    let (child, grandchild) = (fake.record("pid"), fake.record("grandchild"));
+    let (child, grandchild) = (child.trim(), grandchild.trim());
+    let dropped = std::time::Instant::now();
+    drop(process);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(alive(child), "killed before the grace was over");
+    assert!(gone_within(&[child, grandchild], Duration::from_secs(10)).await);
+    assert!(dropped.elapsed() >= Duration::from_millis(600));
+}
+
+#[tokio::test]
+async fn dropping_never_waits_for_the_grace() {
+    let mut fake = Fake::new("term_ignored");
+    fake.options.stop_grace = Duration::from_secs(2);
+    let process = fake.start().await.expect("start");
+    let child = fake.record("pid");
+    let start = std::time::Instant::now();
+    drop(process);
+    assert!(
+        start.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(gone_within(&[child.trim()], Duration::from_secs(10)).await);
+}
+
 #[tokio::test]
 async fn a_missing_directory_is_a_spawn_error_not_a_missing_executable() {
     let mut fake = Fake::new("ok");
