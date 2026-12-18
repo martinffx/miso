@@ -8,8 +8,11 @@ use agent_client_protocol::v1::schema::{SessionNotification, SessionUpdate, Stop
 use chrono::Utc;
 use uuid::Uuid;
 
+use super::approvals::{await_response, gate, shell_approval};
 use super::follow::{started, subagent};
-use super::harness::{Conn, Editor, Script, Seen, Stored, chunk_text, take_up, with_subagents};
+use super::harness::{
+    Conn, Editor, Script, Seen, Stored, chunk_text, take_up, with_subagents, with_toggles,
+};
 use super::open::{Open, start_reply};
 use crate::agent::protocol::Reply;
 use crate::agent::types::event::{SessionDraft, SessionEvent};
@@ -279,4 +282,72 @@ async fn a_lag_leaves_what_each_subagent_sent_sent_once() {
             .await
             .is_none()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subagent_that_lags_is_rebuilt_and_its_approval_is_asked_on_it() {
+    let mut open = Open::with_capabilities(with_subagents()).await;
+    let session = subagent(open.script.session());
+    let mut child = Script::new(&session);
+    open.conn.update(started(&session));
+    open.conn.update_of(session.id(), child.created());
+    let said = child.commit(None, |draft| {
+        start_reply(draft);
+        stream(draft, "abc");
+    });
+    for update in said {
+        open.conn.update_of(session.id(), update);
+    }
+    assert_eq!(texts(&mut open.editor, 1).await, ["abc"]);
+    // The Subagent says more, and starts to wait on the user, while its feed lags.
+    let _missed = child.commit(None, |draft| {
+        stream(draft, "def");
+        gate(draft, "child", shell_approval("cargo build", &[], None));
+        await_response(draft);
+    });
+
+    open.conn.update_of(session.id(), Update::Lagged);
+    let listed = ChildSnapshot {
+        session_id: session.id(),
+        seq: child.seq(),
+        session: child.session().clone(),
+        live: Vec::new(),
+    };
+    open.conn.serve_attach(Snapshot {
+        children: vec![listed],
+        ..snapshot(&open.script)
+    });
+
+    let (updates, asked) = open.editor.asked().await;
+    assert_eq!(
+        asked.request.session_id.to_string(),
+        session.id().to_string()
+    );
+    let said: Vec<_> = updates
+        .iter()
+        .filter_map(|u| chunk_text(&u.update))
+        .collect();
+    assert_eq!(said, ["def"]);
+    assert!(
+        !updates
+            .iter()
+            .any(|update| matches!(update.update, SessionUpdate::SubagentUpdate(_))),
+        "the Subagent is not announced again: {updates:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_of_an_option_in_flight_when_the_daemon_is_lost_is_answered_with_an_error() {
+    let mut open = Open::with_capabilities(with_toggles()).await;
+    let changed = open.editor.set_option(&open.id, "yolo", true);
+    let (_request, _action) = open.conn.next_request();
+    open._daemon.store(vec![Stored {
+        session: open.script.session().clone(),
+        children: Vec::new(),
+    }]);
+
+    open.conn.hang_up();
+
+    let error = changed.answer().await.unwrap_err();
+    assert!(error.message.contains("lost"), "{error:?}");
 }

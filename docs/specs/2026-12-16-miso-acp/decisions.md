@@ -159,3 +159,15 @@ Matching a user item to its prompt needs the turn and item a log line writes, an
 - **Answer:** For T16-T21, a task that owns `src/acp/thread.rs`, `src/acp/tests.rs`, `src/acp/convert.rs` or `src/acp/sent.rs` also owns their submodules (`src/acp/thread/`, `src/acp/tests/`, `src/acp/convert/`, `src/acp/sent/`) and the units PR 1 split out of the thread: `src/acp/threads.rs`, `src/acp/replicas.rs` and `src/acp/requests.rs`. T16 lists main's `claude-agent` provider like any other signed-in provider.
 - **Why:** PR 1 split those files to stay under the size limit (design.md unit table: threads, replicas, requests). The plan's behaviour and scope are unchanged; only the paths moved. `feat/acp` was rebased onto main, which added the `claude-agent` provider kind.
 - **Source:** spec-loop Start, PR 2
+
+## T19 batch review: "reconnect once" means one attempt per lost connection
+
+- **Answer:** Each lost connection gets exactly one reconnect attempt to the same id; if that attempt fails the thread ends and later calls fail. A later drop after a successful reconnect gets its own single attempt.
+- **Why:** design.md "Failures" forbids retry loops, not recovery from a second, unrelated Daemon restart. Ending the thread on the second restart of a long session would be worse for the user and adds a counter for no gain.
+- **Source:** Batch 4 review, minor 2
+
+## T16 and T19 batch review: known limits left as they are
+
+- **Answer:** No change for: (a) a prompt whose text the Agent rewrote (a Skill or File Reference) is not matched after a gap, so it ends at Stop and its item shows as another Client's; (b) a Cancel or Delegated Result fall-back during a gap ends the prompt as ended early, not cancelled; (c) a refused or failed `/config` read is not repeated for the thread's life, leaving only the active provider's models; (d) a change answered before its update carries the old value, corrected by the `ConfigOptionUpdate` that follows.
+- **Why:** each needs a rare coincidence, none hangs or loses work, and (d) heals itself. Fixing any of them adds state the reviewer judged not worth it.
+- **Source:** Batch 4 review, minors 3, 5, 6

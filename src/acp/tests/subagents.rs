@@ -17,7 +17,7 @@ use crate::acp::threads::Threads;
 use crate::agent::protocol::{Action, Decision};
 use crate::agent::types::event::{LiveDelta, SessionDraft};
 use crate::agent::types::{Approver, ItemId, RunOutcome, Session};
-use crate::protocol::{ChildSnapshot, Update};
+use crate::protocol::{ChildSnapshot, Snapshot, Update};
 
 /// A Subagent of the Open's root, and what its feed writes.
 struct Child {
@@ -529,7 +529,7 @@ async fn a_subagents_call_the_loop_is_about_to_review_is_not_asked() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_subagent_whose_feed_does_not_fold_is_left_as_it_was_and_the_thread_goes_on() {
+async fn a_subagent_whose_feed_does_not_fold_attaches_again_and_the_thread_goes_on() {
     let mut open = Open::with_capabilities(with_subagents()).await;
     let mut child = Child::of(open.script.session());
     let parent = open.id.to_string();
@@ -545,6 +545,17 @@ async fn a_subagent_whose_feed_does_not_fold_is_left_as_it_was_and_the_thread_go
             },
         },
     );
+    open.conn.serve_attach(Snapshot {
+        seq: open.script.seq(),
+        session: open.script.session().clone(),
+        live: Vec::new(),
+        children: vec![ChildSnapshot {
+            session_id: child.id,
+            seq: child.script.seq(),
+            session: child.script.session().clone(),
+            live: Vec::new(),
+        }],
+    });
     child.end(&mut open.conn, done());
     open.tell("marker");
 

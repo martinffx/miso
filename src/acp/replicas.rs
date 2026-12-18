@@ -49,8 +49,6 @@ struct Child {
     /// As the root announced it, or its Snapshot listed it.
     delegation: DelegationMetadata,
     replica: Replica,
-    /// False once an update of its feed did not fold: it stays as it was, and the thread goes on.
-    following: bool,
     /// How it ended, once the root has said so or its Snapshot showed.
     outcome: Option<RunOutcome>,
 }
@@ -123,7 +121,6 @@ impl Replicas {
                     outcome: delegation.outcome().cloned(),
                     delegation,
                     replica: Replica::new(seq, session),
-                    following: true,
                 }),
                 None => {
                     tracing::warn!(%session_id, "a snapshot listed a child that is not a subagent")
@@ -186,25 +183,25 @@ impl Replicas {
         })
     }
 
-    /// The Sessions whose calls may wait on the user: the root, and the Subagents that run and are
-    /// followed. A Subagent that ended has nothing left to decide, and one that is not followed
-    /// shows a state that may be old.
+    /// The Sessions whose calls may wait on the user: the root, and the Subagents that run. A
+    /// Subagent that ended has nothing left to decide.
     pub(super) fn waiting(&self) -> Waiting<'_> {
         let children = self
             .children
             .iter()
-            .filter(|child| child.following && self.unfinished.contains(&child.id))
+            .filter(|child| self.unfinished.contains(&child.id))
             .map(|child| child.replica.session())
             .collect();
         Waiting::new(self.root(), children)
     }
 
     /// Folds an update of the feed of Session `id`, and whether anything the thread shows changed.
-    /// A Subagent's feed that does not fold is no longer followed, and never ends the thread;
-    /// a feed nobody announced is ignored.
+    /// A Subagent's feed that lags or does not fold is a gap like the root's, so the thread
+    /// attaches again and every Subagent is rebuilt from the Snapshot; a feed nobody announced is
+    /// ignored.
     pub(super) fn apply(&mut self, id: Uuid, update: Update) -> Result<bool, Gap> {
         if id != self.root_id {
-            return Ok(self.apply_to_child(id, update));
+            return self.apply_to_child(id, update);
         }
         let update =
             SessionUpdate::try_from(update).map_err(|unfollowable| match unfollowable {
@@ -220,26 +217,19 @@ impl Replicas {
         Ok(changed)
     }
 
-    fn apply_to_child(&mut self, id: Uuid, update: Update) -> bool {
+    fn apply_to_child(&mut self, id: Uuid, update: Update) -> Result<bool, Gap> {
         let Some(child) = self.children.iter_mut().find(|child| child.id == id) else {
-            return false;
+            return Ok(false);
         };
-        // A feed that closes or lags is told by the root's `ChildEnded`, or by its own lag.
-        let Ok(update) = SessionUpdate::try_from(update) else {
-            return false;
+        // A feed that closes is told by the root's `ChildEnded`.
+        let update = match SessionUpdate::try_from(update) {
+            Ok(update) => update,
+            Err(Unfollowable::Closed) => return Ok(false),
+            Err(Unfollowable::Lagged) => return Err(Gap::Lagged),
         };
-        if !child.following {
-            return false;
-        }
         let before = child.replica.session().clone();
-        match child.replica.apply(&update) {
-            Ok(()) => !child.replica.session().same(&before),
-            Err(error) => {
-                tracing::warn!(%error, %id, "a subagent's update did not fold; no longer following it");
-                child.following = false;
-                true
-            }
-        }
+        child.replica.apply(&update)?;
+        Ok(!child.replica.session().same(&before))
     }
 
     /// The root announced or ended a Subagent; whether that changed which are unfinished or
@@ -258,7 +248,6 @@ impl Replicas {
                         id: *session_id,
                         delegation: delegation.clone(),
                         replica: Replica::new(0, Session::default()),
-                        following: true,
                         outcome: None,
                     });
                 }

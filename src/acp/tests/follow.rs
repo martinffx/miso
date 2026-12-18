@@ -101,7 +101,7 @@ fn a_subagent_announced_by_the_root_is_unfinished_until_the_root_ends_it() {
 }
 
 #[test]
-fn a_subagents_feed_that_does_not_fold_cannot_end_the_thread() {
+fn a_subagents_feed_that_does_not_fold_is_a_gap_and_cannot_end_the_thread() {
     let root = Session::default();
     let child = subagent(&root);
     let listed = ChildSnapshot {
@@ -122,7 +122,10 @@ fn a_subagents_feed_that_does_not_fold_cannot_end_the_thread() {
             text: "midway".into(),
         },
     };
-    replicas.apply(child.id(), chunk).unwrap();
+    assert!(matches!(
+        replicas.apply(child.id(), chunk),
+        Err(Gap::Fold(_))
+    ));
 
     assert_eq!(replicas.root().turns().len(), before.turns().len());
     assert!(replicas.subagents_unfinished());
@@ -142,13 +145,16 @@ fn a_feed_nobody_announced_is_ignored() {
 }
 
 #[test]
-fn a_lag_or_close_of_a_subagents_feed_is_not_the_threads() {
+fn a_lag_of_a_subagents_feed_is_a_gap_and_its_close_is_not() {
     let root = Session::default();
     let child = subagent(&root);
     let mut replicas = Replicas::new(snapshot(root.clone(), Vec::new()));
     replicas.apply(root.id(), started(&child)).unwrap();
 
-    replicas.apply(child.id(), Update::Lagged).unwrap();
+    assert!(matches!(
+        replicas.apply(child.id(), Update::Lagged),
+        Err(Gap::Lagged)
+    ));
     replicas.apply(child.id(), Update::Closed).unwrap();
 }
 
