@@ -127,6 +127,99 @@ fn plan_history_insert(
     steps
 }
 
+fn io_error(error: impl std::error::Error) -> io::Error {
+    io::Error::other(error.to_string())
+}
+
+fn draw_history_lines<'a, B: Backend>(
+    terminal: &mut Terminal<B>,
+    width: u16,
+    y_offset: u16,
+    lines_to_draw: u16,
+    cells: &'a [Cell],
+) -> io::Result<&'a [Cell]> {
+    let width = usize::from(width);
+    let draw_len = width.saturating_mul(usize::from(lines_to_draw));
+    let (to_draw, remainder) = cells.split_at(draw_len);
+    if lines_to_draw > 0 {
+        let iter = to_draw.iter().enumerate().map(|(index, cell)| {
+            (
+                (index % width) as u16,
+                y_offset + (index / width) as u16,
+                cell,
+            )
+        });
+        terminal.backend_mut().draw(iter).map_err(io_error)?;
+        terminal.backend_mut().flush().map_err(io_error)?;
+    }
+    Ok(remainder)
+}
+
+/// Inserts `lines` above the Viewport into Native Scrollback, moving `viewport_area` as the
+/// plan says. A full-height Viewport has no row above it: the lines are drawn over its top rows
+/// and the whole screen scrolls up so they leave into scrollback, one screen at a time, then
+/// the Viewport is cleared so this frame redraws all of it.
+fn insert_history_lines<B: Backend>(
+    terminal: &mut Terminal<B>,
+    viewport_area: &mut Rect,
+    screen_height: u16,
+    lines: Vec<Line<'static>>,
+) -> io::Result<()> {
+    let height = u16::try_from(lines.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "history insert exceeds terminal height type",
+        )
+    })?;
+    let width = viewport_area.width;
+    let mut buffer = Buffer::empty(Rect::new(0, 0, width, height));
+    Paragraph::new(Text::from(lines)).render(buffer.area, &mut buffer);
+    let mut remaining = buffer.content.as_slice();
+
+    for step in plan_history_insert(*viewport_area, screen_height, height) {
+        match step {
+            HistoryInsertStep::PushViewportDown {
+                draw_y,
+                draw_height,
+                next_viewport,
+            } => {
+                terminal
+                    .backend_mut()
+                    .scroll_region_down(viewport_area.y..next_viewport.bottom(), draw_height)
+                    .map_err(io_error)?;
+                remaining = draw_history_lines(terminal, width, draw_y, draw_height, remaining)?;
+                *viewport_area = next_viewport;
+                terminal.resize(*viewport_area).map_err(io_error)?;
+            }
+            HistoryInsertStep::ScrollAbove {
+                draw_y,
+                draw_height,
+            } => {
+                terminal
+                    .backend_mut()
+                    .scroll_region_up(0..viewport_area.y, draw_height)
+                    .map_err(io_error)?;
+                remaining = draw_history_lines(terminal, width, draw_y, draw_height, remaining)?;
+            }
+            HistoryInsertStep::FullHeight { draw_height } => {
+                let mut left = draw_height;
+                while left > 0 {
+                    let chunk = left.min(screen_height);
+                    remaining = draw_history_lines(terminal, width, 0, chunk, remaining)?;
+                    terminal
+                        .backend_mut()
+                        .scroll_region_up(0..screen_height, chunk)
+                        .map_err(io_error)?;
+                    left -= chunk;
+                }
+                terminal.clear().map_err(io_error)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub trait MisoTerminal {
     #[cfg(test)]
     fn draw<F>(&mut self, render: F) -> io::Result<()>
@@ -257,29 +350,6 @@ impl RealmTerminal {
         }
         Ok(())
     }
-
-    fn draw_history_lines<'a>(
-        &mut self,
-        y_offset: u16,
-        lines_to_draw: u16,
-        cells: &'a [Cell],
-    ) -> io::Result<&'a [Cell]> {
-        let width = usize::from(self.viewport_area.width);
-        let draw_len = width.saturating_mul(usize::from(lines_to_draw));
-        let (to_draw, remainder) = cells.split_at(draw_len);
-        if lines_to_draw > 0 {
-            let iter = to_draw.iter().enumerate().map(|(index, cell)| {
-                (
-                    (index % width) as u16,
-                    y_offset + (index / width) as u16,
-                    cell,
-                )
-            });
-            self.terminal.backend_mut().draw(iter)?;
-            self.terminal.backend_mut().flush()?;
-        }
-        Ok(remainder)
-    }
 }
 
 impl MisoTerminal for RealmTerminal {
@@ -385,56 +455,15 @@ impl MisoTerminal for RealmTerminal {
         if lines.is_empty() {
             return Ok(());
         }
-        let height = u16::try_from(lines.len()).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "history insert exceeds terminal height type",
-            )
-        })?;
         let screen_height = terminal::size()
             .map(|(_, height)| height)
             .unwrap_or_else(|_| self.viewport_area.bottom());
-        let mut buffer = Buffer::empty(Rect::new(0, 0, self.viewport_area.width, height));
-        Paragraph::new(Text::from(lines)).render(buffer.area, &mut buffer);
-        let mut remaining = buffer.content.as_slice();
-
-        for step in plan_history_insert(self.viewport_area, screen_height, height) {
-            match step {
-                HistoryInsertStep::PushViewportDown {
-                    draw_y,
-                    draw_height,
-                    next_viewport,
-                } => {
-                    self.terminal.backend_mut().scroll_region_down(
-                        self.viewport_area.y..next_viewport.bottom(),
-                        draw_height,
-                    )?;
-                    remaining = self.draw_history_lines(draw_y, draw_height, remaining)?;
-                    self.viewport_area = next_viewport;
-                    self.terminal
-                        .resize(self.viewport_area)
-                        .map_err(|err| io::Error::other(err.to_string()))?;
-                }
-                HistoryInsertStep::ScrollAbove {
-                    draw_y,
-                    draw_height,
-                } => {
-                    self.terminal
-                        .backend_mut()
-                        .scroll_region_up(0..self.viewport_area.y, draw_height)?;
-                    remaining = self.draw_history_lines(draw_y, draw_height, remaining)?;
-                }
-                HistoryInsertStep::FullHeight { draw_height } => {
-                    let _ = draw_height;
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "full-height fixed viewport history insertion cannot preserve the live viewport",
-                    ));
-                }
-            }
-        }
-
-        Ok(())
+        insert_history_lines(
+            &mut self.terminal,
+            &mut self.viewport_area,
+            screen_height,
+            lines,
+        )
     }
 
     fn report_status(&mut self, status: ProgramStatus) -> io::Result<()> {
@@ -672,5 +701,64 @@ mod tests {
             steps,
             vec![HistoryInsertStep::FullHeight { draw_height: 2 }]
         );
+    }
+
+    /// A full-height Viewport on a `TestBackend` that has drawn its live rows.
+    fn full_height_terminal(rows: u16) -> (Terminal<ratatui::backend::TestBackend>, Rect) {
+        let area = Rect::new(0, 0, 20, rows);
+        let mut terminal = Terminal::with_options(
+            ratatui::backend::TestBackend::new(20, rows),
+            TerminalOptions {
+                viewport: Viewport::Fixed(area),
+            },
+        )
+        .unwrap();
+        draw_live(&mut terminal, rows);
+        (terminal, area)
+    }
+
+    fn draw_live(terminal: &mut Terminal<ratatui::backend::TestBackend>, rows: u16) {
+        terminal
+            .draw(|frame| {
+                let live: Vec<Line> = (0..rows).map(|n| Line::from(format!("live {n}"))).collect();
+                frame.render_widget(Paragraph::new(Text::from(live)), frame.area());
+            })
+            .unwrap();
+    }
+
+    fn history(count: usize) -> Vec<Line<'static>> {
+        (0..count).map(|n| Line::from(format!("h{n}"))).collect()
+    }
+
+    fn assert_full_height_insert(rows: u16, count: usize) {
+        let (mut terminal, mut area) = full_height_terminal(rows);
+
+        insert_history_lines(&mut terminal, &mut area, rows, history(count)).unwrap();
+
+        let expected: Vec<String> = (0..count)
+            .map(|n| format!("{:<20}", format!("h{n}")))
+            .collect();
+        terminal
+            .backend()
+            .assert_scrollback_lines(expected.iter().map(String::as_str));
+        // The same frame repaints the whole Viewport, which the insert scrolled away.
+        draw_live(&mut terminal, rows);
+        let live: Vec<String> = (0..rows)
+            .map(|n| format!("{:<20}", format!("live {n}")))
+            .collect();
+        terminal
+            .backend()
+            .assert_buffer_lines(live.iter().map(String::as_str));
+    }
+
+    #[test]
+    fn a_full_height_viewport_sends_fewer_lines_than_the_screen_to_scrollback() {
+        assert_full_height_insert(6, 3);
+    }
+
+    #[test]
+    fn a_full_height_viewport_sends_more_lines_than_the_screen_to_scrollback_in_order() {
+        assert_full_height_insert(6, 14);
+        assert_full_height_insert(6, 6);
     }
 }
