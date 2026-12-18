@@ -86,8 +86,14 @@ impl SaveQueue {
     fn spawn(&mut self, SaveRequest { setting, path }: SaveRequest) {
         let key = setting.key();
         let owner = self.config.as_ref().map(ConfigFollow::owner);
+        let model_names = self
+            .config
+            .as_ref()
+            .map(ConfigFollow::model_names)
+            .unwrap_or_default();
         self.running.spawn_blocking(move || {
-            let write = || config::save(&path, &setting).map_err(|error| error.to_string());
+            let write =
+                || config::save(&path, &setting, &model_names).map_err(|error| error.to_string());
             match owner {
                 // Saved and published under the owner's lock: another root saving the same file
                 // waits, and its result cannot be published before this one.

@@ -5,7 +5,7 @@ fn load_from_missing_file_returns_defaults() {
     let tempdir = tempfile::tempdir().unwrap();
     let path = tempdir.path().join("miso.toml");
 
-    let config = Config::load_from(&path).unwrap();
+    let config = Config::load_from(&path, &ModelNames::default()).unwrap();
 
     assert_eq!(
         config.model,
@@ -31,7 +31,7 @@ file_reference_git_timeout_ms = 1500
     )
     .unwrap();
 
-    let config = Config::load_from(tmpfile.path()).unwrap();
+    let config = Config::load_from(tmpfile.path(), &ModelNames::default()).unwrap();
     assert_eq!(
         config.model,
         ModelId::from_legacy(profile("openrouter"), "moonshotai/kimi-k2.6")
@@ -58,7 +58,7 @@ fn load_from_parses_tool_limit_overrides() {
     )
     .unwrap();
 
-    let config = Config::load_from(tmpfile.path()).unwrap();
+    let config = Config::load_from(tmpfile.path(), &ModelNames::default()).unwrap();
 
     assert_eq!(config.tools.limits.arguments_bytes.get(), 1024);
     assert_eq!(config.tools.limits.calls_per_turn.get(), 8);
@@ -119,7 +119,7 @@ fn load_from_invalid_toml_returns_error() {
     let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
     write!(tmpfile, "not valid toml [[[[").unwrap();
 
-    let result = Config::load_from(tmpfile.path());
+    let result = Config::load_from(tmpfile.path(), &ModelNames::default());
     assert!(result.is_err());
     assert!(matches!(result.unwrap_err(), ConfigError::ParseError(_, _)));
 }
@@ -169,7 +169,7 @@ fn load_from_missing_file_creates_default_config() {
     let tempdir = tempfile::tempdir().unwrap();
     let path = tempdir.path().join("miso.toml");
 
-    let config = Config::load_from(&path).unwrap();
+    let config = Config::load_from(&path, &ModelNames::default()).unwrap();
 
     assert!(path.exists());
     let contents = std::fs::read_to_string(&path).unwrap();
@@ -438,7 +438,7 @@ fn auto_approval_without_decision_model_loads_and_is_kept_in_saved_defaults() {
     let path = tempdir.path().join("miso.toml");
     std::fs::write(&path, "auto_approval = true\n").unwrap();
 
-    let loaded = Config::load_with_state_from(&path).unwrap();
+    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
 
     assert!(loaded.saved.auto_approval);
     assert_eq!(loaded.saved.decision_model, None);
@@ -506,11 +506,15 @@ fn load_keybinds(toml: &str, env: &[(&str, &str)]) -> Result<Config, ConfigError
     let tempdir = tempfile::tempdir().unwrap();
     let path = tempdir.path().join("miso.toml");
     std::fs::write(&path, toml).unwrap();
-    Config::load_from_env(&path, |key| {
-        env.iter()
-            .find(|(name, _)| *name == key)
-            .map(|(_, value)| (*value).to_string())
-    })
+    Config::load_from_env(
+        &path,
+        |key| {
+            env.iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| (*value).to_string())
+        },
+        &ModelNames::default(),
+    )
 }
 
 #[test]

@@ -23,7 +23,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use super::host::{Host, HostInputs};
 use super::server::Server;
 use super::sessions::SessionRegistry;
-use crate::config::{Config, ConfigState};
+use crate::config::{Config, ConfigState, ModelNames};
 use crate::fs_private::{
     create_private_directory, flock_exclusive, reject_symlink, repair_private_directory,
     repair_private_file, runtime_dir,
@@ -57,6 +57,8 @@ pub struct DaemonInputs {
     pub auth_path: PathBuf,
     pub config_path: PathBuf,
     pub config_state: ConfigState,
+    /// The models.dev model names read at startup, passed to config saves.
+    pub model_names: ModelNames,
     /// The Model Catalog the caller refreshes; the Daemon never fetches it itself.
     pub models: ModelCatalog,
 }
@@ -109,6 +111,7 @@ pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Re
         auth_path,
         config_path,
         config_state,
+        model_names,
         models,
     } = inputs;
     let store_root = config_path
@@ -122,6 +125,7 @@ pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Re
         providers: ProviderPool::from_config(auth_path.clone(), &config),
         auth_path,
         config_state,
+        model_names,
         models,
     });
     let user = UserPaths {

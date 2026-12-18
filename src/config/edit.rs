@@ -1,6 +1,6 @@
 //! Saving one setting to `miso.toml` without disturbing its comments or layout.
 
-use super::{ConfigError, SavedDefaults, Setting, default_config_toml};
+use super::{ConfigError, ModelNames, SavedDefaults, Setting, default_config_toml};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -9,7 +9,11 @@ use toml_edit::{Decor, DocumentMut, Item, Table, value};
 /// Re-reads the file at `path`, applies `setting`, replaces the file atomically and returns the
 /// Saved Defaults read back from the new text. A symlink is resolved first so the link survives,
 /// even a dangling one; a missing file starts from the default template.
-pub fn save(path: &Path, setting: &Setting) -> Result<SavedDefaults, ConfigError> {
+pub fn save(
+    path: &Path,
+    setting: &Setting,
+    model_names: &ModelNames,
+) -> Result<SavedDefaults, ConfigError> {
     let read_err = |e| ConfigError::ReadError(path.to_path_buf(), e);
     let write_err = |e| ConfigError::WriteError(path.to_path_buf(), e);
     let target = resolve_target(path).map_err(read_err)?;
@@ -35,7 +39,7 @@ pub fn save(path: &Path, setting: &Setting) -> Result<SavedDefaults, ConfigError
     let table = updated
         .parse::<toml::Table>()
         .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e.into()))?;
-    let saved = SavedDefaults::from_file(&table, &crate::model_catalog::fetch::read_model_names());
+    let saved = SavedDefaults::from_file(&table, model_names);
     let dir = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

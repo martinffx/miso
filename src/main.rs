@@ -93,10 +93,11 @@ fn resolve_startup_config(
 fn load_startup_config(
     command: &miso::cli::Command,
     config_path: &std::path::Path,
+    model_names: &miso::config::ModelNames,
 ) -> Result<StartupConfig, miso::config::ConfigError> {
     let mut startup = resolve_startup_config(
         command,
-        miso::config::Config::load_with_state_from(config_path),
+        miso::config::Config::load_with_state_from(config_path, model_names),
     )?;
     startup.load = match startup.load {
         ConfigLoad::Loaded(loaded) => match loaded.config.load_prompt_mode_registry(config_path) {
@@ -182,7 +183,8 @@ fn run() -> std::io::Result<()> {
         }
     };
     let config_path = miso::config::config_path();
-    let startup_config = match load_startup_config(&command, &config_path) {
+    let model_names = miso::model_catalog::fetch::read_model_names();
+    let startup_config = match load_startup_config(&command, &config_path, &model_names) {
         Ok(startup_config) => startup_config,
         Err(err) => {
             init_tracing(&miso::config::Config::default(), &command);
@@ -307,6 +309,7 @@ fn run() -> std::io::Result<()> {
         auth_path,
         config_path,
         config_state,
+        model_names,
     )
 }
 
@@ -368,6 +371,7 @@ fn run_acp(
 }
 
 /// Runs `miso daemon`: the Agent daemon in the foreground, until it idles out or is signalled.
+#[allow(clippy::too_many_arguments)]
 fn run_daemon(
     lock: miso::daemon::InstanceLock,
     config: miso::config::Config,
@@ -375,6 +379,7 @@ fn run_daemon(
     auth_path: std::path::PathBuf,
     config_path: std::path::PathBuf,
     config_state: miso::config::ConfigState,
+    model_names: miso::config::ModelNames,
 ) -> std::io::Result<()> {
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
@@ -392,6 +397,7 @@ fn run_daemon(
                     auth_path,
                     config_path,
                     config_state,
+                    model_names,
                     models,
                 },
             )
@@ -552,8 +558,12 @@ mod tests {
         let config_path = tempdir.path().join("miso.toml");
         std::fs::write(&config_path, "mode = \"review\"\n").unwrap();
 
-        let err = load_startup_config(&miso::cli::Command::Run { yolo: false }, &config_path)
-            .unwrap_err();
+        let err = load_startup_config(
+            &miso::cli::Command::Run { yolo: false },
+            &config_path,
+            &miso::config::ModelNames::default(),
+        )
+        .unwrap_err();
 
         assert_eq!(
             err.to_string(),
@@ -567,7 +577,12 @@ mod tests {
         let config_path = tempdir.path().join("miso.toml");
         std::fs::write(&config_path, "mode = \"review\"\n").unwrap();
 
-        let startup = load_startup_config(&miso::cli::Command::AuthOpenAi, &config_path).unwrap();
+        let startup = load_startup_config(
+            &miso::cli::Command::AuthOpenAi,
+            &config_path,
+            &miso::config::ModelNames::default(),
+        )
+        .unwrap();
 
         assert_eq!(startup.config().mode, "review");
         assert!(

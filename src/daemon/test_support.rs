@@ -359,6 +359,7 @@ impl Fixture {
             providers: ProviderPool::seeded("openai", provider, auth_path.clone()),
             auth_path,
             config_state,
+            model_names: crate::config::ModelNames::default(),
             models: ModelCatalog::empty(),
         })
         .keeping(&tmp);

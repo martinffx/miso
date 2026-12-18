@@ -1,6 +1,6 @@
 //! The config owner: the one config state every root follows, and the lock that orders saves.
 
-use crate::config::{ConfigState, LoadedConfig, SavedDefaults, SettingKey};
+use crate::config::{ConfigState, LoadedConfig, ModelNames, SavedDefaults, SettingKey};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::watch;
@@ -11,14 +11,22 @@ pub(crate) struct ConfigOwner {
     state: Arc<watch::Sender<Arc<ConfigState>>>,
     /// Held while a save reads, edits and replaces the file, so two roots never interleave.
     saving: Arc<Mutex<()>>,
+    /// The models.dev model names read at startup, passed to each save's saved defaults.
+    model_names: ModelNames,
 }
 
 impl ConfigOwner {
-    pub(crate) fn new(state: ConfigState) -> Self {
+    pub(crate) fn new(state: ConfigState, model_names: ModelNames) -> Self {
         Self {
             state: Arc::new(watch::Sender::new(Arc::new(state))),
             saving: Arc::default(),
+            model_names,
         }
+    }
+
+    /// The models.dev model names read at startup.
+    pub(crate) fn model_names(&self) -> ModelNames {
+        self.model_names.clone()
     }
 
     /// A reader that has seen the state as of now.
@@ -96,6 +104,11 @@ impl ConfigFollow {
     pub(crate) fn owner(&self) -> ConfigOwner {
         self.owner.clone()
     }
+
+    /// The models.dev model names read at startup.
+    pub(crate) fn model_names(&self) -> ModelNames {
+        self.owner.model_names()
+    }
 }
 
 #[cfg(test)]
@@ -113,10 +126,10 @@ mod tests {
 
     #[test]
     fn a_later_save_is_published_after_the_earlier_one_it_waited_for() {
-        let owner = ConfigOwner::new(ConfigState::for_test(
-            Default::default(),
-            std::path::Path::new("miso.toml"),
-        ));
+        let owner = ConfigOwner::new(
+            ConfigState::for_test(Default::default(), std::path::Path::new("miso.toml")),
+            ModelNames::default(),
+        );
         let first = saved_with(&owner, "first");
         let second = saved_with(&owner, "second");
         let (started_tx, started_rx) = mpsc::channel();

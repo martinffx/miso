@@ -9,7 +9,10 @@ fn saved_projects(contents: &str) -> Projects {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, contents).unwrap();
-    Config::load_with_state_from(&path).unwrap().saved.projects
+    Config::load_with_state_from(&path, &ModelNames::default())
+        .unwrap()
+        .saved
+        .projects
 }
 
 #[test]
@@ -19,11 +22,13 @@ fn a_saved_decision_round_trips_through_the_file() {
     edit::save(
         &path,
         &Setting::ProjectTrust(key("/work/app"), DirectoryTrust::Trusted),
+        &ModelNames::default(),
     )
     .unwrap();
     let saved = edit::save(
         &path,
         &Setting::ProjectTrust(key("/work/other"), DirectoryTrust::Untrusted),
+        &ModelNames::default(),
     )
     .unwrap();
     assert_eq!(

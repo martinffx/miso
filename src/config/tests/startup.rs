@@ -93,7 +93,7 @@ fn prompt_markdown_files_define_configured_modes() {
     std::fs::write(prompts_dir.join("notes.txt"), "ignored").unwrap();
     std::fs::write(&config_path, "mode = \"review\"\n").unwrap();
 
-    let config = Config::load_from(&config_path).unwrap();
+    let config = Config::load_from(&config_path, &ModelNames::default()).unwrap();
     let registry = config.load_prompt_mode_registry(&config_path).unwrap();
 
     let ids = registry
@@ -118,7 +118,7 @@ fn startup_mode_without_matching_prompt_file_fails_startup() {
     let config_path = tempdir.path().join("miso.toml");
     std::fs::write(&config_path, "mode = \"review\"\n").unwrap();
 
-    let config = Config::load_from(&config_path).unwrap();
+    let config = Config::load_from(&config_path, &ModelNames::default()).unwrap();
     let err = config.load_prompt_mode_registry(&config_path).unwrap_err();
 
     assert_eq!(
@@ -132,7 +132,7 @@ fn removed_modes_config_returns_prompt_file_guidance() {
     let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
     writeln!(tmpfile, "[modes.review]").unwrap();
 
-    let err = Config::load_from(tmpfile.path()).unwrap_err();
+    let err = Config::load_from(tmpfile.path(), &ModelNames::default()).unwrap_err();
 
     assert_eq!(
         err.to_string(),
