@@ -1,8 +1,12 @@
-use std::io;
+use std::io::{self, Write};
+
+mod screen_backend;
+
+use screen_backend::{Screen, ScreenBackend};
 
 use super::herdr_status::{self, ProgramStatus};
 
-use ratatui::backend::{Backend, CrosstermBackend};
+use ratatui::backend::Backend;
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::crossterm::cursor::{MoveTo, position as cursor_position};
 use ratatui::crossterm::event::{
@@ -32,11 +36,13 @@ fn initial_viewport_area(screen_size: (u16, u16), desired_height: u16, cursor_y:
 fn next_viewport_area(previous: Rect, screen_size: (u16, u16), desired_height: u16) -> Rect {
     let height = desired_height.min(screen_size.1).max(1);
     let width = screen_size.0;
-    let mut y = previous.y.min(screen_size.1.saturating_sub(height));
-    let bottom = y.saturating_add(height);
-    if bottom > screen_size.1 {
-        y = screen_size.1.saturating_sub(height);
-    }
+    let lowest_y = screen_size.1.saturating_sub(height);
+    // Once the live area touches the bottom of the screen it stays there, whatever its height.
+    let y = if previous.bottom() >= screen_size.1 {
+        lowest_y
+    } else {
+        previous.y.min(lowest_y)
+    };
 
     Rect::new(0, y, width, height)
 }
@@ -51,6 +57,20 @@ fn stale_rows_after_shrink(previous: Rect, next: Rect) -> Option<Rect> {
         next.bottom(),
         previous.width.max(next.width),
         previous.bottom().saturating_sub(next.bottom()),
+    ))
+}
+
+/// The rows a shrink that kept the bottom row frees above the new viewport.
+fn stale_rows_above_after_shrink(previous: Rect, next: Rect) -> Option<Rect> {
+    if next.y <= previous.y {
+        return None;
+    }
+
+    Some(Rect::new(
+        previous.x.min(next.x),
+        previous.y,
+        previous.width.max(next.width),
+        next.y - previous.y,
     ))
 }
 
@@ -250,9 +270,14 @@ pub trait MisoTerminal {
     fn restore(&mut self) -> io::Result<()>;
 }
 
+/// The real terminal by default; any other `Write` backend lets a test replay the output on a
+/// virtual screen.
 #[derive(Debug)]
-pub struct RealmTerminal {
-    terminal: Terminal<CrosstermBackend<io::Stdout>>,
+pub struct RealmTerminal<W: Write = io::Stdout> {
+    terminal: Terminal<ScreenBackend<W>>,
+    /// Opens a fresh writer to the same screen, for a Terminal rebuilt after inspection.
+    open: fn() -> W,
+    screen: Screen,
     kbd_enhanced: bool,
     /// Whether the pane is a herdr pane, which takes the Program Status.
     reports_status: bool,
@@ -273,7 +298,7 @@ impl RealmTerminal {
         #[cfg(not(test))]
         Self::reserve_viewport_rows(viewport_area.height)?;
         let mut terminal = Terminal::with_options(
-            CrosstermBackend::new(io::stdout()),
+            ScreenBackend::new(io::stdout(), Screen::REAL),
             TerminalOptions {
                 viewport: Viewport::Fixed(viewport_area),
             },
@@ -290,6 +315,8 @@ impl RealmTerminal {
         }
         Ok(Self {
             terminal,
+            open: io::stdout,
+            screen: Screen::REAL,
             kbd_enhanced,
             reports_status: herdr_status::in_herdr(),
             restored: false,
@@ -310,10 +337,35 @@ impl RealmTerminal {
         }
         Ok(())
     }
+}
 
+impl<W: Write> RealmTerminal<W> {
     #[cfg(test)]
     pub fn last_height(&self) -> u16 {
         self.last_height
+    }
+
+    /// A terminal over `open`'s writer with its viewport already at `viewport_area`, touching
+    /// neither the real terminal's modes nor its cursor.
+    #[cfg(test)]
+    fn over(open: fn() -> W, screen: Screen, viewport_area: Rect) -> io::Result<Self> {
+        Ok(Self {
+            terminal: Terminal::with_options(
+                ScreenBackend::new(open(), screen),
+                TerminalOptions {
+                    viewport: Viewport::Fixed(viewport_area),
+                },
+            )?,
+            open,
+            screen,
+            kbd_enhanced: false,
+            reports_status: false,
+            // There are no modes of the real terminal to give back.
+            restored: true,
+            last_height: viewport_area.height,
+            viewport_area,
+            root_viewport: None,
+        })
     }
 
     fn finish_viewport(&mut self) -> io::Result<()> {
@@ -356,7 +408,7 @@ impl RealmTerminal {
     }
 }
 
-impl MisoTerminal for RealmTerminal {
+impl<W: Write> MisoTerminal for RealmTerminal<W> {
     #[cfg(test)]
     fn draw<F>(&mut self, render: F) -> io::Result<()>
     where
@@ -370,7 +422,7 @@ impl MisoTerminal for RealmTerminal {
         F: FnOnce(&mut Frame<'_>),
     {
         let screen_size =
-            terminal::size().unwrap_or((self.viewport_area.width, self.viewport_area.bottom()));
+            (self.screen.size)().unwrap_or((self.viewport_area.width, self.viewport_area.bottom()));
         if self.root_viewport.is_some() {
             let area = Rect::new(0, 0, screen_size.0, screen_size.1);
             if area != self.viewport_area {
@@ -388,7 +440,13 @@ impl MisoTerminal for RealmTerminal {
                 scroll_rows_for_viewport_growth(previous_area, next_area),
                 screen_size.1,
             )?;
-            if let Some(stale_area) = stale_rows_after_shrink(previous_area, next_area) {
+            for stale_area in [
+                stale_rows_after_shrink(previous_area, next_area),
+                stale_rows_above_after_shrink(previous_area, next_area),
+            ]
+            .into_iter()
+            .flatten()
+            {
                 self.clear_rect(stale_area)?;
             }
             self.viewport_area = next_area;
@@ -412,7 +470,7 @@ impl MisoTerminal for RealmTerminal {
                 terminal::EnterAlternateScreen
             )?;
             self.root_viewport = Some(self.viewport_area);
-            let (width, height) = terminal::size()?;
+            let (width, height) = (self.screen.size)()?;
             self.viewport_area = Rect::new(0, 0, width, height);
         } else if let Some(root) = self.root_viewport {
             ratatui::crossterm::execute!(
@@ -420,7 +478,7 @@ impl MisoTerminal for RealmTerminal {
                 terminal::LeaveAlternateScreen
             )?;
             self.root_viewport = None;
-            let screen_size = terminal::size()?;
+            let screen_size = (self.screen.size)()?;
             self.viewport_area = next_viewport_area(root, screen_size, root.height);
             self.preserve_rows_before_viewport_growth(
                 scroll_rows_for_viewport_growth(root, self.viewport_area),
@@ -429,7 +487,7 @@ impl MisoTerminal for RealmTerminal {
             // Ratatui resize clears the entire screen on horizontal shrink.
             // A fresh fixed viewport preserves native root history on return.
             self.terminal = Terminal::with_options(
-                CrosstermBackend::new(io::stdout()),
+                ScreenBackend::new((self.open)(), self.screen),
                 TerminalOptions {
                     viewport: Viewport::Fixed(self.viewport_area),
                 },
@@ -459,7 +517,7 @@ impl MisoTerminal for RealmTerminal {
         if lines.is_empty() {
             return Ok(());
         }
-        let screen_height = terminal::size()
+        let screen_height = (self.screen.size)()
             .map(|(_, height)| height)
             .unwrap_or_else(|_| self.viewport_area.bottom());
         insert_history_lines(
@@ -475,7 +533,7 @@ impl MisoTerminal for RealmTerminal {
             return Ok(());
         }
         let backend = self.terminal.backend_mut();
-        io::Write::write_all(backend, herdr_status::sequence(status).as_bytes())?;
+        Write::write_all(backend, herdr_status::sequence(status).as_bytes())?;
         Backend::flush(backend)
     }
 
@@ -518,13 +576,16 @@ pub fn restore_terminal_modes(
     alternate.and(keyboard).and(paste).and(cursor).and(raw_mode)
 }
 
-impl Drop for RealmTerminal {
+impl<W: Write> Drop for RealmTerminal<W> {
     fn drop(&mut self) {
         if let Err(err) = self.restore() {
             tracing::warn!(error = %err, "failed to restore realm terminal during drop");
         }
     }
 }
+
+#[cfg(test)]
+mod inspection_tests;
 
 #[cfg(test)]
 mod tests {

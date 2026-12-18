@@ -61,6 +61,7 @@ claude-agent = { path = "crates/claude-agent" }
 agent-client-protocol = { version = "=5.9.0", features = ["stdio"] }
 
 [dev-dependencies]
+vt100 = "0.18.1"
 wiremock = "0.6"
 tokio = { version = "1.44", features = ["test-util"] }
 
