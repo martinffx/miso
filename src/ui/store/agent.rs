@@ -17,7 +17,8 @@ mod replies;
 mod restorations;
 mod submission;
 pub(crate) use children::{
-    ChildView, ChildrenSlice, child, children_in_launch_order, children_slice, session_label,
+    ChildView, ChildrenSlice, any_child, child, children_in_launch_order, children_slice,
+    session_label,
 };
 pub(crate) use prompt_queue::{
     ApprovalCall, ItemState, Owner, PromptHead, WaitingKind, WaitingQuestion,

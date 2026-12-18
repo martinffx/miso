@@ -355,7 +355,8 @@ impl Composer {
         };
         drop(history);
         self.resync();
-        if !recalled && enters_list && down && self.store.borrow().draft().is_empty() {
+        let blank_prompt = !self.in_shell_draft() && self.store.borrow().draft().is_empty();
+        if !recalled && enters_list && down && blank_prompt {
             self.ui.borrow_mut().dispatch(UiAction::FocusList);
         }
     }
@@ -525,7 +526,7 @@ impl Component for Composer {
             content_height,
         );
         self.editor.draw(frame, text);
-        if let Some(viewed) = viewed.filter(|_| self.editor.text().is_empty()) {
+        if let Some(viewed) = viewed.filter(|_| !shell && self.editor.text().is_empty()) {
             viewed.draw_placeholder(frame, text, theme.muted);
         }
     }

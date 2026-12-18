@@ -28,7 +28,7 @@ The UI's agent client: what the UI knows about the Agent. It holds the Replica o
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Agent handle.
 
 **Composer Store**:
-The Store of the drafts the user is writing: for each agent (main and each Subagent) its text, cursor, kind (prompt or Shell Draft) and the hint for a Skill's arguments, and, for main only, Composer History. The Viewed Agent's draft is the one shown, and the Composer shows it again after each event and frame, so leaving a view parks that agent's draft and brings back main's; an agent with nothing written keeps no draft. Every writer of a draft goes through it, and it decides when an accepted submission clears the draft it was written for, even after the view changed, and when restored text goes ahead of main's draft.
+The Store of the drafts the user is writing: for each agent (main and each Subagent) its text, cursor, kind (prompt or Shell Draft) and the hint for a Skill's arguments, and, for main only, Composer History. The Viewed Agent's draft is the one shown, so leaving a view parks that agent's draft and brings back main's; an agent with nothing written keeps no draft. Every writer of a draft goes through it, and it decides when an accepted submission clears the draft it was written for, even after the view changed, and when restored text goes ahead of main's draft.
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
