@@ -227,6 +227,38 @@ stream_usage = false
 }
 
 #[test]
+fn configured_profiles_parse_the_models_dev_mapping_and_extra_models() {
+    let defaults: Config = toml::from_str(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\n",
+    )
+    .unwrap();
+    let defaulted = defaults.providers.get(&profile("cf")).unwrap();
+    assert_eq!(defaulted.models_dev(), ["cf"]);
+    assert!(defaulted.models().is_empty());
+
+    let explicit: Config = toml::from_str(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"cloudflare-ai-gateway\", \"cloudflare-workers-ai\"]\nmodels = [\"extra/model\"]\n",
+    )
+    .unwrap();
+    let mapped = explicit.providers.get(&profile("cf")).unwrap();
+    assert_eq!(
+        mapped.models_dev(),
+        ["cloudflare-ai-gateway", "cloudflare-workers-ai"]
+    );
+    assert_eq!(mapped.models(), ["extra/model"]);
+
+    let built_in = ProviderTable::built_in();
+    assert_eq!(
+        built_in.get(&profile("openai")).unwrap().models_dev(),
+        ["openai"]
+    );
+    assert_eq!(
+        built_in.get(&profile("openrouter")).unwrap().models_dev(),
+        ["openrouter"]
+    );
+}
+
+#[test]
 fn a_configured_provider_entry_rejects_each_bad_key_by_name() {
     let valid = "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\n";
     assert!(toml::from_str::<Config>(valid).is_ok());

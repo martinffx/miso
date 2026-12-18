@@ -1,6 +1,66 @@
 use super::*;
+use crate::config::Config;
+use std::io;
 
 const FIXTURE: &[u8] = include_bytes!("fixtures/api.json");
+
+const SHARED_DOCUMENT: &[u8] = br#"{
+  "first": {"models": {
+    "shared": {"cost": {"input": 1.0, "output": 2.0}, "limit": {"context": 1000}}
+  }},
+  "second": {"models": {
+    "shared": {"cost": {"input": 10.0, "output": 20.0}, "limit": {"context": 2000}},
+    "only-second": {"cost": {"input": 5.0, "output": 6.0}, "limit": {"context": 3000}}
+  }}
+}"#;
+
+fn configured(name: &str, extra: &str) -> String {
+    format!(
+        "[providers.{name}]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\n{extra}"
+    )
+}
+
+fn catalog_with(config_toml: &str, document: &[u8]) -> ModelCatalog {
+    let config: Config = toml::from_str(config_toml).unwrap();
+    let catalog = ModelCatalog::with_providers(config.providers);
+    catalog.publish(Catalog::parse(document).unwrap());
+    catalog
+}
+
+#[derive(Clone)]
+struct LogWriter(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
+    let logs = LogWriter(Arc::new(Mutex::new(Vec::new())));
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    // Keep a second live dispatcher so a parallel test does not turn these logs off.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let value = run();
+    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    (value, output)
+}
+
+fn warn_lines(logs: &str) -> Vec<&str> {
+    logs.lines().filter(|line| line.contains("WARN")).collect()
+}
 
 fn id(raw: &str) -> ModelId {
     raw.parse().unwrap()
@@ -23,11 +83,115 @@ fn tokens(input: u64, cached: u64, output: u64) -> TokenCounts {
 }
 
 #[test]
-fn parse_keeps_openai_and_openrouter_only() {
+fn built_in_profiles_look_up_only_their_own_models_dev_provider() {
     assert!(lookup("openai/gpt-full").is_some());
     assert!(lookup("openrouter/moonshotai/kimi-test").is_some());
     assert!(lookup("openai/claude-test").is_none());
     assert!(lookup("openrouter/claude-test").is_none());
+}
+
+#[test]
+fn a_configured_profiles_model_is_priced_from_its_mapping() {
+    let catalog = catalog_with(&configured("cf", "models_dev = [\"anthropic\"]\n"), FIXTURE);
+    assert_eq!(
+        catalog.lookup(&id("cf/claude-test")),
+        Some(ModelInfo {
+            price: Some(Price {
+                input: 3_000_000,
+                output: 15_000_000,
+                cache_read: None,
+            }),
+            context: Some(200_000),
+            input_limit: None,
+        })
+    );
+}
+
+#[test]
+fn a_configured_profile_without_models_dev_maps_to_its_own_name() {
+    let catalog = catalog_with(&configured("anthropic", ""), FIXTURE);
+    assert_eq!(
+        catalog
+            .lookup(&id("anthropic/claude-test"))
+            .unwrap()
+            .context,
+        Some(200_000)
+    );
+}
+
+#[test]
+fn the_first_mapping_that_has_the_model_wins() {
+    let catalog = catalog_with(
+        &format!(
+            "{}[providers.casey]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CASEY_TOKEN\"\nmodels_dev = [\"second\", \"first\"]\n",
+            configured("cf", "models_dev = [\"first\", \"second\"]\n")
+        ),
+        SHARED_DOCUMENT,
+    );
+    let first = catalog.lookup(&id("cf/shared")).unwrap();
+    assert_eq!(first.price.unwrap().input, 1_000_000);
+    assert_eq!(first.context, Some(1000));
+
+    let second = catalog.lookup(&id("casey/shared")).unwrap();
+    assert_eq!(second.price.unwrap().input, 10_000_000);
+    assert_eq!(second.context, Some(2000));
+
+    // A model the first mapping lacks comes from the next mapping that has it.
+    assert_eq!(
+        catalog.lookup(&id("cf/only-second")).unwrap().context,
+        Some(3000)
+    );
+}
+
+#[test]
+fn a_model_in_no_mapping_has_no_price_and_no_limits() {
+    let catalog = catalog_with(
+        &configured("cf", "models_dev = [\"first\"]\n"),
+        SHARED_DOCUMENT,
+    );
+    assert_eq!(catalog.lookup(&id("cf/only-second")), None);
+    assert_eq!(catalog.lookup(&id("cf/absent")), None);
+}
+
+#[test]
+fn publish_warns_once_for_each_missing_models_dev_provider() {
+    let config = configured(
+        "cf",
+        "models_dev = [\"anthropic\", \"missing-a\", \"missing-b\"]\n",
+    );
+    let ((), logs) = logged(|| {
+        let config: Config = toml::from_str(&config).unwrap();
+        let catalog = ModelCatalog::with_providers(config.providers);
+        catalog.publish(Catalog::parse(FIXTURE).unwrap());
+    });
+    let warnings = warn_lines(&logs);
+    assert_eq!(warnings.len(), 2, "{logs}");
+    assert!(
+        warnings.iter().any(|line| line.contains("missing-a")),
+        "{logs}"
+    );
+    assert!(
+        warnings.iter().any(|line| line.contains("missing-b")),
+        "{logs}"
+    );
+}
+
+#[test]
+fn lookup_warns_once_for_a_model_missing_from_the_mapping() {
+    let config = configured("cf", "models_dev = [\"openai\"]\n");
+    let (lookups, logs) = logged(|| {
+        let config: Config = toml::from_str(&config).unwrap();
+        let catalog = ModelCatalog::with_providers(config.providers);
+        catalog.publish(Catalog::parse(FIXTURE).unwrap());
+        (
+            catalog.lookup(&id("cf/claude-test")),
+            catalog.lookup(&id("cf/claude-test")),
+        )
+    });
+    assert_eq!(lookups, (None, None));
+    let warnings = warn_lines(&logs);
+    assert_eq!(warnings.len(), 1, "{logs}");
+    assert!(warnings[0].contains("cf/claude-test"), "{logs}");
 }
 
 #[test]
