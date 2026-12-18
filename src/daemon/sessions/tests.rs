@@ -1,11 +1,13 @@
 use super::*;
-use crate::agent::protocol::{Action, Decision, Reply, ReplySender};
+use crate::agent::protocol::{Action, AgentError, Decision, Reply, ReplySender};
 use crate::agent::types::{Effort, ResultDeliveryState, Session, Turn, TurnStatus, UserTurnStatus};
-use crate::config::{EnvLock, ModelId, SavedDefaults, SettingKey};
+use crate::auth::{AuthRecord, AuthStore, SecretValue};
+use crate::config::{EnvLock, ModelId, OPENROUTER_PROVIDER, SavedDefaults, SettingKey};
 use crate::daemon::test_support::{
     Fixture, Gate, Script, answered, eventually, instant, snapshot, until_session,
 };
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 impl Fixture {
@@ -720,4 +722,122 @@ async fn an_env_lock_still_wins_over_a_saved_value_for_a_new_root() {
     let session = until_session(&attached, |session| session.live().mode() == "plan").await;
     assert_eq!(session.settings().model, "openai/gpt-5".parse().unwrap());
     assert_eq!(session.settings().reasoning_effort, Some(Effort::Low));
+}
+
+fn openrouter_model() -> ModelId {
+    "openrouter/z-ai/glm-5.3-flash".parse().unwrap()
+}
+
+fn openai_model() -> ModelId {
+    "openai/gpt-5".parse().unwrap()
+}
+
+fn set_model(attached: &Attached, model: ModelId) -> tokio::sync::oneshot::Receiver<Reply> {
+    queue(attached, Action::SetModel(model))
+}
+
+/// Waits until the root publishes an error other than `shown`: the failure of the call that
+/// followed, after which the loop is idle again.
+async fn until_next_error(attached: &Attached, shown: &Arc<AgentError>) -> Session {
+    until_session(attached, |session| {
+        session
+            .live()
+            .error()
+            .is_some_and(|error| !Arc::ptr_eq(error, shown))
+    })
+    .await
+}
+
+/// A stored Session on OpenRouter, whose first message could not be sent (no credential), left
+/// with its text kept. The saved default is back on OpenAI afterwards, so only the stored model
+/// can name OpenRouter.
+async fn stored_on_openrouter_without_a_credential(f: &Fixture) -> Uuid {
+    save_defaults(f, SettingKey::Model, |saved| {
+        saved.model = openrouter_model()
+    });
+    let first = f.open_root(OpenStart::New).await;
+    let id = first.session_id();
+    let shown = snapshot(&first).await.live().error().unwrap().clone();
+    assert!(matches!(
+        submit(&first, "hello").await,
+        Reply::Accepted { .. }
+    ));
+    until_next_error(&first, &shown).await;
+    drop(first);
+    eventually("the root stops", || f.roots().is_empty()).await;
+    save_defaults(f, SettingKey::Model, |saved| saved.model = openai_model());
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_whose_provider_has_no_credential_opens_and_can_switch_provider() {
+    let f = Fixture::new(instant("answer")).await;
+    let id = stored_on_openrouter_without_a_credential(&f).await;
+
+    let resumed = f.open_root(OpenStart::Resume { id }).await;
+
+    let session = snapshot(&resumed).await;
+    let opened = session.live().error().unwrap().clone();
+    // The message was Ready, so the call started at once and failed the same way.
+    let session = until_next_error(&resumed, &opened).await;
+    let shown = session.live().error().unwrap().to_string();
+    assert!(shown.contains("miso auth openrouter"), "{shown}");
+    assert!(
+        !shown.contains(&f.tmp.path().display().to_string()),
+        "the fix names a command, never the auth store path: {shown}"
+    );
+    assert_eq!(session.settings().model, openrouter_model());
+    let message = session.turns()[0].as_user().expect("the message is kept");
+    assert_eq!(message.status(), UserTurnStatus::Ready);
+    assert!(
+        f.model.received_requests().await.unwrap().is_empty(),
+        "no call reached a model"
+    );
+
+    // A pick on the same provider still needs the credential, so it changes nothing.
+    let refused = set_model(&resumed, "openrouter/z-ai/glm-5.2".parse().unwrap())
+        .await
+        .unwrap();
+    assert!(matches!(refused, Reply::Rejected { .. }), "{refused:?}");
+    assert_eq!(
+        snapshot(&resumed).await.settings().model,
+        openrouter_model()
+    );
+
+    // Another provider replaces it, and the Session answers from there.
+    let switched = set_model(&resumed, openai_model()).await.unwrap();
+    assert!(matches!(switched, Reply::Accepted { .. }), "{switched:?}");
+    assert!(matches!(
+        submit(&resumed, "again").await,
+        Reply::Accepted { .. }
+    ));
+    let session = until_session(&resumed, |session| answered(session, "answer")).await;
+    assert_eq!(session.settings().model, openai_model());
+    drop(resumed);
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credential_made_after_the_open_is_picked_up_by_the_next_pick() {
+    let f = Fixture::new(instant("answer")).await;
+    let id = stored_on_openrouter_without_a_credential(&f).await;
+    let resumed = f.open_root(OpenStart::Resume { id }).await;
+    let opened = snapshot(&resumed).await.live().error().unwrap().clone();
+    until_next_error(&resumed, &opened).await;
+    let mut store = AuthStore::default();
+    store.insert(
+        OPENROUTER_PROVIDER,
+        AuthRecord::ApiKey {
+            key: SecretValue::from("sk-or-test"),
+        },
+    );
+    store.write_to(f.tmp.path().join("auth.json")).unwrap();
+
+    let picked = set_model(&resumed, "openrouter/z-ai/glm-5.2".parse().unwrap())
+        .await
+        .unwrap();
+
+    assert!(matches!(picked, Reply::Accepted { .. }), "{picked:?}");
+    drop(resumed);
+    f.settle().await;
 }

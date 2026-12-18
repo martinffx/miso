@@ -214,6 +214,9 @@ first exits or crashes.
 Every root Session records its Model ID, and resuming
 restores it, so the next message goes to that provider. Other settings come from
 your current config; a Session saved before this change has no Model ID and uses your config.
+If that provider has no credential (you logged out, or the variable is unset), the Session still
+opens and shows the error with the fix. A message sent meanwhile fails and stays queued; it goes out with the next call, after you log in
+or switch provider with `/provider`.
 Child (subagent) Sessions are excluded from `--continue` and
 `--resume`.
 
@@ -956,7 +959,9 @@ session only. The Status Bar shows the model's name without its provider.
 Changing the model within the current provider works at any time. Changing
 provider only works while the assistant is idle (otherwise: "finish or stop the
 current turn first"). If the new provider's credential cannot be resolved the
-switch fails and nothing changes. Running child agents keep the provider they
+switch fails and nothing changes. A Session opened without a credential for its provider
+leaves it the same way: pick a provider (or, after logging in, a model of the same provider)
+with `/provider` or `/model`. Running child agents keep the provider they
 launched with. Reasoning from one provider is not replayed to another;
 switching back restores the earlier provider's reasoning.
 

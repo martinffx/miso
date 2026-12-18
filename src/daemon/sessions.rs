@@ -314,9 +314,11 @@ impl SessionRegistry {
             .model()
             .cloned()
             .unwrap_or_else(|| defaults.effective_model());
+        // A missing credential must not keep the Session closed: it opens, shows why, and
+        // `/provider` can switch away.
         let provider = host
             .providers()
-            .get(&model.provider().to_string())
+            .get_or_unavailable(model.provider())
             .await
             .map_err(|error| OpenError::Io(error.to_string()))?;
         let settings = CallSettings {

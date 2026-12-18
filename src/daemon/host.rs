@@ -34,6 +34,8 @@ use crate::project::ProjectContext;
 use crate::prompt::PromptModeRegistry;
 use crate::protocol::{SandboxBackend, SandboxStatus};
 use crate::provider::factory::{ActiveProvider, ProviderPool};
+use crate::provider::trait_def::Provider;
+use crate::provider::types::ProviderError;
 use crate::startup::{Startup, map_live_session_error};
 
 /// What the process was launched with.
@@ -223,6 +225,10 @@ impl Host {
                 initial.emit(LiveChange::Error(Some(error)));
             }
             let _ = initial.apply_decider(|s| s.set_auto_approval(auto_approval));
+        }
+        if let Some(reason) = provider.unavailable() {
+            let reason = ProviderError::Credential(reason.into());
+            initial.emit(LiveChange::Error(Some(reason.into())));
         }
         initial.emit(LiveChange::Config(config_state.clone()));
         live_session

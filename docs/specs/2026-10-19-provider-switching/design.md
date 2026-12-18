@@ -66,8 +66,11 @@
     Model ID and the Status Bar shows it.
   - Given a record saved before this change, or a fresh `miso`, then `miso.toml` decides, as today.
   - Given `/clear`, then the current Model ID is kept.
-  - Given the stored provider's Credential no longer resolves, then startup fails with an error that
-    names the session's Model ID and the fix.
+  - Given the stored provider's Credential no longer resolves, then the Session still opens, with
+    an error that names the fix, and `/provider` or `/model` can switch away or, after a login, back
+    to it. A message sent meanwhile fails with that error and keeps its text. (Replaces: startup
+    failed with an error naming the session's Model ID. The Daemon's own default provider with no
+    Credential still stops it at start.)
 - **US-5 (should).** Subagents launched after a switch use the new provider.
   - A definition that sets a Model ID uses it. A definition with a bare `model` inherits the parent's
     provider. A definition with `provider` but no `model` is still rejected.
@@ -263,7 +266,7 @@ Errors reach the Activity line through the existing error paths.
 | Picking a `Missing` provider (UI side, nothing sent) | `{provider} has no credential: {hint}` |
 | Cross-provider `SetModel` resolution fails | `could not switch to {provider}: credentials unavailable` (details logged) |
 | Cross-provider `SetModel` arrives mid-turn (defensive) | `finish or stop the current turn first` |
-| Stored provider's Credential fails at startup | The existing credential error, prefixed with the session's Model ID |
+| Stored provider's Credential is missing when its Session opens | The Session opens; `{provider} has no credential: {hint}; or switch provider with /provider` is shown, and is the failure of any call made meanwhile |
 
 ## Data Model
 
