@@ -106,8 +106,8 @@ Choices made by the unattended run where the plan, the design and the code disag
 
 ## T17: which problems are reported
 
-- **Answer:** Problems in `.mcp.json` are reported when the standing is ask or approved. A blocked or declined root reports none.
-- **Why:** There the user has already said no, so a row about the file would only be noise.
+- **Answer:** Parse problems in `.mcp.json` are reported when the standing is ask or approved. A file that cannot be read is reported unless the root is blocked. A declined root reports no parse problems.
+- **Why:** There the user has already said no, so a row about the file would only be noise. An unreadable file has no hash, so only the root's trust can say whether to report it.
 - **Source:** T17 brief
 
 ## T17: no protection code of its own

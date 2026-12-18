@@ -92,14 +92,25 @@ pub fn load(
     ) {
         return out;
     }
-    let (servers, problems) = parse_file(&text, miso);
+    let (servers, problems) = parse_file(&text);
     out.mcp.problems.extend(problems);
     if standing == ProjectServerStanding::Approved {
-        out.mcp.servers.extend(servers);
+        for server in servers {
+            let name = server.name.as_str();
+            let taken = miso.servers.iter().any(|s| s.name.as_str() == name)
+                || miso.problems.iter().any(|p| p.label == name);
+            if taken {
+                let reason = "is defined in `miso.toml`, which wins";
+                out.mcp.problems.push(McpProblem::new(name, reason));
+            } else {
+                out.mcp.servers.push(server);
+            }
+        }
         out.mcp
             .servers
             .sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
     } else if !servers.is_empty() {
+        // Every entry that parses, so an approval never covers a server the prompt did not list.
         out.summary = Some(ProjectServersSummary {
             hash,
             servers: servers.iter().map(summarize).collect(),
@@ -108,7 +119,7 @@ pub fn load(
     out
 }
 
-fn parse_file(text: &str, miso: &McpConfig) -> (Vec<McpServer>, Vec<McpProblem>) {
+fn parse_file(text: &str) -> (Vec<McpServer>, Vec<McpProblem>) {
     let mut servers = Vec::new();
     let mut problems = Vec::new();
     if text.is_empty() {
@@ -137,14 +148,7 @@ fn parse_file(text: &str, miso: &McpConfig) -> (Vec<McpServer>, Vec<McpProblem>)
         );
     };
     for (name, entry) in entries {
-        let taken = miso.servers.iter().any(|s| s.name.as_str() == name)
-            || miso.problems.iter().any(|p| p.label == *name);
-        let parsed = if taken {
-            Err("is defined in `miso.toml`, which wins".to_owned())
-        } else {
-            parse_entry(name, entry)
-        };
-        match parsed {
+        match parse_entry(name, entry) {
             Ok(server) => servers.push(server),
             Err(reason) => problems.push(McpProblem::new(name, reason)),
         }
@@ -155,7 +159,9 @@ fn parse_file(text: &str, miso: &McpConfig) -> (Vec<McpServer>, Vec<McpProblem>)
 /// One entry, through the parser `miso.toml` uses. `type` is checked here; keys only `miso.toml`
 /// has are unknown to a repo.
 fn parse_entry(name: &str, entry: &serde_json::Value) -> Result<McpServer, String> {
-    let mut entry = to_toml(entry).ok_or("has a value that is not supported")?;
+    // Rejects JSON `null` and a number TOML cannot hold.
+    let mut entry =
+        toml::Value::try_from(entry).map_err(|_| "has a value that is not supported")?;
     if let Some(table) = entry.as_table_mut() {
         match table.remove("type") {
             None => {}
@@ -174,29 +180,6 @@ fn parse_entry(name: &str, entry: &serde_json::Value) -> Result<McpServer, Strin
         }
     }
     parse_server(name, &entry, &[])
-}
-
-/// `None` for JSON `null` or a number TOML cannot hold.
-fn to_toml(value: &serde_json::Value) -> Option<toml::Value> {
-    use serde_json::Value;
-    Some(match value {
-        Value::Null => return None,
-        Value::Bool(b) => toml::Value::Boolean(*b),
-        Value::Number(n) => match (n.as_i64(), n.as_f64()) {
-            (Some(i), _) => toml::Value::Integer(i),
-            (None, Some(f)) if n.is_f64() => toml::Value::Float(f),
-            _ => return None,
-        },
-        Value::String(s) => toml::Value::String(s.clone()),
-        Value::Array(items) => {
-            toml::Value::Array(items.iter().map(to_toml).collect::<Option<_>>()?)
-        }
-        Value::Object(map) => toml::Value::Table(
-            map.iter()
-                .map(|(k, v)| Some((k.clone(), to_toml(v)?)))
-                .collect::<Option<_>>()?,
-        ),
-    })
 }
 
 fn summarize(server: &McpServer) -> ProjectServerSummary {

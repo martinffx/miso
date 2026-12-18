@@ -15,8 +15,8 @@ use super::prompt::{
 use super::trust_prompt;
 use crate::agent::types::McpStatus;
 use crate::config::{
-    DirectoryTrust, ProjectServerDecision, ProjectServerSummary, ProjectServersSummary,
-    ServerAnswer, ServerTarget, Setting, SettingKey, TrustStanding,
+    ProjectServerDecision, ProjectServerSummary, ProjectServersSummary, ServerAnswer, ServerTarget,
+    Setting, SettingKey, TrustStanding,
 };
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
@@ -199,14 +199,6 @@ impl ProjectServersPrompt {
     }
 
     pub(crate) fn on_key(&mut self, key: &KeyEvent) {
-        // Said "don't trust" in this Session, which could not start fresh: nothing to ask.
-        if matches!(
-            self.standing(),
-            TrustStanding::Decided(_, DirectoryTrust::Untrusted)
-        ) {
-            self.ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
-            return;
-        }
         self.sync();
         match self.panel.on_key(key) {
             Some(PanelOutcome::Commit { option, .. }) => self.answer(option),

@@ -18,12 +18,9 @@ mod trust;
 pub use edit::save;
 pub use mcp::{MAX_ECHO_CHARS, McpConfig, McpProblem, ResolvedMcpServer, ResolvedTransport};
 pub use mcp_json::{
-    ProjectServerSummary, ProjectServers, ProjectServersSummary, ServerTarget,
-    load as load_project_servers,
+    ProjectServerSummary, ProjectServersSummary, ServerTarget, load as load_project_servers,
 };
-pub use project_servers::{
-    FileHash, ProjectServerDecision, ProjectServerDecisions, ProjectServerStanding, ServerAnswer,
-};
+pub use project_servers::{FileHash, ProjectServerDecision, ServerAnswer};
 pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
 pub use spinner_verbs::SpinnerVerbs;

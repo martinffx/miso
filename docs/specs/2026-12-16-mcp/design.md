@@ -203,11 +203,12 @@ Directory Trust keeps its meaning: whether the Sandbox may write in a folder. St
 | Any other | Approved, unchanged | Servers start |
 | Any other | Declined, unchanged | Servers do not start; Miso does not ask |
 
-- The prompt lists each command with its arguments, each URL, and the names of the variables the file uses. It shows no variable values.
+- The prompt lists each command with its arguments or each URL, the names of the `env` or `headers` entries it sets, and the names of the variables the file uses. It shows the file's own text as written, with nothing expanded, and no variable value. Every entry that parses is listed, including one whose name `miso.toml` uses, so an approval never covers a server the prompt did not show. When the file defines no server that could start, Miso does not ask.
+- Problems of the file are reported when the answer is ask or approved. A file that cannot be read (a symlink, too large, unreadable) is reported unless the root is blocked. A declined or blocked root reports nothing about it.
 - The answer is saved with the SHA-256 of the file the user was shown. The Daemon reads the file once, checks the hash and parses those same bytes. Esc saves nothing, so Miso asks again in the next Session.
-- If the Trust Prompt also applies, it comes first. Answering "don't trust" means the second question is not asked.
+- If the Trust Prompt also applies, it comes first. Answering "don't trust" means the second question is not asked, also in a Session with turns, where the answer applies from the next Session.
 - If the Session has no turns yet, approving starts a fresh one, as the Trust Prompt does. While servers are still connecting, the prompt says that the answer is saved and a new Session will follow.
-- To undo a decline, the user removes the entry from `miso.toml`.
+- To undo a decline, the user removes the entry from `miso.toml` and runs `/restart`, because the Daemon keeps the config it read at start.
 
 ### Changes to `.mcp.json`
 
@@ -245,7 +246,7 @@ mcp = ["context7/*", "github/get_issue"]
 }
 ```
 
-`type` is `stdio`, `http` or absent. When it is absent, `command` means stdio and `url` means HTTP. `sse` is reported as unsupported. Repo servers use the default timeouts.
+`type` is `stdio`, `http` or absent. When it is absent, `command` means stdio and `url` means HTTP. `sse` is reported as unsupported. An entry that sets `tools` or a timeout fails, because those keys exist only in `miso.toml`; repo servers always use the default timeouts and offer every tool.
 
 ### Saved answer for a repo
 
@@ -274,12 +275,12 @@ All changes are additive:
 - Config MCP rules in `PermissionsOverview`.
 - A live state per server: connecting, connected, or failed with a reason.
 - The problems that belong to no server.
-- What the UI needs to ask about an `.mcp.json`: its hash and the commands, URLs and variable names to show. It is sent only when the question applies.
+- What the UI needs to ask about an `.mcp.json`: its hash and, as written in the file, the commands, URLs and variable names to show. It is sent only when the question applies.
 - A setting that saves the answer with the hash the user was shown.
 
 The comment on `MIN_SUPPORTED` lists the additions that an older peer cannot read, so the release that ships them raises it.
 
-Server definitions can hold secrets. They stay in the Daemon and never enter `SavedDefaults`, which is sent to Clients. Failure reasons must not include header or environment values.
+Server definitions can hold secrets. The approval summary carries a URL or argument as the file wrote it, unexpanded, so the user can read it. They stay in the Daemon and never enter `SavedDefaults`, which is sent to Clients. Failure reasons must not include header or environment values.
 
 ### Tool failure codes
 
@@ -344,7 +345,7 @@ ADR-0019 lands with the first and is extended by the second.
 - **Agent loop with a fake server:** prompt, always allow, recheck of waiting calls, a rule remembered by a Subagent, Yolo Mode, each Auto Approval ruling, the Plan Mode tool list, cancel and call timeout.
 - **Tool adapter:** name cleaning and clashes, the `tools` list, a tool named `*`, invalid schemas, each result type and the size limit.
 - **Compatibility:** existing Session Log and approval fixtures still load.
-- **Secrets:** no header or environment value appears in Protocol messages, failure reasons, logs or `Debug` output, including a key in a URL and a mistyped `headers`.
+- **Secrets:** no header or environment value appears in Protocol messages, failure reasons, logs or `Debug` output, including a key in a URL and a mistyped `headers`. The one exception is the approval summary, which shows a URL or argument written in `.mcp.json` as written, so that the user can read what they approve; it is built before any `${VAR}` is expanded and its `Debug` output hides it.
 - `make lint` and `make test` pass, followed by a manual run for each PR: Context7 (HTTP) and one `npx` server (stdio) for the first, a repo `.mcp.json` for the second.
 
 ## Open Questions

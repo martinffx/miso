@@ -242,7 +242,7 @@ A `server/tool` or `server/*` pattern that lets a call to an MCP tool skip appro
 _Avoid_: Permission Rule (the shell glob), allowlist, wildcard rule.
 
 **MCP Server**:
-An external program or endpoint that offers tools to the model, defined by one named entry in `miso.toml`. Its definition may name environment variables, which are read from each Session's Client Environment, never from the Daemon's. A bad definition belongs to no running server and is reported as an MCP Problem.
+An external program or endpoint that offers tools to the model, defined by one named entry in `miso.toml` or, as a Project Server, in a repo's `.mcp.json`. Its definition may name environment variables, which are read from each Session's Client Environment, never from the Daemon's. A bad definition belongs to no running server and is reported as an MCP Problem.
 _Avoid_: Plugin, extension, Server (the Protocol's).
 
 **MCP Tool**:

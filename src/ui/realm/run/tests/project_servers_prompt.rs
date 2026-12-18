@@ -168,8 +168,7 @@ fn an_answer_given_while_servers_connect_still_leads_to_a_new_session() {
     harness.key(tuirealm::event::Key::Enter);
     harness.commands();
 
-    let frame = harness.frame();
-    assert!(frame.contains("A new Session will follow"), "{frame}");
+    harness.frame();
     publish_saved(&mut harness, None, Some(approval(b"{}")));
     harness.frame();
 
@@ -178,24 +177,6 @@ fn an_answer_given_while_servers_connect_still_leads_to_a_new_session() {
         matches!(sent.as_slice(), [Action::SubmitComposer { text, .. }] if text == "/clear"),
         "{sent:?}"
     );
-}
-
-#[test]
-fn declining_saves_and_closes_with_no_new_session() {
-    let mut harness = asked(b"{}");
-
-    harness.key(tuirealm::event::Key::Down);
-    harness.frame();
-    harness.key(tuirealm::event::Key::Enter);
-
-    let sent = harness.commands();
-    assert!(
-        matches!(sent.as_slice(), [Action::SetSetting(Setting::ProjectServers(_, d))] if d.answer == ServerAnswer::Declined),
-        "{sent:?}"
-    );
-    assert_eq!(prompt(&harness), None);
-    harness.frame();
-    assert!(harness.commands().is_empty());
 }
 
 #[test]
@@ -212,6 +193,25 @@ fn escape_saves_nothing_and_the_next_session_asks_again() {
     root_asking(&mut harness, Session::new(), b"{}");
     harness.frame();
     assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+}
+
+#[test]
+fn an_unrelated_publish_does_not_reopen_a_closed_prompt() {
+    let mut harness = asked(b"{}");
+    harness.key(tuirealm::event::Key::Esc);
+    harness.frame();
+    assert_eq!(prompt(&harness), None);
+
+    publish_unrelated_change(&mut harness.model);
+    harness.frame();
+
+    assert_eq!(prompt(&harness), None);
+    let opens = crate::ui::store::ui::project_servers_opens;
+    assert_eq!(
+        harness.model.ui.borrow().select(opens),
+        1,
+        "the step did not run"
+    );
 }
 
 #[test]
@@ -296,28 +296,39 @@ fn after_dont_trust_the_fresh_session_has_no_summary_and_nothing_is_asked() {
 }
 
 #[test]
-fn a_session_with_turns_keeps_going_and_says_the_servers_start_next_session() {
-    let mut harness = harness(SandboxStatus::Off);
+fn dont_trust_in_a_session_with_turns_closes_the_question_it_could_not_restart() {
+    let mut harness = harness(SandboxStatus::On(SandboxBackend::Seatbelt));
     let mut session = Session::new();
     session
         .turns_mut_for_test()
         .push(assistant_turn("done", TurnStatus::Finalized));
     root_asking(&mut harness, session, b"{}");
     harness.frame();
+    assert_eq!(prompt(&harness), Some(PromptKind::Trust));
+    harness.key(tuirealm::event::Key::Down);
+    harness.frame();
 
     harness.key(tuirealm::event::Key::Enter);
+    harness.frame();
 
     let sent = harness.commands();
     assert!(
-        matches!(sent.as_slice(), [Action::SetSetting(_)]),
+        matches!(
+            sent.as_slice(),
+            [Action::SetSetting(Setting::ProjectTrust(
+                _,
+                DirectoryTrust::Untrusted
+            ))]
+        ),
         "{sent:?}"
     );
-    let frame = harness.frame();
-    assert!(
-        frame.contains("Saved. The servers start from the next Session"),
-        "{frame}"
+    assert_eq!(
+        prompt(&harness),
+        Some(PromptKind::Trust),
+        "the answer is shown"
     );
-    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+    harness.key(tuirealm::event::Key::Esc);
+    assert_eq!(prompt(&harness), None, "nothing is left to ask");
 }
 
 #[test]

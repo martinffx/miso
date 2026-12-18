@@ -62,5 +62,5 @@ This ADR covers servers defined in the user's `miso.toml` and, from decision 11,
 - **An approved file can read any variable of the Client Environment** through `${VAR}`. The prompt names them.
 - **Rules match by server name.** A Project Server named `github` gets the user's `github/*` rule.
 - **The model can write an `.mcp.json`** and so cause the question. The user must read what the prompt lists before approving.
-- **To undo a decline, remove the `mcp_json` entry from `miso.toml`.** There is no command for it.
+- **To undo a decline, remove the `mcp_json` entry from `miso.toml`.** Then `/restart`, because the Daemon keeps the config it read at start. There is no command for it.
 - **Protocol.** The question and the saved answer add Protocol messages that an older peer cannot read. The release that ships them raises `MIN_SUPPORTED`, with the other additions.

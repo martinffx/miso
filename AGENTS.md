@@ -162,4 +162,4 @@ Miso is one bounded context; its glossary is split across the files below by own
 
 ## Scope
 
-- Product scope is minimal, terminal-only and plugin-free; extend through subagents, skills, system prompts and MCP servers defined in `miso.toml` (repo-defined servers are not supported yet). See [ADR-0007](docs/adr/0007-minimal-terminal-only-scope.md) and [ADR-0019](docs/adr/0019-mcp-servers.md).
+- Product scope is minimal, terminal-only and plugin-free; extend through subagents, skills, system prompts and MCP servers defined in `miso.toml` or in a repo's `.mcp.json` once the user approves it. See [ADR-0007](docs/adr/0007-minimal-terminal-only-scope.md) and [ADR-0019](docs/adr/0019-mcp-servers.md).

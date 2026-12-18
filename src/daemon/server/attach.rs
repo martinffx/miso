@@ -31,9 +31,8 @@ pub(super) async fn attach(attached: &Attached) -> Result<(ServerResult, Follow)
         listed.extend(follow.child_snapshot(*child, copy).await?);
     }
     follow.watch(root);
-    let mut snapshot = Snapshot::of(seq, *session, listed);
-    snapshot.project_servers = attached.project_servers();
-    Ok((ServerResult::Snapshot(Box::new(snapshot)), follow))
+    let result = ServerResult::Snapshot(Box::new(Snapshot::of(seq, *session, listed)));
+    Ok((result, follow))
 }
 
 /// Starts a client on `feed` from a snapshot, with the feed to read from there.

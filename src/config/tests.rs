@@ -46,6 +46,7 @@ mod editing;
 mod limits_and_defaults;
 mod loading;
 mod mcp;
+mod mcp_json;
 mod model_id;
 mod permissions;
 mod project_servers;
