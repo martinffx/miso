@@ -1,6 +1,9 @@
 name: Rust
 
 on:
+  # main owns the shared rust-cache that pull request runs restore.
+  push:
+    branches: [main]
   pull_request:
 
 jobs:
@@ -17,6 +20,8 @@ jobs:
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Lint
         run: make lint
@@ -45,6 +50,8 @@ jobs:
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run sandbox tests
         env:
