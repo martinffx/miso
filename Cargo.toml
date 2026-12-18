@@ -9,6 +9,7 @@ readme = "README.md"
 
 [workspace]
 members = ["crates/claude-agent"]
+exclude = [".worktrees"]
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
