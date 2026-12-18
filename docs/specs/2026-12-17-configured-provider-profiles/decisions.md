@@ -238,7 +238,7 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
 
 ## Follow-up pass
 
-- **Answer:** The non-blocking findings were fixed in five commits on the top branch, which holds
+- **Answer:** The non-blocking findings were fixed in four commits on the top branch, which holds
   them for the whole stack: configuration and credentials (a saved decision model is checked before
   the file is written, unknown keys in provider tables are rejected, a configured provider's
   credential status does not read the credential file, the messages for removed and legacy
@@ -267,6 +267,11 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
   check of `/model` with the full OpenRouter list; `miso-ddca.15`, the daemon protocol minimum
   before a release; `miso-ddca.16`, the design decision on providers that repeat usage on every
   chunk.
+- **Filed after the last review round:** `miso-ddca.17` to `miso-ddca.22`, the non-blocking
+  findings raised over the follow-up fixes: a third entry point in the start-up credential
+  resolution, a config test that imports the UI, two interface comments that do not name a new
+  refusal, a restart note that must name `/exit`, one description of the Endpoint Switches, and a
+  missing row in the design's table of models.dev names.
 - **Why:** Each fix is small and stays inside the approved design. Each item left would cost more
   than the risk it removes, or would change the design.
 - **Source:** Finish follow-up pass
