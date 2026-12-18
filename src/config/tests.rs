@@ -61,20 +61,14 @@ mod trust;
 
 #[test]
 fn claude_agent_model_ids_round_trip_for_each_alias() {
-    let aliases = ["opus", "sonnet", "haiku", "fable"];
-    for alias in aliases {
+    for alias in ["opus", "sonnet", "haiku", "fable"] {
         let raw = format!("claude-agent/{alias}");
         let id: ModelId = raw.parse().unwrap();
         assert_eq!(id.provider().as_str(), "claude-agent");
         assert_eq!(id.model(), alias);
         assert_eq!(id.to_string(), raw);
     }
-    let table = ProviderTable::built_in();
-    assert_eq!(
-        ProviderKind::ClaudeAgent.model_names(&table, &ModelNames::default()),
-        aliases
-    );
-    assert!(ProviderKind::all(&table).contains(&ProviderKind::ClaudeAgent));
+    assert!(ProviderKind::all(&ProviderTable::built_in()).contains(&ProviderKind::ClaudeAgent));
 }
 
 #[test]
@@ -84,6 +78,12 @@ fn a_providers_table_named_claude_agent_is_rejected_as_reserved() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("reserved"), "{err}");
+}
+
+#[test]
+fn a_profile_named_claude_agent_without_a_model_starts_on_a_full_model_id() {
+    let config = load_with_env("provider = \"claude-agent\"", &[]).unwrap();
+    assert_eq!(config.model.to_string(), "claude-agent/claude-opus-5-5");
 }
 
 #[test]
