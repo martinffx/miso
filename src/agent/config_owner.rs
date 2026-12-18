@@ -1,6 +1,8 @@
 //! The config owner: the one config state every root follows, and the lock that orders saves.
 
-use crate::config::{ConfigState, LoadedConfig, ModelNames, SavedDefaults, SettingKey};
+use crate::config::{
+    ConfigState, LoadedConfig, ModelNames, ProviderTable, SavedDefaults, SettingKey,
+};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::watch;
@@ -13,15 +15,27 @@ pub(crate) struct ConfigOwner {
     saving: Arc<Mutex<()>>,
     /// The models.dev model names read at startup, passed to each save's saved defaults.
     model_names: Arc<ModelNames>,
+    /// The Provider Table the daemon started with: a saved model must be one it can build.
+    providers: Arc<ProviderTable>,
 }
 
 impl ConfigOwner {
-    pub(crate) fn new(state: ConfigState, model_names: ModelNames) -> Self {
+    pub(crate) fn new(
+        state: ConfigState,
+        providers: ProviderTable,
+        model_names: ModelNames,
+    ) -> Self {
         Self {
             state: Arc::new(watch::Sender::new(Arc::new(state))),
             saving: Arc::default(),
             model_names: Arc::new(model_names),
+            providers: Arc::new(providers),
         }
+    }
+
+    /// The Provider Table the daemon started with.
+    pub(crate) fn providers(&self) -> Arc<ProviderTable> {
+        Arc::clone(&self.providers)
     }
 
     /// The models.dev model names read at startup.
@@ -123,6 +137,7 @@ mod tests {
     fn a_later_save_is_published_after_the_earlier_one_it_waited_for() {
         let owner = ConfigOwner::new(
             ConfigState::for_test(Default::default(), std::path::Path::new("miso.toml")),
+            ProviderTable::built_in(),
             ModelNames::default(),
         );
         let first = saved_with(&owner, "first");

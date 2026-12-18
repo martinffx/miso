@@ -201,19 +201,22 @@ impl SavedDefaults {
     /// Reads the file's values leniently: a value that is missing or unsupported falls back to
     /// its default, because an environment override may be what makes the config load at all.
     /// `Config` validation still rejects what the effective config cannot use.
-    pub(super) fn from_file(table: &toml::Table, model_names: &ModelNames) -> Self {
+    ///
+    /// `providers` is the Provider Table the running process built from, so a saved `model` whose
+    /// profile it lacks falls back to the default instead of one the daemon cannot open.
+    pub(super) fn from_file(
+        table: &toml::Table,
+        providers: &ProviderTable,
+        model_names: &ModelNames,
+    ) -> Self {
         let text = |key: &str| table.get(key).and_then(toml::Value::as_str);
         let provider = text("provider").and_then(|raw| ProviderId::from_spelling(raw).ok());
-        let providers =
-            ProviderTable::parse(table.get("providers").and_then(toml::Value::as_table))
-                .unwrap_or_else(|_| ProviderTable::built_in());
         let model = text("model")
             .and_then(|model| {
                 resolve_model(provider.clone(), super::default_provider(), model).ok()
             })
-            .unwrap_or_else(|| {
-                super::default_model_for(provider.as_ref(), &providers, model_names)
-            });
+            .filter(|model| providers.get(&model.provider()).is_some())
+            .unwrap_or_else(|| super::default_model_for(provider.as_ref(), providers, model_names));
         let max_concurrent = table
             .get("agents")
             .and_then(|agents| agents.get("max_concurrent"))

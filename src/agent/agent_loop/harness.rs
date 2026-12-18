@@ -529,6 +529,7 @@ impl LoopHarness {
         let config = runtime.session().live().config().map(|state| {
             crate::agent::config_owner::ConfigOwner::new(
                 (**state).clone(),
+                crate::config::ProviderTable::built_in(),
                 crate::config::ModelNames::default(),
             )
             .follow()

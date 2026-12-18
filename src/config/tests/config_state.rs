@@ -151,7 +151,8 @@ fn env_provider_rescuing_an_unsupported_file_provider_still_loads() {
     )
     .unwrap();
     assert_eq!(loaded.config.model.provider(), profile("openrouter"));
-    assert_eq!(loaded.saved.model.model(), "gpt-5.5");
+    // The file's profile is not in the Provider Table, so the saved model falls back to a default.
+    assert_eq!(loaded.saved.model.provider(), profile("openrouter"));
     assert_eq!(loaded.env_locks[&SettingKey::Model].var, "MISO_PROVIDER");
 }
 

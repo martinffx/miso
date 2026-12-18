@@ -83,7 +83,7 @@ impl std::io::Write for LogWriter {
 
 #[test]
 fn a_configured_profiles_status_does_not_read_a_malformed_credential_file() {
-    let variable = format!("MISO_TEST_UNSET_{}", Uuid::new_v4());
+    let variable = format!("MISO_TEST_UNSET_{}", Uuid::new_v4().simple());
     let config: Config = toml::from_str(&format!(
         "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"{variable}\"\n"
     ))

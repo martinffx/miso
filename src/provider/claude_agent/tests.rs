@@ -3,6 +3,7 @@
 use super::*;
 use crate::agent::projection::PromptTurn;
 use crate::agent::types::Effort;
+use crate::config::ProviderId;
 use crate::config::{Config, ModelId};
 use crate::project::ClientEnv;
 use crate::prompt::SystemContext;

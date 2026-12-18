@@ -528,7 +528,7 @@ fn configured_profiles_parse_the_models_dev_mapping_and_extra_models() {
     .unwrap();
     let defaulted = defaults.providers.get(&profile("cf")).unwrap();
     assert_eq!(defaulted.models_dev(), ["cf"]);
-    assert!(defaulted.models().is_empty());
+    assert!(defaulted.model_names(&ModelNames::default()).is_empty());
 
     let explicit: Config = toml::from_str(
         "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"cloudflare-ai-gateway\", \"cloudflare-workers-ai\"]\nmodels = [\"extra/model\"]\n",
@@ -539,7 +539,7 @@ fn configured_profiles_parse_the_models_dev_mapping_and_extra_models() {
         mapped.models_dev(),
         ["cloudflare-ai-gateway", "cloudflare-workers-ai"]
     );
-    assert_eq!(mapped.models(), ["extra/model"]);
+    assert_eq!(mapped.model_names(&ModelNames::default()), ["extra/model"]);
 
     let built_in = ProviderTable::built_in();
     assert_eq!(
@@ -688,7 +688,8 @@ fn decision_model_parses_provider_and_arbitrary_model_segments() {
         toml::from_str::<Config>(&toml_str).unwrap();
         let table: toml::Table = toml::from_str(&toml_str).unwrap();
         assert_eq!(
-            SavedDefaults::from_file(&table, &ModelNames::default()).decision_model,
+            SavedDefaults::from_file(&table, &ProviderTable::built_in(), &ModelNames::default())
+                .decision_model,
             Some(raw.parse().unwrap())
         );
     }
@@ -848,4 +849,20 @@ fn keybinds_must_be_a_table() {
         matches!(&err, ConfigError::Validation(message) if message.contains("keybinds")),
         "{err}"
     );
+}
+
+#[test]
+fn a_credential_that_is_not_an_environment_variable_name_is_rejected_without_echoing_it() {
+    for value in ["sk-abc.def", "", "  ", "1TOKEN"] {
+        let raw: toml::Table = toml::from_str(&format!(
+            "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"{value}\"\n"
+        ))
+        .unwrap();
+        let err = ProviderTable::parse(Some(&raw)).unwrap_err();
+        assert!(
+            err.contains("credential: must name an environment variable"),
+            "{err}"
+        );
+        assert!(value.trim().is_empty() || !err.contains(value), "{err}");
+    }
 }

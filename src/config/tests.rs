@@ -111,6 +111,7 @@ fn saving_another_setting_keeps_claude_code_prompt() {
     save(
         &path,
         &Setting::Theme("dracula".into()),
+        &ProviderTable::built_in(),
         &ModelNames::default(),
     )
     .unwrap();

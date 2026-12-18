@@ -22,12 +22,14 @@ fn a_saved_decision_round_trips_through_the_file() {
     edit::save(
         &path,
         &Setting::ProjectTrust(key("/work/app"), DirectoryTrust::Trusted),
+        &ProviderTable::built_in(),
         &ModelNames::default(),
     )
     .unwrap();
     let saved = edit::save(
         &path,
         &Setting::ProjectTrust(key("/work/other"), DirectoryTrust::Untrusted),
+        &ProviderTable::built_in(),
         &ModelNames::default(),
     )
     .unwrap();

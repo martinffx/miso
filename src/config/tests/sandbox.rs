@@ -83,7 +83,13 @@ fn saving_the_mode_writes_the_sandbox_section_and_reloads() {
     for mode in [SandboxMode::Off, SandboxMode::Prompt, SandboxMode::On] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("miso.toml");
-        let saved = edit::save(&path, &Setting::SandboxMode(mode), &ModelNames::default()).unwrap();
+        let saved = edit::save(
+            &path,
+            &Setting::SandboxMode(mode),
+            &ProviderTable::built_in(),
+            &ModelNames::default(),
+        )
+        .unwrap();
         assert_eq!(saved.sandbox_mode, mode);
 
         let text = std::fs::read_to_string(&path).unwrap();

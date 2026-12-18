@@ -1,6 +1,6 @@
 //! The Model ID a client runs with: the stored Model ID over the configured default.
 
-use crate::config::{Config, ModelId, ProviderTable};
+use crate::config::{ModelId, ProviderTable};
 
 /// The Model ID to run with when `stored` names a Provider Profile in `providers`: `stored`
 /// itself, else `default` (which respects Env Locks) with a warning that the profile is gone.
@@ -18,21 +18,6 @@ pub fn resolve_stored_model(
         "the stored Model ID names a Provider Profile not in the config; using the default model"
     );
     default
-}
-
-/// Applies a stored Model ID over `config`: a stored ID whose Provider Profile is in the table
-/// wins, a stored ID of a removed profile leaves the default (which respects Env Locks) with a
-/// warning, and no stored ID keeps the config.
-pub fn overlay_session_model(mut config: Config, stored: Option<&ModelId>) -> Config {
-    let Some(model) = stored else {
-        return config;
-    };
-    let resolved = resolve_stored_model(model, config.model.clone(), &config.providers);
-    if resolved != config.model {
-        tracing::info!(from = %config.model, to = %model, "using the stored Model ID over the configured one");
-        config.model = resolved;
-    }
-    config
 }
 
 #[cfg(test)]
@@ -71,36 +56,30 @@ mod tests {
         (value, output)
     }
 
-    fn config(model: &str) -> Config {
-        Config {
-            model: model.parse().unwrap(),
-            ..Config::default()
-        }
-    }
-
     #[test]
-    fn overlay_keeps_the_env_locked_default_with_a_warning_when_the_stored_profile_is_gone() {
+    fn a_stored_model_of_a_removed_profile_resolves_to_the_default_with_a_warning() {
         let stored: ModelId = "gone/model".parse().unwrap();
-        let base = config("openai/gpt-5");
+        let default: ModelId = "openai/gpt-5".parse().unwrap();
 
-        let (overlaid, logs) = logged(|| overlay_session_model(base.clone(), Some(&stored)));
+        let (resolved, logs) =
+            logged(|| resolve_stored_model(&stored, default.clone(), &ProviderTable::built_in()));
 
-        assert_eq!(overlaid.model, base.model);
+        assert_eq!(resolved, default);
         assert!(logs.contains("WARN"), "{logs}");
         assert!(logs.contains("gone/model"), "{logs}");
         assert!(logs.contains("openai/gpt-5"), "{logs}");
     }
 
     #[test]
-    fn overlay_accepts_a_stored_model_of_a_config_provider_in_the_table() {
-        let config: Config = toml::from_str(
+    fn a_stored_model_of_a_profile_in_the_table_resolves_to_itself() {
+        let config: crate::config::Config = toml::from_str(
             "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\n",
         )
         .unwrap();
         let stored: ModelId = "cf/llama".parse().unwrap();
 
-        let overlaid = overlay_session_model(config, Some(&stored));
+        let resolved = resolve_stored_model(&stored, config.model.clone(), &config.providers);
 
-        assert_eq!(overlaid.model, stored);
+        assert_eq!(resolved, stored);
     }
 }

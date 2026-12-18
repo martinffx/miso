@@ -90,9 +90,15 @@ impl SaveQueue {
             .as_ref()
             .map(ConfigOwner::model_names)
             .unwrap_or_default();
+        let providers = owner
+            .as_ref()
+            .map(ConfigOwner::providers)
+            .unwrap_or_else(|| Arc::new(crate::config::ProviderTable::built_in()));
         self.running.spawn_blocking(move || {
-            let write =
-                || config::save(&path, &setting, &model_names).map_err(|error| error.to_string());
+            let write = || {
+                config::save(&path, &setting, &providers, &model_names)
+                    .map_err(|error| error.to_string())
+            };
             match owner {
                 // Saved and published under the owner's lock: another root saving the same file
                 // waits, and its result cannot be published before this one.

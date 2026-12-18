@@ -279,10 +279,9 @@ Every snippet was checked against the provider's documentation. The Cloudflare l
   (`src/agent/types/delegation.rs:109-120`). Reasoning items tagged with that provider are
   kept. Projection replays an item only when its tag is the active provider
   (`src/agent/projection.rs:318-329`), so they are never replayed.
-- That check runs in both places that turn a stored model into the active one: the daemon's
-  session opening, before the provider lookup (`src/daemon/sessions.rs`), and the client's
-  overlay of the stored model (`src/app/remote.rs`). The default it falls back to respects
-  environment locks.
+- That check runs only in the daemon's session opening, before the provider lookup
+  (`src/daemon/sessions.rs`). The client takes the stored model the daemon resolved
+  (`src/app/remote.rs`). The default it falls back to respects environment locks.
 
 ### Building a provider
 

@@ -103,7 +103,7 @@ impl Host {
             providers,
             prompt_modes: Arc::new(RwLock::new(prompt_modes)),
             auth_path,
-            config_owner: ConfigOwner::new(config_state, model_names),
+            config_owner: ConfigOwner::new(config_state, config.providers.clone(), model_names),
             models,
             #[cfg(test)]
             folder: None,

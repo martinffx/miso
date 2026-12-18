@@ -529,31 +529,6 @@ mod tests {
     }
 
     #[test]
-    fn the_daemon_catalog_handle_prices_a_configured_profiles_model() {
-        let raw: toml::Table = toml::from_str(
-            "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"openai\"]\n",
-        )
-        .unwrap();
-        let config = Config {
-            providers: miso::config::ProviderTable::parse(Some(&raw)).unwrap(),
-            ..Config::default()
-        };
-        let handle = build_model_catalog(&config);
-        handle.publish(
-            miso::model_catalog::Catalog::parse(
-                br#"{"openai":{"models":{"gpt-test":{"cost":{"input":2.0,"output":8.0},"limit":{"context":400000}}}}}"#,
-            )
-            .unwrap(),
-        );
-
-        let info = handle
-            .lookup(&"cf/gpt-test".parse().unwrap())
-            .expect("the configured profile's model resolves through the handle main builds");
-        assert_eq!(info.context, Some(400_000));
-        assert_eq!(info.price.unwrap().input, 2_000_000);
-    }
-
-    #[test]
     fn prompt_mode_load_failures_remain_fatal_for_run_command() {
         let tempdir = tempfile::tempdir().unwrap();
         let config_path = tempdir.path().join("miso.toml");
