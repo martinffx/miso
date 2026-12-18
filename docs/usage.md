@@ -84,7 +84,10 @@ appear in the picker; see [Skills](#skills).
 1. While an approval or question [prompt](#approval-prompts) is on screen,
    either one acts on it.
 2. Otherwise, while the assistant is working, either one cancels the turn
-   (`interrupted` appears).
+   (`interrupted` appears). If the model has not started replying, no turn
+   starts: the messages you sent, and any queued behind them, return to the
+   Composer above your draft, and nothing is sent with your next message. A
+   `!` shell command you ran stays in the history.
 3. Otherwise, if the Composer has a draft, either one clears it.
 4. Otherwise Ctrl+C asks you to press it again within 1.5 seconds to exit. Esc
    does nothing.
@@ -159,8 +162,8 @@ wins over typing it.
 ## The Composer
 
 **Steering.** You can type while the assistant is busy. Your message is queued
-and reaches the model at the next safe point: when the reply finishes, on cancel,
-or when a tool settles. It can cut the current reply short there. If preparing it
+and reaches the model at the next safe point: when the reply finishes, on cancel
+of a reply that has started, or when a tool settles. It can cut the current reply short there. If preparing it
 fails (for example a bad `@path`), the text returns to the Composer above any
 newer draft.
 

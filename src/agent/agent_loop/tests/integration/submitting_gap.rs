@@ -1,9 +1,10 @@
 use super::common::*;
 use crate::agent::live_session::StartupSessionMode;
-use crate::agent::projection::PromptProjection;
+use crate::agent::projection::{PromptProjection, PromptTurn};
 use crate::agent::protocol::{Action, Command};
 use crate::agent::types::apply_settings;
 use crate::agent::types::{CallSettings, TurnStatus, UserTurnStatus};
+use crate::config::ToolLimits;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
 use chrono::Utc;
@@ -52,7 +53,8 @@ async fn command_channel_closure_during_provider_startup_recovers_submitting_tur
 }
 
 #[tokio::test]
-async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_turn() {
+async fn cancel_during_provider_startup_restores_the_message_without_an_interrupted_assistant_turn()
+{
     let settings = CallSettings::with_model("openai/gpt-startup".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
@@ -76,31 +78,24 @@ async fn cancel_during_provider_startup_does_not_create_interrupted_assistant_tu
     let submitting = wait_for_snapshot(500, |session| session.turns().len() == 1).await;
     cmd_tx.send(cancel_current()).unwrap();
 
+    // The message goes back to the Composer instead of waiting for the next one.
     let cancelled = wait_for_snapshot(500, |session| {
-        session.turns().len() == 1 && !session.is_in_flight() && session.has_ready_user_turn()
+        session.turns().is_empty() && !session.pending_restorations().is_empty()
     })
     .await;
 
+    assert_eq!(submitting.id(), cancelled.id());
+    assert_eq!(restored_texts(&cancelled), [vec!["hello".to_string()]]);
+    assert!(!cancelled.is_in_flight());
+    assert!(!cancelled.has_ready_user_turn());
+    acknowledge_restorations_and_assert_no_empty_root(&cmd_tx, &cancelled, &store).await;
+
     drop(cmd_tx);
     let _ = handle.await;
-
-    flush_store(&store).await;
-    let persisted = store.read(cancelled.id()).unwrap();
-
-    assert_eq!(submitting.id(), cancelled.id());
-    assert_eq!(
-        user_turn_text(&cancelled.turns()[0]).as_deref(),
-        Some("hello")
-    );
-    assert_eq!(
-        user_turn_status(&cancelled.turns()[0]),
-        Some(UserTurnStatus::Ready)
-    );
-    assert!(persisted.session.has_ready_user_turn());
 }
 
 #[tokio::test]
-async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn() {
+async fn cancel_after_stream_start_before_first_event_restores_the_message() {
     let observations = ProviderObservations::default();
     let stream_ready = Arc::new(Notify::new());
     let provider = ImmediatePendingStreamProvider {
@@ -128,18 +123,16 @@ async fn cancel_after_stream_start_before_first_event_recovers_submitting_turn()
     cmd_tx.send(cancel_current()).unwrap();
 
     let cancelled = wait_for_snapshot(500, |session| {
-        !session.has_submitting_user_turn() && session.has_ready_user_turn()
+        session.turns().is_empty() && !session.pending_restorations().is_empty()
     })
     .await;
 
+    assert_eq!(cancelled.id(), submitting.id());
+    assert_eq!(restored_texts(&cancelled), [vec!["hello".to_string()]]);
+    acknowledge_restorations_and_assert_no_empty_root(&cmd_tx, &cancelled, &store).await;
+
     drop(cmd_tx);
     let _ = handle.await;
-
-    flush_store(&store).await;
-    let persisted = store.read(submitting.id()).unwrap();
-    assert_eq!(cancelled.id(), submitting.id());
-    assert!(!persisted.session.has_submitting_user_turn());
-    assert!(persisted.session.has_ready_user_turn());
 }
 
 #[tokio::test]
@@ -295,15 +288,16 @@ async fn enqueue_during_provider_startup_does_not_restart_provider_request() {
     tokio::task::yield_now().await;
 
     cmd_tx.send(cancel_current()).unwrap();
-    let _ = wait_for_snapshot(500, |session| {
-        !session.is_in_flight()
-            && !session.has_submitting_user_turn()
-            && session.has_ready_user_turn()
-            && user_turn_status(&session.turns()[0]) == Some(UserTurnStatus::Ready)
-            && user_turn_text(&session.turns()[0]).as_deref() == Some("first")
-            && user_turn_text(&session.turns()[1]).as_deref() == Some("second")
+    let cancelled = wait_for_snapshot(500, |session| {
+        session.turns().is_empty() && !session.pending_restorations().is_empty()
     })
     .await;
+
+    // Both messages go back, oldest first, so neither is sent with the next one.
+    assert_eq!(
+        restored_texts(&cancelled),
+        [vec!["first".to_string()], vec!["second".to_string()]]
+    );
 
     drop(cmd_tx);
     let _ = handle.await;
@@ -517,4 +511,211 @@ async fn resumed_sessions_use_current_runtime_settings_for_future_calls() {
         observations.settings.lock().unwrap()[0].model,
         "openrouter/current/model".parse().unwrap()
     );
+}
+
+/// The texts of the Pending Restorations, oldest first.
+fn restored_texts(session: &crate::agent::types::Session) -> Vec<Vec<String>> {
+    session
+        .pending_restorations()
+        .iter()
+        .map(|turn| turn.items.clone())
+        .collect()
+}
+
+/// The first call never replies: it stalls in startup. Later calls read the script.
+struct FirstCallStalls {
+    calls: std::sync::atomic::AtomicUsize,
+    inner: ScriptedProvider,
+}
+
+impl Provider for FirstCallStalls {
+    #[allow(clippy::manual_async_fn)]
+    fn stream(
+        &self,
+        scope: &crate::provider::types::CallScope,
+        projection: &PromptProjection,
+        settings: &CallSettings,
+    ) -> impl std::future::Future<
+        Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+    > + Send {
+        let stalls = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        // Only a call that goes ahead is seen by the script.
+        let next = (!stalls).then(|| self.inner.stream(scope, projection, settings));
+        async move {
+            match next {
+                Some(next) => next.await,
+                None => futures::future::pending().await,
+            }
+        }
+    }
+}
+
+fn done_script() -> StreamScript {
+    StreamScript::Finite(vec![
+        ProviderEvent::TextDelta("noted".to_string()),
+        ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        },
+    ])
+}
+
+/// After a Cancel before the first event, the next call carries only the message typed after it.
+#[tokio::test]
+async fn the_call_after_a_cancel_before_the_first_event_carries_only_the_new_message() {
+    for stalls_in_startup in [true, false] {
+        let observations = ProviderObservations::default();
+        let settings = CallSettings::default();
+        let dir = tempfile::tempdir().unwrap();
+        let store = session_store(dir.path());
+        let (runtime, _session) =
+            start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+        let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
+        let handle = if stalls_in_startup {
+            let provider = FirstCallStalls {
+                calls: Default::default(),
+                inner: ScriptedProvider::new(vec![done_script()], observations.clone()),
+            };
+            tokio::spawn(agent_task(cmd_rx, provider, settings, runtime))
+        } else {
+            let provider = ScriptedProvider::new(
+                vec![StreamScript::Hanging(Vec::new()), done_script()],
+                observations.clone(),
+            );
+            tokio::spawn(agent_task(cmd_rx, provider, settings, runtime))
+        };
+
+        cmd_tx
+            .send(Action::SubmitComposer {
+                submission_id: Uuid::new_v4(),
+                text: "cancelled".into(),
+            })
+            .unwrap();
+        wait_for_snapshot(500, |session| session.has_submitting_user_turn()).await;
+        cmd_tx.send(cancel_current()).unwrap();
+        wait_for_snapshot(500, |session| !session.pending_restorations().is_empty()).await;
+        cmd_tx
+            .send(Action::SubmitComposer {
+                submission_id: Uuid::new_v4(),
+                text: "fresh".into(),
+            })
+            .unwrap();
+        wait_for_prompt_count(&observations, if stalls_in_startup { 1 } else { 2 }).await;
+        let prompts = observations.prompts.lock().unwrap().clone();
+
+        assert_eq!(
+            prompts.last().unwrap(),
+            &[PromptTurn::User {
+                content: "fresh".into()
+            }],
+            "stalls_in_startup: {stalls_in_startup}"
+        );
+        drop(cmd_tx);
+        let _ = handle.await;
+    }
+}
+
+/// A retry of a Cancel gets its first reply and restores nothing more.
+#[tokio::test]
+async fn a_retried_cancel_restores_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let settings = CallSettings::default();
+    let (runtime, _session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let session_id = runtime.session().id();
+    let (cmd_tx, cmd_rx) = root_channel(session_id);
+    let handle = tokio::spawn(agent_task(
+        cmd_rx,
+        BlockingStartupProvider,
+        settings,
+        runtime,
+    ));
+    cmd_tx
+        .send(Action::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "hello".into(),
+        })
+        .unwrap();
+    wait_for_snapshot(500, |session| session.turns().len() == 1).await;
+
+    let request_id = Uuid::new_v4();
+    let cancel = |reply| Command::Request {
+        request_id,
+        session_id,
+        reply,
+        action: cancel_current(),
+    };
+    let (first, first_reply) = crate::agent::protocol::ReplySender::channel();
+    cmd_tx.send_command(cancel(first)).unwrap();
+    let first_reply = first_reply.await.unwrap();
+    let (second, second_reply) = crate::agent::protocol::ReplySender::channel();
+    cmd_tx.send_command(cancel(second)).unwrap();
+    let second_reply = second_reply.await.unwrap();
+    let cancelled =
+        wait_for_snapshot(500, |session| !session.pending_restorations().is_empty()).await;
+
+    assert_eq!(first_reply, second_reply);
+    assert_eq!(restored_texts(&cancelled), [vec!["hello".to_string()]]);
+    drop(cmd_tx);
+    let _ = handle.await;
+}
+
+/// A message whose file references were read goes back as typed, without the read context, and
+/// the next call carries only the new message.
+#[tokio::test]
+async fn a_cancelled_message_with_file_references_goes_back_as_typed() {
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::write(workspace.path().join("context.txt"), "context").unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let (runtime, _session) = start_runtime_with_settings(
+        store.clone(),
+        StartupSessionMode::New,
+        CallSettings::default(),
+    );
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![StreamScript::Hanging(Vec::new()), done_script()],
+        observations.clone(),
+    );
+    let handle = tokio::spawn(run_agent_loop(workspace_config(
+        cmd_rx,
+        provider,
+        runtime,
+        workspace.path().to_path_buf(),
+        ToolLimits::default(),
+    )));
+    cmd_tx
+        .send(Action::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "read @context.txt".into(),
+        })
+        .unwrap();
+    wait_for_prompt_count(&observations, 1).await;
+    wait_for_snapshot(500, |session| session.has_submitting_user_turn()).await;
+    cmd_tx.send(cancel_current()).unwrap();
+    let cancelled =
+        wait_for_snapshot(500, |session| !session.pending_restorations().is_empty()).await;
+    assert_eq!(
+        restored_texts(&cancelled),
+        [vec!["read @context.txt".to_string()]]
+    );
+    assert!(cancelled.turns().is_empty());
+
+    cmd_tx
+        .send(Action::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "fresh".into(),
+        })
+        .unwrap();
+    wait_for_prompt_count(&observations, 2).await;
+    assert_eq!(
+        observations.prompts.lock().unwrap()[1],
+        [PromptTurn::User {
+            content: "fresh".into()
+        }]
+    );
+    drop(cmd_tx);
+    handle.await.unwrap().unwrap();
 }

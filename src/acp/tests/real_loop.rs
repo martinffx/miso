@@ -269,7 +269,7 @@ async fn an_error_about_a_garbled_call_does_not_fail_the_prompt_whose_reply_goes
 // ---- stopping
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stop_before_the_first_token_answers_cancelled_and_leaves_the_turn_queued() {
+async fn stop_before_the_first_token_answers_cancelled_and_takes_the_turn_out_of_the_session() {
     let mut run = Run::start(Scenario::Stalled).await;
     run.submit("hi").await;
     run.until(Session::has_submitting_user_turn).await;
@@ -279,7 +279,8 @@ async fn stop_before_the_first_token_answers_cancelled_and_leaves_the_turn_queue
 
     assert_eq!(run.answers(), [Ended::Cancelled]);
     run.until(|root| !root.has_submitting_user_turn()).await;
-    assert!(run.root().has_ready_user_turn());
+    assert!(!run.root().has_ready_user_turn());
+    assert!(!run.root().has_submitting_user_turn());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -305,7 +305,12 @@ impl PromptCalls {
                     Some(UserTurnStatus::Submitting),
                     Some(UserTurnStatus::Pending | UserTurnStatus::Ready)
                 ) | (
-                    Some(UserTurnStatus::Pending | UserTurnStatus::Materializing),
+                    Some(
+                        UserTurnStatus::Pending
+                            | UserTurnStatus::Ready
+                            | UserTurnStatus::Submitting
+                            | UserTurnStatus::Materializing
+                    ),
                     None
                 )
             ) {
@@ -604,8 +609,8 @@ impl PromptCalls {
             return Verdict::Open;
         };
         match (prompt.fell, user_turn(root, first)) {
-            // Taken back: a Cancel restored it, or its files or Skills could not be loaded, which
-            // the Agent says right after.
+            // Taken back: a Cancel restored it (the request behind the commit says so), or its
+            // files or Skills could not be loaded, which the Agent says right after.
             (Some(Fell::Failed) | None, None) => return self.not_prepared(prompt, root),
             (Some(fell), _) => return self.stopped(fell == Fell::ByCancel, CALL_FAILED),
             (None, Some(_)) => {}

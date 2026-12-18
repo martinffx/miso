@@ -9,16 +9,20 @@ impl Rig {
     /// the answer to this Client's Cancel names it (a restoration a Client was not told of stays
     /// hidden). No frame has drained either yet.
     fn restores(&mut self, text: &str) {
-        let turn = self.fixture.edit(|session| rejected_turn(session, text));
+        self.restores_all(&[text]);
+    }
+
+    /// Like `restores`, for several turns that one Cancel took back, oldest first.
+    fn restores_all(&mut self, texts: &[&str]) {
+        let turn_ids = texts
+            .iter()
+            .map(|text| self.fixture.edit(|session| rejected_turn(session, text)))
+            .collect();
         assert!(self.agent.borrow_mut().cancel(None));
         self.sent.try_recv().unwrap();
         let id = self.sent.last_request_id().unwrap();
-        self.sent.reply_to(
-            id,
-            accepted(Outcome::Restored {
-                turn_ids: vec![turn],
-            }),
-        );
+        self.sent
+            .reply_to(id, accepted(Outcome::Restored { turn_ids }));
     }
 }
 
@@ -41,6 +45,18 @@ fn restored_turns_land_ahead_of_the_draft_and_are_acknowledged_once() {
     rig.publish(|session| session.live_mut().set_mode("plan"));
     assert_eq!(rig.draft(), "old\n\nnext");
     assert_eq!(rig.sent(), vec![], "no second acknowledgement");
+}
+
+#[test]
+fn several_turns_one_cancel_took_back_land_in_order_ahead_of_the_draft() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    rig.composer.borrow_mut().edit("next", 4);
+
+    rig.restores_all(&["first", "second"]);
+    rig.observe();
+
+    assert_eq!(rig.draft(), "first\n\nsecond\n\nnext");
 }
 
 #[test]

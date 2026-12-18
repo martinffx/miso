@@ -261,6 +261,27 @@ fn a_turn_a_cancel_took_back_is_cancelled() {
     assert_eq!(scene.settle(), cancelled(id));
 }
 
+#[test]
+fn a_ready_turn_and_a_submitting_turn_another_client_took_back_are_cancelled() {
+    let mut scene = Scene::new();
+    let first = scene.begin();
+    let second = scene.begin();
+    let a = scene.type_in(Some(first), "one");
+    scene.submit(a);
+    let b = scene.type_in(Some(second), "two");
+    scene.commit(None, |draft| {
+        draft.apply_decider(|s| s.mark_user_turn_ready(b)).unwrap();
+    });
+    scene.commit(Some(Uuid::new_v4()), |draft| {
+        draft.apply_certain_decider(Session::restore_unsent_user_turns);
+    });
+
+    assert_eq!(
+        scene.settle(),
+        vec![(first, Answer::Cancelled), (second, Answer::Cancelled)]
+    );
+}
+
 // ---- restorations
 
 #[test]
