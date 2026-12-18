@@ -1,11 +1,11 @@
 use crate::agent::projection::PromptProjection;
 use crate::auth::{CredentialStatus, Readiness, ResolvedAuth, SecretValue, credential_status};
 use crate::config::{
-    Config, CredentialHeader, Endpoint, ProviderDefinition, ProviderId, ProviderKind,
+    Config, CredentialHeader, Endpoint, LEGACY_OPENAI_PROVIDER, OPENROUTER_PROVIDER,
+    ProviderDefinition, ProviderId, ProviderKind,
 };
 use crate::provider::chat_client::ChatClient;
 use crate::provider::claude_agent::ClaudeAgentProvider;
-use crate::provider::cloudflare::CloudflareProvider;
 use crate::provider::openai::OpenAiProvider;
 use crate::provider::openrouter::OpenRouterProvider;
 use crate::provider::responses_client::{ResponsesBackendPolicy, ResponsesClient};
@@ -30,7 +30,6 @@ pub enum ActiveProvider {
     OpenAi(OpenAiProvider),
     OpenRouter(OpenRouterProvider),
     ClaudeAgent(ClaudeAgentProvider),
-    Cloudflare(CloudflareProvider),
     /// Stands in for a provider whose credential is missing or unusable, so a Session on it can still open
     /// and switch away. Its one call fails with this reason, which names the fix. The pool never
     /// holds one, so a login made later is picked up.
@@ -83,8 +82,6 @@ const READ_TIMEOUT: Duration = Duration::from_secs(120);
 /// outer bound so one hung resolution can never wait forever.
 const PROVIDER_RESOLUTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 
-const MISSING_CLOUDFLARE_URL: &str = "set [cloudflare] url in miso.toml";
-
 type ProviderCell = Arc<OnceCell<Arc<ActiveProvider>>>;
 
 /// Process-local provider instances keyed by configured provider identity.
@@ -96,8 +93,8 @@ type ProviderCell = Arc<OnceCell<Arc<ActiveProvider>>>;
 pub struct ProviderPool {
     providers: Arc<Mutex<HashMap<ProviderId, ProviderCell>>>,
     auth_path: PathBuf,
-    /// The startup Config: `[cloudflare]` and other provider sections reach every build; a
-    /// change to them takes effect after a restart.
+    /// The startup Config: the Provider Table reaches every build; a change to it takes effect
+    /// after a restart.
     config: Arc<Config>,
 }
 
@@ -139,23 +136,26 @@ impl ProviderPool {
     pub async fn get(&self, provider: &str) -> Result<Arc<ActiveProvider>, ProviderError> {
         let provider = ProviderId::new(provider)
             .map_err(|err| ProviderError::Configuration(err.to_string()))?;
+        let profile = ProviderId::from_spelling(provider.as_str())
+            .map_err(|err| ProviderError::Configuration(err.to_string()))?;
+        if ProviderKind::resolve(&profile, &self.config.providers).is_none() {
+            return Err(ProviderError::Configuration(missing_profile_hint(&profile)));
+        }
         self.get_with(&provider, || {
-            let provider = provider.clone();
+            let profile = profile.clone();
             async move {
-                let kind = crate::config::ProviderKind::parse(provider.as_str())
-                    .map_err(|err| ProviderError::Configuration(err.to_string()))?;
                 // Only the provider matters in this pairing; the model is a placeholder.
                 let config = Config {
                     model: crate::config::ModelId::from_legacy(
-                        kind,
+                        profile.clone(),
                         Config::default().model.model(),
                     ),
                     ..(*self.config).clone()
                 };
                 let store = crate::auth::load_auth_store(&self.auth_path).map_err(|err| {
-                    tracing::warn!(provider = %provider, error = %err, "failed to load auth store");
+                    tracing::warn!(provider = %profile, error = %err, "failed to load auth store");
                     ProviderError::Credential(format!(
-                        "credentials unavailable for provider {provider}"
+                        "credentials unavailable for provider {profile}"
                     ))
                 })?;
                 let auth = crate::auth::resolve_credentials_for_startup(
@@ -165,10 +165,15 @@ impl ProviderPool {
                 )
                 .await
                 .map_err(|err| {
-                    tracing::warn!(provider = %provider, error = %err, "credential resolution failed");
-                    ProviderError::Credential(format!(
-                        "credentials unavailable for provider {provider}"
-                    ))
+                    tracing::warn!(provider = %profile, error = %err, "credential resolution failed");
+                    match err {
+                        crate::auth::AuthError::MissingCredentials(message) => {
+                            ProviderError::Credential(message)
+                        }
+                        _ => ProviderError::Credential(format!(
+                            "credentials unavailable for provider {profile}"
+                        )),
+                    }
                 })?;
                 build_provider(&config, &auth, &self.auth_path)
             }
@@ -181,18 +186,16 @@ impl ProviderPool {
     /// an unreadable auth store among them, stays one. The result is never cached.
     pub async fn get_or_unavailable(
         &self,
-        kind: ProviderKind,
+        provider: &ProviderId,
     ) -> Result<Arc<ActiveProvider>, ProviderError> {
-        match self.get(kind.as_str()).await {
+        match self.get(provider.as_str()).await {
             Err(ProviderError::Credential(_)) => {
-                let store = crate::auth::load_auth_store(&self.auth_path)
+                crate::auth::load_auth_store(&self.auth_path)
                     .map_err(|err| ProviderError::Credential(err.to_string()))?;
-                let status =
-                    crate::auth::credential_status(kind, &store, |name| std::env::var(name).ok());
-                let problem = match status.readiness(kind.as_str()) {
-                    Readiness::Blocked(hint) => format!("{kind} has no credential: {hint}"),
+                let problem = match self.credential_status(provider).readiness(provider.as_str()) {
+                    Readiness::Blocked(hint) => format!("{provider} has no credential: {hint}"),
                     Readiness::Ready | Readiness::Unchecked(_) => format!(
-                        "the {kind} credential could not be used; run 'miso auth {kind}' to sign in again"
+                        "the {provider} credential could not be used; run 'miso auth {provider}' to sign in again"
                     ),
                 };
                 Ok(Arc::new(ActiveProvider::Unavailable(format!(
@@ -200,6 +203,30 @@ impl ProviderPool {
                 ))))
             }
             other => other,
+        }
+    }
+
+    /// Whether `provider` is a Provider Profile in the config captured at startup.
+    pub(crate) fn has(&self, provider: &ProviderId) -> bool {
+        ProviderKind::resolve(provider, &self.config.providers).is_some()
+    }
+
+    /// `provider`'s local Credential status from the auth store and the environment.
+    pub(crate) fn credential_status(&self, provider: &ProviderId) -> CredentialStatus {
+        let store = match crate::auth::load_auth_store(&self.auth_path) {
+            Ok(store) => store,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to load auth store for provider statuses");
+                Default::default()
+            }
+        };
+        match ProviderKind::resolve(provider, &self.config.providers) {
+            Some(kind) => credential_status(&kind, &self.config.providers, &store, |name| {
+                std::env::var(name).ok()
+            }),
+            None => CredentialStatus::Missing {
+                hint: missing_profile_hint(provider),
+            },
         }
     }
 
@@ -219,28 +246,14 @@ impl ProviderPool {
                 Default::default()
             }
         };
-        ProviderKind::ALL
+        let table = &self.config.providers;
+        ProviderKind::all(table)
             .iter()
-            .map(|&kind| {
-                let status = credential_status(kind, &store, &mut get_env);
-                (kind.into(), self.with_config_hint(kind, status))
+            .map(|kind| {
+                let status = credential_status(kind, table, &store, &mut get_env);
+                (kind.id(), status)
             })
             .collect()
-    }
-
-    /// Cloudflare is usable only with a `[cloudflare] url`; its missing-url hint follows the
-    /// token hint when both are missing.
-    fn with_config_hint(&self, kind: ProviderKind, status: CredentialStatus) -> CredentialStatus {
-        if kind != ProviderKind::Cloudflare || self.config.cloudflare.is_some() {
-            return status;
-        }
-        let url_hint = format!("{MISSING_CLOUDFLARE_URL}, then /restart");
-        CredentialStatus::Missing {
-            hint: match status {
-                CredentialStatus::Available => url_hint,
-                CredentialStatus::Missing { hint } => format!("{hint}; {url_hint}"),
-            },
-        }
     }
 
     async fn get_with<F, Fut>(
@@ -294,7 +307,7 @@ pub fn build_provider_from_definition(
     )?))
 }
 
-/// The provider behind [`ActiveProvider::Configured`]; `CloudflareProvider` holds one per Endpoint.
+/// The provider behind [`ActiveProvider::Configured`].
 pub(crate) fn build_configured_provider(
     definition: &ProviderDefinition,
     token: SecretValue,
@@ -385,54 +398,63 @@ fn no_request_headers(_session_id: Uuid) -> Result<HeaderMap, ProviderError> {
     Ok(HeaderMap::new())
 }
 
+/// The error for a Provider Profile the daemon's config does not define.
+pub(crate) fn missing_profile_hint(provider: &ProviderId) -> String {
+    format!(
+        "provider '{provider}' is not in the daemon's config; add [providers.{provider}] to miso.toml, then /restart"
+    )
+}
+
 pub fn build_provider(
     config: &Config,
     auth: &ResolvedAuth,
     auth_path: &Path,
 ) -> Result<ActiveProvider, ProviderError> {
-    // `config.model.provider()` is a `ProviderKind`, parsed exhaustively from
-    // the supported provider strings at config-load time, so there is no
-    // "unknown provider" arm left to handle here: only a provider/credential
-    // mismatch remains possible.
-    match (config.model.provider(), auth) {
-        (ProviderKind::OpenAi, ResolvedAuth::OpenAiApiKey { key }) => Ok(ActiveProvider::OpenAi(
+    let provider = config.model.provider();
+    let kind = ProviderKind::resolve(&provider, &config.providers)
+        .ok_or_else(|| ProviderError::Configuration(missing_profile_hint(&provider)))?;
+    let ProviderKind::Http(_) = kind else {
+        return match auth {
+            ResolvedAuth::ClaudeCode => Ok(ActiveProvider::ClaudeAgent(ClaudeAgentProvider::new(
+                config.claude_code_prompt,
+            ))),
+            _ => Err(ProviderError::Configuration(
+                "claude-agent takes no stored credential".to_string(),
+            )),
+        };
+    };
+    let definition = config
+        .providers
+        .get(&provider)
+        .ok_or_else(|| ProviderError::Configuration(missing_profile_hint(&provider)))?;
+    match (provider.as_str(), auth) {
+        (LEGACY_OPENAI_PROVIDER, ResolvedAuth::OpenAiApiKey { key }) => Ok(ActiveProvider::OpenAi(
             OpenAiProvider::for_api_key(key.clone())?,
         )),
-        (ProviderKind::OpenAi, ResolvedAuth::OpenAiOAuth(credentials)) => {
+        (LEGACY_OPENAI_PROVIDER, ResolvedAuth::OpenAiOAuth(credentials)) => {
             Ok(ActiveProvider::OpenAi(OpenAiProvider::for_oauth(
                 credentials.clone(),
                 auth_path.to_path_buf(),
             )?))
         }
-        (ProviderKind::OpenAi, _) => Err(ProviderError::Configuration(
+        (LEGACY_OPENAI_PROVIDER, _) => Err(ProviderError::Configuration(
             "OpenAI credentials must be an API key or an OAuth session".to_string(),
         )),
-        (ProviderKind::OpenRouter, ResolvedAuth::OpenRouterApiKey { key }) => Ok(
+        (OPENROUTER_PROVIDER, ResolvedAuth::OpenRouterApiKey { key }) => Ok(
             ActiveProvider::OpenRouter(OpenRouterProvider::new(key.clone())?),
         ),
-        (ProviderKind::OpenRouter, _) => Err(ProviderError::Configuration(
+        (OPENROUTER_PROVIDER, _) => Err(ProviderError::Configuration(
             "OpenRouter credentials must be an API key".to_string(),
         )),
-        (ProviderKind::ClaudeAgent, ResolvedAuth::ClaudeCode) => Ok(ActiveProvider::ClaudeAgent(
-            ClaudeAgentProvider::new(config.claude_code_prompt),
-        )),
-        (ProviderKind::ClaudeAgent, _) => Err(ProviderError::Configuration(
-            "claude-agent takes no stored credential".to_string(),
-        )),
-        (ProviderKind::Cloudflare, ResolvedAuth::CloudflareToken { token }) => {
-            match &config.cloudflare {
-                Some(cloudflare) => Ok(ActiveProvider::Cloudflare(CloudflareProvider::new(
-                    token.clone(),
-                    cloudflare,
-                )?)),
-                None => Err(ProviderError::Configuration(
-                    MISSING_CLOUDFLARE_URL.to_string(),
-                )),
-            }
-        }
-        (ProviderKind::Cloudflare, _) => Err(ProviderError::Configuration(
-            "Cloudflare credentials must be an API token".to_string(),
-        )),
+        (_, ResolvedAuth::ConfiguredToken { token }) => Ok(build_provider_from_definition(
+            definition,
+            token.clone(),
+            provider.as_str(),
+            provider.as_str(),
+        )?),
+        (_, _) => Err(ProviderError::Configuration(format!(
+            "{provider} credentials must be a token from its configured environment variable"
+        ))),
     }
 }
 
@@ -449,9 +471,6 @@ impl Provider for ActiveProvider {
                 provider.stream(scope, projection, settings).await
             }
             ActiveProvider::ClaudeAgent(provider) => {
-                provider.stream(scope, projection, settings).await
-            }
-            ActiveProvider::Cloudflare(provider) => {
                 provider.stream(scope, projection, settings).await
             }
             ActiveProvider::Configured(provider) => {
@@ -477,7 +496,6 @@ impl Provider for ActiveProvider {
             ActiveProvider::OpenAi(provider) => provider.end_session(session_id),
             ActiveProvider::OpenRouter(provider) => provider.end_session(session_id),
             ActiveProvider::ClaudeAgent(provider) => provider.end_session(session_id),
-            ActiveProvider::Cloudflare(provider) => provider.end_session(session_id),
             ActiveProvider::Configured(provider) => provider.end_session(session_id),
             ActiveProvider::Unavailable(_) => {}
         }
@@ -488,7 +506,6 @@ impl Provider for ActiveProvider {
             ActiveProvider::OpenAi(provider) => provider.model_endpoint(model).await,
             ActiveProvider::OpenRouter(provider) => provider.model_endpoint(model).await,
             ActiveProvider::ClaudeAgent(provider) => provider.model_endpoint(model).await,
-            ActiveProvider::Cloudflare(provider) => provider.model_endpoint(model).await,
             ActiveProvider::Configured(provider) => provider.model_endpoint(model).await,
             ActiveProvider::Unavailable(_) => ModelEndpoint::Responses,
         }
@@ -503,7 +520,6 @@ impl Provider for ActiveProvider {
             ActiveProvider::OpenAi(provider) => provider.decide(model, request).await,
             ActiveProvider::OpenRouter(provider) => provider.decide(model, request).await,
             ActiveProvider::ClaudeAgent(provider) => provider.decide(model, request).await,
-            ActiveProvider::Cloudflare(provider) => provider.decide(model, request).await,
             ActiveProvider::Configured(provider) => provider.decide(model, request).await,
             ActiveProvider::Unavailable(reason) => Err(ProviderError::Credential(reason.clone())),
         }

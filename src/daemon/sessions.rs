@@ -310,15 +310,24 @@ impl SessionRegistry {
             })
             .await,
         )??;
-        let model = startup
-            .model()
-            .cloned()
-            .unwrap_or_else(|| defaults.effective_model());
+        let model = match startup.model() {
+            Some(stored) if host.providers().has(&stored.provider()) => stored.clone(),
+            Some(stored) => {
+                let default = defaults.effective_model();
+                tracing::warn!(
+                    stored = %stored,
+                    default = %default,
+                    "the stored Model ID names a Provider Profile not in the config; using the default model"
+                );
+                default
+            }
+            None => defaults.effective_model(),
+        };
         // A missing credential must not keep the Session closed: it opens, shows why, and
         // `/provider` can switch away.
         let provider = host
             .providers()
-            .get_or_unavailable(model.provider())
+            .get_or_unavailable(&model.provider())
             .await
             .map_err(|error| OpenError::Io(error.to_string()))?;
         let settings = CallSettings {
@@ -707,3 +716,116 @@ fn joined<T>(result: Result<T, tokio::task::JoinError>) -> Result<T, OpenError> 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod stored_model_fallback_tests {
+    use super::*;
+    use crate::config::{EnvLock, SettingKey};
+    use crate::daemon::test_support::{Fixture, instant, snapshot};
+    use std::collections::BTreeMap;
+
+    #[derive(Clone)]
+    struct LogWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn capture_warnings() -> (
+        LogWriter,
+        tracing::subscriber::DefaultGuard,
+        tracing::Dispatch,
+    ) {
+        let logs = LogWriter(Arc::new(Mutex::new(Vec::new())));
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        let second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        (logs, guard, second)
+    }
+
+    fn output(logs: &LogWriter) -> String {
+        String::from_utf8(logs.0.lock().unwrap().clone()).unwrap()
+    }
+
+    /// Seeds a stored root Session whose last saved Model ID names `gone/model`.
+    async fn seed_stored_model(f: &Fixture) -> (Uuid, PathBuf) {
+        let launch = f.launch();
+        let origin = crate::project::SessionOrigin::from_launch(&launch).unwrap();
+        let project = crate::project::Project::from_origin(&origin).unwrap();
+        let store = crate::session_store::SessionStore::from_config_root(
+            f.tmp.path().join("state"),
+            project,
+            origin,
+        );
+        let mut session = crate::agent::types::Session::default();
+        crate::agent::types::apply_settings(
+            &mut session,
+            CallSettings::with_model("gone/model".parse().unwrap()),
+        );
+        crate::session_store::log::seed_log(&store, &session);
+        (session.id(), launch)
+    }
+
+    #[tokio::test]
+    async fn a_stored_model_whose_provider_is_gone_opens_on_the_default_model_with_a_warning() {
+        let f = Fixture::new(instant("ok")).await;
+        let (id, launch) = seed_stored_model(&f).await;
+        let env = ClientEnv::from_vars([("SHELL", "/bin/sh")]);
+
+        let (logs, _guard, _second) = capture_warnings();
+        let attached = f
+            .registry
+            .open(OpenStart::Resume { id }, launch, env)
+            .await
+            .unwrap();
+        let session = snapshot(&attached).await;
+        let logs = output(&logs);
+
+        assert_eq!(
+            session.settings().model,
+            "openai/gpt-6.2-sol".parse().unwrap()
+        );
+        assert!(logs.contains("WARN"), "{logs}");
+        assert!(logs.contains("gone/model"), "{logs}");
+        assert!(logs.contains("openai/gpt-6.2-sol"), "{logs}");
+        drop(attached);
+        f.settle().await;
+    }
+
+    #[tokio::test]
+    async fn the_default_for_a_gone_stored_provider_respects_the_environment_lock() {
+        let locks = BTreeMap::from([(
+            SettingKey::Model,
+            EnvLock {
+                var: "MISO_MODEL",
+                value: "openai/gpt-5".into(),
+            },
+        )]);
+        let f = Fixture::with_env_locks(instant("ok"), locks).await;
+        let (id, launch) = seed_stored_model(&f).await;
+        let env = ClientEnv::from_vars([("SHELL", "/bin/sh")]);
+
+        let attached = f
+            .registry
+            .open(OpenStart::Resume { id }, launch, env)
+            .await
+            .unwrap();
+        let session = snapshot(&attached).await;
+
+        assert_eq!(session.settings().model, "openai/gpt-5".parse().unwrap());
+        drop(attached);
+        f.settle().await;
+    }
+}

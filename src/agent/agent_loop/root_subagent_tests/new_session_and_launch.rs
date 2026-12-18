@@ -332,7 +332,7 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
 async fn child_launch_records_the_provider_it_was_asked_for() {
     let (launched, mut launches) = mpsc::unbounded_channel();
     let model = crate::config::ModelId::from_legacy(
-        crate::config::ProviderKind::OpenRouter,
+        crate::config::ProviderId::new("openrouter").unwrap(),
         "openai/gpt-5.5",
     );
     let harness = LoopHarness::root_on_model(

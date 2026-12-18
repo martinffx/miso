@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::Text;
 use super::tool_item::ToolItem;
 use super::{ItemId, TurnId};
-use crate::config::{ProviderId, ProviderKind};
+use crate::config::ProviderId;
 
 /// An assistant turn's lifecycle state, replacing a `status: TurnStatus`
 /// field plus an independently-optional `ended_at: Option<DateTime<Utc>>`
@@ -399,14 +399,6 @@ impl ReasoningItem {
     /// The Provider Profile this item is tagged with.
     pub(crate) fn provider_profile(&self) -> Option<&ProviderId> {
         self.provider.as_ref()
-    }
-
-    /// The built-in provider this item is tagged with; `None` when it is untagged or names a
-    /// Provider Profile this build does not know.
-    pub fn provider(&self) -> Option<ProviderKind> {
-        self.provider
-            .as_ref()
-            .and_then(|id| ProviderKind::parse(id.as_str()).ok())
     }
 
     pub fn status(&self) -> ReasoningItemStatus {

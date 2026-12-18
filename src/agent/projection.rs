@@ -282,7 +282,7 @@ fn project_turns(session: &Session, limits: &ToolLimits) -> (Vec<PromptTurn>, Ha
                 turn_open |= assistant.status() == TurnStatus::AwaitingToolResponse;
                 prompt.extend(prompt_assistant_turns(
                     assistant,
-                    session.settings().model.provider().into(),
+                    session.settings().model.provider(),
                     &mut skill_bodies,
                 ));
                 for item in assistant.items() {

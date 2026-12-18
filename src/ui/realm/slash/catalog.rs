@@ -1,4 +1,4 @@
-use crate::config::{ModelId, ProviderKind, models_for_provider};
+use crate::config::{LEGACY_OPENAI_PROVIDER, ModelId, ProviderId, models_for_provider};
 use crate::ui::realm::slash::picker::PickerItem;
 
 pub use crate::prompt::ModeCatalogEntry;
@@ -40,13 +40,13 @@ pub fn command_catalog(skills: &crate::skills::SkillCatalog) -> CommandCatalog {
 }
 
 /// The model as the picker catalog spells it: OpenAI entries carry their `openai/` prefix,
-/// OpenRouter, Cloudflare and claude-agent entries are the model as typed.
+/// every other profile's entries (OpenRouter, claude-agent and configured ones) are the model as typed.
 pub fn picker_model_name(model: &ModelId) -> String {
-    match model.provider() {
-        ProviderKind::OpenAi => model.to_string(),
-        ProviderKind::OpenRouter | ProviderKind::ClaudeAgent | ProviderKind::Cloudflare => {
-            model.model().to_string()
-        }
+    let provider = model.provider();
+    if provider.as_str() == LEGACY_OPENAI_PROVIDER {
+        model.to_string()
+    } else {
+        model.model().to_string()
     }
 }
 
@@ -60,8 +60,8 @@ pub fn model_picker_items(provider: &str, active_model: &str) -> Vec<PickerItem>
         .collect::<Vec<_>>();
 
     if !active_model.trim().is_empty() && !models.iter().any(|(_, label)| label == active_model) {
-        let value = match ProviderKind::parse(provider) {
-            Ok(kind) => ModelId::from_legacy(kind, active_model).to_string(),
+        let value = match ProviderId::from_spelling(provider) {
+            Ok(provider) => ModelId::from_legacy(provider, active_model).to_string(),
             Err(_) => active_model.to_string(),
         };
         models.push((value, active_model.to_string()));
@@ -247,10 +247,23 @@ mod tests {
     }
 
     #[test]
-    fn the_default_model_of_each_provider_is_one_current_catalog_entry() {
-        use crate::config::{Config, ModelId, ProviderKind};
+    fn a_configured_profile_lists_only_its_active_model_labelled_by_model_name() {
+        let items = model_picker_items("cf", "llama-1");
 
-        let openrouter = ModelId::from_legacy(ProviderKind::OpenRouter, "moonshotai/kimi-k2.6");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].value, "cf/llama-1");
+        assert_eq!(items[0].label, "llama-1");
+        assert!(items[0].current);
+    }
+
+    #[test]
+    fn the_default_model_of_each_provider_is_one_current_catalog_entry() {
+        use crate::config::{Config, ModelId, ProviderId};
+
+        let openrouter = ModelId::from_legacy(
+            ProviderId::new(OPENROUTER_PROVIDER).unwrap(),
+            "moonshotai/kimi-k2.6",
+        );
         for (configured, expected) in [
             (Config::default().model, "deepseek/deepseek-v4.1-flash-1017"),
             (openrouter, "moonshotai/kimi-k2.6"),

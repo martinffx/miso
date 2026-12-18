@@ -12,7 +12,7 @@ use crate::agent::live_session::stored_model;
 use crate::agent::protocol::{Action, ProviderStatus};
 use crate::agent::types::Session;
 use crate::auth::CredentialStatus;
-use crate::config::{ModelId, ProviderKind, models_for_provider};
+use crate::config::{CLAUDE_AGENT_PROVIDER, ModelId, ProviderId, models_for_provider};
 use crate::prompt::ModeCatalogEntry;
 
 const MODEL: &str = "model";
@@ -87,30 +87,44 @@ fn active_model(session: &Session, offer: &Offer) -> ModelId {
 
 fn model_option(session: &Session, offer: &Offer) -> SessionConfigOption {
     let active = active_model(session, offer);
-    let groups = ProviderKind::ALL
+    let active_provider = active.provider();
+    // The Daemon's own list of profiles; until it is read, only the active one.
+    let mut providers: Vec<ProviderId> = offer
+        .providers
         .iter()
-        .filter(|kind| **kind == active.provider() || signed_in(offer, **kind))
-        .map(|kind| {
-            let mut models = models_for_provider(kind.as_str());
-            if *kind == active.provider() && !models.contains(&active) {
+        .flatten()
+        .map(|status| status.kind.clone())
+        .collect();
+    if !providers.contains(&active_provider) {
+        providers.push(active_provider.clone());
+    }
+    // The table's profiles in name order, then `claude-agent`: the order of `ProviderKind::all`.
+    providers.sort_by_key(|id| (id.as_str() == CLAUDE_AGENT_PROVIDER, id.clone()));
+    let groups = providers
+        .iter()
+        .filter(|id| **id == active_provider || signed_in(offer, id))
+        .map(|id| {
+            let mut models = models_for_provider(id.as_str());
+            if *id == active_provider && !models.contains(&active) {
                 models.insert(0, active.clone());
             }
             let options = models
                 .iter()
                 .map(|model| SessionConfigSelectOption::new(model.to_string(), model.model()))
                 .collect();
-            SessionConfigSelectGroup::new(kind.as_str(), kind.as_str(), options)
+            SessionConfigSelectGroup::new(id.to_string(), id.to_string(), options)
         })
         .collect::<Vec<_>>();
     SessionConfigOption::select(MODEL, "Model", active.to_string(), groups)
         .category(SessionConfigOptionCategory::Model)
 }
 
-fn signed_in(offer: &Offer, kind: ProviderKind) -> bool {
-    offer.providers.iter().flatten().any(|status| {
-        status.kind.as_str() == kind.as_str()
-            && matches!(status.status, CredentialStatus::Available)
-    })
+fn signed_in(offer: &Offer, id: &ProviderId) -> bool {
+    offer
+        .providers
+        .iter()
+        .flatten()
+        .any(|status| status.kind == *id && matches!(status.status, CredentialStatus::Available))
 }
 
 fn mode_option(session: &Session, offer: &Offer) -> SessionConfigOption {

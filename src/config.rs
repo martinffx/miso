@@ -7,15 +7,15 @@ use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-mod cloudflare;
 mod edit;
+mod provider_kind;
 mod providers;
 mod sandbox;
 mod settings;
 mod spinner_verbs;
 mod trust;
-pub use cloudflare::CloudflareConfig;
 pub use edit::save;
+pub use provider_kind::ProviderKind;
 pub use providers::{
     CredentialHeader, Endpoint, ProviderDefinition, ProviderId, ProviderIdError, ProviderTable,
 };
@@ -28,117 +28,23 @@ pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";
 pub const OPENAI_API_KEY_PROVIDER: &str = "openai_api_key";
 pub const OPENROUTER_PROVIDER: &str = "openrouter";
 pub const CLAUDE_AGENT_PROVIDER: &str = "claude-agent";
-pub const CLOUDFLARE_PROVIDER: &str = "cloudflare";
 pub(crate) const LEGACY_OPENAI_PROVIDER: &str = "openai";
 const DEFAULT_MODEL: &str = "openrouter/deepseek/deepseek-v4.1-flash-1017";
 pub const DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS: u64 = 2_000;
 
-/// Which LLM provider is configured, parsed once from a TOML or env string.
-/// Downstream code (auth resolution, provider construction) matches on this
-/// closed enum instead of re-checking validity from a string at every call
-/// site. `openai_oauth` and `openai_api_key` are accepted as aliases of
-/// `openai`, for configs written before the two were merged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ProviderKind {
-    #[default]
-    OpenAi,
-    OpenRouter,
-    ClaudeAgent,
-    Cloudflare,
-}
-
-impl ProviderKind {
-    pub const ALL: &'static [ProviderKind] = &[
-        ProviderKind::OpenAi,
-        ProviderKind::OpenRouter,
-        ProviderKind::ClaudeAgent,
-        ProviderKind::Cloudflare,
-    ];
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ProviderKind::OpenAi => LEGACY_OPENAI_PROVIDER,
-            ProviderKind::OpenRouter => OPENROUTER_PROVIDER,
-            ProviderKind::ClaudeAgent => CLAUDE_AGENT_PROVIDER,
-            ProviderKind::Cloudflare => CLOUDFLARE_PROVIDER,
-        }
-    }
-
-    /// Parses a raw provider string (e.g. from TOML or a runtime lookup key)
-    /// into the closed set of supported providers. Used both by `Config`'s
-    /// `Deserialize` impl and by call sites that resolve a provider identity
-    /// string at runtime (`ProviderPool::get`).
-    pub fn parse(raw: &str) -> Result<Self, UnsupportedProviderError> {
-        match raw {
-            LEGACY_OPENAI_PROVIDER | OPENAI_OAUTH_PROVIDER | OPENAI_API_KEY_PROVIDER => {
-                Ok(ProviderKind::OpenAi)
-            }
-            OPENROUTER_PROVIDER => Ok(ProviderKind::OpenRouter),
-            CLAUDE_AGENT_PROVIDER => Ok(ProviderKind::ClaudeAgent),
-            CLOUDFLARE_PROVIDER => Ok(ProviderKind::Cloudflare),
-            other => Err(UnsupportedProviderError(other.to_string())),
-        }
-    }
-}
-
-impl std::fmt::Display for ProviderKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for ProviderKind {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        ProviderKind::parse(&raw).map_err(serde::de::Error::custom)
-    }
-}
-
-impl Serialize for ProviderKind {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct UnsupportedProviderError(String);
-
-impl std::fmt::Display for UnsupportedProviderError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let supported = ProviderKind::ALL
-            .iter()
-            .map(ProviderKind::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        write!(
-            f,
-            "unsupported provider '{}'; supported providers: {supported}",
-            self.0
-        )
-    }
-}
-
-impl std::error::Error for UnsupportedProviderError {}
-
 /// A provider-qualified model, e.g. `openrouter/moonshotai/kimi-k3`: the first
-/// segment names the provider and the rest is the model sent to it. Parsed
-/// once, so holders never re-check that the provider is known.
+/// segment names the Provider Profile and the rest is the model sent to it.
+/// Parsed once, so holders never re-check that the provider name is valid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelId {
-    provider: ProviderKind,
-    // `Box<str>` keeps `Session`, and the events that carry one, under the large-enum-variant limit.
+    // Both `Box<str>`s keep `Session`, and the events that carry one, under the large-enum-variant limit.
+    provider: ProviderId,
     model: Box<str>,
 }
 
 impl ModelId {
-    pub fn provider(&self) -> ProviderKind {
-        self.provider
+    pub fn provider(&self) -> ProviderId {
+        self.provider.clone()
     }
 
     pub fn model(&self) -> &str {
@@ -149,12 +55,12 @@ impl ModelId {
     /// stored them. The model may already carry the provider's own prefix
     /// (`openai` + `openai/gpt-6.1-sol`, `claude-agent` + `claude-agent/opus`),
     /// which is not doubled. OpenRouter models are kept as typed.
-    pub fn from_legacy(provider: ProviderKind, model: &str) -> Self {
+    pub fn from_legacy(provider: ProviderId, model: &str) -> Self {
         // An OpenRouter model such as `openrouter/auto` is a real model id.
-        let own_prefix = match provider {
-            ProviderKind::OpenAi => "openai/",
-            ProviderKind::ClaudeAgent => "claude-agent/",
-            ProviderKind::OpenRouter | ProviderKind::Cloudflare => "",
+        let own_prefix = match provider.as_str() {
+            LEGACY_OPENAI_PROVIDER => "openai/",
+            CLAUDE_AGENT_PROVIDER => "claude-agent/",
+            _ => "",
         };
         let model = model
             .strip_prefix(own_prefix)
@@ -172,7 +78,7 @@ pub enum ModelIdError {
     #[error("model '{0}' must be written as <provider>/<model>")]
     MissingProvider(String),
     #[error(transparent)]
-    UnsupportedProvider(#[from] UnsupportedProviderError),
+    Provider(#[from] ProviderIdError),
     #[error("model '{0}' has no model name")]
     EmptyModel(String),
 }
@@ -184,7 +90,7 @@ impl std::str::FromStr for ModelId {
         let (provider, model) = raw
             .split_once('/')
             .ok_or_else(|| ModelIdError::MissingProvider(raw.to_string()))?;
-        let provider = ProviderKind::parse(provider)?;
+        let provider = ProviderId::from_spelling(provider)?;
         if model.trim().is_empty() {
             return Err(ModelIdError::EmptyModel(raw.to_string()));
         }
@@ -334,7 +240,7 @@ pub enum ModelSetting {
 /// provider; without one, `<provider>/<model>` pins itself and any other string is a bare model.
 /// Parsed once, here, so `Config` and agent definitions share the one rule.
 pub fn parse_model_setting(
-    provider: Option<ProviderKind>,
+    provider: Option<ProviderId>,
     raw: &str,
 ) -> Result<ModelSetting, String> {
     if raw.trim().is_empty() {
@@ -349,14 +255,29 @@ pub fn parse_model_setting(
 }
 
 fn resolve_model(
-    provider: Option<ProviderKind>,
-    fallback: ProviderKind,
+    provider: Option<ProviderId>,
+    fallback: ProviderId,
     raw: &str,
+    known: impl Fn(&ProviderId) -> bool,
 ) -> Result<ModelId, String> {
-    Ok(match parse_model_setting(provider, raw)? {
-        ModelSetting::Pinned(id) => id,
-        ModelSetting::Bare(model) => ModelId::from_legacy(fallback, &model),
-    })
+    if let Some(provider) = provider {
+        return Ok(match parse_model_setting(Some(provider), raw)? {
+            ModelSetting::Pinned(id) => id,
+            ModelSetting::Bare(model) => ModelId::from_legacy(fallback, &model),
+        });
+    }
+    if raw.trim().is_empty() {
+        return Err("model must not be empty".to_string());
+    }
+    match raw.parse::<ModelId>() {
+        Ok(id) if known(&id.provider()) => Ok(id),
+        Err(err @ ModelIdError::EmptyModel(_)) => Err(err.to_string()),
+        _ => Ok(ModelId::from_legacy(fallback, raw)),
+    }
+}
+
+fn default_provider() -> ProviderId {
+    ProviderId::new(LEGACY_OPENAI_PROVIDER).expect("the built-in Provider Profile name is valid")
 }
 
 /// Static configuration read once at startup.
@@ -379,7 +300,8 @@ pub struct Config {
     pub claude_code_prompt: bool,
     /// From the `[keybinds]` table, which `RawConfig` ignores: see `load_with_state_from_env`.
     pub keymap: crate::keymap::Keymap,
-    pub cloudflare: Option<CloudflareConfig>,
+    /// The built-in and configured Provider Profiles.
+    pub providers: ProviderTable,
 }
 
 /// The config file as written: the `provider` key is only meaningful next to a
@@ -391,7 +313,7 @@ struct RawConfig {
     #[serde(default = "default_log_level")]
     log_level: String,
     #[serde(default)]
-    provider: Option<ProviderKind>,
+    provider: Option<String>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default = "default_mode")]
@@ -417,23 +339,35 @@ struct RawConfig {
     spinner_verbs: spinner_verbs::RawSpinnerVerbs,
     #[serde(default = "default_claude_code_prompt")]
     claude_code_prompt: bool,
-    cloudflare: Option<CloudflareConfig>,
+    #[serde(default)]
+    providers: Option<toml::Table>,
 }
 
 impl TryFrom<RawConfig> for Config {
     type Error = String;
 
     fn try_from(raw: RawConfig) -> Result<Self, Self::Error> {
+        let providers = ProviderTable::parse(raw.providers.as_ref())?;
+        let provider = raw
+            .provider
+            .as_deref()
+            .map(|raw| known_provider(raw, &providers))
+            .transpose()?;
         let model = match raw.model.as_deref() {
-            Some(model) => resolve_model(raw.provider, ProviderKind::default(), model)?,
-            None => default_model_for(raw.provider),
+            Some(model) => {
+                let model = resolve_model(provider, default_provider(), model, |provider| {
+                    ProviderKind::resolve(provider, &providers).is_some()
+                })?;
+                known_model_provider(&model, &providers)?;
+                model
+            }
+            None => default_model_for(provider.as_ref()),
         };
         // Rejects a malformed value; the parsed model is read through Saved Defaults.
-        raw.decision_model
-            .as_deref()
-            .map(str::parse::<ModelId>)
-            .transpose()
-            .map_err(|err| err.to_string())?;
+        if let Some(raw) = raw.decision_model.as_deref() {
+            let model: ModelId = raw.parse().map_err(|err: ModelIdError| err.to_string())?;
+            known_model_provider(&model, &providers)?;
+        }
         Ok(Self {
             theme: raw.theme,
             log_level: raw.log_level,
@@ -448,9 +382,74 @@ impl TryFrom<RawConfig> for Config {
             spinner_verbs: raw.spinner_verbs.into(),
             claude_code_prompt: raw.claude_code_prompt,
             keymap: crate::keymap::Keymap::default(),
-            cloudflare: raw.cloudflare,
+            providers,
         })
     }
+}
+
+fn known_provider(raw: &str, providers: &ProviderTable) -> Result<ProviderId, String> {
+    let provider =
+        ProviderId::from_spelling(raw).map_err(|_| unsupported_provider(raw, providers))?;
+    if ProviderKind::resolve(&provider, providers).is_none() {
+        return Err(unsupported_provider(raw, providers));
+    }
+    Ok(provider)
+}
+
+fn known_model_provider(model: &ModelId, providers: &ProviderTable) -> Result<(), String> {
+    let provider = model.provider();
+    if ProviderKind::resolve(&provider, providers).is_none() {
+        return Err(unsupported_provider(provider.as_str(), providers));
+    }
+    Ok(())
+}
+
+fn unsupported_provider(raw: &str, providers: &ProviderTable) -> String {
+    let supported = ProviderKind::all(providers)
+        .iter()
+        .map(|kind| kind.id().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("unsupported provider '{raw}'; supported providers: {supported}")
+}
+
+/// Validates `MISO_PROVIDER` before deserialization, against the built-in profiles and the
+/// file's `[providers]` keys. Returns the normalised Provider Profile name.
+fn known_env_provider(raw: &str, table: &toml::Table) -> Result<ProviderId, String> {
+    let supported = || {
+        let mut names = vec![
+            LEGACY_OPENAI_PROVIDER.to_string(),
+            OPENROUTER_PROVIDER.to_string(),
+            CLAUDE_AGENT_PROVIDER.to_string(),
+        ];
+        if let Some(providers) = table.get("providers").and_then(toml::Value::as_table) {
+            for name in providers.keys() {
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        }
+        names.sort();
+        names.join(", ")
+    };
+    let provider = ProviderId::from_spelling(raw).map_err(|_| {
+        format!(
+            "unsupported provider '{raw}'; supported providers: {}",
+            supported()
+        )
+    })?;
+    let configured = table
+        .get("providers")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|providers| providers.contains_key(provider.as_str()));
+    let built_in = ProviderKind::resolve(&provider, &ProviderTable::built_in()).is_some();
+    if !built_in && !configured {
+        return Err(format!(
+            "unsupported provider '{raw}'; supported providers: {}",
+            supported()
+        ));
+    }
+    Ok(provider)
 }
 
 impl Default for Config {
@@ -469,7 +468,7 @@ impl Default for Config {
             spinner_verbs: SpinnerVerbs::default(),
             claude_code_prompt: default_claude_code_prompt(),
             keymap: crate::keymap::Keymap::default(),
-            cloudflare: None,
+            providers: ProviderTable::built_in(),
         }
     }
 }
@@ -480,7 +479,7 @@ impl Config {
     /// provider rather than on the built-in default.
     pub(crate) fn on_openai() -> Self {
         Self {
-            model: ModelId::from_legacy(ProviderKind::OpenAi, "gpt-6.2-sol"),
+            model: ModelId::from_legacy(default_provider(), "gpt-6.2-sol"),
             ..Self::default()
         }
     }
@@ -502,10 +501,10 @@ fn default_model() -> ModelId {
 
 /// The default model, or the first catalog entry when a config names a different provider
 /// without a model.
-fn default_model_for(provider: Option<ProviderKind>) -> ModelId {
+fn default_model_for(provider: Option<&ProviderId>) -> ModelId {
     let default = default_model();
     match provider {
-        Some(kind) if kind != default.provider() => models_for_provider(kind.as_str())
+        Some(provider) if provider != &default.provider() => models_for_provider(provider.as_str())
             .into_iter()
             .next()
             .unwrap_or(default),
@@ -522,17 +521,17 @@ pub(crate) fn default_file_reference_git_timeout_ms() -> u64 {
 }
 
 pub fn models_for_provider(provider: &str) -> Vec<ModelId> {
-    let Ok(kind) = ProviderKind::parse(provider) else {
+    let Ok(provider) = ProviderId::from_spelling(provider) else {
         return Vec::new();
     };
-    let models: &[&str] = match kind {
-        ProviderKind::OpenAi => &[
+    let models: &[&str] = match provider.as_str() {
+        LEGACY_OPENAI_PROVIDER => &[
             "gpt-6.2-sol",
             "gpt-6.2-astra",
             "gpt-6.1-terra",
             "gpt-6-luna",
         ],
-        ProviderKind::OpenRouter => &[
+        OPENROUTER_PROVIDER => &[
             "moonshotai/kimi-k3.1-pro",
             "moonshotai/kimi-k3",
             "anthropic/claude-fable-5.2",
@@ -562,13 +561,13 @@ pub fn models_for_provider(provider: &str) -> Vec<ModelId> {
             "mistralai/mistral-large-4-0",
             "mistralai/codestral-2508",
         ],
-        ProviderKind::ClaudeAgent => &["opus", "sonnet", "haiku", "fable"],
-        ProviderKind::Cloudflare => cloudflare::MODELS,
+        CLAUDE_AGENT_PROVIDER => &["opus", "sonnet", "haiku", "fable"],
+        _ => return Vec::new(),
     };
     models
         .iter()
         .map(|model| ModelId {
-            provider: kind,
+            provider: provider.clone(),
             model: (*model).into(),
         })
         .collect()
@@ -682,11 +681,10 @@ impl Config {
             return toml::from_str(contents).map_err(parse_error);
         }
         if let Some(raw) = env_provider {
-            let provider = ProviderKind::parse(&raw)
-                .map_err(|err| ConfigError::Validation(err.to_string()))?;
+            let provider = known_env_provider(&raw, table).map_err(ConfigError::Validation)?;
             table.insert(
                 "provider".to_string(),
-                toml::Value::String(provider.as_str().to_string()),
+                toml::Value::String(provider.to_string()),
             );
         }
         if let Some(model) = env_model {

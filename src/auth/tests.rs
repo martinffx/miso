@@ -1,12 +1,47 @@
 use super::*;
+use crate::config::{ProviderKind, ProviderTable};
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 
-mod cloudflare;
+#[path = "tests/cloudflare.rs"]
+mod configured;
 
 fn secret(value: &str) -> SecretValue {
     SecretValue::from(value)
+}
+
+fn profile(name: &str) -> ProviderId {
+    ProviderId::new(name).unwrap()
+}
+
+fn built_in(name: &str) -> (ProviderId, ProviderDefinition) {
+    let provider = profile(name);
+    let definition = ProviderTable::built_in().get(&provider).unwrap().clone();
+    (provider, definition)
+}
+
+fn status(
+    name: &str,
+    store: &AuthStore,
+    env: impl FnMut(&str) -> Option<String>,
+) -> CredentialStatus {
+    let (provider, _) = built_in(name);
+    credential_status(
+        &ProviderKind::Http(provider),
+        &ProviderTable::built_in(),
+        store,
+        env,
+    )
+}
+
+fn resolve(
+    name: &str,
+    store: &AuthStore,
+    env: impl FnMut(&str) -> Option<String>,
+) -> Result<ResolvedAuth, AuthError> {
+    let (provider, definition) = built_in(name);
+    resolve_credentials_for_definition(&provider, &definition, store, env)
 }
 
 #[test]
@@ -176,10 +211,7 @@ fn load_auth_store_migrates_legacy_openai_oauth_record() {
 #[test]
 fn openai_api_key_env_resolves_when_no_oauth_record_is_stored() {
     let config = crate::config::Config {
-        model: crate::config::ModelId::from_legacy(
-            crate::config::ProviderKind::OpenAi,
-            "openai/gpt-6.1-sol",
-        ),
+        model: crate::config::ModelId::from_legacy(profile("openai"), "openai/gpt-6.1-sol"),
         ..crate::config::Config::default()
     };
 
@@ -207,10 +239,7 @@ fn openrouter_api_key_env_wins_over_stored_api_key() {
     );
 
     let config = crate::config::Config {
-        model: crate::config::ModelId::from_legacy(
-            crate::config::ProviderKind::OpenRouter,
-            "openai/gpt-6.1-sol",
-        ),
+        model: crate::config::ModelId::from_legacy(profile("openrouter"), "openai/gpt-6.1-sol"),
         ..crate::config::Config::default()
     };
     let resolved = resolve_credentials_for_provider(&config, &store, |key| {
@@ -290,10 +319,7 @@ fn legacy_oauth_record_missing_account_id_requires_reauth() {
 #[test]
 fn missing_openrouter_credentials_produce_setup_instructions() {
     let config = crate::config::Config {
-        model: crate::config::ModelId::from_legacy(
-            crate::config::ProviderKind::OpenRouter,
-            "openai/gpt-6.1-sol",
-        ),
+        model: crate::config::ModelId::from_legacy(profile("openrouter"), "openai/gpt-6.1-sol"),
         ..crate::config::Config::default()
     };
     let err =
@@ -410,10 +436,7 @@ fn blank_env_values_do_not_override_stored_credentials() {
         },
     );
     let config = crate::config::Config {
-        model: crate::config::ModelId::from_legacy(
-            crate::config::ProviderKind::OpenRouter,
-            "openai/gpt-6.1-sol",
-        ),
+        model: crate::config::ModelId::from_legacy(profile("openrouter"), "openai/gpt-6.1-sol"),
         ..crate::config::Config::default()
     };
 
@@ -582,7 +605,7 @@ async fn startup_reports_the_refresh_failure_when_an_expired_login_has_no_env_ke
 
 #[test]
 fn credential_status_is_available_when_credentials_resolve() {
-    let status = credential_status(ProviderKind::OpenAi, &AuthStore::default(), |key| {
+    let status = status("openai", &AuthStore::default(), |key| {
         (key == OPENAI_API_KEY_ENV).then(|| "env-openai-key".to_string())
     });
 
@@ -591,7 +614,7 @@ fn credential_status_is_available_when_credentials_resolve() {
 
 #[test]
 fn credential_status_names_missing_openai_sources() {
-    let status = credential_status(ProviderKind::OpenAi, &AuthStore::default(), |_| None);
+    let status = status("openai", &AuthStore::default(), |_| None);
 
     assert_eq!(
         status,
@@ -604,7 +627,7 @@ fn credential_status_names_missing_openai_sources() {
 
 #[test]
 fn credential_status_names_missing_openrouter_sources() {
-    let status = credential_status(ProviderKind::OpenRouter, &AuthStore::default(), |_| None);
+    let status = status("openrouter", &AuthStore::default(), |_| None);
 
     assert_eq!(
         status,
@@ -628,12 +651,12 @@ fn credential_status_is_available_for_an_oauth_record_and_prefers_it_over_env() 
         },
     );
 
-    let status = credential_status(ProviderKind::OpenAi, &store, |key| {
+    let status = status("openai", &store, |key| {
         (key == OPENAI_API_KEY_ENV).then(|| "env-openai-key".to_string())
     });
     assert_eq!(status, CredentialStatus::Available);
 
-    let resolved = resolve_credentials_for_kind(ProviderKind::OpenAi, &store, |key| {
+    let resolved = resolve("openai", &store, |key| {
         (key == OPENAI_API_KEY_ENV).then(|| "env-openai-key".to_string())
     })
     .unwrap();
@@ -659,17 +682,14 @@ fn unusable_oauth_record_falls_back_to_the_env_key() {
     let store = oauth_record_without_account_id();
     let env = |key: &str| (key == OPENAI_API_KEY_ENV).then(|| "env-openai-key".to_string());
 
-    let resolved = resolve_credentials_for_kind(ProviderKind::OpenAi, &store, env).unwrap();
+    let resolved = resolve("openai", &store, env).unwrap();
     assert_eq!(
         resolved,
         ResolvedAuth::OpenAiApiKey {
             key: secret("env-openai-key")
         }
     );
-    assert_eq!(
-        credential_status(ProviderKind::OpenAi, &store, env),
-        CredentialStatus::Available
-    );
+    assert_eq!(status("openai", &store, env), CredentialStatus::Available);
 }
 
 #[test]
@@ -677,10 +697,10 @@ fn unusable_oauth_record_without_an_env_key_reports_the_oauth_problem() {
     let store = oauth_record_without_account_id();
     let text = "OpenAI OAuth credentials missing chatgpt_account_id; run 'miso auth openai'";
 
-    let err = resolve_credentials_for_kind(ProviderKind::OpenAi, &store, |_| None).unwrap_err();
+    let err = resolve("openai", &store, |_| None).unwrap_err();
     assert_eq!(err.to_string(), text);
     assert_eq!(
-        credential_status(ProviderKind::OpenAi, &store, |_| None),
+        status("openai", &store, |_| None),
         CredentialStatus::Missing {
             hint: text.to_string()
         }
@@ -712,7 +732,7 @@ fn remove_auth_records_for_openai_drops_oauth_and_legacy_records() {
     store.insert(OPENROUTER_PROVIDER, api_key_record());
     store.write_to(&path).unwrap();
 
-    remove_auth_records(&path, ProviderKind::OpenAi).unwrap();
+    remove_auth_records(&path, &profile("openai")).unwrap();
 
     let store = load_auth_store(&path).unwrap();
     assert_eq!(store.get(OPENAI_OAUTH_PROVIDER), None);
@@ -729,7 +749,7 @@ fn remove_auth_records_for_openrouter_keeps_openai_login() {
     store.insert(OPENROUTER_PROVIDER, api_key_record());
     store.write_to(&path).unwrap();
 
-    remove_auth_records(&path, ProviderKind::OpenRouter).unwrap();
+    remove_auth_records(&path, &profile("openrouter")).unwrap();
 
     let store = load_auth_store(&path).unwrap();
     assert_eq!(store.get(OPENROUTER_PROVIDER), None);
@@ -741,7 +761,7 @@ fn remove_auth_records_without_a_record_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
 
-    let err = remove_auth_records(&path, ProviderKind::OpenAi).unwrap_err();
+    let err = remove_auth_records(&path, &profile("openai")).unwrap_err();
 
     assert!(matches!(err, AuthError::MissingCredentials(_)));
     assert!(!path.exists());
@@ -788,7 +808,8 @@ fn claude_agent_status_follows_the_injected_path() {
     let status = |path: &str| {
         let path = path.to_owned();
         credential_status(
-            ProviderKind::ClaudeAgent,
+            &ProviderKind::ClaudeAgent,
+            &ProviderTable::built_in(),
             &AuthStore::default(),
             move |key| (key == "PATH").then(|| path.clone()),
         )
@@ -803,14 +824,23 @@ fn claude_agent_status_follows_the_injected_path() {
             hint: "`claude` not found on the Daemon's PATH; install Claude Code".into()
         }
     );
-    let unset = credential_status(ProviderKind::ClaudeAgent, &AuthStore::default(), |_| None);
+    let unset = credential_status(
+        &ProviderKind::ClaudeAgent,
+        &ProviderTable::built_in(),
+        &AuthStore::default(),
+        |_| None,
+    );
     assert!(matches!(unset, CredentialStatus::Missing { .. }));
 }
 
 #[test]
 fn claude_agent_resolves_without_claude_or_a_stored_credential() {
-    let resolved =
-        resolve_credentials_for_kind(ProviderKind::ClaudeAgent, &AuthStore::default(), |_| None);
+    let resolved = resolve_credentials_for_kind(
+        &ProviderKind::ClaudeAgent,
+        &ProviderTable::built_in(),
+        &AuthStore::default(),
+        |_| None,
+    );
     assert_eq!(resolved.unwrap(), ResolvedAuth::ClaudeCode);
 }
 
@@ -820,19 +850,16 @@ fn only_a_missing_credential_blocks_a_provider() {
     let missing = CredentialStatus::Missing {
         hint: "no key".into(),
     };
-    for kind in [ProviderKind::OpenAi, ProviderKind::OpenRouter] {
-        assert_eq!(available.readiness(kind.as_str()), Readiness::Ready);
-        assert_eq!(
-            missing.readiness(kind.as_str()),
-            Readiness::Blocked("no key")
-        );
+    for name in ["openai", "openrouter"] {
+        assert_eq!(available.readiness(name), Readiness::Ready);
+        assert_eq!(missing.readiness(name), Readiness::Blocked("no key"));
     }
     assert_eq!(
-        available.readiness(ProviderKind::ClaudeAgent.as_str()),
+        available.readiness("claude-agent"),
         Readiness::Unchecked("Claude Code found")
     );
     assert_eq!(
-        missing.readiness(ProviderKind::ClaudeAgent.as_str()),
+        missing.readiness("claude-agent"),
         Readiness::Unchecked("no key")
     );
 }
@@ -847,7 +874,7 @@ fn logging_out_of_claude_agent_names_claude_and_leaves_the_auth_store_alone() {
     store.write_to(&path).unwrap();
     let before = std::fs::read(&path).unwrap();
 
-    let err = remove_auth_records(&path, ProviderKind::ClaudeAgent).unwrap_err();
+    let err = remove_auth_records(&path, &profile("claude-agent")).unwrap_err();
 
     assert!(err.to_string().contains("claude auth logout"), "{err}");
     assert_eq!(std::fs::read(&path).unwrap(), before);

@@ -19,7 +19,7 @@ use crate::agent::types::{LiveChange, Session, TurnId};
 use crate::auth::CredentialStatus;
 use crate::client::Launcher;
 use crate::client::hello::Target;
-use crate::config::ProviderKind;
+use crate::config::ProviderId;
 use crate::project::SessionOrigin;
 use crate::protocol::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, HelloResult, Incoming,
@@ -371,12 +371,12 @@ impl Conn {
 
     /// Signs in exactly `kinds`, which the next `/config` read says. The first is the Session's
     /// own provider.
-    pub(crate) fn sign_in(&mut self, kinds: &[ProviderKind]) {
-        self.statuses = kinds
+    pub(crate) fn sign_in(&mut self, providers: &[&str]) {
+        self.statuses = providers
             .iter()
             .enumerate()
-            .map(|(index, kind)| ProviderStatus {
-                kind: (*kind).into(),
+            .map(|(index, provider)| ProviderStatus {
+                kind: ProviderId::new(provider).expect("a provider name"),
                 status: CredentialStatus::Available,
                 current: index == 0,
             })

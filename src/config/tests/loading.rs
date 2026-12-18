@@ -9,10 +9,7 @@ fn load_from_missing_file_returns_defaults() {
 
     assert_eq!(
         config.model,
-        ModelId::from_legacy(
-            ProviderKind::OpenRouter,
-            "deepseek/deepseek-v4.1-flash-1017"
-        )
+        ModelId::from_legacy(profile("openrouter"), "deepseek/deepseek-v4.1-flash-1017")
     );
     assert_eq!(config.mode, "code");
     assert!(path.exists());
@@ -37,7 +34,7 @@ file_reference_git_timeout_ms = 1500
     let config = Config::load_from(tmpfile.path()).unwrap();
     assert_eq!(
         config.model,
-        ModelId::from_legacy(ProviderKind::OpenRouter, "moonshotai/kimi-k2.6")
+        ModelId::from_legacy(profile("openrouter"), "moonshotai/kimi-k2.6")
     );
     assert_eq!(config.theme, "catppuccin");
     assert_eq!(config.log_level, "debug");
@@ -163,7 +160,7 @@ fn empty_config_returns_defaults() {
     let config: Config = toml::from_str(empty).unwrap_or_default();
     assert_eq!(config.theme, "");
     assert_eq!(config.log_level, "info");
-    assert_eq!(config.model.provider(), ProviderKind::OpenRouter);
+    assert_eq!(config.model.provider(), profile("openrouter"));
     assert_eq!(config.mode, "code");
 }
 
@@ -185,14 +182,107 @@ fn load_from_missing_file_creates_default_config() {
     assert!(!contents.contains("[providers."));
     assert_eq!(
         config.model,
-        ModelId::from_legacy(
-            ProviderKind::OpenRouter,
-            "deepseek/deepseek-v4.1-flash-1017"
-        )
+        ModelId::from_legacy(profile("openrouter"), "deepseek/deepseek-v4.1-flash-1017")
     );
     assert_eq!(config.mode, "code");
     assert!(!contents.contains("decision_model"));
     assert!(!contents.contains("auto_approval"));
+}
+
+#[test]
+fn a_valid_configured_provider_entry_loads() {
+    let config: Config = toml::from_str(
+        r#"
+[providers.cf]
+url = "https://gateway.example.com/v1/"
+endpoint = "chat_completions"
+credential = "CF_TOKEN"
+credential_header = "x-api-key"
+models_dev = ["cloudflare-ai-gateway"]
+models = ["extra/model"]
+headers = { "cf-aig-gateway-id" = "gw" }
+body = { reasoning_format = "parsed" }
+reasoning_field = "reasoning_content"
+token_limit_field = "max_tokens"
+stream_usage = false
+"#,
+    )
+    .unwrap();
+    let definition = config.providers.get(&profile("cf")).unwrap();
+    assert_eq!(definition.base_url(), "https://gateway.example.com/v1");
+    assert_eq!(
+        definition.endpoint(),
+        crate::config::Endpoint::ChatCompletions
+    );
+    assert_eq!(definition.credential(), Some("CF_TOKEN"));
+    assert_eq!(
+        definition.credential_header(),
+        &crate::config::CredentialHeader::Named("x-api-key".to_string())
+    );
+}
+
+#[test]
+fn a_configured_provider_entry_rejects_each_bad_key_by_name() {
+    let valid = "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\n";
+    assert!(toml::from_str::<Config>(valid).is_ok());
+
+    for name in [
+        "openai",
+        "openrouter",
+        "openai_oauth",
+        "openai_api_key",
+        "acme/gateway",
+    ] {
+        let err = toml::from_str::<Config>(&format!(
+            "[providers.\"{name}\"]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\n"
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("providers."), "{name}: {err}");
+    }
+    let err = toml::from_str::<Config>("[providers.\"\"]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\n")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("providers"), "{err}");
+
+    for bad in [
+        "http://gateway.example.com/v1",
+        "/v1",
+        "not a url",
+        "",
+        "https://gateway.example.com/v1?key=1",
+        "https://gateway.example.com/v1#frag",
+        "https://user:pass@gateway.example.com/v1",
+        "https://user@gateway.example.com/v1",
+    ] {
+        let err = toml::from_str::<Config>(&format!(
+            "[providers.cf]\nurl = \"{bad}\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\n"
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("providers.cf.url"), "{bad:?}: {err}");
+    }
+
+    let err = toml::from_str::<Config>(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"messages\"\ncredential = \"CF_TOKEN\"\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("providers.cf.endpoint"), "{err}");
+    assert!(
+        err.contains("expected \"responses\" or \"chat_completions\""),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_configured_profile_is_the_model_provider_when_its_table_exists() {
+    let config: Config = toml::from_str(
+        "model = \"cf/llama-1\"\n\n[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\n",
+    )
+    .unwrap();
+    assert_eq!(config.model.provider(), profile("cf"));
+    assert_eq!(config.model.model(), "llama-1");
 }
 
 #[test]

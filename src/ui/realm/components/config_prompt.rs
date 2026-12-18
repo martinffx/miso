@@ -20,7 +20,7 @@ use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::Effort;
 use crate::auth::Readiness;
 use crate::config::{
-    ConfigState, ModelId, ProviderKind, SandboxMode, Setting, SettingKey, ToolLimit,
+    ConfigState, ModelId, ProviderId, ProviderTable, SandboxMode, Setting, SettingKey, ToolLimit,
     models_for_provider,
 };
 use crate::keymap::Keymap;
@@ -127,7 +127,7 @@ enum Field {
 #[derive(Debug, Clone, PartialEq)]
 enum Action {
     Save(Setting),
-    ShowModels(ProviderKind),
+    ShowModels(ProviderId),
     Remove(List, usize),
 }
 
@@ -542,18 +542,21 @@ impl ConfigPrompt {
             Field::Setting(SettingKey::Model) => {
                 return Some(models_values(saved.model.provider(), &saved.model, back));
             }
-            Field::Provider => (
-                "provider".into(),
-                ProviderKind::ALL
-                    .iter()
-                    .map(|kind| Choice {
-                        label: kind.as_str().to_owned(),
-                        description: self.provider_description(*kind, saved.model.provider()),
-                        action: Action::ShowModels(*kind),
-                    })
-                    .collect(),
-                saved.model.provider().as_str().to_owned(),
-            ),
+            Field::Provider => {
+                let current = saved.model.provider();
+                (
+                    "provider".into(),
+                    self.provider_ids()
+                        .into_iter()
+                        .map(|provider| Choice {
+                            label: provider.as_str().to_owned(),
+                            description: self.provider_description(&provider, &current),
+                            action: Action::ShowModels(provider),
+                        })
+                        .collect(),
+                    current.as_str().to_owned(),
+                )
+            }
             Field::Item(list, at) => {
                 let item = list.items(config).get(at)?;
                 (
@@ -580,16 +583,30 @@ impl ConfigPrompt {
         })
     }
 
-    fn provider_description(&self, kind: ProviderKind, current: ProviderKind) -> Option<String> {
-        let status = self
+    fn provider_ids(&self) -> Vec<ProviderId> {
+        let mut ids: Vec<ProviderId> = self
             .providers
             .iter()
-            .find(|entry| entry.kind.as_str() == kind.as_str())
-            .map(|entry| match entry.status.readiness(kind.as_str()) {
-                Readiness::Ready => "signed in".to_owned(),
-                Readiness::Blocked(hint) => format!("Missing: {hint}"),
-                Readiness::Unchecked(note) => note.to_owned(),
-            });
+            .map(|entry| entry.kind.clone())
+            .collect();
+        for (id, _) in ProviderTable::built_in().iter() {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        ids
+    }
+
+    fn provider_description(&self, kind: &ProviderId, current: &ProviderId) -> Option<String> {
+        let status =
+            self.providers
+                .iter()
+                .find(|entry| &entry.kind == kind)
+                .map(|entry| match entry.status.readiness(kind.as_str()) {
+                    Readiness::Ready => "signed in".to_owned(),
+                    Readiness::Blocked(hint) => format!("Missing: {hint}"),
+                    Readiness::Unchecked(note) => note.to_owned(),
+                });
         match (kind == current, status) {
             (true, Some(status)) => Some(format!("Current · {status}")),
             (true, None) => Some("Current".to_owned()),
@@ -713,7 +730,7 @@ impl ConfigPrompt {
         };
         let setting = match &choice.action {
             Action::ShowModels(provider) => {
-                let models = models_values(*provider, &config.saved.model, values.back);
+                let models = models_values(provider.clone(), &config.saved.model, values.back);
                 self.show_values(tab, models);
                 return;
             }
@@ -824,8 +841,12 @@ fn banner(tab: TabKey, config: &ConfigState) -> Option<String> {
         .map(|(_, lock)| format!("Set by {} = {}", lock.var, lock.value))
 }
 
-fn models_values(provider: ProviderKind, current: &ModelId, back: usize) -> Values {
-    let choices: Vec<Choice> = models_for_provider(provider.as_str())
+fn models_values(provider: ProviderId, current: &ModelId, back: usize) -> Values {
+    let mut models = models_for_provider(provider.as_str());
+    if current.provider() == provider && !models.contains(current) {
+        models.push(current.clone());
+    }
+    let choices: Vec<Choice> = models
         .into_iter()
         .map(|model| Choice {
             label: model.model().to_owned(),

@@ -7,7 +7,7 @@ use crate::agent::types::UserMessage;
 use crate::agent::types::UserTurnStatus;
 use crate::agent::types::apply_decider;
 use crate::config::ModelId;
-use crate::config::ProviderKind;
+use crate::config::ProviderId;
 
 #[test]
 fn child_response_final_answer_excludes_narration_before_the_last_tool_call() {
@@ -187,8 +187,10 @@ fn child_run_settle_precedence_table() {
 fn launch_context_stale_first_call_and_on_any_generation_change() {
     let session = uuid::Uuid::new_v4();
     let other_session = uuid::Uuid::new_v4();
-    let model = |provider, name| ModelId::from_legacy(provider, name);
-    let model_a = model(ProviderKind::OpenAi, "model-a");
+    let openai = || ProviderId::new("openai").unwrap();
+    let openrouter = || ProviderId::new("openrouter").unwrap();
+    let model = |provider: ProviderId, name| ModelId::from_legacy(provider, name);
+    let model_a = model(openai(), "model-a");
     let base: LaunchGeneration = (session, model_a.clone(), "mode-a".into(), 0);
 
     assert!(
@@ -205,22 +207,12 @@ fn launch_context_stale_first_call_and_on_any_generation_change() {
     ));
     assert!(launch_context_stale(
         Some(&base),
-        &(
-            session,
-            model(ProviderKind::OpenAi, "model-b"),
-            "mode-a".into(),
-            0
-        )
+        &(session, model(openai(), "model-b"), "mode-a".into(), 0)
     ));
     assert!(
         launch_context_stale(
             Some(&base),
-            &(
-                session,
-                model(ProviderKind::OpenRouter, "model-a"),
-                "mode-a".into(),
-                0
-            )
+            &(session, model(openrouter(), "model-a"), "mode-a".into(), 0)
         ),
         "a provider change alone invalidates the launch context"
     );

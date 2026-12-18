@@ -138,7 +138,7 @@ impl Reviews {
             let projection = review_projection(&request);
             let ticket = self.allocate_ticket();
             let decision = resolver.decision_model().map(|model| {
-                let resolve_provider = resolver.resolve_provider(model.provider().into());
+                let resolve_provider = resolver.resolve_provider(model.provider());
                 (model, resolve_provider)
             });
             let timeout = self.timeout;

@@ -11,7 +11,7 @@
 use super::{Open, Picker, picker_key};
 use crate::agent::protocol::ProviderStatus;
 use crate::auth::Readiness;
-use crate::config::{ModelId, ProviderKind, Setting, SettingKey};
+use crate::config::{ModelId, ProviderId, Setting, SettingKey};
 use crate::ui::realm::agents::picker_items;
 use crate::ui::realm::components::text_editor::EditAction;
 use crate::ui::realm::slash::catalog::picker_model_name;
@@ -226,7 +226,7 @@ impl Picker {
     /// waits for the Agent's Session, so the Status Bar never names a model the Agent has not
     /// switched to.
     fn set_model(&mut self, model: ModelId) {
-        let startup_provider = ProviderKind::parse(&self.startup.provider_profile).ok();
+        let startup_provider = ProviderId::from_spelling(&self.startup.provider_profile).ok();
         if self.agent.borrow_mut().set_model(model, startup_provider) {
             self.close();
         }
@@ -242,6 +242,9 @@ impl Picker {
             return;
         };
         let provider = entry.kind.clone();
+        let current = self
+            .current_provider()
+            .is_some_and(|current| current == provider);
         match entry.status.readiness(provider.as_str()) {
             Readiness::Blocked(hint) => {
                 let message = format!("{provider} has no credential: {hint}");
@@ -250,10 +253,7 @@ impl Picker {
             }
             Readiness::Ready | Readiness::Unchecked(_) => {
                 // Another provider's current model is not in this catalog.
-                let current = if self
-                    .current_provider()
-                    .is_some_and(|current| current.as_str() == provider.as_str())
-                {
+                let current = if current {
                     self.picker_model_name()
                 } else {
                     String::new()
@@ -298,10 +298,10 @@ impl Picker {
     }
 
     /// The provider of the Session's model; the startup profile's before the first Session.
-    fn current_provider(&self) -> Option<ProviderKind> {
+    fn current_provider(&self) -> Option<ProviderId> {
         match self.agent.borrow().root() {
             Some(session) => Some(session.settings().model.provider()),
-            None => ProviderKind::parse(&self.startup.provider_profile).ok(),
+            None => ProviderId::from_spelling(&self.startup.provider_profile).ok(),
         }
     }
 

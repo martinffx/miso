@@ -41,7 +41,10 @@ fn load_with_env(contents: &str, env: &[(&str, &str)]) -> Result<Config, ConfigE
     })
 }
 
-mod cloudflare;
+fn profile(name: &str) -> ProviderId {
+    ProviderId::from_spelling(name).unwrap()
+}
+
 mod config_state;
 mod editing;
 mod limits_and_defaults;
@@ -58,7 +61,7 @@ fn claude_agent_model_ids_round_trip_for_each_alias() {
     for alias in aliases {
         let raw = format!("claude-agent/{alias}");
         let id: ModelId = raw.parse().unwrap();
-        assert_eq!(id.provider(), ProviderKind::ClaudeAgent);
+        assert_eq!(id.provider().as_str(), "claude-agent");
         assert_eq!(id.model(), alias);
         assert_eq!(id.to_string(), raw);
     }
@@ -67,7 +70,16 @@ fn claude_agent_model_ids_round_trip_for_each_alias() {
         catalog.iter().map(ModelId::model).collect::<Vec<_>>(),
         aliases
     );
-    assert!(ProviderKind::ALL.contains(&ProviderKind::ClaudeAgent));
+    assert!(ProviderKind::all(&ProviderTable::built_in()).contains(&ProviderKind::ClaudeAgent));
+}
+
+#[test]
+fn a_providers_table_named_claude_agent_is_rejected_as_reserved() {
+    let err = toml::from_str::<Config>(
+        "[providers.claude-agent]\nurl = \"https://example.com/v1\"\nendpoint = \"responses\"\ncredential = \"EXAMPLE_KEY\"\n",
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("reserved"), "{err}");
 }
 
 #[test]

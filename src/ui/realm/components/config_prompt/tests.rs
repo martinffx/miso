@@ -39,12 +39,12 @@ fn saved(state: &mut ConfigState, mutate: impl FnOnce(&mut crate::config::SavedD
 fn providers() -> Vec<ProviderStatus> {
     vec![
         ProviderStatus {
-            kind: ProviderKind::OpenAi.into(),
+            kind: ProviderId::new("openai").unwrap(),
             status: CredentialStatus::Available,
             current: true,
         },
         ProviderStatus {
-            kind: ProviderKind::OpenRouter.into(),
+            kind: ProviderId::new("openrouter").unwrap(),
             status: CredentialStatus::Missing {
                 hint: "set OPENROUTER_API_KEY".into(),
             },
@@ -648,7 +648,7 @@ fn config_shows_the_claude_hint_without_claiming_signed_in() {
         let mut rig = rig(Some(state(|_| {})));
         let mut entries = providers();
         entries.push(ProviderStatus {
-            kind: ProviderKind::ClaudeAgent.into(),
+            kind: ProviderId::new("claude-agent").unwrap(),
             status,
             current: false,
         });
@@ -714,4 +714,28 @@ fn reopened_config_lists_the_providers_it_is_given_now() {
     go_to(&mut rig, 1);
     rig.tap(Key::Enter);
     assert!(!shows(&rig.draw(), "signed in"));
+}
+
+#[test]
+fn a_configured_profile_with_an_unset_variable_shows_its_hint_in_the_provider_list() {
+    let mut rig = rig(Some(state(|_| {})));
+    rig.ui.borrow_mut().dispatch(UiAction::OpenConfig(vec![
+        ProviderStatus {
+            kind: ProviderId::new("openai").unwrap(),
+            status: CredentialStatus::Available,
+            current: true,
+        },
+        ProviderStatus {
+            kind: ProviderId::new("cf").unwrap(),
+            status: CredentialStatus::Missing {
+                hint: "set CF_TOKEN".into(),
+            },
+            current: false,
+        },
+    ]));
+    go_to(&mut rig, 1);
+    rig.tap(Key::Enter);
+    let screen = rig.draw();
+    assert!(shows(&screen, "cf"), "{screen:?}");
+    assert!(shows(&screen, "Missing: set CF_TOKEN"), "{screen:?}");
 }

@@ -26,17 +26,11 @@ fn completed_reasoning_is_tagged_with_the_session_provider() {
         .items()
         .iter()
         .map(|item| match &**item {
-            Item::Reasoning(reasoning) => reasoning.provider(),
+            Item::Reasoning(reasoning) => reasoning.provider_profile().map(|p| p.as_str()),
             _ => panic!("expected reasoning items"),
         })
         .collect();
-    assert_eq!(
-        providers,
-        [
-            Some(ProviderKind::OpenRouter),
-            Some(ProviderKind::OpenRouter)
-        ]
-    );
+    assert_eq!(providers, [Some("openrouter"), Some("openrouter")]);
 }
 
 #[test]

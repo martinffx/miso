@@ -132,7 +132,7 @@ fn env_provider_rescuing_an_unsupported_file_provider_still_loads() {
         &[("MISO_PROVIDER", "openrouter")],
     )
     .unwrap();
-    assert_eq!(loaded.config.model.provider(), ProviderKind::OpenRouter);
+    assert_eq!(loaded.config.model.provider(), profile("openrouter"));
     assert_eq!(loaded.saved.model.model(), "gpt-5.5");
     assert_eq!(loaded.env_locks[&SettingKey::Model].var, "MISO_PROVIDER");
 }

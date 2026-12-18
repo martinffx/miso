@@ -20,7 +20,7 @@ use super::{
 };
 use crate::agent::shell_permissions::ShellRules;
 use crate::agent::todo::TodoItem;
-use crate::config::{ModelId, ProviderKind};
+use crate::config::{ModelId, ProviderId};
 use crate::project::SessionOrigin;
 use crate::tool::context::ToolProgress;
 
@@ -128,7 +128,7 @@ pub(crate) enum LiveDelta {
         summaries: Vec<String>,
         content: Vec<String>,
         encrypted_content: Option<String>,
-        provider: ProviderKind,
+        provider: ProviderId,
         started_at: SystemTime,
         ended_at: SystemTime,
     },
@@ -454,7 +454,7 @@ impl Session {
                             }
                             reasoning.content = content.clone();
                             reasoning.encrypted_content = encrypted_content.clone();
-                            reasoning.provider = Some((*provider).into());
+                            reasoning.provider = Some(provider.clone());
                             reasoning.status = ReasoningItemStatus::Completed;
                             reasoning.ended_at = Some(*ended_at);
                         }
@@ -467,7 +467,7 @@ impl Session {
                             summary: Text::from(summaries.join("\n\n")),
                             content: content.clone(),
                             encrypted_content: encrypted_content.clone(),
-                            provider: Some((*provider).into()),
+                            provider: Some(provider.clone()),
                             status: ReasoningItemStatus::Completed,
                             started_at: Some(*started_at),
                             ended_at: Some(*ended_at),
@@ -794,7 +794,7 @@ mod wire_tests {
             summaries: vec!["s".into()],
             content: Vec::new(),
             encrypted_content: Some("x".into()),
-            provider: ProviderKind::OpenAi,
+            provider: "openai".parse().unwrap(),
             started_at,
             ended_at: started_at + Duration::from_secs(2),
         });

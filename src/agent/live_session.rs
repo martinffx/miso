@@ -4,7 +4,7 @@ use crate::agent::types::event::{
     ApplyError, DraftDelta, LiveDelta, SessionDraft, SessionEvent, SessionField,
 };
 use crate::agent::types::{CallSettings, Session, SessionKind, TurnId};
-use crate::config::{Config, ModelId};
+use crate::config::ModelId;
 use crate::identity::Same;
 use crate::project::SessionOrigin;
 use crate::session_store::log::{LogError, LogFlusher, RequestId, Seq, SessionLog};
@@ -20,10 +20,12 @@ use uuid::Uuid;
 pub(crate) mod attach;
 mod children;
 mod requests;
+pub mod session_model;
 mod write_failure;
 use children::{recover_children_in, write_child_settlements};
 use requests::{Known, OpenRequest, RequestIndex};
 pub(crate) use requests::{SharedReplies, SuspendedRequest};
+pub use session_model::overlay_session_model;
 pub(crate) use write_failure::LOG_WRITE_FAILED;
 
 /// The log lines one commit took.
@@ -841,15 +843,6 @@ pub fn stored_model(session: &Session) -> Option<&ModelId> {
         SessionKind::Root { model, .. } => model.as_ref(),
         SessionKind::Delegated(_) => None,
     }
-}
-
-/// Applies a stored Model ID over `config`: a stored ID wins, otherwise the config is kept.
-pub fn overlay_session_model(mut config: Config, stored: Option<&ModelId>) -> Config {
-    if let Some(model) = stored.filter(|model| **model != config.model) {
-        tracing::info!(from = %config.model, to = %model, "using the stored Model ID over the configured one");
-        config.model = model.clone();
-    }
-    config
 }
 
 fn ensure_root(session: &Session) -> Result<(), LiveSessionError> {

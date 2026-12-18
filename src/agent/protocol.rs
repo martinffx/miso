@@ -373,7 +373,7 @@ mod tests {
             turn_id: Uuid::nil(),
         };
         let _ = Action::SetModel(ModelId::from_legacy(
-            crate::config::ProviderKind::OpenAi,
+            crate::config::ProviderId::new("openai").unwrap(),
             "gpt-test",
         ));
         let _ = Action::SetMode("plan".to_string());
@@ -465,7 +465,7 @@ mod tests {
 mod wire_tests {
     use super::*;
     use crate::agent::question::QuestionReply;
-    use crate::config::{ProviderKind, Setting};
+    use crate::config::{ProviderId, Setting};
     use serde::{Serialize, de::DeserializeOwned};
     use std::fmt::Debug;
 
@@ -476,7 +476,7 @@ mod wire_tests {
 
     fn status() -> ProviderStatus {
         ProviderStatus {
-            kind: ProviderKind::OpenRouter.into(),
+            kind: ProviderId::new("openrouter").unwrap(),
             status: crate::auth::CredentialStatus::Missing {
                 hint: "set a key".into(),
             },
@@ -516,7 +516,7 @@ mod wire_tests {
     fn provider_status_round_trips() {
         round_trip(status());
         round_trip(ProviderStatus {
-            kind: ProviderKind::Cloudflare.into(),
+            kind: ProviderId::new("acme").unwrap(),
             ..status()
         });
     }
@@ -597,7 +597,10 @@ mod wire_tests {
             Action::Cancel {
                 turn_id: Uuid::new_v4(),
             },
-            Action::SetModel(ModelId::from_legacy(ProviderKind::OpenAi, "gpt-test")),
+            Action::SetModel(ModelId::from_legacy(
+                ProviderId::new("openai").unwrap(),
+                "gpt-test",
+            )),
             Action::SetMode("plan".into()),
             Action::AddSessionShellRules(vec![rule.clone()]),
             Action::RemoveSessionShellRule(rule),

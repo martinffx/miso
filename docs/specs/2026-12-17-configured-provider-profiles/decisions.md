@@ -67,3 +67,21 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
   root. Committing it would conflict with `main` in every PR of the stack, and editing the main
   checkout was not authorized.
 - **Source:** Loop batch 1
+
+## T4: removing the reasoning-tag bridge reaches one more test file
+
+- **Answer:** T4 also owns `src/agent/types/tests/assistant_turn_deciders.rs`. T3 kept
+  `ReasoningItem::provider()` returning a `ProviderKind` as a bridge, because that test asserts
+  the type. T4 deletes the bridge with `ProviderKind`, so the test reads the open tag.
+- **Why:** The file names no `ProviderKind`, so the list completion at Start could not find it.
+  The compiler forces the change once the bridge goes.
+- **Source:** Loop batch 1
+
+## T4: the open name is not `Copy`, which reaches one UI test file
+
+- **Answer:** T4 also owns `src/ui/realm/steps/apply_tests.rs`. Its two calls that pass the same
+  bound provider name clone it. `ProviderId` stays an owned string that is not `Copy`.
+- **Why:** The file never names `ProviderKind`, so the list completion at Start could not find
+  it; the compiler forces the change. A boxed string cannot be `Copy`, and a name that could be
+  would need the global name table the design rejected.
+- **Source:** Loop batch 1

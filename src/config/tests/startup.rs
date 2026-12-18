@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn env_values_override_file_values_for_supported_scalar_settings() {
     let mut config = Config {
-        model: ModelId::from_legacy(ProviderKind::OpenAi, "openai/gpt-5.5"),
+        model: ModelId::from_legacy(profile("openai"), "openai/gpt-5.5"),
         theme: "default".to_string(),
         log_level: "info".to_string(),
         mode: "code".to_string(),
@@ -16,7 +16,7 @@ fn env_values_override_file_values_for_supported_scalar_settings() {
         spinner_verbs: SpinnerVerbs::default(),
         claude_code_prompt: true,
         keymap: crate::keymap::Keymap::default(),
-        cloudflare: None,
+        providers: ProviderTable::built_in(),
     };
 
     config
@@ -30,7 +30,7 @@ fn env_values_override_file_values_for_supported_scalar_settings() {
 
     assert_eq!(
         config.model,
-        ModelId::from_legacy(ProviderKind::OpenAi, "openai/gpt-5.5")
+        ModelId::from_legacy(profile("openai"), "openai/gpt-5.5")
     );
     assert_eq!(config.theme, "catppuccin");
     assert_eq!(config.log_level, "debug");
@@ -237,15 +237,11 @@ fn a_startup_mode_whose_prompt_file_was_skipped_fails_startup() {
 
 #[test]
 fn unsupported_provider_values_return_startup_errors() {
-    // `provider` is now a `ProviderKind`, parsed exhaustively at TOML
-    // deserialization time, so an unknown string is a parse-time error
-    // rather than a runtime `validate()` check.
     let err = toml::from_str::<Config>(r#"provider = "anthropic""#).unwrap_err();
 
     assert!(
-        err.to_string().contains(
-            "unsupported provider 'anthropic'; supported providers: openai, openrouter, claude-agent, cloudflare"
-        ),
+        err.to_string()
+            .contains("unsupported provider 'anthropic'; supported providers: openai, openrouter, claude-agent"),
         "{err}"
     );
 }

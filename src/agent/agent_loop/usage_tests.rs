@@ -7,7 +7,7 @@ use super::*;
 use crate::agent::types::event::SessionEvent;
 use crate::agent::types::{CallCost, CallUsage, ContextFill, RunOutcome, SessionUsage};
 use crate::auth::CredentialStatus;
-use crate::config::ProviderKind;
+use crate::config::ProviderId;
 use crate::model_catalog::Catalog;
 use crate::provider::types::{
     MicroUsd, ProviderError, ProviderEvent, ProviderUsage, StopReason, TokenCounts,
@@ -237,7 +237,10 @@ async fn a_same_provider_model_switch_mid_stream_prices_at_the_calls_original_mo
 fn root_with_children() -> (LoopHarness, Streams) {
     let (streams_tx, streams) = mpsc::unbounded_channel();
     let harness = LoopHarness::root_with_providers(
-        vec![(ProviderKind::OpenAi.into(), CredentialStatus::Available)],
+        vec![(
+            ProviderId::new("openai").unwrap(),
+            CredentialStatus::Available,
+        )],
         ChannelProvider(streams_tx),
         unused_provider(),
         Vec::new(),
