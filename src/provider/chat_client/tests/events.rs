@@ -1,4 +1,4 @@
-use crate::provider::chat_client::ChatStreamDecoder;
+use crate::provider::chat_client::{ChatStreamDecoder, ReasoningField};
 use crate::provider::types::{
     ProviderError, ProviderEvent, ProviderReasoningItem, ProviderUsage, StopReason, TokenCounts,
 };
@@ -45,6 +45,16 @@ fn decode_chunks(chunks: &[&[u8]]) -> Vec<ProviderEvent> {
 
 fn decode(stream: &str) -> Vec<ProviderEvent> {
     decode_chunks(&[stream.as_bytes()])
+}
+
+fn decode_with_reasoning_field(
+    reasoning_field: Option<ReasoningField>,
+    stream: &str,
+) -> Vec<ProviderEvent> {
+    let mut decoder = ChatStreamDecoder::new(reasoning_field);
+    let mut events = decoder.push_bytes(stream.as_bytes());
+    events.extend(decoder.finish());
+    events
 }
 
 fn started(id: &str, name: &str) -> ProviderEvent {
@@ -383,6 +393,34 @@ fn reasoning_content_field_becomes_a_reasoning_summary() {
             reasoning_started(),
             reasoning_summary("thinking"),
             reasoning_done("thinking"),
+            done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[test]
+fn reasoning_field_restricts_reading_to_that_field() {
+    let stream = [
+        delta(json!({"reasoning": "from reasoning", "reasoning_content": "from content"})),
+        finish("stop"),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode_with_reasoning_field(Some(ReasoningField::ReasoningContent), &stream),
+        vec![
+            reasoning_started(),
+            reasoning_summary("from content"),
+            reasoning_done("from content"),
+            done(StopReason::EndTurn),
+        ]
+    );
+    assert_eq!(
+        decode_with_reasoning_field(Some(ReasoningField::Reasoning), &stream),
+        vec![
+            reasoning_started(),
+            reasoning_summary("from reasoning"),
+            reasoning_done("from reasoning"),
             done(StopReason::EndTurn),
         ]
     );

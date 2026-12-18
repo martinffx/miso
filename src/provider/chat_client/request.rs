@@ -7,7 +7,8 @@ use serde_json::{Map, Value};
 pub(crate) struct ChatRequest {
     model: String,
     stream: bool,
-    stream_options: ChatStreamOptions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<ChatStreamOptions>,
     messages: Vec<ChatMessage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<ChatTool>,
@@ -139,9 +140,9 @@ pub(crate) fn build_request(projection: &PromptProjection, settings: &CallSettin
     ChatRequest {
         model: settings.model.model().to_string(),
         stream: true,
-        stream_options: ChatStreamOptions {
+        stream_options: Some(ChatStreamOptions {
             include_usage: true,
-        },
+        }),
         messages,
         tools: projection
             .tool_definitions()
@@ -156,5 +157,14 @@ pub(crate) fn build_request(projection: &PromptProjection, settings: &CallSettin
             })
             .collect(),
         extra_body: Map::new(),
+    }
+}
+
+impl ChatRequest {
+    /// Asks the provider for stream usage only when `stream_usage` is on.
+    pub(super) fn set_stream_usage(&mut self, stream_usage: bool) {
+        self.stream_options = stream_usage.then_some(ChatStreamOptions {
+            include_usage: true,
+        });
     }
 }

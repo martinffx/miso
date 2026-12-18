@@ -14,6 +14,7 @@ use super::{
     CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, ModelId, OPENAI_API_KEY_PROVIDER,
     OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER,
 };
+use crate::provider::chat_client::ReasoningField;
 use crate::provider::responses_client::RESPONSES_BODY_FIELDS;
 
 /// The names a configured `[providers.<name>]` table entry may not use.
@@ -29,6 +30,9 @@ const RESERVED_NAMES: [&str; 5] = [
 /// may not set them.
 const CHAT_OWNED_BODY_FIELDS: [&str; 5] =
     ["model", "messages", "stream", "tools", "stream_options"];
+
+/// The config keys that apply only to the Chat Completions Endpoint.
+const CHAT_SWITCH_KEYS: [&str; 3] = ["reasoning_field", "token_limit_field", "stream_usage"];
 
 /// Response keys that would make a call rely on server-held conversation state (ADR-0010).
 const RESPONSES_STATEFUL_BODY_FIELDS: [&str; 2] = ["previous_response_id", "conversation"];
@@ -145,13 +149,31 @@ pub enum ProviderIdError {
     ContainsSlash(String),
 }
 
-/// The provider API family used for model interaction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The provider API family used for model interaction. The Chat Completions Endpoint carries its
+/// switches, so they cannot be set on a Responses provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {
     /// The `responses` API family.
     Responses,
-    /// The `chat/completions` API family.
-    ChatCompletions,
+    /// The `chat/completions` API family with its switches. `token_limit_field` is stored but has
+    /// no effect until Miso sends an output-token limit.
+    ChatCompletions {
+        reasoning_field: Option<ReasoningField>,
+        token_limit_field: Option<String>,
+        stream_usage: bool,
+    },
+}
+
+impl Endpoint {
+    /// A `chat_completions` Endpoint with every switch at its default: both reasoning fields are
+    /// read, no token-limit field is named, and stream usage is requested.
+    pub fn chat_completions() -> Self {
+        Self::ChatCompletions {
+            reasoning_field: None,
+            token_limit_field: None,
+            stream_usage: true,
+        }
+    }
 }
 
 impl FromStr for Endpoint {
@@ -160,7 +182,7 @@ impl FromStr for Endpoint {
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
         match raw {
             "responses" => Ok(Self::Responses),
-            "chat_completions" => Ok(Self::ChatCompletions),
+            "chat_completions" => Ok(Self::chat_completions()),
             other => Err(format!(
                 "expected \"responses\" or \"chat_completions\", got '{other}'"
             )),
@@ -280,8 +302,8 @@ impl ProviderDefinition {
         &self.base_url
     }
 
-    pub fn endpoint(&self) -> Endpoint {
-        self.endpoint
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
     }
 
     pub fn credential_header(&self) -> &CredentialHeader {
@@ -516,6 +538,13 @@ fn parse_entry(
     let endpoint = field("endpoint")?
         .parse::<Endpoint>()
         .map_err(|err| format!("{key}.endpoint: {err}"))?;
+    let endpoint = match endpoint {
+        Endpoint::Responses => {
+            reject_chat_switches(table, &key)?;
+            Endpoint::Responses
+        }
+        Endpoint::ChatCompletions { .. } => parse_chat_switches(table, &key)?,
+    };
     let credential = field("credential")?;
     if credential.trim().is_empty() {
         return Err(format!("{key}.credential: must not be empty"));
@@ -524,7 +553,7 @@ fn parse_entry(
         parse_string_list(table, &key, "models_dev")?.unwrap_or_else(|| vec![name.to_string()]);
     let models = parse_string_list(table, &key, "models")?.unwrap_or_default();
     let extra_headers = parse_headers(table, &key)?;
-    let extra_body = parse_body(table, &key, endpoint)?;
+    let extra_body = parse_body(table, &key, &endpoint)?;
     let mut definition = ProviderDefinition::configured(url, endpoint, credential)
         .with_models_dev(models_dev)
         .with_models(models)
@@ -552,6 +581,59 @@ fn parse_entry(
 fn built_in_default_model(raw: &str) -> ModelId {
     raw.parse()
         .expect("a built-in default model is a valid Model ID")
+}
+
+/// Rejects a Chat Completions switch set on a Responses provider, naming the key.
+fn reject_chat_switches(table: &toml::Table, key: &str) -> Result<(), String> {
+    for field in CHAT_SWITCH_KEYS {
+        if table.contains_key(field) {
+            return Err(format!(
+                "{key}.{field}: applies only to a chat_completions provider"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reads the Chat Completions switches from the entry, defaulting each one.
+fn parse_chat_switches(table: &toml::Table, key: &str) -> Result<Endpoint, String> {
+    let reasoning_field = match table.get("reasoning_field") {
+        None => None,
+        Some(value) => {
+            let path = format!("{key}.reasoning_field");
+            let raw = value
+                .as_str()
+                .ok_or_else(|| format!("{path}: expected a string"))?;
+            let field = raw
+                .parse::<ReasoningField>()
+                .map_err(|err| format!("{path}: {err}"))?;
+            Some(field)
+        }
+    };
+    let token_limit_field = match table.get("token_limit_field") {
+        None => None,
+        Some(value) => {
+            let path = format!("{key}.token_limit_field");
+            let raw = value
+                .as_str()
+                .ok_or_else(|| format!("{path}: expected a string"))?;
+            Some(raw.to_string())
+        }
+    };
+    let stream_usage = match table.get("stream_usage") {
+        None => true,
+        Some(value) => {
+            let path = format!("{key}.stream_usage");
+            value
+                .as_bool()
+                .ok_or_else(|| format!("{path}: expected a boolean"))?
+        }
+    };
+    Ok(Endpoint::ChatCompletions {
+        reasoning_field,
+        token_limit_field,
+        stream_usage,
+    })
 }
 
 /// Reads the optional `headers` table from the entry, parsing each header name and value once.
@@ -584,7 +666,7 @@ fn parse_headers(table: &toml::Table, key: &str) -> Result<Vec<(HeaderName, Head
 fn parse_body(
     table: &toml::Table,
     key: &str,
-    endpoint: Endpoint,
+    endpoint: &Endpoint,
 ) -> Result<Map<String, Value>, String> {
     let Some(value) = table.get("body") else {
         return Ok(Map::new());
@@ -597,13 +679,13 @@ fn parse_body(
     for (name, value) in entries {
         let entry_path = format!("{path}.{name}");
         let miso_owned = match endpoint {
-            Endpoint::ChatCompletions => &CHAT_OWNED_BODY_FIELDS[..],
+            Endpoint::ChatCompletions { .. } => &CHAT_OWNED_BODY_FIELDS[..],
             Endpoint::Responses => &RESPONSES_BODY_FIELDS[..],
         };
         if miso_owned.contains(&name.as_str()) {
             return Err(format!("{entry_path}: Miso sets this field itself"));
         }
-        if endpoint == Endpoint::Responses
+        if matches!(endpoint, Endpoint::Responses)
             && RESPONSES_STATEFUL_BODY_FIELDS.contains(&name.as_str())
         {
             return Err(format!(
@@ -671,7 +753,7 @@ mod tests {
         assert_eq!("responses".parse::<Endpoint>(), Ok(Endpoint::Responses));
         assert_eq!(
             "chat_completions".parse::<Endpoint>(),
-            Ok(Endpoint::ChatCompletions)
+            Ok(Endpoint::chat_completions())
         );
     }
 
@@ -751,7 +833,7 @@ mod tests {
         let table = ProviderTable::built_in();
         let openai = table.get(&ProviderId::new("openai").unwrap()).unwrap();
         assert_eq!(openai.base_url(), "https://api.openai.com/v1");
-        assert_eq!(openai.endpoint(), Endpoint::Responses);
+        assert_eq!(openai.endpoint(), &Endpoint::Responses);
         assert_eq!(
             openai.kind(),
             &ProviderDefinitionKind::BuiltIn {
@@ -760,7 +842,7 @@ mod tests {
         );
         let openrouter = table.get(&ProviderId::new("openrouter").unwrap()).unwrap();
         assert_eq!(openrouter.base_url(), "https://openrouter.ai/api/v1");
-        assert_eq!(openrouter.endpoint(), Endpoint::Responses);
+        assert_eq!(openrouter.endpoint(), &Endpoint::Responses);
         assert_eq!(
             openrouter.kind(),
             &ProviderDefinitionKind::BuiltIn {

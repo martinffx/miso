@@ -378,7 +378,7 @@ async fn sent_headers(extra: &[(&str, &str)], session_id: Uuid) -> HeaderMap {
         .await;
     let definition = crate::config::ProviderDefinition::configured(
         server.uri(),
-        crate::config::Endpoint::ChatCompletions,
+        crate::config::Endpoint::chat_completions(),
         "CF_TOKEN",
     )
     .with_extra_headers(extra_headers(extra));
@@ -469,18 +469,22 @@ fn extra_body(pairs: &[(&str, Value)]) -> serde_json::Map<String, Value> {
 }
 
 async fn sent_body(extra_body: serde_json::Map<String, Value>) -> (String, Value) {
+    sent_body_for_endpoint(crate::config::Endpoint::chat_completions(), extra_body).await
+}
+
+async fn sent_body_for_endpoint(
+    endpoint: crate::config::Endpoint,
+    extra_body: serde_json::Map<String, Value>,
+) -> (String, Value) {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_string(CHAT_OK))
         .expect(1)
         .mount(&server)
         .await;
-    let definition = crate::config::ProviderDefinition::configured(
-        server.uri(),
-        crate::config::Endpoint::ChatCompletions,
-        "CF_TOKEN",
-    )
-    .with_extra_body(extra_body);
+    let definition =
+        crate::config::ProviderDefinition::configured(server.uri(), endpoint, "CF_TOKEN")
+            .with_extra_body(extra_body);
     let provider = crate::provider::factory::build_provider_from_definition(
         &definition,
         crate::auth::SecretValue::from("configured-token"),
@@ -516,6 +520,22 @@ async fn sent_body(extra_body: serde_json::Map<String, Value>) -> (String, Value
     let raw = String::from_utf8(requests[0].body.clone()).unwrap();
     let body = serde_json::from_str(&raw).unwrap();
     (raw, body)
+}
+
+#[tokio::test]
+async fn stream_usage_false_omits_stream_options() {
+    let (_, body) = sent_body_for_endpoint(
+        crate::config::Endpoint::ChatCompletions {
+            reasoning_field: None,
+            token_limit_field: None,
+            stream_usage: false,
+        },
+        serde_json::Map::new(),
+    )
+    .await;
+
+    assert!(body.get("stream_options").is_none(), "{body}");
+    assert_eq!(body["stream"], true);
 }
 
 #[tokio::test]

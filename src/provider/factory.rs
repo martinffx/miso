@@ -346,12 +346,18 @@ pub fn build_provider_from_definition(
             .with_extra_headers(extra_headers)
             .with_extra_body(extra_body),
         ),
-        Endpoint::ChatCompletions => ProviderClient::Chat(ChatClient::new(
+        Endpoint::ChatCompletions {
+            reasoning_field,
+            stream_usage,
+            ..
+        } => ProviderClient::Chat(ChatClient::new(
             provider_label,
             backend_label,
             format!("{base_url}/chat/completions"),
             extra_headers,
             extra_body,
+            *reasoning_field,
+            *stream_usage,
         )),
     };
     Ok(ActiveProvider::Configured(ConfiguredProvider {

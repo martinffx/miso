@@ -345,7 +345,11 @@ stream_usage = false
     assert_eq!(definition.base_url(), "https://gateway.example.com/v1");
     assert_eq!(
         definition.endpoint(),
-        crate::config::Endpoint::ChatCompletions
+        &crate::config::Endpoint::ChatCompletions {
+            reasoning_field: Some(crate::provider::chat_client::ReasoningField::ReasoningContent),
+            token_limit_field: Some("max_tokens".to_string()),
+            stream_usage: false,
+        }
     );
     assert_eq!(
         definition.kind(),
@@ -357,6 +361,82 @@ stream_usage = false
         definition.credential_header(),
         &crate::config::CredentialHeader::Named("x-api-key".parse().unwrap())
     );
+}
+
+#[test]
+fn reasoning_field_parses_on_a_chat_completions_profile() {
+    let config: Config = toml::from_str(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nreasoning_field = \"reasoning\"\n",
+    )
+    .unwrap();
+    let definition = config.providers.get(&profile("cf")).unwrap();
+    assert_eq!(
+        definition.endpoint(),
+        &crate::config::Endpoint::ChatCompletions {
+            reasoning_field: Some(crate::provider::chat_client::ReasoningField::Reasoning),
+            token_limit_field: None,
+            stream_usage: true,
+        }
+    );
+}
+
+#[test]
+fn token_limit_field_parses_on_a_chat_completions_profile() {
+    let config: Config = toml::from_str(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\ntoken_limit_field = \"max_tokens\"\n",
+    )
+    .unwrap();
+    let definition = config.providers.get(&profile("cf")).unwrap();
+    assert_eq!(
+        definition.endpoint(),
+        &crate::config::Endpoint::ChatCompletions {
+            reasoning_field: None,
+            token_limit_field: Some("max_tokens".to_string()),
+            stream_usage: true,
+        }
+    );
+}
+
+#[test]
+fn stream_usage_parses_on_a_chat_completions_profile() {
+    let defaulted: Config = toml::from_str(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        defaulted.providers.get(&profile("cf")).unwrap().endpoint(),
+        crate::config::Endpoint::ChatCompletions {
+            stream_usage: true,
+            ..
+        }
+    ));
+    let off: Config = toml::from_str(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nstream_usage = false\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        off.providers.get(&profile("cf")).unwrap().endpoint(),
+        crate::config::Endpoint::ChatCompletions {
+            stream_usage: false,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn each_chat_switch_is_rejected_on_a_responses_profile_naming_the_key() {
+    for (key, value) in [
+        ("reasoning_field", "\"reasoning\""),
+        ("token_limit_field", "\"max_tokens\""),
+        ("stream_usage", "false"),
+    ] {
+        let err = toml::from_str::<Config>(&format!(
+            "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\n{key} = {value}\n"
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains(&format!("providers.cf.{key}")), "{key}: {err}");
+    }
 }
 
 #[test]
@@ -465,10 +545,10 @@ fn built_in_url_overrides_load_into_the_built_in_definitions() {
     .unwrap();
     let openrouter = config.providers.get(&profile("openrouter")).unwrap();
     assert_eq!(openrouter.base_url(), "https://proxy.example/api/v1");
-    assert_eq!(openrouter.endpoint(), crate::config::Endpoint::Responses);
+    assert_eq!(openrouter.endpoint(), &crate::config::Endpoint::Responses);
     let openai = config.providers.get(&profile("openai")).unwrap();
     assert_eq!(openai.base_url(), "https://proxy.example/v1");
-    assert_eq!(openai.endpoint(), crate::config::Endpoint::Responses);
+    assert_eq!(openai.endpoint(), &crate::config::Endpoint::Responses);
 }
 
 #[test]

@@ -563,7 +563,7 @@ async fn a_configured_profile_posts_to_its_url_with_the_bearer_token() {
     let config = configured_config(
         "cf",
         &server.uri(),
-        Endpoint::ChatCompletions,
+        Endpoint::chat_completions(),
         "CF_TOKEN",
         None,
     );
@@ -608,7 +608,7 @@ async fn a_configured_profile_credential_header_sends_the_raw_token() {
     let config = configured_config(
         "cf",
         &server.uri(),
-        Endpoint::ChatCompletions,
+        Endpoint::chat_completions(),
         "CF_TOKEN",
         Some(CredentialHeader::Named("x-api-key".parse().unwrap())),
     );
@@ -652,7 +652,7 @@ async fn the_configured_token_is_absent_from_debug_output_and_logs() {
     let config = configured_config(
         "cf",
         &server.uri(),
-        Endpoint::ChatCompletions,
+        Endpoint::chat_completions(),
         "CF_TOKEN",
         None,
     );
@@ -837,7 +837,7 @@ async fn chat_completions_definition_posts_to_chat_completions_with_bearer() {
         .await;
 
         assert_eq!(
-            collect_stream(&server, Endpoint::ChatCompletions, model).await,
+            collect_stream(&server, Endpoint::chat_completions(), model).await,
             vec![
                 ProviderEvent::TextDelta("hello".into()),
                 ProviderEvent::Done {
@@ -853,9 +853,9 @@ async fn chat_completions_definition_posts_to_chat_completions_with_bearer() {
 
 #[test]
 fn configured_providers_mark_the_bearer_token_sensitive_in_debug_output() {
-    for endpoint in [Endpoint::Responses, Endpoint::ChatCompletions] {
+    for endpoint in [Endpoint::Responses, Endpoint::chat_completions()] {
         let provider = build_provider_from_definition(
-            &built_in_definition("https://gateway.example.com/v1", endpoint),
+            &built_in_definition("https://gateway.example.com/v1", endpoint.clone()),
             SecretValue::from("secret-token"),
             TEST_PROVIDER_LABEL,
             TEST_BACKEND_LABEL,
@@ -929,14 +929,14 @@ async fn responses_failures_become_error_events() {
 
 #[tokio::test]
 async fn unauthorized_replies_are_api_errors_on_both_endpoints() {
-    for endpoint in [Endpoint::Responses, Endpoint::ChatCompletions] {
+    for endpoint in [Endpoint::Responses, Endpoint::chat_completions()] {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(401).set_body_string("nope"))
             .mount(&server)
             .await;
 
-        let events = collect_stream(&server, endpoint, "openai/gpt-6-luna").await;
+        let events = collect_stream(&server, endpoint.clone(), "openai/gpt-6-luna").await;
 
         let [
             ProviderEvent::Error(ProviderError::Api {
@@ -957,7 +957,7 @@ async fn unauthorized_replies_are_api_errors_on_both_endpoints() {
 
 #[tokio::test]
 async fn redirects_are_not_followed_and_become_api_errors() {
-    for endpoint in [Endpoint::Responses, Endpoint::ChatCompletions] {
+    for endpoint in [Endpoint::Responses, Endpoint::chat_completions()] {
         let origin = MockServer::start().await;
         let target = MockServer::start().await;
         Mock::given(method("GET"))
@@ -975,7 +975,7 @@ async fn redirects_are_not_followed_and_become_api_errors() {
             .mount(&origin)
             .await;
 
-        let events = collect_stream(&origin, endpoint, "openai/gpt-6-luna").await;
+        let events = collect_stream(&origin, endpoint.clone(), "openai/gpt-6-luna").await;
 
         let [
             ProviderEvent::Error(ProviderError::Api {

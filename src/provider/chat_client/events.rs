@@ -5,6 +5,7 @@
 //! `choices[0].finish_reason`, top-level `usage` and a top-level `error` are
 //! read; everything else (`role`, empty `choices` without usage) is ignored.
 
+use crate::provider::chat_client::ReasoningField;
 use crate::provider::sse::{SseDecoder, SseMessage};
 use crate::provider::types::{
     ProviderError, ProviderEvent, ProviderReasoningItem, ProviderUsage, StopReason, TokenCounts,
@@ -108,10 +109,19 @@ enum StreamState {
 pub(crate) struct ChatStreamDecoder {
     sse: SseDecoder,
     state: StreamState,
+    reasoning_field: Option<ReasoningField>,
 }
 
 impl Default for ChatStreamDecoder {
     fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl ChatStreamDecoder {
+    /// A decoder that reads reasoning from `reasoning_field`, or from `reasoning` and
+    /// `reasoning_content` when it is unset.
+    pub(crate) fn new(reasoning_field: Option<ReasoningField>) -> Self {
         Self {
             sse: SseDecoder::default(),
             state: StreamState::Streaming {
@@ -120,11 +130,10 @@ impl Default for ChatStreamDecoder {
                 stop_reason: None,
                 reasoning: None,
             },
+            reasoning_field,
         }
     }
-}
 
-impl ChatStreamDecoder {
     pub(crate) fn push_bytes(&mut self, chunk: &[u8]) -> Vec<ProviderEvent> {
         if matches!(self.state, StreamState::Finished) {
             return Vec::new();
@@ -139,6 +148,7 @@ impl ChatStreamDecoder {
     }
 
     fn push_message(&mut self, message: SseMessage) -> Vec<ProviderEvent> {
+        let reasoning_field = self.reasoning_field;
         let StreamState::Streaming {
             calls,
             usage_emitted,
@@ -157,7 +167,14 @@ impl ChatStreamDecoder {
             Outcome::Terminal(events)
         } else {
             match serde_json::from_str::<Chunk>(&message.data) {
-                Ok(chunk) => apply_chunk(calls, usage_emitted, stop_reason, reasoning, chunk),
+                Ok(chunk) => apply_chunk(
+                    calls,
+                    usage_emitted,
+                    stop_reason,
+                    reasoning,
+                    chunk,
+                    reasoning_field,
+                ),
                 Err(err) => Outcome::Terminal(vec![ProviderEvent::Error(ProviderError::Parse(
                     format!("invalid Chat Completions chunk: {err}"),
                 ))]),
@@ -208,6 +225,7 @@ fn apply_chunk(
     stop_reason: &mut Option<StopReason>,
     reasoning: &mut Option<String>,
     chunk: Chunk,
+    reasoning_field: Option<ReasoningField>,
 ) -> Outcome {
     let Chunk {
         error,
@@ -230,13 +248,18 @@ fn apply_chunk(
         if let Some(delta) = choice.delta {
             let Delta {
                 content,
-                reasoning: reasoning_field,
+                reasoning: reasoning_alt,
                 reasoning_content,
                 tool_calls,
             } = delta;
-            let reasoning_text = reasoning_field
-                .filter(|text| !text.is_empty())
-                .or_else(|| reasoning_content.filter(|text| !text.is_empty()));
+            let reasoning_text = match reasoning_field {
+                Some(ReasoningField::Reasoning) => reasoning_alt,
+                Some(ReasoningField::ReasoningContent) => reasoning_content,
+                None => reasoning_alt
+                    .filter(|text| !text.is_empty())
+                    .or_else(|| reasoning_content.filter(|text| !text.is_empty())),
+            }
+            .filter(|text| !text.is_empty());
             if let Some(text) = reasoning_text {
                 if reasoning.is_none() {
                     events.push(ProviderEvent::ReasoningStarted { provider_id: None });
