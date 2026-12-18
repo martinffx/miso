@@ -564,6 +564,15 @@ async fn get_fails_with_a_hint_to_add_a_profile_the_daemon_does_not_have_and_res
     assert!(message.contains("/restart"), "{message}");
 }
 
+#[test]
+fn missing_profile_hint_quotes_a_dotted_profile_name() {
+    let message = missing_profile_hint(&provider_id("gateway.example"));
+    assert!(
+        message.contains("add [providers.'gateway.example'] to miso.toml"),
+        "{message}"
+    );
+}
+
 #[tokio::test]
 async fn a_configured_profile_posts_to_its_url_with_the_bearer_token() {
     let server = MockServer::start().await;
@@ -701,6 +710,10 @@ async fn the_configured_token_is_absent_from_debug_output_and_logs() {
         .await;
     drop(_guard);
     let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        output.contains("starting cf Chat Completions request"),
+        "{output}"
+    );
     assert!(!output.contains("configured-secret"), "{output}");
 }
 

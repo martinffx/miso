@@ -299,21 +299,6 @@ pub fn build_provider_from_definition(
     provider_label: &str,
     backend_label: &str,
 ) -> Result<ActiveProvider, ProviderError> {
-    Ok(ActiveProvider::Configured(build_configured_provider(
-        definition,
-        token,
-        provider_label,
-        backend_label,
-    )?))
-}
-
-/// The provider behind [`ActiveProvider::Configured`].
-pub(crate) fn build_configured_provider(
-    definition: &ProviderDefinition,
-    token: SecretValue,
-    provider_label: &str,
-    backend_label: &str,
-) -> Result<ConfiguredProvider, ProviderError> {
     if token.expose_secret().trim().is_empty() {
         return Err(ProviderError::Credential(format!(
             "{provider_label} credentials must not be empty"
@@ -341,10 +326,10 @@ pub(crate) fn build_configured_provider(
             format!("{base_url}/chat/completions"),
         )),
     };
-    Ok(ConfiguredProvider {
+    Ok(ActiveProvider::Configured(ConfiguredProvider {
         client,
         provider_client,
-    })
+    }))
 }
 
 fn build_definition_http_client(
@@ -393,8 +378,18 @@ fn no_request_headers(_session_id: Uuid) -> Result<HeaderMap, ProviderError> {
 
 /// The error for a Provider Profile the daemon's config does not define.
 pub(crate) fn missing_profile_hint(provider: &ProviderId) -> String {
+    let name = provider.as_str();
+    let table = if !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        name.to_string()
+    } else {
+        format!("'{name}'")
+    };
     format!(
-        "provider '{provider}' is not in the daemon's config; add [providers.{provider}] to miso.toml, then /restart"
+        "provider '{provider}' is not in the daemon's config; add [providers.{table}] to miso.toml, then /restart"
     )
 }
 

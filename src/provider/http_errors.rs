@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn non_success_error_names_the_endpoint() {
         let err = non_success_error(
-            "Cloudflare",
+            "Example",
             "Gateway",
             "Chat Completions",
             None,
@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(
             err,
             ProviderError::Api {
-                message: "Cloudflare Chat Completions request failed: 502 Bad Gateway [upstream]"
+                message: "Example Chat Completions request failed: 502 Bad Gateway [upstream]"
                     .to_string(),
                 status_code: Some(502),
                 error_code: Some("upstream".to_string()),
