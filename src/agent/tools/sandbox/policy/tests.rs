@@ -408,3 +408,30 @@ fn an_untrusted_root_gets_a_read_only_policy_that_keeps_its_masks() {
         !trusted.protected().present().is_empty() || !trusted.protected().absent_dirs().is_empty()
     );
 }
+
+/// A Miso credential file at an OS default location stays hidden when `XDG_DATA_HOME` moved the
+/// one in use, so an old login left behind is not readable either.
+#[test]
+fn miso_credential_files_at_the_default_locations_are_secrets() {
+    let (_guard, base) = canonical_dir();
+    let (root, home) = (base.join("repo"), base.join("home"));
+    std::fs::create_dir(&root).unwrap();
+    let defaults = [
+        home.join(".local/share/miso/auth.json"),
+        home.join("Library/Application Support/miso/auth.json"),
+    ];
+    for file in &defaults {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "{}").unwrap();
+    }
+
+    let policy = policy(&root, &env(&[("HOME", &home)]), &base.join("xdg/auth.json"));
+
+    for file in defaults {
+        assert!(
+            policy.secrets().iter().any(|secret| secret.path == file),
+            "{}",
+            file.display()
+        );
+    }
+}
