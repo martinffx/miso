@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::agent::file_reference::normalize_path;
 use crate::agent::types::{
-    AssistantTurn, Item, ResultDeliveryState, Session, ToolItem, ToolItemStatus, ToolKind, Turn,
-    TurnStatus, UserTurnStatus,
+    AssistantTurn, InterruptCause, Item, ResultDeliveryState, Session, ToolItem, ToolItemStatus,
+    ToolKind, Turn, TurnStatus, UserTurnStatus,
 };
 use crate::instructions::InstructionSet;
 use crate::prompt::{PromptMode, SystemContext};
@@ -33,7 +33,7 @@ pub enum PromptTurn {
         call_id: String,
         output: String,
     },
-    /// What a reply that was cut off leaves out, after everything else it projects. `calls` is
+    /// What a reply that was cut off, but not by a provider failure, leaves out, after everything else it projects. `calls` is
     /// empty when it had said nothing yet.
     Stopped {
         calls: Vec<StoppedCall>,
@@ -378,7 +378,9 @@ fn prompt_assistant_turns(
     }
 
     flush_text(&mut turns, &mut blocks, &mut response);
-    if assistant.status() == TurnStatus::Interrupted {
+    // A provider failure stopped nothing the user asked for, so it leaves no note.
+    if matches!(assistant.interrupt_cause(), Some(cause) if cause != InterruptCause::ProviderFailure)
+    {
         let calls = stopped_calls(assistant);
         let said_nothing = turns
             .iter()

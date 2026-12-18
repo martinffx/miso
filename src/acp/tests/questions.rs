@@ -449,7 +449,7 @@ async fn a_withdrawn_form_that_comes_back_cancelled_does_not_decline_the_questio
     open.asks(ONE);
     let (_, form) = open.editor.form().await;
     open.commit(|draft| {
-        draft.apply_certain_decider(Session::interrupt_assistant_turn);
+        draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
     });
     form.withdrawn().await;
     form.answer(ElicitationAction::Cancel);

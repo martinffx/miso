@@ -39,7 +39,9 @@ fn interrupt_keeps_partial_text_even_when_pending_user_turns_follow() {
     })
     .unwrap();
 
-    apply_certain_decider(&mut session, |s| s.interrupt_assistant_turn());
+    apply_certain_decider(&mut session, |s| {
+        s.interrupt_assistant_turn(Default::default())
+    });
 
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
@@ -102,7 +104,7 @@ fn refused_transitions_leave_the_session_same() {
         );
     });
     assert_refused_leaves_same(&empty, |s| {
-        apply_certain_decider(s, |x| x.interrupt_assistant_turn());
+        apply_certain_decider(s, |x| x.interrupt_assistant_turn(Default::default()));
     });
     assert_refused_leaves_same(&empty, |s| {
         assert!(!apply_certain_decider(s, |x| x.recover_open_tool_response_turns()));
@@ -135,7 +137,7 @@ fn refused_transitions_leave_the_session_same() {
     let mut ended = streaming.clone();
     apply_decider(&mut ended, |s| s.finalize_assistant_turn()).unwrap();
     assert_refused_leaves_same(&ended, |s| {
-        apply_certain_decider(s, |x| x.interrupt_assistant_turn());
+        apply_certain_decider(s, |x| x.interrupt_assistant_turn(Default::default()));
     });
     assert_refused_leaves_same(&ended, |s| {
         assert!(!apply_certain_decider(s, |x| x.recover_open_tool_response_turns()));

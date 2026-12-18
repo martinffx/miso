@@ -425,3 +425,29 @@ fn an_interrupted_turn_ends_with_what_it_left_out() {
         );
     }
 }
+
+#[test]
+fn only_a_provider_failure_drops_what_a_turn_left_out() {
+    use crate::agent::types::{AssistantTurnStatus, InterruptCause};
+    let cut_off = |cause| {
+        let Turn::Assistant(mut turn) = assistant_turn(TurnStatus::Interrupted, Vec::new()) else {
+            unreachable!()
+        };
+        let ended_at = turn.ended_at().unwrap();
+        turn.set_status_for_test(AssistantTurnStatus::Interrupted { ended_at, cause });
+        prompt_turns_for_pending_call(&Session::with_turns_for_test(vec![Turn::Assistant(turn)]))
+    };
+
+    for cause in [
+        InterruptCause::UserStop,
+        InterruptCause::Steering,
+        InterruptCause::Restart,
+    ] {
+        assert_eq!(
+            cut_off(cause),
+            vec![PromptTurn::Stopped { calls: Vec::new() }],
+            "{cause:?}"
+        );
+    }
+    assert_eq!(cut_off(InterruptCause::ProviderFailure), Vec::new());
+}

@@ -129,7 +129,7 @@ impl Open {
     /// The Daemon sends the commit of a Cancel, or of any other request, that interrupts the turn.
     pub(super) fn interrupt(&mut self, request: Option<RequestId>) {
         let updates = self.script.commit(request, |draft| {
-            draft.apply_certain_decider(crate::agent::types::Session::interrupt_assistant_turn);
+            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
         });
         self.conn.feed(updates);
     }

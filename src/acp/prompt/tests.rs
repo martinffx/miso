@@ -351,7 +351,7 @@ fn an_error_from_before_is_not_its_and_the_same_words_in_a_new_error_are() {
     scene.take_up(turn);
     scene.start_reply();
     scene.commit(None, |draft| {
-        draft.apply_certain_decider(Session::interrupt_assistant_turn);
+        draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
     });
     let error = AgentError::Other("old trouble".into());
     scene.session.live_mut().set_error(error.clone());

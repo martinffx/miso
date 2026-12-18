@@ -78,7 +78,7 @@ impl Open {
             draft
                 .apply_decider(|s| s.settle_provider_tool(call, denied))
                 .unwrap();
-            draft.apply_certain_decider(Session::interrupt_assistant_turn);
+            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
         });
         self.conn.feed(updates);
     }
@@ -176,7 +176,7 @@ async fn an_accepted_stop_answers_cancelled_after_the_lines_it_wrote_even_when_t
     let (cancel, _) = open.conn.next_cancel();
     // The Daemon accepts with the seqs of the lines it is about to write, before writing them.
     let updates = open.script.commit(Some(cancel), |draft| {
-        draft.apply_certain_decider(Session::interrupt_assistant_turn);
+        draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
     });
     let seqs: Vec<u64> = updates
         .iter()

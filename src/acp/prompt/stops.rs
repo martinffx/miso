@@ -25,7 +25,7 @@ impl Scene {
 
     fn interrupt(&mut self, request: Option<RequestId>) {
         self.commit(request, |draft| {
-            draft.apply_certain_decider(Session::interrupt_assistant_turn);
+            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
         });
     }
 
@@ -74,7 +74,7 @@ impl Scene {
             draft
                 .apply_decider(|s| s.settle_provider_tool(call, denied))
                 .unwrap();
-            draft.apply_certain_decider(Session::interrupt_assistant_turn);
+            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
         });
     }
 

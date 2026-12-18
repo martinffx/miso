@@ -9,7 +9,7 @@ use crate::agent::definitions::ChildSettings;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{LoopRules, RememberSink, ShellPermissions};
-use crate::agent::types::{RunOutcome, Session, Turn, TurnStatus};
+use crate::agent::types::{InterruptCause, RunOutcome, Session, Turn, TurnStatus};
 use crate::config::ToolLimits;
 use crate::model_catalog::ModelCatalog;
 use crate::project::ClientEnv;
@@ -128,8 +128,13 @@ impl ChildRun {
         let drained = work.drain(live).await;
         let failure = result.as_ref().err().or(drained.as_ref().err());
         let outcome = self.settle(live.session(), failure);
+        let cause = if failure.is_some() || self.provider_failure.is_some() {
+            InterruptCause::ProviderFailure
+        } else {
+            InterruptCause::UserStop
+        };
         live.change(|draft| {
-            super::assistant_turns::interrupt(draft);
+            super::assistant_turns::interrupt(draft, cause);
             draft.apply_decider(|s| s.settle_delegation(outcome))
         })
         .map_err(|error| AgentError::Other(error.to_string()))?;

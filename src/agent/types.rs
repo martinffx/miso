@@ -61,11 +61,11 @@ pub use user_turn::{
 };
 use user_turn::{UserTurnIntake, is_user_context_result};
 
-pub(crate) use assistant_turn::AssistantTurnStatus;
 pub use assistant_turn::{
     AssistantTurn, AssistantTurnUpdateError, Item, ReasoningItem, ReasoningItemStatus,
     ResponseItem, TurnStatus,
 };
+pub(crate) use assistant_turn::{AssistantTurnStatus, InterruptCause};
 
 pub(crate) use tool_item::ToolItemOrigin;
 pub use tool_item::{

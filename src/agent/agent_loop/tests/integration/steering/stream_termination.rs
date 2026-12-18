@@ -352,6 +352,14 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
             .flatten()
             .is_some()
     );
+    // The log keeps why: the provider failed, the user stopped nothing.
+    let Turn::Assistant(turn) = &*persisted.session.turns()[1] else {
+        panic!("an assistant turn");
+    };
+    assert_eq!(
+        turn.interrupt_cause(),
+        Some(crate::agent::types::InterruptCause::ProviderFailure)
+    );
 }
 
 #[tokio::test]
@@ -400,4 +408,102 @@ async fn raw_reasoning_first_event_marks_submitting_user_turn_done() {
     let _ = handle.await;
 
     assert!(session.pending_user_turn_id().is_none());
+}
+
+/// Runs two requests, "first" then "second", the first cut short by `end` after it said nothing,
+/// and returns what the provider was sent for the second.
+async fn prompt_after_a_reply_that_said_nothing(
+    first: StreamScript,
+    end: impl FnOnce(&RootCommands),
+) -> Vec<PromptTurn> {
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![
+            first,
+            StreamScript::Finite(vec![
+                ProviderEvent::TextDelta("ok".to_string()),
+                ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                },
+            ]),
+        ],
+        observations.clone(),
+    );
+    let settings = CallSettings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = session_store(dir.path());
+    let (runtime, _session) =
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
+    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
+    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
+
+    cmd_tx
+        .send(Action::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "first".into(),
+        })
+        .unwrap();
+    wait_for_published(500, |session| {
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            .is_some()
+    })
+    .await;
+    end(&cmd_tx);
+    wait_for_published(500, |session| {
+        session
+            .turns()
+            .get(1)
+            .map(|turn| &**turn)
+            .and_then(assistant_turn_status)
+            == Some(TurnStatus::Interrupted)
+    })
+    .await;
+    cmd_tx
+        .send(Action::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "second".into(),
+        })
+        .unwrap();
+    wait_for_prompt_count(&observations, 2).await;
+    drop(cmd_tx);
+    let _ = handle.await;
+    let prompts = observations.prompts.lock().unwrap();
+    prompts[1].clone()
+}
+
+fn is_stopped(turn: &PromptTurn) -> bool {
+    matches!(turn, PromptTurn::Stopped { .. })
+}
+
+#[tokio::test]
+async fn a_provider_failure_after_acceptance_is_not_projected_as_a_stop() {
+    let failing = StreamScript::Finite(vec![
+        ProviderEvent::ReasoningTextDelta {
+            provider_id: Some("rs_1".to_string()),
+            delta: "thinking".to_string(),
+        },
+        ProviderEvent::Error(ProviderError::Api {
+            message: "model error".to_string(),
+            status_code: Some(500),
+            error_code: None,
+        }),
+    ]);
+    let prompt = prompt_after_a_reply_that_said_nothing(failing, |_| {}).await;
+    assert!(!prompt.iter().any(is_stopped), "{prompt:?}");
+}
+
+#[tokio::test]
+async fn a_cancel_after_acceptance_is_still_projected_as_a_stop() {
+    let hanging = StreamScript::Hanging(vec![ProviderEvent::ReasoningTextDelta {
+        provider_id: Some("rs_1".to_string()),
+        delta: "thinking".to_string(),
+    }]);
+    let prompt =
+        prompt_after_a_reply_that_said_nothing(hanging, |tx| tx.send(cancel_current()).unwrap())
+            .await;
+    assert!(prompt.iter().any(is_stopped), "{prompt:?}");
 }
