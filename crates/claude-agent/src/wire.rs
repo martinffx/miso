@@ -144,28 +144,35 @@ pub struct Usage {
     pub output_tokens: u64,
 }
 
-/// The end of a turn. A failure is `is_error`, with its message in `result`.
+/// The end of a turn.
 #[derive(Debug, Clone, PartialEq)]
-pub struct TurnResult {
-    pub is_error: bool,
-    pub api_error_status: Option<u16>,
-    /// The `result` text, or when that is empty the `errors` of Claude Code's own failures
-    /// (such as a settings error), one per line.
-    pub result: Option<String>,
-    /// The user messages this turn answers, by the uuids they were sent under. `None` when the
-    /// result lists none (a `claude` that does not, or a turn not started by user text).
-    pub user_message_uuids: Option<Vec<String>>,
+pub enum TurnResult {
+    Success {
+        /// The user messages this turn answers, by the uuids they were sent under. `None` when the
+        /// result lists none (a `claude` that does not, or a turn not started by user text).
+        user_message_uuids: Option<Vec<String>>,
+    },
+    Failure {
+        api_error_status: Option<u16>,
+        /// The `result` text, or when that is empty the `errors` of Claude Code's own failures
+        /// (such as a settings error), one per line.
+        message: Option<String>,
+    },
 }
 
 impl TurnResult {
     /// Whether this turn answers the user message sent under `uuid`. A result that lists none is
     /// taken to: ending a call there is safe, while waiting for a result that may never name it is not.
     /// Every `result` seen did list them (2.1.341, 2.1.352), also one for text written while a reply
-    /// streamed: each such text gets a `result` of its own, which names only it.
+    /// streamed: each such text gets a `result` of its own, which names only it. A failure ends the
+    /// turn whatever it names.
     pub fn answers(&self, uuid: &str) -> bool {
-        self.user_message_uuids
-            .as_ref()
-            .is_none_or(|uuids| uuids.iter().any(|seen| seen == uuid))
+        match self {
+            Self::Success { user_message_uuids } => user_message_uuids
+                .as_ref()
+                .is_none_or(|uuids| uuids.iter().any(|seen| seen == uuid)),
+            Self::Failure { .. } => true,
+        }
     }
 }
 
@@ -306,16 +313,19 @@ struct RawResult {
 
 impl From<RawResult> for TurnResult {
     fn from(raw: RawResult) -> Self {
-        let result = raw
+        if !raw.is_error {
+            return Self::Success {
+                user_message_uuids: raw.user_message_uuids,
+            };
+        }
+        let message = raw
             .result
             .filter(|text| !text.is_empty())
             .or_else(|| raw.errors.map(|errors| errors.join("\n")))
             .filter(|text| !text.is_empty());
-        Self {
-            is_error: raw.is_error,
+        Self::Failure {
             api_error_status: raw.api_error_status,
-            result,
-            user_message_uuids: raw.user_message_uuids,
+            message,
         }
     }
 }

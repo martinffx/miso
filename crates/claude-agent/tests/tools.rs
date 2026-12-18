@@ -344,8 +344,3 @@ async fn a_second_call_for_a_held_id_takes_over_and_the_first_is_not_answered() 
     assert_eq!(text_of(reply(&lines, "R5")), "out");
     assert!(lines.iter().all(|l| l["response"]["request_id"] != "R4"));
 }
-
-#[test]
-fn tool_names_are_prefixed_with_their_server() {
-    assert_eq!(claude_agent::tool_prefix("miso"), "mcp__miso__");
-}

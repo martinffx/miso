@@ -169,17 +169,22 @@ fn turn_results_report_api_failures() {
             _ => None,
         })
         .collect();
-    let r = results.first().expect("a result");
-    assert!(r.is_error);
-    assert_eq!(r.api_error_status, Some(429));
-    assert!(r.result.as_deref().unwrap().contains("429"));
+    let Some(TurnResult::Failure {
+        api_error_status,
+        message,
+    }) = results.first()
+    else {
+        panic!("a failure")
+    };
+    assert_eq!(*api_error_status, Some(429));
+    assert!(message.as_deref().unwrap().contains("429"));
     let ok = recorded("text-thinking.jsonl")
         .into_iter()
         .find_map(|m| match m {
             Message::Result(r) => Some(r),
             _ => None,
         });
-    assert!(!ok.expect("a result").is_error);
+    assert!(matches!(ok, Some(TurnResult::Success { .. })));
 }
 
 fn results(file: &str) -> Vec<TurnResult> {
@@ -195,13 +200,18 @@ fn results(file: &str) -> Vec<TurnResult> {
 #[test]
 fn a_result_lists_the_user_messages_it_answers() {
     let [one] = results("text-thinking.jsonl").try_into().unwrap();
-    let uuids = one.user_message_uuids.as_deref().expect("listed");
+    let TurnResult::Success { user_message_uuids } = &one else {
+        panic!("a success")
+    };
+    let uuids = user_message_uuids.as_deref().expect("listed");
     assert_eq!(uuids, ["00000000-0000-4000-8000-000000000001"]);
     assert!(one.answers(&uuids[0]));
     assert!(!one.answers("00000000-0000-4000-8000-000000000024"));
     // Text sent while tools waited is answered by the same result.
     let [steered] = results("steering.jsonl").try_into().unwrap();
-    assert_eq!(steered.user_message_uuids.as_ref().map(Vec::len), Some(2));
+    assert!(
+        matches!(&steered, TurnResult::Success { user_message_uuids: Some(u) } if u.len() == 2)
+    );
     assert!(steered.answers("00000000-0000-4000-8000-000000000024"));
 }
 
@@ -214,7 +224,13 @@ fn a_result_that_lists_no_user_messages_answers_any() {
         let Message::Result(result) = Message::parse(line).unwrap() else {
             panic!()
         };
-        assert_eq!(result.user_message_uuids, None, "{line}");
+        assert_eq!(
+            result,
+            TurnResult::Success {
+                user_message_uuids: None
+            },
+            "{line}"
+        );
         assert!(result.answers("U1"), "{line}");
     }
     // Listing none is a statement: it answers no text.
@@ -228,7 +244,7 @@ fn a_result_that_lists_no_user_messages_answers_any() {
 #[test]
 fn a_failed_turn_without_a_result_text_reports_its_errors() {
     let text = |line: &str| match Message::parse(line).unwrap() {
-        Message::Result(r) => r.result,
+        Message::Result(TurnResult::Failure { message, .. }) => message,
         other => panic!("{other:?}"),
     };
     let result = |extra: &str| format!(r#"{{"type":"result","is_error":true{extra}}}"#);
