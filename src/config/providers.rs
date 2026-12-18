@@ -7,12 +7,14 @@ use std::str::FromStr;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::{
     CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, ModelId, OPENAI_API_KEY_PROVIDER,
     OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER,
 };
+use crate::provider::responses_client::RESPONSES_BODY_FIELDS;
 
 /// The names a configured `[providers.<name>]` table entry may not use.
 const RESERVED_NAMES: [&str; 5] = [
@@ -22,6 +24,14 @@ const RESERVED_NAMES: [&str; 5] = [
     OPENAI_OAUTH_PROVIDER,
     OPENAI_API_KEY_PROVIDER,
 ];
+
+/// The keys Miso sets in a Chat Completions request body; a configured profile's `body` table
+/// may not set them.
+const CHAT_OWNED_BODY_FIELDS: [&str; 5] =
+    ["model", "messages", "stream", "tools", "stream_options"];
+
+/// Response keys that would make a call rely on server-held conversation state (ADR-0010).
+const RESPONSES_STATEFUL_BODY_FIELDS: [&str; 2] = ["previous_response_id", "conversation"];
 
 /// The built-in `openai` profile's default model.
 const OPENAI_DEFAULT_MODEL: &str = "openai/gpt-6.2-sol";
@@ -188,6 +198,7 @@ pub struct ProviderDefinition {
     models_dev: Vec<String>,
     models: Vec<String>,
     extra_headers: Vec<(HeaderName, HeaderValue)>,
+    extra_body: Map<String, Value>,
     url_override: bool,
 }
 
@@ -205,6 +216,7 @@ impl ProviderDefinition {
             models_dev: Vec::new(),
             models: Vec::new(),
             extra_headers: Vec::new(),
+            extra_body: Map::new(),
             url_override: false,
         }
     }
@@ -259,6 +271,11 @@ impl ProviderDefinition {
         self
     }
 
+    pub fn with_extra_body(mut self, extra_body: Map<String, Value>) -> Self {
+        self.extra_body = extra_body;
+        self
+    }
+
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
@@ -301,6 +318,11 @@ impl ProviderDefinition {
             .filter(|(name, _)| !is_miso_own(name))
             .cloned()
             .collect()
+    }
+
+    /// The extra top-level request-body fields this profile sends, merged last.
+    pub fn extra_body(&self) -> &Map<String, Value> {
+        &self.extra_body
     }
 
     /// The extra headers for one request: `{session_id}` in a value is replaced with
@@ -502,10 +524,12 @@ fn parse_entry(
         parse_string_list(table, &key, "models_dev")?.unwrap_or_else(|| vec![name.to_string()]);
     let models = parse_string_list(table, &key, "models")?.unwrap_or_default();
     let extra_headers = parse_headers(table, &key)?;
+    let extra_body = parse_body(table, &key, endpoint)?;
     let mut definition = ProviderDefinition::configured(url, endpoint, credential)
         .with_models_dev(models_dev)
         .with_models(models)
-        .with_extra_headers(extra_headers);
+        .with_extra_headers(extra_headers)
+        .with_extra_body(extra_body);
     if let Some(header) = table.get("credential_header") {
         let header = header
             .as_str()
@@ -553,6 +577,44 @@ fn parse_headers(table: &toml::Table, key: &str) -> Result<Vec<(HeaderName, Head
         headers.push((name, value));
     }
     Ok(headers)
+}
+
+/// Reads the optional `body` table from the entry, rejecting keys Miso sets or keys that would
+/// rely on server-held conversation state. An error names `key.body.<field>`.
+fn parse_body(
+    table: &toml::Table,
+    key: &str,
+    endpoint: Endpoint,
+) -> Result<Map<String, Value>, String> {
+    let Some(value) = table.get("body") else {
+        return Ok(Map::new());
+    };
+    let path = format!("{key}.body");
+    let entries = value
+        .as_table()
+        .ok_or_else(|| format!("{path}: expected a table"))?;
+    let mut body = Map::with_capacity(entries.len());
+    for (name, value) in entries {
+        let entry_path = format!("{path}.{name}");
+        let miso_owned = match endpoint {
+            Endpoint::ChatCompletions => &CHAT_OWNED_BODY_FIELDS[..],
+            Endpoint::Responses => &RESPONSES_BODY_FIELDS[..],
+        };
+        if miso_owned.contains(&name.as_str()) {
+            return Err(format!("{entry_path}: Miso sets this field itself"));
+        }
+        if endpoint == Endpoint::Responses
+            && RESPONSES_STATEFUL_BODY_FIELDS.contains(&name.as_str())
+        {
+            return Err(format!(
+                "{entry_path}: not allowed on a Responses provider; every Miso call sends the whole conversation without server-held state"
+            ));
+        }
+        let value = serde_json::to_value(value)
+            .map_err(|err| format!("{entry_path}: cannot be sent as a JSON body field: {err}"))?;
+        body.insert(name.clone(), value);
+    }
+    Ok(body)
 }
 
 /// Reads an optional array of non-empty strings from the entry, error naming `key.field`.

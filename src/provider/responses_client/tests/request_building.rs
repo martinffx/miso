@@ -1,4 +1,124 @@
 use super::*;
+use crate::auth::SecretValue;
+use crate::config::{Endpoint, ProviderDefinition};
+use crate::provider::factory::build_provider_from_definition;
+use crate::provider::trait_def::Provider;
+use futures::StreamExt;
+use uuid::Uuid;
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn scope(session_id: Uuid) -> crate::provider::types::CallScope {
+    crate::provider::types::CallScope {
+        session_id,
+        workspace_root: std::path::PathBuf::from("/work"),
+        env: crate::project::ClientEnv::default(),
+        purpose: crate::provider::types::CallPurpose::Conversation,
+    }
+}
+
+const RESPONSES_OK: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n\
+                            data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+
+fn extra_body(pairs: &[(&str, Value)]) -> serde_json::Map<String, Value> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), value.clone()))
+        .collect()
+}
+
+async fn sent_body(extra_body: serde_json::Map<String, Value>) -> (String, Value) {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(RESPONSES_OK))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let definition = ProviderDefinition::configured(server.uri(), Endpoint::Responses, "CF_TOKEN")
+        .with_extra_body(extra_body);
+    let provider = build_provider_from_definition(
+        &definition,
+        SecretValue::from("configured-token"),
+        "cf",
+        "cf",
+    )
+    .unwrap();
+    let prompt = projection(
+        "sys",
+        vec![
+            PromptTurn::User {
+                content: "first".into(),
+            },
+            PromptTurn::Assistant {
+                content: "reply".into(),
+            },
+            PromptTurn::User {
+                content: "second".into(),
+            },
+        ],
+    );
+    let events: Vec<_> = provider
+        .stream(&scope(Uuid::nil()), &prompt, &CallSettings::default())
+        .await
+        .collect()
+        .await;
+    assert!(
+        matches!(events.last(), Some(ProviderEvent::Done { .. })),
+        "{events:?}"
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let raw = String::from_utf8(requests[0].body.clone()).unwrap();
+    let body = serde_json::from_str(&raw).unwrap();
+    (raw, body)
+}
+
+#[tokio::test]
+async fn extra_body_fields_are_present_and_merged_last() {
+    let (raw, body) = sent_body(extra_body(&[
+        ("reasoning_format", serde_json::json!("parsed")),
+        ("nested", serde_json::json!({"a": 1})),
+    ]))
+    .await;
+
+    assert_eq!(body["reasoning_format"], "parsed");
+    assert_eq!(body["nested"], serde_json::json!({"a": 1}));
+    let extra = raw.find("\"reasoning_format\"").unwrap();
+    for own in ["model", "input", "stream", "store", "instructions", "tools"] {
+        assert!(
+            raw.find(&format!("\"{own}\"")).unwrap() < extra,
+            "{own} must precede extra body fields: {raw}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn extra_body_fields_do_not_change_misos_own_fields() {
+    let (_, baseline) = sent_body(serde_json::Map::new()).await;
+    let (_, mut with_extra) = sent_body(extra_body(&[(
+        "reasoning_format",
+        serde_json::json!("parsed"),
+    )]))
+    .await;
+
+    assert_eq!(
+        with_extra
+            .as_object_mut()
+            .unwrap()
+            .remove("reasoning_format"),
+        Some(serde_json::json!("parsed"))
+    );
+    assert_eq!(with_extra, baseline);
+    assert_eq!(baseline["model"], CallSettings::default().model.model());
+    assert_eq!(baseline["stream"], true);
+    assert_eq!(baseline["store"], false);
+    assert_eq!(baseline["instructions"], "sys");
+    let input = baseline["input"].as_array().unwrap();
+    assert_eq!(input.len(), 4);
+    assert_eq!(input[0]["content"][0]["text"], "first");
+    assert_eq!(input[1]["content"][0]["text"], "reply");
+    assert_eq!(input[2]["content"][0]["text"], "second");
+}
 
 #[test]
 fn todo_runtime_context_is_last_authoritative_data_and_keeps_native_history() {

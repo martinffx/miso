@@ -215,6 +215,89 @@ fn an_invalid_extra_header_name_is_rejected_naming_the_key() {
 }
 
 #[test]
+fn each_chat_owned_body_key_is_rejected_naming_the_key() {
+    for key in ["model", "messages", "stream", "tools", "stream_options"] {
+        let err = toml::from_str::<Config>(&format!(
+            "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nbody = {{ {key} = \"x\" }}\n"
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(&format!("providers.cf.body.{key}")),
+            "{key}: {err}"
+        );
+    }
+}
+
+#[test]
+fn each_responses_owned_body_key_is_rejected_naming_the_key() {
+    for key in [
+        "model",
+        "input",
+        "stream",
+        "store",
+        "instructions",
+        "reasoning",
+        "include",
+        "tools",
+    ] {
+        let err = toml::from_str::<Config>(&format!(
+            "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\nbody = {{ {key} = \"x\" }}\n"
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(&format!("providers.cf.body.{key}")),
+            "{key}: {err}"
+        );
+    }
+}
+
+#[test]
+fn previous_response_id_and_conversation_are_rejected_on_a_responses_profile() {
+    for key in ["previous_response_id", "conversation"] {
+        let err = toml::from_str::<Config>(&format!(
+            "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\nbody = {{ {key} = \"x\" }}\n"
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(&format!("providers.cf.body.{key}")),
+            "{key}: {err}"
+        );
+    }
+}
+
+#[test]
+fn a_configured_provider_entry_parses_its_extra_body() {
+    let config: Config = toml::from_str(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nbody = { reasoning_format = \"parsed\", n = 1, temperature = 0.5, include_reasoning = true, nested = { a = 1 } }\n",
+    )
+    .unwrap();
+    let definition = config.providers.get(&profile("cf")).unwrap();
+    assert_eq!(
+        serde_json::Value::Object(definition.extra_body().clone()),
+        serde_json::json!({
+            "reasoning_format": "parsed",
+            "n": 1,
+            "temperature": 0.5,
+            "include_reasoning": true,
+            "nested": { "a": 1 }
+        })
+    );
+}
+
+#[test]
+fn a_non_table_body_is_rejected_naming_the_key() {
+    let err = toml::from_str::<Config>(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nbody = \"parsed\"\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("providers.cf.body"), "{err}");
+}
+
+#[test]
 fn a_configured_provider_entry_parses_its_extra_headers() {
     let config: Config = toml::from_str(
         "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nheaders = { \"cf-aig-gateway-id\" = \"gw\", \"x-opencode-session\" = \"{session_id}\" }\n",
