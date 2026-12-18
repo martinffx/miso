@@ -98,7 +98,9 @@ impl Acp {
     }
 
     fn stderr_text(&self) -> String {
-        self.stderr.try_iter().collect::<Vec<_>>().join("\n")
+        // The channel ends when stderr closes (a launched Daemon gets a null stderr), so this
+        // reads to the end.
+        self.stderr.iter().collect::<Vec<_>>().join("\n")
     }
 }
 

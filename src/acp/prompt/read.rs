@@ -58,11 +58,10 @@ pub(super) fn decided_between(before: &Session, after: &Session) -> bool {
         .chain(before.asked_questions().into_iter().map(|(id, _)| id));
     waiting.into_iter().any(|id| {
         after.tool_item_status(id).is_some_and(|status| {
-            !status.is_open()
-                && !matches!(
-                    status,
-                    ToolItemStatus::Cancelled | ToolItemStatus::Interrupted
-                )
+            matches!(
+                status,
+                ToolItemStatus::Completed | ToolItemStatus::Denied | ToolItemStatus::Failed
+            )
         })
     })
 }

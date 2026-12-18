@@ -422,7 +422,7 @@ async fn list_passes_the_cwd_and_keeps_the_order() {
         stub.asked(),
         [
             ClientCall::Sessions(SessionsParams {
-                cwd: Some(work.path().to_path_buf())
+                cwd: Some(work.path().canonicalize().unwrap())
             }),
             ClientCall::Sessions(SessionsParams { cwd: None }),
         ],
@@ -458,6 +458,22 @@ async fn a_relative_cwd_is_invalid_params_and_asks_nothing() {
         .unwrap_err();
 
     assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+    assert!(stub.asked().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cwd_that_does_not_exist_is_invalid_params_naming_it_and_asks_nothing() {
+    let stub = Daemon::listing(Vec::new());
+    let editor = Editor::connect(&Threads::new(stub.target())).await;
+    let gone = cwd().path().join("gone");
+
+    let error = editor.list(Some(&gone)).await.unwrap_err();
+
+    assert_eq!(error.code, ErrorCode::INVALID_PARAMS, "{error:?}");
+    assert!(
+        error.message.contains(&gone.display().to_string()),
+        "{error:?}"
+    );
     assert!(stub.asked().is_empty());
 }
 

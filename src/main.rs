@@ -308,7 +308,7 @@ fn run() -> std::io::Result<()> {
         // so nothing below (auth, provider, Agent) is needed.
         Launch::Client { start, yolo } => return run_client(&config, start, yolo),
         // Nothing but ACP reaches stdout: the handshake needs no credential, and the Daemon is
-        // started only when a thread opens.
+        // started only when a thread opens or the editor lists Sessions.
         Launch::Acp => return run_acp(),
         Launch::Daemon(lock) => lock,
     };

@@ -8,16 +8,19 @@ use std::time::Instant;
 use super::harness::{Daemon, Editor, WAIT};
 use crate::acp::threads::Threads;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hanging_up_closes_every_threads_connection_and_cancels_nothing() {
     let daemon = Daemon::start();
     let threads = Threads::new(daemon.target());
     let editor = Editor::connect(&threads).await;
     let cwd = tempfile::tempdir().unwrap();
-    editor.new_session(cwd.path()).await;
+    let id = editor.new_session(cwd.path()).await;
     let mut first = daemon.seated();
     editor.new_session(cwd.path()).await;
     let mut second = daemon.seated();
+    // A prompt is running when the editor goes: hanging up must not stop it.
+    let _running = editor.prompt(&id, "keep going");
+    first.next_prompt();
 
     editor.hang_up().await.expect("the agent ends cleanly");
 

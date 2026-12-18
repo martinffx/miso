@@ -24,10 +24,7 @@ use super::thread::{Editor, Forms, Owner, Thread, Workspace};
 use crate::client::hello::{Standing, Target};
 use crate::client::{self, ConnectError, Seated};
 use crate::project::ClientEnv;
-use crate::protocol::{OpenParams, OpenStart, SessionEntry};
-
-/// The longest title in a listing, in characters, as `sent` cuts the title it sends.
-const TITLE_CHARS: usize = 256;
+use crate::protocol::{MAX_TITLE_CHARS, OpenParams, OpenStart, SessionEntry};
 
 /// The open threads of one editor connection, by the id of the Session each follows: two spellings
 /// of one id are one thread. The thread keeps the id the editor wrote.
@@ -97,9 +94,7 @@ impl Threads {
         let NewSessionRequest {
             cwd, mcp_servers, ..
         } = request;
-        if let Err(error) = check(&cwd, &mcp_servers) {
-            return responder.respond_with_error(error);
-        }
+        ignoring(&mcp_servers);
         let answer = |id: &SessionId| NewSessionResponse::new(id.clone());
         self.open_thread(Opening::New, cwd, responder, answer, cx)
             .await
@@ -119,8 +114,8 @@ impl Threads {
             mcp_servers,
             ..
         } = request;
-        let opening = Opening::stored(session_id, History::Replay)
-            .and_then(|opening| check(&cwd, &mcp_servers).map(|()| opening));
+        ignoring(&mcp_servers);
+        let opening = Opening::stored(session_id, History::Replay);
         match opening {
             Ok(opening) => {
                 let answer = |_: &SessionId| LoadSessionResponse::new();
@@ -144,8 +139,8 @@ impl Threads {
             mcp_servers,
             ..
         } = request;
-        let opening = Opening::stored(session_id, History::Skip)
-            .and_then(|opening| check(&cwd, &mcp_servers).map(|()| opening));
+        ignoring(&mcp_servers);
+        let opening = Opening::stored(session_id, History::Skip);
         match opening {
             Ok(opening) => {
                 let answer = |_: &SessionId| ResumeSessionResponse::new();
@@ -163,13 +158,13 @@ impl Threads {
         responder: Responder<ListSessionsResponse>,
     ) -> Result<(), Error> {
         let cwd = request.cwd;
-        if let Some(cwd) = cwd.as_deref().filter(|cwd| !cwd.is_absolute()) {
-            return responder.respond_with_error(not_absolute(cwd));
-        }
         let target = self.target.clone();
-        let listed = off_thread(move || client::Client::list_sessions(&target, cwd))
-            .await
-            .and_then(|listed| listed.map_err(|error| refused(&error)));
+        let listed = off_thread(move || {
+            let cwd = cwd.as_deref().map(folder).transpose()?;
+            client::Client::list_sessions(&target, cwd).map_err(|error| refused(&error))
+        })
+        .await
+        .and_then(|listed| listed);
         match listed {
             Ok(entries) => responder.respond(ListSessionsResponse::new(
                 entries.into_iter().map(info).collect(),
@@ -205,8 +200,6 @@ impl Threads {
             }
             Err(error) => return responder.respond_with_error(error),
         };
-        // A thread opened again meanwhile has ended: that is this request's error, not the
-        // connection's.
         if opening.replays()
             && let Err(error) = owner.replay()
         {
@@ -263,22 +256,27 @@ impl Opening {
     }
 }
 
-/// Refuses a `cwd` that is not absolute, and says what is not used of the editor's request.
-fn check(cwd: &Path, mcp_servers: &[McpServer]) -> Result<(), Error> {
-    if !cwd.is_absolute() {
-        return Err(not_absolute(cwd));
-    }
+/// Says what is not used of the editor's request.
+fn ignoring(mcp_servers: &[McpServer]) {
     if !mcp_servers.is_empty() {
         tracing::warn!(
             count = mcp_servers.len(),
             "ignoring the editor's MCP servers"
         );
     }
-    Ok(())
 }
 
-fn not_absolute(cwd: &Path) -> Error {
-    invalid_params(format!("cwd must be an absolute path: {}", cwd.display()))
+/// The folder the editor named, canonical as `miso` launched there would resolve it. A path that
+/// is not absolute, or that cannot be resolved, is the editor's error.
+fn folder(cwd: &Path) -> Result<PathBuf, Error> {
+    if !cwd.is_absolute() {
+        return Err(invalid_params(format!(
+            "cwd must be an absolute path: {}",
+            cwd.display()
+        )));
+    }
+    cwd.canonicalize()
+        .map_err(|error| invalid_params(format!("cannot use cwd {}: {error}", cwd.display())))
 }
 
 /// A listed Session as ACP shows it, its title on one line.
@@ -287,7 +285,7 @@ fn info(entry: SessionEntry) -> SessionInfo {
         .title(
             entry
                 .title
-                .and_then(|title| convert::one_line(&title, TITLE_CHARS)),
+                .and_then(|title| convert::one_line(&title, MAX_TITLE_CHARS)),
         )
         .updated_at(entry.updated_at.to_rfc3339())
 }
@@ -295,13 +293,8 @@ fn info(entry: SessionEntry) -> SessionInfo {
 /// Opens the Session `start` names at `cwd` as a plain `miso` launched there would, with this
 /// process's environment.
 fn open(target: &Target, start: OpenStart, cwd: PathBuf) -> Result<Seated, Error> {
-    let cwd = cwd
-        .canonicalize()
-        .map_err(|error| invalid_params(format!("cannot use cwd {}: {error}", cwd.display())))?;
-    let env = ClientEnv::capture()
-        .iter()
-        .filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value.to_str()?.to_owned())))
-        .collect();
+    let cwd = folder(&cwd)?;
+    let env = ClientEnv::capture().utf8_vars();
     let open = OpenParams { start, cwd, env };
     client::Client::open_session(target, &open).map_err(|error| refused(&error))
 }

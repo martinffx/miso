@@ -157,6 +157,30 @@ fn a_reference_is_set_apart_from_the_words_around_it() {
 }
 
 #[test]
+fn an_empty_text_block_does_not_close_a_reference() {
+    let (_dir, root) = workspace();
+    let a = || file(&root.join("src/a.rs"));
+    assert_eq!(
+        sent(&[a(), text(""), text("is odd")], &root),
+        "@src/a.rs is odd"
+    );
+}
+
+#[test]
+fn a_plain_link_after_a_reference_is_set_apart_and_keeps_its_at_sign_defused() {
+    let (_dir, root) = workspace();
+    let a = file(&root.join("src/a.rs"));
+    assert_eq!(
+        sent(&[a.clone(), uri("https://example.com/x")], &root),
+        "@src/a.rs https://example.com/x"
+    );
+    assert_eq!(
+        sent(&[a, uri("@secret.txt")], &root),
+        "@src/a.rs %40secret.txt"
+    );
+}
+
+#[test]
 fn what_is_written_reads_back_as_the_file_through_the_agents_parser() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

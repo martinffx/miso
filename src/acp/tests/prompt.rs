@@ -15,7 +15,7 @@ use crate::agent::types::{
     Approver, AssignmentProvenance, DelegatedAssignment, DelegationMetadata, LiveChange,
     RunOutcome, Session, UserMessage, apply_decider,
 };
-use crate::protocol::{RpcError, ServerError, Update};
+use crate::protocol::{RpcError, ServerError, ServerMessage, ServerResult, Update};
 
 /// The text of the user messages the editor was sent.
 fn echoed(updates: &[SessionNotification]) -> Vec<&str> {
@@ -322,6 +322,24 @@ async fn a_request_the_daemon_refuses_is_an_error() {
 
     let error = prompted.answer().await.unwrap_err();
     assert!(error.message.contains("not live"), "{}", error.message);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_this_build_cannot_parse_fails_the_prompt_it_answers() {
+    let mut open = Open::new().await;
+    let (prompted, request) = open.prompt("go");
+    let reply = Reply::Failed {
+        message: "the log is full".into(),
+    };
+    let line =
+        serde_json::to_string(&ServerMessage::ok(request, ServerResult::Reply(reply))).unwrap();
+    let unknown = line.replace("Failed", "Vanished");
+    assert_ne!(line, unknown, "the variant tag was changed");
+
+    open.conn.send_line(&unknown);
+
+    let error = prompted.answer().await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

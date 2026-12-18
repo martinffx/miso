@@ -6,10 +6,8 @@ use uuid::Uuid;
 use crate::acp::replicas::{Failure, Replicas};
 use crate::agent::types::event::{LiveDelta, SessionEvent};
 use crate::agent::types::{
-    AssignmentProvenance, DelegatedAssignment, DelegationMetadata, Item, LiveChange, RunOutcome,
-    Session,
+    AssignmentProvenance, DelegatedAssignment, DelegationMetadata, LiveChange, RunOutcome, Session,
 };
-use crate::project::SessionOrigin;
 use crate::protocol::{ChildSnapshot, Snapshot, Update};
 use crate::session_store::log::LogLine;
 
@@ -37,26 +35,6 @@ pub(super) fn snapshot(root: Session, children: Vec<ChildSnapshot>) -> Snapshot 
         session: root,
         live: Vec::new(),
         children,
-    }
-}
-
-/// The first line of a Subagent's feed: the whole Subagent.
-fn created(child: &Session) -> Update {
-    Update::Committed {
-        lines: vec![LogLine {
-            seq: 1,
-            at: Utc::now(),
-            request_id: None,
-            event: SessionEvent::Created {
-                id: child.id(),
-                kind: child.kind().clone(),
-                origin: SessionOrigin::new("/work".into(), "/work".into()).unwrap(),
-                branch: None,
-                created_at: Utc::now(),
-                session: Box::new(child.clone()),
-            },
-            end: true,
-        }],
     }
 }
 
@@ -100,67 +78,30 @@ fn say(text: &str) -> [Update; 2] {
     ]
 }
 
-/// The text the Session's last assistant turn has streamed.
-fn said(session: &Session) -> String {
-    session
-        .turns()
-        .back()
-        .and_then(|turn| turn.as_assistant())
-        .map(|turn| {
-            turn.items()
-                .iter()
-                .filter_map(|item| match &**item {
-                    Item::Response(response) => Some(response.text().into_owned()),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn completed() -> RunOutcome {
     RunOutcome::Completed {
         response: "done".into(),
     }
 }
 
-fn outcome(session: &Session) -> Option<RunOutcome> {
-    session.delegation().unwrap().outcome().cloned()
-}
-
 #[test]
-fn a_subagent_announced_by_the_root_follows_its_lines_and_ends() {
+fn a_subagent_announced_by_the_root_is_unfinished_until_the_root_ends_it() {
     let root = Session::default();
     let child = subagent(&root);
     let mut replicas = Replicas::new(snapshot(root.clone(), Vec::new()));
-    assert!(replicas.child(child.id()).is_none());
+    assert!(!replicas.subagents_unfinished());
 
     replicas.apply(root.id(), started(&child)).unwrap();
-    replicas.apply(child.id(), created(&child)).unwrap();
-    for update in say("combing the repository") {
-        replicas.apply(child.id(), update).unwrap();
-    }
-    let copy = replicas.child(child.id()).expect("followed");
-    assert_eq!(said(copy), "combing the repository");
-    assert_eq!(outcome(copy), None);
+    assert!(replicas.subagents_unfinished());
 
     replicas
         .apply(root.id(), ended(&child, completed()))
         .unwrap();
-    let copy = replicas.child(child.id()).expect("still held, settled");
-    assert_eq!(outcome(copy), Some(completed()));
-    for update in say(" and more") {
-        replicas.apply(child.id(), update).unwrap();
-    }
-    assert_eq!(
-        said(replicas.child(child.id()).unwrap()),
-        "combing the repository",
-        "nothing folds after the end"
-    );
+    assert!(!replicas.subagents_unfinished());
 }
 
 #[test]
-fn the_subagents_of_a_snapshot_are_followed_from_where_it_left_them() {
+fn a_subagents_feed_that_does_not_fold_cannot_end_the_thread() {
     let root = Session::default();
     let child = subagent(&root);
     let listed = ChildSnapshot {
@@ -170,15 +111,21 @@ fn the_subagents_of_a_snapshot_are_followed_from_where_it_left_them() {
         live: Vec::new(),
     };
     let mut replicas = Replicas::new(snapshot(root.clone(), vec![listed]));
+    let before = replicas.root().clone();
+    assert!(replicas.subagents_unfinished());
 
-    for update in say("picking up") {
-        replicas.apply(child.id(), update).unwrap();
-    }
+    // A child joined mid-turn gets a chunk with no `AssistantTurnStarted` before it.
+    let chunk = Update::Delta {
+        after_seq: 1,
+        delta: LiveDelta::TextChunk {
+            item_id: Uuid::new_v4(),
+            text: "midway".into(),
+        },
+    };
+    replicas.apply(child.id(), chunk).unwrap();
 
-    assert_eq!(said(replicas.child(child.id()).unwrap()), "picking up");
-    // Its lines up to the Snapshot are not folded twice.
-    replicas.apply(child.id(), created(&child)).unwrap();
-    assert_eq!(said(replicas.child(child.id()).unwrap()), "picking up");
+    assert_eq!(replicas.root().turns().len(), before.turns().len());
+    assert!(replicas.subagents_unfinished());
 }
 
 #[test]
@@ -191,7 +138,6 @@ fn a_feed_nobody_announced_is_ignored() {
         replicas.apply(stranger, update).unwrap();
     }
 
-    assert!(replicas.child(stranger).is_none());
     assert!(replicas.root().turns().is_empty());
 }
 

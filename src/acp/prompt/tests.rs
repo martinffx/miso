@@ -1,8 +1,8 @@
 use super::*;
 use crate::agent::types::event::{DraftDelta, Rejection, SessionDraft};
 use crate::agent::types::{
-    DelegatedResultTurn, ResultAttribution, RunOutcome, UserMessage,
-    apply_response_text, apply_start_assistant_turn,
+    DelegatedResultTurn, ResultAttribution, RunOutcome, UserMessage, apply_response_text,
+    apply_start_assistant_turn,
 };
 use chrono::Utc;
 use uuid::Uuid;
@@ -11,14 +11,14 @@ use uuid::Uuid;
 /// does what the owner does: the lines first, then the fold.
 pub(super) struct Scene {
     pub(super) session: Session,
-    pub(super) prompts: Prompts,
+    pub(super) prompts: PromptCalls,
 }
 
 impl Scene {
     pub(super) fn new() -> Self {
         Self {
             session: Session::default(),
-            prompts: Prompts::default(),
+            prompts: PromptCalls::default(),
         }
     }
 

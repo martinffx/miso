@@ -78,7 +78,10 @@ A Daemon connection holds one root, so each ACP thread gets its own connection.
 | Unit (`src/acp/`) | One job | IO |
 |---|---|---|
 | `agent` | Register the ACP handlers, negotiate v1, and route by session id | yes |
-| `thread` | Own one connection, its Replicas and its open editor requests; match prompts to their replies | yes |
+| `thread` | Own one connection, the root's Replica and its open editor requests; match prompts to their replies | yes |
+| `threads` | Hold the editor connection's open threads by Session id, and open each on a Daemon connection of its own | yes |
+| `replicas` | Fold the root's updates into its Replica, and track which Subagents are unfinished | pure |
+| `requests` | Track what the editor was asked about each call or set of questions that waits on the user, and withdraw a request that no longer waits as asked | withdraws through the SDK's cancel handles |
 | `prompt` | Given what a thread has seen, decide whether a prompt has ended and how | pure |
 | `sent` | Given a Session and the record of what was sent, return the ACP updates and the new record | pure |
 | `convert` | Map single values: tool item, approval, question, config options, prompt blocks | pure |
@@ -109,14 +112,14 @@ The agent loop and `src/ui` do not change. `src/acp` imports neither `ui` nor `p
 ### Prompt lifetime
 
 1. `session/prompt` sends `SubmitComposer`. Its `Accepted` seqs name the User Turn.
-2. A user item is ours when its log line carries our `request_id`, whether the line arrives before or after the reply. Ours are not echoed to the editor; the others, from other Clients, are sent as `user_message_chunk`. This is decided per item. After a fresh Snapshot, an unmatched prompt is matched by its item text.
+2. A user item is ours when its log line carries our `request_id`, whether the line arrives before or after the reply. Ours are not echoed to the editor; the others, from other Clients, are sent as `user_message_chunk`. This is decided per item. After a fresh Snapshot (PR 2, once a thread can attach again; decisions.md T10), an unmatched prompt is matched by its item text.
 3. The prompt answers when its User Turn has been taken up and everything has settled: the root has no queued turn, open turn or open tool item, no Subagent is unfinished, the reply to what the loop last took up has begun, and no Delegated Result is waiting to be answered. A call parked on an approval or question keeps it open, so `Session::is_executing` alone is not the test. A Delegated Result that will not be delivered without new input does not hold it open.
    - Finished: `end_turn`.
    - Interrupted or cancelled, by any Client: `cancelled`. The outcome is read from the last Assistant Turn once settled, because steering also leaves Interrupted turns. A decision or an answer that settles the last waiting call of a turn, with a prompt queued, ends the turn in the same commit as steering, and is not a Cancel.
-   - A live error that stopped the prompt's own turn with no Cancel behind it (the turn was taken back, fell back to the queue or was interrupted), or a `Rejected` or `Failed` reply: a JSON-RPC error with its message. The error is judged when it arrives. One that stops no turn of the prompt, such as a refused setting or a garbled tool call, ends nothing. The error that says the log could not be written ends every open prompt, because no more lines come.
+   - A live error that stopped the prompt's own turn with no Cancel behind it (the turn was taken back, fell back to the queue or was interrupted), or a `Rejected` or `Failed` reply: a JSON-RPC error with its message. The error is judged when it arrives. One that stops no turn of the prompt, such as a refused setting or a garbled tool call, ends nothing. The error that says the log could not be written ends every open prompt, because no more lines come. Between a steering interrupt and the first event of the turn it queued, any live error fails the steered prompt: the Session is then as after a failed stream, and a live error names no request.
    - A file or Skill that cannot be loaded, seen as our item in the Pending Restorations: an error with the `PreparationFailed` reasons.
 4. A prompt sent while work is running is queued as steering, as in the TUI.
-5. `session/cancel` sends `Cancel` for the latest turn. Once it is accepted, the prompts it stopped answer `cancelled` without waiting for the settle test. A prompt still queued runs on, as in the TUI, except when the call it stopped had not begun: nothing starts a queued turn then, so it ends as rule 6 says.
+5. `session/cancel` sends `Cancel` for the latest turn. Once it is accepted and the lines it committed have arrived, the prompts it stopped answer `cancelled` without waiting for the settle test. A prompt still queued runs on, as in the TUI, except when the call it stopped had not begun: nothing starts a queued turn then, so it ends as rule 6 says.
 6. A User Turn or Delegated Result that falls back from Submitting to Ready or Pending no longer holds the prompt. It ends as `cancelled` after a Cancel by any Client, else as an error. The loop then gives up starting, so the same ends every prompt whose own turn is Ready, whoever's turn fell back; one still loading runs when its load ends.
 7. If a Cancel restores queued text, the thread acknowledges the restoration so that it does not reappear in a TUI, but only when every item in it is ours and the root has a turn: a root with none keeps its log only for its restorations, so acknowledging the last deletes it and closes the Session. It is acknowledged with the next change that leaves the root a turn.
 
@@ -152,7 +155,7 @@ These rules are a pure state machine in `src/acp/prompt.rs`.
 
 **Subagents.** `ChildStarted` sends `subagent_update` before anything else for that child, and `ChildEnded` sets its state to idle. Children advertise no capabilities.
 
-**Without editor support:** no on/off options → a message when a Session opens with Yolo Mode or Auto Approval on; no forms → questions are declined and an undecided folder stays untrusted; no child threads → the Subagent stays a tool call on the parent.
+**Without editor support:** no on/off options → a message when a Session opens with Yolo Mode or Auto Approval on; no forms → the questions of a turn that took up one of the thread's prompts are declined; any other, such as a TUI's or one a loaded Session already holds, is left for a Client that shows it, so with none attached a prompt sent meanwhile waits behind it until Stop; an undecided folder stays untrusted; no child threads → the Subagent stays a tool call on the parent.
 
 ### New Daemon call
 

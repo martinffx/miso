@@ -29,6 +29,17 @@ impl Open {
         }
     }
 
+    /// Waits until the editor has been sent a tool call.
+    async fn heard_a_call(&mut self) {
+        loop {
+            if let Seen::Update(update) = self.editor.next().await
+                && matches!(update.update, SessionUpdate::ToolCall(_))
+            {
+                return;
+            }
+        }
+    }
+
     /// A call of the open turn waits for the user, so the turn waits for the model: only a
     /// decision or steering ends it from here.
     fn waiting_call(&mut self) -> ItemId {
@@ -85,35 +96,9 @@ impl Open {
         });
         self.conn.feed(updates);
     }
-
-    fn latest_turn(&self) -> TurnId {
-        self.script.session().turns().last().unwrap().id()
-    }
-
-    /// The Daemon accepts Cancel `cancel`.
-    fn accept_cancel(&mut self, cancel: RequestId) {
-        self.conn.reply(
-            cancel,
-            Reply::Accepted {
-                seqs: 1..=1,
-                outcome: None,
-            },
-        );
-    }
-
-    /// The Daemon puts the Submitting turns back in the queue, as a failure or a Cancel does.
-    fn revert(&mut self, request: Option<RequestId>) {
-        let updates = self.script.commit(request, |draft| {
-            let submitting = draft.session().submitting_user_turn_ids();
-            draft
-                .apply_decider(|s| s.revert_submitting_user_turns_to_ready(&submitting))
-                .unwrap();
-        });
-        self.conn.feed(updates);
-    }
 }
 
-fn failed_with(answer: Result<StopReason, agent_client_protocol::Error>, text: &str) {
+pub(super) fn failed_with(answer: Result<StopReason, agent_client_protocol::Error>, text: &str) {
     let error = answer.expect_err("the prompt failed");
     assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
     assert!(error.message.contains(text), "{}", error.message);
@@ -173,6 +158,54 @@ async fn a_stop_sent_with_the_prompt_is_not_lost() {
     open.accept_cancel(cancel);
     open.revert(Some(cancel));
     assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_accepted_stop_answers_cancelled_after_the_lines_it_wrote_even_when_they_follow_its_reply()
+ {
+    let mut open = Open::new().await;
+    let (mut prompted, request) = open.prompt("hi");
+    open.accept(request);
+    open.type_in(Some(request), "hi");
+    open.take_up();
+    open.say("running");
+    open.waiting_call();
+    open.heard_a_call().await;
+
+    open.editor.cancel(&open.id);
+    let (cancel, _) = open.conn.next_cancel();
+    // The Daemon accepts with the seqs of the lines it is about to write, before writing them.
+    let updates = open.script.commit(Some(cancel), |draft| {
+        draft.apply_certain_decider(Session::interrupt_assistant_turn);
+    });
+    let seqs: Vec<u64> = updates
+        .iter()
+        .filter_map(|update| match update {
+            crate::protocol::Update::Committed { lines } => Some(lines),
+            _ => None,
+        })
+        .flatten()
+        .map(|line| line.seq)
+        .collect();
+    open.conn.reply(
+        cancel,
+        Reply::Accepted {
+            seqs: *seqs.iter().min().unwrap()..=*seqs.iter().max().unwrap(),
+            outcome: None,
+        },
+    );
+    assert!(prompted.still_open().await, "its lines have not come yet");
+
+    open.conn.feed(updates);
+
+    let (updates, answer) = open.until_answered().await;
+    assert!(
+        updates
+            .iter()
+            .any(|update| matches!(update.update, SessionUpdate::ToolCallUpdate(_))),
+        "the call it cancelled is reported before the answer: {updates:?}"
+    );
+    assert_eq!(answer.unwrap(), StopReason::Cancelled);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -304,6 +337,35 @@ async fn a_stream_that_ends_empty_fails_the_prompt() {
     open.revert(None);
 
     failed_with(prompted.answer().await, "failed before it started");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_prompt_gives_up_waiting_for_a_reason_while_other_feeds_keep_talking() {
+    let mut open = Open::new().await;
+    let (mut prompted, request) = open.prompt("hi");
+    open.accept(request);
+    open.type_in(Some(request), "hi");
+    open.submit();
+    open.revert(None);
+
+    // Updates of a feed this thread does not follow come every 50 ms and change nothing.
+    let mut ticks = 0;
+    let answer = loop {
+        open.conn
+            .update_of(Uuid::new_v4(), crate::protocol::Update::Lagged);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        if let Some(answer) = prompted.answered() {
+            break answer;
+        }
+        ticks += 1;
+        assert!(ticks < 60, "no answer in three seconds of other feeds");
+    };
+
+    assert!(
+        ticks <= 20,
+        "answered after {ticks} ticks, not within a second"
+    );
+    failed_with(answer, "failed before it started");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -515,6 +577,38 @@ async fn a_stop_refused_because_the_turn_moved_is_sent_again_naming_the_latest_t
     let (second, renamed) = open.conn.next_cancel();
     assert_ne!(named, renamed);
     assert_eq!(renamed, open.latest_turn());
+    open.interrupt(Some(second));
+    open.accept_cancel(second);
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_refused_before_the_turn_moves_is_sent_again_when_it_does() {
+    let mut open = Open::new().await;
+    let (prompted, request) = open.prompt("hi");
+    open.accept(request);
+    open.type_in(Some(request), "hi");
+    open.take_up();
+    open.say("running");
+    open.heard("running").await;
+
+    open.editor.cancel(&open.id);
+    let (first, named) = open.conn.next_cancel();
+    // The refusal comes first: the lines that moved the turn on follow it.
+    open.conn.reply(
+        first,
+        Reply::Rejected {
+            reason: Rejection::TurnMoved,
+        },
+    );
+    open.moves_on();
+    let moved_to = open.latest_turn();
+
+    let (second, renamed) = open.conn.next_cancel();
+    assert_ne!(named, renamed);
+    assert_eq!(renamed, moved_to);
+    open.take_up();
+    open.say("again");
     open.interrupt(Some(second));
     open.accept_cancel(second);
     assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);

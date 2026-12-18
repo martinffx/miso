@@ -278,6 +278,12 @@ impl Conn {
         self.stream.write_all(&line).unwrap();
     }
 
+    /// `line` as it is, which may not be a message at all.
+    pub(crate) fn send_line(&mut self, line: &str) {
+        self.stream.write_all(line.as_bytes()).unwrap();
+        self.stream.write_all(b"\n").unwrap();
+    }
+
     /// An update of the root's feed.
     pub(crate) fn update(&mut self, update: Update) {
         self.update_of(self.session.id(), update);

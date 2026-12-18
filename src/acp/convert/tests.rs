@@ -447,3 +447,23 @@ fn output_with_backticks_and_markup_is_fenced_so_that_it_is_shown_as_it_is() {
     let fence = "`".repeat(5);
     assert_eq!(shown, &format!("{fence}\n{output}\n{fence}"));
 }
+
+#[test]
+fn a_command_that_reorders_text_is_titled_escaped() {
+    let tool = item(
+        "shell",
+        ToolItemStatus::Running,
+        Some(json!({"command": "ls \u{202e}txt.sh"})),
+        "",
+    );
+
+    assert_eq!(call(&tool).title, "ls \\u{202e}txt.sh");
+}
+
+#[test]
+fn a_path_that_hides_text_is_titled_escaped() {
+    let arguments = json!({"path": "a\u{200b}.rs", "old_string": "one", "new_string": "two"});
+    let tool = item("edit", ToolItemStatus::Running, Some(arguments), "");
+
+    assert_eq!(call(&tool).title, "edit a\\u{200b}.rs");
+}

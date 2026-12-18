@@ -51,19 +51,17 @@ pub(super) struct Run {
     session: SessionId,
     conn: Conn,
     calls: mpsc::Receiver<ClientMessage>,
-    pub(super) feed: LoopFeed,
+    feed: LoopFeed,
     /// The root as the Daemon has sent it so far.
     reference: Replicas,
     /// The loop's replies to the requests forwarded, to be sent back.
     replies: Vec<(RequestId, oneshot::Receiver<Reply>)>,
-    /// The replies of another Client's requests, which nobody sends back.
-    strangers: Vec<oneshot::Receiver<Reply>>,
     /// Every request the thread sent, in order.
     pub(super) forwarded: Vec<Action>,
     prompts: Vec<Prompted>,
     ended: Vec<Option<Ended>>,
     /// Everything the editor was sent, in order.
-    pub(super) seen: Vec<Seen>,
+    seen: Vec<Seen>,
 }
 
 impl Run {
@@ -89,7 +87,6 @@ impl Run {
             feed,
             reference,
             replies: Vec::new(),
-            strangers: Vec::new(),
             forwarded: Vec::new(),
             prompts: Vec::new(),
             ended: Vec::new(),
@@ -155,8 +152,8 @@ impl Run {
 
     /// Another Client's request `action`, which no reply tells the thread of.
     pub(super) fn another_client(&mut self, action: Action) {
-        let reply = self.feed.request(Uuid::new_v4(), action);
-        self.strangers.push(reply);
+        // Its reply is dropped with the receiver: nobody sends it back.
+        drop(self.feed.request(Uuid::new_v4(), action));
     }
 
     /// Waits for the next call of the thread and forwards it.
@@ -193,12 +190,12 @@ impl Run {
     }
 
     /// Takes the next update of the loop to the thread, then lets the editor be sent what the thread
-    /// makes of it; false when the loop had nothing to send.
-    pub(super) async fn step(&mut self) -> bool {
+    /// makes of it.
+    async fn step(&mut self) {
         self.exchange();
         let Some((id, update)) = self.feed.next_within(STEP).await else {
             self.hear().await;
-            return false;
+            return;
         };
         if !matches!(update, Update::Closed) {
             self.reference.apply(id, update.clone()).unwrap();
@@ -206,7 +203,6 @@ impl Run {
         self.conn.update_of(id, update);
         self.exchange();
         self.hear().await;
-        true
     }
 
     /// Reads what the editor was sent until nothing more comes for a moment, and notes the prompts
@@ -294,7 +290,7 @@ impl Run {
 }
 
 /// Nothing of the root is still to run.
-pub(super) fn idle(root: &Session) -> bool {
+fn idle(root: &Session) -> bool {
     root.turns().iter().all(|turn| match &**turn {
         Turn::User(user) => matches!(
             user.status(),
