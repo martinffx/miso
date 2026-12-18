@@ -8,9 +8,6 @@ use crate::agent::types::{
 };
 use crate::config::ModelId;
 use crate::prompt::SystemContext;
-use crate::provider::chat_client::request::{
-    ChatFunctionDefinition, ChatMessage, ChatRequest, ChatStreamOptions, ChatTool,
-};
 use crate::provider::chat_client::{CHAT_OWNED_BODY_FIELDS, build_request};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::ProviderEvent;
@@ -334,27 +331,17 @@ fn no_tools_omits_the_tools_key() {
 
 #[test]
 fn chat_owned_body_fields_cover_every_field_the_request_serializes() {
-    // Every field must be set: a field left `None` or empty is not serialized, so it would not
-    // be guarded.
-    let request = ChatRequest {
-        model: "gpt-6".into(),
-        stream: true,
-        stream_options: Some(ChatStreamOptions {
-            include_usage: true,
-        }),
-        messages: vec![ChatMessage::User {
+    // Every key must be set: a field left `None` or empty is not serialized, so it would not
+    // be guarded. A user turn, a registered tool and stream usage on populate every key.
+    let projection = PromptProjection::new(
+        SystemContext::from_prompt_body(""),
+        vec![PromptTurn::User {
             content: "hi".into(),
         }],
-        tools: vec![ChatTool {
-            kind: "function",
-            function: ChatFunctionDefinition {
-                name: "read".into(),
-                description: "read a file".into(),
-                parameters: json!({}),
-            },
-        }],
-        extra_body: serde_json::Map::new(),
-    };
+    )
+    .with_tool_definitions(test_registry().definitions().cloned().collect());
+    let mut request = build_request(&projection, &CallSettings::default());
+    request.set_stream_usage(true);
 
     let mut keys: Vec<String> = serde_json::to_value(&request)
         .unwrap()

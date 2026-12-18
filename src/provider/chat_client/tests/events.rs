@@ -34,7 +34,7 @@ fn tool(index: u64, id: Option<&str>, name: Option<&str>, args: &str) -> Value {
 
 /// Runs raw SSE bytes through a fresh decoder, then signals end of stream.
 fn decode_chunks(chunks: &[&[u8]]) -> Vec<ProviderEvent> {
-    let mut decoder = ChatStreamDecoder::default();
+    let mut decoder = ChatStreamDecoder::new(None);
     let mut events: Vec<_> = chunks
         .iter()
         .flat_map(|chunk| decoder.push_bytes(chunk))

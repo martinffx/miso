@@ -10,25 +10,25 @@ pub(crate) const CHAT_OWNED_BODY_FIELDS: [&str; 5] =
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ChatRequest {
-    pub(super) model: String,
-    pub(super) stream: bool,
+    model: String,
+    stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) stream_options: Option<ChatStreamOptions>,
-    pub(super) messages: Vec<ChatMessage>,
+    stream_options: Option<ChatStreamOptions>,
+    messages: Vec<ChatMessage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(super) tools: Vec<ChatTool>,
+    tools: Vec<ChatTool>,
     #[serde(flatten)]
     pub(super) extra_body: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(super) struct ChatStreamOptions {
-    pub(super) include_usage: bool,
+struct ChatStreamOptions {
+    include_usage: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "role", rename_all = "lowercase")]
-pub(super) enum ChatMessage {
+enum ChatMessage {
     System {
         content: String,
     },
@@ -56,31 +56,31 @@ fn one_tool_call<S: serde::Serializer>(call: &ChatToolCall, s: S) -> Result<S::O
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(super) struct ChatToolCall {
-    pub(super) id: String,
+struct ChatToolCall {
+    id: String,
     #[serde(rename = "type")]
-    pub(super) kind: &'static str,
-    pub(super) function: ChatCalledFunction,
+    kind: &'static str,
+    function: ChatCalledFunction,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(super) struct ChatCalledFunction {
-    pub(super) name: String,
-    pub(super) arguments: String,
+struct ChatCalledFunction {
+    name: String,
+    arguments: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(super) struct ChatTool {
+struct ChatTool {
     #[serde(rename = "type")]
-    pub(super) kind: &'static str,
-    pub(super) function: ChatFunctionDefinition,
+    kind: &'static str,
+    function: ChatFunctionDefinition,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(super) struct ChatFunctionDefinition {
-    pub(super) name: String,
-    pub(super) description: String,
-    pub(super) parameters: Value,
+struct ChatFunctionDefinition {
+    name: String,
+    description: String,
+    parameters: Value,
 }
 
 /// Builds the Chat Completions request for `projection`.
