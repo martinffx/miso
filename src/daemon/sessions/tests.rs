@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::live_session::attach::Start;
 use crate::agent::protocol::{Action, AgentError, Decision, Reply, ReplySender};
 use crate::agent::types::{Effort, ResultDeliveryState, Session, Turn, TurnStatus, UserTurnStatus};
 use crate::auth::{AuthRecord, AuthStore, SecretValue};
@@ -748,10 +749,29 @@ async fn until_next_error(attached: &Attached, shown: &Arc<AgentError>) -> Sessi
     .await
 }
 
+/// Waits until the root has logged past line `seq`: the call a Resumed Session starts at once for
+/// its Ready message has failed and written its lines. Waiting on a changed error instead races
+/// the call, which may fail before the Client first looks.
+async fn until_logged_past(attached: &Attached, seq: u64) -> Session {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Start::Snapshot { seq: now, session } =
+                attached.feed().attach(None).await.unwrap().start
+                && now > seq
+            {
+                return *session;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the root logs the failed call")
+}
+
 /// A stored Session on OpenRouter, whose first message could not be sent (no credential), left
-/// with its text kept. The saved default is back on OpenAI afterwards, so only the stored model
-/// can name OpenRouter.
-async fn stored_on_openrouter_without_a_credential(f: &Fixture) -> Uuid {
+/// with its text kept, and the last line its log holds. The saved default is back on OpenAI
+/// afterwards, so only the stored model can name OpenRouter.
+async fn stored_on_openrouter_without_a_credential(f: &Fixture) -> (Uuid, u64) {
     save_defaults(f, SettingKey::Model, |saved| {
         saved.model = openrouter_model()
     });
@@ -763,23 +783,25 @@ async fn stored_on_openrouter_without_a_credential(f: &Fixture) -> Uuid {
         Reply::Accepted { .. }
     ));
     until_next_error(&first, &shown).await;
+    let logged = match first.feed().attach(None).await.unwrap().start {
+        Start::Snapshot { seq, .. } => seq,
+        Start::Events(_) => unreachable!("a feed attached with no seq starts from a snapshot"),
+    };
     drop(first);
     eventually("the root stops", || f.roots().is_empty()).await;
     save_defaults(f, SettingKey::Model, |saved| saved.model = openai_model());
-    id
+    (id, logged)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_whose_provider_has_no_credential_opens_and_can_switch_provider() {
     let f = Fixture::new(instant("answer")).await;
-    let id = stored_on_openrouter_without_a_credential(&f).await;
+    let (id, logged) = stored_on_openrouter_without_a_credential(&f).await;
 
     let resumed = f.open_root(OpenStart::Resume { id }).await;
 
-    let session = snapshot(&resumed).await;
-    let opened = session.live().error().unwrap().clone();
     // The message was Ready, so the call started at once and failed the same way.
-    let session = until_next_error(&resumed, &opened).await;
+    let session = until_logged_past(&resumed, logged).await;
     let shown = session.live().error().unwrap().to_string();
     assert!(shown.contains("miso auth openrouter"), "{shown}");
     assert!(
@@ -820,10 +842,9 @@ async fn a_session_whose_provider_has_no_credential_opens_and_can_switch_provide
 #[tokio::test(flavor = "multi_thread")]
 async fn a_credential_made_after_the_open_is_picked_up_by_the_next_pick() {
     let f = Fixture::new(instant("answer")).await;
-    let id = stored_on_openrouter_without_a_credential(&f).await;
+    let (id, logged) = stored_on_openrouter_without_a_credential(&f).await;
     let resumed = f.open_root(OpenStart::Resume { id }).await;
-    let opened = snapshot(&resumed).await.live().error().unwrap().clone();
-    until_next_error(&resumed, &opened).await;
+    until_logged_past(&resumed, logged).await;
     let mut store = AuthStore::default();
     store.insert(
         OPENROUTER_PROVIDER,
