@@ -705,3 +705,79 @@ async fn a_root_gets_git_with_the_sandbox_off() {
     assert_eq!(git, Some(GitSnapshot::branch("trunk", None)));
     assert!(changed);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_resumed_after_the_trust_answer_on_the_same_connection_is_trusted() {
+    use crate::agent::types::LiveChange;
+    use crate::config::{DirectoryTrust::Trusted, SandboxMode, Setting, TrustKey};
+    use crate::protocol::AttachParams;
+    if matches!(
+        crate::agent::tools::sandbox::probe::availability(),
+        crate::agent::tools::sandbox::plan::Availability::Unavailable(_)
+    ) {
+        return;
+    }
+    let f = Fixture::with_sandbox(instant("answer"), SandboxMode::On, "plant", None).await;
+    let (root, _) = planted_repo(&f);
+    // A stored Session of the undecided folder, which no Client holds any longer.
+    let mut author = f.connect();
+    author.launch = root.clone();
+    author.hello().await;
+    let stored_id = author.open(OpenStart::New).await;
+    author.submit(stored_id, "hello").await;
+    let probe = f.probe(stored_id).await;
+    until_session(&probe, |session| answered(session, "answer")).await;
+    drop(probe);
+    author.hang_up().await;
+    eventually("the author's root stops", || f.roots().is_empty()).await;
+
+    // What the thread does: ask on a new Session, save, wait for the Live Config, then open the
+    // stored Session on the same connection.
+    let mut client = f.connect();
+    client.launch = root.clone();
+    client.hello().await;
+    let temporary = client.open(OpenStart::New).await;
+    let attached = client
+        .call(ClientCall::Attach(AttachParams {
+            session_id: temporary,
+        }))
+        .await;
+    assert!(
+        matches!(attached, Ok(ServerResult::Snapshot(_))),
+        "{attached:?}"
+    );
+    let before = git_snapshot(&mut client, temporary).await;
+    assert!(matches!(before, Ok(ServerResult::Git(None))), "{before:?}");
+    let key = TrustKey::new(&root).unwrap();
+    let reply = client
+        .request(
+            temporary,
+            Action::SetSetting(Setting::ProjectTrust(key.clone(), Trusted)),
+        )
+        .await;
+    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    loop {
+        let (from, update) = client.next_update().await;
+        if let (
+            true,
+            Update::Live {
+                change: LiveChange::Config(config),
+                ..
+            },
+        ) = (from == temporary, update)
+            && config.saved.projects.get(&key) == Some(&Trusted)
+        {
+            break;
+        }
+    }
+    let resumed = client.open(OpenStart::Resume { id: stored_id }).await;
+
+    assert_eq!(resumed, stored_id);
+    let git = git_snapshot(&mut client, resumed).await;
+    assert!(
+        matches!(&git, Ok(ServerResult::Git(Some(snapshot)))
+            if *snapshot == GitSnapshot::branch("trunk", None)),
+        "{git:?}"
+    );
+    client.hang_up().await;
+}

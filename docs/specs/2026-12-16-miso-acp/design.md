@@ -177,7 +177,7 @@ It runs only when the Sandbox is active and the folder is `Undecided`. The quest
 
 If the save fails, the thread continues untrusted and says so. If the stored Session is already live in another Client, or has another Workspace Root, the thread says the answer applies when it next starts. HOME and its ancestors are never asked about.
 
-**Fallback.** If Zed does not show a form attached to an unanswered request (Spike answers, 4), none of the steps above are built. An undecided folder opens untrusted, and the thread says to run `/trust` in the miso TUI and then start a new thread.
+**No fallback.** The form is sent as ACP v1 allows, and the editor is trusted to show it as suits its context. An editor that does not advertise forms continues untrusted (step 1).
 
 ### Failures
 

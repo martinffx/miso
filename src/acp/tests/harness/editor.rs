@@ -18,7 +18,7 @@ use agent_client_protocol::v1::schema::{
     SessionConfigOptionsCapabilities, SessionId, SessionInfo, SessionNotification, SessionUpdate,
     SetSessionConfigOptionRequest, StopReason, SubagentCapabilities,
 };
-use agent_client_protocol::{Agent, Channel, Client, Error};
+use agent_client_protocol::{Agent, Channel, Client, Error, JsonRpcRequest};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -291,6 +291,45 @@ impl Editor {
         Changed(answered)
     }
 
+    /// `session/new`, sent without waiting for its answer, which the Daemon or the editor's form
+    /// may be waited on first.
+    pub(crate) fn start_new(&self, cwd: &Path) -> Opening {
+        self.start(NewSessionRequest::new(cwd), |response| response.session_id)
+    }
+
+    /// `session/load`, sent without waiting for its answer.
+    pub(crate) fn start_load(&self, id: &SessionId, cwd: &Path) -> Opening {
+        let asked = id.clone();
+        self.start(LoadSessionRequest::new(id.clone(), cwd), move |_| asked)
+    }
+
+    /// `session/resume`, sent without waiting for its answer.
+    pub(crate) fn start_resume(&self, id: &SessionId, cwd: &Path) -> Opening {
+        let asked = id.clone();
+        self.start(ResumeSessionRequest::new(id.clone(), cwd), move |_| asked)
+    }
+
+    fn start<R: JsonRpcRequest>(
+        &self,
+        request: R,
+        opened: impl FnOnce(R::Response) -> SessionId + Send + 'static,
+    ) -> Opening {
+        let (answer, answered) = oneshot::channel();
+        let log = self.log.clone();
+        self.cx
+            .prepare_request(request)
+            .on_receiving_result(move |result| async move {
+                let result = result.map(opened);
+                if let Ok(id) = &result {
+                    let _ = log.send(Seen::Opened(id.clone()));
+                }
+                let _ = answer.send(result);
+                Ok(())
+            })
+            .unwrap();
+        Opening(answered)
+    }
+
     /// `session/new` with `params` as they are, which may not be a request at all.
     pub(crate) async fn new_session_with(&self, params: serde_json::Value) -> Result<(), Error> {
         let request = agent_client_protocol::UntypedMessage::new("session/new", params)?;
@@ -475,6 +514,25 @@ impl Prompted {
     }
 
     /// Whether the prompt is still unanswered after a moment.
+    pub(crate) async fn still_open(&mut self) -> bool {
+        tokio::time::timeout(Duration::from_millis(150), &mut self.0)
+            .await
+            .is_err()
+    }
+}
+
+/// A `session/new`, `load` or `resume` that has been sent.
+pub(crate) struct Opening(oneshot::Receiver<Result<SessionId, Error>>);
+
+impl Opening {
+    /// The answer, which must come: the id of the thread, or why it was refused.
+    pub(crate) async fn answer(self) -> Result<SessionId, Error> {
+        within("the opening call to be answered", self.0)
+            .await
+            .unwrap()
+    }
+
+    /// Whether the call is still unanswered after a moment.
     pub(crate) async fn still_open(&mut self) -> bool {
         tokio::time::timeout(Duration::from_millis(150), &mut self.0)
             .await

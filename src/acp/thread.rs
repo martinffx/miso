@@ -25,6 +25,9 @@
 //! when it replies. Which providers are signed in is read once with a `/config` submission, when the
 //! Session shows no error or preparation failure, which a submission would clear for every Client.
 //!
+//! An undecided folder is asked about once, before a thread opens, as a form attached to the call
+//! that opens it (`trust`).
+//!
 //! The editor can open a session it has open already (`session/load` after `session/new`, or a
 //! thread reopened). The new thread takes the id and the old one ends the same way, with the reason
 //! `REPLACED`: its connection closes and its open prompts get that error. It cancels nothing, so
@@ -72,10 +75,12 @@ mod children;
 mod editor;
 mod options;
 mod recover;
+mod trust;
 
 pub(super) use children::{Children, Subagents};
 pub(super) use recover::{Link, Reach};
 use recover::{Recovery, read_daemon, write_daemon};
+pub(super) use trust::{Settled, settle};
 
 /// What the owner of a thread is told.
 enum Input {

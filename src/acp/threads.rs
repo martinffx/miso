@@ -21,9 +21,12 @@ use super::convert::{self, Offer, Toggles};
 use super::error::invalid_params;
 use super::replicas::Replicas;
 use super::sent::Sent;
-use super::thread::{Children, Editor, Forms, Link, Owner, Reach, Subagents, Thread, Workspace};
+use super::thread::{
+    Children, Editor, Forms, Link, Owner, Reach, Settled, Subagents, Thread, Workspace, settle,
+};
 use crate::client::hello::{Standing, Target};
 use crate::client::{self, ConnectError, Seated};
+use crate::config::home_of;
 use crate::project::ClientEnv;
 use crate::protocol::{MAX_TITLE_CHARS, OpenParams, OpenStart, SessionEntry};
 
@@ -35,6 +38,8 @@ pub(super) struct Threads {
     open: Arc<Mutex<HashMap<Uuid, Thread>>>,
     /// What the editor said it shows, when it initialized.
     support: Arc<OnceLock<Support>>,
+    /// The environment every Session is opened with, captured once.
+    env: Arc<ClientEnv>,
 }
 
 /// What the editor shows: forms, on/off options and child threads.
@@ -51,6 +56,16 @@ impl Threads {
             target: Arc::new(target),
             open: Arc::default(),
             support: Arc::default(),
+            env: Arc::new(ClientEnv::capture()),
+        }
+    }
+
+    /// These threads, opening Sessions with `env` instead of this process's.
+    #[cfg(test)]
+    pub(super) fn with_env(self, env: ClientEnv) -> Self {
+        Self {
+            env: Arc::new(env),
+            ..self
         }
     }
 
@@ -215,22 +230,47 @@ impl Threads {
         cx: ConnectionTo<Client>,
     ) -> Result<(), Error> {
         let target = self.target.clone();
-        let start = opening.start();
-        let seated = off_thread(move || open(target, start, cwd))
+        let support = self.support.get().copied().unwrap_or_default();
+        // An editor that shows forms may be asked about the folder first, on a new Session.
+        let asking = support.forms == Forms::Supported;
+        let first = if asking {
+            OpenStart::New
+        } else {
+            opening.start()
+        };
+        let env = self.env.clone();
+        let seated = off_thread(move || open(target, first, cwd, &env))
             .await
             .and_then(|seated| seated);
-        let support = self.support.get().copied().unwrap_or_default();
-        let mut owner =
-            match seated.and_then(|(seated, reach)| seat(cx, seated, reach, &opening, support)) {
-                Ok((thread, owner)) => {
-                    let replaced = self.open().insert(owner.session(), thread);
-                    if let Some(replaced) = replaced {
-                        replaced.replaced();
-                    }
-                    owner
+        let home = home_of(&self.env);
+        let settled = match seated {
+            Ok(seated) if asking => {
+                settle(
+                    &cx,
+                    responder.id(),
+                    &opening.start(),
+                    home.as_deref(),
+                    seated,
+                )
+                .await
+            }
+            Ok((seated, reach)) => Ok(Settled {
+                seated,
+                reach,
+                said: None,
+            }),
+            Err(error) => Err(error),
+        };
+        let mut owner = match settled.and_then(|settled| seat(cx, settled, &opening, support)) {
+            Ok((thread, owner)) => {
+                let replaced = self.open().insert(owner.session(), thread);
+                if let Some(replaced) = replaced {
+                    replaced.replaced();
                 }
-                Err(error) => return responder.respond_with_error(error),
-            };
+                owner
+            }
+            Err(error) => return responder.respond_with_error(error),
+        };
         // What the answer says of the options counts as sent, so it comes before the replay.
         let options = owner.options();
         if opening.replays()
@@ -325,17 +365,25 @@ fn info(entry: SessionEntry) -> SessionInfo {
 
 /// Opens the Session `start` names at `cwd` as a plain `miso` launched there would, with this
 /// process's environment, and how to open it again.
-fn open(target: Arc<Target>, start: OpenStart, cwd: PathBuf) -> Result<(Seated, Reach), Error> {
+fn open(
+    target: Arc<Target>,
+    start: OpenStart,
+    cwd: PathBuf,
+    env: &ClientEnv,
+) -> Result<(Seated, Reach), Error> {
     let cwd = folder(&cwd)?;
-    let env = ClientEnv::capture().utf8_vars();
-    let open = OpenParams { start, cwd, env };
+    let open = OpenParams {
+        start,
+        cwd,
+        env: env.utf8_vars(),
+    };
     let seated = client::Client::open_session(&target, &open).map_err(|error| refused(&error))?;
     Ok((seated, Reach { target, open }))
 }
 
 /// What the editor is told of a call to the Daemon that failed: a Session the Daemon does not
 /// hold is a resource that was not found.
-fn refused(error: &ConnectError) -> Error {
+pub(super) fn refused(error: &ConnectError) -> Error {
     let code = match error {
         ConnectError::NotFound(_) => ErrorCode::RESOURCE_NOT_FOUND,
         _ => ErrorCode::INTERNAL_ERROR,
@@ -362,11 +410,15 @@ fn describe(error: &ConnectError) -> String {
 /// has been sent starts empty, except for a Session it resumed, which counts as sent.
 fn seat(
     cx: ConnectionTo<Client>,
-    seated: Seated,
-    reach: Reach,
+    settled: Settled,
     opening: &Opening,
     support: Support,
 ) -> Result<(Thread, Owner), Error> {
+    let Settled {
+        seated,
+        reach,
+        said,
+    } = settled;
     let Seated {
         client,
         standing,
@@ -409,9 +461,13 @@ fn seat(
         } => Children::primed(subagents, root.clone(), &replicas),
         _ => Children::new(subagents, root.clone()),
     };
-    let notice = match toggles {
+    let toggles_notice = match toggles {
         Toggles::Unsupported => convert::toggles_notice(replicas.root()),
         Toggles::Supported => None,
+    };
+    let notice = match (toggles_notice, said) {
+        (Some(first), Some(second)) => Some(format!("{first}\n\n{second}")),
+        (first, second) => first.or(second),
     };
     let offer = Offer {
         modes: opened.catalogs.modes.clone(),
