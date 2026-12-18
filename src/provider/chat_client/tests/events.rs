@@ -1,6 +1,6 @@
 use crate::provider::chat_client::ChatStreamDecoder;
 use crate::provider::types::{
-    ProviderError, ProviderEvent, ProviderUsage, StopReason, TokenCounts,
+    ProviderError, ProviderEvent, ProviderReasoningItem, ProviderUsage, StopReason, TokenCounts,
 };
 use serde_json::{Value, json};
 
@@ -71,6 +71,26 @@ fn args_done(id: &str, arguments: &str) -> ProviderEvent {
 
 fn done(stop_reason: StopReason) -> ProviderEvent {
     ProviderEvent::Done { stop_reason }
+}
+
+fn reasoning_started() -> ProviderEvent {
+    ProviderEvent::ReasoningStarted { provider_id: None }
+}
+
+fn reasoning_summary(delta: &str) -> ProviderEvent {
+    ProviderEvent::ReasoningSummaryDelta {
+        provider_id: None,
+        delta: delta.into(),
+    }
+}
+
+fn reasoning_done(summary: &str) -> ProviderEvent {
+    ProviderEvent::ReasoningDone(ProviderReasoningItem {
+        provider_id: None,
+        summaries: vec![summary.into()],
+        content: Vec::new(),
+        encrypted_content: None,
+    })
 }
 
 fn usage(prompt: u64, cached: Option<u64>, completion: u64) -> Value {
@@ -310,9 +330,8 @@ fn invalid_json_is_a_parse_error() {
 }
 
 #[test]
-fn reasoning_and_incomplete_usage_are_ignored() {
+fn incomplete_usage_is_ignored() {
     let stream = [
-        delta(json!({"reasoning_content": "thinking"})),
         sse(json!({"choices": [], "usage": {"prompt_tokens": 1}})),
         delta(json!({"content": null})),
         delta(json!({"content": "ok"})),
@@ -325,6 +344,101 @@ fn reasoning_and_incomplete_usage_are_ignored() {
         vec![
             ProviderEvent::TextDelta("ok".into()),
             done(StopReason::EndTurn)
+        ]
+    );
+}
+
+#[test]
+fn reasoning_field_becomes_a_reasoning_summary() {
+    let stream = [
+        delta(json!({"reasoning": "weighing"})),
+        delta(json!({"reasoning": " options"})),
+        finish("stop"),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            reasoning_started(),
+            reasoning_summary("weighing"),
+            reasoning_summary(" options"),
+            reasoning_done("weighing options"),
+            done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[test]
+fn reasoning_content_field_becomes_a_reasoning_summary() {
+    let stream = [
+        delta(json!({"reasoning_content": "thinking"})),
+        finish("stop"),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            reasoning_started(),
+            reasoning_summary("thinking"),
+            reasoning_done("thinking"),
+            done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[test]
+fn a_chunk_without_a_reasoning_field_emits_no_reasoning_event() {
+    let stream = [
+        delta(json!({"role": "assistant", "content": ""})),
+        delta(json!({"content": "hello"})),
+        finish("stop"),
+    ]
+    .concat();
+
+    let events = decode(&stream);
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            ProviderEvent::ReasoningStarted { .. }
+                | ProviderEvent::ReasoningSummaryDelta { .. }
+                | ProviderEvent::ReasoningDone(_)
+        )),
+        "{events:?}"
+    );
+    assert_eq!(
+        events,
+        vec![
+            ProviderEvent::TextDelta("hello".into()),
+            done(StopReason::EndTurn),
+        ]
+    );
+}
+
+#[test]
+fn reasoning_interleaves_with_text_and_tool_calls() {
+    let stream = [
+        delta(json!({"reasoning_content": "first"})),
+        delta(json!({"content": "hello"})),
+        delta(json!({"reasoning_content": "second"})),
+        delta(json!({"tool_calls": [tool(0, Some("call_a"), Some("read"), "{}")]})),
+        finish("tool_calls"),
+    ]
+    .concat();
+
+    assert_eq!(
+        decode(&stream),
+        vec![
+            reasoning_started(),
+            reasoning_summary("first"),
+            ProviderEvent::TextDelta("hello".into()),
+            reasoning_summary("second"),
+            started("call_a", "read"),
+            args_delta("call_a", "{}"),
+            reasoning_done("firstsecond"),
+            args_done("call_a", "{}"),
+            done(StopReason::EndTurn),
         ]
     );
 }

@@ -800,3 +800,6 @@ mod submission_tests;
 
 #[cfg(test)]
 mod usage_tests;
+
+#[cfg(test)]
+mod chat_reasoning_tests;
