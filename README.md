@@ -76,7 +76,8 @@ theme = "catppuccin"
 ```
 
 MCP servers run outside the shell sandbox with your full authority, and their changes apply
-after `/restart`. See [MCP servers](docs/usage.md#mcp-servers).
+after `/restart`. A repo's `.mcp.json` starts nothing until you approve it. See
+[MCP servers](docs/usage.md#mcp-servers).
 
 Type `/` for commands (including `/auto` to toggle automated approval review and `/trust` to trust or distrust the folder for the shell sandbox), `@` to
 attach a file, and `?` for help.
@@ -116,8 +117,8 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
   optional `/auto` review
 - [Shell sandbox](docs/usage.md#the-shell-sandbox): shell calls run in an OS sandbox by
   default, and the model must ask to leave it
-- [MCP servers](docs/usage.md#mcp-servers): stdio and HTTP servers from `miso.toml`, with
-  approval by `server/tool` rules, `/auto` review and `/permissions`; no OAuth, no SSE
+- [MCP servers](docs/usage.md#mcp-servers): stdio and HTTP servers from `miso.toml`, or from a
+  repo's `.mcp.json` once you approve it, with approval by `server/tool` rules, `/auto` review and `/permissions`; no OAuth, no SSE
 - [Sessions](docs/usage.md#sessions), [checklist](docs/usage.md#checklist),
   [questions](docs/usage.md#questions), [themes](docs/usage.md#themes),
   [spinner verbs](docs/usage.md#spinner-verbs)
