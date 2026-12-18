@@ -929,8 +929,8 @@ Environment variables are unaffected.
 
 Miso keeps its credentials in `$XDG_DATA_HOME/miso/auth.json`. Without `XDG_DATA_HOME` that is
 `~/.local/share/miso/auth.json` on Linux and `~/Library/Application Support/miso/auth.json` on
-macOS. Earlier versions ignored the variable on macOS: if you set it there, move the file or log in
-again.
+macOS. Earlier versions ignored the variable on macOS: if you set it there, move the file to the
+new place.
 
 `openai` uses your ChatGPT login (OAuth) when one is stored and otherwise falls
 back to `OPENAI_API_KEY`. It also falls back to the key when the stored login is

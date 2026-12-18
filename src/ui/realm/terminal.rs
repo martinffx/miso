@@ -202,6 +202,10 @@ fn insert_history_lines<B: Backend>(
                 remaining = draw_history_lines(terminal, width, draw_y, draw_height, remaining)?;
             }
             HistoryInsertStep::FullHeight { draw_height } => {
+                // A terminal can report no rows (a pty before its first resize): nothing scrolls.
+                if screen_height == 0 {
+                    return Err(io::Error::other("the terminal reports no rows"));
+                }
                 let mut left = draw_height;
                 while left > 0 {
                     let chunk = left.min(screen_height);
@@ -754,6 +758,15 @@ mod tests {
     #[test]
     fn a_full_height_viewport_sends_fewer_lines_than_the_screen_to_scrollback() {
         assert_full_height_insert(6, 3);
+    }
+
+    #[test]
+    fn a_screen_without_rows_fails_the_insert_instead_of_looping() {
+        let (mut terminal, mut area) = full_height_terminal(6);
+
+        let result = insert_history_lines(&mut terminal, &mut area, 0, history(3));
+
+        assert!(result.is_err());
     }
 
     #[test]

@@ -23,6 +23,9 @@ const HOME_SECRETS: &[&str] = &[
     ".config/gh",
     ".kube",
     ".docker",
+    // Miso's own credentials at the OS defaults, hidden even when `XDG_DATA_HOME` moved them.
+    ".local/share/miso/auth.json",
+    "Library/Application Support/miso/auth.json",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
