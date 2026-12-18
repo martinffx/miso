@@ -146,24 +146,33 @@ impl EventMapper {
     }
 
     fn on_result(&mut self, result: &TurnResult) -> Vec<ProviderEvent> {
-        // Not for the text this call sent: Claude Code carried on a turn of its own, and the reply to
-        // the text is still to come. An error ends the call whatever it names.
-        if !result.is_error
-            && self
-                .sent
-                .as_deref()
-                .is_some_and(|uuid| !result.answers(uuid))
-        {
-            self.phase = Phase::Closed;
-            return Vec::new();
+        match result {
+            TurnResult::Failure {
+                api_error_status,
+                message,
+            } => {
+                let error = result_error(
+                    self.error_kind.as_deref(),
+                    *api_error_status,
+                    message.as_deref(),
+                );
+                self.finish(ProviderEvent::Error(error))
+            }
+            // Not for the text this call sent: Claude Code carried on a turn of its own, and the
+            // reply to the text is still to come.
+            TurnResult::Success { .. }
+                if self
+                    .sent
+                    .as_deref()
+                    .is_some_and(|uuid| !result.answers(uuid)) =>
+            {
+                self.phase = Phase::Closed;
+                Vec::new()
+            }
+            TurnResult::Success { .. } => self.finish(ProviderEvent::Done {
+                stop_reason: self.stop,
+            }),
         }
-        if result.is_error {
-            let error = result_error(self.error_kind.as_deref(), result);
-            return self.finish(ProviderEvent::Error(error));
-        }
-        self.finish(ProviderEvent::Done {
-            stop_reason: self.stop,
-        })
     }
 
     fn finish(&mut self, last: ProviderEvent) -> Vec<ProviderEvent> {
@@ -285,26 +294,39 @@ fn usage_event(usage: Usage) -> ProviderEvent {
 }
 
 /// An API failure, with Claude Code's own message.
-fn result_error(kind: Option<&str>, result: &TurnResult) -> ProviderError {
-    let text = result
-        .result
-        .as_deref()
-        .unwrap_or("Claude Code reported an error");
+fn result_error(
+    kind: Option<&str>,
+    api_error_status: Option<u16>,
+    message: Option<&str>,
+) -> ProviderError {
+    let text = one_line(message.unwrap_or("Claude Code reported an error"));
     match kind {
         Some("authentication_failed") => {
             ProviderError::Credential(format!("{text} ({LOGIN_HINT})"))
         }
         _ => ProviderError::Api {
-            message: text.to_owned(),
-            status_code: result.api_error_status,
+            message: text,
+            status_code: api_error_status,
             error_code: kind.map(str::to_owned),
         },
     }
 }
 
-/// The crate's errors show no prompt, argument or line, so their text is safe to pass on.
+/// Shown in a one-row Activity Row, so one line: Claude Code's `errors` come joined by newlines.
+fn one_line(text: &str) -> String {
+    let lines: Vec<_> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines.join("; ")
+}
+
+/// The crate's errors show no prompt, argument or line, and no more than Claude Code's own
+/// `errors` (a path or a parser message, never a prompt or the account), so their text is safe to
+/// pass on.
 pub fn provider_error(error: &Error) -> ProviderError {
-    let text = error.to_string();
+    let text = one_line(&error.to_string());
     match error {
         Error::ExecutableNotFound => {
             ProviderError::Configuration(format!("{text}; install Claude Code"))

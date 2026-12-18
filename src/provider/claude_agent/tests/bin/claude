@@ -4,13 +4,19 @@
 #
 # Each start records into its own $FAKE_DIR/start-N: `argv`, `cwd`, `pid`, `first` (the first stdin
 # line) and `stdin` (the lines after it). A user message, or the answer to the last waiting tool call,
-# makes it play the next $FAKE_DIR/reply-N; the count is shared by all starts. A reply holding a
+# makes it play the next $FAKE_DIR/reply-N; the turn count is shared by all starts, and safe for several at once. A reply holding a
 # `die` line ends the process once it is played. With FAKE_STALL set the handshake gets no reply.
 # In a reply, `@U<n>` stands for the uuid of the n-th user message this start was given, so that a
 # `result` can name the texts it answers.
+
+# Takes the name $1, for one process only. Not `mkdir`: the one in Ubuntu 26.04 (uutils) can succeed
+# for two processes at once.
+claim() { (set -C; : > "$FAKE_DIR/claimed-$1") 2>/dev/null; }
+
 n=1
-until mkdir "$FAKE_DIR/start-$n" 2>/dev/null; do n=$((n + 1)); done
+until claim "start-$n"; do n=$((n + 1)); done
 dir="$FAKE_DIR/start-$n"
+mkdir "$dir"
 printf '%s\n' "$@" > "$dir/argv"
 pwd > "$dir/cwd"
 echo $$ > "$dir/pid"
@@ -25,8 +31,10 @@ printf '{"type":"control_response","response":{"subtype":"success","request_id":
 
 waiting=0
 play() {
-  turn=$(($(cat "$FAKE_DIR/turn" 2>/dev/null || echo 0) + 1))
-  echo "$turn" > "$FAKE_DIR/turn"
+  set -- "$FAKE_DIR"/claimed-turn-*
+  [ -e "$1" ] || set --
+  turn=$(($# + 1))
+  until claim "turn-$turn"; do turn=$((turn + 1)); done
   reply="$FAKE_DIR/reply-$turn"
   [ -f "$reply" ] || return 0
   waiting=$(grep -c '"method":"tools/call"' "$reply")

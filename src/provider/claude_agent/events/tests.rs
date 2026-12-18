@@ -473,6 +473,23 @@ fn an_error_result_ends_the_call_whatever_it_names() {
 }
 
 #[test]
+fn a_failure_of_several_lines_is_one_line() {
+    let ProviderError::Internal(text) = provider_error(&Error::Rejected("bad\n  worse\n\n".into()))
+    else {
+        panic!("an internal error")
+    };
+    assert_eq!(text, "claude refused to start: bad; worse");
+
+    let result =
+        r#"{"type":"result","is_error":true,"errors":["bad","worse"],"api_error_status":500}"#;
+    let events = EventMapper::default().on_message(lines(&[result]).remove(0));
+    assert!(matches!(
+        events.as_slice(),
+        [ProviderEvent::Error(ProviderError::Api { message, .. })] if message == "bad; worse"
+    ));
+}
+
+#[test]
 fn a_process_failure_ends_the_call_with_an_error() {
     let mut mapper = EventMapper::default();
     let events = mapper.on_error(&Error::Exited { code: Some(2) });

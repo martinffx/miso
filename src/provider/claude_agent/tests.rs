@@ -16,6 +16,7 @@ use fake_claude::{
 };
 use futures::StreamExt;
 use serde_json::json;
+use std::rc::Rc;
 use std::time::Duration;
 
 pub(crate) mod fake_claude;
@@ -23,7 +24,7 @@ mod lifetime;
 
 /// One Session on a provider, as the Agent loop calls it.
 struct Chat<P = ClaudeAgentProvider> {
-    claude: FakeClaude,
+    claude: Rc<FakeClaude>,
     provider: Arc<P>,
     scope: CallScope,
     settings: CallSettings,
@@ -40,7 +41,16 @@ impl Chat {
 
 impl<P: Provider + Send + Sync> Chat<P> {
     fn on(provider: Arc<P>) -> Self {
-        let claude = FakeClaude::new();
+        Self::with(provider, Rc::new(FakeClaude::new()))
+    }
+
+    /// Another Session of the same provider, served by the same scripted `claude` (a child of a
+    /// root, as the Host runs them).
+    fn alongside(&self) -> Self {
+        Self::with(self.provider.clone(), self.claude.clone())
+    }
+
+    fn with(provider: Arc<P>, claude: Rc<FakeClaude>) -> Self {
         let scope = CallScope {
             session_id: Uuid::new_v4(),
             workspace_root: std::env::temp_dir(),
@@ -570,6 +580,35 @@ async fn a_replacement_process_waits_for_the_text_it_was_replayed() {
     let old = [ProviderEvent::TextDelta("old".into())];
     assert_eq!(events, [&old[..], &said("seen")].concat());
     assert_eq!(chat.start_count(), 2);
+}
+
+/// Two Sessions share one scripted `claude`, whose replies are played in turn across all its
+/// processes: each must be played to exactly one of them, however the two interleave.
+#[tokio::test]
+async fn two_processes_of_one_scripted_claude_never_play_the_same_reply() {
+    const ROUNDS: usize = 40;
+    let mut root = Chat::new();
+    let mut child = root.alongside();
+    for n in 0..2 * ROUNDS {
+        root.claude.reply(says(&format!("r{n}")));
+    }
+    let mut played = Vec::new();
+    for round in 0..ROUNDS {
+        root.user(&format!("root {round}"));
+        child.user(&format!("child {round}"));
+        let (one, two) = tokio::join!(root.call(), child.call());
+        for (chat, events) in [(&mut root, one), (&mut child, two)] {
+            let [ProviderEvent::TextDelta(reply), DONE] = &events[..] else {
+                panic!("{events:?}")
+            };
+            chat.assistant(reply);
+            played.push(reply.clone());
+        }
+    }
+    played.sort();
+    let mut every: Vec<_> = (0..2 * ROUNDS).map(|n| format!("r{n}")).collect();
+    every.sort();
+    assert_eq!(played, every);
 }
 
 /// The pool builds the provider as the Daemon does: seeded with another one, `claude-agent` on demand.

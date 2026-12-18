@@ -316,7 +316,7 @@ struct LoopState<P> {
     auto_approval_toggle: Option<watch::Sender<bool>>,
     reviews: Reviews,
     close: Option<RootClose>,
-    /// Where this loop's Provider Calls run; each call fills in its Session and purpose.
+    /// Where this loop's Provider Calls run (always Conversation); each call renews the Session id.
     scope: CallScope,
     /// The catalogs, limits and rules the next turn or tool call reads.
     env: LoopEnv,

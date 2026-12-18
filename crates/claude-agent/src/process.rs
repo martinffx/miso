@@ -8,7 +8,7 @@
 //! long wait adds only a heartbeat every 30 s.
 
 use crate::tools::{ToolDef, Tools, tool_prefix};
-use crate::wire::{Initialized, Login, Message, ParseError};
+use crate::wire::{Initialized, Login, Message, ParseError, TurnResult};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
 use semver::Version;
 use serde_json::{Value, json};
@@ -141,7 +141,7 @@ impl ClaudeProcess {
     }
 
     /// Queues user text, exactly as written, and returns the uuid it was sent under: the `result`
-    /// that answers it lists that uuid (see [`crate::TurnResult::answers`]). Never blocks.
+    /// that answers it lists that uuid (see [`TurnResult::answers`]). Never blocks.
     pub fn send_user(&self, text: &str) -> Result<String, Error> {
         let uuid = uuid::Uuid::new_v4().to_string();
         let line = json!({
@@ -245,9 +245,9 @@ impl ClaudeProcess {
                 Ok(Err(error)) => return Err(error.into()),
                 Ok(Ok(Message::Initialized(init))) => return check(&init),
                 // Claude Code's own failure, such as an invalid setting.
-                Ok(Ok(Message::Result(result))) if result.is_error => {
+                Ok(Ok(Message::Result(TurnResult::Failure { message, .. }))) => {
                     return Err(Error::Rejected(
-                        result.result.unwrap_or_else(|| "no reason given".into()),
+                        message.unwrap_or_else(|| "no reason given".into()),
                     ));
                 }
                 // The reply carries no account: a Claude Code from before the account.
