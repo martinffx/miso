@@ -217,7 +217,7 @@ impl<P: Provider + Send + Sync + 'static> ReviewResolver for AutoApproval<P> {
 /// tasks whenever the `Session` has changed since `last_review_session`.
 pub(super) fn sync_top<P: Provider + Send + Sync + 'static>(
     live: &mut LiveSession,
-    env: LoopEnv<'_>,
+    env: &LoopEnv,
     work: &mut Work,
     call: &mut ProviderCall,
     auto_approval: Option<&AutoApproval<P>>,
@@ -232,7 +232,7 @@ pub(super) fn sync_top<P: Provider + Send + Sync + 'static>(
     }
     if call.stage() == CallStage::Idle {
         if !live.session().gated_calls().is_empty()
-            && let Some(applied) = prompt_decisions::recheck(live, env.rules)
+            && let Some(applied) = prompt_decisions::recheck(live, env.rules.as_ref())
         {
             applied.settle(live, work, call);
         }
@@ -349,6 +349,25 @@ pub(super) fn set_auto_approval<P>(
         }
     }
     apply_auto_approval_change(live, toggle, enabled, "auto approval turned off");
+}
+
+/// Applies the Saved Defaults' Auto Approval choice on `/reload`: a valid `true` turns it on, a
+/// `false` turns it off, and an invalid `true` reports why while staying off.
+pub(super) fn apply_on_reload<P>(
+    live: &mut LiveSession,
+    auto_approval: Option<&AutoApproval<P>>,
+    toggle: Option<&watch::Sender<bool>>,
+) {
+    let Some(auto) = auto_approval else {
+        return;
+    };
+    let (desired, error) = auto.initial_for_live();
+    if let Some(error) = error {
+        send_error(live, error);
+    }
+    if live.session().auto_approval() != desired {
+        apply_auto_approval_change(live, toggle, desired, "auto approval turned off");
+    }
 }
 
 /// When a published config clears `decision_model` while Auto Approval is enabled on a root

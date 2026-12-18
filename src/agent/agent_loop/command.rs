@@ -1,0 +1,231 @@
+//! Command routing and dispatch for a live Agent loop.
+
+use super::*;
+
+fn child_action_allowed(session: &Session, action: &Action) -> bool {
+    matches!(session.kind(), SessionKind::Root { .. })
+        || matches!(
+            action,
+            Action::Cancel { .. } | Action::ToolApproval { .. } | Action::ToolResponse { .. }
+        )
+}
+
+/// What a Model change needs to resolve a provider switch: only an idle stage with no active
+/// turn can switch.
+pub(super) fn switch_wait<'a>(
+    stage: CallStage,
+    commands: &'a mut mpsc::UnboundedReceiver<Command>,
+    role: &'a mut LoopRole,
+    skills: &'a crate::skills::SkillCatalog,
+    live: &LiveSession,
+    work: &Work,
+    call: &ProviderCall,
+) -> Option<SwitchWait<'a>> {
+    (stage == CallStage::Idle && TurnActivity::of(live.session(), work, call) == TurnActivity::Idle)
+        .then(|| SwitchWait::new(commands, role.root_subagents_mut(), skills))
+}
+
+/// The one command dispatcher, given the `stage` of the Provider Call the command arrives in
+/// and the command channel (a Model change serves it while it swaps the provider). `None` means
+/// the command channel closed. `route_command` runs before `child_action_allowed`.
+pub(super) async fn dispatch_command<P: Provider>(
+    role: &mut LoopRole,
+    env: &LoopEnv,
+    live: &mut LiveSession,
+    cmd: Option<Command>,
+    state: &mut LoopState<P>,
+    stage: CallStage,
+    command_rx: &mut mpsc::UnboundedReceiver<Command>,
+) -> Result<Next, AgentError> {
+    let LoopState {
+        work,
+        call,
+        choice,
+        saves,
+        auto_approval,
+        auto_approval_toggle,
+        reviews,
+        ..
+    } = state;
+    let cmd = match cmd {
+        Some(command) => {
+            match route_command(
+                role.root_subagents_mut(),
+                live.session().id(),
+                command,
+                live,
+            )
+            .await
+            {
+                Some(Routed::Action(action)) => action,
+                Some(Routed::Shutdown) => return Ok(Next::Shutdown),
+                None => return Ok(Next::Continue),
+            }
+        }
+        None => return Ok(Next::Shutdown),
+    };
+    if !child_action_allowed(live.session(), &cmd) {
+        live.record_rejection(Rejection::ChildNotWaiting);
+        return Ok(Next::Continue);
+    }
+    let idle = stage == CallStage::Idle;
+    // Replies are only taken while idle: a question is offered, and a paused turn waits, once
+    // the response is complete.
+    if !idle
+        && matches!(
+            cmd,
+            Action::QuestionResponse(_) | Action::ToolResponse { .. } | Action::ToolApproval { .. }
+        )
+    {
+        let reason = match cmd {
+            Action::ToolResponse { .. } => "tool responses require a paused assistant turn",
+            _ => "that question is not waiting",
+        };
+        refuse_reply(live, cmd, reason, Rejection::NotIdle);
+        return Ok(Next::Continue);
+    }
+    match cmd {
+        Action::AcknowledgeRestoration {
+            session_id,
+            turn_ids,
+        } => acknowledge_restorations(live, session_id, &turn_ids).await,
+        Action::QuestionResponse(response) => {
+            if let Some(applied) = answer(live, response) {
+                applied.settle(live, work, call);
+            }
+        }
+        Action::SubmitComposer {
+            submission_id,
+            text,
+        } => {
+            let activity = if idle {
+                TurnActivity::of(live.session(), work, call)
+            } else {
+                TurnActivity::Running
+            };
+            match handle_submission(env, choice, live, work, submission_id, &text, activity).await?
+            {
+                SubmissionStep::Handled => {}
+                SubmissionStep::NewSession => {
+                    // The open stream goes before the old Session is announced as ended.
+                    call.drop_startup();
+                    call.cancel();
+                    begin_fresh_session(
+                        role,
+                        live,
+                        work,
+                        (choice, reviews),
+                        env.rules.as_ref(),
+                        (auto_approval.as_ref(), auto_approval_toggle.as_ref()),
+                        stage,
+                    )
+                    .await?;
+                    if !idle {
+                        return Ok(Next::Abandon);
+                    }
+                }
+            }
+        }
+        Action::SubmitShell { command, .. } => work.submit_shell(&env.registry, live, &command),
+        Action::ToolResponse {
+            tool_item_id,
+            response,
+        } => {
+            if let Err(err) = live.change(|draft| {
+                draft.apply_decider(|s| s.complete_tool_item(tool_item_id, response))
+            }) {
+                send_error(live, AgentError::from(err));
+                live.record_rejection(Rejection::NotWaiting);
+            } else {
+                work.after_tool_response(live);
+            }
+        }
+        Action::ToolApproval {
+            tool_item_id,
+            decision,
+        } => {
+            if let Some(applied) = decide(live, &[tool_item_id], decision, env.rules.as_ref()) {
+                applied.settle(live, work, call);
+            }
+        }
+        Action::Cancel { .. } => {
+            let point = StopPoint::Cancel(stage);
+            call.drop_startup();
+            let before = live.session().pending_restorations().len();
+            work.stop(live, point).await?;
+            record_restored(live, before);
+            if !idle {
+                return Ok(Next::Abandon);
+            }
+        }
+        Action::AddSessionShellRules(added) => {
+            apply_session_rule_change(env.rules.as_ref(), live, SessionRuleChange::Add(added));
+        }
+        Action::RemoveSessionShellRule(rule) => {
+            apply_session_rule_change(env.rules.as_ref(), live, SessionRuleChange::Remove(rule));
+        }
+        Action::SetYolo(on) => {
+            apply_session_rule_change(env.rules.as_ref(), live, SessionRuleChange::Yolo(on));
+        }
+        Action::SetModel(model) => {
+            let wait = switch_wait(
+                stage,
+                command_rx,
+                role,
+                env.skills.as_ref(),
+                live,
+                work,
+                call,
+            );
+            if choice.set_model(model, wait, live).await == Change::Shutdown {
+                return Ok(Next::Shutdown);
+            }
+        }
+        Action::SetMode(mode_id) => {
+            choice.set_mode(&mode_id, live);
+        }
+        Action::SetSetting(setting) => {
+            let Some(request) = config_saves::request(setting, live) else {
+                return Ok(Next::Continue);
+            };
+            let wait = switch_wait(
+                stage,
+                command_rx,
+                role,
+                env.skills.as_ref(),
+                live,
+                work,
+                call,
+            );
+            match choice.apply_setting(request.setting(), wait, live).await {
+                Change::Applied => saves.commit(request),
+                Change::Unchanged => {}
+                Change::Shutdown => return Ok(Next::Shutdown),
+            }
+        }
+        Action::SetAutoApproval(enabled) => {
+            review_outcomes::set_auto_approval(
+                live,
+                auto_approval.as_ref(),
+                auto_approval_toggle.as_ref(),
+                enabled,
+            );
+        }
+    }
+    Ok(Next::Continue)
+}
+
+async fn acknowledge_restorations(
+    live: &mut LiveSession,
+    session_id: uuid::Uuid,
+    turn_ids: &[crate::agent::types::TurnId],
+) {
+    let acknowledged = live.acknowledge_restorations(session_id, turn_ids).await;
+    if let Err(err) = acknowledged {
+        // The stored copy keeps the restoration for redelivery if the acknowledgment cannot be written.
+        let message = format!("restoration acknowledgment failed: {err}");
+        send_error(live, AgentError::Other(message.clone()));
+        // The request committed no event, so it would otherwise settle as `Accepted`.
+        live.fail_request(message);
+    }
+}

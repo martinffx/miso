@@ -69,6 +69,11 @@ impl ComposerStore {
         }
     }
 
+    /// Replaces the Skill Catalog after `/reload`.
+    pub(crate) fn set_skills(&mut self, skills: Arc<SkillCatalog>) {
+        self.skills = skills;
+    }
+
     /// Selector: the draft.
     pub(crate) fn draft(&self) -> &Arc<str> {
         &self.draft

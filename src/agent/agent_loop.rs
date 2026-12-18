@@ -4,10 +4,12 @@ use crate::agent::protocol::{Action, AgentError, Command, Outcome};
 mod active_choice;
 mod assistant_turns;
 mod child_run;
+mod command;
 mod config_saves;
 mod fresh_session;
 mod prompt_decisions;
 mod provider_call;
+mod reload;
 mod review_outcomes;
 mod root_close;
 mod root_subagents;
@@ -22,7 +24,9 @@ use crate::agent::auto_approval::Reviews;
 use crate::agent::config_owner::ConfigFollow;
 use crate::agent::live_session::LiveSession;
 use crate::agent::shell_permissions::{LoopRules, SessionRuleWriter, ShellPermissions};
-use crate::agent::subagents::{ChildEvent, ChildHandoff, CoordinatorConfig, SubagentCoordinator};
+use crate::agent::subagents::{
+    ChildEvent, ChildHandoff, CoordinatorConfig, CoordinatorUpdate, SubagentCoordinator,
+};
 use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::event::Rejection;
 #[cfg(test)]
@@ -42,6 +46,7 @@ use child_run::ChildRun;
 #[cfg(test)]
 pub(crate) use child_run::child_task;
 pub(crate) use child_run::child_task_with_handoff;
+use command::dispatch_command;
 use config_saves::SaveQueue;
 use fresh_session::begin_fresh_session;
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
@@ -173,6 +178,13 @@ pub(crate) async fn agent_task_with_subagents(
     let child_providers = providers.clone();
     let child_models = config.wiring.models.clone();
     let child_env = config.wiring.env.clone();
+    let shared_update = Arc::new(std::sync::RwLock::new(CoordinatorUpdate {
+        catalog: child_catalog.clone(),
+        limits: child_limits.clone(),
+        max_concurrent: max_children,
+        shell_rules: child_shell_rules.clone(),
+    }));
+    let factory_update = shared_update.clone();
     // Without a config there is no Decision Model, so the root has no Auto Approval to toggle.
     let (auto_approval, auto_approval_toggle) = match config.wiring.config.as_ref() {
         Some(follow) => {
@@ -184,16 +196,20 @@ pub(crate) async fn agent_task_with_subagents(
     };
     let child_auto_approval = auto_approval.as_ref().map(AutoApproval::for_children);
     let factory = Box::new(move |delegating_session_id| {
+        let update = factory_update
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
         SubagentCoordinator::new(
             CoordinatorConfig {
                 delegating_session_id,
                 env: child_env.clone(),
                 store: store.clone(),
-                catalog: child_catalog.clone(),
-                limits: child_limits.clone(),
+                catalog: update.catalog,
+                limits: update.limits,
                 admission: child_admission.clone(),
-                max_concurrent: max_children,
-                shell_rules: child_shell_rules.clone(),
+                max_concurrent: update.max_concurrent,
+                shell_rules: update.shell_rules,
                 models: child_models.clone(),
                 auto_approval: child_auto_approval.clone(),
             },
@@ -202,7 +218,8 @@ pub(crate) async fn agent_task_with_subagents(
         )
     });
     let switch = ProviderSwitch::from_pool(providers, auth_path);
-    let subagents = RootSubagents::new(config.live.session().id(), factory);
+    let subagents =
+        RootSubagents::new_reloadable(config.live.session().id(), factory, shared_update);
     let mut registry = (*config.registry).clone();
     registry
         .register_all(delegation_tools(&catalog, subagents.binding()))
@@ -274,17 +291,17 @@ impl LoopRole {
 }
 
 /// Read-only per-run configuration threaded through the command helpers:
-/// everything they consult but never mutate. All references, so it is `Copy`
-/// and helpers take it by value.
-#[derive(Clone, Copy)]
-struct LoopEnv<'a> {
-    catalog: Option<&'a AgentCatalog>,
-    instruction_set: &'a InstructionSet,
-    registry: &'a Arc<ToolRegistry>,
-    tool_limits: &'a ToolLimits,
+/// everything they consult but never mutate. Cloned cheaply once per loop turn; `/reload` swaps
+/// the loop's copy for future turns and tool calls.
+#[derive(Clone)]
+struct LoopEnv {
+    catalog: Option<Arc<AgentCatalog>>,
+    instruction_set: Arc<InstructionSet>,
+    registry: Arc<ToolRegistry>,
+    tool_limits: ToolLimits,
     /// Skill Catalog that resolves Composer submissions (empty for child loops).
-    skills: &'a crate::skills::SkillCatalog,
-    rules: &'a LoopRules,
+    skills: Arc<crate::skills::SkillCatalog>,
+    rules: Arc<LoopRules>,
 }
 
 /// Everything a loop mutates while driving provider calls and tools: the
@@ -301,6 +318,10 @@ struct LoopState<P> {
     close: Option<RootClose>,
     /// Where this loop's Provider Calls run; each call fills in its Session and purpose.
     scope: CallScope,
+    /// The catalogs, limits and rules the next turn or tool call reads.
+    env: LoopEnv,
+    /// Bumped when `/reload` swaps `env`, so the loop refreshes its rule watch.
+    reload_epoch: u64,
 }
 
 /// The agent loop: a long-lived async task that owns one session.
@@ -338,7 +359,6 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
                 env: client_env,
             },
     } = config;
-    let catalog = agent_catalog.as_deref();
     // Built once from the session's own kind: a delegated child never receives
     // a `RootSubagents`, so `subagents` only makes sense in the `Root` role;
     // handing one to a delegated session is rejected here, not dropped.
@@ -371,6 +391,14 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         toggle.send_replace(live.session().auto_approval());
     }
     let workspace_root = live.store().origin().workspace_root().to_path_buf();
+    let env = LoopEnv {
+        catalog: agent_catalog,
+        instruction_set: Arc::new(instruction_set),
+        registry,
+        tool_limits,
+        skills,
+        rules: Arc::new(rules.clone()),
+    };
     let mut state = LoopState {
         work: Work::new(scheduler, live.session()),
         saves: SaveQueue::new(config_follow),
@@ -386,14 +414,8 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
             env: client_env,
             purpose: CallPurpose::Conversation,
         },
-    };
-    let env = LoopEnv {
-        catalog,
-        instruction_set: &instruction_set,
-        registry: &registry,
-        tool_limits: &tool_limits,
-        skills: &skills,
-        rules: &rules,
+        env,
+        reload_epoch: 0,
     };
 
     // A child writes each reply it settles into the index its coordinator already holds, so a
@@ -402,7 +424,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         live.share_replies(handoff.replies.clone());
     }
 
-    let result = drive_loop(&mut role, env, &mut live, &mut state, &mut command_rx).await;
+    let result = drive_loop(&mut role, &mut live, &mut state, &mut command_rx).await;
     // Every exit (command channel closed, Shutdown, a root closing, an error) returns here. The
     // provider is told the Session ended only once nothing of its calls is left: a stream, a
     // startup, reviews.
@@ -454,15 +476,15 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
 /// saves until the command channel closes, a Shutdown arrives or a child has nothing left to do.
 async fn drive_loop<P: Provider + Send + Sync + 'static>(
     role: &mut LoopRole,
-    env: LoopEnv<'_>,
     live: &mut LiveSession,
     state: &mut LoopState<P>,
     command_rx: &mut mpsc::UnboundedReceiver<Command>,
 ) -> Result<(), AgentError> {
-    prepare_activated_session(env, live, &mut state.work).await?;
+    prepare_activated_session(&state.env, live, &mut state.work).await?;
 
     let mut last_review_session: Option<Session> = None;
-    let mut rule_watch = RuleWatch::new(env.rules.reader());
+    let mut rule_watch = RuleWatch::new(state.env.rules.reader());
+    let mut watched_epoch = state.reload_epoch;
     let mut toggle_watch = review_outcomes::ToggleWatch::new(
         state.auto_approval.as_ref(),
         state.auto_approval_toggle.is_some(),
@@ -471,13 +493,18 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
     // after that has no commit to observe it: the watcher wakes the loop to report it.
     let mut write_failures = live.failure_watcher();
     loop {
+        if state.reload_epoch != watched_epoch {
+            watched_epoch = state.reload_epoch;
+            rule_watch = RuleWatch::new(state.env.rules.reader());
+        }
+        let env = state.env.clone();
         live.finish_request();
         // While the provider opens its stream the loop only serves events: the signals, the
         // launch refresh and the start latch below were decided before it began.
         if !matches!(state.call.stage(), CallStage::Starting { .. }) {
             match role.root_subagents().map(RootSubagents::signal) {
                 Some(ChildSignal::Cancel) => {
-                    drain_children(role.root_subagents_mut(), live, env.rules).await?;
+                    drain_children(role.root_subagents_mut(), live, env.rules.as_ref()).await?;
                 }
                 Some(ChildSignal::Wake) => state.work.wake(),
                 Some(ChildSignal::Idle) | None => {}
@@ -488,7 +515,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                         live.session(),
                         (state.choice.settings(), state.choice.mode()),
                         &state.call,
-                        env,
+                        &env,
                     )
                     .await?;
             }
@@ -502,7 +529,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             }
             review_outcomes::sync_top(
                 live,
-                env,
+                &env,
                 &mut state.work,
                 &mut state.call,
                 state.auto_approval.as_ref(),
@@ -513,7 +540,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 && state.work.may_start(live.session())
                 && !live.session().is_in_flight()
             {
-                request_stream(role, env, live, state);
+                request_stream(role, &env, live, state);
             }
             if let Some(close) = &mut state.close
                 && close.ready(live, &state.call, command_rx)
@@ -536,18 +563,23 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 }
                 Next::Continue
             }
-            cmd = command_rx.recv() => {
-                if stage == CallStage::Streaming
-                    && cmd.as_ref().is_some_and(|cmd| cancels_stream(cmd, live))
-                {
-                    state.call.cancel();
+            cmd = command_rx.recv() => match cmd {
+                Some(Command::Reload(root_reload)) => {
+                    reload::apply(role, live, state, *root_reload, stage, command_rx).await?
                 }
-                let next = dispatch_command(role, env, live, cmd, state, stage, command_rx).await?;
-                if stage == CallStage::Idle {
-                    state.work.after_idle_command(&mut state.call);
+                other => {
+                    if stage == CallStage::Streaming
+                        && other.as_ref().is_some_and(|cmd| cancels_stream(cmd, live))
+                    {
+                        state.call.cancel();
+                    }
+                    let next = dispatch_command(role, &env, live, other, state, stage, command_rx).await?;
+                    if stage == CallStage::Idle {
+                        state.work.after_idle_command(&mut state.call);
+                    }
+                    next
                 }
-                next
-            }
+            },
             event = state.call.next() => {
                 match event {
                     CallEvent::Started { continuation_start } => {
@@ -570,14 +602,14 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             }
             child_event = role.next_child_event() => {
                 if let Some(event) = child_event {
-                    forward_and_wake(role, event, live, env.rules)?;
+                    forward_and_wake(role, event, live, env.rules.as_ref())?;
                 }
                 Next::Continue
             }
             rules_changed = rule_watch.changed(),
                 if stage == CallStage::Idle && !state.work.is_idle() && rule_watch.is_active() => {
                 if rules_changed
-                    && let Some(applied) = recheck(live, env.rules)
+                    && let Some(applied) = recheck(live, &env.rules)
                 {
                     applied.settle(live, &mut state.work, &mut state.call);
                 }
@@ -591,7 +623,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                         state.auto_approval.as_ref(),
                         &mut state.reviews,
                         &mut last_review_session,
-                        env.rules,
+                        env.rules.as_ref(),
                     );
                 }
                 Next::Continue
@@ -605,7 +637,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 if stage == CallStage::Idle && !state.reviews.is_empty() => {
                 if let Some(applied) = review_outcomes::apply(
                     live,
-                    env.rules,
+                    env.rules.as_ref(),
                     state.auto_approval.as_ref(),
                     &state.reviews,
                     item_id,
@@ -648,28 +680,14 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
     Ok(())
 }
 
-fn child_action_allowed(session: &Session, action: &Action) -> bool {
-    matches!(session.kind(), SessionKind::Root { .. })
-        || matches!(
-            action,
-            Action::Cancel { .. } | Action::ToolApproval { .. } | Action::ToolResponse { .. }
-        )
-}
-
 /// Asks the provider for the next stream: selects the turns and child results the call will
 /// carry, projects the prompt and puts the call in its `Starting` phase.
 fn request_stream<P: Provider + Send + Sync + 'static>(
     role: &mut LoopRole,
-    env: LoopEnv<'_>,
+    env: &LoopEnv,
     live: &mut LiveSession,
     state: &mut LoopState<P>,
 ) {
-    let LoopEnv {
-        instruction_set,
-        registry,
-        tool_limits,
-        ..
-    } = env;
     let continuation_start = live.session().has_assistant_continuation_ready();
 
     if !continuation_start && !live.session().has_submitting_user_turn() {
@@ -690,10 +708,10 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
     }
     let startup_prompt = prompt_projection_with_limits(
         state.choice.mode(),
-        instruction_set,
+        &env.instruction_set,
         live.session(),
-        registry,
-        tool_limits,
+        &env.registry,
+        &env.tool_limits,
     );
     let tool_names = startup_prompt.tool_names();
     let scope = CallScope {
@@ -710,9 +728,9 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
     state.call.start(
         startup,
         model,
-        registry.clone(),
+        env.registry.clone(),
         tool_names,
-        tool_limits.clone(),
+        env.tool_limits.clone(),
         continuation_start,
     );
 }
@@ -738,210 +756,6 @@ enum Next {
     /// already dropped by the command (`drop_startup`).
     Abandon,
     Shutdown,
-}
-
-/// What a Model change needs to resolve a provider switch: only an idle stage with no active
-/// turn can switch.
-fn switch_wait<'a>(
-    stage: CallStage,
-    commands: &'a mut mpsc::UnboundedReceiver<Command>,
-    role: &'a mut LoopRole,
-    skills: &'a crate::skills::SkillCatalog,
-    live: &LiveSession,
-    work: &Work,
-    call: &ProviderCall,
-) -> Option<SwitchWait<'a>> {
-    (stage == CallStage::Idle && TurnActivity::of(live.session(), work, call) == TurnActivity::Idle)
-        .then(|| SwitchWait::new(commands, role.root_subagents_mut(), skills))
-}
-
-/// The one command dispatcher, given the `stage` of the Provider Call the command arrives in
-/// and the command channel (a Model change serves it while it swaps the provider). `None` means
-/// the command channel closed. `route_command` runs before `child_action_allowed`.
-async fn dispatch_command<P: Provider>(
-    role: &mut LoopRole,
-    env: LoopEnv<'_>,
-    live: &mut LiveSession,
-    cmd: Option<Command>,
-    state: &mut LoopState<P>,
-    stage: CallStage,
-    command_rx: &mut mpsc::UnboundedReceiver<Command>,
-) -> Result<Next, AgentError> {
-    let LoopState {
-        work,
-        call,
-        choice,
-        saves,
-        auto_approval,
-        auto_approval_toggle,
-        reviews,
-        ..
-    } = state;
-    let cmd = match cmd {
-        Some(command) => {
-            match route_command(
-                role.root_subagents_mut(),
-                live.session().id(),
-                command,
-                live,
-            )
-            .await
-            {
-                Some(Routed::Action(action)) => action,
-                Some(Routed::Shutdown) => return Ok(Next::Shutdown),
-                None => return Ok(Next::Continue),
-            }
-        }
-        None => return Ok(Next::Shutdown),
-    };
-    if !child_action_allowed(live.session(), &cmd) {
-        live.record_rejection(Rejection::ChildNotWaiting);
-        return Ok(Next::Continue);
-    }
-    let idle = stage == CallStage::Idle;
-    // Replies are only taken while idle: a question is offered, and a paused turn waits, once
-    // the response is complete.
-    if !idle
-        && matches!(
-            cmd,
-            Action::QuestionResponse(_) | Action::ToolResponse { .. } | Action::ToolApproval { .. }
-        )
-    {
-        let reason = match cmd {
-            Action::ToolResponse { .. } => "tool responses require a paused assistant turn",
-            _ => "that question is not waiting",
-        };
-        refuse_reply(live, cmd, reason, Rejection::NotIdle);
-        return Ok(Next::Continue);
-    }
-    match cmd {
-        Action::AcknowledgeRestoration {
-            session_id,
-            turn_ids,
-        } => acknowledge_restorations(live, session_id, &turn_ids).await,
-        Action::QuestionResponse(response) => {
-            if let Some(applied) = answer(live, response) {
-                applied.settle(live, work, call);
-            }
-        }
-        Action::SubmitComposer {
-            submission_id,
-            text,
-        } => {
-            let activity = if idle {
-                TurnActivity::of(live.session(), work, call)
-            } else {
-                TurnActivity::Running
-            };
-            match handle_submission(env, choice, live, work, submission_id, &text, activity).await?
-            {
-                SubmissionStep::Handled => {}
-                SubmissionStep::NewSession => {
-                    // The open stream goes before the old Session is announced as ended.
-                    call.drop_startup();
-                    call.cancel();
-                    begin_fresh_session(
-                        role,
-                        live,
-                        work,
-                        (choice, reviews),
-                        env.rules,
-                        (auto_approval.as_ref(), auto_approval_toggle.as_ref()),
-                        stage,
-                    )
-                    .await?;
-                    if !idle {
-                        return Ok(Next::Abandon);
-                    }
-                }
-            }
-        }
-        Action::SubmitShell { command, .. } => work.submit_shell(env.registry, live, &command),
-        Action::ToolResponse {
-            tool_item_id,
-            response,
-        } => {
-            if let Err(err) = live.change(|draft| {
-                draft.apply_decider(|s| s.complete_tool_item(tool_item_id, response))
-            }) {
-                send_error(live, AgentError::from(err));
-                live.record_rejection(Rejection::NotWaiting);
-            } else {
-                work.after_tool_response(live);
-            }
-        }
-        Action::ToolApproval {
-            tool_item_id,
-            decision,
-        } => {
-            if let Some(applied) = decide(live, &[tool_item_id], decision, env.rules) {
-                applied.settle(live, work, call);
-            }
-        }
-        Action::Cancel { .. } => {
-            let point = StopPoint::Cancel(stage);
-            call.drop_startup();
-            let before = live.session().pending_restorations().len();
-            work.stop(live, point).await?;
-            record_restored(live, before);
-            if !idle {
-                return Ok(Next::Abandon);
-            }
-        }
-        Action::AddSessionShellRules(added) => {
-            apply_session_rule_change(env.rules, live, SessionRuleChange::Add(added));
-        }
-        Action::RemoveSessionShellRule(rule) => {
-            apply_session_rule_change(env.rules, live, SessionRuleChange::Remove(rule));
-        }
-        Action::SetYolo(on) => {
-            apply_session_rule_change(env.rules, live, SessionRuleChange::Yolo(on));
-        }
-        Action::SetModel(model) => {
-            let wait = switch_wait(stage, command_rx, role, env.skills, live, work, call);
-            if choice.set_model(model, wait, live).await == Change::Shutdown {
-                return Ok(Next::Shutdown);
-            }
-        }
-        Action::SetMode(mode_id) => {
-            choice.set_mode(&mode_id, live);
-        }
-        Action::SetSetting(setting) => {
-            let Some(request) = config_saves::request(setting, live) else {
-                return Ok(Next::Continue);
-            };
-            let wait = switch_wait(stage, command_rx, role, env.skills, live, work, call);
-            match choice.apply_setting(request.setting(), wait, live).await {
-                Change::Applied => saves.commit(request),
-                Change::Unchanged => {}
-                Change::Shutdown => return Ok(Next::Shutdown),
-            }
-        }
-        Action::SetAutoApproval(enabled) => {
-            review_outcomes::set_auto_approval(
-                live,
-                auto_approval.as_ref(),
-                auto_approval_toggle.as_ref(),
-                enabled,
-            );
-        }
-    }
-    Ok(Next::Continue)
-}
-
-async fn acknowledge_restorations(
-    live: &mut LiveSession,
-    session_id: uuid::Uuid,
-    turn_ids: &[crate::agent::types::TurnId],
-) {
-    let acknowledged = live.acknowledge_restorations(session_id, turn_ids).await;
-    if let Err(err) = acknowledged {
-        // The stored copy keeps the restoration for redelivery if the acknowledgment cannot be written.
-        let message = format!("restoration acknowledgment failed: {err}");
-        send_error(live, AgentError::Other(message.clone()));
-        // The request committed no event, so it would otherwise settle as `Accepted`.
-        live.fail_request(message);
-    }
 }
 
 /// Reports a refusal as the Session's error, worded as its Rejection, and records it as the open

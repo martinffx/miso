@@ -109,6 +109,11 @@ impl ModeLine {
         }
     }
 
+    /// Applies the reloaded startup Mode as the fallback before a Session names one.
+    pub(crate) fn set_startup_mode(&mut self, mode: String) {
+        self.startup_mode = mode;
+    }
+
     /// The line for the props the stores hold now, built only when they changed since the last
     /// call; an unchanged line is the same `Arc`.
     pub(crate) fn current_line(&mut self) -> Arc<Line<'static>> {

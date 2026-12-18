@@ -106,6 +106,11 @@ impl TrustPrompt {
         }
     }
 
+    /// Applies a reloaded Sandbox status to the prompt's standing.
+    pub(crate) fn reload_sandbox(&mut self, sandbox: &SandboxStatus) {
+        self.sandbox_active = sandbox_active(sandbox);
+    }
+
     fn save_error(&self) -> Option<SaveError> {
         self.agent
             .borrow()

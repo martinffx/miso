@@ -319,7 +319,7 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// The startup Default and Config rules and paths, formatted once when the panel is mounted so the
     /// per-frame selector only clones `Arc`s.
-    fn permissions_sources(&self) -> Arc<PermissionsSources> {
+    pub(super) fn permissions_sources(&self) -> Arc<PermissionsSources> {
         let overview = &self.selection_metadata.permissions;
         Arc::new(PermissionsSources {
             defaults: overview.defaults.clone(),

@@ -14,10 +14,16 @@ pub use self::startup::{LoadWarning, PermissionsOverview, StartupSelectionMetada
 use super::app;
 use super::steps;
 use crate::agent::types::Session;
+use crate::ui::realm::components::Composer;
 #[cfg(test)]
 use crate::ui::realm::components::activity::activity_props;
+use crate::ui::realm::components::config_prompt::ConfigPrompt;
+use crate::ui::realm::components::mode_line::ModeLine;
+use crate::ui::realm::components::permissions::PermissionsPanel;
 use crate::ui::realm::components::picker::Picker;
 use crate::ui::realm::components::prompt::{Clock, WallClock};
+use crate::ui::realm::components::status_bar::StatusBar;
+use crate::ui::realm::components::trust_prompt::TrustPrompt;
 use crate::ui::realm::git_probe::ProbeSchedule;
 use crate::ui::realm::herdr_status::{self, ProgramStatus};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
@@ -27,7 +33,7 @@ use crate::ui::store::screen::{Base, Keys, Screen};
 use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn, write_notice};
 #[cfg(test)]
 use crate::ui::store::turn::{TurnSummary, write_turn};
-use crate::ui::store::ui::{UiAction, quit, terminal_size};
+use crate::ui::store::ui::{ActiveTheme, UiAction, quit, terminal_size};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 #[cfg(test)]
 use crate::ui::views::ActivityProps;
@@ -156,12 +162,82 @@ impl<T: MisoTerminal> Runtime<T> {
         self.read_terminal_size();
         // What the Daemon sent since the last frame, folded in before the frame observes the Agent.
         self.agent.borrow_mut().drain_inbound();
+        let reloaded = self.agent.borrow_mut().take_reloaded();
+        if let Some(reloaded) = reloaded {
+            self.apply_reload(reloaded);
+        }
         let notice = self.agent.borrow_mut().take_notice();
         if let Some(notice) = notice {
             write_notice(&self.agent, &self.ui, notice);
         }
         self.take_daemon_git();
         self.observe_agent();
+    }
+
+    /// Applies a successful `/reload`: the Client config and the root's fresh catalogs to the
+    /// Runtime and the components that hold startup metadata.
+    fn apply_reload(&mut self, reloaded: crate::ui::store::agent::remote::Reloaded) {
+        let crate::ui::store::agent::remote::Reloaded { catalogs, config } = reloaded;
+        let config = config.config;
+        let theme_name = if config.theme.trim().is_empty() {
+            "default".to_string()
+        } else {
+            config.theme.clone()
+        };
+        let load_warnings = LoadWarning::collect(&catalogs.mode_diagnostics, &catalogs.agents);
+        let agent_catalog = Arc::new(catalogs.agents.clone());
+        let old = &self.selection_metadata;
+        let metadata = StartupSelectionMetadata {
+            skills: Arc::new(catalogs.skills),
+            provider_profile: config.model.provider().to_string(),
+            current_model: crate::ui::realm::slash::catalog::picker_model_name(&config.model),
+            current_theme: theme_name.clone(),
+            current_working_directory: old.current_working_directory.clone(),
+            modes: catalogs.modes,
+            current_mode: config.mode.clone(),
+            permissions: catalogs.permissions,
+            load_warnings,
+            sandbox: catalogs.sandbox,
+            spinner_verbs: config.spinner_verbs.clone(),
+            keymap: Arc::new(config.keymap.clone()),
+            workspace_root: old.workspace_root.clone(),
+            home: old.home.clone(),
+        };
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::Theme(Box::new(ActiveTheme::named(&theme_name))));
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::SpinnerVerbs(metadata.spinner_verbs.clone()));
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::Keymap(metadata.keymap.clone()));
+        self.composer_store
+            .borrow_mut()
+            .set_skills(metadata.skills.clone());
+        if let Some(picker) = self.component_mut::<Picker>(Id::Picker) {
+            picker.reload(metadata.skills.clone(), metadata.clone(), agent_catalog);
+        }
+        if let Some(composer) = self.component_mut::<Composer>(Id::Composer) {
+            composer.reload_modes(metadata.modes.clone(), metadata.current_mode.clone());
+        }
+        if let Some(prompt) = self.component_mut::<ConfigPrompt>(Id::Config) {
+            prompt.reload_modes(metadata.modes.clone());
+        }
+        if let Some(bar) = self.component_mut::<StatusBar>(Id::StatusBar) {
+            bar.set_startup_model(metadata.current_model.clone());
+        }
+        if let Some(line) = self.component_mut::<ModeLine>(Id::ModeLine) {
+            line.set_startup_mode(metadata.current_mode.clone());
+        }
+        if let Some(trust) = self.component_mut::<TrustPrompt>(Id::Trust) {
+            trust.reload_sandbox(&metadata.sandbox);
+        }
+        self.selection_metadata = metadata;
+        let sources = self.permissions_sources();
+        if let Some(permissions) = self.component_mut::<PermissionsPanel>(Id::Permissions) {
+            permissions.reload_sources(sources);
+        }
     }
 
     /// The frame steps that read the Agent. Whether it is gone (`is_closed`, the Remote has lost

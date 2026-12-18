@@ -11,7 +11,7 @@ use crate::agent::protocol::{Action, AgentError, Builtin, Command, Outcome, Prov
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::auth::{CredentialStatus, credential_status};
-use crate::config::{ModelId, ProviderKind, Setting};
+use crate::config::{ConfigState, ModelId, ProviderKind, Setting};
 use crate::prompt::{PromptMode, PromptModeRegistry};
 use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
@@ -210,6 +210,34 @@ impl<P> ActiveChoice<P> {
         self.mode = mode.clone();
         live.change(|draft| draft.emit(LiveChange::Mode(mode_id.to_string())));
         Change::Applied
+    }
+
+    /// Applies the reloaded Mode registry and saved Model, Mode and reasoning effort to the
+    /// choice. A Model of another provider is returned for the caller to switch when it can.
+    pub(super) fn apply_reloaded(
+        &mut self,
+        modes: PromptModeRegistry,
+        state: &ConfigState,
+        live: &mut LiveSession,
+    ) -> Option<ModelId> {
+        self.modes = modes;
+        if self.mode.id() != state.saved.mode {
+            let _ = self.set_mode(&state.saved.mode, live);
+        }
+        let effort = state.effective_reasoning_effort();
+        if self.settings.reasoning_effort != effort {
+            self.settings.reasoning_effort = effort;
+            live.change(|draft| draft.set_reasoning_effort(effort));
+        }
+        let model = state.effective_model();
+        if self.settings.model == model {
+            None
+        } else if self.settings.model.provider() == model.provider() {
+            let _ = self.apply_model(model, live);
+            None
+        } else {
+            Some(model)
+        }
     }
 
     /// Applies a `/config` Set to the live choice. Settings that only need saving apply

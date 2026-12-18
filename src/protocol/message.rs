@@ -105,6 +105,13 @@ pub struct SessionsParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShutdownParams {}
 
+/// Asks the Daemon to re-read config and project inputs for its live roots. `session_id` names
+/// the root the requesting Client has open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReloadParams {
+    pub session_id: Uuid,
+}
+
 /// The method and its params; the serde names are the JSON-RPC method names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "lowercase")]
@@ -117,11 +124,12 @@ pub enum ClientCall {
     Git(GitParams),
     Shutdown(ShutdownParams),
     Sessions(SessionsParams),
+    Reload(ReloadParams),
 }
 
 impl ClientCall {
-    const METHODS: [&'static str; 8] = [
-        "hello", "open", "attach", "request", "files", "git", "shutdown", "sessions",
+    const METHODS: [&'static str; 9] = [
+        "hello", "open", "attach", "request", "files", "git", "shutdown", "sessions", "reload",
     ];
 }
 
@@ -369,6 +377,8 @@ pub enum ServerResult {
     Shutdown,
     /// The answer to `sessions`: root Sessions with a turn, newest first.
     Sessions(Vec<SessionEntry>),
+    /// The answer to `reload`: the open root's freshly read catalogs.
+    Reloaded(Box<Catalogs>),
 }
 
 /// What `session/update` announces about one attached Session.

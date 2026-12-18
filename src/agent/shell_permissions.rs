@@ -364,6 +364,7 @@ pub(crate) enum Verdict {
 
 /// Write handle on the Session Rules and Yolo Mode. Root loop only; a child loop is handed a
 /// [`ShellPermissions`] and no writer.
+#[derive(Clone)]
 pub(crate) struct SessionRuleWriter {
     session: watch::Sender<Arc<SessionPermissions>>,
 }
@@ -488,6 +489,7 @@ impl SessionRuleWriter {
 
 /// What a loop may do with shell Permission Rules. Every loop can read them; only the root loop
 /// is given the writer, so "children never write" is a fact about the value passed in.
+#[derive(Clone)]
 pub(crate) enum LoopRules {
     /// No rules: the loop prompts for every shell command (legacy entry points and tests).
     None,

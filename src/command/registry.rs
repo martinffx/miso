@@ -80,6 +80,12 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         description: "Trust or distrust this folder",
     },
     SlashCommand {
+        id: SlashCommandId::Reload,
+        name: "reload",
+        aliases: &[],
+        description: "Reload config and workspace inputs",
+    },
+    SlashCommand {
         id: SlashCommandId::Restart,
         name: "restart",
         aliases: &[],
@@ -109,6 +115,8 @@ pub enum SlashCommandId {
     Config,
     /// Opens the Trust Prompt for the Workspace Root.
     Trust,
+    /// Re-reads `miso.toml` and the config-driven inputs for the live Clients and roots.
+    Reload,
     /// Daemon build only: the Client stops the Daemon and starts one from its own binary.
     Restart,
     /// Daemon build only: the Client quits and stops the Daemon.
@@ -259,11 +267,12 @@ mod tests {
                 "yolo",
                 "config",
                 "trust",
+                "reload",
                 "restart",
                 "exit",
             ]
         );
-        assert_eq!(commands().len(), 15);
+        assert_eq!(commands().len(), 16);
     }
 
     #[test]

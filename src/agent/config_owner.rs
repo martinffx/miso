@@ -1,6 +1,7 @@
 //! The config owner: the one config state every root follows, and the lock that orders saves.
 
-use crate::config::{ConfigState, SavedDefaults, SettingKey};
+use crate::config::{ConfigState, LoadedConfig, SavedDefaults, SettingKey};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::watch;
 
@@ -31,6 +32,18 @@ impl ConfigOwner {
     /// A receiver of the state, for a reader that only needs its current value.
     pub(crate) fn watch(&self) -> watch::Receiver<Arc<ConfigState>> {
         self.state.subscribe()
+    }
+
+    /// Publishes a config re-read from disk (`/reload`), under the same lock as saves so the
+    /// order the file changed in is the order every root sees.
+    pub(crate) fn publish_loaded(&self, path: &Path, loaded: &LoadedConfig) {
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = Arc::new(ConfigState::new(
+            loaded.saved.clone(),
+            loaded.env_locks.clone(),
+            path,
+        ));
+        self.state.send_replace(next);
     }
 
     /// Runs `write` (a save that reads, edits and replaces the config file) under the save lock

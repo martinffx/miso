@@ -104,8 +104,10 @@ impl PartialEq for ReplySender {
 
 impl Eq for ReplySender {}
 
-/// A message sent to the Agent: a request, or the in-process shutdown.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A message sent to the Agent: a request, a reload of its live resources, or the in-process
+/// shutdown.
+#[allow(private_interfaces)]
+#[derive(Debug, Clone)]
 pub enum Command {
     /// A Session-changing request that a retry can repeat safely: the Agent commits the action's
     /// effect under `request_id` and sends one `Reply`; a known id gets its first reply again and
@@ -117,6 +119,8 @@ pub enum Command {
         reply: ReplySender,
         action: Action,
     },
+    /// Swap in inputs re-read from disk for future turns and tool calls (`/reload`).
+    Reload(Box<crate::agent::reload::RootReload>),
     /// Persist state and shut the agent down gracefully.
     Shutdown,
 }

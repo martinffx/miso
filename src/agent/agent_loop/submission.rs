@@ -26,7 +26,7 @@ pub(super) enum SubmissionStep {
 /// `/quit` is acknowledged here: the UI exits on the `/quit`
 /// acknowledgement and the parent then sends `Command::Shutdown`.
 pub(super) async fn handle_submission<P>(
-    env: LoopEnv<'_>,
+    env: &LoopEnv,
     choice: &ActiveChoice<P>,
     live: &mut LiveSession,
     work: &mut Work,
@@ -44,7 +44,7 @@ pub(super) async fn handle_submission<P>(
             });
         });
     }
-    match resolve_submission(text, env.skills) {
+    match resolve_submission(text, &env.skills) {
         Err(error) => {
             live.record_rejection(error);
         }
@@ -77,11 +77,11 @@ pub(super) async fn handle_submission<P>(
 // Recovered Pending input has never been submitted, so it can still accumulate
 // input while preparation runs. Ready snapshots from earlier submissions stay closed.
 pub(super) async fn prepare_activated_session(
-    env: LoopEnv<'_>,
+    env: &LoopEnv,
     live: &mut LiveSession,
     work: &mut Work,
 ) -> Result<(), AgentError> {
-    let LoopEnv { catalog, .. } = env;
+    let catalog = env.catalog.as_deref();
     work.resync(live.session());
     let Some(turn_id) = live.session().pending_user_turn_id() else {
         return Ok(());
@@ -118,12 +118,12 @@ pub(super) fn append_pending_user_turn(
 }
 
 async fn accept_user_message(
-    env: LoopEnv<'_>,
+    env: &LoopEnv,
     live: &mut LiveSession,
     work: &mut Work,
     message: UserMessage,
 ) -> Result<(), AgentError> {
-    let LoopEnv { catalog, .. } = env;
+    let catalog = env.catalog.as_deref();
     if !crate::input_limits::input_fits(&message.content) {
         live.record_rejection(Rejection::TooLarge);
         return Ok(());

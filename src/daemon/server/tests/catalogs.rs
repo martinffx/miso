@@ -1,8 +1,10 @@
 //! `open` answers with the catalogs of the root's own context.
 
 use super::*;
-use crate::config::{EnvLock, SettingKey};
-use crate::protocol::{Catalogs, Opened};
+use crate::agent::live_session::attach::Start;
+use crate::agent::replica::Replica;
+use crate::config::{Config, EnvLock, SettingKey};
+use crate::protocol::{Catalogs, Opened, ReloadParams};
 
 /// Writes a Skill `name` and an agent `agent` into the project at `dir`.
 fn write_project(dir: &std::path::Path, skill: &str, agent: &str) {
@@ -100,6 +102,88 @@ async fn catalogs_carry_the_modes_permissions_and_model_the_daemon_runs_with() {
         f.tmp.path().join("miso.toml")
     );
     assert!(!catalogs.permissions.defaults.is_empty());
+    client.hang_up().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reload_rereads_config_skills_and_agents_and_bad_config_changes_nothing() {
+    let f = Fixture::new(instant("answer")).await;
+    write_project(&f.launch(), "review", "auditor");
+    let mut client = f.connect();
+    client.hello().await;
+    let started = opened(&mut client, OpenStart::New).await;
+    assert_eq!(
+        names(&started.catalogs),
+        (vec!["review"], vec!["auditor", "general"])
+    );
+
+    // Watch the live root so the test sees the reloaded Mode and config reach its loop too.
+    let attached = f.probe(started.session_id).await;
+    let mut updates = attached.feed().attach(None).await.unwrap();
+    let Start::Snapshot { seq, session } = &updates.start else {
+        panic!("a fresh attach starts from a snapshot");
+    };
+    let mut replica = Replica::new(*seq, (**session).clone());
+
+    let config_path = f.tmp.path().join("miso.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "model = \"{}\"\nmode = \"plan\"\ntheme = \"dracula\"\n[permissions]\nshell = [\"ls\"]\n",
+            Config::on_openai().model
+        ),
+    )
+    .unwrap();
+    write_project(&f.launch(), "extra", "helper");
+
+    let Ok(ServerResult::Reloaded(catalogs)) = client
+        .call(ClientCall::Reload(ReloadParams {
+            session_id: started.session_id,
+        }))
+        .await
+    else {
+        panic!("reload should answer the fresh catalogs");
+    };
+    let (skills, agents) = names(&catalogs);
+    assert!(skills.contains(&"extra"), "{skills:?}");
+    assert!(agents.contains(&"helper"), "{agents:?}");
+    assert_eq!(
+        catalogs
+            .permissions
+            .config
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["ls"]
+    );
+    // The live root loop takes the reloaded Mode and the published config for future work.
+    let applied = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if replica.session().live().mode() == "plan" {
+                return replica.session().clone();
+            }
+            match updates.recv().await {
+                Ok(Some(update)) => replica.apply(&update).expect("the update folds"),
+                other => panic!("the feed ended before the reload applied: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("the reloaded mode reaches the live root");
+    assert_eq!(applied.live().config().unwrap().saved.theme, "dracula");
+
+    std::fs::write(&config_path, "= not toml").unwrap();
+    let refused = client
+        .call(ClientCall::Reload(ReloadParams {
+            session_id: started.session_id,
+        }))
+        .await;
+    assert!(refused.is_err(), "bad config is refused");
+    assert_eq!(f.registry.config_state_for_test().saved.theme, "dracula");
+
+    drop(updates);
+    drop(attached);
     client.hang_up().await;
     f.settle().await;
 }

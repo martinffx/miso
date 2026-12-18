@@ -251,6 +251,26 @@ impl AgentStore {
         self.remote.take_notice()
     }
 
+    /// Re-reads the Client's `miso.toml` and asks the Daemon to reload. A local config error
+    /// leaves the running UI untouched and shows the error in the notice.
+    pub(crate) fn reload(&mut self) -> bool {
+        match crate::config::Config::load_with_state_from(crate::config::config_path()) {
+            Ok(loaded) => self.remote.reload(loaded),
+            Err(error) => {
+                self.remote
+                    .queue_notice(crate::ui::store::turn::TurnSummary::Error(format!(
+                        "could not reload config: {error}"
+                    )));
+                false
+            }
+        }
+    }
+
+    /// Takes a successful `/reload` result waiting for the UI to apply.
+    pub(crate) fn take_reloaded(&mut self) -> Option<remote::Reloaded> {
+        self.remote.take_reloaded()
+    }
+
     /// The files of the latest `search_files`, once the Daemon has answered.
     pub(crate) fn take_files(&mut self) -> Option<Vec<FileReference>> {
         self.remote.take_files()

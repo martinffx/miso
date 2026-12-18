@@ -55,6 +55,7 @@ mod prompt_rejection;
 mod publish_sync;
 mod published_state;
 mod question_panel;
+mod reload;
 mod remote_transport;
 mod runtime_lifecycle;
 mod scrollback;
