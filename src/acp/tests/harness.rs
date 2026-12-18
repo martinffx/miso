@@ -12,7 +12,8 @@ mod script;
 
 pub(crate) use daemon::{Conn, Daemon, Silent, Stored};
 pub(crate) use editor::{
-    Asked, Editor, Prompted, Seen, chunk_text, with_forms, with_subagents, with_toggles,
+    Asked, Editor, Form, Opening, Prompted, Seen, chunk_text, with_forms, with_subagents,
+    with_toggles,
 };
 pub(crate) use script::{Script, submitted, take_up};
 

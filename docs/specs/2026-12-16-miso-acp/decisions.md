@@ -186,3 +186,15 @@ Matching a user item to its prompt needs the turn and item a log line writes, an
 - **Answer:** After a reconnect, an open prompt with no item in the Snapshot fails with the drop reason, whether or not it was answered (no prompt waits forever). Left: (a) a Cancel in flight at the drop is the Q3 limit again: the prompt ends "ended early", or Stop must be pressed again; (b) an unanswered prompt can be matched by text to another Client's identical new item in the same gap; (c) if the old Daemon is still alive and commits an unanswered prompt after the Snapshot, the editor has already been told it failed. A second drop during the reconnect gets its own attempt (Q1) and is untested.
 - **Why:** each needs a coincidence inside a reconnect, none hangs, and fixing them adds state the review judged not worth it.
 - **Source:** review of the Q6 change
+
+## T18: build the trust form without the spike (decided by the user)
+
+- **Answer:** Spike question 4 is not run. T18 builds the Trust step's form (design.md › Trust step) to the ACP v1 spec, a form scoped to the unanswered `session/new`, `load` or `resume` request, used only when the editor advertises forms. The Fallback is not built: the client is trusted to show the form as suits its context. An editor that does not advertise forms continues untrusted, as the Trust step already says.
+- **Why:** request-scoped elicitation is in the v1 schema with no unstable gate ("tied to a specific JSON-RPC request outside of a session"), and the user's rule is to trust the client to do what is right for its context.
+- **Source:** user, after PR 2 batch 4
+
+## T18: "already live elsewhere" has no Protocol signal
+
+- **Answer:** A Trusted answer on `load` or `resume` always adds: "A session that is already open elsewhere, or in another folder, applies it when it next starts." Don't trust says nothing.
+- **Why:** `Opened` and `Snapshot` do not say whether a stored Session was already live in another Client, and adding that changes the Protocol, outside T18. The wording is conditional and shows once per folder.
+- **Source:** T18 implementer

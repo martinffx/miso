@@ -213,6 +213,10 @@ impl Drop for Daemon {
 /// unless it asks for the read itself (`config_read`).
 pub(crate) struct Conn {
     session: Session,
+    /// What the Daemon says of every Session it opens.
+    origin: SessionOrigin,
+    catalogs: Catalogs,
+    live: Vec<LiveChange>,
     /// What the Client asked to open.
     pub(crate) opened_with: OpenParams,
     lines: BufReader<UnixStream>,
@@ -248,6 +252,9 @@ impl Conn {
         stream.set_read_timeout(Some(WAIT)).unwrap();
         let mut conn = Self {
             session: Session::default(),
+            origin: state.origin.clone(),
+            catalogs: state.catalogs.clone(),
+            live: held(&state.live).clone(),
             opened_with: OpenParams {
                 start: OpenStart::New,
                 cwd: PathBuf::new(),
@@ -429,6 +436,31 @@ impl Conn {
             catalogs: Box::default(),
         };
         self.send(&ServerMessage::ok(id, ServerResult::Opened(opened)));
+    }
+
+    /// Reads the next two calls, which must be an `open` and the `attach` of what it opened, and
+    /// answers them with `session`: a Client that moves to another Session on its connection, as
+    /// the thread does once it has asked about Directory Trust. Returns what it asked to open.
+    pub(crate) fn serve_reopen(&mut self, session: Session) -> OpenParams {
+        let ClientMessage { id, call } = self.next_call();
+        let ClientCall::Open(open) = call else {
+            panic!("the Client opens a session");
+        };
+        let opened = Opened {
+            session_id: session.id(),
+            origin: self.origin.clone(),
+            catalogs: Box::new(self.catalogs.clone()),
+        };
+        self.send(&ServerMessage::ok(id, ServerResult::Opened(opened)));
+        self.session = session;
+        let snapshot = Snapshot {
+            seq: 0,
+            session: self.session.clone(),
+            live: self.live.clone(),
+            children: Vec::new(),
+        };
+        self.serve_attach(snapshot);
+        open
     }
 
     /// Hands every call the Client sends from now on to the returned receiver, from a thread of

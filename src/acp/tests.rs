@@ -20,4 +20,5 @@ mod sessions;
 mod stop;
 mod streaming;
 mod subagents;
+mod trust;
 mod unfinished;

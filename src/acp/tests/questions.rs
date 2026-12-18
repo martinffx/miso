@@ -558,21 +558,23 @@ async fn loading_a_session_with_a_waiting_question_asks_once() {
     let item = session.asked_questions()[0].0;
     let id = agent_client_protocol::v1::schema::SessionId::new(session.id().to_string());
     let daemon = Daemon::storing(vec![Stored {
-        session,
+        session: session.clone(),
         children: Vec::new(),
     }]);
     let mut editor = Editor::connect_with_forms(&Threads::new(daemon.target())).await;
-    editor
-        .load(&id, tempfile::tempdir().unwrap().path())
-        .await
-        .unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let loading = editor.start_load(&id, cwd.path());
+    // An editor that shows forms is asked about the folder on a new Session first. The folder is
+    // not undecided, so the stored Session follows on the same connection.
+    let mut conn = daemon.seated();
+    conn.serve_reopen(session);
+    loading.answer().await.unwrap();
     let (replayed, form) = editor.form().await;
     assert!(
         replayed
             .iter()
             .any(|u| matches!(u.update, SessionUpdate::ToolCall(_)))
     );
-    let mut conn = daemon.seated();
     form.accept(&[("q00", "0")]);
     let (_, action) = conn.next_request();
     let Action::QuestionResponse(response) = action else {
