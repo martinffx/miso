@@ -62,7 +62,6 @@ fn docs() -> ProjectServersSummary {
 #[derive(Default)]
 struct Setup {
     turns: bool,
-    untrusted: bool,
 }
 
 fn rig(summary: ProjectServersSummary, setup: Setup) -> Rig {
@@ -74,19 +73,11 @@ fn rig(summary: ProjectServersSummary, setup: Setup) -> Rig {
                 .push(running_tool_turn(uuid::Uuid::new_v4()));
         });
     }
-    let mut config = ConfigState::for_test_on(
+    let config = ConfigState::for_test_on(
         crate::config::Config::on_openai().model,
         BTreeMap::new(),
         Path::new("/cfg/miso.toml"),
     );
-    if setup.untrusted {
-        let mut saved = (*config.saved).clone();
-        saved.projects.insert(
-            TrustKey::new(Path::new(ROOT)).unwrap(),
-            DirectoryTrust::Untrusted,
-        );
-        config.saved = Arc::new(saved);
-    }
     fixture.live.change(|draft| {
         draft.live_mut().set_config(Arc::new(config));
         draft.live_mut().set_project_servers(Arc::new(summary));
@@ -299,13 +290,7 @@ fn escape_closes_without_saving() {
 
 #[test]
 fn a_session_with_turns_keeps_going_and_says_the_servers_start_next_session() {
-    let mut rig = rig(
-        docs(),
-        Setup {
-            turns: true,
-            ..Setup::default()
-        },
-    );
+    let mut rig = rig(docs(), Setup { turns: true });
 
     rig.tap(Key::Enter);
 
@@ -353,22 +338,6 @@ fn a_failed_save_shows_its_error_and_an_older_one_does_not() {
 }
 
 #[test]
-fn after_a_dont_trust_answer_the_first_key_closes_it_without_saving() {
-    let mut rig = rig(
-        docs(),
-        Setup {
-            untrusted: true,
-            ..Setup::default()
-        },
-    );
-
-    rig.tap(Key::Enter);
-
-    assert!(rig.sent().is_empty());
-    assert!(!rig.is_open());
-}
-
-#[test]
 fn many_servers_scroll_and_enter_waits_until_all_of_them_were_on_screen() {
     let servers = (0..30)
         .map(|n| server(&format!("s{n}"), command("run", &[]), &[], &[]))
@@ -395,13 +364,7 @@ fn many_servers_scroll_and_enter_waits_until_all_of_them_were_on_screen() {
 
 #[test]
 fn drawing_twice_gives_the_same_frame_and_a_reopened_prompt_starts_afresh() {
-    let mut rig = rig(
-        docs(),
-        Setup {
-            turns: true,
-            ..Setup::default()
-        },
-    );
+    let mut rig = rig(docs(), Setup { turns: true });
     assert_eq!(rig.draw(), rig.draw());
     rig.tap(Key::Enter);
     assert!(shows(&rig.draw(), "Saved."));

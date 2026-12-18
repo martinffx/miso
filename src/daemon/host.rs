@@ -27,9 +27,8 @@ use crate::agent::tools::sandbox::probe;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{
-    Config, ConfigState, DirectoryTrust, LoadedConfig, McpConfig, ModelNames,
-    ProjectServersSummary, ProviderId, SandboxMode, ToolLimits, TrustStanding, home_of,
-    load_project_servers,
+    Config, ConfigState, DirectoryTrust, LoadedConfig, McpConfig, ModelNames, ProviderId,
+    SandboxMode, ToolLimits, TrustStanding, home_of, mcp_json,
 };
 use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;
@@ -267,6 +266,23 @@ impl Host {
         let mut initial = live_session.draft();
         initial.replace_settings(settings.clone());
         let config_state = config.current();
+        let saved = &config_state.saved;
+        let workspace_root = context.origin.workspace_root();
+        let root_path = workspace_root
+            .canonicalize()
+            .unwrap_or_else(|_| workspace_root.to_path_buf());
+        let standing = TrustStanding::of(
+            &root_path,
+            home_of(&context.env).as_deref(),
+            &saved.projects,
+        );
+        let trust = standing.effective();
+        let project_servers =
+            mcp_json::load(&root_path, &standing, &saved.project_servers, &self.mcp);
+        // Set on the draft, not emitted: the Snapshot carries it and no update ever does.
+        if let Some(summary) = project_servers.summary {
+            initial.live_mut().set_project_servers(Arc::new(summary));
+        }
         if target.session == StartupSession::New {
             let (auto_approval, error) =
                 initial_auto_approval(&config_state.saved, &self.providers);
@@ -283,7 +299,6 @@ impl Host {
         live_session
             .commit(initial)
             .map_err(|error| map_live_session_error(error.into()))?;
-        let saved = &config_state.saved;
         let read_roots = ReadRoot::resolve_all(&saved.read_roots, &context.env);
         let (shell_permissions, rule_writer) = ShellPermissions::new(
             ShellRules::lenient(saved.shell_rules.clone()),
@@ -292,18 +307,6 @@ impl Host {
                 .with_read_roots(&read_roots),
         );
         let shell_permissions = shell_permissions.with_config_mcp(self.config_mcp_rules.clone());
-        let workspace_root = context.origin.workspace_root();
-        let root_path = workspace_root
-            .canonicalize()
-            .unwrap_or_else(|_| workspace_root.to_path_buf());
-        let standing = TrustStanding::of(
-            &root_path,
-            home_of(&context.env).as_deref(),
-            &saved.projects,
-        );
-        let trust = standing.effective();
-        let project_servers =
-            load_project_servers(&root_path, &standing, &saved.project_servers, &self.mcp);
         let shell_sandbox = Arc::new(probe::shell_sandbox(
             saved.sandbox_mode,
             context.origin.workspace_root(),
@@ -330,7 +333,6 @@ impl Host {
             config,
             models: self.models.clone(),
             mcp: project_servers.mcp,
-            project_servers_summary: project_servers.summary,
             close: None,
         })
     }
@@ -361,9 +363,6 @@ pub(crate) struct Root {
     models: ModelCatalog,
     /// The MCP servers to start before the loop does.
     mcp: McpConfig,
-    /// What the user is to be asked about the root's `.mcp.json`, when the question applies. The
-    /// registry hands it to the Clients that attach.
-    pub(crate) project_servers_summary: Option<ProjectServersSummary>,
     /// How the root's loop closes itself; the daemon's registry sets it; a root spawned
     /// outside the registry (host tests) has none.
     pub(crate) close: Option<RootClose>,
@@ -453,6 +452,8 @@ impl Root {
 }
 
 mod mcp;
+#[cfg(test)]
+mod mcp_repo_tests;
 #[cfg(test)]
 mod mcp_tests;
 #[cfg(test)]
