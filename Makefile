@@ -1,10 +1,14 @@
 .PHONY: help test lint fmt run build build-dev storybook
 
+# Blaze runs test, run and build-dev locally when it is installed and works. CI, release builds,
+# and targets Blaze has no equivalent for (lint, fmt) stay on Cargo.
+BLAZE := $(if $(CI),,$(shell command -v blaze >/dev/null 2>&1 && blaze --version >/dev/null 2>&1 && echo blaze))
+
 help: ## Show available commands
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z_-]+:.*## / { printf "  make %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
 test: ## Run tests
-	cargo test --locked --workspace
+	$(if $(BLAZE),$(BLAZE) test,cargo test --locked --workspace)
 
 lint: ## Check formatting, file sizes and run strict Clippy
 	cargo fmt --all --check
@@ -22,13 +26,13 @@ ifeq (run,$(firstword $(MAKECMDGOALS)))
 endif
 
 run: ## Start Miso (extra words or ARGS="..." are passed to miso)
-	cargo run --locked -- $(RUN_ARGS) $(ARGS)
+	$(if $(BLAZE),$(BLAZE) run -- $(RUN_ARGS) $(ARGS),cargo run --locked -- $(RUN_ARGS) $(ARGS))
 
 build: ## Build Miso for production
 	cargo build --release --locked
 
 build-dev: ## Build Miso for local development
-	cargo build --locked
+	$(if $(BLAZE),$(BLAZE) build,cargo build --locked)
 
 storybook: ## Run the Storybook mock
 	cd design/storybook && bun install && bun run storybook

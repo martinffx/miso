@@ -125,10 +125,10 @@ defaults are in [docs/usage.md](docs/usage.md#keybindings).
 ## Development
 
 ```sh
-make test       # run all tests
+make test       # run all tests (Blaze locally when installed, Cargo in CI)
 make lint       # check formatting and run strict Clippy
 make fmt        # fix formatting
-make run        # start Miso
+make run        # start Miso (Blaze locally when installed, Cargo in CI)
 make build      # release build
 make storybook  # run the UI Storybook mock (needs bun, plus Node 20.19+ or 22.12+ when node is on PATH)
 ```

@@ -102,7 +102,7 @@ bd close <id>         # Complete work
 
 ```bash
 make lint   # cargo fmt --check + clippy --all-targets -D warnings (what CI runs)
-make test   # cargo test --locked
+make test   # blaze test locally (cargo test --locked --workspace in CI)
 cargo test --locked --lib <module::path>  # focused tests while iterating
 make fmt    # fix formatting
 ```
