@@ -335,11 +335,6 @@ impl ProviderDefinition {
         &self.models_dev
     }
 
-    /// Models beyond the models.dev mapping.
-    pub fn models(&self) -> &[String] {
-        &self.models
-    }
-
     /// The extra request headers this profile sends: configured headers except any name Miso
     /// sets itself (the credential, `Accept`, `Content-Type`), which win over an extra header
     /// of the same name.
@@ -568,8 +563,16 @@ fn parse_entry(
         Endpoint::ChatCompletions { .. } => parse_chat_switches(table, &key)?,
     };
     let credential = field("credential")?;
-    if credential.trim().is_empty() {
-        return Err(format!("{key}.credential: must not be empty"));
+    // Never echo the value: a pasted token must not reach the log or the picker.
+    let mut chars = credential.chars();
+    let is_env_name = chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !is_env_name {
+        return Err(format!(
+            "{key}.credential: must name an environment variable"
+        ));
     }
     let models_dev =
         parse_string_list(table, &key, "models_dev")?.unwrap_or_else(|| vec![name.to_string()]);

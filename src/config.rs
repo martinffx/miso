@@ -564,10 +564,6 @@ fn removed_config_key_error(key: &str) -> ConfigError {
             "config key 'endpoint' has been removed; set the base URL with `[openai] url` or a `[providers.<name>]` entry instead"
                 .to_string(),
         ),
-        "cloudflare" => ConfigError::Validation(
-            "config key 'cloudflare' has been removed; configure Cloudflare as a Provider Profile with a `[providers.<name>]` entry instead"
-                .to_string(),
-        ),
         _ => ConfigError::Validation(format!("unsupported config key '{key}'")),
     }
 }
@@ -639,7 +635,10 @@ impl Config {
         // may be ParseError: then parse a `keybinds: Option<toml::Table>` RawConfig field in
         // TryFrom and delete parse_keybinds.
         let keymap = parse_keybinds(table.get("keybinds"))?;
-        let saved = SavedDefaults::from_file(&table, model_names);
+        let file_providers =
+            ProviderTable::parse(table.get("providers").and_then(toml::Value::as_table))
+                .unwrap_or_else(|_| ProviderTable::built_in());
+        let saved = SavedDefaults::from_file(&table, &file_providers, model_names);
         let mut config = Self::parse_table(path, &contents, &mut table, &mut get_env, model_names)?;
         config.keymap = keymap;
         config.apply_env_overrides_from(&mut get_env)?;
@@ -828,7 +827,7 @@ fn prompt_dir(config_path: &Path) -> PathBuf {
 }
 
 fn reject_removed_keys(table: &toml::Table) -> Result<(), ConfigError> {
-    for key in ["api_key", "endpoint", "cloudflare"] {
+    for key in ["api_key", "endpoint"] {
         if table.contains_key(key) {
             return Err(removed_config_key_error(key));
         }

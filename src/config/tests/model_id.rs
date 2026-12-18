@@ -132,23 +132,6 @@ fn removed_endpoint_config_returns_migration_guidance() {
 }
 
 #[test]
-fn removed_cloudflare_config_returns_migration_guidance() {
-    let mut tmpfile = tempfile::NamedTempFile::new().unwrap();
-    writeln!(
-        tmpfile,
-        "[cloudflare]\nurl = \"https://gateway.example.com/v1\""
-    )
-    .unwrap();
-
-    let err = Config::load_from(tmpfile.path(), &ModelNames::default()).unwrap_err();
-
-    assert_eq!(
-        err.to_string(),
-        "config key 'cloudflare' has been removed; configure Cloudflare as a Provider Profile with a `[providers.<name>]` entry instead"
-    );
-}
-
-#[test]
 fn empty_model_values_return_startup_errors() {
     // A blank model is no longer representable as a `ModelId`, so the rule is
     // enforced where the setting is parsed.

@@ -826,8 +826,10 @@ fn startup_settings(
 ) {
     let (_, stored) =
         crate::agent::live_session::LiveSession::validate_startup(&store, mode).unwrap();
-    let config =
-        crate::agent::live_session::overlay_session_model(config.clone(), stored.model.as_ref());
+    let config = crate::config::Config {
+        model: stored.model.clone().unwrap_or_else(|| config.model.clone()),
+        ..config.clone()
+    };
     let (runtime, session) = start_runtime(store, mode);
     let settings = CallSettings {
         model: config.model,

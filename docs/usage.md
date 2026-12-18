@@ -995,7 +995,7 @@ Any provider that speaks the OpenAI Responses or Chat Completions API can be add
 | --- | --- | --- |
 | `url` | Base address; Miso requests `{url}/responses` or `{url}/chat/completions`. Absolute `https`, no query, fragment, username or password; a trailing `/` is trimmed. | Required |
 | `endpoint` | `responses` or `chat_completions` | Required |
-| `credential` | Environment variable holding the token; must not be empty | Required |
+| `credential` | Name of the environment variable holding the token (letters, digits and `_`, not starting with a digit); a value that is not such a name is rejected, never logged | Required |
 | `credential_header` | Valid header name carrying the raw token instead of `Authorization: Bearer <token>`; `accept` and `content-type` are rejected because Miso sets those headers itself | Bearer |
 | `models_dev` | models.dev providers to map to, in order; the first with a model supplies its price and limits; names non-empty | The entry's own name |
 | `models` | Extra models beyond the mapping, listed after it; names non-empty | None |

@@ -74,19 +74,3 @@ fn startup_reports_the_model_id_a_session_was_saved_with() {
         None
     );
 }
-
-#[test]
-fn overlay_applies_the_stored_model_id_over_config() {
-    let stored: crate::config::ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
-
-    let overlaid = overlay_session_model(config_with_model("openai/gpt-5"), Some(&stored));
-
-    assert_eq!(overlaid.model, stored);
-}
-
-#[test]
-fn overlay_keeps_config_without_a_stored_model_id() {
-    let config = config_with_model("openai/gpt-5");
-
-    assert_eq!(overlay_session_model(config.clone(), None), config);
-}

@@ -143,7 +143,13 @@ fn config_file_save_round_trips_every_setting_through_load() {
     for (setting, _) in all_settings() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("miso.toml");
-        edit::save(&path, &setting, &ModelNames::default()).unwrap();
+        edit::save(
+            &path,
+            &setting,
+            &ProviderTable::built_in(),
+            &ModelNames::default(),
+        )
+        .unwrap();
         let saved = Config::load_with_state_from(&path, &ModelNames::default())
             .unwrap()
             .saved;
@@ -175,6 +181,7 @@ fn config_file_save_model_over_legacy_provider_round_trips() {
     edit::save(
         &path,
         &Setting::Model(target.clone()),
+        &ProviderTable::built_in(),
         &ModelNames::default(),
     )
     .unwrap();
@@ -201,6 +208,7 @@ fn config_file_save_round_trips_a_configured_model_id_with_comments() {
     edit::save(
         &path,
         &Setting::Model(target.clone()),
+        &ProviderTable::built_in(),
         &ModelNames::default(),
     )
     .unwrap();
@@ -233,7 +241,17 @@ fn config_file_save_with_model_names_resolves_a_configured_profiles_default() {
         vec!["zeta".to_string(), "alpha".to_string()],
     )]));
 
-    let saved = edit::save(&path, &Setting::Mode("plan".into()), &model_names).unwrap();
+    let raw: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+    let configured =
+        ProviderTable::parse(raw.get("providers").and_then(toml::Value::as_table)).unwrap();
+
+    let saved = edit::save(
+        &path,
+        &Setting::Mode("plan".into()),
+        &configured,
+        &model_names,
+    )
+    .unwrap();
 
     assert_eq!(saved.model.to_string(), "cf/alpha");
     let contents = std::fs::read_to_string(&path).unwrap();
@@ -252,7 +270,13 @@ fn config_file_save_returns_parse_error_and_leaves_file_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, "mode = = broken\n").unwrap();
-    let err = edit::save(&path, &Setting::Mode("plan".into()), &ModelNames::default()).unwrap_err();
+    let err = edit::save(
+        &path,
+        &Setting::Mode("plan".into()),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap_err();
     assert!(
         matches!(err, ConfigError::ParseError(ref p, _) if *p == path),
         "{err}"
@@ -268,7 +292,12 @@ fn config_file_save_fails_in_a_read_only_directory() {
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, "mode = \"code\"\n").unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-    let result = edit::save(&path, &Setting::Mode("plan".into()), &ModelNames::default());
+    let result = edit::save(
+        &path,
+        &Setting::Mode("plan".into()),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    );
     let writable = std::fs::write(dir.path().join("probe"), "").is_ok();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     if writable {
@@ -286,7 +315,13 @@ fn config_file_save_through_symlink_keeps_link_and_edits_target() {
     let link = dir.path().join("miso.toml");
     std::fs::write(&target, "# keep\nmode = \"code\"\n").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    edit::save(&link, &Setting::Mode("plan".into()), &ModelNames::default()).unwrap();
+    edit::save(
+        &link,
+        &Setting::Mode("plan".into()),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap();
     assert!(
         std::fs::symlink_metadata(&link)
             .unwrap()
@@ -310,7 +345,13 @@ fn config_file_save_through_symlink_keeps_link_and_edits_target() {
 fn edit_save_returns_the_saved_defaults_read_back() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
-    let saved = edit::save(&path, &Setting::Mode("plan".into()), &ModelNames::default()).unwrap();
+    let saved = edit::save(
+        &path,
+        &Setting::Mode("plan".into()),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap();
     assert_eq!(
         saved,
         Config::load_with_state_from(&path, &ModelNames::default())
@@ -331,7 +372,13 @@ fn edit_save_through_dangling_symlink_keeps_link_and_creates_target() {
     let dir = tempfile::tempdir().unwrap();
     let link = dir.path().join("miso.toml");
     std::os::unix::fs::symlink("real.toml", &link).unwrap();
-    edit::save(&link, &Setting::Mode("plan".into()), &ModelNames::default()).unwrap();
+    edit::save(
+        &link,
+        &Setting::Mode("plan".into()),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap();
     assert!(
         std::fs::symlink_metadata(&link)
             .unwrap()
@@ -348,7 +395,13 @@ fn edit_save_new_file_gets_umask_permissions_not_owner_only() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
-    edit::save(&path, &Setting::Mode("plan".into()), &ModelNames::default()).unwrap();
+    edit::save(
+        &path,
+        &Setting::Mode("plan".into()),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap();
     let plain = dir.path().join("plain");
     std::fs::write(&plain, "").unwrap();
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -363,7 +416,13 @@ fn edit_save_fails_on_a_read_only_file_and_leaves_it_unchanged() {
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, "mode = \"code\"\n").unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
-    let err = edit::save(&path, &Setting::Mode("plan".into()), &ModelNames::default()).unwrap_err();
+    let err = edit::save(
+        &path,
+        &Setting::Mode("plan".into()),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap_err();
     assert!(
         matches!(err, ConfigError::WriteError(_, ref e) if e.kind() == std::io::ErrorKind::PermissionDenied),
         "{err}"
@@ -470,7 +529,12 @@ fn edit_set_creates_missing_tables_for_nested_and_permission_keys() {
     );
     let out = edit::set("mode = \"code\"\n", &Setting::ShellRules(vec!["ls".into()])).unwrap();
     assert_eq!(
-        SavedDefaults::from_file(&out.parse().unwrap(), &ModelNames::default()).shell_rules,
+        SavedDefaults::from_file(
+            &out.parse().unwrap(),
+            &ProviderTable::built_in(),
+            &ModelNames::default()
+        )
+        .shell_rules,
         ["ls"]
     );
 }
@@ -515,14 +579,26 @@ fn config_file_save_decision_model_none_and_auto_approval_false_round_trip() {
     )
     .unwrap();
 
-    let saved = edit::save(&path, &Setting::DecisionModel(None), &ModelNames::default()).unwrap();
+    let saved = edit::save(
+        &path,
+        &Setting::DecisionModel(None),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap();
     assert_eq!(saved.decision_model, None);
     assert!(saved.auto_approval);
     let contents = std::fs::read_to_string(&path).unwrap();
     assert!(contents.contains("# keep"), "{contents}");
     assert!(!contents.contains("decision_model"), "{contents}");
 
-    let saved = edit::save(&path, &Setting::AutoApproval(false), &ModelNames::default()).unwrap();
+    let saved = edit::save(
+        &path,
+        &Setting::AutoApproval(false),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap();
     assert!(!saved.auto_approval);
     let loaded = Config::load_with_state_from(&path, &ModelNames::default())
         .unwrap()
@@ -542,6 +618,7 @@ fn config_file_save_rejects_an_unconfigured_decision_model_provider_and_leaves_t
     let err = edit::save(
         &path,
         &Setting::DecisionModel(Some(model("cf/llama-1"))),
+        &ProviderTable::built_in(),
         &ModelNames::default(),
     )
     .unwrap_err();
@@ -557,10 +634,66 @@ fn config_file_save_rejects_an_unconfigured_decision_model_provider_and_leaves_t
 fn config_file_save_auto_approval_true_without_decision_model_round_trips_saved_default() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
-    let saved = edit::save(&path, &Setting::AutoApproval(true), &ModelNames::default()).unwrap();
+    let saved = edit::save(
+        &path,
+        &Setting::AutoApproval(true),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap();
     assert!(saved.auto_approval);
     assert_eq!(saved.decision_model, None);
 
     let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
     assert!(loaded.saved.auto_approval);
+}
+
+fn cf_table() -> ProviderTable {
+    let raw: toml::Table = toml::from_str(
+        "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\n",
+    )
+    .unwrap();
+    ProviderTable::parse(Some(&raw)).unwrap()
+}
+
+#[test]
+fn config_file_save_decision_model_on_a_profile_in_the_passed_table_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "mode = \"code\"\n").unwrap();
+
+    edit::save(
+        &path,
+        &Setting::DecisionModel(Some(model("cf/llama-1"))),
+        &cf_table(),
+        &ModelNames::default(),
+    )
+    .unwrap();
+
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("decision_model = \"cf/llama-1\"")
+    );
+}
+
+#[test]
+fn config_file_save_defaults_a_file_model_whose_profile_the_passed_table_lacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(
+        &path,
+        "model = \"cf/llama-1\"\n\n[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\n",
+    )
+    .unwrap();
+
+    let saved = edit::save(
+        &path,
+        &Setting::Mode("plan".into()),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap();
+
+    assert_eq!(saved.model, Config::default().model);
 }

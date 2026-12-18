@@ -672,7 +672,7 @@ fn root_with_configured_decision_model(f: &Fixture, credential: &str) -> Root {
 #[test]
 fn a_configured_decision_model_with_an_unset_variable_starts_without_auto_approval() {
     let f = Fixture::new();
-    let variable = format!("MISO_TEST_UNSET_{}", uuid::Uuid::new_v4());
+    let variable = format!("MISO_TEST_UNSET_{}", uuid::Uuid::new_v4().simple());
 
     let root = root_with_configured_decision_model(&f, &variable);
 

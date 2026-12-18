@@ -117,13 +117,6 @@ fn delegated(session: Session, parent: Uuid) -> Session {
     )
 }
 
-fn config_with_model(model: &str) -> crate::config::Config {
-    crate::config::Config {
-        model: model.parse().unwrap(),
-        ..crate::config::Config::default()
-    }
-}
-
 fn add_finished_user_turn(draft: &mut SessionDraft, text: &str) {
     let id = draft
         .apply_decider(|s| s.create_pending_user_turn(UserMessage::new(text)))

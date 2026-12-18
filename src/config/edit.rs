@@ -15,6 +15,7 @@ use toml_edit::{Decor, DocumentMut, Item, Table, value};
 pub fn save(
     path: &Path,
     setting: &Setting,
+    providers: &ProviderTable,
     model_names: &ModelNames,
 ) -> Result<SavedDefaults, ConfigError> {
     let read_err = |e| ConfigError::ReadError(path.to_path_buf(), e);
@@ -43,13 +44,9 @@ pub fn save(
         .parse::<toml::Table>()
         .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e.into()))?;
     if let Setting::DecisionModel(Some(model)) = setting {
-        let providers = match table.get("providers").and_then(toml::Value::as_table) {
-            Some(raw) => ProviderTable::parse(Some(raw)).map_err(ConfigError::Validation)?,
-            None => ProviderTable::built_in(),
-        };
-        known_model_provider(model, &providers).map_err(ConfigError::Validation)?;
+        known_model_provider(model, providers).map_err(ConfigError::Validation)?;
     }
-    let saved = SavedDefaults::from_file(&table, model_names);
+    let saved = SavedDefaults::from_file(&table, providers, model_names);
     let dir = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

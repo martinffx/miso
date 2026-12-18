@@ -15,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{MisoUi, hard_exit, selection_metadata, shutdown_on_signals};
-use crate::agent::live_session::{StartupSessionMode, overlay_session_model, stored_model};
+use crate::agent::live_session::{StartupSessionMode, stored_model};
 use crate::agent::protocol::AgentError;
 use crate::agent::types::LiveChange;
 use crate::client::hello::{Standing, Target};
@@ -110,13 +110,11 @@ impl ClientApp {
             model,
             sandbox,
         } = *opened.catalogs;
-        let config = overlay_session_model(
-            Config {
-                model,
-                ..config.clone()
-            },
-            stored_model(&snapshot.session),
-        );
+        // The Daemon already resolved the stored model against its own Provider Table.
+        let config = Config {
+            model: stored_model(&snapshot.session).cloned().unwrap_or(model),
+            ..config.clone()
+        };
         let mut metadata = selection_metadata(
             &config,
             modes,
