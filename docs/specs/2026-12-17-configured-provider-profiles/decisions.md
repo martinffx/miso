@@ -34,7 +34,7 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
 
 ## T12: the decision record's planned number is taken on main
 
-- **Answer:** T12 creates `docs/adr/0020-providers-are-configuration.md`, not 0019. T12 also
+- **Answer:** T12 creates `docs/adr/0021-providers-are-configuration.md`, not 0019. T12 also
   edits `AGENTS.md` (the ADR list in the Documentation Map) and
   `.agent/skills/miso-development/references/layers-and-adrs.md` (the skill's ADR index), which
   are the two places every ADR is registered.

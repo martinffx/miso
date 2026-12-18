@@ -5,8 +5,44 @@ This context defines the language for the external model-service boundary and th
 ## Language
 
 **Provider Profile**:
-The named Provider selection, `openai`, `openrouter`, `claude-agent` or `cloudflare`. Startup config and `/provider` choose one; `openai_oauth` and `openai_api_key` are accepted only as alternative spellings of `openai`. `openai` uses an OAuth Credential when one is stored, otherwise `OPENAI_API_KEY`. `claude-agent` serves Claude's models through the user's own Claude Code and uses no Credential Miso holds. `cloudflare` takes its credential from `CLOUDFLARE_API_TOKEN` or a stored token, and its Backend URL from `[cloudflare] url`.
+A named Provider selection. Any name is a Provider Profile: `openai` and `openrouter` are built-in profiles whose definitions are written in code, `claude-agent` serves Claude's models through the user's own Claude Code and uses no Credential Miso holds, and every other profile is defined in config. `openai_oauth` and `openai_api_key` are accepted only as alternative spellings of `openai`. `openai` uses an OAuth Credential when one is stored, otherwise `OPENAI_API_KEY`.
 _Avoid_: Credential, backend.
+
+**Provider Name**:
+The name of a Provider Profile: non-empty and without `/`, stored in Sessions and written as the first segment of a Model ID. Any such name is valid.
+_Avoid_: Custom provider key, profile identifier.
+
+**Provider Definition**:
+The URL, Endpoint, credential, models.dev mapping, extra models and request overrides of a Provider Profile. A built-in profile's definition also names the behaviour config cannot express: OAuth login, billed-cost reporting and Decisions.
+_Avoid_: Provider kind, backend config.
+
+**Provider Table**:
+The Provider Profiles and Provider Definitions a Miso build knows: the built-in profiles and every configured profile, with any URL Override applied.
+_Avoid_: Provider registry, provider enum.
+
+**models.dev Mapping**:
+The ordered models.dev providers a Provider Definition maps to. A Provider Profile lists their models, and a model's price and context window come from the first mapped provider that has it.
+_Avoid_: Provider catalog, model list.
+
+**URL Override**:
+A base URL written in config for a built-in Provider Profile, replacing the URL its Provider Definition carries in code for model calls. Only `openrouter` and `openai` accept one, and a URL Override logs a warning at startup.
+_Avoid_: Custom endpoint, provider URL.
+
+**Request Override**:
+The extra headers and request-body fields a Provider Definition adds to every request of its Provider Profile.
+_Avoid_: Custom headers, provider options.
+
+**Endpoint Switch**:
+A setting on an Endpoint that changes what a request carries or how a response is read, and that can be set only on that Endpoint. On the Chat Completions Endpoint they are the Reasoning Field, the output-token-limit field (stored but not yet used) and Stream Usage.
+_Avoid_: Provider switch, flag.
+
+**Reasoning Field**:
+The response field that carries reasoning text on a Chat Completions Endpoint: `reasoning` or `reasoning_content`. Without a choice, text in either is read.
+_Avoid_: Thinking field, reasoning mode.
+
+**Stream Usage**:
+Whether a Chat Completions Endpoint is asked for token usage in the stream. It is an Endpoint Switch, on by default.
+_Avoid_: Usage reporting, stream option.
 
 **Model ID**:
 A Provider Profile plus a model, written `<profile>/<model>` such as `openrouter/moonshotai/kimi-k3`. Only the first segment names the Provider Profile; the rest is the model that profile is asked for. It is parsed once at the boundary and carried as one value, so a model never travels without its profile.
@@ -45,12 +81,8 @@ The `chat/completions` API family used for model interaction on a Provider Backe
 _Avoid_: Responses Endpoint, route, URL.
 
 **Chat ProviderClient**:
-The internal client that sends `Prompt Projection` to a Backend's `Chat Completions Endpoint` and normalizes the stream into `ProviderEvent`s. It carries no `Responses Reasoning Items`.
+The internal client that sends `Prompt Projection` to a Backend's `Chat Completions Endpoint` and normalizes the stream into `ProviderEvent`s. It reads reasoning from its Reasoning Field and sends no reasoning on later calls.
 _Avoid_: Provider, Agent, session.
-
-**Endpoint Table**:
-The per-model choice of `Endpoint` within one Provider Profile. Models not listed use the `Chat Completions Endpoint`.
-_Avoid_: Route table, model map.
 
 **ProviderEvent**:
 The normalized stream output emitted by the Provider boundary.
@@ -139,6 +171,10 @@ Domain expert: "A `Model ID`: the `openrouter` Provider Profile and its model `m
 Developer: "Is `openrouter` a backend or a provider?"
 
 Domain expert: "It is a `Provider Profile`. A `Backend` is the concrete service target selected by that profile."
+
+Developer: "What defines a provider other than `openai` and `openrouter`?"
+
+Domain expert: "Its `Provider Definition`: the URL, `Endpoint`, credential, models.dev mapping, extra models and request overrides of its `Provider Profile`."
 
 Developer: "What does the provider stream back to the agent?"
 

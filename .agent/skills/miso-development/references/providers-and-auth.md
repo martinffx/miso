@@ -1,45 +1,42 @@
 # Providers and auth
 
-Decisions: ADR-0010 (stateless calls), ADR-0008 (Agent reaches models only through `trait Provider`), ADR-0002 (private store permissions). Vocabulary: `src/provider/CONTEXT.md`, `src/auth/CONTEXT.md`.
+Decisions: ADR-0021 (providers are configuration), ADR-0010 (stateless calls), ADR-0008 (Agent reaches models only through `trait Provider`), ADR-0002 (private store permissions). Vocabulary: `src/provider/CONTEXT.md`, `src/auth/CONTEXT.md`.
 
 ## Provider layer
 
-- `trait Provider` (`src/provider/trait_def.rs`): `stream(&CallScope, &PromptProjection, &CallSettings)`, returning a `Send` stream of `ProviderEvent` that ends in `Done` or `Error` (`src/provider/types.rs`, with `ProviderError`). Mapping to wire types happens inside the impl and nowhere else. `end_session(session_id)` tells a provider to drop what it keeps for a Session; the default does nothing.
-- `OpenAiProvider` (`src/provider/openai.rs`, `for_api_key` and `for_oauth`) and `OpenRouterProvider` (`src/provider/openrouter.rs`) are thin; both call `ResponsesClient` (`src/provider/responses_client/`: `request.rs` builds, `events.rs` decodes). A backend differs only by its `ResponsesBackendPolicy`. SSE framing is `src/provider/sse.rs`; HTTP error mapping is `src/provider/http_errors.rs`.
-- `ResponsesClient::stream` is shared by OpenRouter and Cloudflare. `ChatClient` (`src/provider/chat_client/`: `request.rs` builds, `events.rs` decodes) speaks Chat Completions and drops reasoning.
-- `CloudflareProvider` (`src/provider/cloudflare.rs`) holds one gateway URL and an Endpoint Table (`RESPONSES_MODELS`): listed models go to `ResponsesClient`, the rest to `ChatClient`. Config is `[cloudflare] url` (`src/config/cloudflare.rs`).
+- `trait Provider` (`src/provider/trait_def.rs`): one method, `stream(&CallScope, &PromptProjection, &CallSettings)`, returning a `Send` stream of `ProviderEvent` that ends in `Done` or `Error` (`src/provider/types.rs`, with `ProviderError`). Mapping to wire types happens inside the impl and nowhere else. `end_session(session_id)` tells a provider to drop what it keeps for a Session; the default does nothing.
+- Built-in profiles have thin providers: `OpenAiProvider` (`src/provider/openai.rs`, `for_api_key` and `for_oauth`) and `OpenRouterProvider` (`src/provider/openrouter.rs`). A built-in is one `ProviderDefinition` in `ProviderTable::built_in` (`src/config/providers.rs`), because OAuth login, billed-cost reporting and Decisions cannot be expressed in config.
+- Any other profile is a `[providers.<name>]` entry in `miso.toml`. `ProviderTable::parse_with_overrides` reads the built-ins, the `[openrouter]`/`[openai]` URL Overrides and every configured entry once at config load; a bad name, URL, Endpoint, switch, header or body field fails load naming the key. `ProviderId` is the open Provider Name (non-empty, no `/`); `openai`, `openrouter`, `openai_oauth` and `openai_api_key` are reserved.
+- A `ProviderDefinition` (`src/config/providers.rs`) holds the base URL, `Endpoint` (either `Responses` or `ChatCompletions { reasoning_field, token_limit_field, stream_usage }`), `CredentialHeader` (`Bearer` or one named header), the credential environment variable, `models_dev`, extra `models`, extra headers and body (`headers`, `body`) and an optional built-in default model. `token_limit_field` is stored and unused: Miso sends no output-token limit. The three switches exist only inside `Endpoint::ChatCompletions`, so parser rejects them on a Responses entry.
+- `build_provider_from_definition` (`src/provider/factory.rs`) builds `ActiveProvider::Configured` from one definition: one HTTP client with the credential header and redirects disabled (a redirect becomes an API error), plus a `ResponsesClient` at `{url}/responses` or a `ChatClient` at `{url}/chat/completions`. `build_provider` handles the built-in and ConfiguredToken cases. `ActiveProvider` is OpenAi, OpenRouter or Configured.
+- `ProviderPool` (`src/provider/factory.rs`) is keyed by `ProviderId`, captures the startup `Config` (a config change takes effect after a restart), resolves credentials lazily, and logs one warning per URL Override at startup. `ProviderTable` also produces each profile's model names from its models.dev mapping, and the pickers use those names (`src/ui/realm/slash/catalog.rs`). `ModelNames` (`src/config/providers.rs`) is read from the models.dev cache once at startup (`read_model_names` in `src/model_catalog/fetch.rs`), so a first run lists only the active model until Miso restarts.
 - `ClaudeAgentProvider` (`src/provider/claude_agent.rs`) runs the user's own `claude` through `crates/claude-agent`, which owns the process and its protocol and knows nothing of Miso. `events.rs` maps messages to `ProviderEvent`s; `history.rs` decides what is new to the process. Prompts go over stdin, never argv, and no content is logged. Tests use the scripted `claude` in `src/provider/claude_agent/tests/bin/`. What real Claude Code does is recorded in `docs/specs/2026-12-16-claude-agent/spike.md`.
-- Stateless (ADR-0010): `build_request` sends the whole projection with `store: false`. Replayable continuity (reasoning items) is stored in the Session, not server-side. Do not add `previous_response_id`. The one exception is the Claude Process, a cache only ([ADR-0019](../../../../docs/adr/0019-claude-process-as-a-cache.md)).
-- `ActiveProvider` (enum: OpenAi, OpenRouter, ClaudeAgent, Cloudflare) and `ProviderPool` in `src/provider/factory.rs`: `build_provider` pairs a `ProviderKind` with a `ResolvedAuth`; the pool resolves credentials lazily per provider and caches them. The Agent switches provider only while idle (`ActiveChoice::set_model` in `src/agent/agent_loop/active_choice.rs`).
+- `ResponsesClient` and `ChatClient` share SSE framing (`src/provider/sse.rs`) and HTTP error mapping (`src/provider/http_errors.rs`). `ChatClient` sends `stream_options` with `include_usage` when `stream_usage` is on, decodes the first usage chunk into `ProviderEvent::Usage` (no billed cost), reads reasoning from `reasoning` and/or `reasoning_content` (or the one named `reasoning_field`) into reasoning summary events, and drops reasoning turns on replay. Extra headers are merged before Miso's own `Accept`, `Content-Type` and credential header, which win; `{session_id}` in an extra header value is replaced with the session id.
+- Stateless (ADR-0010): `build_request` sends the whole projection with `store: false`. Replayable continuity (reasoning items) is stored in the Session, not server-side. The one exception is the Claude Process, a cache only ([ADR-0019](../../../../docs/adr/0019-claude-process-as-a-cache.md)). Config rejects `previous_response_id` and `conversation` as `body` fields, and rejects keys Miso sets itself in Chat and Responses bodies.
 
 ## Models
 
-`ModelId` (`<provider>/<model>`, `src/config.rs`) is parsed once. The catalog is `models_for_provider` in `src/config.rs`; the slash picker reads it (`src/ui/realm/slash/catalog.rs`). Default: `DEFAULT_MODEL`. `/model` sends `Command::SetModel`.
+`ModelId` (`<provider>/<model>`, `src/config.rs`) is parsed once. A `model = "<vendor>/<model>"` whose provider is not configured fails config load naming the provider; only a model without `/` uses the default provider (`openai`), and a bare model containing `/` is accepted when the `provider` key names its provider. A built-in profile's default model is held in its definition (`openai/gpt-6.2-sol`, `openrouter/deepseek/deepseek-v4.1-flash-1017`). A configured profile named without a model gets its first model alphabetically (mapping, then extra models), or the config's default model when its list is empty. The catalog (`src/model_catalog.rs`) keeps every models.dev provider and prices a call from the profile's first mapping that has the model. `/model` sends `Command::SetModel` (or `SetSetting` to save it).
 
 ## Auth
 
-- Credential sources and resolution: `src/auth.rs` (`AuthStore`, `AuthRecord`, `ResolvedAuth`, `resolve_credentials_for_provider`, `credential_status`, `SecretValue` which redacts in `Debug`). OpenAI prefers a stored ChatGPT OAuth login and falls back to `OPENAI_API_KEY`; OpenRouter uses `OPENROUTER_API_KEY` or a stored key; Cloudflare uses `CLOUDFLARE_API_TOKEN` or a stored token.
+- Credential sources and resolution: `src/auth.rs` (`AuthStore`, `AuthRecord`, `ResolvedAuth`, `resolve_credentials_for_provider`, `credential_status`, `SecretValue` which redacts in `Debug`). OpenAI prefers a stored ChatGPT OAuth login and falls back to `OPENAI_API_KEY`; OpenRouter uses `OPENROUTER_API_KEY` or a stored key. Configured profiles use `ResolvedAuth::ConfiguredToken` from the environment variable named in `credential`; they do not use the AuthStore. An unset variable gives a `CredentialStatus::Missing` hint naming it; a call fails naming it.
 - OAuth flow, JWT checks and refresh: `src/auth/openai_oauth.rs` (`authorize_and_store`, `refresh_oauth_record_if_needed`).
-- The auth file is `auth_store_path()` (local data dir) written `0600` (`write_to`). CLI entry points: `miso auth openai|openrouter|cloudflare` in `src/cli.rs`.
+- The auth file is `auth_store_path()` (local data dir) written `0600` (`write_to`). CLI entry points: `miso auth openai|openrouter` and `miso auth logout <provider>` in `src/cli.rs`; logout refuses a configured profile.
 - `claude-agent` has no credential in Miso (`ResolvedAuth::ClaudeCode`). `CredentialStatus::readiness` is the one rule for whether a status may refuse a provider; for `claude-agent` it never does.
 - `credential_status` is pure over an injected store and env, so the Provider Picker never touches the network.
 
 ## Add a provider
 
-Model: `728a655` (OpenRouter on the shared Responses client) for the backend, `6f24603` (provider-qualified Model IDs, `ProviderPool`) for switching. Auth in `7f40181`.
-
-1. Add a `ProviderKind` variant and its `as_str`/`parse`/`ALL` arms in `src/config.rs`; add its catalog arm to `models_for_provider`.
-2. Implement `Provider` in `src/provider/<name>.rs`. If it speaks the Responses API, supply a `ResponsesBackendPolicy` instead of a new client; for a Chat Completions backend use `ChatClient`.
-3. Add an `ActiveProvider` variant, its `build_provider` arm and its `stream` arm in `factory.rs`.
-4. Add the credential path in `src/auth.rs` (`resolve_credentials_for_kind`, `ResolvedAuth`, the env var constant, a `miso auth` subcommand in `src/cli.rs`/`src/main.rs`).
-5. Tests: fake the HTTP edge as `src/provider/openai/tests.rs` and `responses_client/tests.rs` do; auth tests in `src/auth/tests.rs`.
-6. Add terms to `src/provider/CONTEXT.md` or `src/auth/CONTEXT.md`; update the README and `docs/usage.md` provider list.
+1. To reach a provider that speaks Responses or Chat Completions, add a `[providers.<name>]` entry in `miso.toml` (keys in `docs/usage.md#configured-providers`; named examples in `docs/providers.md`). No Rust change is needed.
+2. For a built-in profile, add one `ProviderDefinition` to `ProviderTable::built_in` in `src/config/providers.rs` (and its default model constant), and any behaviour config cannot express in `src/provider/factory.rs`, `src/auth.rs` or `src/cli.rs`/`src/main.rs` (OAuth, billed cost, Decisions, auth commands).
+3. For a new Endpoint family, add a `ProviderClient` variant and its client in `src/provider/`; configured profiles support only `Responses` and `ChatCompletions` today.
+4. Tests: fake the HTTP edge with wiremock as `src/provider/factory/tests.rs` and `src/provider/factory/url_override_tests.rs` do; config parsing in `src/config/providers.rs` tests; auth tests in `src/auth/tests.rs`.
+5. Add terms to `src/provider/CONTEXT.md` or `src/auth/CONTEXT.md`; update the README and `docs/usage.md` provider docs, and `docs/providers.md` for a named provider.
 
 ## Add a model
 
-Model: `f4e26e7` (Kimi K3.1 and others added to OpenRouter).
-
-1. Add the id to the provider's list in `models_for_provider` (`src/config.rs`). Order matters: the first entry leads the picker.
-2. Update `provider_profiles_resolve_expected_model_catalogs` in `src/config/tests.rs` if it pins the list.
-3. If it needs different request behaviour (for example reasoning support), change `src/provider/responses_client/request.rs` as `909d586` did for `gpt-6*`, and cover it in `responses_client/tests.rs`.
-4. Update example model strings in `README.md` and `docs/usage.md` only if the default changes.
+1. Built-in profiles list every model of their models.dev provider, read from the cache; there is no static list to edit. A configured profile lists its `models_dev` mapping, then its `models` list, each group alphabetically.
+2. Add the model to `models` in `miso.toml` if it is not in models.dev, or map the profile to the models.dev provider that has it.
+3. If it needs different request behaviour (for example reasoning support), change the request builder as `909d586` did for `gpt-6*` and cover it in the client's tests.
+4. Update example model strings in `README.md`, `docs/usage.md` and `docs/providers.md` only if the default changes.
