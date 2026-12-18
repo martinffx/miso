@@ -4,7 +4,6 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 
-#[path = "tests/cloudflare.rs"]
 mod configured;
 
 fn secret(value: &str) -> SecretValue {
