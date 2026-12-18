@@ -267,7 +267,7 @@ async fn concurrent_unauthorized_requests_refresh_each_generation_only_once() {
 async fn oauth_session_refresh_updates_credentials_before_requests() {
     let dir = tempfile::tempdir().unwrap();
     let path = saved_login(&dir);
-    let initial_client = build_client("old-access", Some("acct-1")).unwrap();
+    let initial_client = build_client("old-access", Some("acct-1"), false).unwrap();
     let mut session = OAuthSession {
         generation: 0,
         auth_path: path,
@@ -308,7 +308,7 @@ async fn oauth_session_refresh_updates_credentials_before_requests() {
 async fn oauth_session_refresh_if_needed_skips_when_token_is_fresh() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    let initial_client = build_client("fresh-access", Some("acct-1")).unwrap();
+    let initial_client = build_client("fresh-access", Some("acct-1"), false).unwrap();
     let mut session = OAuthSession {
         generation: 0,
         auth_path: path,

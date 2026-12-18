@@ -399,6 +399,18 @@ impl ProviderTable {
     pub(crate) fn with_definition(&mut self, provider: ProviderId, definition: ProviderDefinition) {
         self.definitions.insert(provider, definition);
     }
+
+    #[cfg(test)]
+    pub(crate) fn override_built_in_url(
+        &mut self,
+        provider: ProviderId,
+        base_url: impl Into<String>,
+    ) {
+        if let Some(definition) = self.definitions.get_mut(&provider) {
+            definition.base_url = base_url.into().trim_end_matches('/').to_string();
+            definition.url_override = true;
+        }
+    }
 }
 
 fn parse_entry(

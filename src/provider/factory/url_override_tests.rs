@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::projection::PromptTurn;
 use crate::agent::types::CallSettings;
 use crate::auth::{OAuthCredentials, ResolvedAuth, SecretValue};
-use crate::config::{Config, Endpoint, ModelId, ProviderId, ProviderTable};
+use crate::config::{Config, ModelId, ProviderId, ProviderTable};
 use crate::prompt::SystemContext;
 use crate::provider::types::StopReason;
 use futures::StreamExt;
@@ -31,14 +31,7 @@ fn projection() -> PromptProjection {
 fn config_with_built_in_url(profile: &str, base_url: &str) -> Config {
     let mut providers = ProviderTable::built_in();
     let id = provider_id(profile);
-    providers.with_definition(
-        id.clone(),
-        ProviderDefinition::built_in(
-            base_url,
-            Endpoint::Responses,
-            "openai/gpt-6.2-sol".parse().unwrap(),
-        ),
-    );
+    providers.override_built_in_url(id.clone(), base_url);
     Config {
         model: ModelId::from_legacy(id, "gpt-6.2-sol"),
         providers,
@@ -202,6 +195,37 @@ async fn override_clients_do_not_follow_redirects() {
             "{profile} followed the redirect"
         );
     }
+}
+
+#[tokio::test]
+async fn built_in_openai_without_override_follows_redirects() {
+    let origin = MockServer::start().await;
+    let target = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(RESPONSES_OK))
+        .expect(1)
+        .mount(&target)
+        .await;
+    let target_uri = target.uri();
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", target_uri.as_str()))
+        .expect(1)
+        .mount(&origin)
+        .await;
+    let provider = ActiveProvider::OpenAi(
+        OpenAiProvider::for_api_key_at(SecretValue::from("sk-test"), origin.uri()).unwrap(),
+    );
+    let model: ModelId = "openai/gpt-6.2-sol".parse().unwrap();
+
+    let events = collect_stream(&provider, model).await;
+
+    assert_eq!(
+        events.last(),
+        Some(&ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn
+        })
+    );
+    assert_eq!(target.received_requests().await.unwrap().len(), 1);
 }
 
 #[derive(Clone)]

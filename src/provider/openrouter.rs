@@ -36,14 +36,23 @@ pub struct OpenRouterProvider {
 
 impl OpenRouterProvider {
     pub fn new(api_key: SecretValue) -> Result<Self, ProviderError> {
-        Self::new_with_responses_url(api_key, OPENROUTER_RESPONSES_URL)
+        Self::build(api_key, OPENROUTER_RESPONSES_URL.to_string(), false)
     }
 
-    /// A provider whose model calls post to `responses_url`; Decisions and the model lookup keep
-    /// OpenRouter's own address.
-    pub fn new_with_responses_url(
+    /// A provider for a `[openrouter] url` override: model calls post to `responses_url` and the
+    /// HTTP client does not follow redirects. Decisions and the model lookup keep OpenRouter's
+    /// own address.
+    pub fn with_url_override(
         api_key: SecretValue,
         responses_url: impl Into<String>,
+    ) -> Result<Self, ProviderError> {
+        Self::build(api_key, responses_url.into(), true)
+    }
+
+    fn build(
+        api_key: SecretValue,
+        responses_url: String,
+        no_redirects: bool,
     ) -> Result<Self, ProviderError> {
         if api_key.expose_secret().trim().is_empty() {
             return Err(ProviderError::Credential(
@@ -52,8 +61,8 @@ impl OpenRouterProvider {
         }
 
         Ok(Self {
-            client: build_client(api_key.expose_secret())?,
-            responses_client: responses_client_at(responses_url.into()),
+            client: build_client(api_key.expose_secret(), no_redirects)?,
+            responses_client: responses_client_at(responses_url),
             base_url: OPENROUTER_BASE_URL.to_string(),
             endpoints: Mutex::new(HashMap::new()),
         })
@@ -66,7 +75,7 @@ impl OpenRouterProvider {
     }
 }
 
-fn build_client(_api_key: &str) -> Result<ClientWithMiddleware, ProviderError> {
+fn build_client(_api_key: &str, no_redirects: bool) -> Result<ClientWithMiddleware, ProviderError> {
     let mut headers = HeaderMap::new();
     let mut auth = HeaderValue::from_str(&format!("Bearer {_api_key}")).map_err(|err| {
         ProviderError::Credential(format!("invalid OpenRouter bearer token header: {err}"))
@@ -74,15 +83,16 @@ fn build_client(_api_key: &str) -> Result<ClientWithMiddleware, ProviderError> {
     auth.set_sensitive(true);
     headers.insert(AUTHORIZATION, auth);
 
-    let http_client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .default_headers(headers)
-        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
-        .read_timeout(READ_TIMEOUT)
-        .build()
-        .map_err(|err| {
-            ProviderError::Internal(format!("failed to build OpenRouter HTTP client: {err}"))
-        })?;
+        .read_timeout(READ_TIMEOUT);
+    if no_redirects {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
+    let http_client = builder.build().map_err(|err| {
+        ProviderError::Internal(format!("failed to build OpenRouter HTTP client: {err}"))
+    })?;
 
     Ok(ClientBuilder::new(http_client)
         .with(TracingMiddleware::default())
@@ -180,14 +190,75 @@ mod tests {
         assert_eq!(responses_policy().responses_url, OPENROUTER_RESPONSES_URL);
     }
 
-    #[test]
-    fn an_overridden_responses_url_keeps_openrouter_decisions_and_lookup_address() {
-        let provider = OpenRouterProvider::new_with_responses_url(
+    #[tokio::test]
+    async fn an_overridden_responses_url_keeps_openrouter_decisions_and_lookup_address() {
+        use crate::provider::types::{Answer, ChoiceQuestion};
+        use std::collections::BTreeMap;
+        use wiremock::matchers::{method, path as wire_path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let override_server = MockServer::start().await;
+        let openrouter = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(wire_path("/api/v1/model/typesafe/jev-1.14"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "architecture": {"output_modalities": ["decisions"]},
+                "endpoints": ["/api/alpha/decisions"],
+            })))
+            .expect(1)
+            .mount(&openrouter)
+            .await;
+        Mock::given(method("POST"))
+            .and(wire_path("/api/alpha/decisions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "answers": {"ruling": {
+                    "type": "choice",
+                    "choice": "approve",
+                    "probabilities": {"approve": 1.0}
+                }}
+            })))
+            .expect(1)
+            .mount(&openrouter)
+            .await;
+        let provider = OpenRouterProvider::with_url_override(
             SecretValue::from("sk-test"),
-            "https://proxy.example/api/v1/responses",
+            format!("{}/responses", override_server.uri()),
         )
-        .unwrap();
-        assert_eq!(provider.base_url, OPENROUTER_BASE_URL);
+        .unwrap()
+        .with_base_url(&openrouter.uri());
+
+        let endpoint = provider.model_endpoint("typesafe/jev-1.14").await;
+        let request = DecisionRequest {
+            state: "Command: ls".to_string(),
+            questions: BTreeMap::from([(
+                "ruling".to_string(),
+                ChoiceQuestion {
+                    instructions: "Decide.".to_string(),
+                    criteria: BTreeMap::from([
+                        ("approve".to_string(), "safe".to_string()),
+                        ("deny".to_string(), "unsafe".to_string()),
+                    ]),
+                },
+            )]),
+        };
+        let answers = provider
+            .decide("typesafe/jev-1.14", &request)
+            .await
+            .unwrap();
+
+        assert_eq!(endpoint, ModelEndpoint::Decisions);
+        assert!(matches!(
+            answers.get("ruling"),
+            Some(Answer::Choice { choice, .. }) if choice == "approve"
+        ));
+        assert!(
+            override_server
+                .received_requests()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(openrouter.received_requests().await.unwrap().len(), 2);
     }
 
     #[test]
