@@ -329,10 +329,11 @@ pub(super) fn agent_closed(
             .borrow_mut()
             .fail_question(id, AGENT_COMMAND_CHANNEL_CLOSED_ERROR);
     }
-    let draft = composer.borrow().draft().to_string();
-    if (draft.is_empty() || crate::command::registry::is_quit(&draft))
-        && waiting_prompt_kind(agent) != Some(WaitingKind::Question)
-    {
+    let nothing_to_send = composer
+        .borrow()
+        .unsent()
+        .all(crate::command::registry::is_quit);
+    if nothing_to_send && waiting_prompt_kind(agent) != Some(WaitingKind::Question) {
         ui.borrow_mut().dispatch(UiAction::Quit(true));
     } else if !matches!(
         selected_turn(agent, ui, session_turn).summary,

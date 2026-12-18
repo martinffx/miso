@@ -363,3 +363,12 @@ fn main_keeps_its_plain_composer_when_no_subagent_is_viewed() {
         .expect("a border");
     assert!(border.chars().all(|ch| ch == '─'), "no label: {border}");
 }
+
+#[test]
+fn a_lost_agent_keeps_miso_open_while_a_subagent_holds_a_draft() {
+    let (mut harness, _, _) = viewing("Reviewer");
+    type_in_view(&mut harness, "keep me");
+    harness.model.disconnect_agent();
+    assert!(!harness.model.quit());
+    assert!(harness.frame().contains("keep me"));
+}

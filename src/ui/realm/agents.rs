@@ -10,7 +10,7 @@ use crate::agent::types::SessionKind;
 use crate::ui::store::agent::{AgentState, ChildView, child, children_in_launch_order};
 use crate::ui::store::screen::listed;
 use crate::ui::theme::UiTheme;
-use crate::ui::views::agent_header::{OutcomeKind, status};
+use crate::ui::views::agent_header::status;
 use crate::ui::views::{InspectorProps, Verbosity};
 use uuid::Uuid;
 
@@ -116,13 +116,11 @@ pub(crate) fn inspector_props(
     verbosity: Verbosity,
 ) -> Option<InspectorProps> {
     let view = child(agent, inspected?);
-    let outcome = view.and_then(ChildView::outcome).map(OutcomeKind::from);
-    // The title pulses while the child runs; the view decides itself whether the transcript
-    // also needs the tick.
-    let animated = outcome.is_none();
+    let animated = view.and_then(ChildView::outcome).is_none();
+    // Only a running child passes the tick on; the view decides itself whether the transcript
+    // needs it.
     Some(InspectorProps {
         child: view.map(|view| view.session().clone()),
-        outcome,
         width,
         tick: if animated { tick } else { 0 },
         theme: theme.clone(),

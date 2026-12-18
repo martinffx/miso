@@ -109,21 +109,27 @@ impl Sending {
         child_id: Uuid,
         input: UserInput<'_>,
     ) {
-        let message = match input {
+        let (message, content) = match input {
             // A command is never parsed: no built-in, Skill or `@file`.
-            UserInput::Command(command) => Message {
-                id: request_id,
-                text: command.to_owned(),
-                from: Sender::UserShellCall,
-            },
-            UserInput::Text(text) => match resolve_submission(text, skills) {
-                Ok(ResolvedSubmission::UserInput(text)) => Message {
+            UserInput::Command(command) => (
+                Message {
                     id: request_id,
-                    text: text.content,
-                    from: Sender::User {
-                        skill: text.skill_request,
-                    },
+                    text: command.to_owned(),
+                    from: Sender::UserShellCall,
                 },
+                MessageContent::UserShellCall(command.to_owned()),
+            ),
+            UserInput::Text(text) => match resolve_submission(text, skills) {
+                Ok(ResolvedSubmission::UserInput(text)) => (
+                    Message {
+                        id: request_id,
+                        text: text.content.clone(),
+                        from: Sender::User {
+                            skill: text.skill_request,
+                        },
+                    },
+                    MessageContent::Text(text.content),
+                ),
                 // A built-in acts on the whole Session, not on a Subagent.
                 Ok(ResolvedSubmission::Builtin(_)) => {
                     return live.record_rejection(Rejection::ChildNotWaiting);
@@ -148,10 +154,6 @@ impl Sending {
         }
         // Put aside before anything is committed, so the record is written as it comes.
         let parked = live.suspend_request();
-        let content = match message.from {
-            Sender::UserShellCall => MessageContent::UserShellCall(message.text.clone()),
-            Sender::Main | Sender::User { .. } => MessageContent::Text(message.text.clone()),
-        };
         if !live.change(|draft| {
             draft.apply_certain_decider(|s| s.record_delegated_message(request_id, &child, content))
         }) {
@@ -235,11 +237,7 @@ fn settling(id: RequestId, parked: SuspendedRequest) -> Parked {
 
 /// The Subagent the Session lists under `id`, as the root last saw it.
 pub(super) fn listed_child(live: &LiveSession, id: Uuid) -> Option<Session> {
-    live.session()
-        .live()
-        .children()
-        .iter()
-        .find_map(|(child, session)| (*child == id).then(|| session.clone()))
+    live.session().live().child(id).cloned()
 }
 
 /// Records the stop the user sent a running Subagent under `id`, delivered: the Subagent answers

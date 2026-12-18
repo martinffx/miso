@@ -8,7 +8,7 @@ use super::tool_progress::tool_progress_output;
 use crate::agent::types::Session;
 use crate::identity::Same;
 use crate::ui::theme::UiTheme;
-use crate::ui::views::agent_header::{OutcomeKind, session_needs_tick_reprojection};
+use crate::ui::views::agent_header::session_needs_tick_reprojection;
 use crate::ui::views::projection::{
     RenderContext, RenderedSession, TurnRenderCache, Verbosity, render_session_cached,
 };
@@ -20,8 +20,6 @@ use std::sync::Arc;
 pub(crate) struct InspectorProps {
     /// The viewed child, or `None` when the root does not list it.
     pub child: Option<Session>,
-    /// How the child's run ended: the outcome the root delivered, else the child's own.
-    pub outcome: Option<OutcomeKind>,
     pub width: u16,
     /// Zero unless the child is still running; the transcript is keyed on the tick only when it
     /// has a running reasoning item.
@@ -38,7 +36,6 @@ impl Same for InspectorProps {
             _ => false,
         };
         same_child
-            && self.outcome == other.outcome
             && self.width == other.width
             && self.tick == other.tick
             && self.theme == other.theme
@@ -185,7 +182,6 @@ mod tests {
     fn props(child: Option<Session>) -> InspectorProps {
         InspectorProps {
             child,
-            outcome: None,
             width: 40,
             tick: 0,
             theme: UiTheme::default(),

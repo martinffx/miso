@@ -121,8 +121,9 @@ pub enum Command {
     },
     /// Swap in inputs re-read from disk for future turns and tool calls (`/reload`).
     Reload(Box<crate::agent::reload::RootReload>),
-    /// Plain text another loop delivers to this Subagent. It carries no Client reply: the
-    /// delivering side learns what became of it from the coordinator, not from this loop.
+    /// A message another loop delivers to this Subagent; `Message::from` says how its text is
+    /// read. It carries no Client reply: the delivering side learns what became of it from the
+    /// coordinator, not from this loop.
     Deliver(Message),
     /// Persist state and shut the agent down gracefully.
     Shutdown,

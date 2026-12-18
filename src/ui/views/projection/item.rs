@@ -85,7 +85,7 @@ pub(super) fn project_user_blocks(
 }
 
 /// A Delegated Message as the `subagent` call the user made: `>`-marked, with its text and, once
-/// it is not delivered, the reason in the body.
+/// it is not delivered, the reason first in the body, then the text.
 pub(super) fn project_delegated_message_blocks(message: &DelegatedMessageTurn) -> Vec<RenderBlock> {
     let (action, mut body) = match message.content() {
         MessageContent::Text(text) => (
@@ -103,7 +103,7 @@ pub(super) fn project_delegated_message_blocks(message: &DelegatedMessageTurn) -
         DelegatedMessageStatus::Sending => " · sending",
         DelegatedMessageStatus::Delivered => "",
         DelegatedMessageStatus::NotDelivered { reason } => {
-            body.push(RenderedContentBlock::Pre(pre_block(reason, false)));
+            body.insert(0, RenderedContentBlock::Pre(pre_block(reason, false)));
             " · not delivered"
         }
     };
