@@ -33,7 +33,7 @@ The extra headers and request-body fields a Provider Definition adds to every re
 _Avoid_: Custom headers, provider options.
 
 **Endpoint Switch**:
-A setting on an Endpoint that changes what a request carries or how a response is read, and that can be set only on that Endpoint. On the Chat Completions Endpoint they are the Reasoning Field, the output-token-limit field, which has no effect yet, and Stream Usage.
+A setting on an Endpoint that changes what a request carries or how a response is read, and that can be set only on that Endpoint. On the Chat Completions Endpoint they are the Reasoning Field and Stream Usage. The output-token-limit field is reserved, can be set only on the Chat Completions Endpoint, and has no effect yet.
 _Avoid_: Provider switch, flag.
 
 **Reasoning Field**:

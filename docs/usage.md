@@ -996,7 +996,7 @@ Any provider that speaks the OpenAI Responses or Chat Completions API can be add
 | `url` | Base address; Miso requests `{url}/responses` or `{url}/chat/completions`. Absolute `https`, no query, fragment, username or password; a trailing `/` is trimmed. | Required |
 | `endpoint` | `responses` or `chat_completions` | Required |
 | `credential` | Environment variable holding the token; must not be empty | Required |
-| `credential_header` | Valid header name carrying the raw token instead of `Authorization: Bearer <token>` | Bearer |
+| `credential_header` | Valid header name carrying the raw token instead of `Authorization: Bearer <token>`; `accept` and `content-type` are rejected because Miso sets those headers itself | Bearer |
 | `models_dev` | models.dev providers to map to, in order; the first with a model supplies its price and limits; names non-empty | The entry's own name |
 | `models` | Extra models beyond the mapping, listed after it; names non-empty | None |
 | `headers` | Extra request headers with string values; `{session_id}` becomes the Session's ID. Miso's `Accept`, `Content-Type` and credential header win over a same-named entry. | None |
@@ -1007,7 +1007,7 @@ Any provider that speaks the OpenAI Responses or Chat Completions API can be add
 
 A faulty name, `url`, `endpoint`, `credential`, header, model list, body field or switch fails config load with an error naming its key. The switches `reasoning_field`, `token_limit_field` and `stream_usage` are rejected on a `responses` entry. A profile reads its token from its environment variable: when unset, `/provider` shows the profile unavailable with a hint naming it, and a call started with it unset fails naming it. The token never appears in logs. Clients for configured profiles do not follow redirects.
 
-A profile named without a model (`provider = "cf"` or `MISO_PROVIDER=cf`) uses a built-in profile's own default model, or a configured profile's first model alphabetically from its mapping then extra models; with an empty list it uses the config's default model. The built-in defaults are `openai/gpt-6.2-sol` and `openrouter/deepseek/deepseek-v4.1-flash-1017`. A models.dev provider or model the cache lacks logs a warning; the model works without price or limits.
+A profile named without a model (`provider = "cf"` or `MISO_PROVIDER=cf`) uses a built-in profile's own default model, or a configured profile's first model alphabetically from its mapping then extra models; with an empty list it uses the config's default model. The built-in defaults are `openai/gpt-6.2-sol` and `openrouter/deepseek/deepseek-v4.1-flash-1017`. A models.dev provider or model the cache lacks logs a warning; the model works without price or limits. A new or edited `[providers.<name>]` entry or URL override takes effect only after Miso restarts: exit Miso and start it again.
 
 ### Built-in URL overrides
 
