@@ -178,8 +178,7 @@ pub(super) struct InspectorAreas {
 /// something to say, keeps its rows only while the transcript and the Composer keep theirs; the
 /// Status Bar and Mode Line give way in a short terminal, before the Composer's text row; the
 /// prompt takes the rows it wants, up to a cap, before the Agent Rows; and the Agent Rows get
-/// `rows_for` at most [`AGENT_ROWS_MAX`], never the transcript's minimum row, and always the same
-/// height once there are any, so the Composer sits where it does in the root's frame. The Composer
+/// `rows_for` at most [`AGENT_ROWS_MAX`], never the transcript's minimum row. The Composer
 /// wants `composer_lines` of text, or is `None` while a prompt or a Modal hides it. An open
 /// `picker` takes the Status Bar's place.
 pub(super) fn inspector_footer(
@@ -267,12 +266,11 @@ fn agents_cap(spare: u16) -> u16 {
     (AGENT_ROWS_MAX + 1).min(spare.saturating_sub(MIN_STREAM_HEIGHT))
 }
 
-/// The Agent Rows band within `cap`: nothing when there are no rows, else always all of `cap`
-/// (a blank row above the rows), so a Subagent starting or ending never moves the Composer.
+/// The Agent Rows band within `cap`: a blank row above the rows, or nothing when there are none.
 fn agents_band(cap: u16, rows_for: impl FnOnce(u16) -> u16) -> u16 {
     match rows_for(cap.saturating_sub(1)) {
         0 => 0,
-        _ => cap,
+        rows => rows + 1,
     }
 }
 

@@ -117,7 +117,7 @@ fn the_agent_rows_sit_below_the_mode_line() {
     let layout = measure(inputs(24), |cap| cap.min(3));
     let areas = layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
 
-    assert_eq!(areas.agents.height, AGENT_ROWS_MAX);
+    assert_eq!(areas.agents.height, 3);
     assert_eq!(areas.mode_line.y, areas.status.bottom());
     // One blank row separates the Mode Line from the rows.
     assert_eq!(areas.agents.y, areas.mode_line.bottom() + 1);
@@ -137,7 +137,7 @@ fn the_agent_rows_sit_below_the_mode_line_under_a_picker() {
     let areas = layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
 
     assert_eq!(areas.status.height, 3);
-    assert_eq!(areas.agents.height, AGENT_ROWS_MAX);
+    assert_eq!(areas.agents.height, 2);
     assert_eq!(areas.mode_line.y, areas.status.bottom());
     assert_eq!(areas.agents.y, areas.mode_line.bottom() + 1);
 }
@@ -164,11 +164,12 @@ fn the_agent_rows_give_way_before_the_status_bar_and_the_mode_line() {
 
     // Stream 1 + gap 1 + Composer 3 + Status Bar 1 + Mode Line 1 fill 7 rows; the rows take
     // only what is left above the stream's minimum, and need a row more for their blank row.
+    // The cap is the spare rows, not a share of the terminal.
     assert_eq!(rows(7), (0, 1, 1));
     assert_eq!(rows(8), (0, 1, 1));
     assert_eq!(rows(9), (2, 1, 1));
     assert_eq!(rows(12), (5, 1, 1));
-    assert_eq!(rows(14), (7, 1, 1));
+    assert_eq!(rows(14), (6, 1, 1));
 }
 
 #[test]
@@ -504,10 +505,10 @@ fn the_inspector_sizes_the_prompt_before_the_agent_rows() {
     let areas = inspector_areas(Rect::new(0, 0, 40, 24), footer);
 
     assert_eq!(areas.prompt.height, 14);
-    assert_eq!(areas.agents.height, AGENT_ROWS_MAX);
+    assert_eq!(areas.agents.height, 3);
     assert_eq!(areas.status.height, STATUS_HEIGHT);
     assert_eq!(areas.mode_line.height, MODE_LINE_HEIGHT);
-    assert_eq!(areas.transcript.height, MIN_STREAM_HEIGHT);
+    assert_eq!(areas.transcript.height, 4);
 }
 
 #[test]
@@ -668,26 +669,5 @@ fn an_inspector_picker_takes_the_status_bars_rows_and_a_modal_pays_for_its_title
         (footer.composer, footer.status),
         (0, 4),
         "a Modal hides the Composer"
-    );
-}
-
-#[test]
-fn the_agent_band_has_the_same_height_whatever_the_number_of_rows() {
-    let band = |wanted: u16| measure(inputs(40), |cap| cap.min(wanted)).agents_height;
-
-    assert_eq!(band(0), 0);
-    assert_eq!(band(2), AGENT_ROWS_MAX + 1);
-    assert_eq!(band(20), band(2));
-}
-
-#[test]
-fn the_inspector_agent_band_matches_the_roots_so_the_composer_keeps_its_row() {
-    let root = measure(inputs(40), |cap| cap.min(2));
-    let inspector = inspector_footer(40, false, Some(1), None, 0, |cap| cap.min(20));
-
-    assert_eq!(inspector.agents, root.agents_height);
-    assert_eq!(
-        inspector_footer(40, false, Some(1), None, 0, |cap| cap.min(2)).agents,
-        inspector.agents
     );
 }

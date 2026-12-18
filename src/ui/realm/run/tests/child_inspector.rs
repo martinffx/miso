@@ -187,13 +187,8 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     // With room, the viewed child's Agent Row stays under the prompt.
     harness.model.terminal.as_mut().unwrap().screen_height = Some(24);
     let roomy = harness.frame();
-    // The band keeps its fixed height, so the row is not the last one.
     assert!(
-        roomy
-            .lines()
-            .rev()
-            .take(7)
-            .any(|row| row.starts_with("● general")),
+        roomy.lines().last().unwrap().starts_with("● general"),
         "{roomy}"
     );
     harness.model.terminal.as_mut().unwrap().screen_height = Some(8);
