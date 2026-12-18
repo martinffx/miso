@@ -131,6 +131,16 @@ fn event(event: Value) -> Value {
 
 /// Says `text` and ends the turn.
 pub(crate) fn says(text: &str) -> Vec<Value> {
+    says_to(text, &[])
+}
+
+/// As `says`, the `result` naming the user messages it answers, as `@U<n>` stands for them: the
+/// n-th this start was given. Names none when `answered` is empty, as an older `claude` did.
+pub(crate) fn says_to(text: &str, answered: &[usize]) -> Vec<Value> {
+    let mut result = json!({"type": "result", "is_error": false});
+    if !answered.is_empty() {
+        result["user_message_uuids"] = answered.iter().map(|n| format!("@U{n}")).collect();
+    }
     vec![
         event(json!({"type": "message_start", "message": {"usage": {}}})),
         event(
@@ -140,7 +150,7 @@ pub(crate) fn says(text: &str) -> Vec<Value> {
             "delta": {"type": "text_delta", "text": text}})),
         event(json!({"type": "content_block_stop", "index": 0})),
         event(json!({"type": "message_stop"})),
-        json!({"type": "result", "is_error": false}),
+        result,
     ]
 }
 
@@ -201,5 +211,19 @@ pub(crate) fn calls_and_gives_up(id: &str, name: &str, arguments: Value) -> Vec<
     let mut lines = calls(&[(id, name, arguments)]);
     let cancel = json!({"type": "control_cancel_request", "request_id": format!("call-{id}")});
     lines.insert(lines.len() - 3, cancel);
+    lines
+}
+
+/// A message that calls the tool `id` and ends, but Claude Code does not run the tool (it cut the
+/// stream inside the call and went on, or the reply was refused): no `tools/call` is made. The turn
+/// carries on by itself with `text`, and its `result` names only the first user message.
+pub(crate) fn calls_and_carries_on(
+    id: &str,
+    name: &str,
+    arguments: Value,
+    text: &str,
+) -> Vec<Value> {
+    let mut lines = refused(id, &format!("mcp__miso__{name}"), arguments);
+    lines.extend(says_to(text, &[1]));
     lines
 }

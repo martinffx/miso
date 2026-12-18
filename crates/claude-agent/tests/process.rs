@@ -21,7 +21,7 @@ async fn next_result(process: &mut ClaudeProcess) -> Message {
 async fn handshake_succeeds_and_user_text_round_trips() {
     let fake = Fake::new("ok");
     let mut process = fake.start().await.expect("start");
-    process.send_user("hi").expect("send");
+    let uuid = process.send_user("hi").expect("send");
     assert!(matches!(
         next_result(&mut process).await,
         Message::Result(_)
@@ -30,7 +30,9 @@ async fn handshake_succeeds_and_user_text_round_trips() {
     assert_eq!(user["type"], "user");
     assert_eq!(user["client_composed"], true);
     assert_eq!(user["parent_tool_use_id"], Value::Null);
-    assert!(user["uuid"].as_str().is_some_and(|u| u.len() == 36));
+    // The uuid returned is the one the `result` will list.
+    assert_eq!(user["uuid"], uuid.as_str());
+    assert_eq!(uuid.len(), 36);
 }
 
 #[tokio::test(start_paused = true)]

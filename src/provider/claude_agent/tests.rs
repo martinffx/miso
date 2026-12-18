@@ -10,7 +10,10 @@ use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::openai::OpenAiProvider;
 use crate::provider::types::{ProviderError, StopReason};
 use crate::tool::{ToolDefinition, ToolEligibility, ToolScope};
-use fake_claude::{FakeClaude, Given, calls, calls_and_gives_up, says, then_dies};
+use fake_claude::{
+    FakeClaude, Given, calls, calls_and_carries_on, calls_and_gives_up, refused, says, says_to,
+    then_dies,
+};
 use futures::StreamExt;
 use serde_json::json;
 use std::time::Duration;
@@ -484,6 +487,88 @@ async fn a_failure_after_the_reply_began_is_an_error_and_is_not_retried() {
 
     chat.claude.reply(says("whole"));
     assert_eq!(chat.call().await, said("whole"));
+    assert_eq!(chat.start_count(), 2);
+}
+
+/// Claude Code did not run the tool and carried on by itself: the reply to the first text ends
+/// with its own `result`, and the text sent with the results gets a `result` of its own after it.
+#[tokio::test]
+async fn a_result_that_answers_only_an_older_text_does_not_end_the_call() {
+    let mut chat = Chat::new();
+    chat.claude.reply(calls_and_carries_on(
+        "toolu_1",
+        "read",
+        path(),
+        "carried on",
+    ));
+    chat.user("look");
+    assert_eq!(chat.call().await, called(&["toolu_1"]));
+
+    chat.read("toolu_1", "unused");
+    chat.user("and hurry");
+    chat.claude.reply(says_to("sure", &[2]));
+    let events = chat.call().await;
+    let reply = [ProviderEvent::TextDelta("carried on".into())];
+    assert_eq!(events, [&reply[..], &said("sure")].concat());
+
+    // The next reply is to the next message, not to this one.
+    chat.assistant("carried onsure");
+    chat.claude.reply(says_to("again", &[3]));
+    chat.user("more");
+    assert_eq!(chat.call().await, said("again"));
+    let [start] = chat.claude.starts().try_into().ok().unwrap();
+    assert_eq!(start.given, [text("look"), text("and hurry"), text("more")]);
+}
+
+/// The resumed turn goes on to a tool call that does run: the first call is not answered by Claude
+/// Code, the second is. Each call of the Session ends where it did, and the last reads to its result.
+#[tokio::test]
+async fn a_resumed_turn_that_goes_on_to_a_tool_is_answered_by_the_end() {
+    let mut chat = Chat::new();
+    let mut reply = refused("toolu_1", "mcp__miso__read", path());
+    reply.extend(calls(&[("toolu_2", "read", path())]));
+    chat.claude.reply(reply);
+    chat.user("look");
+    assert_eq!(chat.call().await, called(&["toolu_1"]));
+
+    chat.read("toolu_1", "unused");
+    chat.user("and hurry");
+    assert_eq!(chat.call().await, called(&["toolu_2"]));
+
+    chat.read("toolu_2", "two");
+    chat.claude.reply(says_to("seen", &[1, 2]));
+    assert_eq!(chat.call().await, said("seen"));
+
+    chat.assistant("seen");
+    chat.claude.reply(says_to("more", &[3]));
+    chat.user("again");
+    assert_eq!(chat.call().await, said("more"));
+    assert_eq!(chat.start_count(), 1);
+}
+
+#[tokio::test]
+async fn a_result_naming_no_texts_ends_the_call() {
+    let mut chat = Chat::new();
+    chat.exchange("hello", "hi").await;
+    chat.assistant("hi");
+    chat.user("more");
+    chat.claude.reply(says_to("sure", &[]));
+    assert_eq!(chat.call().await, said("sure"));
+}
+
+#[tokio::test]
+async fn a_replacement_process_waits_for_the_text_it_was_replayed() {
+    let mut chat = Chat::new();
+    chat.ask_to_read().await;
+    chat.claude.reply(then_dies(Vec::new()));
+    chat.read("toolu_1", "one");
+    // The first answer names a text the replacement was never given.
+    let mut reply = says_to("old", &[9]);
+    reply.extend(says_to("seen", &[1]));
+    chat.claude.reply(reply);
+    let events = chat.call().await;
+    let old = [ProviderEvent::TextDelta("old".into())];
+    assert_eq!(events, [&old[..], &said("seen")].concat());
     assert_eq!(chat.start_count(), 2);
 }
 

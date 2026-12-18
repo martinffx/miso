@@ -425,6 +425,53 @@ fn a_turn_without_any_message_still_ends_the_call() {
     assert_eq!(events, [done(StopReason::EndTurn)]);
 }
 
+fn result_for(uuids: &str, is_error: bool) -> Message {
+    let line = format!(
+        r#"{{"type":"result","subtype":"success","is_error":{is_error},"result":"x","user_message_uuids":{uuids}}}"#
+    );
+    lines(&[&line]).remove(0)
+}
+
+#[test]
+fn a_result_for_an_older_text_goes_back_to_waiting_and_the_next_one_ends_the_call() {
+    let mut mapper = EventMapper::answering(Some("U2".into()));
+    assert!(mapper.on_message(result_for(r#"["U1"]"#, false)).is_empty());
+    assert!(!mapper.is_finished());
+    // The reply to the text still comes through.
+    let events = parsed(&text_message("end_turn", "answer"))
+        .into_iter()
+        .flat_map(|message| mapper.on_message(message))
+        .collect::<Vec<_>>();
+    assert!(events.contains(&ProviderEvent::TextDelta("answer".into())));
+    let events = mapper.on_message(result_for(r#"["U2"]"#, false));
+    assert_eq!(events, [done(StopReason::EndTurn)]);
+    assert!(mapper.is_finished());
+}
+
+#[test]
+fn a_result_that_answers_the_text_or_lists_several_ends_the_call() {
+    for uuids in [r#"["U2"]"#, r#"["U1","U2"]"#] {
+        let mut mapper = EventMapper::answering(Some("U2".into()));
+        let events = mapper.on_message(result_for(uuids, false));
+        assert_eq!(events, [done(StopReason::EndTurn)], "{uuids}");
+    }
+}
+
+#[test]
+fn a_call_that_sent_no_text_ends_at_any_result() {
+    let mut mapper = EventMapper::answering(None);
+    let events = mapper.on_message(result_for(r#"["U1"]"#, false));
+    assert_eq!(events, [done(StopReason::EndTurn)]);
+}
+
+#[test]
+fn an_error_result_ends_the_call_whatever_it_names() {
+    let mut mapper = EventMapper::answering(Some("U2".into()));
+    let events = mapper.on_message(result_for(r#"["U1"]"#, true));
+    assert!(matches!(events.as_slice(), [ProviderEvent::Error(_)]));
+    assert!(mapper.is_finished());
+}
+
 #[test]
 fn a_process_failure_ends_the_call_with_an_error() {
     let mut mapper = EventMapper::default();
