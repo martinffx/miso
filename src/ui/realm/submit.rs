@@ -84,14 +84,16 @@ pub(crate) fn send_submission(
         write_turn(agent, ui, TurnSummary::Idle);
     }
     // A Shell Draft is a command, never a built-in or `/quit`: the text is the Agent's to run.
-    if matches!(
-        source,
-        SubmissionSource::Composer {
-            kind: DraftKind::Shell,
-            ..
-        }
-    ) {
-        let sent = agent.borrow_mut().submit_shell(text).is_some();
+    if let SubmissionSource::Composer {
+        kind: DraftKind::Shell,
+        agent: written_for,
+        ..
+    } = &source
+    {
+        let sent = agent
+            .borrow_mut()
+            .submit_shell(text, *written_for)
+            .is_some();
         if sent {
             ui.borrow_mut()
                 .dispatch(UiAction::Turn(TurnAction::Notice(None)));
@@ -110,8 +112,13 @@ pub(crate) fn send_submission(
         }
         ui.borrow_mut()
             .dispatch(UiAction::Turn(TurnAction::Notice(None)));
-        if let SubmissionSource::Composer { draft, kind } = &source {
-            composer.borrow_mut().settle(draft, *kind);
+        if let SubmissionSource::Composer {
+            draft,
+            kind,
+            agent: written_for,
+        } = &source
+        {
+            composer.borrow_mut().settle(*written_for, draft, *kind);
         }
         open_local(agent, ui, local);
         return true;
@@ -221,6 +228,7 @@ mod tests {
             SubmissionSource::Composer {
                 draft: text.into(),
                 kind: crate::ui::store::composer::DraftKind::Prompt,
+                agent: None,
             },
         )
     }
@@ -249,6 +257,7 @@ mod tests {
             SubmissionSource::Composer {
                 draft: command.into(),
                 kind: crate::ui::store::composer::DraftKind::Shell,
+                agent: None,
             },
         )
     }
@@ -549,3 +558,6 @@ mod tests {
         assert!(awaiting(stores.agent.borrow().state()).is_some());
     }
 }
+
+#[cfg(test)]
+mod subagent_tests;

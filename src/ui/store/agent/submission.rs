@@ -3,6 +3,7 @@
 
 use super::{AgentState, AgentStore};
 use crate::agent::protocol::Action;
+use crate::command::registry::{RecognizedSlash, recognize};
 use crate::config::{ModelId, ProviderKind, Setting, SettingKey};
 use crate::ui::store::composer::DraftKind;
 use uuid::Uuid;
@@ -20,11 +21,26 @@ pub(crate) struct AwaitingSubmission {
 #[derive(Debug, Clone)]
 pub(crate) enum SubmissionSource {
     /// Composer Enter. The exact text sent is cleared on acceptance, but only
-    /// while the Composer still holds it as a draft of the same kind.
-    Composer { draft: String, kind: DraftKind },
+    /// while the Composer still holds it as a draft of the same kind. It was written for
+    /// `agent`, `None` for main or a Subagent's Session id: the draft acceptance clears, and
+    /// where the text goes, whichever agent is viewed when the answer comes.
+    Composer {
+        draft: String,
+        kind: DraftKind,
+        agent: Option<Uuid>,
+    },
     /// A built-in chosen in the Command Picker. The Composer holds the draft
     /// the user had before opening the picker, which acceptance leaves alone.
     Picker,
+}
+
+/// Whether `text` is a built-in, which acts on the whole Session whichever agent was viewed
+/// when it was typed. Anything else is addressed to the agent it was written for.
+fn is_session_wide(text: &str) -> bool {
+    matches!(
+        recognize(text),
+        RecognizedSlash::Empty | RecognizedSlash::Command(_)
+    )
 }
 
 /// Selector: the submission awaiting the Agent's answer.
@@ -43,10 +59,16 @@ pub(crate) fn pending_model(state: &AgentState) -> Option<&ModelId> {
 }
 
 impl AgentStore {
-    /// Sends `text` to the Agent unchanged and records the submission as awaiting its answer.
-    /// None when the Agent is gone: nothing is awaited, and the link says so.
+    /// Sends `text` to the Agent unchanged and records the submission as awaiting its answer. It
+    /// goes to the Subagent it was written in, unless it is a built-in, which acts on the whole
+    /// Session and goes to main. None when the Agent is gone: nothing is awaited, and the link
+    /// says so.
     pub(crate) fn submit(&mut self, text: String, source: SubmissionSource) -> Option<Uuid> {
-        self.submit_action(source, |submission_id| Action::SubmitComposer {
+        let to = match &source {
+            SubmissionSource::Composer { agent, .. } if !is_session_wide(&text) => *agent,
+            _ => None,
+        };
+        self.submit_action(source, to, |submission_id| Action::SubmitComposer {
             submission_id,
             text,
         })
@@ -54,13 +76,15 @@ impl AgentStore {
 
     /// Sends the Shell Draft `command` to the Agent to run as a User Shell Call, unchanged and
     /// with no local built-in or quit handling, and records the submission as awaiting its
-    /// answer. None when the Agent is gone: nothing is awaited, and the link says so.
-    pub(crate) fn submit_shell(&mut self, command: String) -> Option<Uuid> {
+    /// answer. It goes to `agent`: `None` for main, else a Subagent's Session id. None when the
+    /// Agent is gone: nothing is awaited, and the link says so.
+    pub(crate) fn submit_shell(&mut self, command: String, agent: Option<Uuid>) -> Option<Uuid> {
         let source = SubmissionSource::Composer {
             draft: command.clone(),
             kind: DraftKind::Shell,
+            agent,
         };
-        self.submit_action(source, |submission_id| Action::SubmitShell {
+        self.submit_action(source, agent, |submission_id| Action::SubmitShell {
             submission_id,
             command,
         })
@@ -69,10 +93,14 @@ impl AgentStore {
     fn submit_action(
         &mut self,
         source: SubmissionSource,
+        to: Option<Uuid>,
         action: impl FnOnce(Uuid) -> Action,
     ) -> Option<Uuid> {
         let id = Uuid::new_v4();
-        self.dispatch(action(id));
+        match to {
+            Some(session) => self.dispatch_to(session, action(id)),
+            None => self.dispatch(action(id)),
+        };
         if super::agent_error(&self.state).is_some() {
             return None;
         }
@@ -190,7 +218,7 @@ mod tests {
     fn submit_shell_sends_the_command_and_waits_as_a_shell_draft() {
         let (mut store, mut rx, _fixture) = store();
 
-        let id = store.submit_shell("ls -la".into()).unwrap();
+        let id = store.submit_shell("ls -la".into(), None).unwrap();
 
         assert_eq!(
             rx.try_recv().unwrap(),
@@ -203,7 +231,7 @@ mod tests {
         assert_eq!(waiting.id, id);
         assert!(matches!(
             &waiting.source,
-            SubmissionSource::Composer { draft, kind: DraftKind::Shell } if draft == "ls -la"
+            SubmissionSource::Composer { draft, kind: DraftKind::Shell, .. } if draft == "ls -la"
         ));
     }
 
@@ -212,7 +240,7 @@ mod tests {
         let (mut store, _rx, fixture) = store();
         disconnect(&fixture.wire, &mut store);
 
-        assert!(store.submit_shell("ls".into()).is_none());
+        assert!(store.submit_shell("ls".into(), None).is_none());
         assert!(awaiting(store.state()).is_none());
     }
 

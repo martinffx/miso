@@ -2,11 +2,14 @@
 //! Skill's arguments and Composer History. Every writer of the draft goes through it, so the
 //! history rules and "clear only if unchanged" live here.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+
+use uuid::Uuid;
 
 use crate::command::registry::{SkillLookup, skill_named_by};
 use crate::skills::SkillCatalog;
-use crate::ui::views::text::sanitize_terminal_text;
+use crate::ui::views::text::one_line;
 use history::ComposerHistory;
 
 mod history;
@@ -45,14 +48,33 @@ pub(crate) enum DraftKind {
     Shell,
 }
 
-#[derive(Debug)]
-pub struct ComposerStore {
+/// One agent's unsent draft. Its kind belongs to its text: it decides how the text is read.
+#[derive(Debug, Clone, Default)]
+struct Draft {
     /// Replaced, never mutated, so a holder can tell by pointer that another writer changed it.
-    draft: Arc<str>,
-    /// Char offset of the cursor in the draft, never past its end.
+    text: Arc<str>,
+    /// Char offset of the cursor in the text, never past its end.
     cursor: usize,
     kind: DraftKind,
     argument_hint: String,
+}
+
+impl Draft {
+    /// Nothing written: an empty prompt draft. An empty Shell Draft is open, so it is not blank.
+    fn is_blank(&self) -> bool {
+        self.text.is_empty() && self.kind == DraftKind::Prompt
+    }
+}
+
+/// The Store of every agent's draft. The shown draft is the Viewed Agent's; the rest are parked
+/// until their agent is viewed. `None` names main and `Some(id)` the Subagent with that Session
+/// id, the same names the UI Store gives the view. Composer History belongs to main alone.
+#[derive(Debug)]
+pub struct ComposerStore {
+    viewed: Option<Uuid>,
+    shown: Draft,
+    /// The drafts of the other agents, none of them blank.
+    parked: HashMap<Option<Uuid>, Draft>,
     history: ComposerHistory,
     skills: Arc<SkillCatalog>,
 }
@@ -60,10 +82,9 @@ pub struct ComposerStore {
 impl ComposerStore {
     pub fn new(skills: Arc<SkillCatalog>) -> Self {
         Self {
-            draft: Arc::from(""),
-            cursor: 0,
-            kind: DraftKind::Prompt,
-            argument_hint: String::new(),
+            viewed: None,
+            shown: Draft::default(),
+            parked: HashMap::new(),
             history: ComposerHistory::new(),
             skills,
         }
@@ -76,38 +97,73 @@ impl ComposerStore {
 
     /// Selector: the draft.
     pub(crate) fn draft(&self) -> &Arc<str> {
-        &self.draft
+        &self.shown.text
     }
 
     /// Selector: the cursor's char offset in the draft.
     pub(crate) fn cursor(&self) -> usize {
-        self.cursor
+        self.shown.cursor
     }
 
     /// Selector: whether the draft is a prompt or a Shell Draft.
     pub(crate) fn draft_kind(&self) -> DraftKind {
-        self.kind
+        self.shown.kind
     }
 
     /// Selector: the hint for the arguments of the Skill the draft names; empty when none.
     pub(crate) fn argument_hint(&self) -> &str {
-        &self.argument_hint
+        &self.shown.argument_hint
+    }
+
+    /// Selector: whose draft is shown: `None` is main, `Some(id)` a Subagent.
+    pub(crate) fn viewed(&self) -> Option<Uuid> {
+        self.viewed
+    }
+
+    /// Shows the draft of `agent`, parking the one shown. A blank draft is not kept, so only
+    /// drafts with something written stay.
+    pub(crate) fn view(&mut self, agent: Option<Uuid>) {
+        if agent == self.viewed {
+            return;
+        }
+        let leaving = std::mem::take(&mut self.shown);
+        if !leaving.is_blank() {
+            self.parked.insert(self.viewed, leaving);
+        }
+        self.shown = self.parked.remove(&agent).unwrap_or_default();
+        self.viewed = agent;
+    }
+
+    /// Runs `write` on the draft of `agent`, then shows the draft that was shown.
+    fn acting_on<T>(&mut self, agent: Option<Uuid>, write: impl FnOnce(&mut Self) -> T) -> T {
+        let shown = self.viewed;
+        self.view(agent);
+        let result = write(self);
+        self.view(shown);
+        result
+    }
+
+    /// Brings Composer History in step with the shown draft. Only main's draft browses it.
+    fn reconcile_history(&mut self) {
+        if self.viewed.is_none() {
+            self.history.reconcile(self.shown.kind, &self.shown.text);
+        }
     }
 
     /// The user edited the draft: takes its text and cursor, brings the hint in step and leaves
     /// history browsing if the text is no longer the entry shown. A `!` first in an empty prompt
     /// draft, typed or pasted, opens a Shell Draft and is not part of its text.
     pub(crate) fn edit(&mut self, text: &str, cursor: usize) {
-        if self.kind == DraftKind::Prompt
-            && self.draft.is_empty()
+        if self.shown.kind == DraftKind::Prompt
+            && self.shown.text.is_empty()
             && let Some(command) = text.strip_prefix('!')
         {
-            self.kind = DraftKind::Shell;
+            self.shown.kind = DraftKind::Shell;
             // Even an empty command is published as a change, so the editor drops the `!`.
-            self.draft = Arc::from(command);
-            self.cursor = cursor.saturating_sub(1).min(command.chars().count());
-            self.argument_hint.clear();
-            self.history.reconcile(self.kind, &self.draft);
+            self.shown.text = Arc::from(command);
+            self.shown.cursor = cursor.saturating_sub(1).min(command.chars().count());
+            self.shown.argument_hint.clear();
+            self.reconcile_history();
             return;
         }
         self.apply(text, cursor);
@@ -115,10 +171,10 @@ impl ComposerStore {
 
     /// Closes a Shell Draft, keeping its text as a prompt draft. A prompt draft is left alone.
     pub(crate) fn close_shell(&mut self) {
-        if self.kind == DraftKind::Shell {
-            self.kind = DraftKind::Prompt;
-            self.argument_hint = self.hint_for(&self.draft);
-            self.history.reconcile(self.kind, &self.draft);
+        if self.shown.kind == DraftKind::Shell {
+            self.shown.kind = DraftKind::Prompt;
+            self.shown.argument_hint = self.hint_for(&self.shown.text);
+            self.reconcile_history();
         }
     }
 
@@ -126,61 +182,75 @@ impl ComposerStore {
     /// hidden and history is left alone until the next `edit`.
     pub(crate) fn preview(&mut self, text: &str, placement: CursorPlacement) {
         self.set(text, placement.offset(text));
-        self.argument_hint.clear();
+        self.shown.argument_hint.clear();
     }
 
     /// Empties the draft, closing a Shell Draft, and takes it out of history browsing. History
     /// itself is kept.
     pub(crate) fn clear(&mut self) {
-        self.kind = DraftKind::Prompt;
+        self.shown.kind = DraftKind::Prompt;
         self.set("", 0);
-        self.argument_hint.clear();
-        self.history.reconcile(self.kind, "");
+        self.shown.argument_hint.clear();
+        self.reconcile_history();
     }
 
-    /// The Agent accepted `submitted`, the draft of `kind` that was sent: records it in history
-    /// and clears the draft, back to a prompt, unless the user has changed it since. True when it
-    /// was cleared.
-    pub(crate) fn settle(&mut self, submitted: &str, kind: DraftKind) -> bool {
-        self.history.record(kind, submitted);
-        let unchanged = *self.draft == *submitted && self.kind == kind;
-        if unchanged {
-            self.clear();
+    /// The Agent accepted `submitted`, the draft of `kind` that was written for `agent`: records
+    /// it in history if it was main's and clears that agent's draft, back to a prompt, unless the
+    /// user has changed it since. That agent's, not the one shown now. True when it was cleared.
+    pub(crate) fn settle(&mut self, agent: Option<Uuid>, submitted: &str, kind: DraftKind) -> bool {
+        if agent.is_none() {
+            self.history.record(kind, submitted);
         }
-        unchanged
+        self.acting_on(agent, |store| {
+            let unchanged = *store.shown.text == *submitted && store.shown.kind == kind;
+            if unchanged {
+                store.clear();
+            }
+            unchanged
+        })
     }
 
-    /// Puts restored `text` ahead of the draft, cursor at the end, closing a Shell Draft first.
-    /// Nothing restored changes nothing.
+    /// Puts restored `text` ahead of main's draft, cursor at the end, closing a Shell Draft first.
+    /// Nothing restored changes nothing. Restored text is main's, whichever agent is viewed.
     pub(crate) fn restore(&mut self, text: &str) {
         if text.is_empty() {
             return;
         }
-        self.close_shell();
-        let merged = if self.draft.is_empty() {
-            text.to_string()
-        } else {
-            format!("{text}\n\n{}", self.draft)
-        };
-        self.show(&merged);
+        self.acting_on(None, |store| {
+            store.close_shell();
+            let merged = if store.shown.text.is_empty() {
+                text.to_string()
+            } else {
+                format!("{text}\n\n{}", store.shown.text)
+            };
+            store.show(&merged);
+        });
     }
 
-    /// Shows the next older history entry. False when there is none.
+    /// Shows the next older history entry. False when there is none, or a Subagent is viewed.
     pub(crate) fn older(&mut self) -> bool {
-        let entry = self.history.older((self.kind, self.draft.to_string()));
+        if self.viewed.is_some() {
+            return false;
+        }
+        let entry = self
+            .history
+            .older((self.shown.kind, self.shown.text.to_string()));
         self.show_entry(entry)
     }
 
     /// Shows the next newer history entry, or the draft put aside. False when not browsing.
     pub(crate) fn newer(&mut self) -> bool {
-        let entry = self.history.newer(self.kind, &self.draft);
+        if self.viewed.is_some() {
+            return false;
+        }
+        let entry = self.history.newer(self.shown.kind, &self.shown.text);
         self.show_entry(entry)
     }
 
     fn show_entry(&mut self, entry: Option<(DraftKind, String)>) -> bool {
         match entry {
             Some((kind, text)) => {
-                self.kind = kind;
+                self.shown.kind = kind;
                 self.show(&text);
                 true
             }
@@ -197,21 +267,21 @@ impl ComposerStore {
     /// Shell Draft has none) and leaves history browsing if it is no longer the entry shown.
     fn apply(&mut self, text: &str, cursor: usize) {
         self.set(text, cursor);
-        self.argument_hint = match self.kind {
+        self.shown.argument_hint = match self.shown.kind {
             DraftKind::Prompt => self.hint_for(text),
             DraftKind::Shell => String::new(),
         };
-        self.history.reconcile(self.kind, &self.draft);
+        self.reconcile_history();
     }
 
     /// Replaces the draft `Arc` when the text or the cursor differs, so a holder that compares
     /// by pointer sees any change; the same text and cursor keep the `Arc`.
     fn set(&mut self, text: &str, cursor: usize) {
         let cursor = cursor.min(text.chars().count());
-        if *self.draft != *text || self.cursor != cursor {
-            self.draft = Arc::from(text);
+        if *self.shown.text != *text || self.shown.cursor != cursor {
+            self.shown.text = Arc::from(text);
         }
-        self.cursor = cursor;
+        self.shown.cursor = cursor;
     }
 
     fn hint_for(&self, text: &str) -> String {
@@ -220,7 +290,7 @@ impl ComposerStore {
                 .skills
                 .get(name)
                 .and_then(|skill| skill.metadata().argument_hint.clone())
-                .map(|hint| sanitize_terminal_text(&hint).replace(['\n', '\r'], " "))
+                .map(|hint| one_line(&hint))
                 .unwrap_or_default(),
             _ => String::new(),
         }

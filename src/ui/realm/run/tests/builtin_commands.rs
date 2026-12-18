@@ -49,6 +49,7 @@ fn a_typed_bare_slash_opens_the_command_picker_at_once_and_sends_nothing() {
         SubmissionSource::Composer {
             draft: "/".into(),
             kind: crate::ui::store::composer::DraftKind::Prompt,
+            agent: None,
         },
     );
     tick_picker(&mut model);

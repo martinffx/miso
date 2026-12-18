@@ -25,7 +25,7 @@ fn typed(store: &mut ComposerStore, text: &str) {
 /// Submits `text` as the draft and settles it accepted, as an Agent acceptance does.
 fn accept(store: &mut ComposerStore, text: &str) {
     typed(store, text);
-    assert!(store.settle(text, DraftKind::Prompt));
+    assert!(store.settle(None, text, DraftKind::Prompt));
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn settle_clears_only_an_unchanged_draft_and_records_history() {
     let mut store = store();
     typed(&mut store, "hello");
     assert!(
-        store.settle("hello", DraftKind::Prompt),
+        store.settle(None, "hello", DraftKind::Prompt),
         "unchanged draft is cleared"
     );
     assert_eq!(&**store.draft(), "");
@@ -107,7 +107,7 @@ fn settle_clears_only_an_unchanged_draft_and_records_history() {
     typed(&mut store, "second");
     typed(&mut store, "second, then edited");
     assert!(
-        !store.settle("second", DraftKind::Prompt),
+        !store.settle(None, "second", DraftKind::Prompt),
         "an edited draft is kept"
     );
     assert_eq!(&**store.draft(), "second, then edited");
@@ -409,7 +409,7 @@ fn settling_a_shell_draft_returns_to_a_prompt_and_records_it_as_a_shell_entry() 
     let mut store = store();
     shell_draft(&mut store, "ls -la");
 
-    assert!(store.settle("ls -la", DraftKind::Shell));
+    assert!(store.settle(None, "ls -la", DraftKind::Shell));
 
     assert_eq!(store.draft_kind(), DraftKind::Prompt);
     assert_eq!(&**store.draft(), "");
@@ -429,7 +429,7 @@ fn a_shell_submission_settles_only_a_draft_that_is_still_that_shell_draft() {
     store.close_shell();
 
     assert!(
-        !store.settle("ls", DraftKind::Shell),
+        !store.settle(None, "ls", DraftKind::Shell),
         "the prompt `ls` is not the shell draft that was sent"
     );
     assert_eq!(&**store.draft(), "ls");
@@ -440,7 +440,7 @@ fn recalling_a_shell_entry_reopens_a_shell_draft_and_stays_browsing() {
     let mut store = store();
     accept(&mut store, "prompt one");
     shell_draft(&mut store, "ls");
-    assert!(store.settle("ls", DraftKind::Shell));
+    assert!(store.settle(None, "ls", DraftKind::Shell));
     accept(&mut store, "prompt two");
 
     assert!(store.older());
@@ -480,14 +480,14 @@ fn browsing_away_from_a_shell_draft_and_back_restores_it() {
 fn closing_or_editing_a_recalled_shell_entry_ends_browsing() {
     let mut closed = store();
     shell_draft(&mut closed, "ls");
-    assert!(closed.settle("ls", DraftKind::Shell));
+    assert!(closed.settle(None, "ls", DraftKind::Shell));
     assert!(closed.older());
     closed.close_shell();
     assert!(!closed.newer(), "`ls` is no longer the entry shown");
 
     let mut edited = store();
     shell_draft(&mut edited, "ls");
-    assert!(edited.settle("ls", DraftKind::Shell));
+    assert!(edited.settle(None, "ls", DraftKind::Shell));
     assert!(edited.older());
     edited.edit("ls -a", 5);
     assert!(!edited.newer());
@@ -533,7 +533,7 @@ fn a_prompt_that_starts_with_a_bang_is_recalled_as_a_prompt() {
     typed(&mut store, "abc");
     store.edit("!abc", 1);
     assert_eq!(store.draft_kind(), DraftKind::Prompt);
-    assert!(store.settle("!abc", DraftKind::Prompt));
+    assert!(store.settle(None, "!abc", DraftKind::Prompt));
 
     assert!(store.older());
 
@@ -555,4 +555,165 @@ fn browsing_away_from_a_prompt_that_starts_with_a_bang_and_back_restores_it() {
 
     assert_eq!(store.draft_kind(), DraftKind::Prompt);
     assert_eq!(&**store.draft(), "!hello");
+}
+
+fn subagent() -> Option<Uuid> {
+    Some(Uuid::new_v4())
+}
+
+#[test]
+fn switching_agents_keeps_each_draft_with_its_cursor_and_kind() {
+    let (mut store, _root) = store_with_skills();
+    let sub = subagent();
+    store.edit("fix the parser", 3);
+    let shell = subagent();
+
+    store.view(sub);
+    assert_eq!(&**store.draft(), "", "a Subagent starts with its own draft");
+    store.edit("/review src", 11);
+    assert_eq!(store.argument_hint(), "<path>");
+    store.view(shell);
+    shell_draft(&mut store, "ls -la");
+
+    store.view(None);
+    assert_eq!(&**store.draft(), "fix the parser");
+    assert_eq!(store.cursor(), 3);
+    assert_eq!(store.draft_kind(), DraftKind::Prompt);
+    assert_eq!(store.argument_hint(), "");
+    store.view(sub);
+    assert_eq!(&**store.draft(), "/review src");
+    assert_eq!(store.cursor(), 11);
+    assert_eq!(
+        store.argument_hint(),
+        "<path>",
+        "the hint is kept with its draft"
+    );
+    store.view(shell);
+    assert_eq!(&**store.draft(), "ls -la");
+    assert_eq!(store.draft_kind(), DraftKind::Shell);
+    assert_eq!(store.viewed(), shell);
+}
+
+#[test]
+fn a_draft_left_blank_is_not_kept_but_an_open_shell_draft_is() {
+    let mut store = store();
+    let (blank, open) = (subagent(), subagent());
+    store.view(blank);
+    store.edit("typed", 5);
+    store.clear();
+    store.view(open);
+    store.edit("!", 1);
+
+    store.view(None);
+
+    store.view(blank);
+    assert_eq!(
+        (&**store.draft(), store.draft_kind()),
+        ("", DraftKind::Prompt),
+        "nothing written, nothing kept"
+    );
+    store.view(open);
+    assert_eq!(
+        store.draft_kind(),
+        DraftKind::Shell,
+        "an open Shell Draft is a draft"
+    );
+}
+
+#[test]
+fn a_late_acceptance_clears_the_draft_it_was_written_for_and_no_other() {
+    let mut store = store();
+    let sub = subagent();
+    store.view(sub);
+    store.edit("steer", 5);
+    store.view(None);
+    store.edit("steer", 5);
+
+    assert!(store.settle(sub, "steer", DraftKind::Prompt));
+
+    assert_eq!(
+        &**store.draft(),
+        "steer",
+        "main's draft, the same text, stays"
+    );
+    store.view(sub);
+    assert_eq!(
+        &**store.draft(),
+        "",
+        "the Subagent's draft was the one cleared"
+    );
+}
+
+#[test]
+fn an_acceptance_settles_main_while_a_subagent_is_viewed() {
+    let mut store = store();
+    store.edit("hello", 5);
+    let sub = subagent();
+    store.view(sub);
+    store.edit("other", 5);
+
+    assert!(store.settle(None, "hello", DraftKind::Prompt));
+
+    assert_eq!(&**store.draft(), "other");
+    assert_eq!(store.viewed(), sub, "the view does not move");
+    store.view(None);
+    assert_eq!(&**store.draft(), "");
+    assert!(store.older(), "main's history took it");
+    assert_eq!(&**store.draft(), "hello");
+}
+
+#[test]
+fn a_changed_draft_is_not_cleared_by_a_late_acceptance() {
+    let mut store = store();
+    let sub = subagent();
+    store.view(sub);
+    store.edit("steer", 5);
+    store.view(None);
+
+    assert!(!store.settle(sub, "other", DraftKind::Prompt));
+
+    store.view(sub);
+    assert_eq!(&**store.draft(), "steer");
+}
+
+#[test]
+fn history_stays_with_main() {
+    let mut store = store();
+    accept(&mut store, "main one");
+    let sub = subagent();
+    store.view(sub);
+    store.edit("to the sub", 10);
+
+    assert!(!store.older(), "a Subagent recalls nothing");
+    assert!(!store.newer());
+    assert!(store.settle(sub, "to the sub", DraftKind::Prompt));
+
+    store.view(None);
+    assert!(store.older());
+    assert_eq!(&**store.draft(), "main one");
+    assert!(
+        !store.older(),
+        "what was sent to the Subagent is not in main's history"
+    );
+}
+
+#[test]
+fn restored_text_goes_to_mains_draft_whichever_agent_is_viewed() {
+    let mut store = store();
+    store.edit("later", 5);
+    let sub = subagent();
+    store.view(sub);
+    store.edit("keep", 4);
+
+    store.restore("restored");
+
+    assert_eq!(
+        &**store.draft(),
+        "keep",
+        "the Subagent's draft is untouched"
+    );
+    assert_eq!(store.viewed(), sub);
+    store.view(None);
+    assert_eq!(&**store.draft(), "restored\n\nlater");
+    assert_eq!(store.cursor(), 15);
 }

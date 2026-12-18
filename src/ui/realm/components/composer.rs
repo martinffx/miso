@@ -10,15 +10,13 @@ use crate::ui::realm::layout::Measure;
 use crate::ui::realm::slash::ModeCatalogEntry;
 use crate::ui::realm::submit::send_submission;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::agent::SubmissionSource;
-use crate::ui::store::agent::{awaiting, composer_free, mode};
+use crate::ui::store::agent::{SubmissionSource, awaiting, composer_free, mode};
 use crate::ui::store::composer::DraftKind;
 use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::{
-    ActiveTheme, PickerKey, PickerRequest, UiAction, keymap, modal_picker_open, pending,
-    picker_open, picker_opens,
+    ActiveTheme, Pending, PickerKey, PickerKind, PickerRequest, UiAction, keymap,
+    modal_picker_open, pending, picker_open, picker_opens,
 };
-use crate::ui::store::ui::{Pending, PickerKind};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult, Direction};
@@ -343,6 +341,7 @@ impl Composer {
         let source = SubmissionSource::Composer {
             draft: text.clone(),
             kind: self.store.borrow().draft_kind(),
+            agent: self.store.borrow().viewed(),
         };
         if send_submission(&self.agent, &self.ui, &self.turn, &self.store, text, source) {
             self.editor.reset_cursor();

@@ -442,8 +442,12 @@ fn finish_accepted(
     let Some(awaiting) = agent.borrow_mut().settle(id) else {
         return false;
     };
-    if let SubmissionSource::Composer { draft, kind } = &awaiting.source
-        && composer.borrow_mut().settle(draft, *kind)
+    if let SubmissionSource::Composer {
+        draft,
+        kind,
+        agent: written_for,
+    } = &awaiting.source
+        && composer.borrow_mut().settle(*written_for, draft, *kind)
     {
         *refocus = true;
     }

@@ -165,6 +165,7 @@ fn a_submission_sends_its_text_as_one_request_to_the_root() {
             SubmissionSource::Composer {
                 draft: "hi".into(),
                 kind: crate::ui::store::composer::DraftKind::Prompt,
+                agent: None,
             },
         )
         .unwrap();
@@ -353,6 +354,7 @@ fn submit_text(store: &mut AgentStore) -> bool {
             crate::ui::store::agent::SubmissionSource::Composer {
                 draft: "hi".into(),
                 kind: crate::ui::store::composer::DraftKind::Prompt,
+                agent: None,
             },
         )
         .is_some()
