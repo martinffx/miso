@@ -7,7 +7,7 @@
 //! published, whichever root saved it, and `publish` puts it on the Session.
 
 use super::send_error;
-use crate::agent::config_owner::ConfigFollow;
+use crate::agent::config_owner::{ConfigFollow, ConfigOwner};
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::AgentError;
 use crate::agent::types::LiveChange;
@@ -86,10 +86,9 @@ impl SaveQueue {
     fn spawn(&mut self, SaveRequest { setting, path }: SaveRequest) {
         let key = setting.key();
         let owner = self.config.as_ref().map(ConfigFollow::owner);
-        let model_names = self
-            .config
+        let model_names = owner
             .as_ref()
-            .map(ConfigFollow::model_names)
+            .map(ConfigOwner::model_names)
             .unwrap_or_default();
         self.running.spawn_blocking(move || {
             let write =

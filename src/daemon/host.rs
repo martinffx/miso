@@ -27,8 +27,7 @@ use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{
     Config, ConfigState, DirectoryTrust, LoadedConfig, ModelNames, SandboxMode, ToolLimits,
-    TrustStanding,
-    home_of,
+    TrustStanding, home_of,
 };
 use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;

@@ -270,7 +270,9 @@ impl Threads {
             }),
             Err(error) => Err(error),
         };
-        let mut owner = match settled.and_then(|settled| seat(cx, settled, &opening, support, self.models.clone())) {
+        let mut owner = match settled
+            .and_then(|settled| seat(cx, settled, &opening, support, self.models.clone()))
+        {
             Ok((thread, owner)) => {
                 let replaced = self.open().insert(owner.session(), thread);
                 if let Some(replaced) = replaced {

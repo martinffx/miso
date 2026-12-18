@@ -286,7 +286,6 @@ fn run() -> std::io::Result<()> {
         config,
         saved,
         env_locks,
-        model_names,
     } = *loaded;
     let config_state = miso::config::ConfigState::new(saved, env_locks, &config_path);
     let lock = match launch {
@@ -532,13 +531,16 @@ mod tests {
 
     #[test]
     fn the_daemon_catalog_handle_prices_a_configured_profiles_model() {
-        let config: Config = toml::from_str(
-            "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"openai\"]\n",
+        let raw: toml::Table = toml::from_str(
+            "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"openai\"]\n",
         )
         .unwrap();
+        let config = Config {
+            providers: miso::config::ProviderTable::parse(Some(&raw)).unwrap(),
+            ..Config::default()
+        };
         let handle = build_model_catalog(&config);
-        miso::model_catalog::fetch::publish_catalog(
-            &handle,
+        handle.publish(
             miso::model_catalog::Catalog::parse(
                 br#"{"openai":{"models":{"gpt-test":{"cost":{"input":2.0,"output":8.0},"limit":{"context":400000}}}}}"#,
             )

@@ -158,15 +158,11 @@ impl ModelCatalog {
 
     /// Replaces the published catalog; every clone of the handle sees it. Warns once for each
     /// models.dev provider a profile maps to that the catalog lacks.
-    pub(crate) fn publish(&self, catalog: Catalog) {
+    pub fn publish(&self, catalog: Catalog) {
         let catalog = Arc::new(catalog);
         self.warn_missing_providers(&catalog);
         let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
         *current = Some(catalog);
-        self.warned
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
     }
 
     fn warn_missing_providers(&self, catalog: &Catalog) {

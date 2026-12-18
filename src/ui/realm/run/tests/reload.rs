@@ -19,7 +19,6 @@ fn applying_a_reload_updates_the_ui_theme_and_metadata() {
             config,
             saved: (*state.saved).clone(),
             env_locks: Default::default(),
-            model_names: Default::default(),
         },
     });
 

@@ -49,19 +49,26 @@ pub fn read_model_names() -> ModelNames {
 }
 
 pub(crate) fn read_model_names_at(path: &Path) -> ModelNames {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return ModelNames::default(),
-        Err(error) => {
-            tracing::warn!(%error, path = %path.display(), "model catalog cache unreadable");
-            return ModelNames::default();
-        }
+    let Some(bytes) = read_cache_bytes(path) else {
+        return ModelNames::default();
     };
     match parse_model_names(&bytes) {
         Ok(names) => names,
         Err(error) => {
             tracing::warn!(%error, path = %path.display(), "model catalog cache is not valid");
             ModelNames::default()
+        }
+    }
+}
+
+/// Reads the cache file's bytes; a missing file is `None` silently, another read failure warns.
+fn read_cache_bytes(path: &Path) -> Option<Vec<u8>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "model catalog cache unreadable");
+            None
         }
     }
 }
@@ -81,11 +88,6 @@ fn parse_model_names(bytes: &[u8]) -> Result<ModelNames, serde_json::Error> {
             })
             .collect(),
     ))
-}
-
-/// Publishes `catalog` into `handle`, as the cache refresh does.
-pub fn publish_catalog(handle: &ModelCatalog, catalog: Catalog) {
-    handle.publish(catalog);
 }
 
 /// Publishes the cached catalog if it parses; when the cache is missing, unparseable or older
@@ -112,14 +114,7 @@ pub(crate) async fn refresh<F, Fut>(
 }
 
 fn read_cache(path: &Path) -> Option<(Catalog, SystemTime)> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-        Err(error) => {
-            tracing::warn!(%error, path = %path.display(), "model catalog cache unreadable");
-            return None;
-        }
-    };
+    let bytes = read_cache_bytes(path)?;
     let modified = std::fs::metadata(path)
         .and_then(|meta| meta.modified())
         .ok()?;

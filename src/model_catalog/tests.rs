@@ -195,6 +195,36 @@ fn lookup_warns_once_for_a_model_missing_from_the_mapping() {
 }
 
 #[test]
+fn lookup_while_no_catalog_is_published_does_not_warn() {
+    let config = configured("cf", "models_dev = [\"openai\"]\n");
+    let (lookup, logs) = logged(|| {
+        let config: Config = toml::from_str(&config).unwrap();
+        let catalog = ModelCatalog::with_providers(config.providers);
+        catalog.lookup(&id("cf/claude-test"))
+    });
+    assert_eq!(lookup, None);
+    assert!(warn_lines(&logs).is_empty(), "{logs}");
+}
+
+#[test]
+fn a_model_still_missing_after_a_refresh_warns_only_once() {
+    let config = configured("cf", "models_dev = [\"openai\"]\n");
+    let (lookups, logs) = logged(|| {
+        let config: Config = toml::from_str(&config).unwrap();
+        let catalog = ModelCatalog::with_providers(config.providers);
+        catalog.publish(Catalog::parse(FIXTURE).unwrap());
+        let first = catalog.lookup(&id("cf/claude-test"));
+        catalog.publish(Catalog::parse(FIXTURE).unwrap());
+        let second = catalog.lookup(&id("cf/claude-test"));
+        (first, second)
+    });
+    assert_eq!(lookups, (None, None));
+    let warnings = warn_lines(&logs);
+    assert_eq!(warnings.len(), 1, "{logs}");
+    assert!(warnings[0].contains("cf/claude-test"), "{logs}");
+}
+
+#[test]
 fn parse_converts_usd_per_million_to_micro_usd() {
     assert_eq!(
         lookup("openai/gpt-full"),
