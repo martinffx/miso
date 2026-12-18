@@ -16,7 +16,7 @@ use agent_client_protocol::v1::schema::{
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigOption, SessionConfigOptionValue,
     SessionConfigOptionsCapabilities, SessionId, SessionInfo, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, StopReason,
+    SetSessionConfigOptionRequest, StopReason, SubagentCapabilities,
 };
 use agent_client_protocol::{Agent, Channel, Client, Error};
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
@@ -518,4 +518,9 @@ pub(crate) fn with_toggles() -> ClientCapabilities {
     let options =
         SessionConfigOptionsCapabilities::new().boolean(BooleanConfigOptionCapabilities::new());
     ClientCapabilities::new().session(ClientSessionCapabilities::new().config_options(options))
+}
+
+/// Capabilities that include child threads.
+pub(crate) fn with_subagents() -> ClientCapabilities {
+    ClientCapabilities::new().subagents(SubagentCapabilities::new())
 }

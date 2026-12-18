@@ -19,27 +19,29 @@ impl Owner {
     /// Called after the updates, which share the editor's queue, so it has seen a call before it
     /// is asked.
     pub(super) fn sync_requests(&mut self) {
-        let root = self.replicas.root();
-        self.requests.withdraw_settled(root);
+        let waiting = self.replicas.waiting();
+        self.requests.withdraw_settled(&waiting);
         let Some(feed) = self.feed.upgrade() else {
             return;
         };
+        let root = self.replicas.root().id();
         let approvals: Vec<_> = self
             .requests
-            .unasked(root)
+            .unasked(&waiting)
             .into_iter()
-            .map(|(tool, approval)| {
-                let request = convert::approval_request(&self.id, tool, approval);
+            .map(|(session, tool, approval)| {
+                let on = self.children.asked_on(&self.id, root, session);
+                let request = convert::approval_request(&on, tool, approval);
                 let kind = Kind::Approval(Box::new(approval.clone()));
-                (tool.id(), kind, request)
+                (session.id(), tool.id(), kind, request)
             })
             .collect();
-        for (item, kind, request) in approvals {
+        for (session, item, kind, request) in approvals {
             let Kind::Approval(approval) = &kind else {
                 continue;
             };
             let approval = approval.clone();
-            self.ask(item, kind, request, &feed, move |response| {
+            self.ask(session, item, kind, request, &feed, move |response| {
                 let decision = convert::approval_decision(&response.outcome, &approval)?;
                 Some(Action::ToolApproval {
                     tool_item_id: item,
@@ -51,11 +53,10 @@ impl Owner {
             match self.forms {
                 Forms::Supported => {
                     let form = convert::question_form(&self.id, item, &request);
-                    let session_id = self.replicas.root().id();
                     let kind = Kind::Questions(Box::new(request.clone()));
-                    self.ask(item, kind, form, &feed, move |response| {
+                    self.ask(root, item, kind, form, &feed, move |response| {
                         let reply = convert::question_reply(&response.action, &request)?;
-                        Some(question_response(session_id, item, reply))
+                        Some(question_response(root, item, reply))
                     });
                 }
                 Forms::Unsupported => self.leave_or_decline(item, request),
@@ -63,10 +64,11 @@ impl Owner {
         }
     }
 
-    /// Sends `request` about `item`, which waits as `kind` says. `decide` turns what the editor
-    /// answers into the decision or answer to send, if it decides anything.
+    /// Sends `request` about `item` of Session `session`, which waits as `kind` says. `decide`
+    /// turns what the editor answers into the decision or answer to send, if it decides anything.
     fn ask<R: JsonRpcRequest>(
         &mut self,
+        session: Uuid,
         item: ItemId,
         kind: Kind,
         request: R,
@@ -83,6 +85,7 @@ impl Owner {
                 .ok()
                 .and_then(decide);
             let _ = feed.send(Input::Answered {
+                session,
                 item,
                 ticket,
                 action,
@@ -103,11 +106,10 @@ impl Owner {
     fn leave_or_decline(&mut self, item: ItemId, request: ValidatedQuestionRequest) {
         if self.prompts.running_ours(self.replicas.root()) {
             let session_id = self.replicas.root().id();
-            self.decide(question_response(
+            self.decide(
                 session_id,
-                item,
-                QuestionReply::Declined {},
-            ));
+                question_response(session_id, item, QuestionReply::Declined {}),
+            );
         }
         self.requests.dealt_with(item, request);
     }
@@ -118,21 +120,30 @@ impl Owner {
     /// action this version does not know decide nothing, so that a Client that may still answer is
     /// not cut off. A request we withdrew comes back cancelled and finds itself gone, so it is
     /// ignored.
-    pub(super) fn answered(&mut self, item: ItemId, ticket: Uuid, action: Option<Action>) {
-        if !self.requests.answered(self.replicas.root(), item, ticket) {
+    pub(super) fn answered(
+        &mut self,
+        session: Uuid,
+        item: ItemId,
+        ticket: Uuid,
+        action: Option<Action>,
+    ) {
+        if !self
+            .requests
+            .answered(&self.replicas.waiting(), item, ticket)
+        {
             tracing::info!(%item, "ignoring an answer to a request that is gone");
             return;
         }
         match action {
-            Some(action) => self.decide(action),
+            Some(action) => self.decide(session, action),
             None => tracing::info!(%item, "the editor decided nothing"),
         }
     }
 
-    /// Sends the decision or answer `action`. The reply is not read: a refusal because another
-    /// Client decided first or the call moved on changes nothing here.
-    fn decide(&mut self, action: Action) {
-        if !self.send(RequestId::new_v4(), action) {
+    /// Sends the decision or answer `action` to Session `session`. The reply is not read: a
+    /// refusal because another Client decided first or the call moved on changes nothing here.
+    fn decide(&mut self, session: Uuid, action: Action) {
+        if !self.send_to(session, RequestId::new_v4(), action) {
             tracing::warn!(session = %self.id, "could not send the decision");
         }
     }

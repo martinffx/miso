@@ -443,6 +443,19 @@ impl Conn {
         (id, request.action)
     }
 
+    /// The next call, which must be a request, as the Session it is addressed to, its Request Id
+    /// and the Action it asks for: a Subagent's decision is addressed to the Subagent.
+    pub(crate) fn next_request_to(&mut self) -> (Uuid, RequestId, Action) {
+        let ClientMessage {
+            id,
+            call: ClientCall::Request(request),
+        } = self.next_call()
+        else {
+            panic!("the Client sends a request");
+        };
+        (request.session_id, id, request.action)
+    }
+
     /// The next call, which must be a request, as its Request Id and the text it submits.
     pub(crate) fn next_prompt(&mut self) -> (RequestId, String) {
         let ClientMessage {

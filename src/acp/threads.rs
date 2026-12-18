@@ -21,7 +21,7 @@ use super::convert::{self, Offer, Toggles};
 use super::error::invalid_params;
 use super::replicas::Replicas;
 use super::sent::Sent;
-use super::thread::{Editor, Forms, Owner, Thread, Workspace};
+use super::thread::{Children, Editor, Forms, Owner, Subagents, Thread, Workspace};
 use crate::client::hello::{Standing, Target};
 use crate::client::{self, ConnectError, Seated};
 use crate::project::ClientEnv;
@@ -37,11 +37,12 @@ pub(super) struct Threads {
     support: Arc<OnceLock<Support>>,
 }
 
-/// What the editor shows: forms, and on/off options.
+/// What the editor shows: forms, on/off options and child threads.
 #[derive(Clone, Copy, Default)]
 struct Support {
     forms: Forms,
     toggles: Toggles,
+    subagents: Subagents,
 }
 
 impl Threads {
@@ -58,6 +59,7 @@ impl Threads {
         let _ = self.support.set(Support {
             forms: Forms::from(capabilities),
             toggles: Toggles::from(capabilities),
+            subagents: Subagents::from(capabilities),
         });
     }
 
@@ -382,17 +384,28 @@ fn seat(
     let (id, sent) = match opening {
         Opening::New => (
             SessionId::new(opened.session_id.to_string()),
-            Sent::new(root),
+            Sent::new(root.clone()),
         ),
         Opening::Stored { asked, history, .. } => (
             asked.clone(),
             match history {
-                History::Replay => Sent::new(root),
-                History::Skip => Sent::primed(root, replicas.root()),
+                History::Replay => Sent::new(root.clone()),
+                History::Skip => Sent::primed(root.clone(), replicas.root()),
             },
         ),
     };
-    let Support { forms, toggles } = support;
+    let Support {
+        forms,
+        toggles,
+        subagents,
+    } = support;
+    let children = match opening {
+        Opening::Stored {
+            history: History::Skip,
+            ..
+        } => Children::primed(subagents, root.clone(), &replicas),
+        _ => Children::new(subagents, root.clone()),
+    };
     let notice = match toggles {
         Toggles::Unsupported => convert::toggles_notice(replicas.root()),
         Toggles::Supported => None,
@@ -406,6 +419,7 @@ fn seat(
     let editor = Editor {
         commands,
         forms,
+        children,
         notice,
     };
     Owner::new(
