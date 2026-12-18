@@ -23,8 +23,13 @@ impl Scene {
     }
 
     pub(super) fn begin(&mut self) -> RequestId {
+        self.begin_with("")
+    }
+
+    /// A prompt that submitted `text`.
+    pub(super) fn begin_with(&mut self, text: &str) -> RequestId {
         let id = Uuid::new_v4();
-        self.prompts.begin(id, &self.session);
+        self.prompts.begin(id, text, &self.session);
         id
     }
 
@@ -356,5 +361,27 @@ fn an_error_from_before_is_not_its_and_the_same_words_in_a_new_error_are() {
         scene.settle(),
         failed(id, "old trouble"),
         "the same words in a new error are a new error"
+    );
+}
+
+#[test]
+fn a_snapshot_matches_the_prompts_whose_lines_were_missed_to_new_items_by_text() {
+    let mut scene = Scene::new();
+    let first = scene.begin_with("fix it");
+    let second = scene.begin_with("fix it");
+    // The Daemon ran one turn while the thread could not follow; no line of it was seen.
+    let mut daemon = Scene::new();
+    daemon.run(Uuid::new_v4(), "fix it");
+
+    scene
+        .prompts
+        .snapshotted(&scene.session, &daemon.session, 9);
+    scene.session = daemon.session.clone();
+
+    assert_eq!(scene.prompts.ours().len(), 1, "the one new item is ours");
+    assert_eq!(scene.settle(), finished(first), "it took the first prompt");
+    assert!(
+        scene.prompts.is_open(),
+        "{second} has no item of its own yet"
     );
 }

@@ -13,17 +13,32 @@ use crate::agent::types::{
 };
 use crate::identity::Same;
 use crate::protocol::{ChildSnapshot, Snapshot, Unfollowable, Update};
+use crate::session_store::log::Seq;
 use crate::tool::ToolResult;
 
 /// Why a thread ended.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Failure {
+    #[error("lost the connection to the daemon")]
+    Lost,
+    #[error("the daemon would not reopen the session: {0}")]
+    Reopen(String),
+    #[error("lost the daemon and could not connect again: {0}")]
+    Reconnect(String),
+    #[error(
+        "the daemon lost this session before it had any turns, so it cannot be resumed; start a new thread"
+    )]
+    NoTurns,
+}
+
+/// Why the root's feed cannot be followed: the thread asks the Daemon for a Snapshot.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Gap {
+    /// The Daemon closed the root: it has to be opened again.
     #[error("the daemon closed this session")]
     Closed,
     #[error("this thread fell behind the daemon's updates")]
     Lagged,
-    #[error("lost the connection to the daemon")]
-    Lost,
     #[error(transparent)]
     Fold(#[from] NeedsAttach),
 }
@@ -129,6 +144,20 @@ impl Replicas {
         self.root.session()
     }
 
+    /// The last line of the root that was folded.
+    pub(super) fn seq(&self) -> Seq {
+        self.root.seq()
+    }
+
+    /// Follows the Sessions of `snapshot` instead, which is as fresh as the Daemon has. The
+    /// Subagents the Session named when it was opened, and those seen since, stay as they were.
+    pub(super) fn reattach(&mut self, snapshot: Snapshot) {
+        let mut next = Self::new(snapshot);
+        next.named = std::mem::take(&mut self.named);
+        next.seen.extend(self.seen.drain());
+        *self = next;
+    }
+
     /// Whether a Subagent may still be running: one has not ended, or the root's Session holds a
     /// finished `spawn_agent` call for one that is not announced yet (the receipt is sent before
     /// the announcement). Only the root's `ChildEnded` ends one: the child's own outcome is
@@ -173,14 +202,14 @@ impl Replicas {
     /// Folds an update of the feed of Session `id`, and whether anything the thread shows changed.
     /// A Subagent's feed that does not fold is no longer followed, and never ends the thread;
     /// a feed nobody announced is ignored.
-    pub(super) fn apply(&mut self, id: Uuid, update: Update) -> Result<bool, Failure> {
+    pub(super) fn apply(&mut self, id: Uuid, update: Update) -> Result<bool, Gap> {
         if id != self.root_id {
             return Ok(self.apply_to_child(id, update));
         }
         let update =
             SessionUpdate::try_from(update).map_err(|unfollowable| match unfollowable {
-                Unfollowable::Closed => Failure::Closed,
-                Unfollowable::Lagged => Failure::Lagged,
+                Unfollowable::Closed => Gap::Closed,
+                Unfollowable::Lagged => Gap::Lagged,
             })?;
         let before = self.root.session().clone();
         self.root.apply(&update)?;

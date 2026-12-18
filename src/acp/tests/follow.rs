@@ -3,7 +3,7 @@
 use chrono::Utc;
 use uuid::Uuid;
 
-use crate::acp::replicas::{Failure, Replicas};
+use crate::acp::replicas::{Gap, Replicas};
 use crate::agent::types::event::{LiveDelta, SessionEvent};
 use crate::agent::types::{
     AssignmentProvenance, DelegatedAssignment, DelegationMetadata, LiveChange, RunOutcome, Session,
@@ -153,22 +153,22 @@ fn a_lag_or_close_of_a_subagents_feed_is_not_the_threads() {
 }
 
 #[test]
-fn a_lag_or_close_of_the_root_ends_the_thread() {
+fn a_lag_or_close_of_the_root_is_a_gap() {
     let root = Session::default();
     let mut replicas = Replicas::new(snapshot(root.clone(), Vec::new()));
 
     assert!(matches!(
         replicas.apply(root.id(), Update::Lagged),
-        Err(Failure::Lagged)
+        Err(Gap::Lagged)
     ));
     assert!(matches!(
         replicas.apply(root.id(), Update::Closed),
-        Err(Failure::Closed)
+        Err(Gap::Closed)
     ));
 }
 
 #[test]
-fn a_line_that_does_not_fold_ends_the_thread() {
+fn a_line_that_does_not_fold_is_a_gap() {
     let root = Session::default();
     let mut replicas = Replicas::new(snapshot(root.clone(), Vec::new()));
     // The removal of a turn the Session never had.
@@ -184,5 +184,5 @@ fn a_line_that_does_not_fold_ends_the_thread() {
 
     let folded = replicas.apply(root.id(), Update::Committed { lines });
 
-    assert!(matches!(folded, Err(Failure::Fold(_))), "{folded:?}");
+    assert!(matches!(folded, Err(Gap::Fold(_))), "{folded:?}");
 }

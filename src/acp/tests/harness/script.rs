@@ -63,6 +63,11 @@ impl Script {
         &self.session
     }
 
+    /// The seq of the last line written.
+    pub(crate) fn seq(&self) -> u64 {
+        self.seq
+    }
+
     /// The first line of a Subagent's feed, which carries the whole Session as it is now.
     pub(crate) fn created(&mut self) -> Update {
         self.seq += 1;

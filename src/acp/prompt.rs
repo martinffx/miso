@@ -32,6 +32,9 @@
 //! from Submitting to the queue: it no longer holds the prompt, nor any prompt whose own turn is
 //! Ready, for the loop gave up starting it.
 //!
+//! A fresh Snapshot (after a lag or a lost Daemon) shows turns whose lines were not seen: a prompt
+//! that has claimed no item is matched to the new user item with its text.
+//!
 //! An accepted Cancel's answer waits for the lines it committed, which the Daemon may write after
 //! its reply.
 
@@ -67,6 +70,8 @@ pub(super) enum Answer {
 
 struct PromptCall {
     id: RequestId,
+    /// What it submitted, to find its user item in a Snapshot when its lines were missed.
+    text: String,
     /// The preparation failures when the prompt was sent, likewise.
     stale_preparation: Option<SubmissionId>,
     /// The user items its lines created, in order.
@@ -145,7 +150,7 @@ pub(super) struct PromptCalls {
 
 impl PromptCalls {
     /// A prompt sent under `id`, before the request leaves, so no line can come first.
-    pub(super) fn begin(&mut self, id: RequestId, root: &Session) {
+    pub(super) fn begin(&mut self, id: RequestId, text: &str, root: &Session) {
         self.requests.insert(id);
         // A Cancel waiting to be sent again must not stop a prompt sent after it.
         self.retry = None;
@@ -154,6 +159,7 @@ impl PromptCalls {
         }
         self.open.push(PromptCall {
             id,
+            text: text.to_owned(),
             stale_preparation: root.live().preparation_submission(),
             items: Vec::new(),
             ended: None,
@@ -187,6 +193,38 @@ impl PromptCalls {
         }
         if !self.open.is_empty() {
             self.stops(lines, upserted, before, after);
+        }
+    }
+
+    /// The root was replaced by a Snapshot as of line `seq`, `after`, which is `before` plus lines
+    /// that were never seen. A prompt none of whose lines came is matched by its text to the
+    /// user items that are new, which then count as ours.
+    pub(super) fn snapshotted(&mut self, before: &Session, after: &Session, seq: Seq) {
+        self.mid_commit = false;
+        self.seen = seq;
+        let mut new = Vec::new();
+        for user in after.turns().iter().filter_map(|turn| turn.as_user()) {
+            let held = user_turn(before, user.id()).map_or(0, |held| held.items().len());
+            for (index, item) in user.items().iter().enumerate().skip(held) {
+                let key = UserKey {
+                    turn: user.id(),
+                    index,
+                };
+                if !self.ours.contains(&key) {
+                    new.push((key, item.text()));
+                }
+            }
+        }
+        for prompt in self
+            .open
+            .iter_mut()
+            .filter(|prompt| prompt.items.is_empty())
+        {
+            if let Some(at) = new.iter().position(|(_, text)| *text == prompt.text) {
+                let (key, _) = new.remove(at);
+                self.ours.insert(key);
+                prompt.items.push(key);
+            }
         }
     }
 

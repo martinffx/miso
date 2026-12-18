@@ -5,7 +5,7 @@ use agent_client_protocol::ErrorCode;
 use agent_client_protocol::v1::schema::{SessionId, StopReason};
 use uuid::Uuid;
 
-use super::harness::{Seen, chunk_text};
+use super::harness::{Seen, chunk_text, eventually};
 use super::open::Open;
 use crate::agent::live_session::LOG_WRITE_FAILED;
 use crate::agent::protocol::{
@@ -315,13 +315,15 @@ async fn a_stop_with_nothing_running_does_nothing() {
 async fn a_stop_for_a_thread_that_has_ended_does_nothing() {
     let mut open = Open::new().await;
     open.conn.hang_up();
+    let thread = open.threads.get(&open.id).unwrap();
+    eventually("the thread to end", || thread.failure().is_some()).await;
     let prompted = open.editor.prompt(&open.id, "hi");
-    failed_with(prompted.answer().await, "lost the connection");
+    failed_with(prompted.answer().await, "new thread");
 
     open.editor.cancel(&open.id);
 
     let again = open.editor.prompt(&open.id, "hi again");
-    failed_with(again.answer().await, "lost the connection");
+    failed_with(again.answer().await, "new thread");
 }
 
 // ---- failure and steering

@@ -15,8 +15,10 @@
 //! ends. Its approvals are asked on it. Without child threads, nothing of it is shown, and its
 //! approvals are asked on the root's thread, though the decision still goes to the Subagent.
 //!
-//! Until a lost connection is recovered, a lag, a closed feed, an update that does not fold and a
-//! lost Daemon each end the thread. It keeps the reason and answers later calls with it.
+//! A lag, a closed feed and an update that does not fold are recovered by asking the Daemon for a
+//! Snapshot (`recover`), which is compared with what the editor was sent. A lost Daemon is
+//! connected to once more, and the same Session resumed; what was running is failed and never sent
+//! again. A thread that cannot recover ends, keeps the reason and answers later calls with it.
 //!
 //! The editor's changes of an option go to the Daemon as the requests they are, and are answered
 //! when it replies. Which providers are signed in is read once with a `/config` submission, when the
@@ -28,11 +30,9 @@
 //! what the Daemon runs goes on, and the new thread, attached first, keeps the root alive.
 
 use std::collections::HashMap;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, OnceLock};
-use std::thread;
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
@@ -54,7 +54,7 @@ use super::sent::Sent;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::{Action, RequestId};
 use crate::agent::types::{ItemId, LiveChange, TurnId};
-use crate::client::{self, Client as Daemon, Inbound, Receiving};
+use crate::client::Inbound;
 use crate::protocol::{
     ClientCall, ClientMessage, RequestParams, ServerMessage, ServerResult, Update,
 };
@@ -70,8 +70,11 @@ const REPLACED: &str = "this session was opened again";
 mod children;
 mod editor;
 mod options;
+mod recover;
 
 pub(super) use children::{Children, Subagents};
+pub(super) use recover::{Link, Reach};
+use recover::{Recovery, read_daemon, write_daemon};
 
 /// What the owner of a thread is told.
 enum Input {
@@ -261,6 +264,9 @@ pub(super) struct Owner {
     /// on the socket. Dropping it ends that thread and closes the connection, which releases the
     /// read of the Daemon.
     outbox: std_mpsc::Sender<ClientMessage>,
+    /// How to connect to the Daemon again.
+    reach: Reach,
+    recovery: Recovery,
     inputs: mpsc::UnboundedReceiver<Input>,
     replicas: Replicas,
     sent: Sent,
@@ -280,13 +286,13 @@ pub(super) struct Owner {
 }
 
 impl Owner {
-    /// A thread on the Daemon connection `client`, which follows `replicas`, and the owner that
+    /// A thread on the Daemon connection `link`, which follows `replicas`, and the owner that
     /// runs it once the editor has its id. `sent` is what the editor already has; `workspace` is
     /// where the Session's files are, and `editor` what it is offered and shows.
     pub(super) fn new(
         id: SessionId,
         cx: ConnectionTo<Client>,
-        client: Daemon,
+        link: Link,
         replicas: Replicas,
         sent: Sent,
         workspace: Workspace,
@@ -298,6 +304,7 @@ impl Owner {
             children,
             notice,
         } = editor;
+        let Link { client, reach } = link;
         let (sending, receiving) = client.split();
         let (feed, inputs) = mpsc::unbounded_channel();
         read_daemon(receiving, feed.clone()).map_err(Error::into_internal_error)?;
@@ -309,6 +316,8 @@ impl Owner {
             commands,
             notice,
             outbox,
+            reach,
+            recovery: Recovery::Following,
             inputs,
             replicas,
             sent,
@@ -388,7 +397,7 @@ impl Owner {
                 self.inputs.recv().await
             };
             match input {
-                Some(Input::Daemon(inbound)) => self.daemon(inbound)?,
+                Some(Input::Daemon(inbound)) => self.daemon(inbound).await?,
                 Some(Input::Prompt { text, responder }) => self.prompt(text, responder)?,
                 Some(Input::Cancel) => self.cancel(),
                 Some(Input::Change { action, responder }) => self.change(action, responder),
@@ -404,35 +413,16 @@ impl Owner {
         }
     }
 
-    fn daemon(&mut self, inbound: Inbound) -> Result<(), Stop> {
+    async fn daemon(&mut self, inbound: Inbound) -> Result<(), Stop> {
         match inbound {
+            // While a Snapshot is awaited, what arrives is older than it.
             Inbound::Message(ServerMessage::SessionUpdate { session_id, update }) => {
-                let before = self.replicas.root().clone();
-                let lines = match &update {
-                    Update::Committed { lines } if session_id == before.id() => Some(lines.clone()),
-                    _ => None,
-                };
-                let error = match &update {
-                    Update::Live {
-                        change: LiveChange::Error(Some(error)),
-                        ..
-                    } if session_id == before.id() => Some(error.clone()),
-                    _ => None,
-                };
-                let changed = self.replicas.apply(session_id, update)?;
-                if let Some(lines) = lines {
-                    self.prompts
-                        .committed(&lines, &before, self.replicas.root());
+                if self.recovery == Recovery::Following {
+                    self.session_update(session_id, update)?;
                 }
-                if let Some(error) = error {
-                    self.prompts.errored(&error, self.replicas.root());
-                }
-                if changed {
-                    self.send_updates()?;
-                    self.acknowledge();
-                    self.sync_requests();
-                    self.read_providers();
-                }
+            }
+            Inbound::Message(ServerMessage::Result { id, result }) if self.recovering(id) => {
+                self.recovered(result)?;
             }
             Inbound::Message(ServerMessage::Result {
                 id,
@@ -447,17 +437,21 @@ impl Owner {
             Inbound::Message(ServerMessage::Error {
                 id: Some(id),
                 error,
-            }) => self.refused(id, error.to_string()),
+            }) => {
+                self.recovery_refused(id, &error.to_string())?;
+                self.refused(id, error.to_string());
+            }
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
                 if let Some(id) = fault.id {
+                    self.recovery_refused(id, &fault.to_string())?;
                     self.refused(id, fault.to_string());
                 }
             }
             Inbound::Disconnected(error) => {
                 tracing::warn!(?error, "lost the daemon");
-                return Err(Failure::Lost.into());
+                self.reconnect().await?;
             }
         }
         // A refused Cancel waits for the lines that moved its turn, which may come after the refusal.
@@ -468,10 +462,44 @@ impl Owner {
         self.answer()
     }
 
+    /// An update of the feed of Session `session_id`: the root's, or a Subagent's.
+    fn session_update(&mut self, session_id: Uuid, update: Update) -> Result<(), Stop> {
+        let before = self.replicas.root().clone();
+        let lines = match &update {
+            Update::Committed { lines } if session_id == before.id() => Some(lines.clone()),
+            _ => None,
+        };
+        let error = match &update {
+            Update::Live {
+                change: LiveChange::Error(Some(error)),
+                ..
+            } if session_id == before.id() => Some(error.clone()),
+            _ => None,
+        };
+        let changed = match self.replicas.apply(session_id, update) {
+            Ok(changed) => changed,
+            Err(gap) => return self.gap(gap),
+        };
+        if let Some(lines) = lines {
+            self.prompts
+                .committed(&lines, &before, self.replicas.root());
+        }
+        if let Some(error) = error {
+            self.prompts.errored(&error, self.replicas.root());
+        }
+        if changed {
+            self.send_updates()?;
+            self.acknowledge();
+            self.sync_requests();
+            self.read_providers();
+        }
+        Ok(())
+    }
+
     /// Submits the editor's text as a Composer Submission, as the TUI does.
     fn prompt(&mut self, text: String, responder: Responder<PromptResponse>) -> Result<(), Stop> {
         let id = RequestId::new_v4();
-        self.prompts.begin(id, self.replicas.root());
+        self.prompts.begin(id, &text, self.replicas.root());
         self.answers.insert(id, responder);
         let action = Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
@@ -525,7 +553,14 @@ impl Owner {
 
     /// Sends `action` for Session `session`, the root or one of its Subagents, as request `id`.
     fn send_to(&self, session_id: Uuid, id: RequestId, action: Action) -> bool {
-        let call = ClientCall::Request(RequestParams { session_id, action });
+        self.send_call(
+            id,
+            ClientCall::Request(RequestParams { session_id, action }),
+        )
+    }
+
+    /// Sends `call` to the Daemon as message `id`; whether the writer is still there.
+    fn send_call(&self, id: RequestId, call: ClientCall) -> bool {
         self.outbox.send(ClientMessage { id, call }).is_ok()
     }
 
@@ -544,9 +579,8 @@ impl Owner {
         Ok(())
     }
 
-    /// Ends every prompt and change of an option, open or still on its way, with the reason the
-    /// thread ended.
-    fn fail_prompts(&mut self, reason: &str) {
+    /// Ends every prompt and change of an option that is open with `reason`.
+    fn fail_running(&mut self, reason: &str) {
         for (id, _) in self.prompts.fail_all(reason) {
             if let Some(responder) = self.answers.remove(&id) {
                 let _ = responder.respond_with_error(internal(reason));
@@ -555,6 +589,12 @@ impl Owner {
         for (_, responder) in self.changes.drain() {
             let _ = responder.respond_with_error(internal(reason));
         }
+    }
+
+    /// Ends every prompt and change of an option, open or still on its way, with the reason the
+    /// thread ended.
+    fn fail_prompts(&mut self, reason: &str) {
+        self.fail_running(reason);
         self.inputs.close();
         while let Ok(input) = self.inputs.try_recv() {
             match input {
@@ -612,36 +652,4 @@ fn respond(responder: Responder<PromptResponse>, answer: Answer) -> Result<(), E
         Answer::Cancelled => responder.respond(PromptResponse::new(StopReason::Cancelled)),
         Answer::Failed(message) => responder.respond_with_error(internal(&message)),
     }
-}
-
-/// Feeds what the Daemon sends to `feed` from a thread of its own. It ends with the connection,
-/// or when the owner is gone.
-fn read_daemon(mut receiving: Receiving, feed: mpsc::UnboundedSender<Input>) -> io::Result<()> {
-    thread::Builder::new()
-        .name("miso-acp-reader".into())
-        .spawn(move || {
-            while let Some(inbound) = receiving.recv() {
-                if feed.send(Input::Daemon(inbound)).is_err() {
-                    break;
-                }
-            }
-        })
-        .map(drop)
-}
-
-/// Writes what the owner sends to the Daemon, in order, from a thread of its own. It ends when
-/// the owner drops its end or a write fails, and the connection closes with it.
-fn write_daemon(sending: client::Sending) -> io::Result<std_mpsc::Sender<ClientMessage>> {
-    let (outbox, calls) = std_mpsc::channel::<ClientMessage>();
-    thread::Builder::new()
-        .name("miso-acp-writer".into())
-        .spawn(move || {
-            while let Ok(call) = calls.recv() {
-                if let Err(error) = sending.send(&call) {
-                    tracing::warn!(%error, "could not write to the daemon");
-                    break;
-                }
-            }
-        })
-        .map(|_| outbox)
 }
