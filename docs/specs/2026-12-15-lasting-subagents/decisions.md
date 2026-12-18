@@ -199,3 +199,14 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Why:** The coordinator serves again after a drain, so a message still being flushed would otherwise start a
   Subagent the user has just stopped.
 - **Source:** T11
+
+## T11, T12: three smaller choices the batch review asked to record
+
+- **Answer:** A user's message refused for its text alone (blank, too large, an unknown Skill, a built-in command)
+  records nothing in main's transcript, as main's own refused input does. A failed delivery does not mark the
+  Subagent failed: it is answered to the Client and shown as not delivered. A message the Subagent took but whose
+  File Reference was still loading when Miso stopped counts as delivered on reopening, though recovery removes that
+  turn; its text stays in main's transcript.
+- **Why:** Nothing was sent in the first case, and the Subagent did nothing wrong in the second. The third follows
+  the plan's rule (taken means delivered) and keeps T12 to one check.
+- **Source:** Batch 4 review

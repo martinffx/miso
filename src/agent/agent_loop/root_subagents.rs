@@ -90,7 +90,8 @@ pub(super) struct RootSubagents {
     /// The current Coordinator values, shared with the factory so a fresh Coordinator after
     /// `/clear` starts from the reloaded ones too; `None` for test roots.
     shared: Option<Arc<RwLock<CoordinatorUpdate>>>,
-    /// The user's messages to Subagents that main has not yet answered.
+    /// The user's messages to Subagents that main has not yet answered. Boxed to keep `LoopRole`'s
+    /// variants close in size.
     sending: Box<Sending>,
 }
 impl RootSubagents {
@@ -260,11 +261,6 @@ impl RootSubagents {
         });
     }
 
-    /// Settles the user's message a `MessageSettled` event answers, if main put one aside.
-    fn settle_message(&mut self, event: &ChildEvent, live: &mut LiveSession) {
-        self.sending.settled(event, live);
-    }
-
     pub(super) async fn drain(&mut self) -> Result<(), AgentError> {
         *self
             .binding
@@ -303,7 +299,7 @@ pub(super) async fn drain_children(
     let mut finished = Vec::new();
     while let Ok(event) = children.events.try_recv() {
         let ended = finished_child(&event, live);
-        children.settle_message(&event, live);
+        children.sending.settled(&event, live);
         // The Wake signal `forward_child_event` reports here is intentionally
         // discarded: the signal was just reset above as part of quiescing
         // after a cancellation, and re-raising Wake for an event flushed
@@ -658,7 +654,7 @@ pub(super) fn forward_child_event(
             }
             false
         }
-        // Main settles the user's message in `settle_message`, before this.
+        // Main settles the user's message in `Sending::settled`, before this.
         ChildEvent::MessageSettled { .. } => false,
         // A child asking the root to store the rules its user-approved call offered. The root is
         // the only session that stores rules, and the UI never sees the request. A refused add
@@ -750,7 +746,7 @@ pub(super) fn forward_and_wake(
 ) {
     let finished = finished_child(&event, live);
     if let Some(children) = role.root_subagents_mut() {
-        children.settle_message(&event, live);
+        children.sending.settled(&event, live);
     }
     let wake = forward_child_event(event, live, rules);
     let Some(children) = role.root_subagents_mut() else {
