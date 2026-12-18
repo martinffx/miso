@@ -48,12 +48,6 @@ fn quiet_renders_each_tool_card_as_its_header_line_only() {
             ToolItemStatus::Completed,
             "-a\n+b\n context",
         ),
-        tool(
-            "shell",
-            r#"{"command":"false"}"#,
-            ToolItemStatus::Failed,
-            "boom",
-        ),
     ];
     for item in cases {
         let session = session_with(vec![item]);
@@ -257,4 +251,25 @@ fn the_turn_cache_resets_when_verbosity_changes() {
     assert_eq!(quiet.len(), 1);
     assert!(verbose.len() > 1);
     assert_eq!(render(Verbosity::Verbose), verbose);
+}
+
+#[test]
+fn quiet_failed_shell_card_keeps_its_error_line_and_successful_stays_quiet() {
+    let failed = session_with(vec![tool(
+        "shell",
+        r#"{"command":"false"}"#,
+        ToolItemStatus::Failed,
+        "boom",
+    )]);
+    let quiet = texts(&failed, Verbosity::Quiet);
+    assert_eq!(quiet.len(), 2, "{quiet:?}");
+    assert!(quiet[1].contains("boom"), "{quiet:?}");
+
+    let done = session_with(vec![tool(
+        "shell",
+        r#"{"command":"ls"}"#,
+        ToolItemStatus::Completed,
+        "out",
+    )]);
+    assert_eq!(texts(&done, Verbosity::Quiet).len(), 1);
 }

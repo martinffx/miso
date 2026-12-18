@@ -161,3 +161,18 @@ fn other_tools_keep_the_first_line_of_their_input() {
         "⏺ mystery(first line)"
     );
 }
+
+#[test]
+fn shell_header_shows_the_command_of_an_input_that_failed_validation() {
+    let long = header("shell", serde_json::json!({"command": "x".repeat(4097)}));
+    assert!(long.starts_with("⏺ shell(xxx"), "{long}");
+    assert!(long.chars().count() < 100, "{long}");
+    assert_eq!(
+        header(
+            "shell",
+            serde_json::json!({"command": "pwd", "timeout_ms": 0})
+        ),
+        "⏺ shell(pwd)"
+    );
+    assert_eq!(header_lines("shell", "")[0], "⏺ shell");
+}

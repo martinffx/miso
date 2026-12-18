@@ -8,7 +8,7 @@ use super::block::{
 use super::render::summarize_tool_input;
 use super::runs::{SKILL_TITLE_PREFIX, mark_runs};
 use super::tool_input::{QuestionPayload, SkillFields, ToolHeader};
-use crate::agent::shell::{ShellOutputChunk, ShellResult, parse_shell_input};
+use crate::agent::shell::{ShellOutputChunk, ShellResult};
 use crate::agent::types::{
     DelegatedMessageStatus, DelegatedMessageTurn, Item, MessageContent, ReasoningItemStatus,
     ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
@@ -373,16 +373,19 @@ fn tool_card_block(
                             "Checklist update interrupted.".into()
                         }
                     }),
-                    ToolKind::Shell => parse_shell_input(&tool.input)
+                    // Read the command unvalidated: a call that failed validation still shows it.
+                    ToolKind::Shell => serde_json::from_str::<serde_json::Value>(&tool.input)
                         .ok()
-                        .map(|input| input.command),
+                        .and_then(|input| input.get("command")?.as_str().map(str::to_string))
+                        .or_else(|| summarize_tool_input(&tool.input)),
                     _ => summarize_tool_input(&tool.input),
                 }
             },
             badge: Some(BadgeRender::from_tool(tool)),
             body,
             tail,
-            body_in_quiet: false,
+            // A failed shell call keeps its error line in Quiet mode.
+            body_in_quiet: tool_kind == ToolKind::Shell && tool.status() == ToolItemStatus::Failed,
             repeat: Repeat::Single,
         }),
         streaming: AssistantBlockStreaming::ItemCard {
