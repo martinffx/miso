@@ -105,6 +105,16 @@ impl ProviderPool {
         auth_path: PathBuf,
         config: &Config,
     ) -> Self {
+        for (profile, definition) in config.providers.iter() {
+            if definition.is_url_override() {
+                let url = definition.base_url();
+                tracing::warn!(
+                    provider = %profile,
+                    url = %url,
+                    "[{profile}] url override: requests and the credential go to {url}"
+                );
+            }
+        }
         let provider =
             ProviderId::new(provider).expect("a seeded provider name is a valid ProviderId");
         let cell = OnceCell::new();
@@ -429,10 +439,19 @@ pub fn build_provider(
         .ok_or_else(|| ProviderError::Configuration(missing_profile_hint(&provider)))?;
     match definition.kind() {
         ProviderDefinitionKind::BuiltIn { .. } => match (provider.as_str(), auth) {
-            (LEGACY_OPENAI_PROVIDER, ResolvedAuth::OpenAiApiKey { key }) => Ok(
-                ActiveProvider::OpenAi(OpenAiProvider::for_api_key(key.clone())?),
-            ),
+            (LEGACY_OPENAI_PROVIDER, ResolvedAuth::OpenAiApiKey { key }) => {
+                Ok(ActiveProvider::OpenAi(OpenAiProvider::for_api_key_at(
+                    key.clone(),
+                    format!("{}/responses", definition.base_url()),
+                )?))
+            }
             (LEGACY_OPENAI_PROVIDER, ResolvedAuth::OpenAiOAuth(credentials)) => {
+                if definition.is_url_override() {
+                    return Err(ProviderError::Configuration(
+                        "[openai] url applies only to the API key credential; remove the override or log out of OpenAI OAuth"
+                            .to_string(),
+                    ));
+                }
                 Ok(ActiveProvider::OpenAi(OpenAiProvider::for_oauth(
                     credentials.clone(),
                     auth_path.to_path_buf(),
@@ -442,7 +461,10 @@ pub fn build_provider(
                 "OpenAI credentials must be an API key or an OAuth session".to_string(),
             )),
             (OPENROUTER_PROVIDER, ResolvedAuth::OpenRouterApiKey { key }) => Ok(
-                ActiveProvider::OpenRouter(OpenRouterProvider::new(key.clone())?),
+                ActiveProvider::OpenRouter(OpenRouterProvider::new_with_responses_url(
+                    key.clone(),
+                    format!("{}/responses", definition.base_url()),
+                )?),
             ),
             (OPENROUTER_PROVIDER, _) => Err(ProviderError::Configuration(
                 "OpenRouter credentials must be an API key".to_string(),
@@ -539,3 +561,5 @@ mod credential_tests;
 mod tests;
 #[cfg(test)]
 mod unavailable_tests;
+#[cfg(test)]
+mod url_override_tests;

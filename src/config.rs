@@ -337,11 +337,19 @@ struct RawConfig {
     claude_code_prompt: bool,
     #[serde(default)]
     providers: Option<toml::Table>,
+    #[serde(default)]
+    openrouter: Option<toml::Table>,
+    #[serde(default)]
+    openai: Option<toml::Table>,
 }
 
 impl Config {
     fn try_from_raw(raw: RawConfig, model_names: &ModelNames) -> Result<Self, String> {
-        let providers = ProviderTable::parse(raw.providers.as_ref())?;
+        let providers = ProviderTable::parse_with_overrides(
+            raw.providers.as_ref(),
+            raw.openrouter.as_ref(),
+            raw.openai.as_ref(),
+        )?;
         let provider = raw
             .provider
             .as_deref()

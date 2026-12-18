@@ -186,6 +186,7 @@ pub struct ProviderDefinition {
     kind: ProviderDefinitionKind,
     models_dev: Vec<String>,
     models: Vec<String>,
+    url_override: bool,
 }
 
 impl ProviderDefinition {
@@ -201,6 +202,7 @@ impl ProviderDefinition {
             kind,
             models_dev: Vec::new(),
             models: Vec::new(),
+            url_override: false,
         }
     }
 
@@ -275,6 +277,11 @@ impl ProviderDefinition {
         &self.models
     }
 
+    /// Whether a built-in profile's base URL came from a `[openrouter]` or `[openai]` override.
+    pub fn is_url_override(&self) -> bool {
+        self.url_override
+    }
+
     /// The model names this profile lists: its models.dev mapping's names, then its extra models,
     /// each group alphabetically. A duplicate keeps its first place.
     pub fn model_names(&self, names: &ModelNames) -> Vec<String> {
@@ -333,7 +340,19 @@ impl ProviderTable {
     /// Builds the table from the raw `[providers]` table, applying the entry rules. An error names
     /// the faulty key.
     pub fn parse(raw: Option<&toml::Table>) -> Result<Self, String> {
+        Self::parse_with_overrides(raw, None, None)
+    }
+
+    /// Builds the table from the raw `[providers]` table and the optional `[openrouter]` and
+    /// `[openai]` URL override tables, applying the entry rules. An error names the faulty key.
+    pub(crate) fn parse_with_overrides(
+        raw: Option<&toml::Table>,
+        openrouter: Option<&toml::Table>,
+        openai: Option<&toml::Table>,
+    ) -> Result<Self, String> {
         let mut table = Self::built_in();
+        table.apply_url_override(OPENROUTER_PROVIDER, openrouter)?;
+        table.apply_url_override(LEGACY_OPENAI_PROVIDER, openai)?;
         let Some(raw) = raw else {
             return Ok(table);
         };
@@ -342,6 +361,29 @@ impl ProviderTable {
             table.definitions.insert(provider, definition);
         }
         Ok(table)
+    }
+
+    fn apply_url_override(
+        &mut self,
+        profile: &str,
+        override_table: Option<&toml::Table>,
+    ) -> Result<(), String> {
+        let Some(override_table) = override_table else {
+            return Ok(());
+        };
+        let key = format!("{profile}.url");
+        let raw = override_table
+            .get("url")
+            .ok_or_else(|| format!("{key}: missing"))?
+            .as_str()
+            .ok_or_else(|| format!("{key}: expected a string"))?;
+        let url = parse_url(raw, &key)?;
+        let provider = ProviderId::new(profile).expect("a built-in profile name is valid");
+        if let Some(definition) = self.definitions.get_mut(&provider) {
+            definition.base_url = url;
+            definition.url_override = true;
+        }
+        Ok(())
     }
 
     pub fn get(&self, provider: &ProviderId) -> Option<&ProviderDefinition> {

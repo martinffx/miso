@@ -153,19 +153,19 @@ struct OAuthSession {
 
 impl OpenAiProvider {
     pub fn for_api_key(api_key: SecretValue) -> Result<Self, ProviderError> {
-        Self::new(OpenAiAuthInput::ApiKey(api_key), OpenAiBackend::PublicApi)
+        Self::for_api_key_at(api_key, OPENAI_API_RESPONSES_URL)
     }
 
-    #[cfg(test)]
+    /// API-key provider posting to `responses_url` instead of the public API address.
     pub(crate) fn for_api_key_at(
         api_key: SecretValue,
-        endpoint: String,
+        responses_url: impl Into<String>,
     ) -> Result<Self, ProviderError> {
-        let mut provider = Self::for_api_key(api_key)?;
-        let mut policy = responses_policy(OpenAiBackend::PublicApi);
-        policy.responses_url = endpoint;
-        provider.responses_client = ResponsesClient::new(policy);
-        Ok(provider)
+        Self::new(
+            OpenAiAuthInput::ApiKey(api_key),
+            OpenAiBackend::PublicApi,
+            responses_url.into(),
+        )
     }
 
     pub fn for_oauth(
@@ -178,10 +178,15 @@ impl OpenAiProvider {
                 auth_path,
             }),
             OpenAiBackend::ChatGptCodex,
+            OPENAI_CODEX_RESPONSES_URL.to_string(),
         )
     }
 
-    fn new(auth: OpenAiAuthInput, backend: OpenAiBackend) -> Result<Self, ProviderError> {
+    fn new(
+        auth: OpenAiAuthInput,
+        backend: OpenAiBackend,
+        responses_url: String,
+    ) -> Result<Self, ProviderError> {
         let bearer_token = match &auth {
             OpenAiAuthInput::ApiKey(api_key) => api_key,
             OpenAiAuthInput::OAuth(ctx) => &ctx.credentials.access,
@@ -216,7 +221,7 @@ impl OpenAiProvider {
         Ok(Self {
             credentials,
             backend,
-            responses_client: ResponsesClient::new(responses_policy(backend)),
+            responses_client: ResponsesClient::new(responses_policy_at(backend, responses_url)),
         })
     }
 }
@@ -324,6 +329,7 @@ fn build_client(
 
     let http_client = reqwest::Client::builder()
         .default_headers(headers)
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
         .build()
@@ -394,12 +400,20 @@ fn codex_request_headers(session_id: Uuid) -> Result<HeaderMap, ProviderError> {
     Ok(headers)
 }
 
+#[cfg(test)]
 fn responses_policy(backend: OpenAiBackend) -> ResponsesBackendPolicy {
+    responses_policy_at(backend, OPENAI_API_RESPONSES_URL.to_string())
+}
+
+fn responses_policy_at(
+    backend: OpenAiBackend,
+    public_responses_url: String,
+) -> ResponsesBackendPolicy {
     match backend {
         OpenAiBackend::PublicApi => ResponsesBackendPolicy {
             provider_label: "OpenAI".to_string(),
             backend_label: backend.label().to_string(),
-            responses_url: OPENAI_API_RESPONSES_URL.to_string(),
+            responses_url: public_responses_url,
             normalize_model,
             default_instructions: no_default_instructions,
             request_headers: public_api_request_headers,

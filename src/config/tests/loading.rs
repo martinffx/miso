@@ -325,6 +325,41 @@ fn a_configured_provider_entry_rejects_each_bad_key_by_name() {
 }
 
 #[test]
+fn built_in_url_overrides_load_into_the_built_in_definitions() {
+    let config: Config = toml::from_str(
+        "[openrouter]\nurl = \"https://proxy.example/api/v1/\"\n\n[openai]\nurl = \"https://proxy.example/v1\"\n",
+    )
+    .unwrap();
+    let openrouter = config.providers.get(&profile("openrouter")).unwrap();
+    assert_eq!(openrouter.base_url(), "https://proxy.example/api/v1");
+    assert_eq!(openrouter.endpoint(), crate::config::Endpoint::Responses);
+    let openai = config.providers.get(&profile("openai")).unwrap();
+    assert_eq!(openai.base_url(), "https://proxy.example/v1");
+    assert_eq!(openai.endpoint(), crate::config::Endpoint::Responses);
+}
+
+#[test]
+fn built_in_url_override_rejections_name_the_override_key() {
+    for key in ["openrouter", "openai"] {
+        for bad in [
+            "http://proxy.example/v1",
+            "/v1",
+            "not a url",
+            "",
+            "https://proxy.example/v1?key=1",
+            "https://proxy.example/v1#frag",
+            "https://user:pass@proxy.example/v1",
+            "https://user@proxy.example/v1",
+        ] {
+            let err = toml::from_str::<Config>(&format!("[{key}]\nurl = \"{bad}\"\n"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(&format!("{key}.url")), "{key} {bad:?}: {err}");
+        }
+    }
+}
+
+#[test]
 fn a_configured_provider_rejects_accept_as_its_credential_header() {
     let raw: toml::Table = toml::from_str(
         "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\ncredential_header = \"accept\"\n",
