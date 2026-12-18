@@ -82,8 +82,13 @@ fn a_running_subagent_shows_its_transcript_the_composer_and_the_footer_filling_t
             "code mode",
         ],
     );
+    // The Agent List keeps a fixed height, so its row is not necessarily the last one.
     assert!(
-        frame.lines().last().unwrap().starts_with("● Reviewer"),
+        frame
+            .lines()
+            .rev()
+            .take(7)
+            .any(|row| row.starts_with("● Reviewer")),
         "{frame}"
     );
 }

@@ -84,8 +84,8 @@ pub(super) struct Areas {
 
 /// Measures the frame in two passes. The first sizes everything but the prompt and the Agent
 /// Rows; the prompt then takes what it needs above the composer, up to a cap, and always leaves
-/// the stream its minimum. `rows_for` is given the rows the Agent Rows may take (a third of the
-/// terminal at most, and never the stream's minimum row) and returns the rows they want. Rows
+/// the stream its minimum. `rows_for` is given the rows the Agent Rows may take (at most
+/// [`AGENT_ROWS_MAX`], and never the stream's minimum row) and returns the rows they want. Rows
 /// come last, so they shrink to nothing before the Status Bar or the Mode Line, which the first
 /// pass has already kept. The second pass sizes the rest in what remains.
 pub(super) fn measure(inputs: LayoutInputs, rows_for: impl FnOnce(u16) -> u16) -> Layout {
@@ -100,10 +100,7 @@ pub(super) fn measure(inputs: LayoutInputs, rows_for: impl FnOnce(u16) -> u16) -
     );
     let prompt_height = prompt_band(inputs.prompt_rows.unwrap_or(0), available);
     let agents_height = agents_band(
-        agents_cap(
-            inputs.terminal_height,
-            available.saturating_sub(prompt_height),
-        ),
+        agents_cap(available.saturating_sub(prompt_height)),
         rows_for,
     );
     let mut layout = pass(
@@ -181,7 +178,8 @@ pub(super) struct InspectorAreas {
 /// something to say, keeps its rows only while the transcript and the Composer keep theirs; the
 /// Status Bar and Mode Line give way in a short terminal, before the Composer's text row; the
 /// prompt takes the rows it wants, up to a cap, before the Agent Rows; and the Agent Rows get
-/// `rows_for` a third of the terminal at most, never the transcript's minimum row. The Composer
+/// `rows_for` at most [`AGENT_ROWS_MAX`], never the transcript's minimum row, and always the same
+/// height once there are any, so the Composer sits where it does in the root's frame. The Composer
 /// wants `composer_lines` of text, or is `None` while a prompt or a Modal hides it. An open
 /// `picker` takes the Status Bar's place.
 pub(super) fn inspector_footer(
@@ -207,10 +205,7 @@ pub(super) fn inspector_footer(
     });
     let available = terminal_height.saturating_sub(activity + composer + status + mode_line);
     let prompt = prompt_band(prompt_rows, available);
-    let agents = agents_band(
-        agents_cap(terminal_height, available.saturating_sub(prompt)),
-        rows_for,
-    );
+    let agents = agents_band(agents_cap(available.saturating_sub(prompt)), rows_for);
     InspectorFooter {
         activity,
         prompt,
@@ -263,17 +258,21 @@ fn prompt_band(wanted: u16, available: u16) -> u16 {
         .min(available.saturating_sub(MIN_STREAM_HEIGHT))
 }
 
-/// Most rows the Agent Rows' band may take: a third of the terminal, and never the stream's
-/// minimum row of the `spare` rows left once everything else is sized.
-fn agents_cap(terminal_height: u16, spare: u16) -> u16 {
-    (terminal_height / 3).min(spare.saturating_sub(MIN_STREAM_HEIGHT))
+/// Most rows of the Agent List: `main` and five Subagents. More scroll within them.
+pub(super) const AGENT_ROWS_MAX: u16 = 6;
+
+/// Most rows the Agent Rows' band may take: [`AGENT_ROWS_MAX`] and the blank row above them, and
+/// never the stream's minimum row of the `spare` rows left once everything else is sized.
+fn agents_cap(spare: u16) -> u16 {
+    (AGENT_ROWS_MAX + 1).min(spare.saturating_sub(MIN_STREAM_HEIGHT))
 }
 
-/// The Agent Rows band within `cap`: a blank row above the rows, or nothing when there are none.
+/// The Agent Rows band within `cap`: nothing when there are no rows, else always all of `cap`
+/// (a blank row above the rows), so a Subagent starting or ending never moves the Composer.
 fn agents_band(cap: u16, rows_for: impl FnOnce(u16) -> u16) -> u16 {
     match rows_for(cap.saturating_sub(1)) {
         0 => 0,
-        rows => rows + 1,
+        _ => cap,
     }
 }
 

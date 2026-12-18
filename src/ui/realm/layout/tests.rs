@@ -55,7 +55,7 @@ fn a_prompt_is_capped_at_its_maximum() {
 }
 
 #[test]
-fn the_agent_rows_are_offered_what_the_prompt_leaves_up_to_a_third_of_the_height() {
+fn the_agent_rows_are_offered_what_the_prompt_leaves_up_to_the_cap() {
     let mut offered = None;
     let layout = measure(
         LayoutInputs {
@@ -69,11 +69,11 @@ fn the_agent_rows_are_offered_what_the_prompt_leaves_up_to_a_third_of_the_height
     );
 
     // 30 less gap, Status Bar and Mode Line is 27; the prompt takes 10, which leaves 17 less the
-    // stream's row, so a third of the terminal caps the band, and its blank row leaves 9 rows.
+    // stream's row, so the constant cap bounds the band, and its blank row leaves 6 rows.
     assert_eq!(layout.prompt_height, 10);
-    assert_eq!(offered, Some(9));
-    assert_eq!(layout.agents_height, 10);
-    assert_eq!(layout.viewport_height, layout.stream_height + 3 + 20);
+    assert_eq!(offered, Some(AGENT_ROWS_MAX));
+    assert_eq!(layout.agents_height, AGENT_ROWS_MAX + 1);
+    assert_eq!(layout.viewport_height, layout.stream_height + 3 + 10 + 7);
     assert_eq!(total(&layout), layout.viewport_height);
 }
 
@@ -117,7 +117,7 @@ fn the_agent_rows_sit_below_the_mode_line() {
     let layout = measure(inputs(24), |cap| cap.min(3));
     let areas = layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
 
-    assert_eq!(areas.agents.height, 3);
+    assert_eq!(areas.agents.height, AGENT_ROWS_MAX);
     assert_eq!(areas.mode_line.y, areas.status.bottom());
     // One blank row separates the Mode Line from the rows.
     assert_eq!(areas.agents.y, areas.mode_line.bottom() + 1);
@@ -137,16 +137,16 @@ fn the_agent_rows_sit_below_the_mode_line_under_a_picker() {
     let areas = layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
 
     assert_eq!(areas.status.height, 3);
-    assert_eq!(areas.agents.height, 2);
+    assert_eq!(areas.agents.height, AGENT_ROWS_MAX);
     assert_eq!(areas.mode_line.y, areas.status.bottom());
     assert_eq!(areas.agents.y, areas.mode_line.bottom() + 1);
 }
 
 #[test]
-fn the_agent_rows_are_capped_at_a_third_of_the_height() {
-    let layout = measure(inputs(30), |cap| cap.min(20));
+fn the_agent_rows_are_capped_at_a_constant_not_a_third_of_the_height() {
+    let layout = measure(inputs(60), |cap| cap.min(20));
 
-    assert_eq!(layout.agents_height, 10);
+    assert_eq!(layout.agents_height, AGENT_ROWS_MAX + 1);
     assert_eq!(total(&layout), layout.viewport_height);
 }
 
@@ -167,8 +167,8 @@ fn the_agent_rows_give_way_before_the_status_bar_and_the_mode_line() {
     assert_eq!(rows(7), (0, 1, 1));
     assert_eq!(rows(8), (0, 1, 1));
     assert_eq!(rows(9), (2, 1, 1));
-    assert_eq!(rows(12), (4, 1, 1));
-    assert_eq!(rows(14), (4, 1, 1));
+    assert_eq!(rows(12), (5, 1, 1));
+    assert_eq!(rows(14), (7, 1, 1));
 }
 
 #[test]
@@ -504,10 +504,10 @@ fn the_inspector_sizes_the_prompt_before_the_agent_rows() {
     let areas = inspector_areas(Rect::new(0, 0, 40, 24), footer);
 
     assert_eq!(areas.prompt.height, 14);
-    assert_eq!(areas.agents.height, 3);
+    assert_eq!(areas.agents.height, AGENT_ROWS_MAX);
     assert_eq!(areas.status.height, STATUS_HEIGHT);
     assert_eq!(areas.mode_line.height, MODE_LINE_HEIGHT);
-    assert_eq!(areas.transcript.height, 4);
+    assert_eq!(areas.transcript.height, MIN_STREAM_HEIGHT);
 }
 
 #[test]
@@ -542,14 +542,14 @@ fn the_inspector_transcript_keeps_a_row_with_the_tightest_footer() {
 
 #[test]
 fn the_inspector_footer_gives_way_in_a_short_terminal_and_caps_the_rows() {
-    // The band gets a third of the terminal, here 4: a blank row and 3 rows.
+    // The band gets the constant cap: a blank row and AGENT_ROWS_MAX rows.
     let mut offered = None;
     let tall = inspector_footer(12, false, None, None, 0, |cap| {
         offered = Some(cap);
         cap
     });
-    assert_eq!(offered, Some(3));
-    assert_eq!(tall, footer(1, 4, 1));
+    assert_eq!(offered, Some(AGENT_ROWS_MAX));
+    assert_eq!(tall, footer(1, AGENT_ROWS_MAX + 1, 1));
 
     // Two rows keep the stream's row and the Status Bar; the Mode Line gives way first.
     assert_eq!(
@@ -668,5 +668,26 @@ fn an_inspector_picker_takes_the_status_bars_rows_and_a_modal_pays_for_its_title
         (footer.composer, footer.status),
         (0, 4),
         "a Modal hides the Composer"
+    );
+}
+
+#[test]
+fn the_agent_band_has_the_same_height_whatever_the_number_of_rows() {
+    let band = |wanted: u16| measure(inputs(40), |cap| cap.min(wanted)).agents_height;
+
+    assert_eq!(band(0), 0);
+    assert_eq!(band(2), AGENT_ROWS_MAX + 1);
+    assert_eq!(band(20), band(2));
+}
+
+#[test]
+fn the_inspector_agent_band_matches_the_roots_so_the_composer_keeps_its_row() {
+    let root = measure(inputs(40), |cap| cap.min(2));
+    let inspector = inspector_footer(40, false, Some(1), None, 0, |cap| cap.min(20));
+
+    assert_eq!(inspector.agents, root.agents_height);
+    assert_eq!(
+        inspector_footer(40, false, Some(1), None, 0, |cap| cap.min(2)).agents,
+        inspector.agents
     );
 }

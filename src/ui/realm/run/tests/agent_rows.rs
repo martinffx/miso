@@ -260,8 +260,9 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
         send_focused_key(&mut model, Key::Enter);
         model.draw();
         let frame = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
+        let height = frame.area.height;
         assert!(
-            buffer_row_string(frame, frame.area.height - 1).contains("completed"),
+            (height - 6..height).any(|row| buffer_row_string(frame, row).contains("completed")),
             "the Viewed Agent's row in the inspector, width {width}"
         );
         // The Viewed Agent keeps one readable row, however narrow the terminal.
@@ -330,7 +331,7 @@ fn two_running_children_give_two_rows_below_the_mode_line_and_nothing_above_the_
     };
 
     // `main` leads the two children.
-    assert_eq!(areas.agents.height, 3);
+    assert_eq!(areas.agents.height, 6);
     assert_eq!(areas.agents.y, areas.mode_line.bottom() + 1);
     let below = rows_of(areas.agents.y, areas.agents.bottom());
     assert!(below[0].contains("main"), "{below:?}");
