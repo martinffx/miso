@@ -3,6 +3,7 @@
 use super::child_inspector::{above_composer, key_in_view};
 use super::*;
 use crate::agent::types::event::Rejection;
+use crate::ui::store::agent::AGENT_COMMAND_CHANNEL_CLOSED_ERROR;
 use crate::ui::store::composer::DraftKind;
 use tuirealm::event::{Key, KeyModifiers};
 
@@ -370,5 +371,7 @@ fn a_lost_agent_keeps_miso_open_while_a_subagent_holds_a_draft() {
     type_in_view(&mut harness, "keep me");
     harness.model.disconnect_agent();
     assert!(!harness.model.quit());
-    assert!(harness.frame().contains("keep me"));
+    let frame = harness.frame();
+    assert!(frame.contains("keep me"));
+    assert!(frame.contains(&format!("error: {AGENT_COMMAND_CHANNEL_CLOSED_ERROR}")));
 }
