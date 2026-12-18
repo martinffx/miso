@@ -20,7 +20,7 @@ const MAX_BYTES: usize = 1024 * 1024;
 pub struct ProjectServers {
     /// The servers of `miso.toml`, with those of an approved `.mcp.json`.
     pub mcp: McpConfig,
-    /// Set when the user has to answer and the file defines a server that could start.
+    /// Set when the user has to answer and at least one entry of the file parses.
     pub summary: Option<ProjectServersSummary>,
 }
 

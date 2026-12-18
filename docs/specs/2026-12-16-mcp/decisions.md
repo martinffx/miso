@@ -121,3 +121,9 @@ Choices made by the unattended run where the plan, the design and the code disag
 - **Answer:** T15 was built and then reverted. The design and plan no longer have it.
 - **Why:** The saved answer belongs to the file's exact contents, so a changed file starts nothing until the user approves it. Protecting the file as well added code for little gain.
 - **Source:** The user
+
+## T18: a second Client can answer after "Don't trust"
+
+- **Answer:** Left as it is. "Don't trust" closes the question in the Client that answered. Another Client attached to the same root can still approve; the answer is saved, starts nothing in an untrusted root, and its banner wrongly says the servers start next Session.
+- **Why:** Nothing can start, the case needs two Clients on one root, and the user prefers simple code to guards for rare cases. Fixing it means checking the standing again in the prompt.
+- **Source:** PR 2 review round 2
