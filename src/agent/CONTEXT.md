@@ -17,7 +17,7 @@ One piece of a Subagent's work, opened by a start, or by a message or User Shell
 _Avoid_: Task, run, job.
 
 **Message Delivery**:
-How a message reaches a Subagent, answered at once as steered (a running Subagent's open Assignment took it), started (an idle Subagent opened its next Assignment on it), held or refused with a reason. Main's message is plain text: nothing in it is read as a command or a File Reference. The user's message is read in the Subagent as the user's own: its File References and Skill load there, in a User Turn of their own that main's text never joins, and a Subagent's log holds an accepted reply under the message's Request Id once it took it.
+How a message reaches a Subagent, answered at once as steered (a running Subagent's open Assignment took it), started (an idle Subagent opened its next Assignment on it), held or refused with a reason. Main's message is plain text: nothing in it is read as a command or a File Reference. The user's message is read in the Subagent as the user's own: its File References and Skill load there, in a User Turn of their own that main's text never joins. A Subagent takes each message once, by its Request Id, so a repeat does nothing.
 _Avoid_: send, post, forward.
 
 **Held Message**:
@@ -31,7 +31,7 @@ The outcome of one Assignment delivered to its Delegating Session: completed, fa
 _Avoid_: Child output, subagent reply.
 
 **Delegated Message**:
-The record in a Delegating Session's transcript of a message or stop the user sent to a Subagent directly, named by the Request Id of that message. It is sending until it is delivered or not delivered (with the reason), and settles once. A stop is recorded only when it reaches a running Subagent. A message that has not reached its Subagent when the Delegating Session is cancelled, cleared or closed is not delivered, and starts nothing afterwards. One still sending when Miso stopped is settled when the Session is reopened: delivered if the Subagent's own log holds the message as accepted, otherwise not delivered, and never resent. It is not a User Turn: it never steers, starts a Provider Call or ends a Current Run, and it commits to Native Scrollback only once settled. Prompt Projection sends it to the model as a note that the user sent it directly, to whom and in what state, with no action asked and its text as data; the note waits while an Assistant Turn is open, so it never splits a tool call from its continuation.
+The record in a Delegating Session's transcript of a message or stop the user sent to a Subagent directly, named by the Request Id of that message. It is sending until it is delivered or not delivered (with the reason), and settles once. A stop is recorded only when it reaches a running Subagent. A message that has not reached its Subagent when the Delegating Session is cancelled, cleared or closed is not delivered, and starts nothing afterwards. One still sending when Miso stopped is settled when the Session is reopened: delivered if the Subagent had taken it, otherwise not delivered, and never resent. It is not a User Turn: it never steers, starts a Provider Call or ends a Current Run, and it commits to Native Scrollback only once settled. Prompt Projection sends it to the model as a note that the user sent it directly, to whom and in what state, with no action asked and its text as data; the note waits while an Assistant Turn is open, so it never splits a tool call from its continuation.
 _Avoid_: Steering, User Turn, forwarded message.
 
 **Delegating Session**:
