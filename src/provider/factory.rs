@@ -440,10 +440,15 @@ pub fn build_provider(
     match definition.kind() {
         ProviderDefinitionKind::BuiltIn { .. } => match (provider.as_str(), auth) {
             (LEGACY_OPENAI_PROVIDER, ResolvedAuth::OpenAiApiKey { key }) => {
-                Ok(ActiveProvider::OpenAi(OpenAiProvider::for_api_key_at(
-                    key.clone(),
-                    format!("{}/responses", definition.base_url()),
-                )?))
+                let provider = if definition.is_url_override() {
+                    OpenAiProvider::for_api_key_with_url_override(
+                        key.clone(),
+                        format!("{}/responses", definition.base_url()),
+                    )?
+                } else {
+                    OpenAiProvider::for_api_key(key.clone())?
+                };
+                Ok(ActiveProvider::OpenAi(provider))
             }
             (LEGACY_OPENAI_PROVIDER, ResolvedAuth::OpenAiOAuth(credentials)) => {
                 if definition.is_url_override() {
@@ -460,12 +465,17 @@ pub fn build_provider(
             (LEGACY_OPENAI_PROVIDER, _) => Err(ProviderError::Configuration(
                 "OpenAI credentials must be an API key or an OAuth session".to_string(),
             )),
-            (OPENROUTER_PROVIDER, ResolvedAuth::OpenRouterApiKey { key }) => Ok(
-                ActiveProvider::OpenRouter(OpenRouterProvider::new_with_responses_url(
-                    key.clone(),
-                    format!("{}/responses", definition.base_url()),
-                )?),
-            ),
+            (OPENROUTER_PROVIDER, ResolvedAuth::OpenRouterApiKey { key }) => {
+                let provider = if definition.is_url_override() {
+                    OpenRouterProvider::with_url_override(
+                        key.clone(),
+                        format!("{}/responses", definition.base_url()),
+                    )?
+                } else {
+                    OpenRouterProvider::new(key.clone())?
+                };
+                Ok(ActiveProvider::OpenRouter(provider))
+            }
             (OPENROUTER_PROVIDER, _) => Err(ProviderError::Configuration(
                 "OpenRouter credentials must be an API key".to_string(),
             )),

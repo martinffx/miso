@@ -161,10 +161,28 @@ impl OpenAiProvider {
         api_key: SecretValue,
         responses_url: impl Into<String>,
     ) -> Result<Self, ProviderError> {
+        Self::build_api_key(api_key, responses_url.into(), false)
+    }
+
+    /// API-key provider for an `[openai] url` override: posts to `responses_url` and does not
+    /// follow redirects.
+    pub(crate) fn for_api_key_with_url_override(
+        api_key: SecretValue,
+        responses_url: impl Into<String>,
+    ) -> Result<Self, ProviderError> {
+        Self::build_api_key(api_key, responses_url.into(), true)
+    }
+
+    fn build_api_key(
+        api_key: SecretValue,
+        responses_url: String,
+        no_redirects: bool,
+    ) -> Result<Self, ProviderError> {
         Self::new(
             OpenAiAuthInput::ApiKey(api_key),
             OpenAiBackend::PublicApi,
-            responses_url.into(),
+            responses_url,
+            no_redirects,
         )
     }
 
@@ -179,6 +197,7 @@ impl OpenAiProvider {
             }),
             OpenAiBackend::ChatGptCodex,
             OPENAI_CODEX_RESPONSES_URL.to_string(),
+            false,
         )
     }
 
@@ -186,6 +205,7 @@ impl OpenAiProvider {
         auth: OpenAiAuthInput,
         backend: OpenAiBackend,
         responses_url: String,
+        no_redirects: bool,
     ) -> Result<Self, ProviderError> {
         let bearer_token = match &auth {
             OpenAiAuthInput::ApiKey(api_key) => api_key,
@@ -198,9 +218,11 @@ impl OpenAiProvider {
         }
 
         let credentials = match auth {
-            OpenAiAuthInput::ApiKey(api_key) => {
-                OpenAiCredentials::ApiKey(build_client(api_key.expose_secret(), None)?)
-            }
+            OpenAiAuthInput::ApiKey(api_key) => OpenAiCredentials::ApiKey(build_client(
+                api_key.expose_secret(),
+                None,
+                no_redirects,
+            )?),
             OpenAiAuthInput::OAuth(OAuthProviderContext {
                 credentials,
                 auth_path,
@@ -208,6 +230,7 @@ impl OpenAiProvider {
                 let client = build_client(
                     credentials.access.expose_secret(),
                     Some(&credentials.account_id),
+                    false,
                 )?;
                 OpenAiCredentials::OAuth(Arc::new(Mutex::new(OAuthSession {
                     generation: 0,
@@ -303,6 +326,7 @@ impl OAuthSession {
         self.client = build_client(
             refreshed.access.expose_secret(),
             Some(&refreshed.account_id),
+            false,
         )?;
         self.credentials = refreshed;
         self.generation += 1;
@@ -313,6 +337,7 @@ impl OAuthSession {
 fn build_client(
     bearer_token: &str,
     account_id: Option<&str>,
+    no_redirects: bool,
 ) -> Result<ClientWithMiddleware, ProviderError> {
     let mut headers = HeaderMap::new();
     let mut auth = HeaderValue::from_str(&format!("Bearer {bearer_token}"))
@@ -327,15 +352,16 @@ fn build_client(
         headers.insert(HeaderName::from_static("chatgpt-account-id"), value);
     }
 
-    let http_client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .default_headers(headers)
-        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
-        .read_timeout(READ_TIMEOUT)
-        .build()
-        .map_err(|err| {
-            ProviderError::Internal(format!("failed to build OpenAI HTTP client: {err}"))
-        })?;
+        .read_timeout(READ_TIMEOUT);
+    if no_redirects {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
+    let http_client = builder.build().map_err(|err| {
+        ProviderError::Internal(format!("failed to build OpenAI HTTP client: {err}"))
+    })?;
 
     Ok(ClientBuilder::new(http_client)
         .with(TracingMiddleware::default())
