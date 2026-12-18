@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Builds on [ADR-0003](0003-type-driven-simplification-and-file-size.md), [ADR-0008](0008-event-driven-layered-architecture.md) and [ADR-0010](0010-stateless-provider-calls.md). Supersedes the Cloudflare provider design in [`docs/specs/2026-12-10-provider-cloudflare/design.md`](../specs/2026-12-10-provider-cloudflare/design.md).
+Accepted. Amended with a Provider Kind section once `claude-agent` ([ADR-0019](0019-claude-process-as-a-cache.md)) was merged in. Builds on [ADR-0003](0003-type-driven-simplification-and-file-size.md), [ADR-0008](0008-event-driven-layered-architecture.md) and [ADR-0010](0010-stateless-provider-calls.md). Supersedes the Cloudflare provider design in [`docs/specs/2026-12-10-provider-cloudflare/design.md`](../specs/2026-12-10-provider-cloudflare/design.md).
 
 ## Context
 
@@ -19,6 +19,15 @@ The repository removed custom endpoints on purpose in June 2026. The provider tr
 - **URL Overrides for built-ins are an exception.** `[openrouter] url` and `[openai] url` replace a built-in profile's base URL for model calls. They reopen the custom endpoint concern: requests and the credential go to the override. Each logs one warning at startup, the clients do not follow redirects, and `[openai] url` with an OAuth login fails when the provider is built. OpenRouter's Decisions calls and model lookup keep OpenRouter's addresses.
 - **Calls stay stateless (ADR-0010).** A Responses Provider Definition rejects `previous_response_id` and `conversation` as body fields; every request carries the whole Prompt Projection.
 - **Only Responses and Chat Completions are configurable.** Anthropic Messages and Decisions for configured profiles are later designs.
+
+## Provider Kind
+
+A Provider Profile is reached one of two ways, its **Provider Kind**: over an HTTP API (`ProviderKind::Http`, a Provider Definition in the Provider Table) or by driving a local agent process (`ProviderKind::ClaudeAgent` today; ACP agents later, each as its own variant when they are built). HTTP providers are configuration. An agent provider is written in code: `claude-agent` has no URL, Endpoint or credential Miso holds, so it cannot be a Provider Definition, and the Provider Table stays HTTP-only.
+
+- **One resolver.** `ProviderKind::resolve(&ProviderId, &ProviderTable)` is the only place a profile name becomes a Provider Kind: `claude-agent` is `ClaudeAgent`, a name in the table is `Http`, anything else is no profile. The provider factory, credential status, the pickers, the Saved Default and stored-model checks and the model catalog all call it, so no caller compares names.
+- **`claude-agent` is reserved.** Config rejects `[providers.claude-agent]` like the other built-in names. `ProviderId` stays open and stored names stay plain strings.
+- **Models come from models.dev.** `claude-agent` maps to the `anthropic` provider: the pickers list its models and the usage meter and compaction use their context windows. The cost is an API-equivalent estimate, because a Claude plan is not billed per token. Claude Code's own aliases (`opus`, `sonnet`, `haiku`, `fable`) still work as Model IDs, since Claude Code resolves them, but they have no window or cost.
+- **Why this is not the rejected "closed enum plus one open variant".** That option kept every provider a case of one enum, so adding a provider meant a new variant. This enum separates transports, not providers: every HTTP provider, built-in or configured, is still configuration behind the one `Http` variant, and only a new way of reaching a provider (a process rather than a URL) adds a variant.
 
 ## Considered Options
 

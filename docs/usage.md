@@ -1027,11 +1027,13 @@ Reasoning effort has no picker: set `reasoning_effort` or `MISO_REASONING_EFFORT
 
 `claude-agent` uses your Claude plan by running your own `claude` (Claude Code 2.1.340 or newer)
 for the model calls. Miso keeps its own tools, approvals, Modes and Sessions; Claude Code's tools,
-hooks, skills and saved sessions are off. The models are `claude-agent/opus`, `sonnet`, `haiku` and
-`fable`.
+hooks, skills and saved sessions are off. Its models are the `anthropic` models of the
+[models.dev](https://models.dev) cache, such as `claude-agent/claude-opus-5-5`, listed by `/model`
+once the cache is read. Claude Code's own aliases (`claude-agent/opus`, `sonnet`, `haiku` and
+`fable`) still work as a `model`: Claude Code resolves them, so they show no context window or cost.
 
 ```toml
-model = "claude-agent/opus"
+model = "claude-agent/claude-opus-5-5"
 # claude_code_prompt = false   # leave out Claude Code's own prompt (default: true)
 ```
 
@@ -1041,7 +1043,7 @@ model = "claude-agent/opus"
   billed per token. Unset it to use the plan.
 - **Flagged messages.** When Claude's safeguards flag a message, Miso shows Claude Code's error
   and does not let it answer with another model. Rephrase the message or pick another model.
-- **Cost.** The Status Bar shows no price for these calls, only a `+` beside other costs.
+- **Cost.** For a models.dev model the Status Bar shows an API-equivalent estimate from its prices, not what your plan charges; an alias shows none.
 - **Prompt.** By default Claude gets Claude Code's prompt with Miso's after it. With
   `claude_code_prompt = false` it gets only Miso's, but Claude Code still adds one line saying what
   Claude is, a description of the environment and, on a plan, your account's email address. Only
