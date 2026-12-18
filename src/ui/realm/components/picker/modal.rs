@@ -101,11 +101,9 @@ impl Picker {
                 }
             }
             PickerKind::Models => {
-                let provider = self
-                    .current_provider()
-                    .map_or(self.startup.provider_profile.clone(), |provider| {
-                        provider.as_str().to_string()
-                    });
+                let Some(provider) = self.current_provider() else {
+                    return;
+                };
                 let (provider_table, model_names) = {
                     let ui = self.ui.borrow();
                     (ui.select(provider_table), ui.select(model_names))
@@ -273,8 +271,7 @@ impl Picker {
                     let ui = self.ui.borrow();
                     (ui.select(provider_table), ui.select(model_names))
                 };
-                let items =
-                    model_picker_items(provider.as_str(), &provider_table, &model_names, &current);
+                let items = model_picker_items(&provider, &provider_table, &model_names, &current);
                 self.open = Some(Open::Modal(Modal::ProviderModels(PickerState::new(
                     PickerKind::Models,
                     items,

@@ -191,6 +191,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn built_in_openrouter_without_override_follows_redirects() {
+        use crate::provider::types::{Answer, ChoiceQuestion};
+        use std::collections::BTreeMap;
+        use wiremock::matchers::{method, path as wire_path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let origin = MockServer::start().await;
+        let target = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "answers": {"ruling": {
+                    "type": "choice",
+                    "choice": "approve",
+                    "probabilities": {"approve": 1.0}
+                }}
+            })))
+            .expect(1)
+            .mount(&target)
+            .await;
+        let target_uri = target.uri();
+        Mock::given(method("POST"))
+            .and(wire_path("/api/alpha/decisions"))
+            .respond_with(ResponseTemplate::new(307).insert_header("location", target_uri.as_str()))
+            .expect(1)
+            .mount(&origin)
+            .await;
+        let provider = OpenRouterProvider::new(SecretValue::from("sk-test"))
+            .unwrap()
+            .with_base_url(&origin.uri());
+        let request = DecisionRequest {
+            state: "Command: ls".to_string(),
+            questions: BTreeMap::from([(
+                "ruling".to_string(),
+                ChoiceQuestion {
+                    instructions: "Decide.".to_string(),
+                    criteria: BTreeMap::from([
+                        ("approve".to_string(), "safe".to_string()),
+                        ("deny".to_string(), "unsafe".to_string()),
+                    ]),
+                },
+            )]),
+        };
+
+        let answers = provider
+            .decide("typesafe/jev-1.14", &request)
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            answers.get("ruling"),
+            Some(Answer::Choice { choice, .. }) if choice == "approve"
+        ));
+        assert_eq!(target.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn an_overridden_responses_url_keeps_openrouter_decisions_and_lookup_address() {
         use crate::provider::types::{Answer, ChoiceQuestion};
         use std::collections::BTreeMap;
