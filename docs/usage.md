@@ -1146,8 +1146,8 @@ cannot be read by a Miso build that predates it. See [ADR-0017](adr/0017-yolo-mo
 
 An [MCP](https://modelcontextprotocol.io) server gives the model more tools, such as a
 documentation search or an issue tracker. Miso supports servers you define in `miso.toml`,
-over stdio (a program Miso starts) or Streamable HTTP. Servers that a repository defines (an
-`.mcp.json`) are not supported yet.
+over stdio (a program Miso starts) or Streamable HTTP. It also supports the servers a repository
+defines in an `.mcp.json`, once you approve them (see [Servers from `.mcp.json`](#servers-from-mcpjson)).
 
 ### Setup
 
@@ -1193,6 +1193,65 @@ A stdio server runs in the Workspace Root, in its own process group, with a mini
 environment, plus its `env`. Other variables, such as credentials, are not passed on. Its stderr goes
 to `miso.log`. An HTTP server is reached without following redirects, so a header never reaches
 another host.
+
+### Servers from `.mcp.json`
+
+A repository can define servers in an `.mcp.json` in the Workspace Root. They are programs and URLs
+that the repo chose, so Miso starts none until you approve the file.
+
+```json
+{
+  "mcpServers": {
+    "docs": { "type": "http", "url": "https://example.com/mcp", "headers": {} },
+    "local": { "command": "node", "args": ["server.js"], "env": {} }
+  }
+}
+```
+
+Each entry is read like a `[mcp.servers.<name>]` table of `miso.toml`, with the same keys and
+`${VAR}` expansion:
+
+- `type` is `stdio`, `http` or absent. When it is absent, `command` means stdio and `url` means
+  HTTP. `sse` is not supported, and a `type` that does not fit the entry fails that server.
+- `tools`, `startup_timeout_ms` and `tool_timeout_ms` are keys of `miso.toml` only. An entry that
+  sets one fails, and the server uses the default timeouts and offers every tool.
+- If `miso.toml` defines a server of the same name, the `miso.toml` one is used and the repo's is
+  reported and skipped.
+- A repo file cannot allow anything. MCP rules come from `miso.toml` and the Session only, and a rule
+  matches by server name, so a repo server named `github` gets your `github/*` rule.
+- A bad entry fails that server only. An empty file means no servers. A symlink, a file over 1 MiB
+  or one that cannot be read is reported and ignored.
+
+**The prompt.** When a root has an `.mcp.json` that you have not answered, Miso shows the Project
+Servers Prompt after the trust prompt, if that applies. It lists each server's command and
+arguments, or its URL, the names of the `env` or `headers` entries it sets and the `${VAR}` names it
+reads. It never shows a variable's value. Read it before you approve: the servers run as you, outside
+the sandbox, and an approved file can read any variable of your environment. No server starts while
+the question is open. A file with no server that could start does not ask.
+
+Choose `Start servers` or `Don't start`. Either answer is saved in `miso.toml` with the SHA-256 of
+the file you were shown:
+
+```toml
+[projects."/Users/me/code/repo"]
+mcp_json = { decision = "approved", sha256 = "<hash of .mcp.json>" }
+```
+
+An approval in a Session with no turns yet starts a fresh Session with the servers. Otherwise the
+servers start from the next Session (`/clear` or a restart). If servers are still connecting, the
+prompt says the answer is saved and a new Session follows.
+
+**A changed file asks again.** The answer belongs to the exact bytes you saw. If the file changes, by
+you, by `git pull` or by the model, nothing starts and Miso asks again, whatever you answered before.
+
+**Esc** closes the prompt and saves nothing, so the next Session asks again.
+
+**To undo a decline,** remove the `mcp_json` entry of the root from `miso.toml`. Miso asks again at
+the next Session.
+
+Miso does not ask, and starts no Project Server, for a root you marked untrusted (`/trust`), for HOME
+and for a parent of HOME. Yolo Mode and `/auto` do not answer the question. Trusting a folder for the
+shell sandbox does not approve its `.mcp.json`. The two are separate answers.
 
 ### Variables
 
@@ -1273,7 +1332,7 @@ work.
 ### When changes apply
 
 The Daemon reads `miso.toml` when it starts, so a change to `[mcp.servers]` or `[permissions] mcp`
-applies after `/restart`. Servers belong to one root Session: they start with it, and `/clear` ends
+applies after `/restart`. An `.mcp.json` is read each time a root starts. Servers belong to one root Session: they start with it, and `/clear` ends
 them and starts them again. A slow server therefore delays the first answer of every Session by up
 to its startup timeout. A first run of `npx` that downloads a package can take longer than 10
 seconds and be reported as failed: raise `startup_timeout_ms`.
@@ -1301,6 +1360,9 @@ running.
 - A server can list a small schema whose nested references take very long to check. The check runs
   on the Session's loop before approval, so Cancel cannot stop it; `/restart` does. Configure only
   servers you trust.
+- Approving an `.mcp.json` does not cover what it runs: if it starts `node ./server.js`, the model
+  can still edit `server.js`. The answer belongs to one folder, so each clone or linked worktree
+  asks again. The model can write an `.mcp.json` and so cause the question.
 - **MCP servers run outside the sandbox, with your full authority.** A stdio server is a program you
   chose to run, and an approved call can do what the server can do. MCP rules, `/auto` and Yolo Mode only
   reduce prompts; none is a security boundary.

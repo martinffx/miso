@@ -8,7 +8,7 @@ Accepted. Amends [ADR-0004](0004-shell-permission-rules.md) (MCP calls have rule
 
 ADR-0007 names MCP servers as one of four ways to extend Miso, and the Code and Plan prompts mention MCP search tools, but nothing was built. Users who rely on documentation, search or issue-tracker servers had to wrap each service's CLI in a skill or a shell command.
 
-This ADR covers servers defined in the user's `miso.toml`. Servers defined by a repository (`.mcp.json`) are not supported yet. They need their own decision about who may start a repo's programs, and that decision is not made here.
+This ADR covers servers defined in the user's `miso.toml` and, from decision 11, servers defined by a repository's `.mcp.json` (Project Servers). A repo file names programs that Miso would start with the user's full authority, so it needs its own decision about who may start them.
 
 ## Decision
 
@@ -32,6 +32,8 @@ This ADR covers servers defined in the user's `miso.toml`. Servers defined by a 
 
 10. **Servers in `miso.toml` apply from the next Daemon start.** The Daemon reads the config once, so a change to `[mcp.servers]` or `[permissions] mcp` needs `/restart`.
 
+11. **A repo's `.mcp.json` starts only after a Project Server Decision.** The Decision is the user's saved answer, approved or declined, for one Workspace Root and one exact version of the file. It is saved in `miso.toml` as `[projects."<root>"] mcp_json = { decision, sha256 }`, where the hash is of the bytes the user was shown. The Daemon reads the file once, hashes it and parses those same bytes. A file that differs from the saved hash is unanswered: nothing starts and Miso asks again. For a root marked untrusted, or HOME or a parent of it, nothing starts and Miso does not ask. Otherwise the Project Servers Prompt lists each command with its arguments or each URL, the names of the `env` or `headers` entries it sets and the `${VAR}` names it reads, never a value. Esc saves nothing, so the next Session asks again. A parsed entry becomes the same `McpServer` as one from `miso.toml`, with default timeouts and no `tools`. `sse`, and a `type` that does not fit the entry, are problems for that server. A name that `miso.toml` uses stays with `miso.toml`. A repo file grants no MCP Rule. The file is read through Miso's bounded regular-file reader, so a symlink is reported and ignored. Neither Yolo Mode nor Auto Approval answers the question.
+
 ## Considered Options
 
 - **Start the loop at once and add tools as servers connect:** rejected. The registry would become live state in the loop, and each late server would invalidate the Provider's prompt cache.
@@ -39,6 +41,9 @@ This ADR covers servers defined in the user's `miso.toml`. Servers defined by a 
 - **A hand-written MCP client:** rejected. `rmcp` is the official SDK and fits Miso's dependencies (reqwest, tokio).
 - **Trust read-only hints for approval:** rejected. The hint is only the server's own claim.
 - **Share connections between Sessions:** rejected for now. It would make `/clear` faster, but needs a pool with its own lifetime rules and would share a stateful server's state.
+- **Let Directory Trust start Project Servers:** rejected. Directory Trust means that the Sandbox may write in a folder. Folders already trusted would start running programs after the upgrade, and a `git pull` could add a server without a prompt.
+- **Make `.mcp.json` a Protected Path:** rejected, and ADR-0018 is not amended. The saved hash already stops a changed file from starting anything until the user has seen it, and a protected file would stop the model from helping the user edit it.
+- **Approve each Project Server separately:** rejected for now. Approving the whole file covers the same changes with one question.
 - **Sandbox the servers:** out of scope. A server often needs the network, credentials and its own files, which the Sandbox is built to deny.
 
 ## Consequences
@@ -52,4 +57,10 @@ This ADR covers servers defined in the user's `miso.toml`. Servers defined by a 
 - **Startup delays the first answer.** A slow server delays the first answer of every Session, `/clear` included, by up to its startup timeout. A first `npx` run that downloads a package can take longer than 10 s and be reported as failed; raise `startup_timeout_ms`.
 - **Order is by name.** A user cannot choose which of two clashing tool names gets the hash suffix.
 - **A dead server stays dead.** Its calls fail with `mcp_unavailable`, and the message tells the user to start a new Session.
-- **Repo-defined servers are not supported yet.** A later decision will cover a repository's `.mcp.json`, including who may start a repo's programs and how the file is protected.
+- **Approving `.mcp.json` does not cover what it runs.** If it starts `node ./server.js`, the model can still edit `server.js`. The user is asked about the file, not about the files it names.
+- **The answer belongs to one folder.** Each clone or linked worktree asks again.
+- **An approved file can read any variable of the Client Environment** through `${VAR}`. The prompt names them.
+- **Rules match by server name.** A Project Server named `github` gets the user's `github/*` rule.
+- **The model can write an `.mcp.json`** and so cause the question. The user must read what the prompt lists before approving.
+- **To undo a decline, remove the `mcp_json` entry from `miso.toml`.** There is no command for it.
+- **Protocol.** The question and the saved answer add Protocol messages that an older peer cannot read. The release that ships them raises `MIN_SUPPORTED`, with the other additions.
