@@ -3,15 +3,18 @@
 //! still found and read as a record; opening it for writing imports it (`SessionLog::open_writer`).
 
 use super::log::{
-    ListingProbe, LogError, LogLine, Seq, latest_origin, probe_log, read_log, replay,
+    ListingProbe, LogError, LogLine, RequestId, Seq, latest_origin, probe_log, read_log, replay,
+    request_replies,
 };
 use super::{
     FormatProbe, RawV5Record, SessionFormat, SessionStore, SessionStoreError, StoredSession,
     check_persistable, into_record, parse_record, repair_private_directory, repair_private_file,
 };
+use crate::agent::protocol::Reply;
 use crate::agent::types::event::{ApplyError, SessionEvent};
 use crate::agent::types::{SessionKind, Turn};
 use crate::project::SessionOrigin;
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -472,6 +475,22 @@ impl SessionStore {
             }
         }
         Ok(newest_first(listed))
+    }
+
+    /// What Subagent `child_id`'s own log answered each Request ID with, read without its lock. A
+    /// log that does not exist answered nothing; one that cannot be read is an error.
+    pub(crate) fn child_request_replies(
+        &self,
+        delegating_session_id: Uuid,
+        child_id: Uuid,
+    ) -> Result<HashMap<RequestId, Reply>, SessionStoreError> {
+        match read_log(&self.child_log_path(delegating_session_id, child_id)) {
+            Ok(lines) => Ok(request_replies(&lines)),
+            Err(LogError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                Ok(HashMap::new())
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Child Sessions of one root, replayed in full. An unreadable log is skipped with a warning

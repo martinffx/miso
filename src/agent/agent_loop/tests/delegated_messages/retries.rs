@@ -100,7 +100,8 @@ async fn a_retry_after_miso_restarted_is_answered_from_the_log_and_sends_nothing
 }
 
 #[tokio::test]
-async fn a_retry_after_a_crash_before_the_settle_is_answered_from_the_record_and_sends_nothing() {
+async fn a_retry_after_a_crash_before_the_settle_is_answered_from_the_settled_record_and_sends_nothing()
+ {
     let mut rig = Rig::start(Setup::default());
     let child = rig.spawn("general").await;
     let (id, original) = rig.text(child, "once");
@@ -120,17 +121,12 @@ async fn a_retry_after_a_crash_before_the_settle_is_answered_from_the_record_and
     );
     std::fs::write(&path, lines.join("\n") + "\n").unwrap();
     let mut rig = stopped.resume(Setup::default());
-    assert_eq!(rig.recorded()[0].delivery(), &MessageDelivery::Sending);
+    // Reopening settled it from the Subagent's log, which holds the message.
+    assert_eq!(rig.recorded()[0].delivery(), &MessageDelivery::Delivered);
 
     let retry = reply(rig.text_as(id, child, "once")).await;
 
-    assert_eq!(
-        rejected(&retry),
-        Some(Rejection::DeliveryFailed(
-            "an earlier send is unsettled".into()
-        )),
-        "{retry:?}"
-    );
+    assert!(is_accepted(&retry), "{retry:?}");
     assert_eq!(rig.recorded().len(), 1);
     assert_eq!(
         rig.child_calls.load(Ordering::SeqCst),

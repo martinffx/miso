@@ -860,7 +860,7 @@ impl Writer {
 
 /// What each request id in `lines` was answered: `Rejected` when its commit holds a `Rejected`
 /// event, otherwise `Accepted` over its own lines (a `Created` line is not part of the request).
-fn request_replies(lines: &[LogLine]) -> HashMap<RequestId, Reply> {
+pub(super) fn request_replies(lines: &[LogLine]) -> HashMap<RequestId, Reply> {
     let mut own: HashMap<RequestId, RangeInclusive<Seq>> = HashMap::new();
     let mut rejected: HashMap<RequestId, Rejection> = HashMap::new();
     for line in lines {

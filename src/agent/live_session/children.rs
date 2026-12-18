@@ -3,10 +3,12 @@
 
 use super::requests::Known;
 use super::{LiveSession, LiveSessionError, amend_log, close_log, created_event, lock};
+use crate::agent::protocol::Reply;
 use crate::agent::types::event::{SessionDraft, SessionEvent};
-use crate::agent::types::{RunOutcome, Session, SessionKind};
-use crate::session_store::log::{LogError, SessionLog};
+use crate::agent::types::{MessageDelivery, RunOutcome, Session, SessionKind, Turn};
+use crate::session_store::log::{LogError, RequestId, SessionLog};
 use crate::session_store::{SessionStore, SessionStoreError};
+use std::collections::HashMap;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -93,9 +95,9 @@ impl LiveSession {
 }
 
 /// Settles each unsettled child of the root `draft` (Interrupted, its open turns settled first),
-/// lists every child in the draft's live state and imports its result. Returns, per child settled
-/// here, the events for that child's own log, which the caller writes before the draft's import
-/// events.
+/// lists every child in the draft's live state, imports its result and settles each Delegated
+/// Message still sending. Returns, per child settled here, the events for that child's own log,
+/// which the caller writes before the draft's import events.
 pub(super) fn recover_children_in(
     store: &SessionStore,
     draft: &mut SessionDraft,
@@ -135,7 +137,45 @@ pub(super) fn recover_children_in(
         draft.live_mut().put_child(record.session.clone());
         draft.apply_certain_decider(|s| s.import_child_result(&record.session));
     }
+    settle_sending_messages(store, draft);
     Ok(settled)
+}
+
+/// Settles each Delegated Message of the root `draft` that a crash left sending: delivered if its
+/// Subagent's own log holds an `Accepted` reply for its Request ID, and otherwise not delivered
+/// (a refusal, no line, or a log that is missing or cannot be read). Nothing is resent. A
+/// Subagent's log is read only if a message to it is still sending.
+fn settle_sending_messages(store: &SessionStore, draft: &mut SessionDraft) {
+    let root_id = draft.session().id();
+    let sending: Vec<(RequestId, Uuid)> = draft
+        .session()
+        .turns()
+        .iter()
+        .filter_map(|turn| match &**turn {
+            Turn::DelegatedMessage(message) if !message.is_settled() => {
+                Some((message.id(), message.subagent()))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut replies: HashMap<Uuid, HashMap<RequestId, Reply>> = HashMap::new();
+    for (id, child_id) in sending {
+        let answered = replies.entry(child_id).or_insert_with(|| {
+            store
+                .child_request_replies(root_id, child_id)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%child_id, %error, "a Subagent's log could not be read");
+                    HashMap::new()
+                })
+        });
+        let delivery = match answered.get(&id) {
+            Some(Reply::Accepted { .. }) => MessageDelivery::Delivered,
+            _ => MessageDelivery::NotDelivered {
+                reason: "Miso stopped before it was delivered".into(),
+            },
+        };
+        draft.apply_certain_decider(|s| s.settle_delegated_message(id, delivery));
+    }
 }
 
 /// Appends each settled child's events to that child's own log, one at a time, and syncs them.
