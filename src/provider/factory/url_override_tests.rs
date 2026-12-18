@@ -16,7 +16,7 @@ const RESPONSES_OK: &str = "data: {\"type\":\"response.output_text.delta\",\"del
 const OAUTH_OVERRIDE_ERROR: &str = "[openai] url applies only to the API key credential; remove the override or log out of OpenAI OAuth";
 
 fn provider_id(name: &str) -> ProviderId {
-    name.parse().unwrap()
+    ProviderId::new(name).unwrap()
 }
 
 fn projection() -> PromptProjection {
@@ -259,7 +259,7 @@ fn logs_from_seeding_pool(config: &Config) -> String {
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     let _pool = ProviderPool::new(
-        crate::config::OPENAI_API_KEY_PROVIDER,
+        provider_id(crate::config::OPENAI_API_KEY_PROVIDER),
         root,
         Path::new("unused").to_path_buf(),
         config,
@@ -284,13 +284,13 @@ fn seeding_the_pool_warns_once_per_url_override() {
     assert_eq!(warnings.len(), 2, "{output}");
     assert!(
         warnings.iter().any(|line| line.contains(
-            "[openrouter] url override: requests and the credential go to https://openrouter-proxy.example/api/v1"
+            "[openrouter] url override: model calls and the credential go to https://openrouter-proxy.example/api/v1"
         )),
         "{output}"
     );
     assert!(
         warnings.iter().any(|line| line.contains(
-            "[openai] url override: requests and the credential go to https://openai-proxy.example/v1"
+            "[openai] url override: model calls and the credential go to https://openai-proxy.example/v1"
         )),
         "{output}"
     );

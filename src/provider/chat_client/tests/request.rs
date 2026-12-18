@@ -76,7 +76,7 @@ fn body(system: &str, turns: Vec<Turn>) -> Value {
 }
 
 fn body_of(projection: PromptProjection) -> Value {
-    serde_json::to_value(build_request(&projection, &CallSettings::default())).unwrap()
+    serde_json::to_value(build_request(&projection, &CallSettings::default(), true)).unwrap()
 }
 
 fn messages(body: &Value) -> &Vec<Value> {
@@ -342,8 +342,7 @@ fn chat_owned_body_fields_cover_every_field_the_request_serializes() {
         }],
     )
     .with_tool_definitions(test_registry().definitions().cloned().collect());
-    let mut request = build_request(&projection, &CallSettings::default());
-    request.set_stream_usage(true);
+    let request = build_request(&projection, &CallSettings::default(), true);
 
     let mut keys: Vec<String> = serde_json::to_value(&request)
         .unwrap()
@@ -369,7 +368,7 @@ fn sends_the_model_without_its_profile_and_no_reasoning_effort() {
         reasoning_effort: Some(crate::agent::types::Effort::High),
     };
     let projection = PromptProjection::new(SystemContext::from_prompt_body(""), vec![]);
-    let body = serde_json::to_value(build_request(&projection, &settings)).unwrap();
+    let body = serde_json::to_value(build_request(&projection, &settings, true)).unwrap();
     assert_eq!(body["model"], "moonshotai/kimi-k3");
     let mut keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
     keys.sort();

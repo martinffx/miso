@@ -619,7 +619,12 @@ async fn claude_from_a_pool(claude_code_prompt: bool) -> (ProviderPool, Arc<Acti
         claude_code_prompt,
         ..Config::default()
     };
-    let pool = ProviderPool::new("openai", Arc::new(seeded), "unused".into(), &config);
+    let pool = ProviderPool::new(
+        ProviderId::new("openai").unwrap(),
+        Arc::new(seeded),
+        "unused".into(),
+        &config,
+    );
     let claude = pool
         .get(&ProviderId::new("claude-agent").unwrap())
         .await

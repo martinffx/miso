@@ -1,7 +1,9 @@
 //! OpenRouter Decisions Endpoint: model lookup and one-shot typed questions.
 
 use super::OpenRouterProvider;
-use crate::provider::http_errors::{MAX_ERROR_BODY_BYTES, read_error_body_capped, request_error};
+use crate::provider::http_errors::{
+    MAX_ERROR_BODY_BYTES, non_success_error, read_error_body_capped, request_error,
+};
 use crate::provider::types::{
     Answer, ChoiceQuestion, DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError,
 };
@@ -77,9 +79,15 @@ impl OpenRouterProvider {
         if !status.is_success() {
             let headers = response.headers().clone();
             let body = read_error_body_capped(response, MAX_ERROR_BODY_BYTES).await;
-            return Err(self
-                .responses_client
-                .non_success_error(status, &headers, &body));
+            return Err(non_success_error(
+                "OpenRouter",
+                "openrouter",
+                "Decisions",
+                None,
+                status,
+                &headers,
+                &body,
+            ));
         }
         let body = response
             .text()

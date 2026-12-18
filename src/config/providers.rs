@@ -122,14 +122,6 @@ impl fmt::Display for ProviderId {
     }
 }
 
-impl FromStr for ProviderId {
-    type Err = ProviderIdError;
-
-    fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        Self::new(raw)
-    }
-}
-
 impl Serialize for ProviderId {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where

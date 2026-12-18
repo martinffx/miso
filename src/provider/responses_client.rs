@@ -1,12 +1,14 @@
-//! OpenAI Responses API client, split along the outbound/inbound seams:
+//! Responses API client, split along the outbound/inbound seams:
 //!
 //! - [`request`]: builds and sends the outbound `ResponsesRequest`.
 //! - [`events`]: parses the inbound SSE stream (`StreamEvent`-shaped
 //!   payloads) into [`crate::provider::types::ProviderEvent`]s.
 //!
-//! [`ResponsesClient`] is the thin facade backends (`openai`, `openrouter`)
-//! call through; it just dispatches to the submodules above with its
-//! [`ResponsesBackendPolicy`].
+//! [`ResponsesClient`] is the client every Responses Endpoint backend calls through: the
+//! built-in `openai` and `openrouter` providers and each configured profile on the `responses`
+//! Endpoint. It carries the profile's [`ResponsesBackendPolicy`] and its request overrides, and
+//! runs a call end to end: build the request, send it, map a non-2xx reply to an error and
+//! decode the stream.
 
 mod events;
 mod request;

@@ -46,7 +46,7 @@ impl<P> ProviderSwitch<P> {
 
 impl ProviderSwitch<Arc<ActiveProvider>> {
     /// The production switch: providers and statuses both come from `providers`.
-    // auth_path is unused since statuses moved to ProviderPool; removal tracked separately.
+    // auth_path is unused since statuses moved to ProviderPool; removal tracked in bd miso-48b.
     pub(crate) fn from_pool(providers: ProviderPool, _auth_path: PathBuf) -> Self {
         let statuses = providers.clone();
         Self::new(
@@ -146,12 +146,8 @@ impl<P> ActiveChoice<P> {
 
     /// The providers with their credential status, `current` marked; `None` when provider
     /// switching is unavailable.
-    pub(super) fn provider_statuses(
-        &self,
-        current: impl Into<ProviderId>,
-    ) -> Option<Vec<ProviderStatus>> {
+    pub(super) fn provider_statuses(&self, current: ProviderId) -> Option<Vec<ProviderStatus>> {
         let switch = self.switch.as_ref()?;
-        let current = current.into();
         Some(
             (switch.statuses)()
                 .into_iter()
@@ -167,7 +163,7 @@ impl<P> ActiveChoice<P> {
     /// Answers `/provider`: the providers for the picker when idle, otherwise why not.
     pub(super) fn choose_provider(
         &self,
-        current: impl Into<ProviderId>,
+        current: ProviderId,
         activity: TurnActivity,
     ) -> Result<Vec<ProviderStatus>, Rejection> {
         match (self.provider_statuses(current), activity) {

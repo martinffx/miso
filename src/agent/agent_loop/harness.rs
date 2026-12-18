@@ -481,7 +481,7 @@ impl LoopHarness {
         let catalog = Arc::new(AgentCatalog::default());
         let factory_store = store.clone();
         let factory_catalog = catalog.clone();
-        let requested_providers = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let requested_providers: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
         let requested_log = requested_providers.clone();
         let child_models = models.clone();
         let child_feeds = feed.children();
@@ -506,7 +506,7 @@ impl LoopHarness {
                     },
                     move |requested| {
                         let provider = child_provider.clone();
-                        requested_log.lock().unwrap().push(requested);
+                        requested_log.lock().unwrap().push(requested.to_string());
                         async move { Ok(provider) }
                     },
                     child_feeds.clone(),

@@ -10,7 +10,7 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn provider_id(name: &str) -> ProviderId {
-    name.parse().unwrap()
+    ProviderId::new(name).unwrap()
 }
 
 fn configured_definition(base_url: impl Into<String>, endpoint: Endpoint) -> ProviderDefinition {
@@ -37,7 +37,7 @@ async fn pool_shares_seeded_provider_and_lazily_resolves_alternates() {
         .unwrap(),
     );
     let pool = ProviderPool::new(
-        LEGACY_OPENAI_PROVIDER,
+        provider_id(LEGACY_OPENAI_PROVIDER),
         root.clone(),
         Path::new("unused").to_path_buf(),
         &Config::default(),
@@ -97,7 +97,7 @@ async fn pool_resolves_oauth_lazily_through_auth_boundary_and_shares_instance() 
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     let pool = ProviderPool::new(
-        crate::config::OPENROUTER_PROVIDER,
+        provider_id(crate::config::OPENROUTER_PROVIDER),
         root.clone(),
         path.clone(),
         &Config::default(),
@@ -149,7 +149,7 @@ async fn pool_does_not_cache_invalid_alternate_credentials() {
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     let pool = ProviderPool::new(
-        LEGACY_OPENAI_PROVIDER,
+        provider_id(LEGACY_OPENAI_PROVIDER),
         root,
         Path::new("unused").to_path_buf(),
         &Config::default(),
@@ -182,7 +182,7 @@ async fn one_slow_build_does_not_block_a_different_providers_lookup() {
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     let pool = ProviderPool::new(
-        LEGACY_OPENAI_PROVIDER,
+        provider_id(LEGACY_OPENAI_PROVIDER),
         root,
         Path::new("unused").to_path_buf(),
         &Config::default(),
@@ -289,7 +289,7 @@ async fn credential_errors_are_generic_and_do_not_leak_the_auth_store_path() {
     let auth_path = dir.path().join("auth.json");
     std::fs::write(&auth_path, "{not-json").unwrap();
     let pool = ProviderPool::new(
-        LEGACY_OPENAI_PROVIDER,
+        provider_id(LEGACY_OPENAI_PROVIDER),
         Arc::new(
             build_provider(
                 &Config {
@@ -364,7 +364,7 @@ fn seeded_pool_with(auth_path: std::path::PathBuf, config: &Config) -> ProviderP
     let root = Arc::new(ActiveProvider::OpenAi(
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
-    ProviderPool::new(LEGACY_OPENAI_PROVIDER, root, auth_path, config)
+    ProviderPool::new(provider_id(LEGACY_OPENAI_PROVIDER), root, auth_path, config)
 }
 
 #[derive(Clone)]

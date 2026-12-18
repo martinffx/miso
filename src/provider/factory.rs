@@ -100,7 +100,7 @@ pub struct ProviderPool {
 
 impl ProviderPool {
     pub fn new(
-        provider: &str,
+        provider: ProviderId,
         root: Arc<ActiveProvider>,
         auth_path: PathBuf,
         config: &Config,
@@ -111,12 +111,10 @@ impl ProviderPool {
                 tracing::warn!(
                     provider = %profile,
                     url = %url,
-                    "[{profile}] url override: requests and the credential go to {url}"
+                    "[{profile}] url override: model calls and the credential go to {url}"
                 );
             }
         }
-        let provider =
-            ProviderId::new(provider).expect("a seeded provider name is a valid ProviderId");
         let cell = OnceCell::new();
         // `set` cannot fail on a freshly constructed cell.
         let _ = cell.set(root);
@@ -139,7 +137,12 @@ impl ProviderPool {
     /// Test constructor: a pool that already holds `root` for `provider`.
     #[cfg(test)]
     pub(crate) fn seeded(provider: &str, root: Arc<ActiveProvider>, auth_path: PathBuf) -> Self {
-        Self::new(provider, root, auth_path, &Config::default())
+        Self::new(
+            ProviderId::new(provider).expect("a seeded provider name is valid"),
+            root,
+            auth_path,
+            &Config::default(),
+        )
     }
 
     /// Resolve credentials only for an uncached provider, without a fallback.
@@ -214,11 +217,20 @@ impl ProviderPool {
     /// `provider`'s local Credential status from the auth store and the environment.
     pub(crate) fn credential_status(&self, provider: &ProviderId) -> CredentialStatus {
         let definition = self.config.providers.get(provider);
-        let store = match crate::auth::load_auth_store_for(definition, &self.auth_path) {
-            Ok(store) => store,
-            Err(err) => {
-                tracing::warn!(error = %err, "failed to load auth store for provider statuses");
-                Default::default()
+        let store = match ProviderKind::resolve(provider, &self.config.providers) {
+            Some(ProviderKind::Http(_)) => {
+                let Some(definition) = definition else {
+                    return CredentialStatus::Missing {
+                        hint: missing_profile_hint(provider),
+                    };
+                };
+                self.auth_store_for(definition)
+            }
+            Some(ProviderKind::ClaudeAgent) => crate::auth::AuthStore::default(),
+            None => {
+                return CredentialStatus::Missing {
+                    hint: missing_profile_hint(provider),
+                };
             }
         };
         match ProviderKind::resolve(provider, &self.config.providers) {
@@ -229,6 +241,14 @@ impl ProviderPool {
                 hint: missing_profile_hint(provider),
             },
         }
+    }
+
+    /// The auth store for `definition`, empty (and logged) when it cannot be loaded.
+    fn auth_store_for(&self, definition: &ProviderDefinition) -> crate::auth::AuthStore {
+        crate::auth::load_auth_store_for(definition, &self.auth_path).unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "failed to load auth store for provider statuses");
+            Default::default()
+        })
     }
 
     /// Each Provider Profile's local Credential status from the auth store and the environment.
@@ -245,14 +265,10 @@ impl ProviderPool {
             .iter()
             .map(|kind| {
                 let id = kind.id();
-                let store =
-                    match crate::auth::load_auth_store_for(table.get(&id), &self.auth_path) {
-                        Ok(store) => store,
-                        Err(err) => {
-                            tracing::warn!(error = %err, "failed to load auth store for provider statuses");
-                            Default::default()
-                        }
-                    };
+                let store = table
+                    .get(&id)
+                    .map(|definition| self.auth_store_for(definition))
+                    .unwrap_or_default();
                 let status = credential_status(kind, table, &store, &mut get_env);
                 (id, status)
             })

@@ -246,14 +246,7 @@ impl SubagentCoordinator {
             config,
             move |provider| {
                 let providers = providers.clone();
-                async move {
-                    let provider = ProviderId::new(&provider).map_err(|err| {
-                        AgentError::from(crate::provider::types::ProviderError::Configuration(
-                            err.to_string(),
-                        ))
-                    })?;
-                    providers.get(&provider).await.map_err(AgentError::from)
-                }
+                async move { providers.get(&provider).await.map_err(AgentError::from) }
             },
             feeds,
         )
@@ -266,7 +259,7 @@ impl SubagentCoordinator {
     ) -> (Self, mpsc::UnboundedReceiver<ChildEvent>)
     where
         P: Provider + Send + Sync + 'static,
-        F: Fn(String) -> Fut + Send + Sync + 'static,
+        F: Fn(ProviderId) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
     {
         Self::spawn(config, resolve, feeds)
@@ -278,7 +271,7 @@ impl SubagentCoordinator {
     ) -> (Self, mpsc::UnboundedReceiver<ChildEvent>)
     where
         P: Provider + Send + Sync + 'static,
-        F: Fn(String) -> Fut + Send + Sync + 'static,
+        F: Fn(ProviderId) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
     {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -454,7 +447,7 @@ async fn coordinate<P, F, Fut>(
     #[cfg(test)] flushers: ChildFlushers,
 ) where
     P: Provider + Send + Sync + 'static,
-    F: Fn(String) -> Fut + Send + Sync + 'static,
+    F: Fn(ProviderId) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
 {
     let mut states = HashMap::<Uuid, SubagentState>::new();

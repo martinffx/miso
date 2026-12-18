@@ -89,7 +89,11 @@ struct ChatFunctionDefinition {
 /// becomes its own assistant message; an assistant text message immediately before it is absorbed
 /// as that message's content. The runtime checklist is appended as the final user message, with
 /// the same text the Responses request carries.
-pub(crate) fn build_request(projection: &PromptProjection, settings: &CallSettings) -> ChatRequest {
+pub(crate) fn build_request(
+    projection: &PromptProjection,
+    settings: &CallSettings,
+    stream_usage: bool,
+) -> ChatRequest {
     let mut messages = Vec::new();
     let system = projection.system_context().rendered().trim();
     if !system.is_empty() {
@@ -145,7 +149,7 @@ pub(crate) fn build_request(projection: &PromptProjection, settings: &CallSettin
     ChatRequest {
         model: settings.model.model().to_string(),
         stream: true,
-        stream_options: Some(ChatStreamOptions {
+        stream_options: stream_usage.then_some(ChatStreamOptions {
             include_usage: true,
         }),
         messages,
@@ -162,14 +166,5 @@ pub(crate) fn build_request(projection: &PromptProjection, settings: &CallSettin
             })
             .collect(),
         extra_body: Map::new(),
-    }
-}
-
-impl ChatRequest {
-    /// Asks the provider for stream usage only when `stream_usage` is on.
-    pub(super) fn set_stream_usage(&mut self, stream_usage: bool) {
-        self.stream_options = stream_usage.then_some(ChatStreamOptions {
-            include_usage: true,
-        });
     }
 }

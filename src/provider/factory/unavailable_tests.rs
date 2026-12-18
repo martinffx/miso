@@ -5,12 +5,12 @@ use crate::auth::SecretValue;
 use std::sync::Arc;
 
 fn provider_id(name: &str) -> ProviderId {
-    name.parse().unwrap()
+    ProviderId::new(name).unwrap()
 }
 
 fn seeded_pool(auth_path: PathBuf) -> ProviderPool {
     ProviderPool::new(
-        crate::config::OPENAI_API_KEY_PROVIDER,
+        crate::config::ProviderId::new(crate::config::OPENAI_API_KEY_PROVIDER).unwrap(),
         Arc::new(ActiveProvider::OpenAi(
             OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
         )),
