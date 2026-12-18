@@ -7,6 +7,7 @@ see the [release notes](https://github.com/martinffx/miso/releases).
   - [Keys and commands](#keys-and-commands)
   - [The Composer](#the-composer)
   - [Sessions](#sessions)
+  - [Using Miso from an editor (ACP)](#using-miso-from-an-editor-acp)
   - [Tools](#tools)
   - [Approval prompts](#approval-prompts)
   - [Watching children](#watching-children)
@@ -220,6 +221,74 @@ longer open that Session. It does not migrate anything older than v4:
 `--continue` skips such files with a logged warning and resumes the newest readable one;
 `--resume` on one fails with "written by an older miso, not migrated". Those are
 not rewritten or deleted.
+
+## Using Miso from an editor (ACP)
+
+`miso acp` lets an editor that speaks the Agent Client Protocol (ACP v1) drive Miso.
+The editor starts it and talks to it over stdio; it is another Client of the daemon, so
+editor threads and terminal Sessions are the same Sessions.
+
+Install with `make install` (puts `miso` in `~/.cargo/bin`). In Zed, add a custom agent
+to `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "Miso": {
+      "type": "custom",
+      "command": "/path/to/miso",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+Sign in first with `miso auth`; if the daemon cannot start, the error names `miso auth`
+and the log path. Logs go to `miso.log`, never to stdout.
+
+What works in the editor:
+
+- Prompts with streamed text, reasoning, tool calls, the checklist and usage. `edit` and
+  `write` show as diffs.
+- Shell approvals: Allow once, Always allow (when the call offers rules) and Reject. If
+  another Client decides first, the editor's request is withdrawn.
+- Stop (`session/cancel`) cancels the turn.
+- Listing, loading and resuming Sessions, including those made in the terminal. A turn
+  started in the terminal streams into the open thread. Zed's thread import lists
+  without a directory, so a Session saved by a v4 build appears only after it has been
+  opened once from its directory.
+- Model (every signed-in provider), Mode, Yolo Mode and Auto Approval as config options;
+  the last two are on/off toggles. A change made in the terminal updates the editor. A
+  model or mode picked in the editor applies to that Session only.
+- The question tool as a form; dismissing it declines the question.
+- Each Subagent as a child thread, with its approvals there. An editor without child
+  threads sees the Subagent as a tool call on the parent, and its approvals on the parent.
+- Folder trust: the first thread in a folder with no saved decision, when a sandbox is
+  active, shows a Trust / Don't trust form. The answer is saved. Dismissing it saves
+  nothing and the folder acts as untrusted. Your home directory and its parents are never
+  asked about. An editor without forms continues untrusted.
+- Closing a thread or the editor never stops work; only Stop does. When the editor exits,
+  the daemon finishes the turn.
+- If the daemon is lost, `miso acp` reconnects once. A running prompt stays open and ends
+  when the recovered turn settles.
+
+Known limits:
+
+- ACP v1 has no busy state, so a turn started in the terminal streams in but the editor
+  may show the thread as idle.
+- A prompt stays open until the whole Session settles, so turns queued from a terminal
+  meanwhile hold it open.
+- A `write` over an existing file shows as a new file.
+- MCP servers from the editor are ignored (warning logged). Images, embedded resources,
+  the editor's file and terminal methods, delete, close and fork are not supported.
+- `/clear`, `/quit`, `/provider`, `/config` and the other terminal-only commands are
+  refused with a message. `!command` is sent as ordinary text.
+- Without `close`, each opened thread keeps its daemon connection until the editor exits.
+- An older daemon answers the session list with "method not found": run `/restart` in
+  the terminal to update it.
+- An editor without forms leaves a question from another Client's turn for a Client that
+  shows it; until then a prompt sent meanwhile waits behind it, and Stop clears it.
+- Rare gaps during a reconnect can end a prompt early or show it as another Client's.
 
 ## Tools
 

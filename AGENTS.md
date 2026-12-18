@@ -152,13 +152,14 @@ If the config file is missing or the theme is unrecognized, the `default` theme 
 Miso is one bounded context; its glossary is split across the files below by owning module. A term is defined once, in the file that owns it.
 
 - `README.md` - human-facing project overview, commands, and configuration
-- `docs/adr/` - binding design decisions: type-driven modelling and testing (0003), shell permissions (0004, 0005), scope (0007), architecture (0008), inline viewport (0009), stateless provider calls (0010), session as shared state (0011), change detection by structural sharing (0012), typed views over the published Session (0013), React-style components, stores and a frame tick (0014), Agent daemon and client protocol (0015), auto approval by a decision model (0016), yolo mode (0017), OS-native shell sandbox (0018), Claude process as a cache (0019)
+- `docs/adr/` - binding design decisions: type-driven modelling and testing (0003), shell permissions (0004, 0005), scope (0007), architecture (0008), inline viewport (0009), stateless provider calls (0010), session as shared state (0011), change detection by structural sharing (0012), typed views over the published Session (0013), React-style components, stores and a frame tick (0014), Agent daemon, client protocol and `miso acp` (0015), auto approval by a decision model (0016), yolo mode (0017), OS-native shell sandbox (0018), Claude process as a cache (0019)
 - `docs/ui-architecture.md` - UI architecture guide: layers and data flow, component anatomy, the React mapping, rules and testing
 - `CONTEXT.md` - canonical product language and session model
 - `src/agent/CONTEXT.md` - session, turn, item, and event language
 - `src/auth/CONTEXT.md` - credential source and auth storage language
 - `src/provider/CONTEXT.md` - provider, backend, endpoint, and stream language
 - `src/ui/CONTEXT.md` - terminal rendering and scrollback language
+- `docs/specs/2026-12-16-miso-acp/design.md` - `miso acp` (`src/acp/`): Miso as an ACP v1 agent for editors such as Zed; a Client of the Daemon that never imports `ui` or `provider`, with SDK types kept inside `src/acp`
 
 ## Scope
 

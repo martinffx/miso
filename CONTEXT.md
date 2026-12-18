@@ -49,7 +49,7 @@ A Client's hold on one live root Session, taken by opening it and given up by dr
 _Avoid_: Connection, subscription.
 
 **Client**:
-An interface that drives Sessions through the Protocol, such as the terminal UI or an editor through ACP. A Client shows a replica of what it reads and never writes a Session.
+An interface that drives Sessions through the Protocol, such as the terminal UI or `miso acp`, which serves an editor over ACP. An editor thread is a Client's hold on a root Session, so editor threads and terminal Sessions are the same Sessions. A Client shows a replica of what it reads and never writes a Session.
 _Avoid_: Miso (the product); UI when the interface is not the terminal one.
 
 **Server**:
@@ -62,7 +62,7 @@ _Avoid_: event, notification.
 
 **Protocol**:
 The contract between Clients and the Daemon: requests with replies, and Session updates that every Client following a Session receives.
-_Avoid_: ACP (an external protocol Miso adapts to); Command when referring to the wire.
+_Avoid_: ACP (the external protocol `miso acp` speaks to an editor); Command when referring to the wire.
 
 **Session**:
 A conversation context, owned and written only by the Agent and read by the UI, that the user can later continue or resume. Only its durable part goes into its Session Log.
