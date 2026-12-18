@@ -183,6 +183,12 @@ impl<T: MisoTerminal> Runtime<T> {
         {
             prompt.set_dwell(dwell);
         }
+        if let Some(prompt) = self.component_mut::<
+            crate::ui::realm::components::project_servers_prompt::ProjectServersPrompt,
+        >(Id::ProjectServers)
+        {
+            prompt.set_dwell(dwell);
+        }
     }
 
     pub(super) fn validation_app() -> ApplicationResult<RealmApp> {

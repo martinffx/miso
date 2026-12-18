@@ -129,6 +129,7 @@ fn server_messages() -> Vec<ServerMessage> {
                 live: Vec::new(),
             }],
             mcp: None,
+            project_servers: None,
         })),
         ServerResult::Shutdown,
         ServerResult::Reply(Reply::Accepted {

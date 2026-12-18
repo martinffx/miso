@@ -51,6 +51,7 @@ mod mode_line;
 mod model_theme_picker;
 mod permissions_panel;
 mod program_status;
+mod project_servers_prompt;
 mod prompt_panel;
 mod prompt_rejection;
 mod publish_sync;

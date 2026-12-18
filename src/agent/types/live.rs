@@ -3,7 +3,7 @@
 use crate::agent::mcp_permissions::ServerName;
 use crate::agent::protocol::{AgentError, PreparationFailure, SubmissionId};
 use crate::agent::types::{DelegationMetadata, ItemId, RunOutcome, Session, TurnId, TurnOutput};
-use crate::config::{ConfigState, McpProblem};
+use crate::config::{ConfigState, McpProblem, ProjectServersSummary};
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
 use crate::tool::context::ToolProgress;
 use std::sync::Arc;
@@ -31,6 +31,9 @@ pub(crate) enum LiveChange {
     TurnOutput(TurnOutput),
     /// What the root's MCP servers are doing, set whole. Root only; a new Session keeps it.
     Mcp(Arc<McpState>),
+    /// What the user is to be asked about the root's `.mcp.json`. Root only. The Daemon sends it
+    /// in the Snapshot's own field and never as an update, so an older Client reads both.
+    ProjectServers(Arc<ProjectServersSummary>),
     /// A child started: its own feed follows. Root only. A follower learns of the child from
     /// this; the Live Session lists it through the root's `children`, so applying it changes
     /// nothing.
@@ -82,6 +85,7 @@ impl LiveState {
             } => self.set_preparation_failures(*submission_id, failures.clone()),
             LiveChange::TurnOutput(tally) => self.turn_output = *tally,
             LiveChange::Mcp(state) => self.set_mcp(state.clone()),
+            LiveChange::ProjectServers(summary) => self.set_project_servers(summary.clone()),
             // The child's own feed and the root's `children` carry these; see the variants.
             LiveChange::ChildStarted { .. } | LiveChange::ChildEnded { .. } => {}
         }
@@ -110,6 +114,9 @@ pub struct LiveState {
     /// The root's MCP servers; none until a root with servers or configuration problems publishes
     /// them, and a new Session keeps it.
     mcp: Option<Arc<McpState>>,
+    /// What the user is to be asked about the root's `.mcp.json`; none when the question does not
+    /// apply to the root.
+    project_servers: Option<Arc<ProjectServersSummary>>,
 }
 
 /// Live state is the same when every field is. The destructuring is exhaustive, so a new field
@@ -125,6 +132,7 @@ impl Same for LiveState {
             children,
             turn_output,
             mcp,
+            project_servers,
         } = self;
         let LiveState {
             mode: other_mode,
@@ -135,6 +143,7 @@ impl Same for LiveState {
             children: other_children,
             turn_output: other_turn_output,
             mcp: other_mcp,
+            project_servers: other_project_servers,
         } = other;
         mode.same(other_mode)
             && error.same(other_error)
@@ -148,6 +157,7 @@ impl Same for LiveState {
             && same_map(tool_progress, other_tool_progress)
             && config.same(other_config)
             && mcp.same(other_mcp)
+            && project_servers == other_project_servers
             && turn_output == other_turn_output
             && same_vec_by(children, other_children, |(id, a), (other_id, b)| {
                 id == other_id && a.same(b)
@@ -193,6 +203,10 @@ impl LiveState {
         self.mcp.as_ref()
     }
 
+    pub fn project_servers(&self) -> Option<&Arc<ProjectServersSummary>> {
+        self.project_servers.as_ref()
+    }
+
     pub fn turn_output(&self) -> &TurnOutput {
         &self.turn_output
     }
@@ -233,6 +247,13 @@ impl LiveState {
     pub(crate) fn set_mcp(&mut self, state: Arc<McpState>) {
         if self.mcp.as_deref() != Some(&*state) {
             self.mcp = Some(state);
+        }
+    }
+
+    /// A summary equal to the held one keeps the held pointer.
+    pub(crate) fn set_project_servers(&mut self, summary: Arc<ProjectServersSummary>) {
+        if self.project_servers.as_deref() != Some(&*summary) {
+            self.project_servers = Some(summary);
         }
     }
 
@@ -692,6 +713,21 @@ mod tests {
         );
         assert!(equal.same(&session));
         assert!(!moved.same(&session));
+    }
+
+    #[test]
+    fn a_live_change_sets_the_project_servers_and_an_equal_one_keeps_the_pointer() {
+        let summary = || {
+            Arc::new(ProjectServersSummary {
+                hash: crate::config::FileHash::of(b"{}"),
+                servers: Vec::new(),
+            })
+        };
+        let session = Session::default().apply_live(&LiveChange::ProjectServers(summary()));
+        let equal = session.apply_live(&LiveChange::ProjectServers(summary()));
+
+        assert!(session.live().project_servers().is_some());
+        assert!(session.same(&equal));
     }
 
     #[test]

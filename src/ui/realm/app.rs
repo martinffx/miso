@@ -16,6 +16,7 @@ use super::components::config_prompt::ConfigPrompt;
 use super::components::mcp_status::McpStatusRows;
 use super::components::permission_prompt::PermissionPrompt;
 use super::components::picker::Picker;
+use super::components::project_servers_prompt::ProjectServersPrompt;
 use super::components::question_prompt::QuestionPrompt;
 use super::components::stream_section::Stream;
 use super::components::todos::Checklist;
@@ -44,6 +45,7 @@ pub(super) fn prompt_id(kind: PromptKind) -> Id {
         PromptKind::Approval => Id::Approval,
         PromptKind::Config => Id::Config,
         PromptKind::Trust => Id::Trust,
+        PromptKind::ProjectServers => Id::ProjectServers,
     }
 }
 
@@ -77,6 +79,9 @@ pub(super) fn prompt_rows(
         PromptKind::Question => rows_of::<QuestionPrompt>(app, Id::Question, width),
         PromptKind::Config => rows_of::<ConfigPrompt>(app, Id::Config, width),
         PromptKind::Trust => rows_of::<TrustPrompt>(app, Id::Trust, width),
+        PromptKind::ProjectServers => {
+            rows_of::<ProjectServersPrompt>(app, Id::ProjectServers, width)
+        }
     })
 }
 

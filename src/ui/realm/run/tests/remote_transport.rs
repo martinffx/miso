@@ -29,6 +29,7 @@ fn a_frame_folds_what_the_daemon_sent_into_the_session_it_shows() {
         live: Vec::new(),
         children: Vec::new(),
         mcp: None,
+        project_servers: None,
     };
     let mut opts = RuntimeOpts::test(UiTheme::default()).with_terminal(FakeTerminal {
         screen_height: Some(24),
@@ -66,6 +67,7 @@ fn runtime_over(root: Session) -> (Runtime<FakeTerminal>, FakeConnection) {
         live: Vec::new(),
         children: Vec::new(),
         mcp: None,
+        project_servers: None,
     };
     let mut opts = RuntimeOpts::test(UiTheme::default()).with_terminal(FakeTerminal {
         screen_height: Some(24),
@@ -271,6 +273,7 @@ fn reconnects_to(wire: &FakeConnection, root: &Session) {
         live: Vec::new(),
         children: Vec::new(),
         mcp: None,
+        project_servers: None,
     }));
 }
 

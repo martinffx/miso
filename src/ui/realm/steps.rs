@@ -26,7 +26,9 @@ use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, TurnAction, TurnInputs, TurnState, TurnSummary, selected_turn,
     write_turn,
 };
-use crate::ui::store::ui::{PickerRequest, UiAction, config_open, trust_awaited};
+use crate::ui::store::ui::{
+    PickerRequest, UiAction, config_open, project_servers_awaited, trust_awaited,
+};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -94,6 +96,18 @@ fn checklist_collapses(previous: Option<&Session>, now: &Session) -> bool {
         Some(previous) if previous.id() != now.id() => true,
         Some(previous) => previous.todos() != now.todos() && now.todos().is_empty(),
     }
+}
+
+/// Project Servers step: the root, or what its `.mcp.json` asks, changed. A new root asks about its
+/// own file, so the question of the root before it closes first. The previous Session's answer
+/// and a Session that asks nothing both leave it closed.
+fn project_servers_moved(previous: Option<&Session>, now: &Session) -> bool {
+    moved(
+        previous,
+        now,
+        |s| s.live().project_servers().cloned(),
+        |a, b| a == b,
+    )
 }
 
 /// Agents step: launch order and delivery.
@@ -218,6 +232,12 @@ fn apply(
     if checklist_collapses(previous, session) {
         collapse_checklist(ui);
     }
+    if project_servers_moved(previous, session) {
+        ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
+        if session.live().project_servers().is_some() {
+            ui.borrow_mut().dispatch(UiAction::OpenProjectServers);
+        }
+    }
     let moved = agents(previous, session);
     if moved.children {
         agent.borrow_mut().observe_children();
@@ -289,6 +309,32 @@ pub(super) fn trust_answered(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
         .unwrap_or(false);
     if shown {
         ui.borrow_mut().dispatch(UiAction::CloseTrust);
+        // The fresh Session asks about its own file; the old root's question is moot.
+        ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
+        agent
+            .borrow_mut()
+            .submit("/clear".to_owned(), SubmissionSource::Picker);
+    }
+}
+
+/// The Project Servers Prompt step: once the published config shows the approval awaited, closes
+/// the prompt and starts the fresh Session, so the new root reads the decision. Only an approval
+/// is awaited. Gated on its own state and idempotent, as `trust_answered` is.
+pub(super) fn project_servers_answered(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
+    let Some((key, approval)) = ui.borrow().select(project_servers_awaited) else {
+        return;
+    };
+    let shown = agent
+        .borrow()
+        .select(|session| {
+            session
+                .live()
+                .config()
+                .is_some_and(|config| config.saved.project_servers.get(&key) == Some(&approval))
+        })
+        .unwrap_or(false);
+    if shown {
+        ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
         agent
             .borrow_mut()
             .submit("/clear".to_owned(), SubmissionSource::Picker);
