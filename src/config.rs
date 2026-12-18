@@ -494,6 +494,7 @@ fn default_model() -> ModelId {
 
 /// The default model, or the first catalog entry when a config names a different provider
 /// without a model.
+// review-decision: a configured provider with no cached models can fall back to OpenRouter and fail on OpenRouter credentials — the approved empty-list rule explicitly selects the configured default for both provider config and MISO_PROVIDER, so rejecting it would change that contract. Reconsider if the empty-list default-model rule is reopened.
 fn default_model_for(provider: Option<&ProviderId>) -> ModelId {
     let default = default_model();
     match provider {

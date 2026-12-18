@@ -288,6 +288,36 @@ fn a_configured_provider_entry_rejects_each_bad_key_by_name() {
 }
 
 #[test]
+fn a_configured_provider_rejects_accept_as_its_credential_header() {
+    let raw: toml::Table = toml::from_str(
+        "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\ncredential_header = \"accept\"\n",
+    )
+    .unwrap();
+
+    let err = ProviderTable::parse(Some(&raw)).unwrap_err();
+
+    assert_eq!(
+        err,
+        "providers.cf.credential_header: Miso sets this header itself and it cannot carry the credential"
+    );
+}
+
+#[test]
+fn a_configured_provider_rejects_content_type_as_its_credential_header() {
+    let raw: toml::Table = toml::from_str(
+        "[cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\ncredential_header = \"content-type\"\n",
+    )
+    .unwrap();
+
+    let err = ProviderTable::parse(Some(&raw)).unwrap_err();
+
+    assert_eq!(
+        err,
+        "providers.cf.credential_header: Miso sets this header itself and it cannot carry the credential"
+    );
+}
+
+#[test]
 fn a_configured_profile_is_the_model_provider_when_its_table_exists() {
     let config: Config = toml::from_str(
         "model = \"cf/llama-1\"\n\n[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\n",
