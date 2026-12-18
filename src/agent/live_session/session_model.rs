@@ -1,6 +1,24 @@
 //! The Model ID a client runs with: the stored Model ID over the configured default.
 
-use crate::config::{Config, ModelId};
+use crate::config::{Config, ModelId, ProviderTable};
+
+/// The Model ID to run with when `stored` names a Provider Profile in `providers`: `stored`
+/// itself, else `default` (which respects Env Locks) with a warning that the profile is gone.
+pub fn resolve_stored_model(
+    stored: &ModelId,
+    default: ModelId,
+    providers: &ProviderTable,
+) -> ModelId {
+    if providers.get(&stored.provider()).is_some() {
+        return stored.clone();
+    }
+    tracing::warn!(
+        stored = %stored,
+        default = %default,
+        "the stored Model ID names a Provider Profile not in the config; using the default model"
+    );
+    default
+}
 
 /// Applies a stored Model ID over `config`: a stored ID whose Provider Profile is in the table
 /// wins, a stored ID of a removed profile leaves the default (which respects Env Locks) with a
@@ -9,17 +27,10 @@ pub fn overlay_session_model(mut config: Config, stored: Option<&ModelId>) -> Co
     let Some(model) = stored else {
         return config;
     };
-    if config.providers.get(&model.provider()).is_none() {
-        tracing::warn!(
-            stored = %model,
-            default = %config.model,
-            "the stored Model ID names a Provider Profile not in the config; using the default model"
-        );
-        return config;
-    }
-    if *model != config.model {
+    let resolved = resolve_stored_model(model, config.model.clone(), &config.providers);
+    if resolved != config.model {
         tracing::info!(from = %config.model, to = %model, "using the stored Model ID over the configured one");
-        config.model = model.clone();
+        config.model = resolved;
     }
     config
 }

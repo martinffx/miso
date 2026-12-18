@@ -125,6 +125,22 @@ fn provider_profiles_resolve_expected_model_catalogs() {
 }
 
 #[test]
+fn blank_cached_model_names_produce_no_model_picker_rows() {
+    let config: Config = toml::from_str(
+        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"dev\"]\n",
+    )
+    .unwrap();
+    let names = ModelNames::new(std::collections::BTreeMap::from([(
+        "dev".to_string(),
+        vec!["".to_string(), "   ".to_string()],
+    )]));
+
+    let rows = crate::ui::realm::slash::model_picker_items("cf", &config.providers, &names, "");
+
+    assert!(rows.is_empty());
+}
+
+#[test]
 fn configured_model_ids_parse_with_the_model_as_typed() {
     for (raw, model) in [
         ("acme/moonshotai/kimi-k3", "moonshotai/kimi-k3"),

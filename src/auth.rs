@@ -381,14 +381,23 @@ pub fn load_auth_store_for(
     }
 }
 
+/// Resolves the Model's credentials for startup, reading the credential file only for a built-in
+/// Provider Profile: a configured profile's token comes from its environment variable.
 pub async fn resolve_credentials_for_startup(
     config: &crate::config::Config,
-    store: &AuthStore,
     auth_path: &Path,
 ) -> Result<ResolvedAuth, AuthError> {
-    resolve_credentials_for_startup_with(
-        config,
-        store,
+    let provider = config.model.provider();
+    let definition = config
+        .providers
+        .get(&provider)
+        .ok_or_else(|| AuthError::UnsupportedProvider(provider.to_string()))?;
+    let store = load_auth_store_for(Some(definition), auth_path)?;
+    let resolved = resolve_credentials_for_definition(&provider, definition, &store, |key| {
+        std::env::var(key).ok()
+    })?;
+    finish_startup(
+        resolved,
         auth_path,
         |key| std::env::var(key).ok(),
         openai_oauth::current_time_ms,
@@ -415,6 +424,24 @@ where
     Fut: Future<Output = Result<openai_oauth::RefreshTokenResponse, AuthError>>,
 {
     let resolved = resolve_credentials_for_provider(config, store, &mut get_env)?;
+    finish_startup(resolved, auth_path, &mut get_env, now_ms, refresh_tokens).await
+}
+
+/// Refreshes an expiring OpenAI OAuth login and falls back to `OPENAI_API_KEY` when the refresh
+/// fails and the stored token is not usable.
+async fn finish_startup<F, N, R, Fut>(
+    resolved: ResolvedAuth,
+    auth_path: &Path,
+    mut get_env: F,
+    now_ms: N,
+    refresh_tokens: R,
+) -> Result<ResolvedAuth, AuthError>
+where
+    F: FnMut(&str) -> Option<String>,
+    N: FnOnce() -> Result<u64, AuthError>,
+    R: FnOnce(&str) -> Fut,
+    Fut: Future<Output = Result<openai_oauth::RefreshTokenResponse, AuthError>>,
+{
     match resolved {
         ResolvedAuth::OpenAiOAuth(credentials) => {
             let now_ms = now_ms()?;

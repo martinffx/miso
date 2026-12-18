@@ -619,7 +619,10 @@ async fn claude_from_a_pool(claude_code_prompt: bool) -> (ProviderPool, Arc<Acti
         ..Config::default()
     };
     let pool = ProviderPool::new("openai", Arc::new(seeded), "unused".into(), &config);
-    let claude = pool.get("claude-agent").await.unwrap();
+    let claude = pool
+        .get(&ProviderId::new("claude-agent").unwrap())
+        .await
+        .unwrap();
     (pool, claude)
 }
 
@@ -648,7 +651,10 @@ async fn two_roots_share_the_pools_instance_and_it_hears_when_a_session_ends() {
     let (pool, claude) = claude_from_a_pool(true).await;
     assert!(Arc::ptr_eq(
         &claude,
-        &pool.get("claude-agent").await.unwrap()
+        &pool
+            .get(&ProviderId::new("claude-agent").unwrap())
+            .await
+            .unwrap()
     ));
 
     let mut chat = Chat::on(claude);

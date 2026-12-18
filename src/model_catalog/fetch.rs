@@ -360,10 +360,13 @@ mod tests {
     #[test]
     fn a_missing_or_invalid_cache_gives_no_model_names() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(read_model_names_at(&dir.path().join("missing.json")).is_empty());
+        assert_eq!(
+            read_model_names_at(&dir.path().join("missing.json")),
+            ModelNames::default()
+        );
 
         let invalid = dir.path().join("invalid.json");
         std::fs::write(&invalid, "not json").unwrap();
-        assert!(read_model_names_at(&invalid).is_empty());
+        assert_eq!(read_model_names_at(&invalid), ModelNames::default());
     }
 }

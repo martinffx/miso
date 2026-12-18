@@ -132,7 +132,7 @@ impl AutoApproval<Arc<ActiveProvider>> {
                 let providers = providers.clone();
                 Box::pin(async move {
                     providers
-                        .get(provider.as_str())
+                        .get(&provider)
                         .await
                         .map(Arc::new)
                         .map_err(AgentError::from)

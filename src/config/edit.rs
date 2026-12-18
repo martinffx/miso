@@ -1,6 +1,9 @@
 //! Saving one setting to `miso.toml` without disturbing its comments or layout.
 
-use super::{ConfigError, ModelNames, SavedDefaults, Setting, default_config_toml};
+use super::{
+    ConfigError, ModelNames, ProviderTable, SavedDefaults, Setting, default_config_toml,
+    known_model_provider,
+};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -39,6 +42,13 @@ pub fn save(
     let table = updated
         .parse::<toml::Table>()
         .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e.into()))?;
+    if let Setting::DecisionModel(Some(model)) = setting {
+        let providers = match table.get("providers").and_then(toml::Value::as_table) {
+            Some(raw) => ProviderTable::parse(Some(raw)).map_err(ConfigError::Validation)?,
+            None => ProviderTable::built_in(),
+        };
+        known_model_provider(model, &providers).map_err(ConfigError::Validation)?;
+    }
     let saved = SavedDefaults::from_file(&table, model_names);
     let dir = target
         .parent()

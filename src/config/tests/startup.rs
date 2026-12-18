@@ -237,13 +237,18 @@ fn a_startup_mode_whose_prompt_file_was_skipped_fails_startup() {
 
 #[test]
 fn unsupported_provider_values_return_startup_errors() {
-    let err = toml::from_str::<Config>(r#"provider = "anthropic""#).unwrap_err();
+    for raw in ["anthropic", "cloudflare"] {
+        let err = toml::from_str::<Config>(&format!(r#"provider = "{raw}""#)).unwrap_err();
+        let message = err.to_string();
 
-    assert!(
-        err.to_string()
-            .contains("unsupported provider 'anthropic'; supported providers: openai, openrouter, claude-agent"),
-        "{err}"
-    );
+        assert!(
+            message.contains(&format!(
+                "unsupported provider '{raw}'; supported providers: openai, openrouter, claude-agent"
+            )),
+            "{err}"
+        );
+        assert!(message.contains("[providers.<name>]"), "{err}");
+    }
 }
 
 #[test]

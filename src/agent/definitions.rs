@@ -271,12 +271,11 @@ impl AgentCatalog {
                 });
             match result {
                 Ok(definition) => {
-                    if let Some(ModelSetting::Pinned(model)) = &definition.model {
-                        let provider = model.provider();
-                        if providers.get(&provider).is_none() {
-                            self.diagnose(path, format!("unsupported provider '{provider}'"));
-                            continue;
-                        }
+                    if let Some(ModelSetting::Pinned(model)) = &definition.model
+                        && let Err(message) = crate::config::known_model_provider(model, providers)
+                    {
+                        self.diagnose(path, message);
+                        continue;
                     }
                     let name = definition.name.clone();
                     if let Some(previous_path) = seen_in_directory.get(&name) {
@@ -856,10 +855,9 @@ mod tests {
         assert!(catalog.get("openrai").is_none());
         assert_eq!(catalog.diagnostics().len(), 1);
         assert_eq!(catalog.diagnostics()[0].path, personal.join("openrai.md"));
-        assert!(
-            catalog.diagnostics()[0].message.contains("openrai"),
-            "{}",
-            catalog.diagnostics()[0].message
+        assert_eq!(
+            catalog.diagnostics()[0].message,
+            "unsupported provider 'openrai'; supported providers: openai, openrouter; add a Provider Profile with `[providers.<name>]` in miso.toml"
         );
     }
 

@@ -532,6 +532,28 @@ fn config_file_save_decision_model_none_and_auto_approval_false_round_trip() {
 }
 
 #[test]
+fn config_file_save_rejects_an_unconfigured_decision_model_provider_and_leaves_the_file_unchanged()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    let original = "# keep\nmode = \"code\"\n";
+    std::fs::write(&path, original).unwrap();
+
+    let err = edit::save(
+        &path,
+        &Setting::DecisionModel(Some(model("cf/llama-1"))),
+        &ModelNames::default(),
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(&err, ConfigError::Validation(message) if message.contains("unsupported provider 'cf'")),
+        "{err}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+}
+
+#[test]
 fn config_file_save_auto_approval_true_without_decision_model_round_trips_saved_default() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");

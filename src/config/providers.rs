@@ -29,6 +29,21 @@ const RESERVED_NAMES: [&str; 5] = [
 /// The config keys that apply only to the Chat Completions Endpoint.
 const CHAT_SWITCH_KEYS: [&str; 3] = ["reasoning_field", "token_limit_field", "stream_usage"];
 
+/// The keys a `[providers.<name>]` table may set.
+const PROVIDER_ENTRY_KEYS: [&str; 11] = [
+    "url",
+    "endpoint",
+    "credential",
+    "credential_header",
+    "models_dev",
+    "models",
+    "headers",
+    "body",
+    "reasoning_field",
+    "token_limit_field",
+    "stream_usage",
+];
+
 /// Response keys that would make a call rely on server-held conversation state (ADR-0010).
 const RESPONSES_STATEFUL_BODY_FIELDS: [&str; 2] = ["previous_response_id", "conversation"];
 
@@ -45,11 +60,13 @@ pub struct ModelNames {
 }
 
 impl ModelNames {
-    /// Builds the map, sorting each provider's model names alphabetically and dropping duplicates.
+    /// Builds the map, dropping blank model names, sorting each provider's names alphabetically
+    /// and dropping duplicates.
     pub fn new(providers: BTreeMap<String, Vec<String>>) -> Self {
         let providers = providers
             .into_iter()
             .map(|(provider, mut names)| {
+                names.retain(|name| !name.trim().is_empty());
                 names.sort();
                 names.dedup();
                 (provider, names)
@@ -64,10 +81,6 @@ impl ModelNames {
             .get(provider)
             .map(Vec::as_slice)
             .unwrap_or(&[])
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.providers.is_empty()
     }
 }
 
@@ -466,6 +479,11 @@ impl ProviderTable {
         let Some(override_table) = override_table else {
             return Ok(());
         };
+        for name in override_table.keys() {
+            if name != "url" {
+                return Err(format!("{profile}.{name}: unknown key"));
+            }
+        }
         let key = format!("{profile}.url");
         let raw = override_table
             .get("url")
@@ -518,9 +536,6 @@ fn parse_entry(
     if name.is_empty() {
         return Err(format!("{key}: provider name must not be empty"));
     }
-    if name.contains('/') {
-        return Err(format!("{key}: provider name must not contain '/'"));
-    }
     if RESERVED_NAMES.contains(&name) {
         return Err(format!("{key}: provider name '{name}' is reserved"));
     }
@@ -528,6 +543,11 @@ fn parse_entry(
     let table = value
         .as_table()
         .ok_or_else(|| format!("{key}: expected a table"))?;
+    for name in table.keys() {
+        if !PROVIDER_ENTRY_KEYS.contains(&name.as_str()) {
+            return Err(format!("{key}.{name}: unknown key"));
+        }
+    }
     let field = |name: &str| -> Result<&str, String> {
         let value = table
             .get(name)

@@ -13,7 +13,11 @@ async fn the_host_gives_claude_agent_the_configured_claude_code_prompt() {
         claude_code_prompt: false,
         ..Config::default()
     });
-    let provider = host.providers().get("claude-agent").await.unwrap();
+    let provider = host
+        .providers()
+        .get(&crate::config::ProviderId::new("claude-agent").unwrap())
+        .await
+        .unwrap();
     let claude = FakeClaude::new();
     claude.reply(says("hi"));
     let scope = CallScope {
@@ -70,7 +74,11 @@ async fn a_root_and_its_subagent_run_claude_in_the_sessions_environment() {
     }
     let f = Fixture::new();
     let (host, _) = f.host(&Config::default());
-    let provider = host.providers().get("claude-agent").await.unwrap();
+    let provider = host
+        .providers()
+        .get(&crate::config::ProviderId::new("claude-agent").unwrap())
+        .await
+        .unwrap();
     let settings = CallSettings {
         model: "claude-agent/opus".parse().unwrap(),
         reasoning_effort: None,

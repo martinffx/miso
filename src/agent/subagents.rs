@@ -13,7 +13,7 @@ use crate::agent::types::{
     AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, RunOutcome,
     Session,
 };
-use crate::config::ToolLimits;
+use crate::config::{ProviderId, ToolLimits};
 #[cfg(test)]
 use crate::identity::Same;
 use crate::instructions::InstructionSet;
@@ -246,7 +246,14 @@ impl SubagentCoordinator {
             config,
             move |provider| {
                 let providers = providers.clone();
-                async move { providers.get(&provider).await.map_err(AgentError::from) }
+                async move {
+                    let provider = ProviderId::new(&provider).map_err(|err| {
+                        AgentError::from(crate::provider::types::ProviderError::Configuration(
+                            err.to_string(),
+                        ))
+                    })?;
+                    providers.get(&provider).await.map_err(AgentError::from)
+                }
             },
             feeds,
         )
