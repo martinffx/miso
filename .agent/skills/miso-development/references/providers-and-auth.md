@@ -16,7 +16,7 @@ Decisions: ADR-0021 (providers are configuration), ADR-0010 (stateless calls), A
 
 ## Models
 
-`ModelId` (`<provider>/<model>`, `src/config.rs`) is parsed once. A `model = "<vendor>/<model>"` whose provider is not configured fails config load naming the provider; only a model without `/` uses the default provider (`openai`), and a bare model containing `/` is accepted when the `provider` key names its provider. A built-in profile's default model is held in its definition (`openai/gpt-6.2-sol`, `openrouter/deepseek/deepseek-v4.1-flash-1017`). A configured profile named without a model gets its first model alphabetically (mapping, then extra models), or the config's default model when its list is empty. The catalog (`src/model_catalog.rs`) keeps every models.dev provider and prices a call from the profile's first mapping that has the model. `/model` sends `Command::SetModel` (or `SetSetting` to save it).
+`ModelId` (`<provider>/<model>`, `src/config.rs`) is parsed once. A `model = "<vendor>/<model>"` whose provider is not configured fails config load naming the provider; only a model without `/` uses the default provider (`openai`), and a bare model containing `/` is accepted when the `provider` key names its provider. A built-in profile's default model is held in its definition (`openai/gpt-6.2-sol`, `openrouter/deepseek/deepseek-v4.1-flash-1017`). A configured profile named without a model gets its first model alphabetically (mapping, then extra models), or the config's default model when its list is empty. The catalog (`src/model_catalog.rs`) keeps every models.dev provider and prices a call from the profile's first mapping that has the model. `/model` sends `Action::SetModel` (or `Action::SetSetting` to save it).
 
 ## Auth
 

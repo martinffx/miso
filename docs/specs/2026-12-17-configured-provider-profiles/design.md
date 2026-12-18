@@ -207,7 +207,7 @@ models.dev names, from the local cache:
 | Cloudflare AI Gateway | `cloudflare-ai-gateway`, `cloudflare-workers-ai` |
 | OpenCode Go | `opencode-go` |
 
-Only Cloudflare is tested live. The others are checked against their documentation.
+Every snippet was checked against the provider's documentation. The Cloudflare live check is still pending.
 
 ### Relation to the branch
 
@@ -498,7 +498,7 @@ The work lands as a series of stacked commits.
   session appears after a restart. Prices and limits follow the refresh.
 - **Body fields** can send anything Miso does not set. A provider that rejects unknown fields
   fails at request time.
-- **Only Cloudflare is tested live.**
+- **Every snippet was checked against the provider's documentation; the Cloudflare live check is still pending.**
 
 ## Open Questions
 

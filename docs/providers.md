@@ -230,7 +230,7 @@ headers = { "x-opencode-session" = "{session_id}", "User-Agent" = "miso" }
 
 ## OpenCode Zen
 
-Base URL `https://opencode.ai/zen/v1`, Responses (and a Decisions endpoint that differs from OpenRouter's; configured profiles use Responses here). Add `models_dev` if models.dev names its provider; otherwise list its models in `models`.
+Base URL `https://opencode.ai/zen/v1`, Responses (and a Decisions endpoint that differs from OpenRouter's; configured profiles use Responses here). `opencode` is the models.dev name for OpenCode Zen.
 
 ```toml
 # Checked against the provider's documentation; not tested live.
@@ -240,7 +240,7 @@ model = "opencode-zen/<model>"
 url = "https://opencode.ai/zen/v1"
 endpoint = "responses"
 credential = "OPENCODE_API_KEY"
-models = ["<model>"]
+models_dev = ["opencode"]
 ```
 
 ## Sources
