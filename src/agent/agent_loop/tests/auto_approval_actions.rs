@@ -50,6 +50,7 @@ async fn accepted_set_auto_approval_saves_auto_approval_and_a_refused_one_writes
         vec![],
     );
     let path = refused.config_owner.follow().current().path.to_path_buf();
+    let before = std::fs::read_to_string(&path).unwrap();
     let reply = refused.request(Action::SetAutoApproval(true));
     assert!(matches!(
         within("refused auto approval reply", reply).await.unwrap(),
@@ -57,7 +58,11 @@ async fn accepted_set_auto_approval_saves_auto_approval_and_a_refused_one_writes
             reason: Rejection::AutoApprovalUnavailable(_)
         }
     ));
-    assert!(!path.exists(), "a refused toggle must write nothing");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        before,
+        "a refused toggle must write nothing"
+    );
     refused.shutdown().await;
 }
 

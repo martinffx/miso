@@ -262,6 +262,16 @@ impl AutoFixture {
             decision_model: opts.decision_model,
             ..(*config_state.saved).clone()
         });
+        // Saving `/auto` re-reads this file, so it holds the fixture's Saved Defaults.
+        let saved = (*config_state.saved).clone();
+        let mut file = format!(
+            "model = \"{}\"\nauto_approval = {}\n",
+            saved.model, saved.auto_approval
+        );
+        if let Some(model) = &saved.decision_model {
+            file.push_str(&format!("decision_model = \"{model}\"\n"));
+        }
+        std::fs::write(dir.path().join("miso.toml"), file).unwrap();
         let config_owner = ConfigOwner::new(config_state.clone());
         let config_follow = config_owner.follow();
         live.change(|draft| {
