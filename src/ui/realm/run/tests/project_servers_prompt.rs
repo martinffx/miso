@@ -1,0 +1,339 @@
+//! The Project Servers Prompt in the running UI: when it opens, its order after the Trust Prompt,
+//! and what an answer does.
+
+use super::*;
+use crate::agent::mcp_permissions::ServerName;
+use crate::agent::types::{McpServerState, McpState, McpStatus};
+use crate::config::{
+    ConfigState, DirectoryTrust, FileHash, ProjectServerDecision, ProjectServerSummary,
+    ProjectServersSummary, ServerAnswer, ServerTarget, Setting, TrustKey,
+};
+use crate::protocol::{SandboxBackend, SandboxStatus};
+use crate::ui::store::screen::PromptKind;
+use std::path::Path;
+
+const ROOT: &str = "/work";
+const HOME: &str = "/home/me";
+
+fn summary(file: &[u8]) -> ProjectServersSummary {
+    ProjectServersSummary {
+        hash: FileHash::of(file),
+        servers: vec![ProjectServerSummary {
+            name: ServerName::try_from("docs".to_owned()).unwrap(),
+            target: ServerTarget::Url("https://example.com/mcp".into()),
+            variables: Vec::new(),
+            entries: Vec::new(),
+        }],
+    }
+}
+
+/// The root `session`, published as one whose Daemon asks about `file`. The live state of a
+/// published Session is the Agent's own, so the summary is set on the published copy.
+fn root_asking(harness: &mut UiHarness, session: Session, file: &[u8]) {
+    harness.root(session);
+    harness
+        .model
+        .update_published(|root| root.live_mut().set_project_servers(Arc::new(summary(file))));
+}
+
+fn harness(sandbox: SandboxStatus) -> UiHarness {
+    UiHarness::build_with(
+        FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        },
+        frozen_clock(),
+        |mut opts| {
+            opts.selection_metadata.sandbox = sandbox;
+            opts.selection_metadata.workspace_root = PathBuf::from(ROOT);
+            opts.selection_metadata.home = Some(PathBuf::from(HOME));
+            opts
+        },
+    )
+}
+
+/// The Session as published once a save finished: its config holds these answers.
+fn publish_saved(
+    harness: &mut UiHarness,
+    trust: Option<DirectoryTrust>,
+    servers: Option<ProjectServerDecision>,
+) {
+    let key = TrustKey::new(Path::new(ROOT)).unwrap();
+    let mut config = ConfigState::for_test_on(
+        crate::config::Config::on_openai().model,
+        Default::default(),
+        Path::new("/cfg/miso.toml"),
+    );
+    let mut saved = (*config.saved).clone();
+    if let Some(trust) = trust {
+        saved.projects.insert(key.clone(), trust);
+    }
+    if let Some(decision) = servers {
+        saved.project_servers.insert(key, decision);
+    }
+    config.saved = Arc::new(saved);
+    let config = Arc::new(config);
+    harness
+        .model
+        .update_published(|root| root.live_mut().set_config(config));
+}
+
+fn approval(file: &[u8]) -> ProjectServerDecision {
+    ProjectServerDecision {
+        answer: ServerAnswer::Approved,
+        hash: FileHash::of(file),
+    }
+}
+
+fn prompt(harness: &UiHarness) -> Option<PromptKind> {
+    harness.model.screen().prompt
+}
+
+/// A first root that asks, shown with the sandbox off so only this prompt is in play.
+fn asked(file: &[u8]) -> UiHarness {
+    let mut harness = harness(SandboxStatus::Off);
+    root_asking(&mut harness, Session::new(), file);
+    harness.frame();
+    harness
+}
+
+#[test]
+fn a_root_with_a_summary_opens_the_prompt_and_one_without_does_not() {
+    let harness = asked(b"{}");
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+    assert_eq!(harness.focus(), Some(Id::ProjectServers));
+
+    let mut none = harness_without_summary();
+    assert_eq!(prompt(&none), None);
+    none.frame();
+}
+
+fn harness_without_summary() -> UiHarness {
+    let mut harness = harness(SandboxStatus::Off);
+    harness.root(Session::new());
+    harness.frame();
+    harness
+}
+
+#[test]
+fn approving_saves_the_shown_hash_then_starts_a_fresh_session_once_it_is_published() {
+    let mut harness = asked(b"{}");
+    let frame = harness.frame();
+    assert!(
+        frame.contains("Start this folder's MCP servers?"),
+        "{frame}"
+    );
+
+    harness.key(tuirealm::event::Key::Enter);
+
+    let sent = harness.commands();
+    let [Action::SetSetting(setting)] = sent.as_slice() else {
+        panic!("expected only the Setting, got {sent:?}");
+    };
+    assert_eq!(
+        *setting,
+        Setting::ProjectServers(TrustKey::new(Path::new(ROOT)).unwrap(), approval(b"{}"))
+    );
+    harness.frame();
+    assert!(harness.commands().is_empty(), "/clear waits for the save");
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+
+    publish_saved(&mut harness, None, Some(approval(b"{}")));
+    harness.frame();
+
+    let sent = harness.commands();
+    let [Action::SubmitComposer { text, .. }] = sent.as_slice() else {
+        panic!("expected /clear, got {sent:?}");
+    };
+    assert_eq!(text, "/clear");
+    assert_eq!(prompt(&harness), None);
+    harness.frame();
+    assert!(harness.commands().is_empty(), "not cleared twice");
+}
+
+#[test]
+fn an_answer_given_while_servers_connect_still_leads_to_a_new_session() {
+    let mut harness = harness(SandboxStatus::Off);
+    root_asking(&mut harness, Session::new(), b"{}");
+    harness.model.update_published(|root| {
+        root.live_mut().set_mcp(Arc::new(McpState {
+            servers: vec![McpServerState {
+                name: ServerName::try_from("mine".to_owned()).unwrap(),
+                status: McpStatus::Connecting,
+            }],
+            problems: Vec::new(),
+        }))
+    });
+    harness.frame();
+    harness.key(tuirealm::event::Key::Enter);
+    harness.commands();
+
+    let frame = harness.frame();
+    assert!(frame.contains("A new Session will follow"), "{frame}");
+    publish_saved(&mut harness, None, Some(approval(b"{}")));
+    harness.frame();
+
+    let sent = harness.commands();
+    assert!(
+        matches!(sent.as_slice(), [Action::SubmitComposer { text, .. }] if text == "/clear"),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn declining_saves_and_closes_with_no_new_session() {
+    let mut harness = asked(b"{}");
+
+    harness.key(tuirealm::event::Key::Down);
+    harness.frame();
+    harness.key(tuirealm::event::Key::Enter);
+
+    let sent = harness.commands();
+    assert!(
+        matches!(sent.as_slice(), [Action::SetSetting(Setting::ProjectServers(_, d))] if d.answer == ServerAnswer::Declined),
+        "{sent:?}"
+    );
+    assert_eq!(prompt(&harness), None);
+    harness.frame();
+    assert!(harness.commands().is_empty());
+}
+
+#[test]
+fn escape_saves_nothing_and_the_next_session_asks_again() {
+    let mut harness = asked(b"{}");
+
+    harness.key(tuirealm::event::Key::Esc);
+
+    assert!(harness.commands().is_empty());
+    assert_eq!(prompt(&harness), None);
+    harness.frame();
+    assert_eq!(prompt(&harness), None, "not reopened by a frame");
+
+    root_asking(&mut harness, Session::new(), b"{}");
+    harness.frame();
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+}
+
+#[test]
+fn a_file_changed_between_prompt_and_answer_is_not_started_and_asks_again() {
+    let mut harness = asked(b"old");
+    harness.key(tuirealm::event::Key::Enter);
+    let sent = harness.commands();
+    assert!(
+        matches!(sent.as_slice(), [Action::SetSetting(Setting::ProjectServers(_, d))] if d.hash == FileHash::of(b"old")),
+        "the answer carries the hash shown: {sent:?}"
+    );
+    publish_saved(&mut harness, None, Some(approval(b"old")));
+    harness.frame();
+    harness.commands();
+
+    // The fresh root read the file as it is now: another hash, so the saved answer is no answer.
+    root_asking(&mut harness, Session::new(), b"new");
+    harness.frame();
+
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+    assert!(
+        harness.commands().is_empty(),
+        "nothing answers for the user"
+    );
+}
+
+#[test]
+fn it_comes_after_the_trust_prompt_and_a_trust_answer_that_starts_a_session_asks_once() {
+    let seatbelt = SandboxStatus::On(SandboxBackend::Seatbelt);
+    let mut harness = harness(seatbelt);
+    root_asking(&mut harness, Session::new(), b"{}");
+    harness.frame();
+    assert_eq!(prompt(&harness), Some(PromptKind::Trust));
+
+    harness.key(tuirealm::event::Key::Enter);
+    harness.commands();
+    publish_saved(&mut harness, Some(DirectoryTrust::Trusted), None);
+    harness.frame();
+    let sent = harness.commands();
+    assert!(
+        matches!(sent.as_slice(), [Action::SubmitComposer { text, .. }] if text == "/clear"),
+        "{sent:?}"
+    );
+    assert_eq!(prompt(&harness), None, "the old root's question is moot");
+
+    root_asking(&mut harness, Session::new(), b"{}");
+    harness.frame();
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+    assert!(harness.commands().is_empty());
+}
+
+#[test]
+fn escaping_the_trust_prompt_leaves_this_question() {
+    let mut harness = harness(SandboxStatus::On(SandboxBackend::Seatbelt));
+    root_asking(&mut harness, Session::new(), b"{}");
+    harness.frame();
+
+    harness.key(tuirealm::event::Key::Esc);
+
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+    assert_eq!(harness.focus(), Some(Id::ProjectServers));
+}
+
+#[test]
+fn after_dont_trust_the_fresh_session_has_no_summary_and_nothing_is_asked() {
+    let mut harness = harness(SandboxStatus::On(SandboxBackend::Seatbelt));
+    root_asking(&mut harness, Session::new(), b"{}");
+    harness.frame();
+    harness.key(tuirealm::event::Key::Down);
+    harness.frame();
+    harness.key(tuirealm::event::Key::Enter);
+    harness.commands();
+    publish_saved(&mut harness, Some(DirectoryTrust::Untrusted), None);
+    harness.frame();
+    harness.commands();
+
+    // An untrusted root is blocked in the Daemon, which sends no summary.
+    harness.root(Session::default());
+    harness.frame();
+
+    assert_eq!(prompt(&harness), None);
+}
+
+#[test]
+fn a_session_with_turns_keeps_going_and_says_the_servers_start_next_session() {
+    let mut harness = harness(SandboxStatus::Off);
+    let mut session = Session::new();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("done", TurnStatus::Finalized));
+    root_asking(&mut harness, session, b"{}");
+    harness.frame();
+
+    harness.key(tuirealm::event::Key::Enter);
+
+    let sent = harness.commands();
+    assert!(
+        matches!(sent.as_slice(), [Action::SetSetting(_)]),
+        "{sent:?}"
+    );
+    let frame = harness.frame();
+    assert!(
+        frame.contains("Saved. The servers start from the next Session"),
+        "{frame}"
+    );
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+}
+
+#[test]
+fn yolo_mode_still_asks_and_does_not_answer() {
+    let mut harness = harness(SandboxStatus::Off);
+    harness.model.agent.borrow_mut().set_yolo(true);
+    root_asking(&mut harness, Session::new(), b"{}");
+    harness.frame();
+    let sent = harness.commands();
+    assert!(
+        sent.iter()
+            .all(|action| matches!(action, Action::SetYolo(_))),
+        "{sent:?}"
+    );
+
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+    harness.frame();
+    assert!(harness.commands().is_empty());
+}
