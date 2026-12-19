@@ -32,9 +32,10 @@ pub(crate) enum LiveChange {
     TurnOutput(TurnOutput),
     /// What the root's MCP servers are doing, set whole. Root only; a new Session keeps it.
     Mcp(Arc<McpState>),
-    /// What the user is to be asked about the root's `.mcp.json`. Root only. The Daemon sends it
-    /// in the Snapshot's own field and never as an update, so an older Client reads both.
-    ProjectServers(Arc<ProjectServersSummary>),
+    /// The root's `.mcp.json` and the answer for it; `None` when it has none to show, such as a
+    /// file that is gone or a root the user marked untrusted. Root only. A Snapshot carries it in
+    /// a field of its own, so an older Client reads the Snapshot.
+    ProjectServers(Option<Arc<ProjectServersSummary>>),
     /// A child started: its own feed follows. Sent again for each later Assignment of a Subagent.
     /// Root only. A follower learns of the child from this; the Live Session lists it through the
     /// root's `children`, so applying it changes nothing.
@@ -144,8 +145,7 @@ pub struct LiveState {
     /// The root's MCP servers; none until a root with servers or configuration problems publishes
     /// them, and a new Session keeps it.
     mcp: Option<Arc<McpState>>,
-    /// What the user is to be asked about the root's `.mcp.json`; none when the question does not
-    /// apply to the root.
+    /// The root's `.mcp.json` and the answer for it; none when there is nothing to answer.
     project_servers: Option<Arc<ProjectServersSummary>>,
 }
 
@@ -287,9 +287,13 @@ impl LiveState {
     }
 
     /// A summary equal to the held one keeps the held pointer.
-    pub(crate) fn set_project_servers(&mut self, summary: Arc<ProjectServersSummary>) {
-        if self.project_servers.as_deref() != Some(&*summary) {
-            self.project_servers = Some(summary);
+    pub(crate) fn set_project_servers(
+        &mut self,
+        summary: impl Into<Option<Arc<ProjectServersSummary>>>,
+    ) {
+        let summary = summary.into();
+        if self.project_servers != summary {
+            self.project_servers = summary;
         }
     }
 
@@ -752,7 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn a_live_change_sets_the_project_servers_and_an_equal_one_keeps_the_pointer() {
+    fn a_live_change_sets_or_clears_the_project_servers_and_an_equal_one_keeps_the_pointer() {
         let summary = || {
             Arc::new(ProjectServersSummary {
                 hash: crate::config::FileHash::of(b"{}"),
@@ -760,11 +764,16 @@ mod tests {
                 servers: Vec::new(),
             })
         };
-        let session = Session::default().apply_live(&LiveChange::ProjectServers(summary()));
-        let equal = session.apply_live(&LiveChange::ProjectServers(summary()));
+        let session = Session::default().apply_live(&LiveChange::ProjectServers(Some(summary())));
+        let equal = session.apply_live(&LiveChange::ProjectServers(Some(summary())));
+        let none = session.apply_live(&LiveChange::ProjectServers(None));
 
         assert!(session.live().project_servers().is_some());
-        assert!(session.same(&equal));
+        assert!(Arc::ptr_eq(
+            session.live().project_servers().unwrap(),
+            equal.live().project_servers().unwrap()
+        ));
+        assert!(none.live().project_servers().is_none());
     }
 
     #[test]

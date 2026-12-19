@@ -4,9 +4,10 @@
 //! (with a published error) when no config is loaded or an environment variable locks the key,
 //! `SaveQueue::commit` starts the save once the live change took effect. A finished save goes to
 //! the config owner, which every root follows: `SaveQueue::next` yields each config the owner
-//! published, whichever root saved it, and `publish` puts it on the Session.
+//! published, whichever root saved it, and `publish` puts it on the Session and hands it to the MCP
+//! servers.
 
-use super::send_error;
+use super::{McpServers, send_error};
 use crate::agent::config_owner::ConfigFollow;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::AgentError;
@@ -137,15 +138,28 @@ impl SaveQueue {
     }
 }
 
-/// Publishes the config the owner published: a no-op when this Session already shows it.
-pub(super) fn publish(live: &mut LiveSession, state: Arc<ConfigState>) {
-    if live
-        .session()
-        .live()
-        .config()
-        .is_some_and(|shown| Arc::ptr_eq(shown, &state))
-    {
+/// Publishes the config the owner published and has the MCP servers follow it: what it makes of the
+/// root's `.mcp.json` is published with it, also during a turn, and what it changes in the servers
+/// waits for the turn to end. A no-op when this Session already shows it, so a config that arrives
+/// by a save and by a `/reload` is followed once.
+pub(super) async fn publish(live: &mut LiveSession, mcp: &mut McpServers, state: Arc<ConfigState>) {
+    let shown = live.session().live().config();
+    if shown.is_some_and(|shown| Arc::ptr_eq(shown, &state)) {
         return;
     }
-    live.change(|draft| draft.emit(LiveChange::Config(state)));
+    let servers = mcp.follow(&state).await;
+    let shown = live.session().live().project_servers();
+    let summary = (shown.map(|shown| &**shown) != mcp.summary())
+        .then(|| mcp.summary().cloned().map(Arc::new));
+    live.change(|draft| {
+        // Before the config: a Client that waits for the config to show its approval then knows
+        // already whether that approval is for the file as it is now.
+        if let Some(summary) = summary {
+            draft.emit(LiveChange::ProjectServers(summary));
+        }
+        draft.emit(LiveChange::Config(state));
+        if let Some(servers) = servers {
+            draft.emit(LiveChange::Mcp(Arc::new(servers)));
+        }
+    });
 }

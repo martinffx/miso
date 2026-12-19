@@ -110,6 +110,16 @@ fn project_servers_moved(previous: Option<&Session>, now: &Session) -> bool {
     )
 }
 
+/// Whether the file is published as approved by the answer the prompt waits for. That prompt stays
+/// for `project_servers_answered`, which closes it once the config shows the answer too.
+fn approval_shown(session: &Session, ui: &Shared<UiStore>) -> bool {
+    let awaited = ui.borrow().select(project_servers_awaited);
+    let summary = session.live().project_servers();
+    awaited.zip(summary).is_some_and(|((_, awaited), summary)| {
+        summary.hash == awaited.hash && summary.answer == Some(awaited.answer)
+    })
+}
+
 /// Agents step: launch order and delivery.
 fn agents(previous: Option<&Session>, now: &Session) -> AgentsMoved {
     let children = moved(
@@ -232,7 +242,9 @@ fn apply(
     if checklist_collapses(previous, session) {
         collapse_checklist(ui);
     }
-    if project_servers_moved(previous, session) {
+    if project_servers_moved(previous, session)
+        && (new_session(previous, session) || !approval_shown(session, ui))
+    {
         ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
         // An answered file is published too, but only an unanswered one asks.
         if let Some(summary) = session.live().project_servers()

@@ -40,7 +40,7 @@ pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
         ..
     } = state;
 
-    config_saves::publish(live, reload.config.clone());
+    config_saves::publish(live, mcp, reload.config.clone()).await;
     let workspace_root = scope.workspace_root.clone();
     let (permissions, rules) = {
         let (reader, writer) = ShellPermissions::new(

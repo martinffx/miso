@@ -637,7 +637,7 @@ impl Remote {
             session = session.apply_live(&LiveChange::Mcp(mcp));
         }
         if let Some(summary) = project_servers {
-            session = session.apply_live(&LiveChange::ProjectServers(summary));
+            session = session.apply_live(&LiveChange::ProjectServers(Some(summary)));
         }
         // The children it lists replace the copies held.
         self.children = children::install(&mut session, children);

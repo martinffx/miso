@@ -45,7 +45,8 @@ pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BU
 /// `LiveChange::Mcp` and `Snapshot::mcp`: an older Client ignores the update it cannot read and
 /// the field it does not know, so it never shows the MCP servers of a root. The same release must
 /// cover `Snapshot::project_servers`: an older Client ignores the field and never asks whether to
-/// start a repo's servers. The same release must cover `Action::RemoveSessionMcpRule` and
+/// start a repo's servers, and it ignores the `LiveChange::ProjectServers` that replaces or clears
+/// it. The same release must cover `Action::RemoveSessionMcpRule` and
 /// `PermissionsOverview::config_mcp`: an older Daemon answers the action `InvalidParams`, so the
 /// Client settles the request as refused and the Session MCP Rule stays, and an older Client
 /// ignores the field and never lists the Config MCP Rules. The same release must cover `McpServerState::{source, summary, tools, pending}` and `McpStatus::Disabled`: an older Client cannot decode a state that holds a disabled server (the state is ignored, so it shows no MCP servers of that root), and it ignores the new fields. It must also cover a `ProjectServersSummary` that is now published for an answered file too (with `answer`): an older Client would ask again about a file that is answered.

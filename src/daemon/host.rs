@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 
 use crate::agent::agent_loop::RootClose;
 use crate::agent::agent_loop::{
-    LoopConfig, LoopWiring, agent_task_with_subagents, initial_auto_approval,
+    LoopConfig, LoopWiring, RootServers, agent_task_with_subagents, initial_auto_approval,
 };
 use crate::agent::config_owner::{ConfigFollow, ConfigOwner};
 use crate::agent::live_session::{LiveSession, StartupSession};
@@ -28,7 +28,7 @@ use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{
     Config, ConfigState, DirectoryTrust, LoadedConfig, McpConfig, ModelNames, ProviderId,
-    SandboxMode, ToolLimits, TrustStanding, home_of, mcp_json,
+    SandboxMode, ToolLimits,
 };
 use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;
@@ -275,17 +275,13 @@ impl Host {
         let root_path = workspace_root
             .canonicalize()
             .unwrap_or_else(|_| workspace_root.to_path_buf());
-        let standing = TrustStanding::of(
-            &root_path,
-            home_of(&context.env).as_deref(),
-            &saved.projects,
-        );
-        let trust = standing.effective();
-        let project_servers =
-            mcp_json::load(&root_path, &standing, &saved.project_servers, &self.mcp);
-        // Set on the draft, not emitted: the Snapshot carries it and no update ever does.
-        if let Some(summary) = project_servers.summary {
-            initial.live_mut().set_project_servers(Arc::new(summary));
+        let servers = RootServers::read(self.mcp.clone(), root_path, &context.env, saved);
+        let trust = servers.trust().effective();
+        // Set on the draft, not emitted: the first Snapshot carries it.
+        if let Some(summary) = servers.summary() {
+            initial
+                .live_mut()
+                .set_project_servers(Arc::new(summary.clone()));
         }
         if target.session == StartupSession::New {
             let (auto_approval, error) =
@@ -336,7 +332,7 @@ impl Host {
             max_children: saved.max_concurrent_agents.get(),
             config,
             models: self.models.clone(),
-            mcp: project_servers.mcp,
+            mcp: servers,
             close: None,
         })
     }
@@ -366,7 +362,7 @@ pub(crate) struct Root {
     config: ConfigFollow,
     models: ModelCatalog,
     /// The MCP servers the loop connects before it serves commands.
-    mcp: McpConfig,
+    mcp: RootServers,
     /// How the root's loop closes itself; the daemon's registry sets it; a root spawned
     /// outside the registry (host tests) has none.
     pub(crate) close: Option<RootClose>,
@@ -445,6 +441,8 @@ impl Root {
 
 #[cfg(test)]
 mod mcp_control_tests;
+#[cfg(test)]
+mod mcp_follow_tests;
 #[cfg(test)]
 mod mcp_repo_tests;
 #[cfg(test)]
