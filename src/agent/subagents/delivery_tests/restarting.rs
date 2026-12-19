@@ -91,7 +91,7 @@ async fn a_client_stop_while_a_restart_waits_for_its_provider_refuses_the_messag
         .await
         .unwrap();
 
-    assert_eq!(command, ChildCommand::Delivered);
+    assert_eq!(command, ChildCommand::NotWaiting);
     let first = tokio::time::timeout(WAIT, first).await.unwrap().unwrap();
     assert!(
         matches!(first, Delivery::Refused(Rejection::DeliveryFailed(_))),
