@@ -629,7 +629,7 @@ impl Session {
                 SessionKind::Delegated(_) => return Err(ApplyError::NotRoot),
             },
             SessionField::McpRules(rules) => match &mut next.kind {
-                SessionKind::Root { mcp, .. } => *mcp = rules.clone(),
+                SessionKind::Root { mcp, .. } => **mcp = rules.clone(),
                 SessionKind::Delegated(_) => return Err(ApplyError::NotRoot),
             },
             SessionField::Model(stored) => match &mut next.kind {

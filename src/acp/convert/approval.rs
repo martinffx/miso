@@ -11,23 +11,30 @@ use agent_client_protocol::v1::schema::{
 use serde_json::Value;
 
 use super::text::{escaped, fenced};
+use crate::agent::mcp_permissions::McpRule;
 use crate::agent::protocol::Decision;
 use crate::agent::types::{GateReview, ToolItem};
-use crate::tool::ApprovalRequest;
+use crate::tool::{ApprovalRequest, ApprovalSubject};
 
 const ALLOW_ONCE: &str = "allow_once";
 const ALLOW_ALWAYS: &str = "allow_always";
 const REJECT_ONCE: &str = "reject_once";
 
 /// The rules "Always allow" would remember: none for an Unsandboxed Request, which only the user
-/// approves, once, or for a call that offers none.
+/// approves, once, or for a call that offers none. An MCP call offers its exact rule.
 fn offered_rules(approval: &ApprovalRequest) -> Vec<String> {
-    approval
-        .shell
-        .iter()
-        .filter(|shell| !shell.user_only())
-        .flat_map(|shell| shell.offer.iter().map(|rule| escaped(&rule.to_string())))
-        .collect()
+    match &approval.subject {
+        ApprovalSubject::Shell(shell) if !shell.user_only() => shell
+            .offer
+            .iter()
+            .map(|rule| escaped(&rule.to_string()))
+            .collect(),
+        ApprovalSubject::Mcp(mcp) => McpRule::exact(&mcp.server, &mcp.tool)
+            .iter()
+            .map(|rule| escaped(&rule.to_string()))
+            .collect(),
+        ApprovalSubject::Shell(_) | ApprovalSubject::Other => Vec::new(),
+    }
 }
 
 /// The question to the editor: the whole command, where and how it runs, the reason of an
@@ -41,8 +48,8 @@ pub(in crate::acp) fn approval_request(
 ) -> RequestPermissionRequest {
     let mut blocks = Vec::new();
     let mut reasons = Vec::new();
-    match &approval.shell {
-        Some(shell) => {
+    match &approval.subject {
+        ApprovalSubject::Shell(shell) => {
             blocks.push(fenced(&escaped(&shell.command)));
             let mut facts = Vec::new();
             if let Some(justification) = shell.justification.as_deref() {
@@ -66,7 +73,14 @@ pub(in crate::acp) fn approval_request(
                 blocks.push(fenced(&escaped(&facts.join("\n"))));
             }
         }
-        None => blocks.push(fenced(&escaped(&approval.details.to_string()))),
+        ApprovalSubject::Mcp(mcp) => {
+            blocks.push(fenced(&escaped(&format!(
+                "Server: {}\nTool: {}",
+                mcp.server, mcp.tool
+            ))));
+            blocks.push(fenced(&escaped(&format!("{:#}", mcp.arguments))));
+        }
+        ApprovalSubject::Other => blocks.push(fenced(&escaped(&approval.details.to_string()))),
     }
     let escalation = match tool.review() {
         Some(GateReview::Escalated(reason)) => Some(reason.as_str()),

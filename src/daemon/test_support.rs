@@ -156,8 +156,8 @@ pub(super) async fn model(script: Script) -> MockServer {
                     0 => (
                         function_call(
                             "spawn",
-                            "spawn_agent",
-                            json!({"description": "look", "prompt": "look around"}),
+                            "subagent",
+                            json!({"action": "start", "description": "look", "prompt": "look around"}),
                         ),
                         Duration::ZERO,
                     ),
@@ -272,10 +272,11 @@ pub(super) async fn model(script: Script) -> MockServer {
 }
 
 /// What a registry starts on: its config, and the provider its pool is seeded with (the
-/// scripted OpenAI one when none).
+/// scripted OpenAI one when none), and optional MCP servers and rules.
 struct Launch {
     config: Config,
     seed: Option<ActiveProvider>,
+    mcp: Option<McpSetup>,
 }
 
 impl Launch {
@@ -283,6 +284,7 @@ impl Launch {
         Self {
             config: Config::on_openai(),
             seed: None,
+            mcp: None,
         }
     }
 }
@@ -319,7 +321,6 @@ impl Fixture {
             false,
             None,
             Launch::on_openai(),
-            None,
         )
         .await
     }
@@ -333,8 +334,10 @@ impl Fixture {
             false,
             false,
             None,
-            Launch::on_openai(),
-            Some(mcp),
+            Launch {
+                mcp: Some(mcp),
+                ..Launch::on_openai()
+            },
         )
         .await
     }
@@ -355,7 +358,6 @@ impl Fixture {
             false,
             Some((mode, root, trust)),
             Launch::on_openai(),
-            None,
         )
         .await
     }
@@ -376,7 +378,6 @@ impl Fixture {
             with_credentials,
             None,
             Launch::on_openai(),
-            None,
         )
         .await
     }
@@ -393,9 +394,8 @@ impl Fixture {
             Option<crate::config::DirectoryTrust>,
         )>,
         start: Launch,
-        mcp: Option<McpSetup>,
     ) -> Self {
-        let Launch { config, seed } = start;
+        let Launch { config, seed, mcp } = start;
         let tmp = Arc::new(tempfile::tempdir().unwrap());
         let model = model(script).await;
         let config_path = tmp.path().join("miso.toml");
@@ -443,7 +443,9 @@ impl Fixture {
             let path = tmp.path().join("mcp-config.toml");
             let dir = tmp.path().display().to_string();
             std::fs::write(&path, mcp.toml.replace("{dir}", &dir)).unwrap();
-            config.mcp = Config::load_from(&path).unwrap().mcp;
+            config.mcp = Config::load_from(&path, &crate::config::ModelNames::default())
+                .unwrap()
+                .mcp;
             config.permissions.mcp = mcp.rules.iter().map(|rule| (*rule).to_owned()).collect();
         }
         let host = Host::new(HostInputs {
@@ -498,6 +500,7 @@ impl Fixture {
             Launch {
                 config,
                 seed: Some(seed),
+                mcp: None,
             },
         )
         .await;

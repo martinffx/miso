@@ -46,9 +46,16 @@ pub fn sanitize_terminal_text(input: &str) -> String {
     output
 }
 
+/// `text` as one safe line: no escapes, controls or line breaks.
+///
+/// Sanitizing expands tabs and drops the other control characters, so only `\n` can remain.
+pub(crate) fn one_line(text: &str) -> String {
+    sanitize_terminal_text(text).replace('\n', " ")
+}
+
 /// Text from a server, the model or a rule on one line: cleaned, with a newline shown as `\n`, so
 /// it cannot draw a line that looks like another field.
-pub(crate) fn one_line(text: &str) -> String {
+pub(crate) fn escaped_line(text: &str) -> String {
     sanitize_terminal_text(text).replace('\n', "\\n")
 }
 
@@ -172,7 +179,8 @@ mod tests {
 
     #[test]
     fn untrusted_text_is_one_safe_line() {
-        assert_eq!(one_line("a\x1b[31mb\nc\td"), "ab\\nc   d");
+        assert_eq!(one_line("a\x1b[31mb\nc\td"), "ab c   d");
+        assert_eq!(escaped_line("a\x1b[31mb\nc\td"), "ab\\nc   d");
     }
 
     #[test]

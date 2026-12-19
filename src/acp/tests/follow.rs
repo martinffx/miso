@@ -35,6 +35,7 @@ pub(super) fn snapshot(root: Session, children: Vec<ChildSnapshot>) -> Snapshot 
         session: root,
         live: Vec::new(),
         children,
+        mcp: None,
     }
 }
 

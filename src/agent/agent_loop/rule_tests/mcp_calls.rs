@@ -302,7 +302,7 @@ struct McpCallProvider;
 impl Provider for McpCallProvider {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &crate::agent::projection::PromptProjection,
         _: &CallSettings,
     ) -> std::pin::Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {

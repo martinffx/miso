@@ -483,7 +483,9 @@ async fn with_no_servers_nothing_is_published_and_the_root_starts_at_once() {
 fn config_in(dir: &Path, toml: &str) -> McpConfig {
     let path = dir.join("config.toml");
     std::fs::write(&path, toml.replace("{dir}", &dir.display().to_string())).unwrap();
-    Config::load_from(&path).unwrap().mcp
+    Config::load_from(&path, &crate::config::ModelNames::default())
+        .unwrap()
+        .mcp
 }
 
 /// The tool names two servers get when `a` answers `a_delay` seconds late and `a_` `other_delay`.

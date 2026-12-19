@@ -52,8 +52,9 @@ pub(crate) enum SessionKind {
         #[serde(default, skip_serializing_if = "ShellRules::is_empty")]
         shell: ShellRules,
         /// MCP Rules: the MCP tools the Session allows without asking. Only a root carries them.
+        /// Boxed so the durable Session Kind fits the `SessionEvent` size class.
         #[serde(default, skip_serializing_if = "McpRules::is_empty")]
-        mcp: McpRules,
+        mcp: Box<McpRules>,
         /// The Model ID the Session was last persisted with; `None` for a record saved before
         /// Model IDs were stored. Only a root carries one: a child's comes from its definition.
         /// One this build cannot read (a provider added by a newer Miso) loads as `None`, so a
@@ -99,7 +100,7 @@ impl Same for SessionKind {
                 // MAX_SESSION_PERMISSION_RULES, so comparing by value is cheap enough. A Model ID
                 // is a provider and a short string.
                 shell == other_shell
-                    && mcp == other_mcp
+                    && *mcp == *other_mcp
                     && model == other_model
                     && auto_approval == other_auto_approval
                     && yolo == other_yolo
@@ -131,7 +132,7 @@ impl SessionKind {
     pub(crate) fn root() -> Self {
         Self::Root {
             shell: ShellRules::default(),
-            mcp: McpRules::default(),
+            mcp: Box::default(),
             model: None,
             auto_approval: false,
             yolo: false,
@@ -554,7 +555,7 @@ mod tests {
 
         let enabled = SessionKind::Root {
             shell: ShellRules::default(),
-            mcp: McpRules::default(),
+            mcp: Box::default(),
             model: None,
             auto_approval: true,
             yolo: false,

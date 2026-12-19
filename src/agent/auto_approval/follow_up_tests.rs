@@ -36,7 +36,7 @@ fn messaged_subagent(messages: &[&str]) -> (Session, crate::agent::types::ItemId
     let approval = ApprovalRequest {
         title: "Run shell command".into(),
         details: json!({ "command": command, "shell": "/bin/zsh", "workspace_root": "/repo" }),
-        shell: Some(ShellApproval {
+        subject: crate::tool::ApprovalSubject::Shell(ShellApproval {
             justification: None,
             command: command.into(),
             offer: Vec::new(),

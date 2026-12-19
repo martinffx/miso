@@ -114,7 +114,7 @@ impl ReviewRequest {
 
         Some(Self {
             call,
-            user_request: bound_chars(&user_request, MAX_TEXT_CHARS),
+            user_request,
             recent_conversation: extract_recent_conversation(session, request_turn),
         })
     }

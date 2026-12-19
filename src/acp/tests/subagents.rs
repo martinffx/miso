@@ -555,6 +555,7 @@ async fn a_subagent_whose_feed_does_not_fold_attaches_again_and_the_thread_goes_
             session: child.script.session().clone(),
             live: Vec::new(),
         }],
+        mcp: None,
     });
     child.end(&mut open.conn, done());
     open.tell("marker");

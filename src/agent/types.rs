@@ -263,7 +263,7 @@ impl Session {
     pub fn with_settings(settings: CallSettings) -> Self {
         let kind = SessionKind::Root {
             shell: ShellRules::default(),
-            mcp: McpRules::default(),
+            mcp: Box::default(),
             model: Some(settings.model.clone()),
             auto_approval: false,
             yolo: false,

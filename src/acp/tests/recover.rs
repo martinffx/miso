@@ -41,6 +41,7 @@ fn snapshot(script: &Script) -> Snapshot {
         session: script.session().clone(),
         live: Vec::new(),
         children: Vec::new(),
+        mcp: None,
     }
 }
 

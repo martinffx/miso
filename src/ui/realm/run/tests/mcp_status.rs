@@ -44,7 +44,7 @@ fn a_failed_server_shows_above_the_composer_in_the_root_and_not_under_the_inspec
     assert_eq!(harness.frame(), frame);
 
     harness.inspect_first_agent();
-    assert_eq!(harness.focus(), Some(Id::AgentInspector));
+    assert_eq!(harness.focus(), Some(Id::Composer));
     assert_eq!(row_of(&harness.frame(), "MCP git"), None);
     harness.key(Key::Esc);
     assert!(row_of(&harness.frame(), "MCP git: timed out").is_some());

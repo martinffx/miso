@@ -11,7 +11,7 @@ use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::identity::{Same, same_by_eq};
 use crate::ui::component::Memo;
 use crate::ui::theme::UiTheme;
-use crate::ui::views::text::{one_line, sanitize_terminal_text, wrapped_rows};
+use crate::ui::views::text::{escaped_line, sanitize_terminal_text, wrapped_rows};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -326,7 +326,11 @@ fn push_session_rows(
             *selected_line = Some(lines.len());
         }
         lines.push(Line::styled(
-            format!("  {} {}", if chosen { ">" } else { " " }, one_line(&text)),
+            format!(
+                "  {} {}",
+                if chosen { ">" } else { " " },
+                escaped_line(&text)
+            ),
             if chosen {
                 theme.accent_bold
             } else {
@@ -345,7 +349,7 @@ fn section(
     lines.push(Line::styled(heading.to_string(), theme.primary_bold));
     let before = lines.len();
     lines.extend(
-        rules.map(|rule| Line::styled(format!("    {}", one_line(&rule)), theme.secondary)),
+        rules.map(|rule| Line::styled(format!("    {}", escaped_line(&rule)), theme.secondary)),
     );
     if lines.len() == before {
         lines.push(Line::styled("    (none)", theme.secondary));

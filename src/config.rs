@@ -8,20 +8,20 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 mod edit;
+mod mcp;
 mod provider_kind;
 mod providers;
-mod mcp;
 mod sandbox;
 mod settings;
 mod spinner_verbs;
 mod trust;
 pub use edit::save;
+pub use mcp::{MAX_ECHO_CHARS, McpConfig, McpProblem, ResolvedMcpServer, ResolvedTransport};
 pub use provider_kind::ProviderKind;
 pub use providers::{
     CredentialHeader, Endpoint, ModelNames, ProviderDefinition, ProviderDefinitionKind, ProviderId,
     ProviderIdError, ProviderTable,
 };
-pub use mcp::{MAX_ECHO_CHARS, McpConfig, McpProblem, ResolvedMcpServer, ResolvedTransport};
 pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
 pub use spinner_verbs::SpinnerVerbs;

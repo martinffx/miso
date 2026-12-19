@@ -13,8 +13,8 @@ use crate::protocol::{Snapshot, Update};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
 use crate::tool::{
-    ApprovalRequest, GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError,
-    ToolOutput, ToolScope,
+    ApprovalRequest, ApprovalSubject, GateRequest, Tool, ToolContext, ToolDefinition,
+    ToolEligibility, ToolError, ToolOutput, ToolScope,
 };
 use futures::FutureExt;
 use std::collections::VecDeque;
@@ -161,7 +161,7 @@ impl Tool for Ask {
         let approval = ApprovalRequest {
             title: "Ask".into(),
             details: serde_json::json!({}),
-            shell: None,
+            subject: ApprovalSubject::Other,
         };
         let mut request = GateRequest::new(arguments);
         request.approval = Some(approval);
@@ -357,6 +357,7 @@ impl LoopFeed {
             session: (**session).clone(),
             live: Vec::new(),
             children: Vec::new(),
+            mcp: None,
         };
         Self {
             harness,
