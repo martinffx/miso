@@ -7,9 +7,10 @@ use super::{
     ProviderKind, ProviderTable, SandboxMode, ToolLimits, TrustKey, default_log_level,
     default_mode, effective_log_filter, resolve_model,
 };
+use crate::agent::mcp_permissions::ServerName;
 use crate::agent::types::Effort;
 use crate::identity::Same;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::Path;
 use std::sync::Arc;
@@ -32,6 +33,7 @@ pub enum SettingKey {
     AutoApproval,
     SandboxMode,
     ProjectTrust,
+    McpServers,
 }
 
 /// One field of `ToolLimits`, in the order the Config Panel groups them.
@@ -110,6 +112,7 @@ impl std::fmt::Display for SettingKey {
             Self::AutoApproval => "auto_approval",
             Self::SandboxMode => "sandbox.mode",
             Self::ProjectTrust => "projects",
+            Self::McpServers => "mcp.servers",
         })
     }
 }
@@ -155,6 +158,8 @@ pub enum Setting {
     /// `[projects."<root>"] mcp_json`: the Project Server Decision for one Workspace Root. It
     /// shares `SettingKey::ProjectTrust`, as both write the root's `[projects]` entry.
     ProjectServers(TrustKey, ProjectServerDecision),
+    /// `[mcp.servers.<name>] enabled`: `false` is written, `true` removes the key.
+    McpServerEnabled(ServerName, bool),
 }
 
 impl Setting {
@@ -174,6 +179,7 @@ impl Setting {
             Self::AutoApproval(_) => SettingKey::AutoApproval,
             Self::SandboxMode(_) => SettingKey::SandboxMode,
             Self::ProjectTrust(..) | Self::ProjectServers(..) => SettingKey::ProjectTrust,
+            Self::McpServerEnabled(..) => SettingKey::McpServers,
         }
     }
 }
@@ -202,6 +208,10 @@ pub struct SavedDefaults {
     /// The Project Server Decisions; absent in an older Daemon's state.
     #[serde(default)]
     pub project_servers: ProjectServerDecisions,
+    /// The `miso.toml` servers that say `enabled = false`: the only record that a server is off.
+    /// Absent in an older Daemon's state.
+    #[serde(default)]
+    pub disabled_servers: HashSet<ServerName>,
 }
 
 impl SavedDefaults {
@@ -283,6 +293,7 @@ impl SavedDefaults {
             sandbox_mode,
             projects: super::trust::projects_from_file(table),
             project_servers: super::project_servers::decisions_from_file(table),
+            disabled_servers: super::mcp::disabled(table.get("mcp")),
         }
     }
 }
@@ -383,6 +394,7 @@ impl ConfigState {
             sandbox_mode: SandboxMode::default(),
             projects: Projects::new(),
             project_servers: ProjectServerDecisions::new(),
+            disabled_servers: HashSet::new(),
         };
         Self::new(saved, env_locks, path)
     }
@@ -524,6 +536,7 @@ mod wire_tests {
                 TrustKey::new(Path::new("/work/app")).unwrap(),
                 DirectoryTrust::Trusted,
             ),
+            Setting::McpServerEnabled("docs".to_owned().try_into().unwrap(), false),
             Setting::ProjectServers(
                 TrustKey::new(Path::new("/work/app")).unwrap(),
                 super::super::ProjectServerDecision {

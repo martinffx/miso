@@ -212,6 +212,82 @@ fn assign_in_project(
     assign_in(root, &["projects", project.as_str()], key, new)
 }
 
+/// Removes `enabled` from a server's entry. The comment lines above it move to the next key, else
+/// to the next table header, else to the end of the file, so they are not lost with the key. A
+/// server that is not in the file has nothing to remove.
+fn enable_server(doc: &mut DocumentMut, name: &str) {
+    let root = doc.as_table_mut();
+    let Some(entry) = root
+        .get_mut("mcp")
+        .and_then(|mcp| mcp.get_mut("servers"))
+        .and_then(|servers| servers.get_mut(name))
+        .and_then(Item::as_table_mut)
+    else {
+        return;
+    };
+    let prefix = entry
+        .key("enabled")
+        .and_then(|key| key.leaf_decor().prefix())
+        .and_then(|prefix| prefix.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let next = entry
+        .iter()
+        .map(|(key, _)| key.to_owned())
+        .skip_while(|key| key != "enabled")
+        .nth(1);
+    let position = entry.position();
+    entry.remove("enabled");
+    if prefix.trim().is_empty() {
+        return;
+    }
+    let prepend = |decor: &mut Decor| {
+        let rest = decor.prefix().and_then(|p| p.as_str()).unwrap_or_default();
+        decor.set_prefix(format!("{prefix}{rest}"));
+    };
+    if let Some(mut key) = next.and_then(|next| entry.key_mut(&next)) {
+        prepend(key.leaf_decor_mut());
+        return;
+    }
+    let mut later = None;
+    if let Some(position) = position {
+        next_table_after(doc.as_table(), &mut Vec::new(), position, &mut later);
+    }
+    let header = later.and_then(|(_, path)| {
+        let mut table = doc.as_table_mut();
+        for key in &path {
+            table = table.get_mut(key)?.as_table_mut()?;
+        }
+        Some(table)
+    });
+    match header {
+        Some(table) => prepend(table.decor_mut()),
+        None => {
+            let trailing = doc.trailing().as_str().unwrap_or_default().to_owned();
+            doc.set_trailing(format!("{prefix}{trailing}"));
+        }
+    }
+}
+
+/// The table written after position `after` that comes first, with its key path.
+fn next_table_after(
+    table: &Table,
+    path: &mut Vec<String>,
+    after: isize,
+    best: &mut Option<(isize, Vec<String>)>,
+) {
+    for (key, item) in table {
+        let Item::Table(child) = item else { continue };
+        path.push(key.to_owned());
+        let nearer = |at: isize| at > after && best.as_ref().is_none_or(|(b, _)| at < *b);
+        if let Some(at) = child.position().filter(|at| nearer(*at)) {
+            *best = Some((at, path.clone()));
+        }
+        next_table_after(child, path, after, best);
+        path.pop();
+    }
+}
+
 /// Applies `setting` to the TOML text `doc`, keeping comments and key order. The error's path is
 /// empty; `save` fills it in.
 pub fn set(doc: &str, setting: &Setting) -> Result<String, ConfigError> {
@@ -255,6 +331,10 @@ pub fn set(doc: &str, setting: &Setting) -> Result<String, ConfigError> {
             entry.insert("sha256", String::from(decision.hash).into());
             assign_in_project(root, key, "mcp_json", entry)?;
         }
+        Setting::McpServerEnabled(name, false) => {
+            assign_in(root, &["mcp", "servers", name.as_str()], "enabled", false)?;
+        }
+        Setting::McpServerEnabled(name, true) => enable_server(&mut parsed, name.as_str()),
     }
     Ok(parsed.to_string())
 }

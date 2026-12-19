@@ -8,6 +8,7 @@
 use crate::agent::mcp_permissions::ServerName;
 use crate::project::ClientEnv;
 use http::{HeaderName, HeaderValue};
+use std::collections::HashSet;
 use std::time::Duration;
 use url::Url;
 
@@ -17,7 +18,7 @@ const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_millis(300_000);
 pub const MAX_ECHO_CHARS: usize = 64;
 const MAX_VARIABLE_NAME_CHARS: usize = 128;
 
-const COMMON_KEYS: [&str; 3] = ["tools", "startup_timeout_ms", "tool_timeout_ms"];
+const COMMON_KEYS: [&str; 4] = ["tools", "startup_timeout_ms", "tool_timeout_ms", "enabled"];
 const STDIO_KEYS: [&str; 3] = ["command", "args", "env"];
 const HTTP_KEYS: [&str; 2] = ["url", "headers"];
 
@@ -166,6 +167,20 @@ pub fn parse(value: Option<&toml::Value>) -> McpConfig {
     config
 }
 
+/// The servers of `miso.toml` that say `enabled = false`. The definition stays in `McpConfig`; this
+/// set, kept in Saved Defaults, is the only record that a server is off.
+pub(super) fn disabled(value: Option<&toml::Value>) -> HashSet<ServerName> {
+    let servers = value
+        .and_then(|mcp| mcp.get("servers"))
+        .and_then(toml::Value::as_table);
+    servers
+        .into_iter()
+        .flatten()
+        .filter(|(_, entry)| entry.get("enabled").and_then(toml::Value::as_bool) == Some(false))
+        .filter_map(|(name, _)| ServerName::try_from(name.clone()).ok())
+        .collect()
+}
+
 /// `common` are the keys a server of either kind may set besides its own.
 pub(super) fn parse_server(
     name: &str,
@@ -185,6 +200,9 @@ pub(super) fn parse_server(
         .find(|key| !own_keys.contains(&key.as_str()) && !common.contains(&key.as_str()))
     {
         return Err(format!("unknown key `{}` for a {kind} server", clip(key)));
+    }
+    if table.get("enabled").is_some_and(|value| !value.is_bool()) {
+        return Err("`enabled` must be true or false".into());
     }
     let transport = if kind == "stdio" {
         McpTransport::Stdio {

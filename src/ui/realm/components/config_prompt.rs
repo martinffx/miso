@@ -78,7 +78,9 @@ impl TabKey {
             | SettingKey::DecisionModel
             | SettingKey::AutoApproval
             | SettingKey::SandboxMode
-            | SettingKey::ProjectTrust => Self::Permissions,
+            | SettingKey::ProjectTrust
+            // Until the MCP tab exists, the closest tab.
+            | SettingKey::McpServers => Self::Permissions,
             SettingKey::ToolLimit(_) => Self::Tools,
         }
     }

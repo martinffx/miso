@@ -99,6 +99,7 @@ fn saved_defaults_ignore_env_overrides() {
             sandbox_mode: SandboxMode::On,
             projects: Projects::new(),
             project_servers: Default::default(),
+            disabled_servers: Default::default(),
         }
     );
 }
@@ -121,6 +122,7 @@ fn saved_defaults_from_a_daemon_without_auto_approval_still_read() {
     let fields = wire.as_object_mut().unwrap();
     fields.remove("auto_approval");
     fields.remove("decision_model");
+    fields.remove("disabled_servers");
 
     let read: SavedDefaults = serde_json::from_value(wire).unwrap();
 

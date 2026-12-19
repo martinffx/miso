@@ -417,3 +417,22 @@ fn definitions_never_enter_saved_defaults_or_a_save() {
         loaded.config.mcp
     );
 }
+
+#[test]
+fn enabled_is_a_boolean_and_absent_means_on() {
+    for body in ["command = \"a\"", "command = \"a\"\nenabled = true"] {
+        only_server(&entry(body));
+    }
+    let off = only_server(&entry("command = \"a\"\nenabled = false"));
+    assert_eq!(off.name, name("demo"));
+    let problem = only_problem(&entry("url = \"https://x.test\"\nenabled = \"no\""));
+    assert_eq!(problem.label, "demo");
+    assert_eq!(problem.reason, "`enabled` must be true or false");
+}
+
+#[test]
+fn a_disabled_server_stays_in_the_config() {
+    let mcp = parsed(&entry("command = \"a\"\nenabled = false"));
+    assert_eq!(mcp.servers.len(), 1);
+    assert_eq!(mcp.problems, vec![]);
+}

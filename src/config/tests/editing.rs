@@ -171,6 +171,9 @@ fn config_file_save_round_trips_every_setting_through_load() {
             Setting::ProjectServers(key, decision) => {
                 assert_eq!(saved.project_servers[&key], decision);
             }
+            Setting::McpServerEnabled(name, enabled) => {
+                assert_eq!(!saved.disabled_servers.contains(&name), enabled);
+            }
         }
     }
 }
@@ -699,4 +702,85 @@ fn config_file_save_defaults_a_file_model_whose_profile_the_passed_table_lacks()
     .unwrap();
 
     assert_eq!(saved.model, Config::default().model);
+}
+
+fn server_name(raw: &str) -> crate::agent::mcp_permissions::ServerName {
+    raw.to_owned().try_into().unwrap()
+}
+
+fn disabled_after(doc: &str) -> Vec<String> {
+    let table: toml::Table = doc.parse().unwrap();
+    let saved =
+        SavedDefaults::from_file(&table, &ProviderTable::built_in(), &ModelNames::default());
+    let mut names: Vec<String> = saved
+        .disabled_servers
+        .iter()
+        .map(|name| name.as_str().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn disabling_a_server_writes_enabled_false_and_keeps_the_rest() {
+    let doc = "# top\n[mcp.servers.docs]\n# how to reach it\nurl = \"https://x.test\" # inline\ntools = [\"a\"]\n";
+    let out = edit::set(doc, &Setting::McpServerEnabled(server_name("docs"), false)).unwrap();
+    assert!(out.contains("enabled = false"), "{out}");
+    assert!(out.contains("# top"), "{out}");
+    assert!(out.contains("# how to reach it"), "{out}");
+    assert!(out.contains("url = \"https://x.test\" # inline"), "{out}");
+    assert!(out.contains("tools = [\"a\"]"), "{out}");
+    assert_eq!(disabled_after(&out), ["docs"]);
+}
+
+#[test]
+fn enabling_a_server_removes_the_key_and_keeps_the_rest() {
+    let doc = "[mcp.servers.docs]\nurl = \"https://x.test\"\n# why off\nenabled = false\ntools = [\"a\"]\n\n[mcp.servers.other]\ncommand = \"x\"\nenabled = false\n";
+    let out = edit::set(doc, &Setting::McpServerEnabled(server_name("docs"), true)).unwrap();
+    assert!(!out.contains("enabled = false\ntools"), "{out}");
+    assert!(out.contains("# why off\ntools"), "{out}");
+    assert!(out.contains("tools = [\"a\"]"), "{out}");
+    assert_eq!(disabled_after(&out), ["other"]);
+    let again = edit::set(&out, &Setting::McpServerEnabled(server_name("docs"), true)).unwrap();
+    assert_eq!(again, out);
+}
+
+#[test]
+fn the_server_setting_has_its_own_key_with_no_restart() {
+    let setting = Setting::McpServerEnabled(server_name("docs"), false);
+    assert_eq!(setting.key(), SettingKey::McpServers);
+    assert!(!SettingKey::McpServers.applies_on_restart());
+    assert_eq!(SettingKey::McpServers.to_string(), "mcp.servers");
+}
+
+#[test]
+fn saving_a_disabled_server_publishes_it_in_the_saved_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "[mcp.servers.docs]\nurl = \"https://x.test\"\n").unwrap();
+    let saved = edit::save(
+        &path,
+        &Setting::McpServerEnabled(server_name("docs"), false),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap();
+    assert!(saved.disabled_servers.contains(&server_name("docs")));
+}
+
+#[test]
+fn enabling_keeps_the_comment_above_enabled_when_it_is_the_last_key() {
+    let name = server_name("docs");
+    let before_table = "[mcp.servers.docs]\nurl = \"https://x.test\"\n# why off\nenabled = false\n\n[mcp.servers.other]\ncommand = \"x\"\n";
+    let out = edit::set(before_table, &Setting::McpServerEnabled(name.clone(), true)).unwrap();
+    assert!(!out.contains("enabled"), "{out}");
+    assert!(out.contains("# why off\n"), "{out}");
+    assert!(
+        out.find("# why off") < out.find("[mcp.servers.other]"),
+        "{out}"
+    );
+    let at_end = "[mcp.servers.docs]\nurl = \"https://x.test\"\n# why off\nenabled = false\n";
+    let out = edit::set(at_end, &Setting::McpServerEnabled(name, true)).unwrap();
+    assert!(!out.contains("enabled"), "{out}");
+    assert!(out.contains("# why off\n"), "{out}");
 }
