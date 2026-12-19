@@ -19,3 +19,15 @@ Choices made while running the plan without asking. Each is for review in the PR
 - **Answer:** When this root's trust or answer changes, the file is read again. If its content no longer matches the approval, the old version's running servers stop too, so what runs is what a new Session would start. A repo server about to be added has no pending row; it appears when it starts.
 - **Why:** The plan says a hash that no longer matches starts nothing, but not what becomes of servers that already run. The approval covers one exact version of the file (ADR-0022 decision 11).
 - **Source:** Loop batch 2
+
+## mcp_servers.rs: deleting a disabled server's entry from miso.toml started it
+
+- **Answer:** A missing or invalid entry says nothing, so the server stays as it was until `/restart`: a disabled one stays off, an enabled one keeps running. The set of disabled names stays the only record. It is carried over where the config is published, so a new root agrees. Enable always takes the name off the set.
+- **Why:** US-4 says a disabled server does not start. Stopping an enabled server whose entry is gone was rejected: it goes against "/reload keeps the running MCP servers" in plan.json and against existing tests.
+- **Source:** Loop batch 2
+
+## config_owner.rs: /reload could publish an older read over a newer save
+
+- **Answer:** Fixed here. Publishing a `/reload` reads the Saved Defaults again under the owner's lock, so a save made while the reload was preparing is kept.
+- **Why:** The race is older than this work, but now it could start servers the user had just declined or disabled, which breaks the first preserved behaviour in plan.json.
+- **Source:** Loop batch 2
