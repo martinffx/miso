@@ -14,7 +14,7 @@ fn approval() -> crate::tool::ApprovalRequest {
     crate::tool::ApprovalRequest {
         title: "approve".into(),
         details: json!({}),
-        shell: None,
+        subject: crate::tool::ApprovalSubject::Other,
     }
 }
 

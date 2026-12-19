@@ -22,7 +22,7 @@ use crate::ui::store::agent::{ApprovalCall, ItemState, Owner};
 use crate::ui::store::agent::{prompt_head, session_label, sessions_waiting};
 use crate::ui::store::ui::{active_theme, keymap};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::text::{one_line, sanitize_terminal_text};
+use crate::ui::views::text::{escaped_line, sanitize_terminal_text};
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -80,7 +80,7 @@ const TOOL_NAME_CHARS: usize = 128;
 
 /// A tool name on one line, cut with an ellipsis past [`TOOL_NAME_CHARS`].
 fn shown_tool(tool: &str) -> String {
-    let line = one_line(tool);
+    let line = escaped_line(tool);
     match line.char_indices().nth(TOOL_NAME_CHARS) {
         Some((cut, _)) => format!("{}…", &line[..cut]),
         None => line,
@@ -212,7 +212,7 @@ impl PermissionPrompt {
     /// calls apart; any other call keeps its title.
     fn label(call: &ApprovalCall) -> String {
         if let ApprovalSubject::Mcp(mcp) = &call.request.subject {
-            return Self::cut_label(&one_line(&format!("{}/{}", mcp.server, mcp.tool)));
+            return Self::cut_label(&escaped_line(&format!("{}/{}", mcp.server, mcp.tool)));
         }
         let Some(command) = command(call) else {
             return sanitize_terminal_text(&call.request.title);
@@ -299,7 +299,7 @@ impl PermissionPrompt {
                 .collect(),
             ApprovalSubject::Mcp(mcp) => McpRule::exact(&mcp.server, &mcp.tool)
                 .iter()
-                .map(|rule| one_line(&rule.to_string()))
+                .map(|rule| escaped_line(&rule.to_string()))
                 .collect(),
             ApprovalSubject::Other => Vec::new(),
         }

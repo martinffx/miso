@@ -33,7 +33,7 @@ pub(super) fn shell_approval(
             "workspace_root": "/work/space",
             "shell": "/bin/zsh",
         }),
-        shell: Some(ShellApproval {
+        subject: crate::tool::ApprovalSubject::Shell(ShellApproval {
             command: command.into(),
             offer: offer
                 .iter()
@@ -48,7 +48,8 @@ pub(super) fn shell_approval(
 /// A call of the streaming turn that waits on the user, and its id.
 pub(super) fn gate(draft: &mut SessionDraft, name: &str, approval: ApprovalRequest) -> ItemId {
     // The call's own arguments carry the command, as the card shows it.
-    let arguments = json!({"command": approval.shell.as_ref().map_or("x", |s| s.command.as_str())});
+    let arguments =
+        json!({"command": approval.subject.shell().map_or("x", |s| s.command.as_str())});
     let call = draft
         .apply_decider(|s| {
             s.append_provider_tool_call(

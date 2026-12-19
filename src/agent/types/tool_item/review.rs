@@ -85,10 +85,12 @@ impl ToolItem {
     /// an Unsandboxed Request, which the Decision Model never rules on.
     pub fn awaits_review(&self) -> bool {
         self.review().is_some_and(GateReview::is_manual)
-            && !self.approval().is_some_and(|approval| match &approval.subject {
-                ApprovalSubject::Shell(shell) => shell.user_only(),
-                ApprovalSubject::Mcp(_) | ApprovalSubject::Other => false,
-            })
+            && !self
+                .approval()
+                .is_some_and(|approval| match &approval.subject {
+                    ApprovalSubject::Shell(shell) => shell.user_only(),
+                    ApprovalSubject::Mcp(_) | ApprovalSubject::Other => false,
+                })
     }
 }
 

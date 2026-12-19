@@ -373,7 +373,7 @@ impl Session {
             return Err(ApplyError::NotRoot);
         };
         let added = mcp.with_added(rules).map_err(ApplyError::InvalidMcpRules)?;
-        let events = if *mcp == added {
+        let events = if **mcp == added {
             Vec::new()
         } else {
             vec![SessionEvent::SessionSet(SessionField::McpRules(added))]

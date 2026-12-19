@@ -51,7 +51,7 @@ impl Open {
                 })
                 .unwrap();
             let approval = crate::tool::ApprovalRequest {
-                shell: None,
+                subject: crate::tool::ApprovalSubject::Other,
                 title: "Run shell command".into(),
                 details: serde_json::json!({}),
             };

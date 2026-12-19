@@ -392,11 +392,17 @@ fn definitions_never_enter_saved_defaults_or_a_save() {
     let original = "theme = \"x\"\n\n[mcp.servers.docs]\nurl = \"https://x.test\"\nheaders = { K = \"${SECRET_KEY}\" }\n";
     std::fs::write(&path, original).unwrap();
 
-    let loaded = Config::load_with_state_from(&path).unwrap();
+    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
     assert_eq!(loaded.config.mcp.servers.len(), 1);
     assert!(!format!("{:?}", loaded.saved).contains("docs"));
 
-    edit::save(&path, &Setting::Theme("dracula".into())).unwrap();
+    edit::save(
+        &path,
+        &Setting::Theme("dracula".into()),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+    )
+    .unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("[mcp.servers.docs]"), "{text}");
     assert!(
@@ -404,7 +410,10 @@ fn definitions_never_enter_saved_defaults_or_a_save() {
         "{text}"
     );
     assert_eq!(
-        Config::load_with_state_from(&path).unwrap().config.mcp,
+        Config::load_with_state_from(&path, &ModelNames::default())
+            .unwrap()
+            .config
+            .mcp,
         loaded.config.mcp
     );
 }
