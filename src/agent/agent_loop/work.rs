@@ -132,27 +132,6 @@ fn apply_materialization_outcome(
     }
 }
 
-/// Rejects the User Turn whose file references were being read, so its text survives the stop.
-/// Returns whether a turn was still Materializing.
-fn restore_cancelled_materialization(
-    live: &mut LiveSession,
-    materialization: &mut Option<MaterializationCoordinator>,
-) -> Result<bool, AgentError> {
-    let Some(coordinator) = materialization.take() else {
-        return Ok(false);
-    };
-    let turn_id = coordinator.turn_id();
-    if !live
-        .session()
-        .user_turn(turn_id)
-        .is_some_and(|user| user.status() == UserTurnStatus::Materializing)
-    {
-        return Ok(false);
-    }
-    live.change(|draft| draft.apply_decider(|s| s.reject_user_turn(turn_id)))?;
-    Ok(true)
-}
-
 /// Removes the User Turns a Cancel stopped before the model's first event, and a materialization
 /// cancelled with them, and queues their text for the Composer: one Session update.
 fn restore_unsent_user_turns(
@@ -653,6 +632,43 @@ impl Work {
 
     // --- stopping ---
 
+    /// A cancelled User Turn load: a root's keeps its text (the turn is removed and restored to
+    /// the Composer); a Subagent's stays queued as a Materializing turn for its next Assignment
+    /// to load and send. In-flight reads are discarded: once the coordinator is taken, `drain`
+    /// cancels them and their `Finished` events are dropped. Returns whether a turn was still
+    /// Materializing.
+    fn restore_cancelled_materialization(
+        &mut self,
+        live: &mut LiveSession,
+    ) -> Result<bool, AgentError> {
+        let Some(coordinator) = self.materialization.take() else {
+            return Ok(false);
+        };
+        let turn_id = coordinator.turn_id();
+        if !live
+            .session()
+            .user_turn(turn_id)
+            .is_some_and(|user| user.status() == UserTurnStatus::Materializing)
+        {
+            return Ok(false);
+        }
+        if !self.delegated {
+            live.change(|draft| draft.apply_decider(|s| s.reject_user_turn(turn_id)))?;
+        }
+        Ok(true)
+    }
+
+    /// A Cancel before the model's first Event: main's unsent messages go back to the Composer; a
+    /// Subagent's stay queued for its next Assignment, one still loading included.
+    fn restore_unsent_messages(&mut self, live: &mut LiveSession) -> Result<(), AgentError> {
+        if self.delegated {
+            self.restore_cancelled_materialization(live)?;
+            live.change(recover_startup_gap_user_turn)
+        } else {
+            restore_unsent_user_turns(live, &mut self.materialization)
+        }
+    }
+
     /// Stops the work at `at`. Every stop reverts delivered child results first, then restores a
     /// cancelled materialization (the cancels, not `Shutdown` or `NewSession`, which keep the
     /// durable text), drains the scheduler, and recovers or interrupts the turn. The caller
@@ -675,14 +691,7 @@ impl Work {
             StopPoint::Cancel(CallStage::Starting {
                 continuation_start: false,
             }) => {
-                // A Subagent's message stays queued behind its stop, for the next Assignment.
-                if self.delegated {
-                    restore_cancelled_materialization(live, &mut self.materialization)?;
-                    live.change(recover_startup_gap_user_turn)?;
-                } else {
-                    // Nothing was sent: the messages go back to the Composer, not to the next call.
-                    restore_unsent_user_turns(live, &mut self.materialization)?;
-                }
+                self.restore_unsent_messages(live)?;
                 self.drain_for(live, cause).await?;
                 live.change(|draft| assistant_turns::interrupt(draft, cause));
                 self.close();
@@ -690,14 +699,15 @@ impl Work {
             StopPoint::Cancel(CallStage::Starting {
                 continuation_start: true,
             }) => {
-                restore_cancelled_materialization(live, &mut self.materialization)?;
+                // Stop a loading turn: see `restore_cancelled_materialization`.
+                self.restore_cancelled_materialization(live)?;
                 self.drain_for(live, cause).await?;
                 live.change(|draft| assistant_turns::interrupt(draft, cause));
                 self.after_interrupt(live.session());
             }
             StopPoint::Cancel(CallStage::Idle) => {
-                let had_materialization =
-                    restore_cancelled_materialization(live, &mut self.materialization)?;
+                // Stop a loading turn: see `restore_cancelled_materialization`.
+                let had_materialization = self.restore_cancelled_materialization(live)?;
                 if live.session().has_active_assistant_turn()
                     || had_materialization
                     || self.user_shells.is_running()
@@ -712,17 +722,12 @@ impl Work {
                     && !live.session().has_active_assistant_turn()
                 {
                     // No event arrived, so no Assistant Turn took the messages up.
-                    if self.delegated {
-                        // A Subagent's message stays queued for the next Assignment.
-                        restore_cancelled_materialization(live, &mut self.materialization)?;
-                        live.change(recover_startup_gap_user_turn)?;
-                    } else {
-                        restore_unsent_user_turns(live, &mut self.materialization)?;
-                    }
+                    self.restore_unsent_messages(live)?;
                     self.drain_for(live, cause).await?;
                     self.close();
                 } else {
-                    restore_cancelled_materialization(live, &mut self.materialization)?;
+                    // Stop a loading turn: see `restore_cancelled_materialization`.
+                    self.restore_cancelled_materialization(live)?;
                     self.drain_for(live, cause).await?;
                     live.change(|draft| assistant_turns::interrupt(draft, cause));
                     self.after_interrupt(live.session());
