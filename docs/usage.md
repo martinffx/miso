@@ -54,7 +54,7 @@ with it, then the rest.
 | `/mode` | Choose the prompt Mode |
 | `/config` | Open the Config Prompt: view and save settings |
 | `/mcp` | Open the Config Prompt on its [MCP tab](#the-mcp-tab): the servers and their status. Works while servers connect and during a turn |
-| `/trust` | Trust or distrust this folder for the shell Sandbox (applies from the next Session) |
+| `/trust` | Trust or distrust this folder. For the shell Sandbox it applies from the next Session; the folder's approved `.mcp.json` servers start or stop between turns |
 | `/reload` | Re-read `miso.toml`, Modes, instruction files, skills and agent definitions. Open Sessions keep their [MCP servers](#when-changes-apply) running |
 | `/agents` | View child agents |
 | `/permissions` | View and edit shell permission rules and [MCP rules](#mcp-servers) |
@@ -399,9 +399,10 @@ stay hidden. This covers shell calls only: the `write` and `edit` tools prompt a
 and `.miso/` config still loads. Your home directory and its parents are never trusted:
 Miso does not ask, ignores a `trusted` entry for them, and the banner says so.
 
-Run `/trust` to see the question again. A change applies from the next Session (`/clear`
-or a restart); if the Session has no turns yet, Miso starts a fresh one so the answer
-applies at once. The decision is saved per folder in `miso.toml` (see
+Run `/trust` to see the question again. For shell commands a change applies from the next
+Session (`/clear` or a restart); if the Session has no turns yet, Miso starts a fresh one so
+the answer applies at once. The approved [MCP servers](#servers-from-mcpjson) of the folder's
+`.mcp.json` start or stop at once, or when the running turn ends. The decision is saved per folder in `miso.toml` (see
 [`[projects]`](#misotoml)). A linked worktree or a moved folder is a different path, so
 it asks again.
 
@@ -1235,7 +1236,8 @@ Each entry is read like a `[mcp.servers.<name>]` table of `miso.toml`, with the 
 **The prompt.** When a root has an `.mcp.json` that you have not answered, Miso shows the Project
 Servers Prompt after the trust prompt, if that applies. It lists each server's command and
 arguments, or its URL, the names of the `env` or `headers` entries it sets and the `${VAR}` names it
-reads. It never shows a variable's value. Read it before you approve: the servers run as you, outside
+reads. It never shows a variable's value. A word that holds a space, a control character or one you
+could not see is shown in quotes, with such characters as escapes (`\u{1b}`). Read it before you approve: the servers run as you, outside
 the sandbox, and an approved file can read any variable of your environment. No server starts while
 the question is open. A file with no entry that parses does not ask.
 
@@ -1386,7 +1388,8 @@ cost more.
 The Daemon reads `miso.toml` when it starts, so a new or edited server definition and a change to
 `[permissions] mcp` apply after `/restart`. `enabled`, the trust of a folder and your `.mcp.json`
 answers apply to open Sessions as soon as they are saved, or on `/reload` when you edited the file by
-hand, each between turns.
+hand, each between turns. A prompt you send right after a change waits until the change is saved, so a
+server you turned off is not offered to it.
 
 `/reload` keeps the servers running with their tools and rules. It follows `enabled`, trust and the
 answers, as above. A server you deleted from `miso.toml`, or whose entry you broke, stays as it was

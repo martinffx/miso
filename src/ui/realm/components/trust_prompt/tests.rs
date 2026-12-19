@@ -19,6 +19,7 @@ struct Rig {
     ui: Shared<UiStore>,
     rx: ActionReceiver,
     now: Arc<Mutex<Instant>>,
+    height: u16,
 }
 
 struct Setup {
@@ -91,6 +92,7 @@ fn rig_with_dwell(setup: Setup) -> Rig {
         ui,
         rx,
         now,
+        height: 20,
     };
     rig.draw();
     rig
@@ -98,7 +100,9 @@ fn rig_with_dwell(setup: Setup) -> Rig {
 
 impl Rig {
     fn draw(&mut self) -> Vec<String> {
-        test_support::rows(80, 20, |frame| self.prompt.view(frame, frame.area()))
+        test_support::rows(80, self.height, |frame| {
+            self.prompt.view(frame, frame.area())
+        })
     }
 
     /// A key, then a frame so the panel is armed for the next Enter.
@@ -160,6 +164,7 @@ fn an_undecided_folder_asks_with_its_path_and_two_options() {
         "2. Don't trust",
         "whether sandboxed shell commands may write here",
         "applies from the next Session",
+        "The approved MCP servers of its .mcp.json start or stop now",
     ] {
         assert!(shows(&screen, text), "{text}: {screen:#?}");
     }
@@ -219,7 +224,10 @@ fn a_session_with_turns_keeps_going_and_says_the_change_applies_next_session() {
     assert!(rig.ui.borrow().select(trust_open), "stays open");
     let screen = rig.draw();
     assert!(
-        shows(&screen, "Saved. It applies from the next Session"),
+        shows(
+            &screen,
+            "Saved. For shell commands it applies from the next Session"
+        ),
         "{screen:#?}"
     );
 }
@@ -272,7 +280,7 @@ fn home_and_its_parents_get_an_explanation_and_no_options() {
 }
 
 #[test]
-fn without_an_active_sandbox_it_says_the_answer_has_no_effect_yet() {
+fn without_an_active_sandbox_it_says_the_answer_has_no_effect_on_shell_commands_yet() {
     for sandbox in [
         SandboxStatus::Off,
         SandboxStatus::Unavailable("no bwrap".into()),
@@ -283,7 +291,10 @@ fn without_an_active_sandbox_it_says_the_answer_has_no_effect_yet() {
         });
         let screen = rig.draw();
         assert!(
-            shows(&screen, "No sandbox is active, so this has no effect yet."),
+            shows(
+                &screen,
+                "No sandbox is active, so it has no effect on shell commands yet."
+            ),
             "{screen:#?}"
         );
         assert!(shows(&screen, "Trust this folder?"), "{screen:#?}");
@@ -339,7 +350,10 @@ fn a_failed_save_replaces_the_saved_line_in_a_session_with_turns() {
     rig.publish_save_error(SettingKey::ProjectTrust, "old failure");
     rig.tap(Key::Enter);
     let screen = rig.draw();
-    assert!(shows(&screen, "Saved. It applies"), "{screen:#?}");
+    assert!(
+        shows(&screen, "Saved. For shell commands it applies"),
+        "{screen:#?}"
+    );
     assert!(!shows(&screen, "old failure"), "{screen:#?}");
 
     rig.publish_save_error(SettingKey::Theme, "other key");
@@ -351,7 +365,10 @@ fn a_failed_save_replaces_the_saved_line_in_a_session_with_turns() {
         shows(&screen, "Not saved: Permission denied"),
         "{screen:#?}"
     );
-    assert!(!shows(&screen, "Saved. It applies"), "{screen:#?}");
+    assert!(
+        !shows(&screen, "Saved. For shell commands it applies"),
+        "{screen:#?}"
+    );
 }
 
 #[test]
@@ -411,4 +428,29 @@ fn a_published_answer_that_moves_the_cursor_takes_no_enter_meant_for_the_other_o
 
     rig.tap(Key::Enter);
     assert_eq!(rig.sent().len(), 1, "shown again, it takes an answer");
+}
+
+#[test]
+fn enter_waits_until_the_line_about_the_mcp_servers_was_on_screen() {
+    let mut rig = rig(Setup::default());
+    rig.height = 8;
+    // Opened again, so nothing of it has been read.
+    rig.ui.borrow_mut().dispatch(UiAction::CloseTrust);
+    rig.ui.borrow_mut().dispatch(UiAction::OpenTrust);
+    let screen = rig.draw();
+    assert!(shows(&screen, "2. Don't trust"), "{screen:#?}");
+    assert!(!shows(&screen, "MCP servers"), "{screen:#?}");
+
+    rig.tap(Key::Enter);
+    assert!(rig.sent().is_empty(), "the servers line was not seen");
+
+    for _ in 0..6 {
+        rig.prompt.on_key(&KeyEvent {
+            code: Key::Down,
+            modifiers: KeyModifiers::CONTROL,
+        });
+        rig.draw();
+    }
+    rig.tap(Key::Enter);
+    assert_eq!(rig.sent().len(), 1);
 }

@@ -123,6 +123,16 @@ impl ConfigFollow {
         self.seen.borrow_and_update().clone()
     }
 
+    /// The owner's state now, not marked seen: `changed` still yields it.
+    pub(crate) fn newest(&self) -> Arc<ConfigState> {
+        self.seen.borrow().clone()
+    }
+
+    /// Whether `changed` has a state to yield at once.
+    pub(crate) fn has_unseen(&self) -> bool {
+        self.seen.borrow().has_changed()
+    }
+
     /// The next state published by any root, marked seen.
     pub(crate) async fn changed(&mut self) -> Arc<ConfigState> {
         // The owner is held by this follow, so its sender never drops and this does not fail.

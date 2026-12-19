@@ -30,6 +30,7 @@ pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
 ) -> Result<Next, AgentError> {
     let LoopState {
         work,
+        saves,
         call,
         choice,
         auto_approval,
@@ -40,7 +41,9 @@ pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
         ..
     } = state;
 
-    config_saves::publish(live, mcp, reload.config.clone()).await;
+    // A save may have been published since the command was sent, so its copy can be older.
+    let config = saves.newest().unwrap_or(reload.config);
+    config_saves::publish(live, mcp, config.clone()).await;
     let workspace_root = scope.workspace_root.clone();
     let (permissions, rules) = {
         let (reader, writer) = ShellPermissions::new(
@@ -96,7 +99,7 @@ pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
     work.reload_limits(&reload.tool_limits);
     let pending_model = choice.apply_reloaded(
         reload.prompt_modes,
-        &reload.config,
+        &config,
         &reload.changed_providers,
         live,
     );

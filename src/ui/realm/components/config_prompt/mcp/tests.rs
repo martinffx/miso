@@ -426,14 +426,17 @@ fn text_from_a_repo_or_a_server_is_drawn_on_one_line_without_control_characters(
             assert!(!row.chars().any(char::is_control), "{row:?}");
         }
     }
-    assert_shows(&list, &["failed: line one line twored", "MCP a b: cd e"]);
+    assert_shows(
+        &list,
+        &["failed: line one line twored", r"MCP a\nb: c\u{1b}[0md\ne"],
+    );
     assert_shows(
         &detail,
         &[
             "error: line one line twored",
-            "bad: runme \"two\\\\nlines\"",
-            "reads: VAR",
-            "sets env: KEY",
+            r#"bad: "run\u{1b}[2Jme" "two\nlines""#,
+            r#"reads: "V\u{8}AR""#,
+            r#"sets env: "K\rEY""#,
             "  tool name",
         ],
     );

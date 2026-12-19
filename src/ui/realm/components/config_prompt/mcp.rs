@@ -24,7 +24,9 @@ use crate::ui::realm::components::project_servers_prompt::{
 };
 use crate::ui::store::agent::{mcp_state, project_servers};
 use crate::ui::store::screen;
-use crate::ui::views::mcp_servers::{answer_text, counted, server_lines, source_name, status_text};
+use crate::ui::views::mcp_servers::{
+    answer_text, counted, problem_text, server_lines, source_name, status_text,
+};
 use crate::ui::views::text::one_line;
 use std::path::Path;
 
@@ -249,11 +251,7 @@ fn build(deps: &Deps, root: &Path) -> Rows {
         )));
     }
     for problem in state.iter().flat_map(|state| &state.problems) {
-        body.push(BodyLine::strong(format!(
-            "MCP {}: {}",
-            one_line(&problem.label),
-            one_line(&problem.reason)
-        )));
+        body.push(BodyLine::strong(problem_text(problem)));
     }
     Rows { body, rows }
 }

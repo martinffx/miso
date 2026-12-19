@@ -246,7 +246,10 @@ fn repo_text_is_cleaned_and_cannot_draw_a_line_of_its_own() {
         "{screen:#?}"
     );
     assert!(
-        shows(&screen, r#"evil: "run\\nsets env: FAKE" ab"#),
+        shows(
+            &screen,
+            r#"evil: "run\u{1b}[31m\nsets env: FAKE" "a\u{7}b""#
+        ),
         "{screen:#?}"
     );
 }

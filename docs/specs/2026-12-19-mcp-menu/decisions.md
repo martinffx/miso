@@ -56,3 +56,33 @@ Choices made while running the plan without asking. Each is for review in the PR
 - **Answer:** `/mcp` gets `<leader>i`, a letter nothing else used. It is listed after `config`, so typing `/m` still picks `/model` first.
 - **Why:** The keymap tests require a key for each command. The plan names none.
 - **Source:** Loop batch 4
+
+## src/ui/views/mcp_servers.rs: an approval could cover text it did not show
+
+- **Answer:** The startup prompt and the tab show each word of a `.mcp.json` definition whole. A control, bidirectional or invisible character is drawn as an escape such as `\u{1b}`, in quotes. Before, it was removed from the text, while the program or the connection still got it. Such a file is shown, not refused. A name with a decomposed accent is therefore drawn with an escape too.
+- **Why:** A `.mcp.json` could hide part of a command, or show one host and connect to another. The startup prompt on `main` has the same hole.
+- **Source:** Finish review round 1
+
+## src/ui/realm/components/trust_prompt.rs: the prompt promised that nothing changes before the next Session
+
+- **Answer:** The Directory Trust prompt says that its answer applies to shell commands from the next Session, and that the folder's approved MCP servers start or stop now or when the running turn ends. That line must have been on screen before Enter counts.
+- **Why:** T7 made an open root follow trust, so Trust can start programs at once.
+- **Source:** Finish review round 1
+
+## src/agent/agent_loop.rs: a prompt sent right after a Disable still got the server's tools
+
+- **Answer:** A new turn waits while a save of its Session runs or a published config has not been taken in. A running turn is never held. Cancel gives a waiting prompt back, and a root whose last Client left stays open until it has run. Any unfinished save holds the prompt, also one of the theme. A reviewer asked for approval of this as new behaviour; it is what US-4 requires, so it was fixed.
+- **Why:** Reproduced 10 times out of 10. A declined server's tool could be called.
+- **Source:** Finish review round 1
+
+## src/agent/agent_loop/reload.rs: a queued `/reload` could undo a newer answer
+
+- **Answer:** A root that handles `/reload` takes the owner's newest config, not the copy that came with the command.
+- **Why:** In a Session that was still connecting, it started servers the user had just declined.
+- **Source:** Finish review round 1
+
+## src/config/edit.rs: Disable wrote a broken entry for a server that was deleted from `miso.toml`
+
+- **Answer:** The file is left alone and the server stops. It is off until `/restart`, when it is gone.
+- **Why:** An entry with only `enabled = false` is an MCP Problem and takes the name from a repo's server.
+- **Source:** Finish review round 1

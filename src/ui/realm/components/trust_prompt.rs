@@ -4,7 +4,9 @@
 //! It derives the folder's [`TrustStanding`] from the root and HOME it was given and the Saved
 //! Defaults the Session publishes, so the key it saves is the one the Daemon reads. Enter sends
 //! `Setting::ProjectTrust`; Esc closes without saving. An answer in a Session with no turns starts
-//! a fresh Session, as `/clear` does, once the save is published, so it applies at once.
+//! a fresh Session, as `/clear` does, once the save is published, so it applies at once. The Agent
+//! starts or stops the approved servers of the folder's `.mcp.json` when it follows the saved answer,
+//! without a fresh Session.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,8 +31,9 @@ use tuirealm::state::State;
 
 const FOOTER_CHOOSE: &str = "↑/↓ choose · Enter save · Esc close";
 const FOOTER_CLOSE: &str = "Esc close";
-const NO_SANDBOX: &str = "No sandbox is active, so this has no effect yet.";
-const SAVED: &str = "Saved. It applies from the next Session (/clear or restart).";
+const NO_SANDBOX: &str = "No sandbox is active, so it has no effect on shell commands yet.";
+const SAVED: &str =
+    "Saved. For shell commands it applies from the next Session (/clear or restart).";
 
 /// Whether a Sandbox contains Shell Calls, so Directory Trust has an effect.
 pub(crate) fn sandbox_active(sandbox: &SandboxStatus) -> bool {
@@ -63,7 +66,7 @@ enum Answer {
     None,
     /// Sent, and a fresh Session follows once the save is published.
     Awaiting { before: Option<SaveError> },
-    /// Sent while the Session has turns, so it applies from the next Session.
+    /// Sent while the Session has turns, so for shell commands it applies from the next Session.
     Saved { before: Option<SaveError> },
 }
 
@@ -173,9 +176,14 @@ impl TrustPrompt {
                     BodyLine::strong(path),
                     BodyLine::muted(
                         "This decides whether sandboxed shell commands may write here. \
-                         A change applies from the next Session (/clear or restart).",
+                         That part applies from the next Session (/clear or restart).",
+                    ),
+                    BodyLine::muted(
+                        "The approved MCP servers of its .mcp.json start or stop now, \
+                         or when the running turn ends.",
                     ),
                 ];
+                let required_lines = body.len();
                 if let TrustStanding::Decided(_, trust) = standing {
                     body.push(BodyLine::muted(match trust {
                         DirectoryTrust::Trusted => "Currently: trusted.",
@@ -188,7 +196,7 @@ impl TrustPrompt {
                         description: None,
                     })
                     .to_vec();
-                (body, 2, options, FOOTER_CHOOSE)
+                (body, required_lines, options, FOOTER_CHOOSE)
             }
         };
         if !self.sandbox_active {
@@ -226,7 +234,8 @@ impl TrustPrompt {
     }
 
     /// Saves the choice. With no turns yet a fresh Session follows once the save is published
-    /// (`steps::trust_answered`), so the answer applies at once; otherwise the prompt stays to say it applies from the next Session.
+    /// (`steps::trust_answered`), so the answer applies at once; otherwise the prompt
+    /// stays to say that for shell commands it applies from the next Session.
     fn answer(&mut self, option: usize) {
         let Some(key) = self.standing().key().cloned() else {
             return;

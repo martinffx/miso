@@ -397,3 +397,34 @@ fn a_repo_entry_cannot_set_enabled() {
         [("off", "unknown key `enabled` for a stdio server")]
     );
 }
+
+#[test]
+fn disabling_a_server_with_no_entry_writes_none_and_leaves_the_name_to_the_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    let before = "[sandbox]\nmode = \"off\"\n";
+    std::fs::write(&path, before).unwrap();
+    let name = crate::agent::mcp_permissions::ServerName::try_from("docs".to_owned()).unwrap();
+
+    let saved = crate::config::save(
+        &path,
+        &Setting::McpServerEnabled(name.clone(), false),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+        &Default::default(),
+    )
+    .unwrap();
+
+    assert!(saved.disabled_servers.contains(&name), "off until /restart");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    let restarted = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
+    assert!(restarted.saved.disabled_servers.is_empty());
+    let repo = r#"{"mcpServers":{"docs":{"command":"x"}}}"#;
+    let servers = loaded(
+        Some(repo),
+        |root| answered(root, ServerAnswer::Approved, repo.as_bytes()),
+        &restarted.config.mcp,
+    );
+    assert_eq!(reasons(&servers), []);
+    assert_eq!(names(&servers), ["docs"]);
+}

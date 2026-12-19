@@ -124,6 +124,21 @@ impl SaveQueue {
         self.config.is_some()
     }
 
+    /// The config the owner published last, which `next` still yields if it has not. None for a loop
+    /// with no config loaded.
+    pub(super) fn newest(&self) -> Option<Arc<ConfigState>> {
+        self.config.as_ref().map(ConfigFollow::newest)
+    }
+
+    /// Whether the Session may show an older config than the user's last change: a save of this loop
+    /// is running, or a published config has not been taken in. `next` then resolves, also when the
+    /// save fails.
+    pub(super) fn unsettled(&self) -> bool {
+        self.config
+            .as_ref()
+            .is_some_and(|config| !self.running.is_empty() || config.has_unseen())
+    }
+
     /// The next config the owner published, once a save of this loop finished or another root's
     /// did; a finished save starts the one queued behind it.
     pub(super) async fn next(&mut self) -> Option<Arc<ConfigState>> {

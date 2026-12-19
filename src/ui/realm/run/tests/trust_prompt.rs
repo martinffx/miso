@@ -275,7 +275,7 @@ fn an_answer_in_a_session_with_turns_saves_it_and_says_it_applies_next_session()
     );
     let frame = harness.frame();
     assert!(
-        frame.contains("Saved. It applies from the next Session"),
+        frame.contains("Saved. For shell commands it applies from the next Session"),
         "{frame}"
     );
     assert_eq!(harness.model.screen().prompt, Some(PromptKind::Trust));
@@ -305,7 +305,7 @@ fn slash_trust_opens_the_prompt_and_sends_nothing() {
     assert!(frame.contains("Trust this folder?"), "{frame}");
     // The default startup has no Sandbox.
     assert!(
-        frame.contains("No sandbox is active, so this has no effect yet."),
+        frame.contains("No sandbox is active, so it has no effect on shell commands yet."),
         "{frame}"
     );
 }

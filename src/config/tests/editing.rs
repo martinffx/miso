@@ -809,11 +809,13 @@ fn enabling_keeps_the_comment_when_the_next_key_is_dotted() {
 }
 
 #[test]
-fn an_inline_server_can_be_disabled_and_enabled() {
+fn an_inline_or_dotted_server_can_be_disabled_and_enabled() {
     let name = server_name("docs");
     for doc in [
         "[mcp.servers]\ndocs = { url = \"https://x.test\" }\n",
         "mcp = { servers = { docs = { url = \"https://x.test\" } } }\n",
+        "mcp.servers.docs.url = \"https://x.test\"\n",
+        "[mcp.servers]\ndocs.url = \"https://x.test\"\n",
     ] {
         let off = edit::set(doc, &Setting::McpServerEnabled(name.clone(), false)).unwrap();
         assert_eq!(disabled_after(&off), ["docs"], "{off}");
