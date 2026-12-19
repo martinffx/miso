@@ -6,6 +6,7 @@ use crate::ui::realm::components::prompt::{system_clock, test_support};
 use crate::ui::store::test_support::LiveFixture;
 use crate::ui::store::ui::{UiAction, config_open};
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use tuirealm::event::KeyModifiers;
 

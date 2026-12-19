@@ -9,14 +9,12 @@
 
 use crate::ui::realm::layout::Measure;
 use std::collections::HashMap;
-use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 
 use super::prompt::{
     BodyLine, Clock, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState,
 };
 use crate::agent::protocol::ProviderStatus;
-use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::Effort;
 use crate::config::{
     ConfigState, ModelId, ModelNames, ProviderId, ProviderTable, SandboxMode, Setting, SettingKey,
@@ -35,6 +33,10 @@ use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, NoUserEvent};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::state::State;
+use values::{
+    auto_approval_name, effort_name, number_name, number_text, parse_decision_model, parse_item,
+    parse_number,
+};
 
 const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 const RESTART: &str = "Applies on restart.";
@@ -811,81 +813,12 @@ fn banner(tab: TabKey, config: &ConfigState) -> Option<String> {
         .map(|(_, lock)| format!("Set by {} = {}", lock.var, lock.value))
 }
 
-fn effort_name(effort: Option<Effort>) -> &'static str {
-    effort.map_or("default", Effort::as_str)
-}
-
-fn auto_approval_name(enabled: bool) -> &'static str {
-    if enabled { "on" } else { "off" }
-}
-
 fn sandbox_note(mode: SandboxMode) -> &'static str {
     match mode {
         SandboxMode::On => "Sandboxed, no prompt.",
         SandboxMode::Prompt => "Prompts as before, then sandboxed.",
         SandboxMode::Off => "Not sandboxed.",
     }
-}
-
-fn number_name(key: SettingKey) -> String {
-    match key {
-        SettingKey::MaxConcurrentAgents => "max agents".to_owned(),
-        SettingKey::GitTimeout => "git timeout".to_owned(),
-        SettingKey::ToolLimit(limit) => limit.as_str().to_owned(),
-        other => other.to_string(),
-    }
-}
-
-fn number_text(config: &ConfigState, key: SettingKey) -> String {
-    let saved = &config.saved;
-    match key {
-        SettingKey::MaxConcurrentAgents => saved.max_concurrent_agents.to_string(),
-        SettingKey::GitTimeout => saved.file_reference_git_timeout_ms.to_string(),
-        SettingKey::ToolLimit(limit) => saved.tool_limits.get(limit).to_string(),
-        _ => String::new(),
-    }
-}
-
-fn parse_number(key: SettingKey, text: &str) -> Result<Setting, String> {
-    let text = text.trim();
-    let above_zero = || "Enter a whole number above 0.".to_owned();
-    match key {
-        SettingKey::MaxConcurrentAgents => text
-            .parse::<NonZeroUsize>()
-            .map(Setting::MaxConcurrentAgents)
-            .map_err(|_| above_zero()),
-        SettingKey::GitTimeout => text
-            .parse::<NonZeroU64>()
-            .map(Setting::GitTimeout)
-            .map_err(|_| above_zero()),
-        SettingKey::ToolLimit(limit) => text
-            .parse::<NonZeroUsize>()
-            .map(|value| Setting::ToolLimit(limit, value))
-            .map_err(|_| above_zero()),
-        _ => Err(above_zero()),
-    }
-}
-
-fn parse_item(list: List, text: &str) -> Result<String, String> {
-    let text = text.trim();
-    match list {
-        List::ShellRules => PermissionRule::try_from(text.to_owned())
-            .map(|rule| rule.to_string())
-            .map_err(|error| format!("Not a shell rule: {error}.")),
-        List::ReadRoots if text.is_empty() => Err("Enter a path.".to_owned()),
-        List::ReadRoots => Ok(text.to_owned()),
-    }
-}
-
-fn parse_decision_model(text: &str) -> Result<Setting, String> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Ok(Setting::DecisionModel(None));
-    }
-    trimmed
-        .parse::<ModelId>()
-        .map(|id| Setting::DecisionModel(Some(id)))
-        .map_err(|err| err.to_string())
 }
 
 impl Measure for ConfigPrompt {
@@ -927,6 +860,7 @@ impl AppComponent<UiMsg, NoUserEvent> for ConfigPrompt {
 }
 
 mod rows;
+mod values;
 
 #[cfg(test)]
 mod tests;
