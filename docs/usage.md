@@ -53,8 +53,9 @@ with it, then the rest.
 | `/theme` | Choose the theme for this run |
 | `/mode` | Choose the prompt Mode |
 | `/config` | Open the Config Prompt: view and save settings |
-| `/mcp` | Open the Config Prompt on its MCP tab: the servers and their status. Works while servers connect and during a turn |
+| `/mcp` | Open the Config Prompt on its [MCP tab](#the-mcp-tab): the servers and their status. Works while servers connect and during a turn |
 | `/trust` | Trust or distrust this folder for the shell Sandbox (applies from the next Session) |
+| `/reload` | Re-read `miso.toml`, Modes, instruction files, skills and agent definitions. Open Sessions keep their [MCP servers](#when-changes-apply) running |
 | `/agents` | View child agents |
 | `/permissions` | View and edit shell permission rules and [MCP rules](#mcp-servers) |
 | `/auto` | Toggle automated approval review for this Session |
@@ -141,7 +142,8 @@ Setting one action twice, in two of these forms, is an error.
 | Action | Default |
 | --- | --- |
 | `command.help`, `clear`, `quit`, `model`, `provider`, `theme` | `<leader>h`, `n`, `q`, `m`, `p`, `t` |
-| `command.mode`, `agents`, `permissions`, `config`, `restart`, `exit` | `<leader>o`, `a`, `s`, `c`, `r`, `x` |
+| `command.mode`, `agents`, `permissions`, `auto`, `yolo` | `<leader>o`, `a`, `s`, `u`, `y` |
+| `command.config`, `mcp`, `trust`, `reload`, `restart`, `exit` | `<leader>c`, `i`, `d`, `e`, `r`, `x` |
 | `composer.submit` | `enter` |
 | `composer.newline` | `shift+enter,ctrl+enter,alt+enter` |
 | `composer.interrupt` | `esc` |
@@ -668,8 +670,8 @@ sandbox its write roots; `untrusted`, or no entry, makes it read-only (see
 [Folder trust](#folder-trust)). A hand-edited `trusted` for your home directory or a
 parent of it is ignored, and entries with a relative path or an unknown value are
 skipped. `mcp_json` records whether a root's `.mcp.json` may start servers (see
-[Servers from `.mcp.json`](#servers-from-mcpjson)). The Daemon reads the file when it starts a root, so hand edits apply after a
-Daemon restart (`/exit`, then start Miso again) and the next Session.
+[Servers from `.mcp.json`](#servers-from-mcpjson)). A hand edit of `mcp_json` applies to open
+Sessions on `/reload`, and to a new Session after a Daemon restart (`/exit`, then start Miso again).
 
 **Removed keys.** `api_key`, `endpoint`, and `modes` are rejected with a message
 saying what replaced them. Miso rewrites your config file only when you save a
@@ -769,7 +771,8 @@ also budget `@path` reads and explicit skill loads.
 ### The Config Prompt
 
 `/config` opens the Config Prompt in the prompt band, in place of the Composer, with
-four tabs. Each tab is a form of `field: value` rows over `miso.toml`.
+five tabs. The first four are forms of `field: value` rows over `miso.toml`. The last lists
+your [MCP servers](#the-mcp-tab); `/mcp` opens the prompt on it.
 
 | Tab | Fields |
 | --- | --- |
@@ -777,6 +780,7 @@ four tabs. Each tab is a form of `field: value` rows over `miso.toml`.
 | Model | provider (with its credential status), `model`, `reasoning_effort`, `mode` |
 | Permissions | `[permissions]` `shell` rules and `read_roots` (each with `+ Add` and `Remove`), `auto_approval`, `decision_model`, `[sandbox]` `mode` |
 | Tools | the 24 `[tools.limits]` values |
+| MCP | the [MCP servers](#the-mcp-tab) and the repo's `.mcp.json`, with what you can do to each |
 
 | Keys | Action |
 | --- | --- |
@@ -1172,7 +1176,9 @@ tools = ["get_issue", "search_code"]
 ```
 
 Set the variables in the environment you start Miso from (`export DOCS_TOKEN=...`) and keep
-credentials out of `miso.toml`. The server name is 1 to 32 letters, digits, `_` or `-`, and it
+credentials out of `miso.toml`. Miso shows a `command`, its `args` and a `url` as written, in the
+[MCP tab](#the-mcp-tab) and in the `.mcp.json` prompt, so keep secrets in `env` or `headers`, or in a
+`${VAR}`. Their values are never shown. The server name is 1 to 32 letters, digits, `_` or `-`, and it
 may not contain `__`.
 
 | Key | Meaning | Default |
@@ -1185,10 +1191,12 @@ may not contain `__`.
 | `tools` | The tools to offer, by the server's own names | every tool |
 | `startup_timeout_ms` | How long the handshake and the tool list may take | `10000` |
 | `tool_timeout_ms` | How long one call may take | `300000` |
+| `enabled` | `false` keeps the server off. The [MCP tab](#the-mcp-tab) still lists it | `true` |
 
 Set `command` or `url`, not both. `args` and `env` belong to stdio servers, `headers` to HTTP ones;
 a key that does not fit the kind makes the server fail. The two timeouts are whole numbers of
-milliseconds above zero.
+milliseconds above zero. `enabled` must be `true` or `false`, and an `.mcp.json` entry cannot set it.
+Turn a server off with the MCP tab, or write `enabled = false` by hand and run `/reload`.
 
 A stdio server runs in the Workspace Root, in its own process group, with a minimal environment:
 `HOME`, `LOGNAME`, `PATH`, `SHELL`, `USER`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `TZ` from your
@@ -1239,20 +1247,26 @@ the file you were shown:
 mcp_json = { decision = "approved", sha256 = "<hash of .mcp.json>" }
 ```
 
-An approval in a Session with no turns yet starts a fresh Session with the servers. Otherwise the
-servers start from the next Session (`/clear` or a restart). If servers are still connecting, the
-prompt says the answer is saved and a new Session follows.
+An approval starts the servers in the same Session, at once or when the running turn ends. You do
+not need `/clear` or `/restart`. The prompt stays open, showing `Saving…`, until the answer is saved,
+and if the save fails it says so and Enter sends the answer again. A decline starts nothing, and
+stops the servers of this file that already run, between turns. Every open Session on the same root
+follows the saved answer.
 
 **A changed file asks again.** The answer belongs to the exact bytes you saw. If the file changes, by
 you, by `git pull` or by the model, nothing starts and Miso asks again, whatever you answered before.
+A Session reads the file when it starts, and again when your answer or the trust of the folder
+changes. If it then differs from what you approved, the servers of the old version stop, between
+turns.
 
 **Esc** closes the prompt and saves nothing, so the next Session asks again.
 
-**To undo a decline,** remove the `mcp_json` entry of the root from `miso.toml`, then run
-`/restart`: the Daemon keeps the config it read at start. Miso asks again at the next Session.
+**To change an answer,** use the `.mcp.json` row of the [MCP tab](#the-mcp-tab): `Start servers` for
+an unanswered or declined file, `Don't start` for an approved one. You do not need to edit
+`miso.toml`.
 
 Miso does not ask, and starts no Project Server, for a root you marked untrusted (`/trust`), for HOME
-and for a parent of HOME. Yolo Mode and `/auto` do not answer the question. Trusting a folder for the
+and for a parent of HOME. Marking a folder untrusted stops its repo servers, between turns. Yolo Mode and `/auto` do not answer the question. Trusting a folder for the
 shell sandbox does not approve its `.mcp.json`. The two are separate answers.
 
 ### Variables
@@ -1300,7 +1314,8 @@ Every MCP call needs your approval, unless one of these applies:
 - **[Yolo Mode](#yolo-mode)** is on: MCP calls run without a prompt.
 
 `/permissions` lists the Config and Session MCP rules apart from the shell rules, and removes
-Session ones. `/config` does not edit MCP settings. With `/auto` on, the Decision Model reviews a waiting
+Session ones. The MCP tab does not edit rules. A server you reconnect or enable keeps the rules,
+Yolo Mode and `/auto` as they were. With `/auto` on, the Decision Model reviews a waiting
 call before you see it. It is shown the server, the tool, the full arguments, the rules in force, your
 request and the recent conversation, but not the tool's description, which the server wrote. Calls
 that a rule allows are never reviewed.
@@ -1327,15 +1342,58 @@ never quote a configured value, so a header or a variable's value does not reach
 log. What a server itself prints on stderr is logged as it is, so a server that prints its arguments
 or headers puts them in the log.
 
-If a server dies later, its calls fail with `mcp_unavailable` and tell the model to start a new
-Session. An HTTP request that got no readable answer fails with the same code; the next call may
-work.
+If a server dies later, its calls fail with `mcp_unavailable`, which tells the model that you can
+reconnect the server in `/mcp`. An HTTP request that got no readable answer fails with the same
+code; the next call may work. Miso never reconnects a server by itself.
+
+### The MCP tab
+
+`/mcp` (default key `<leader>i`), or the last tab of `/config`, lists the servers of this Session.
+Each row shows the name, where the server is defined (`miso.toml` or `.mcp.json`) and how it stands:
+`connecting`, `connected, 3 tools`, `failed: <reason>` or `disabled`. A repo's `.mcp.json` has one row
+of its own, with its answer (`unanswered`, `approved` or `declined`) and how many servers it lists.
+There is no such row for a root Miso does not ask about (see above). With nothing to list the tab
+says `No MCP servers`. It opens while servers connect and during a turn.
+
+Enter on a row opens its details, and Esc goes back to the list. A server's details show its command
+or URL as written, the variables it reads, the names of its `env` or `headers` entries, its error
+and the tools the model is offered, by the server's own names. Values of `env` and `headers` are
+never shown. The details end with what you can do:
+
+- **Reconnect** closes the server and starts it again with the config the Session holds, then lists
+  its tools again. It changes this Session only. A server that fails again shows the new reason.
+- **Disable** and **Enable** are for a server of `miso.toml`. Disable writes `enabled = false` into
+  its entry and stops it, and Enable removes the key and starts it. The change is saved, so a
+  disabled server is off in every open Session of this Daemon and does not start with a new one. If
+  the save fails the tab shows `Not saved: …` and the server does not change. A server of
+  `.mcp.json` has neither: answer the file instead.
+- **Start servers** and **Don't start** are in the details of the `.mcp.json` row, as described
+  [above](#servers-from-mcpjson). For a file you have not answered, the details show the same
+  question as the startup prompt. The tab offers `Don't start` only for an approved file, and the
+  startup prompt is where you decline a file you have not answered.
+
+A change waits for the running turn to end, so the tools of a turn do not change and no call of the
+root is cut off. The row reads `change pending` meanwhile. A Subagent that is running loses a server
+you reconnect or disable: a call it has in flight ends and its later calls fail with
+`mcp_unavailable`. Enter is ignored for a moment after the options change, so a key on its way does
+not choose for you. A Subagent's view shows the tab, with nothing to do.
+
+Changing the tool list can invalidate the Provider's prompt cache, so the next call may be slower and
+cost more.
 
 ### When changes apply
 
-The Daemon reads `miso.toml` when it starts, so a change to `[mcp.servers]` or `[permissions] mcp`
-applies after `/restart`. An `.mcp.json` is read each time a root starts. Servers belong to one root Session: they start with it, and `/clear` ends
-them and starts them again. A slow server therefore delays the first answer of every Session by up
+The Daemon reads `miso.toml` when it starts, so a new or edited server definition and a change to
+`[permissions] mcp` apply after `/restart`. `enabled`, the trust of a folder and your `.mcp.json`
+answers apply to open Sessions as soon as they are saved, or on `/reload` when you edited the file by
+hand, each between turns.
+
+`/reload` keeps the servers running with their tools and rules. It follows `enabled`, trust and the
+answers, as above. A server you deleted from `miso.toml`, or whose entry you broke, stays as it was
+until `/restart`: a disabled server stays off and one that runs keeps running.
+
+An `.mcp.json` is read each time a root starts. Servers belong to one root Session: they start with
+it, and `/clear` ends them and starts them again. A slow server therefore delays the first answer of every Session by up
 to its startup timeout. A first run of `npx` that downloads a package can take longer than 10
 seconds and be reported as failed: raise `startup_timeout_ms`.
 
@@ -1349,8 +1407,8 @@ running.
 ### Limits
 
 - No OAuth (a 401 fails the server: set `headers`), no legacy SSE transport, and no MCP resources,
-  prompts, sampling or elicitation. A server's tool list is read once and never refreshed, and a dead
-  server is not reconnected.
+  prompts, sampling or elicitation. A server's tool list is read when it connects and refreshed only
+  by a reconnect. A dead server is reconnected only when you ask, in the MCP tab.
 - A server's tools are read in at most 64 pages, and at most 512 of them are offered after `tools`
   applies; the rest are one reported problem, so name the ones you need in `tools`. A description
   is cut at 2 KiB.

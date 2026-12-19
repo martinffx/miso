@@ -226,7 +226,7 @@ An MCP Server defined by a repo's `.mcp.json` and not by `miso.toml`. It starts 
 _Avoid_: Repo plugin, workspace server.
 
 **Project Server Decision**:
-The user's saved answer, per Workspace Root, on whether its Project Servers may start, for one exact version of the file: approved or declined. A changed file counts as unanswered, so Miso asks again and starts none until then. For a root the user marked untrusted, or HOME or a parent of it, none ever starts and Miso does not ask. Neither Yolo Mode nor Auto Approval answers it. It is separate from Directory Trust.
+The user's saved answer, per Workspace Root, on whether its Project Servers may start, for one exact version of the file: approved or declined. It applies in the running Session: the servers start or stop between turns, in every root on that folder. A changed file counts as unanswered, so Miso asks again and starts none until then. For a root the user marked untrusted, or HOME or a parent of it, none ever starts and Miso does not ask. Neither Yolo Mode nor Auto Approval answers it. It is separate from Directory Trust.
 _Avoid_: Directory Trust, repo trust.
 
 **Unsandboxed Request**:
@@ -263,6 +263,14 @@ _Avoid_: Permission Rule (the shell glob), allowlist, wildcard rule.
 An external program or endpoint that offers tools to the model, defined by one named entry in `miso.toml` or, as a Project Server, in a repo's `.mcp.json`. Its definition may name environment variables, which are read from each Session's Client Environment, never from the Daemon's. A bad definition belongs to no running server and is reported as an MCP Problem.
 _Avoid_: Plugin, extension, Server (the Protocol's).
 
+**Disabled Server**:
+An MCP Server of `miso.toml` that the user turned off with `enabled = false`. It is listed but never started, in every Session of the Daemon. A Project Server cannot be one: its file is answered as a whole.
+_Avoid_: Stopped server, failed server.
+
+**Reconnect**:
+The user's request to close one MCP Server and start it again with the definition the root holds. It affects that root only, and takes effect between turns.
+_Avoid_: Restart (the Daemon's), retry.
+
 **MCP Tool**:
 One tool an MCP Server offers, run as a Miso tool named `mcp__<server>__<tool>`. The model sees the cleaned name, while calls, approvals and MCP Rules use the server's own. Eligible in Plan Mode only when the server marks it read-only, a claim that never affects approval. Its description and results come from the server and are bounded before the model sees them.
 _Avoid_: Plugin tool, remote tool.
@@ -272,7 +280,7 @@ A label and a reason for a fault that is not a server's own status, such as a ba
 _Avoid_: Error, diagnostic.
 
 **MCP Status**:
-What a root shows of its MCP Servers: for each, connecting, connected, or failed with a reason, and the MCP Problems. The root's Agent loop starts after its servers have connected, so a prompt sent meanwhile waits and runs afterwards. It belongs to the root Session's loop, so a new Session keeps it, and it is never written to a Session Log. A root with no MCP Servers and no MCP Problems has none. The servers end when the loop does.
+What a root shows of its MCP Servers: for each, where it is defined, whether it is connecting, connected with the tools the model is offered, failed with a reason or disabled, and whether a change waits for the running turn to end, plus the MCP Problems. The root's Agent loop starts after its servers have connected, so a prompt sent meanwhile waits and runs afterwards. A server started later, or restarted by a Reconnect, never holds up a prompt: its tools join the next turn, and a turn's tools do not change. It belongs to the root Session's loop, so a new Session keeps it, and it is never written to a Session Log. A root with no MCP Servers and no MCP Problems has none. The servers end when the loop does.
 _Avoid_: Server state, health.
 
 **Session Rules**:
@@ -367,7 +375,7 @@ Why a request changed nothing, such as not idle, turn moved, not waiting or unkn
 _Avoid_: refusal error.
 
 **Composer Submission**:
-One exact raw Composer text value with a correlation ID. The Agent resolves it once into ordinary user input, an explicit Skill request, or a built-in it acts on (`/provider`, `/config`, `/clear`, `/quit`). Only the first two create a User Turn. The pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, `/auto`, `/reload`, `/restart` and `/exit` on the daemon build, a bare `/`) resolve in the Client and are not submitted.
+One exact raw Composer text value with a correlation ID. The Agent resolves it once into ordinary user input, an explicit Skill request, or a built-in it acts on (`/provider`, `/config`, `/clear`, `/quit`). Only the first two create a User Turn. The pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, `/auto`, `/mcp`, `/reload`, `/restart` and `/exit` on the daemon build, a bare `/`) resolve in the Client and are not submitted.
 _Avoid_: Enqueue, prepared message, UI-parsed command.
 
 ## Operational Rules

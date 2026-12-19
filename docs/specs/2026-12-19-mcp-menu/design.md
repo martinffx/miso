@@ -31,12 +31,13 @@ As a Miso user, I want to list my MCP servers, so that I know what the model can
 - Given an `.mcp.json` that could start in this root, then one entry for the file shows whether it is unanswered, approved or declined, and the servers it lists.
 - Given a Blocked root (untrusted, or HOME or a parent of it), then there is no `.mcp.json` entry.
 - Given no servers, then the tab says "No MCP servers" and points to the docs.
+- Given `/mcp`, then the tab opens from the Client alone, so it works while servers connect and during a turn. The Model tab only lacks its signed-in hints.
 
 ### US-2: See one server (must)
 
 As a Miso user, I want a server's details, so that I can tell what it runs and why it fails.
 
-- Given Enter on a server, then its command or URL as written, the variables it reads, the names of its `env` or `headers` entries, its error and its tool names are shown. Values of `env` and `headers` are never shown.
+- Given Enter on a server, then its command or URL as written, the variables it reads, the names of its `env` or `headers` entries, its error and the names of the tools the model is offered are shown. A tool left out by `tools`, or refused for its name or schema, is not listed. Values of `env` and `headers` are never shown.
 - Given Esc, then the list is shown again.
 
 ### US-3: Reconnect (must)
@@ -46,7 +47,7 @@ As a Miso user, I want to reconnect a server, so that I can recover it without l
 - Given Reconnect, then the server is closed and started again with the config the Session holds, and its tools are listed again.
 - Given a running turn, then the row shows the change as pending and it happens when the turn ends. No call of the root is cut off.
 - Given the server fails again, then it shows as failed with the new reason.
-- Given a running Subagent that uses the server, then its later calls to it fail with `mcp_unavailable`.
+- Given a running Subagent that uses the server, then a call it has in flight ends and its later calls to it fail with `mcp_unavailable`.
 
 ### US-4: Disable and enable (must)
 
@@ -54,6 +55,7 @@ As a Miso user, I want to turn a `miso.toml` server off and on, so that I can co
 
 - Given Disable, then `enabled = false` is saved in the server's entry and the server stops. Given Enable, then the key is removed and the server starts. Both wait for a running turn to end.
 - Given a disabled server, then it does not start with a Session, and the tab still lists it.
+- Given an entry that is deleted or broken by hand, then the server stays as it was until `/restart`: a disabled one stays off and one that runs keeps running.
 - Given a save that fails, then the error is shown and the server does not change.
 - Given an `.mcp.json` server, then there is no Disable action.
 
@@ -61,9 +63,10 @@ As a Miso user, I want to turn a `miso.toml` server off and on, so that I can co
 
 As a Miso user, I want to change my answer for a repo's servers, so that I do not have to edit `miso.toml`.
 
-- Given an unanswered or declined file, then "Start servers" is offered. Given an approved file, then "Don't start" is offered. The servers start or stop between turns.
-- Given the file changed after it was shown, then the answer covers only the version shown. None of the new version's servers start, and the tab shows the new version as unanswered.
-- Given an approval in the startup prompt, then the servers start in the same Session, with no `/clear`.
+- Given an unanswered or declined file, then "Start servers" is offered, in the details of the file's row. Given an approved file, then "Don't start" is offered. For an unanswered file "Don't start" stays in the startup prompt. The servers start or stop between turns.
+- Given the file changed after it was shown, then the answer covers only the version shown. None of the new version's servers start, and the tab shows the new version as unanswered. A Session reads the file again when its answer or the folder's trust changes, and then stops the servers of an old version it no longer approves.
+- Given the folder is marked untrusted, then its repo servers stop between turns.
+- Given an approval in the startup prompt, then the servers start in the same Session, with no `/clear`. The prompt stays open, showing "Saving…", until the published summary has the answer. If the save fails it says so, and Enter sends the answer again.
 
 ### US-6: Every Session and Client agrees (should)
 
@@ -75,7 +78,7 @@ As a Miso user, I want to change my answer for a repo's servers, so that I do no
 
 - MCP rules, Yolo Mode and Auto Approval apply to a server that was reconnected or enabled as before. Yolo Mode and Auto Approval never answer for the `.mcp.json`.
 - The tools of a stopped server are gone from the model's list on its next turn.
-- Given `/reload`, then the servers keep running, and their tools and the `[permissions] mcp` rules stay.
+- Given `/reload`, then the servers keep running, and their tools and the `[permissions] mcp` rules stay. It follows `enabled`, trust and the answers as saved. A new or edited definition, and a changed `[permissions] mcp`, need `/restart`.
 
 ## Constraints
 
@@ -144,7 +147,10 @@ The servers still end with the loop, because the loop owns `McpServers`.
 - `src/ui/realm/components/config_prompt/mcp.rs` (new): the tab's rows, the detail view and its actions. It reads `McpState` and `project_servers` from the Agent Store.
 - `UiAction::OpenConfig` gains an optional tab, and `SlashCommandId::Mcp` opens the MCP tab.
 - All text from a repo or a server goes through `one_line`, as in the startup prompt.
-- The startup prompt says the servers start now.
+- The startup prompt says the servers start now, or when the running turn ends.
+- `/mcp` has the default key `<leader>i`, because every command needs one, and is listed after `config`.
+- On the tab, Enter is ignored for 300 ms after the options change what they stand for, and after another prompt covered it. The startup prompt and the Directory Trust prompt get the same protection.
+- A repo server that is off with no `miso.toml` entry has no action. A Disable that waits for the turn cannot be undone until it applied. The file's row reads "change pending" while its servers still have to start or stop.
 
 ### Seams
 
@@ -206,8 +212,10 @@ The `.mcp.json` answer stays in `[projects."<root>"] mcp_json`. There is no migr
 
 - Changing the tool list can invalidate the provider's prompt cache, which makes the next call slower and dearer.
 - Variables come from the environment the Session started with, so a new `export` needs a new Session.
+- A command, its arguments and a URL are published and shown as written, so a secret written there is visible. Keep secrets in `env`, `headers` or a `${VAR}`. Values of `env` and `headers` are never published.
+- Disabled servers are kept by name. A disabled `miso.toml` entry that shares its name with a running `.mcp.json` server, deleted later, leaves the repo's server off until `/restart`.
 
-**Docs to update:** ADR-0022 (a dead server stays dead, the `.mcp.json` answer applies to the next Session), `docs/usage.md`, `README.md`, `src/agent/CONTEXT.md` and `src/ui/CONTEXT.md`.
+**Docs to update:** ADR-0022 (a dead server stays dead, the `.mcp.json` answer applies to the next Session, `Root::spawn` starts the servers), `docs/usage.md`, `README.md`, `src/agent/CONTEXT.md`, `src/ui/CONTEXT.md`, the `miso-development` skill and `docs/ui-architecture.md`.
 
 ## Open Questions
 
