@@ -318,6 +318,38 @@ async fn a_stop_while_a_command_runs_keeps_the_partial_output_settles_cancelled_
 }
 
 #[tokio::test]
+async fn a_command_after_a_stop_before_the_models_first_event_is_answered_and_settles() {
+    let mut rig = Rig::start(Setup {
+        workspace_tools: true,
+        ..Setup::default()
+    });
+    let context = shell_context(rig.dir.path(), "code");
+    let child = rig.spawn_with("general", context).await;
+    until("the model to be called", || calls(&rig) == 1).await;
+    // No turn exists yet, so a Cancel request has no turn id to name: stop it as Ctrl-C does.
+    rig.handle().stop(child).await.unwrap();
+    rig.follower.session_until(|s| results(s) == 1).await;
+    let ran = rig.dir.path().join("ran");
+
+    rig.command(child, Uuid::new_v4(), "echo x | tee -a ran")
+        .await;
+
+    until("the command to run", || lines_of(&ran) == 1).await;
+    rig.open();
+    rig.follower.session_until(|s| results(s) == 2).await;
+    let stopped = rig.finish().await;
+    let child_session = stopped.child(child);
+    assert_eq!(child_session.delegation().unwrap().assignment_number(), 1);
+    assert!(
+        matches!(
+            child_session.delegation().unwrap().outcome(),
+            Some(RunOutcome::Completed { .. })
+        ),
+        "answered, not stuck"
+    );
+}
+
+#[tokio::test]
 async fn a_command_runs_in_plan_mode_without_approval_and_the_models_tools_do_not_change() {
     let mut rig = Rig::start(Setup {
         workspace_tools: true,

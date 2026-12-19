@@ -40,11 +40,12 @@ pub(super) fn settle_turn(draft: &mut SessionDraft, cause: InterruptCause) -> Se
     }
 }
 
-/// A delegated child's assignment that no turn has begun.
+/// A delegated child's first Assignment, which no turn has begun. A later Assignment opens
+/// with its message; one that opens on a stopped Assignment's empty Session is not fresh.
 pub(super) fn fresh_child_assignment(session: &Session) -> bool {
     session
         .delegation()
-        .is_some_and(|metadata| !metadata.is_settled())
+        .is_some_and(|metadata| !metadata.is_settled() && metadata.assignment_number() == 0)
         && session.turns().is_empty()
 }
 
