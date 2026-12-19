@@ -1,0 +1,612 @@
+{
+  "feature": "mcp-menu",
+  "spec": "docs/specs/2026-12-19-mcp-menu/design.md",
+  "goal": "Show a Session's MCP servers in /config and let the user reconnect, disable, enable or approve them live",
+  "preserved_behavior": [
+    "A repo's servers never start from a version of .mcp.json the user did not approve, nor in a Blocked root",
+    "A turn's tool list does not change, and no root call is cut off by a menu action",
+    "The first prompt of a Session waits for the first connects, and servers end with the loop",
+    "Tool names do not depend on which server answered first",
+    "Values of env and headers are never published or drawn",
+    "MCP rules, Yolo Mode and Auto Approval work as before",
+    "/reload keeps the running MCP servers and their tools, and the [permissions] mcp rules",
+    "/reload swaps the built-in and delegation tools, limits and rules when it does today"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Change a running Session's servers",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Save a miso.toml server as disabled",
+          "depends_on": [],
+          "inputs": [
+            "design.md: US-4, Config, Data Model",
+            "parse_server and its `common` keys in src/config/mcp.rs",
+            "Setting::ProjectServers and its writer as the precedent"
+          ],
+          "description": "Accept a boolean `enabled` in a [mcp.servers.<name>] entry; any other value is a problem of that server. A .mcp.json entry that sets it stays refused as an unknown key. SavedDefaults gains the set of disabled names with serde(default): it is the only place that says a server is off, and the server stays in McpConfig. Setting::McpServerEnabled(ServerName, bool) writes `enabled = false`, or removes the key, keeping comments. It gets its own SettingKey with no env lock. Until T10 adds the MCP tab, the key-to-tab match in /config may map it to an existing tab. src/config.rs (999 lines) is close to the 1000-line limit: make room by moving a cohesive part to its own file before adding to it, with no behaviour change.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/config/mcp.rs",
+              "src/config/settings.rs",
+              "src/config/edit.rs",
+              "src/config.rs",
+              "src/agent/agent_loop/active_choice.rs",
+              "src/ui/realm/components/config_prompt.rs",
+              "src/config/tests/mcp.rs",
+              "src/config/tests/editing.rs",
+              "src/config/tests/mcp_json.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "parse: enabled true, false, absent and a non-boolean",
+              "a .mcp.json entry with `enabled` is reported and not used",
+              "save: disable adds the key, enable removes it, comments and other keys survive",
+              "SavedDefaults without the new field still deserializes"
+            ],
+            "acceptance": [
+              "The disabled names appear in the published SavedDefaults after a save",
+              "No other type says whether a server is off"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Publish the saved .mcp.json answer",
+          "depends_on": [],
+          "inputs": [
+            "design.md: US-1, US-5, Config",
+            "config::mcp_json::load and ProjectServerStanding"
+          ],
+          "description": "ProjectServersSummary gains the saved answer for the file's current version (none, approved or declined). load returns the summary for every root that is not Blocked and whose file has an entry that parses, not only when the user has to answer. The startup prompt still opens only when there is no answer. Which servers start does not change. src/ui/store/agent/remote/tests.rs (986 lines) is close to the 1000-line limit: make room by moving a cohesive part to its own file before adding to it, with no behaviour change. src/agent/types/live.rs (972 lines): move its inline wire_tests module to src/agent/types/live/wire_tests.rs.",
+          "files": {
+            "reuse": [
+              "src/config/project_servers.rs"
+            ],
+            "create": [
+              "src/ui/store/agent/remote/mcp_tests.rs",
+              "src/agent/types/live/wire_tests.rs"
+            ],
+            "modify": [
+              "src/config/mcp_json.rs",
+              "src/ui/realm/steps.rs",
+              "src/ui/realm/components/project_servers_prompt.rs",
+              "src/config/tests/mcp_json.rs",
+              "src/ui/realm/components/project_servers_prompt/tests.rs",
+              "src/ui/realm/steps/tests.rs",
+              "src/ui/realm/run/tests/project_servers_prompt.rs",
+              "src/ui/store/agent/remote/tests.rs",
+              "src/agent/types/live.rs",
+              "src/daemon/host/mcp_repo_tests.rs",
+              "src/ui/store/agent/remote.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "load: the answer for unanswered, approved, declined and changed files",
+              "load: no summary for a Blocked root",
+              "the startup prompt does not open for an answered file"
+            ],
+            "acceptance": [
+              "The summary still lists every entry that parses",
+              "No env or header value is in the summary"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "The loop owns a root's MCP servers",
+          "depends_on": [],
+          "inputs": [
+            "design.md: Agent",
+            "src/daemon/host/mcp.rs, which this replaces",
+            "agent_task_with_subagents adds the delegation tools after Root::spawn built the registry",
+            "reload::apply in src/agent/agent_loop/reload.rs, which rebuilds the registry and ShellPermissions without MCP",
+            "ShellPermissions::with_config_mcp and Host.config_mcp_rules in src/daemon/host.rs"
+          ],
+          "description": "Create McpServers, which holds the registry without MCP tools, the MCP config and the connections, and builds the current registry from them in definition order. Connecting and registering move here from the Host. Build it from the registry that already has the delegation tools, so a rebuild keeps them. The current Arc<ToolRegistry> moves from LoopEnv to LoopState, and everything that reads env.registry reads it there. The loop still waits for the first connects before it serves commands, publishes the same McpState, and ends the servers when it ends, panics or is aborted. A child or bare loop has no servers. /reload gives McpServers its new built-in and delegation tools and its new permissions; McpServers adds the tools of the running connections, adapted with those permissions, and no server restarts. The [permissions] mcp rules survive /reload. The current code loses both, so write those two tests first and see them fail. /reload keeps its present timing. Nothing else changes.",
+          "files": {
+            "reuse": [
+              "src/mcp.rs",
+              "src/agent/tools/mcp.rs",
+              "src/tool/catalog.rs"
+            ],
+            "create": [
+              "src/agent/agent_loop/mcp_servers.rs"
+            ],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/root_subagents.rs",
+              "src/daemon/host.rs",
+              "src/daemon/host/mcp_tests.rs",
+              "src/agent/agent_loop/reload.rs",
+              "src/agent/reload.rs",
+              "src/daemon/sessions.rs"
+            ],
+            "delete": [
+              "src/daemon/host/mcp.rs"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "McpServers",
+              "requirement": "US-3, US-4, US-5: change a running Session's servers and tools",
+              "consumers": [
+                "the root Agent loop"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/agent/agent_loop.rs",
+              "gains": "wiring that holds McpServers and the current registry",
+              "why_here": "Only the loop knows when a turn ends; the logic is in mcp_servers.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "existing host MCP tests pass",
+              "a registry built by McpServers has the built-in, delegation and MCP tools",
+              "after /reload the model is still offered the MCP tools, a call reaches the same server process, and the delegation tools are present once",
+              "after /reload a [permissions] mcp rule still allows its tool without asking, and a tool with no rule still asks"
+            ],
+            "acceptance": [
+              "No server process is left after the loop ends or is aborted",
+              "Tool names and their order among servers are unchanged",
+              "/reload starts and stops no server process"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Publish each server's source, details, tools and disabled state",
+          "depends_on": [
+            "T1",
+            "T2",
+            "T4"
+          ],
+          "inputs": [
+            "design.md: API Design",
+            "summarize in src/config/mcp_json.rs",
+            "The disabled names from T1"
+          ],
+          "description": "McpServerState gains source, summary (target, variables, entry names), the server's own tool names and pending, with serde defaults. McpStatus gains Disabled. McpServer gains its source, set where each file is parsed. A disabled server is published as Disabled and not started, and its name still blocks a repo server of the same name. The startup status rows do not show disabled servers. Extend the MIN_SUPPORTED comment; its value stays.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/types/live.rs",
+              "src/agent/types.rs",
+              "src/agent/agent_loop/mcp_servers.rs",
+              "src/config/mcp.rs",
+              "src/config/mcp_json.rs",
+              "src/config.rs",
+              "src/protocol.rs",
+              "src/ui/views/mcp_status.rs",
+              "src/ui/realm/components/mcp_status.rs",
+              "src/ui/realm/run/tests/mcp_status.rs",
+              "src/ui/store/agent/remote/tests.rs",
+              "src/daemon/host/mcp_tests.rs",
+              "src/daemon/host/mcp_repo_tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/types/live.rs",
+              "gains": "the new fields and Disabled",
+              "why_here": "It owns the live state sent to Clients"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a connected server publishes its source, target and tool names",
+              "a disabled server is listed and no process starts",
+              "a repo server named like a disabled miso.toml server does not start",
+              "state without the new fields still deserializes"
+            ],
+            "acceptance": [
+              "No env or header value is published or in Debug output"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Reconnect one server in a running Session",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "design.md: US-3, Agent, API Design",
+            "drive_loop: the block that is skipped while a call is Starting",
+            "refresh_if_stale and its inputs in root_subagents.rs",
+            "TurnActivity::of says Idle while a call is Starting"
+          ],
+          "description": "Add Action::McpServer { name, change: Reconnect }, root only; an unknown or disabled name changes nothing. Pending changes are applied in one place: the top of the loop, with no turn running and no call Starting, before the Subagent launch context refreshes and the next call starts. With nothing pending it does nothing. A reconnect closes the old connection explicitly, which also ends a Subagent's call in flight, and waits for the old process to end before it connects. Each server has one state that owns its connect task, so replacing the state aborts the task and drops its result. No detached tasks. The loop is not blocked while a server connects, and a finished connect wakes it. A new registry also makes the Subagent launch context stale. The mcp_unavailable text points to /mcp. A pending change survives a /reload that lands before it is applied.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop/mcp_servers.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/root_subagents.rs",
+              "src/mcp.rs",
+              "src/agent/protocol.rs",
+              "src/agent/tools/mcp.rs",
+              "src/agent/tools/mcp/tests.rs",
+              "src/ui/store/agent/replies.rs",
+              "src/daemon/host/mcp_tests.rs",
+              "src/protocol.rs",
+              "src/agent/agent_loop/reload.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/agent_loop.rs",
+              "gains": "one action arm, one settle call and one select arm",
+              "why_here": "The dispatcher and the select live here; the logic is in mcp_servers.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a reconnect while idle starts a new process after the old one ended, and lists the tools again",
+              "a reconnect during a turn is pending until it ends and cuts off no root call",
+              "a reconnect while a provider call is starting waits for that turn",
+              "a failed reconnect publishes the reason",
+              "a prompt sent while a server connects runs without its tools",
+              "a second reconnect while connecting leaves one process",
+              "a Subagent started afterwards gets the new tools; a running one gets mcp_unavailable",
+              "delegation tools survive the rebuild",
+              "shutdown while connecting leaves no process",
+              "a reconnect pending during a turn still happens after a /reload in that turn"
+            ],
+            "acceptance": [
+              "A turn sees one tool list from start to end",
+              "agent_loop.rs stays under 1000 lines"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Follow the saved config in running Sessions",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "design.md: US-4, US-5, US-6",
+            "ConfigState reaches every root through SaveQueue::next",
+            "config::mcp_json::load and TrustStanding::of"
+          ],
+          "description": "When a config is published, work out which servers should run from the disabled names, the project decisions and the root's trust (computed again from the published projects), and make the difference with what runs pending. Compare whole server definitions, not names. Start from the config the root was started with, so a save during the first connects is not missed. When this root's decision or trust changed, read .mcp.json again through load: a hash that no longer matches starts nothing. Publish the project servers summary as soon as the config arrives; LiveChange::ProjectServers can also say that there is none (this message is unreleased). A failed save leaves the published defaults as they were, so nothing happens. /reload publishes a config too, so disabled names, trust and the .mcp.json answer are followed from it. New or edited server definitions in miso.toml still need /restart.",
+          "files": {
+            "reuse": [
+              "src/config/mcp_json.rs",
+              "src/config/trust.rs",
+              "src/agent/agent_loop/config_saves.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop/mcp_servers.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/types/live.rs",
+              "src/protocol/message.rs",
+              "src/protocol/encode.rs",
+              "src/ui/store/agent/remote.rs",
+              "src/ui/store/agent/remote/tests.rs",
+              "src/daemon/host.rs",
+              "src/daemon/host/mcp_tests.rs",
+              "src/daemon/host/mcp_repo_tests.rs",
+              "src/agent/agent_loop/reload.rs",
+              "src/daemon/sessions.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/agent/types/live.rs",
+              "gains": "clearing the project servers summary",
+              "why_here": "It applies every LiveChange"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "disable stops the process and removes its tools on the next turn; enable starts it",
+              "disable while the server connects leaves no process",
+              "disable during a Subagent call ends that call and the process",
+              "a failed save changes nothing",
+              "a second open Session follows a disable",
+              "approve and decline start and stop the repo's servers",
+              "a file changed since it was shown starts nothing and is published as unanswered",
+              "a server whose definition changed under the same name is replaced",
+              "a removed file is published as gone",
+              "marking the root untrusted stops its repo servers",
+              "a /reload after `enabled = false` was written by hand stops that server"
+            ],
+            "acceptance": [
+              "No server starts from a version of .mcp.json that was not approved",
+              "Nothing is started or stopped during a turn"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Show and control them in /config",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Approve in the startup prompt without /clear",
+          "depends_on": [
+            "T7"
+          ],
+          "inputs": [
+            "design.md: US-5",
+            "project_servers_moved and project_servers_answered in src/ui/realm/steps.rs"
+          ],
+          "description": "The startup prompt closes when the published summary has an answer and opens again for a new unanswered version. It submits nothing, and its text says the servers start now. Delete project_servers_answered, AwaitProjectServers and the awaited state. A failed save is still shown in the prompt. The Directory Trust prompt keeps its own /clear.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/realm/steps.rs",
+              "src/ui/realm/run.rs",
+              "src/ui/realm/components/project_servers_prompt.rs",
+              "src/ui/realm/components/trust_prompt.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/realm/components/project_servers_prompt/tests.rs",
+              "src/ui/realm/steps/tests.rs",
+              "src/ui/realm/run/tests/project_servers_prompt.rs",
+              "src/ui/realm/run/tests/trust_prompt.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "approving closes the prompt and submits no /clear",
+              "a new unanswered version opens the prompt again",
+              "Esc closes it without saving",
+              "a failed save is shown"
+            ],
+            "acceptance": [
+              "No awaited project servers state is left in the UI Store"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Make room in config_prompt.rs",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "The parse_* helpers and models_values in config_prompt.rs"
+          ],
+          "description": "Move the parse_* and model helpers to their own file. No behaviour change and no new tests.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/ui/realm/components/config_prompt/values.rs"
+            ],
+            "modify": [
+              "src/ui/realm/components/config_prompt.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "existing config prompt tests pass unchanged"
+            ],
+            "acceptance": [
+              "config_prompt.rs is at least 60 lines shorter",
+              "make lint passes"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "MCP tab: list and details",
+          "depends_on": [
+            "T2",
+            "T5",
+            "T9"
+          ],
+          "inputs": [
+            "design.md: US-1, US-2, UI",
+            "server_lines and quoted in project_servers_prompt.rs",
+            "The View state of ConfigPrompt"
+          ],
+          "description": "Add the MCP tab to /config. The list has one row per server with its source and status (tool count, reason, disabled, pending), and one for the .mcp.json with its answer. Enter opens a detail view with the target, variables, entry names, error and tool names, or every server the file lists; Esc goes back. With no servers it says so and points to the docs. The tab reads McpState and the project servers summary from the Agent Store and mirrors nothing. server_lines moves to a view both prompts use. All text from a repo or a server goes through one_line. The T1 and T2 setting keys map to this tab.",
+          "files": {
+            "reuse": [
+              "src/ui/views/text.rs",
+              "src/ui/realm/components/prompt.rs"
+            ],
+            "create": [
+              "src/ui/realm/components/config_prompt/mcp.rs",
+              "src/ui/views/mcp_servers.rs"
+            ],
+            "modify": [
+              "src/ui/realm/components/config_prompt.rs",
+              "src/ui/realm/components/project_servers_prompt.rs",
+              "src/ui/views.rs",
+              "src/ui/store/agent.rs",
+              "src/ui/realm/components/config_prompt/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "views::mcp_servers",
+              "requirement": "Draw a server as written (US-2)",
+              "consumers": [
+                "startup Project Servers Prompt",
+                "MCP tab"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/components/config_prompt.rs",
+              "gains": "one tab and its routing",
+              "why_here": "It owns the tabs; the tab itself is in config_prompt/mcp.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "rows for each status and both sources",
+              "the detail view of a server and of the file",
+              "the tab follows a status change while open",
+              "no servers",
+              "control characters in names and arguments are not drawn"
+            ],
+            "acceptance": [
+              "No env or header value is drawn",
+              "config_prompt.rs stays under 1000 lines"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "MCP tab: actions",
+          "depends_on": [
+            "T7",
+            "T10"
+          ],
+          "inputs": [
+            "design.md: US-3 to US-6",
+            "required_lines and the dwell of PromptPanel, as the startup prompt uses them",
+            "answer() in project_servers_prompt.rs"
+          ],
+          "description": "Offer Reconnect on a server, Disable or Enable on a miso.toml server, and Don't start on an approved file. Start servers is offered only in the file's detail view, with the startup prompt's warning and every server line as required lines. Its Setting is built with the hash shown when the view opened; if the published hash changes, the tab returns to the list. Show a pending change and a failed save. A Subagent's tab offers no actions.",
+          "files": {
+            "reuse": [
+              "src/config/project_servers.rs",
+              "src/ui/realm/components/prompt.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/config_prompt/mcp.rs",
+              "src/ui/realm/components/config_prompt.rs",
+              "src/ui/store/agent.rs",
+              "src/ui/realm/components/config_prompt/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "each action sends its request or setting",
+              "Start servers cannot be chosen before every server line was shown",
+              "a file that changes under the open view returns to the list, and a second Enter approves nothing",
+              "a repo server has no Disable",
+              "a failed save is shown",
+              "a Subagent's tab has no actions"
+            ],
+            "acceptance": [
+              "An approval always carries the hash of the version shown"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Open the MCP tab with /mcp",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "design.md: US-1, UI",
+            "/permissions as a Client-side command in src/ui/realm/submit.rs"
+          ],
+          "description": "Add /mcp, \"Show MCP servers\", as a local command like /permissions. OpenConfig gains an optional tab. /mcp opens /config on the MCP tab without asking the Agent, so it works while servers connect or a turn runs. Opened this way the provider list is empty, so the Model tab lacks its signed-in hints. /config still opens on the first tab.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/command/registry.rs",
+              "src/agent/command/submission.rs",
+              "src/ui/realm/submit.rs",
+              "src/ui/realm/steps.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/store/ui/tests.rs",
+              "src/ui/realm/components/config_prompt.rs",
+              "src/ui/realm/components/config_prompt/tests.rs",
+              "src/ui/realm/run/tests/builtin_commands.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "/mcp opens the MCP tab, also while servers connect and during a turn",
+              "/config opens on the first tab after /mcp was used",
+              "/mcp with /config open moves to the MCP tab"
+            ],
+            "acceptance": [
+              "No Protocol message changes"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Document the menu",
+          "depends_on": [
+            "T8",
+            "T11",
+            "T12"
+          ],
+          "inputs": [
+            "ADR-0022 says a dead server stays dead and an answer applies to the next Session",
+            "domain-modelling rules in AGENTS.md"
+          ],
+          "description": "Update ADR-0022, the usage docs, the README commands and the Agent and UI glossaries. Bring design.md in line with the approved plan: Start servers only in the detail view, a Subagent's call in flight also ends, marking the folder untrusted stops its repo servers, and /mcp opens locally without the signed-in hints. Say what /reload does: it keeps the servers running and follows `enabled` and the answers, but a new or edited definition needs /restart.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "docs/adr/0022-mcp-servers.md",
+              "docs/usage.md",
+              "README.md",
+              "src/agent/CONTEXT.md",
+              "src/ui/CONTEXT.md",
+              "docs/specs/2026-12-19-mcp-menu/design.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "every documented command, key and text matches the code"
+            ],
+            "acceptance": [
+              "No doc says a dead server needs a new Session, or that an answer needs /clear or /restart",
+              "Glossaries hold no implementation detail"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
