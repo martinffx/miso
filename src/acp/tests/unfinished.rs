@@ -98,6 +98,33 @@ fn a_child_whose_result_the_root_imported_is_not() {
     assert!(!replicas.subagents_unfinished());
 }
 
+#[test]
+fn a_restarted_child_whose_earlier_result_the_root_imported_is_unfinished() {
+    let mut root = Session::default();
+    let first = settled(&subagent(&root), completed());
+    let result = ResultAttribution {
+        assignment_number: 0,
+        child_session_id: first.id(),
+        definition: "general".into(),
+        color: None,
+        label: "check".into(),
+        outcome: completed(),
+        delivery: ResultDeliveryState::Accepted,
+    };
+    root.turns_mut_for_test()
+        .push(Turn::DelegatedResult(DelegatedResultTurn::for_test(
+            Uuid::new_v4(),
+            chrono::Utc::now(),
+            result,
+        )));
+    let mut restarted = first.clone();
+    crate::agent::types::apply_decider(&mut restarted, |s| s.open_assignment()).unwrap();
+
+    let replicas = Replicas::new(snapshot(root, vec![listed(&restarted)]));
+
+    assert!(replicas.subagents_unfinished());
+}
+
 // ---- subagent calls
 
 /// The root's lines for a `subagent` call that settled with a receipt naming `child`.

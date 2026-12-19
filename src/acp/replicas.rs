@@ -107,10 +107,10 @@ impl Replicas {
             // A Snapshot also holds finished children, read from their logs, for which no
             // `ChildEnded` follows: one that settled in its own log, or whose result the root
             // imported, has ended.
-            let ended = session
-                .delegation()
-                .is_some_and(|delegation| delegation.is_settled())
-                || imported.contains(&session_id);
+            let ended = session.delegation().is_some_and(|delegation| {
+                delegation.is_settled()
+                    || imported.contains(&(session_id, delegation.assignment_number()))
+            });
             seen.insert(session_id);
             if !ended {
                 unfinished.insert(session_id);
@@ -168,7 +168,9 @@ impl Replicas {
     fn unannounced_spawn(&self) -> bool {
         let imported = imported_results(self.root());
         spawned(self.root()).any(|id| {
-            !self.named.contains(&id) && !self.seen.contains(&id) && !imported.contains(&id)
+            !self.named.contains(&id)
+                && !self.seen.contains(&id)
+                && !imported.iter().any(|(child, _)| *child == id)
         })
     }
 
@@ -279,12 +281,15 @@ impl Replicas {
     }
 }
 
-/// The Subagents whose Delegated Results the root holds.
-fn imported_results(root: &Session) -> HashSet<Uuid> {
+/// The Subagent Assignments whose Delegated Results the root holds.
+fn imported_results(root: &Session) -> HashSet<(Uuid, u32)> {
     root.turns()
         .iter()
         .filter_map(|turn| match &**turn {
-            Turn::DelegatedResult(result) => Some(result.attribution().child_session_id),
+            Turn::DelegatedResult(result) => {
+                let attribution = result.attribution();
+                Some((attribution.child_session_id, attribution.assignment_number))
+            }
             Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
                 None
             }
