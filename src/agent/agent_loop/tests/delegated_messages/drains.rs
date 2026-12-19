@@ -58,9 +58,9 @@ async fn ctrl_c_while_a_message_is_still_being_written_opens_no_assignment() {
     rig.resume_writer();
 
     let message = reply(message).await;
-    assert_eq!(rejected(&message), Some(Rejection::ChildNotWaiting));
+    assert_eq!(rejected(&message), Some(main_stopped()));
     assert!(matches!(reply(stopped).await, Reply::Accepted { .. }));
-    not_delivered(&mut rig, &Rejection::ChildNotWaiting);
+    not_delivered(&mut rig, &main_stopped());
     tokio::time::sleep(SETTLE).await;
     assert_eq!(rig.child_calls.load(Ordering::SeqCst), 0, "no Assignment");
     let stopped = rig.finish().await;
@@ -107,10 +107,7 @@ async fn clear_while_a_message_is_still_being_written_opens_no_assignment() {
     tokio::time::sleep(SETTLE).await;
     rig.resume_writer();
 
-    assert_eq!(
-        rejected(&reply(message).await),
-        Some(Rejection::ChildNotWaiting)
-    );
+    assert_eq!(rejected(&reply(message).await), Some(main_stopped()));
     assert!(matches!(reply(cleared).await, Reply::Accepted { .. }));
     assert_ne!(rig.follower.session().id(), old, "a new Session");
     // The old Session's log holds the message as it ended: not delivered.
@@ -121,7 +118,7 @@ async fn clear_while_a_message_is_still_being_written_opens_no_assignment() {
     assert_eq!(
         held.delivery(),
         &DelegatedMessageStatus::NotDelivered {
-            reason: Rejection::ChildNotWaiting.to_string()
+            reason: main_stopped().to_string()
         }
     );
     tokio::time::sleep(SETTLE).await;
@@ -137,10 +134,7 @@ async fn exit_while_a_message_is_still_being_written_answers_the_client() {
     tokio::time::sleep(SETTLE).await;
     let stopped = rig.stop_after(SETTLE).await;
 
-    assert_eq!(
-        rejected(&reply(message).await),
-        Some(Rejection::ChildNotWaiting)
-    );
+    assert_eq!(rejected(&reply(message).await), Some(main_stopped()));
     let held = stopped
         .root_session()
         .delegated_message(id)
@@ -149,7 +143,7 @@ async fn exit_while_a_message_is_still_being_written_answers_the_client() {
     assert_eq!(
         held.delivery(),
         &DelegatedMessageStatus::NotDelivered {
-            reason: Rejection::ChildNotWaiting.to_string()
+            reason: main_stopped().to_string()
         }
     );
     assert_eq!(
