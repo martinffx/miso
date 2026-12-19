@@ -675,10 +675,10 @@ impl Work {
             StopPoint::Cancel(CallStage::Starting {
                 continuation_start: false,
             }) => {
-                // A child's early message started its first Assistant Turn before the stream
-                // opened: that turn took the messages up, so they stay queued behind its stop.
-                if live.session().has_active_assistant_turn() {
+                // A Subagent's message stays queued behind its stop, for the next Assignment.
+                if self.delegated {
                     restore_cancelled_materialization(live, &mut self.materialization)?;
+                    live.change(recover_startup_gap_user_turn)?;
                 } else {
                     // Nothing was sent: the messages go back to the Composer, not to the next call.
                     restore_unsent_user_turns(live, &mut self.materialization)?;
@@ -712,7 +712,13 @@ impl Work {
                     && !live.session().has_active_assistant_turn()
                 {
                     // No event arrived, so no Assistant Turn took the messages up.
-                    restore_unsent_user_turns(live, &mut self.materialization)?;
+                    if self.delegated {
+                        // A Subagent's message stays queued for the next Assignment.
+                        restore_cancelled_materialization(live, &mut self.materialization)?;
+                        live.change(recover_startup_gap_user_turn)?;
+                    } else {
+                        restore_unsent_user_turns(live, &mut self.materialization)?;
+                    }
                     self.drain_for(live, cause).await?;
                     self.close();
                 } else {
