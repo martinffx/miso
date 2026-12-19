@@ -604,11 +604,11 @@ mod tests {
     }
 
     #[test]
-    fn a_model_this_build_cannot_read_loads_as_none() {
+    fn a_model_with_an_unknown_provider_still_reads() {
         let saved = delegation_json(serde_json::json!({ "model": "no-such-provider/model" }));
 
         let read: DelegationMetadata = serde_json::from_value(saved).unwrap();
 
-        assert_eq!(read.model, None);
+        assert_eq!(read.model, Some("no-such-provider/model".parse().unwrap()));
     }
 }
