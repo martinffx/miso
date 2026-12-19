@@ -510,7 +510,8 @@ fn open_config(ui: &Shared<UiStore>, providers: Vec<ProviderStatus>, refocus: &m
     if !was_open {
         close_picker(ui);
     }
-    ui.borrow_mut().dispatch(UiAction::OpenConfig(providers));
+    ui.borrow_mut()
+        .dispatch(UiAction::OpenConfig(providers, None));
     *refocus |= !was_open;
 }
 

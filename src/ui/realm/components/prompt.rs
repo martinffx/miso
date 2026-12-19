@@ -317,6 +317,13 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.option_list.reset();
     }
 
+    /// Shows tab `key`, if the panel has it.
+    pub(crate) fn select(&mut self, key: K) {
+        if let Some(index) = self.tabs.iter().position(|tab| tab.key == key) {
+            self.select_tab(index);
+        }
+    }
+
     /// Whether a frame has drawn the selected tab since it took the keyboard.
     pub(crate) fn is_drawn(&self) -> bool {
         self.selected.is_some() && self.drawn == self.selected

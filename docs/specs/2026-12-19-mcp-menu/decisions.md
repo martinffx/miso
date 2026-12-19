@@ -50,3 +50,9 @@ Choices made while running the plan without asking. Each is for review in the PR
 - **Answer:** On the MCP tab, Enter is ignored for 300 ms after the options change what they stand for, and after another prompt covered the tab. The startup prompt and the Directory Trust prompt get the same protection when another prompt covered them: a second Enter meant for an approval could trust the folder or approve its servers.
 - **Why:** An approval must carry the version that was shown, and starting a repo's servers runs its code. The plan asks for the dwell only on the required lines.
 - **Source:** Loop batch 4
+
+## T12: every command needs a default key
+
+- **Answer:** `/mcp` gets `<leader>i`, a letter nothing else used. It is listed after `config`, so typing `/m` still picks `/model` first.
+- **Why:** The keymap tests require a key for each command. The plan names none.
+- **Source:** Loop batch 4

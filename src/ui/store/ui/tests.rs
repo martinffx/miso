@@ -176,13 +176,13 @@ fn the_agent_list_asks_for_the_keys_and_gives_them_back_and_a_new_session_drops_
 fn config_counts_an_opening_from_closed_and_a_reopen_while_open_only_refreshes() {
     let mut store = UiStore::default();
     assert_eq!(store.select(config_opening), (0, None));
-    store.dispatch(UiAction::OpenConfig(Vec::new()));
-    store.dispatch(UiAction::OpenConfig(Vec::new()));
+    store.dispatch(UiAction::OpenConfig(Vec::new(), None));
+    store.dispatch(UiAction::OpenConfig(Vec::new(), None));
     assert_eq!(store.select(config_opening), (1, Some(Vec::new())));
     assert!(store.select(config_open));
     store.dispatch(UiAction::CloseConfig);
     assert!(!store.select(config_open));
-    store.dispatch(UiAction::OpenConfig(Vec::new()));
+    store.dispatch(UiAction::OpenConfig(Vec::new(), None));
     assert_eq!(store.select(config_opening).0, 2);
 }
 
@@ -284,4 +284,17 @@ fn the_trust_prompt_counts_an_opening_from_closed() {
     assert!(!store.select(trust_open));
     store.dispatch(UiAction::OpenTrust);
     assert_eq!(store.select(trust_opens), 2);
+}
+
+#[test]
+fn a_tab_ask_counts_each_time_and_a_plain_open_keeps_the_last_tab_without_a_new_ask() {
+    let mut store = UiStore::default();
+    assert_eq!(store.select(config_tab_ask), (0, None));
+    store.dispatch(UiAction::OpenConfig(Vec::new(), Some(ConfigTab::Mcp)));
+    store.dispatch(UiAction::OpenConfig(Vec::new(), Some(ConfigTab::Mcp)));
+    assert_eq!(store.select(config_tab_ask), (2, Some(ConfigTab::Mcp)));
+    // `/config` asks for no tab, so a prompt that follows the count shows nothing new.
+    store.dispatch(UiAction::OpenConfig(Vec::new(), None));
+    assert_eq!(store.select(config_tab_ask).0, 2);
+    assert_eq!(store.select(config_opening).0, 1);
 }
