@@ -4,25 +4,34 @@
 //! that are not of an MCP server and the tools of every connected server, in the order of the
 //! definitions, so a tool's name never depends on which server answered first.
 //!
+//! A server changes only between turns. A change is asked for at any time and waits as pending; the
+//! loop calls `settle` when no turn is running, which applies it, and no step here waits: a task
+//! that the server's `Link` owns closes and connects. A connect that ends during a turn is kept
+//! until the next `settle` too. It does not keep an idle root open: a root that closes ends the
+//! servers that are still connecting.
+//!
 //! The connections belong to the loop: dropping `McpServers` closes every server, whether the
 //! loop ended, panicked or was aborted. A Subagent's registry copy holds only a weak handle, so it
 //! cannot keep a server alive past the root.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
+use std::task::Poll;
 
 use serde_json::{Map, Value};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::live_session::LiveSession;
 use crate::agent::mcp_permissions::ServerName;
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::tools::mcp::{McpCaller, ServerTools, adapt_tools};
-use crate::agent::types::{McpServerState, McpState, McpStatus};
+use crate::agent::types::{LiveChange, McpServerState, McpState, McpStatus};
 use crate::config::mcp::McpServer;
 use crate::config::mcp_json::summarize;
 use crate::config::{McpConfig, McpProblem};
-use crate::mcp::{CallFailure, CallResult, McpConnection};
+use crate::mcp::{CallFailure, CallResult, McpConnection, McpFailure, ProcessSlot};
 use crate::project::ClientEnv;
 use crate::tool::{ToolRegistry, ToolRegistryError};
 
@@ -32,6 +41,9 @@ pub(crate) struct McpServers {
     /// What the MCP tools ask before a call.
     permissions: ShellPermissions,
     servers: Vec<Server>,
+    /// Where the servers run and the variables they read, for every start of one.
+    workspace_root: PathBuf,
+    env: ClientEnv,
     config_problems: Vec<McpProblem>,
     /// What was wrong with the tools of the connected servers.
     tool_problems: Vec<McpProblem>,
@@ -42,16 +54,54 @@ pub(crate) struct McpServers {
 struct Server {
     definition: McpServer,
     link: Link,
+    /// What `settle` must do to the server once no turn is running.
+    pending: Option<Change>,
+    /// Held by the server's process, so the next one starts only after it ended.
+    slot: ProcessSlot,
     /// The server's own names of the tools in the registry, set when it is rebuilt.
     offered: Vec<String>,
 }
 
+enum Change {
+    Reconnect,
+}
+
+type Connected = Result<Arc<McpConnection>, McpFailure>;
+
 enum Link {
     /// Turned off in `miso.toml`: never resolved or connected.
     Disabled,
-    Connecting,
+    /// The one task that connects. Dropping the set aborts it, which ends a process it started.
+    Connecting(JoinSet<Connected>),
+    /// The connect ended, and `settle` has not taken it in yet: to everyone else the server is
+    /// still connecting.
+    Arrived(Connected),
     Connected(Arc<McpConnection>),
     Failed(String),
+}
+
+impl Server {
+    /// Starts connecting in the background, in place of whatever the server was doing. A server
+    /// whose variables do not resolve fails with that reason and is never connected.
+    fn connect(&mut self, workspace_root: &Path, env: &ClientEnv) {
+        // A Subagent's call may hold the connection too, so letting go of it is not enough.
+        if let Link::Connected(connection) = &self.link {
+            connection.close();
+        }
+        self.link = match self.definition.resolve(env) {
+            Ok(server) => {
+                let (slot, root, env) = (self.slot.clone(), workspace_root.to_owned(), env.clone());
+                let mut task = JoinSet::new();
+                task.spawn(async move {
+                    McpConnection::connect(&server, &slot, &root, &env)
+                        .await
+                        .map(Arc::new)
+                });
+                Link::Connecting(task)
+            }
+            Err(problem) => Link::Failed(problem.reason),
+        };
+    }
 }
 
 impl McpServers {
@@ -69,33 +119,31 @@ impl McpServers {
         env: &ClientEnv,
         mut publish: impl FnMut(McpState),
     ) -> Self {
-        // A server whose variables do not resolve fails with that reason and is never connected.
-        let (servers, resolved): (Vec<_>, Vec<_>) = config
+        let servers = config
             .servers
             .into_iter()
             .map(|definition| {
-                let (link, resolved) = if disabled.contains(&definition.name) {
-                    (Link::Disabled, None)
-                } else {
-                    match definition.resolve(env) {
-                        Ok(resolved) => (Link::Connecting, Some(resolved)),
-                        Err(problem) => (Link::Failed(problem.reason), None),
-                    }
-                };
-                let offered = Vec::new();
-                let server = Server {
+                let off = disabled.contains(&definition.name);
+                let mut server = Server {
                     definition,
-                    link,
-                    offered,
+                    link: Link::Disabled,
+                    pending: None,
+                    slot: ProcessSlot::default(),
+                    offered: Vec::new(),
                 };
-                (server, resolved)
+                if !off {
+                    server.connect(workspace_root, env);
+                }
+                server
             })
-            .unzip();
+            .collect();
         let mut this = Self {
             registry: Arc::clone(&tools),
             tools,
             permissions,
             servers,
+            workspace_root: workspace_root.to_owned(),
+            env: env.clone(),
             config_problems: config.problems,
             tool_problems: Vec::new(),
         };
@@ -103,24 +151,72 @@ impl McpServers {
             return this;
         }
         publish(this.state());
-
-        let attempts = resolved.iter().map(|resolved| async move {
-            match resolved {
-                Some(server) => Some(McpConnection::connect(server, workspace_root, env).await),
-                None => None,
-            }
-        });
-        let outcomes = futures::future::join_all(attempts).await;
-        for (server, outcome) in this.servers.iter_mut().zip(outcomes) {
-            match outcome {
-                Some(Ok(connection)) => server.link = Link::Connected(Arc::new(connection)),
-                Some(Err(failure)) => server.link = Link::Failed(failure.to_string()),
-                None => {}
-            }
+        while this
+            .servers
+            .iter()
+            .any(|server| matches!(server.link, Link::Connecting(_)))
+        {
+            this.connect_ended().await;
         }
-        this.rebuild();
-        publish(this.state());
+        if let Some(state) = this.settle() {
+            publish(state);
+        }
         this
+    }
+
+    /// Asks for `name` to be closed and started again by the next `settle`, and returns the state
+    /// that says so. None when nothing changes: the name is unknown, the server is disabled, or it
+    /// already waits for this.
+    pub(super) fn reconnect(&mut self, name: &ServerName) -> Option<McpState> {
+        let server = self
+            .servers
+            .iter_mut()
+            .find(|server| server.definition.name == *name)
+            .filter(|server| server.pending.is_none() && !matches!(server.link, Link::Disabled))?;
+        server.pending = Some(Change::Reconnect);
+        Some(self.state())
+    }
+
+    /// Applies what is pending and takes in the connects that ended. The only place where the
+    /// tools of the servers change, so call it only while no turn is running. Returns the new
+    /// state when anything changed, and then the registry is a new one too. It never waits.
+    pub(super) fn settle(&mut self) -> Option<McpState> {
+        let mut changed = false;
+        for server in &mut self.servers {
+            match (server.pending.take(), &server.link) {
+                (Some(Change::Reconnect), _) => server.connect(&self.workspace_root, &self.env),
+                (None, Link::Arrived(outcome)) => {
+                    server.link = match outcome {
+                        Ok(connection) => Link::Connected(Arc::clone(connection)),
+                        Err(failure) => Link::Failed(failure.to_string()),
+                    };
+                }
+                (None, _) => continue,
+            }
+            changed = true;
+        }
+        changed.then(|| {
+            self.rebuild();
+            self.state()
+        })
+    }
+
+    /// Resolves when a connect has ended, once for each, and never while none runs. `settle` then
+    /// takes it in. Cancel-safe: the result is kept in the same poll that finds it.
+    pub(super) async fn connect_ended(&mut self) {
+        std::future::poll_fn(|cx| {
+            for server in &mut self.servers {
+                if let Link::Connecting(task) = &mut server.link
+                    && let Poll::Ready(Some(ended)) = task.poll_join_next(cx)
+                {
+                    // A task only fails to join when it panicked.
+                    server.link = Link::Arrived(ended.unwrap_or(Err(McpFailure::NotStarted)));
+                    return Poll::Ready(());
+                }
+            }
+            Poll::Pending
+        })
+        .await;
     }
 
     /// The tools the next Provider Call and tool call read.
@@ -128,8 +224,9 @@ impl McpServers {
         &self.registry
     }
 
-    /// Takes the other tools and the permissions of a `/reload`. The running connections stay, and
-    /// their tools ask the new permissions.
+    /// Takes the other tools and the permissions of a `/reload`, which may land during a turn. The
+    /// running connections stay, and their tools ask the new permissions. What is pending or has
+    /// arrived still waits for `settle`.
     pub(super) fn reload(&mut self, tools: Arc<ToolRegistry>, permissions: ShellPermissions) {
         self.tools = tools;
         self.permissions = permissions;
@@ -147,7 +244,7 @@ impl McpServers {
                     listed: connection.tools(),
                     caller: Arc::new(Held(Arc::downgrade(connection))),
                 }),
-                Link::Disabled | Link::Connecting | Link::Failed(_) => None,
+                Link::Disabled | Link::Connecting(_) | Link::Arrived(_) | Link::Failed(_) => None,
             })
             .collect();
         let adapted = adapt_tools(&connected, &self.permissions);
@@ -177,20 +274,23 @@ impl McpServers {
                     name: server.definition.name.clone(),
                     status: match &server.link {
                         Link::Disabled => McpStatus::Disabled,
-                        Link::Connecting => McpStatus::Connecting,
+                        Link::Connecting(_) | Link::Arrived(_) => McpStatus::Connecting,
                         Link::Connected(_) => McpStatus::Connected,
                         Link::Failed(reason) => McpStatus::Failed(reason.clone()),
                     },
                     source: server.definition.source,
                     summary: Some(summarize(&server.definition)),
                     tools: server.offered.clone(),
-                    // Nothing sets it yet: changes apply between turns.
-                    pending: false,
+                    pending: server.pending.is_some(),
                 })
                 .collect(),
             problems: [&self.config_problems[..], &self.tool_problems[..]].concat(),
         }
     }
+}
+
+pub(super) fn publish(live: &mut LiveSession, state: McpState) {
+    live.change(|draft| draft.emit(LiveChange::Mcp(Arc::new(state))));
 }
 
 /// A tool the registry refused. The library's text can quote the server's schema, so the reason is

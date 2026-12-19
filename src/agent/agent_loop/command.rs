@@ -1,6 +1,7 @@
 //! Command routing and dispatch for a live Agent loop.
 
 use super::*;
+use crate::agent::protocol::McpServerChange;
 
 /// What a Model change needs to resolve a provider switch: only an idle stage with no active
 /// turn can switch.
@@ -167,6 +168,14 @@ pub(super) async fn dispatch_command<P: Provider>(
         }
         Action::RemoveSessionMcpRule(rule) => {
             apply_session_rule_change(env.rules.as_ref(), live, SessionRuleChange::RemoveMcp(rule));
+        }
+        Action::McpServer {
+            name,
+            change: McpServerChange::Reconnect,
+        } => {
+            if let Some(state) = mcp.reconnect(&name) {
+                mcp_servers::publish(live, state);
+            }
         }
         Action::SetYolo(on) => {
             apply_session_rule_change(env.rules.as_ref(), live, SessionRuleChange::Yolo(on));

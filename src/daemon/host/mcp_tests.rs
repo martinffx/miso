@@ -5,7 +5,7 @@
 use crate::agent::agent_loop::{LoopConfig, LoopWiring, McpServers, run_agent_loop};
 use crate::agent::live_session::attach::Start;
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
-use crate::agent::protocol::{Command, Reply, ReplySender};
+use crate::agent::protocol::{Action, Command, Reply, ReplySender};
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{Item, McpState, McpStatus, Session};
 use crate::config::{Config, McpConfig};
@@ -24,8 +24,10 @@ use uuid::Uuid;
 
 /// Settings come from the definition's `env`: `FAKE_LOG` gets a line per start, `FAKE_NAME` names
 /// the server in its answers, `FAKE_DELAY` is how long it waits before it reads, `FAKE_TOOLS`
-/// picks its tool list, and `FAKE_PIDS` is a directory that gets the pid of the server and, with
-/// `FAKE_STUBBORN`, of a helper that outlives a SIGTERM and the end of input.
+/// picks its tool list, `FAKE_HOLD` is a file a tool call waits for (it writes `<file>.called`
+/// first), `FAKE_LISTED` is a file written when its tools are listed, and `FAKE_PIDS` is a
+/// directory that gets the pid of the server and, with `FAKE_STUBBORN`, of a helper that outlives
+/// a SIGTERM and the end of input.
 const SERVER: &str = r#"
 [ -n "$FAKE_LOG" ] && echo started >> "$FAKE_LOG"
 if [ -n "$FAKE_PIDS" ]; then echo $$ > "$FAKE_PIDS/$FAKE_NAME.pid"; fi
@@ -43,6 +45,7 @@ while IFS= read -r line; do
       ver=${line#*'"protocolVersion":"'}; ver=${ver%%\"*}
       reply "$id" "{\"protocolVersion\":\"$ver\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fake\",\"version\":\"1\"}}" ;;
     *'"method":"tools/list"'*)
+      if [ -n "$FAKE_LISTED" ]; then echo listed > "$FAKE_LISTED"; fi
       case "$FAKE_TOOLS" in
         broken) reply "$id" '{"tools":[{"name":"broken","inputSchema":{"type":"object","properties":{"x":{"type":"nonsense"}}}},{"name":"echo","inputSchema":{"type":"object"}}]}' ;;
         underscore_b) reply "$id" '{"tools":[{"name":"_b","inputSchema":{"type":"object"}}]}' ;;
@@ -50,6 +53,10 @@ while IFS= read -r line; do
         *) reply "$id" '{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}' ;;
       esac ;;
     *'"method":"tools/call"'*)
+      if [ -n "$FAKE_HOLD" ]; then
+        echo called > "$FAKE_HOLD.called"
+        until [ -e "$FAKE_HOLD" ]; do sleep 0.02; done
+      fi
       reply "$id" "{\"content\":[{\"type\":\"text\",\"text\":\"echoed by $FAKE_NAME\"}]}" ;;
   esac
 done
@@ -115,7 +122,7 @@ impl Drop for Pids {
     }
 }
 
-fn alive(pid: i32) -> bool {
+pub(super) fn alive(pid: i32) -> bool {
     // SAFETY: signal 0 only checks that the process exists.
     unsafe {
         libc::kill(pid, 0) == 0
@@ -137,7 +144,7 @@ pub(super) fn write_server(f: &Fixture) {
     std::fs::write(f.tmp.path().join("server.sh"), SERVER).unwrap();
 }
 
-async fn fixture(script: Script, mcp: McpSetup) -> (Fixture, Pids) {
+pub(super) async fn fixture(script: Script, mcp: McpSetup) -> (Fixture, Pids) {
     let f = Fixture::with_mcp(script, mcp).await;
     write_server(&f);
     let pids = Pids(f.tmp.path().to_path_buf());
@@ -151,20 +158,27 @@ pub(super) async fn open(f: &Fixture) -> Attached {
         .unwrap()
 }
 
-pub(super) async fn submit(attached: &Attached, text: &str) {
+/// Sends `action` to `session_id`, the root or one of its Subagents, and waits for its reply.
+pub(super) async fn request(attached: &Attached, session_id: Uuid, action: Action) -> Reply {
     let (reply, answered) = ReplySender::channel();
     attached
         .send(Command::Request {
             request_id: Uuid::new_v4(),
-            session_id: attached.session_id(),
+            session_id,
             reply,
-            action: crate::agent::protocol::Action::SubmitComposer {
-                submission_id: Uuid::new_v4(),
-                text: text.into(),
-            },
+            action,
         })
         .unwrap();
-    assert!(matches!(answered.await.unwrap(), Reply::Accepted { .. }));
+    answered.await.unwrap()
+}
+
+pub(super) async fn submit(attached: &Attached, text: &str) {
+    let action = Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: text.into(),
+    };
+    let reply = request(attached, attached.session_id(), action).await;
+    assert!(matches!(reply, Reply::Accepted { .. }));
 }
 
 /// Waits until every server of the root has an outcome, and returns it.
@@ -192,7 +206,7 @@ pub(super) fn status<'a>(state: &'a McpState, name: &str) -> &'a McpStatus {
 }
 
 /// `(tool, result text)` of every tool call of the Session's Assistant Turns.
-fn tool_results(session: &Session) -> Vec<(String, String)> {
+pub(super) fn tool_results(session: &Session) -> Vec<(String, String)> {
     session
         .turns()
         .iter()
@@ -280,7 +294,7 @@ async fn the_same_call_with_no_rule_waits_for_approval() {
 }
 
 /// `/reload` of an unchanged config. The root's loop gets it before any command sent after this.
-async fn reload(f: &Fixture) {
+pub(super) async fn reload(f: &Fixture) {
     f.registry
         .apply_reload(f.reloaded(Config::on_openai()))
         .await

@@ -3,7 +3,8 @@
 use crate::agent::mcp_permissions::ServerName;
 use crate::config::{ResolvedMcpServer, ResolvedTransport};
 use crate::mcp::{
-    CallFailure, CallResult, McpConnection, McpContent, McpFailure, without_library_logs,
+    CallFailure, CallResult, McpConnection, McpContent, McpFailure, ProcessSlot,
+    without_library_logs,
 };
 use crate::project::ClientEnv;
 use http::{HeaderName, HeaderValue};
@@ -158,6 +159,7 @@ fn definition(
 async fn connect_to(server: &ResolvedMcpServer) -> Result<McpConnection, McpFailure> {
     McpConnection::connect(
         server,
+        &ProcessSlot::default(),
         &std::env::temp_dir(),
         &ClientEnv::from_vars([("PATH", "/bin")]),
     )

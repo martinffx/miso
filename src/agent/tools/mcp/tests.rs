@@ -814,7 +814,7 @@ async fn each_call_failure_maps_to_a_code() {
     assert_eq!(
         gone.message(),
         Some(
-            "the MCP server `docs` gave no usable answer, and the call may still have run; if its next call fails too, start a new Session to connect again"
+            "the MCP server `docs` gave no usable answer, and the call may still have run; if its next call fails too, the user can reconnect the server in `/mcp`"
         )
     );
 

@@ -116,6 +116,7 @@ impl Fixture {
     async fn connect(&self, vars: &[(&str, &str)]) -> McpConnection {
         McpConnection::connect(
             &self.server(vars, 20_000, 20_000),
+            &ProcessSlot::default(),
             &self.root(),
             &client_env(),
         )
@@ -246,9 +247,14 @@ async fn startup_times_out_when_the_server_never_answers() {
     let fixture = Fixture::new();
     let server = fixture.server(&[("FAKE_MODE", "silent")], 300, 20_000);
 
-    let failure = McpConnection::connect(&server, &fixture.root(), &client_env())
-        .await
-        .unwrap_err();
+    let failure = McpConnection::connect(
+        &server,
+        &ProcessSlot::default(),
+        &fixture.root(),
+        &client_env(),
+    )
+    .await
+    .unwrap_err();
 
     assert_eq!(failure, McpFailure::StartupTimedOut);
 }
@@ -258,9 +264,14 @@ async fn a_cursor_that_never_ends_stops_at_the_page_limit() {
     let fixture = Fixture::new();
     let server = fixture.server(&[("FAKE_MODE", "loop")], 20_000, 20_000);
 
-    let failure = McpConnection::connect(&server, &fixture.root(), &client_env())
-        .await
-        .unwrap_err();
+    let failure = McpConnection::connect(
+        &server,
+        &ProcessSlot::default(),
+        &fixture.root(),
+        &client_env(),
+    )
+    .await
+    .unwrap_err();
 
     assert_eq!(failure, McpFailure::ToolListFailed);
 }
@@ -287,9 +298,14 @@ async fn a_command_that_cannot_run_did_not_start() {
         env: vec![],
     };
 
-    let failure = McpConnection::connect(&server, &fixture.root(), &client_env())
-        .await
-        .unwrap_err();
+    let failure = McpConnection::connect(
+        &server,
+        &ProcessSlot::default(),
+        &fixture.root(),
+        &client_env(),
+    )
+    .await
+    .unwrap_err();
 
     assert_eq!(failure, McpFailure::NotStarted);
 }
@@ -299,9 +315,14 @@ async fn a_server_that_exits_at_once_fails_the_handshake() {
     let fixture = Fixture::new();
     let server = fixture.server(&[("FAKE_MODE", "exit")], 20_000, 20_000);
 
-    let failure = McpConnection::connect(&server, &fixture.root(), &client_env())
-        .await
-        .unwrap_err();
+    let failure = McpConnection::connect(
+        &server,
+        &ProcessSlot::default(),
+        &fixture.root(),
+        &client_env(),
+    )
+    .await
+    .unwrap_err();
 
     assert_eq!(failure, McpFailure::HandshakeFailed);
 }
@@ -310,9 +331,14 @@ async fn a_server_that_exits_at_once_fails_the_handshake() {
 async fn a_call_that_outlasts_the_tool_timeout_sends_the_cancel_notification() {
     let fixture = Fixture::new();
     let server = fixture.server(&[], 20_000, 300);
-    let connection = McpConnection::connect(&server, &fixture.root(), &client_env())
-        .await
-        .unwrap();
+    let connection = McpConnection::connect(
+        &server,
+        &ProcessSlot::default(),
+        &fixture.root(),
+        &client_env(),
+    )
+    .await
+    .unwrap();
 
     let failure = connection
         .call("slow", no_args(), &CancellationToken::new())
@@ -439,9 +465,10 @@ async fn the_command_is_looked_up_on_the_client_path() {
     *command = "miso-test-sh".into();
     let env = ClientEnv::from_vars([("PATH", format!("{}:/usr/bin:/bin", bin.display()))]);
 
-    let connection = McpConnection::connect(&server, &fixture.root(), &env)
-        .await
-        .unwrap();
+    let connection =
+        McpConnection::connect(&server, &ProcessSlot::default(), &fixture.root(), &env)
+            .await
+            .unwrap();
 
     assert_eq!(connection.tools().len(), 2);
 }
@@ -597,9 +624,14 @@ async fn a_secret_in_args_or_env_is_in_no_reason_and_no_log_line() {
         1,
     );
     for server in [missing, garbage] {
-        let failure = McpConnection::connect(&server, &fixture.root(), &client_env())
-            .await
-            .unwrap_err();
+        let failure = McpConnection::connect(
+            &server,
+            &ProcessSlot::default(),
+            &fixture.root(),
+            &client_env(),
+        )
+        .await
+        .unwrap_err();
         reasons.push(format!("{failure} {failure:?}"));
         reasons.push(format!("{server:?}"));
     }
@@ -614,6 +646,7 @@ async fn a_secret_in_args_or_env_is_in_no_reason_and_no_log_line() {
 fn each_failure_reads_the_same_whatever_went_wrong() {
     let startup = [
         McpFailure::NotStarted,
+        McpFailure::StillRunning,
         McpFailure::StartupTimedOut,
         McpFailure::HandshakeFailed,
         McpFailure::ToolListFailed,
@@ -623,6 +656,7 @@ fn each_failure_reads_the_same_whatever_went_wrong() {
         texts,
         [
             "could not be started",
+            "did not stop, so it was not started again",
             "did not finish starting in time",
             "did not complete the MCP handshake",
             "could not list its tools"
@@ -698,9 +732,14 @@ fn closing_a_connection_kills_a_server_that_ignores_its_end_and_its_helper() {
     let server = stubborn(&fixture, "", 20_000);
 
     let pids = on_a_runtime_that_ends_at_once(async {
-        let connection = McpConnection::connect(&server, &fixture.root(), &client_env())
-            .await
-            .unwrap();
+        let connection = McpConnection::connect(
+            &server,
+            &ProcessSlot::default(),
+            &fixture.root(),
+            &client_env(),
+        )
+        .await
+        .unwrap();
         let pids = stubborn_pids(&fixture.root());
         assert!(alive(pids.0) && alive(pids.1));
         drop(connection);
@@ -717,6 +756,7 @@ fn a_startup_timeout_kills_the_server_and_its_helper() {
 
     let failure = on_a_runtime_that_ends_at_once(McpConnection::connect(
         &server,
+        &ProcessSlot::default(),
         &fixture.root(),
         &client_env(),
     ))
@@ -733,6 +773,7 @@ fn a_failed_handshake_kills_the_helper_of_a_server_that_exited() {
 
     let failure = on_a_runtime_that_ends_at_once(McpConnection::connect(
         &server,
+        &ProcessSlot::default(),
         &fixture.root(),
         &client_env(),
     ))
@@ -765,9 +806,14 @@ async fn closing_a_connection_lets_the_server_save_after_its_input_ends() {
 async fn a_server_that_exits_during_a_call_loses_its_helper_while_the_connection_is_held() {
     let fixture = Fixture::new();
     let server = stubborn(&fixture, "", 20_000);
-    let connection = McpConnection::connect(&server, &fixture.root(), &client_env())
-        .await
-        .unwrap();
+    let connection = McpConnection::connect(
+        &server,
+        &ProcessSlot::default(),
+        &fixture.root(),
+        &client_env(),
+    )
+    .await
+    .unwrap();
     let pids = stubborn_pids(&fixture.root());
     assert!(alive(pids.1));
 
@@ -782,12 +828,69 @@ async fn a_server_that_exits_during_a_call_loses_its_helper_while_the_connection
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connect_in_the_same_slot_waits_until_a_closed_stubborn_server_is_killed() {
+    let fixture = Fixture::new();
+    let slot = ProcessSlot::default();
+    let env = client_env();
+    let first = McpConnection::connect(
+        &stubborn(&fixture, "", 20_000),
+        &slot,
+        &fixture.root(),
+        &env,
+    )
+    .await
+    .unwrap();
+    let pids = stubborn_pids(&fixture.root());
+
+    // Closed while it is still held, as by a Subagent's call.
+    first.close();
+    let next = fixture.server(&[], 20_000, 20_000);
+    let root = fixture.root();
+    let second = McpConnection::connect(&next, &slot, &root, &env);
+    tokio::pin!(second);
+    let early = tokio::time::timeout(Duration::from_millis(500), &mut second).await;
+    assert!(early.is_err(), "the old server still has its grace");
+    assert!(alive(pids.0));
+    second.await.unwrap();
+
+    assert_gone(pids);
+    let failure = first
+        .call("alpha", no_args(), &CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(failure, CallFailure::Unavailable);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connect_gives_up_on_an_earlier_process_that_never_ends() {
+    let fixture = Fixture::new();
+    let slot = ProcessSlot::default();
+    let _stuck = slot.take().await.unwrap();
+
+    let failure = McpConnection::connect(
+        &fixture.server(&[], 20_000, 20_000),
+        &slot,
+        &fixture.root(),
+        &client_env(),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(failure, McpFailure::StillRunning);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stubborn_server_is_killed_with_its_helper_after_its_grace_on_a_live_runtime() {
     let fixture = Fixture::new();
     let server = stubborn(&fixture, "", 20_000);
-    let connection = McpConnection::connect(&server, &fixture.root(), &client_env())
-        .await
-        .unwrap();
+    let connection = McpConnection::connect(
+        &server,
+        &ProcessSlot::default(),
+        &fixture.root(),
+        &client_env(),
+    )
+    .await
+    .unwrap();
     let pids = stubborn_pids(&fixture.root());
 
     drop(connection);
@@ -808,16 +911,18 @@ async fn the_daemon_stop_child() {
     let root = PathBuf::from(std::env::var_os("MISO_TEST_ROOT").expect("run by the parent test"));
     let dir = root.display().to_string();
     let server = server_in(&root, &[("FAKE_STUBBORN", &dir)], 20_000, 20_000);
-    let _connection = McpConnection::connect(&server, &root, &client_env())
-        .await
-        .unwrap();
+    let _connection =
+        McpConnection::connect(&server, &ProcessSlot::default(), &root, &client_env())
+            .await
+            .unwrap();
 
     stop_all_servers();
 
     // A server that starts after the sweep is refused and killed at once.
     let after = root.join("after").display().to_string();
     let late = server_in(&root, &[("FAKE_STUBBORN", &after)], 20_000, 20_000);
-    let refused = McpConnection::connect(&late, &root, &client_env()).await;
+    let refused =
+        McpConnection::connect(&late, &ProcessSlot::default(), &root, &client_env()).await;
     assert_eq!(refused.unwrap_err(), McpFailure::NotStarted);
     std::process::exit(0);
 }

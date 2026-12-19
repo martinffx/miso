@@ -1,5 +1,6 @@
 //! Starting a stdio server, ending it, and keeping its stderr in `miso.log`.
 
+use super::HeldSlot;
 use super::process_group::GroupGuard;
 use crate::agent::mcp_permissions::ServerName;
 use crate::project::ClientEnv;
@@ -31,6 +32,8 @@ pub(super) struct ServerProcess {
     // First, so a transport dropped unclosed has its group killed before its leader is reaped.
     group: Option<GroupGuard>,
     process: TokioChildProcess,
+    // Last, so the server's next process starts only once this one has ended or was killed.
+    _slot: HeldSlot,
 }
 
 impl Transport<RoleClient> for ServerProcess {
@@ -58,12 +61,13 @@ impl Transport<RoleClient> for ServerProcess {
 
 /// Starts the server in `workspace_root` and in its own process group. The child gets only the
 /// inherited variables of `env`, then `vars`, and `command` is looked up on the `PATH` of `env`.
-/// Its stderr is logged under `name` until it ends.
+/// The process holds `slot` while it lives. Its stderr is logged under `name` until it ends.
 pub(super) fn spawn(
     name: &ServerName,
     command: &str,
     args: &[String],
     vars: &[(String, String)],
+    slot: HeldSlot,
     workspace_root: &Path,
     env: &ClientEnv,
 ) -> io::Result<ServerProcess> {
@@ -96,6 +100,7 @@ pub(super) fn spawn(
     Ok(ServerProcess {
         group: Some(group),
         process: transport,
+        _slot: slot,
     })
 }
 
