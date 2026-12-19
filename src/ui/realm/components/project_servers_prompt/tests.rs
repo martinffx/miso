@@ -309,10 +309,7 @@ fn a_session_with_turns_keeps_going_and_says_the_servers_start_next_session() {
 fn an_answer_given_while_servers_connect_says_it_is_saved_and_a_new_session_follows() {
     let mut rig = rig(docs(), Setup::default());
     let connecting = McpState {
-        servers: vec![McpServerState {
-            name: ServerName::try_from("mine".to_owned()).unwrap(),
-            status: McpStatus::Connecting,
-        }],
+        servers: vec![McpServerState::new("mine", McpStatus::Connecting)],
         problems: Vec::new(),
     };
     rig.tap(Key::Enter);

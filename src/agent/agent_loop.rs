@@ -390,6 +390,12 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         |admission| Scheduler::with_shared_admission_and_limits(admission, &tool_limits),
     );
     let workspace_root = live.store().origin().workspace_root().to_path_buf();
+    let disabled = live
+        .session()
+        .live()
+        .config()
+        .map(|config| config.saved.disabled_servers.clone())
+        .unwrap_or_default();
     // Commands sent meanwhile wait in the channel.
     let mcp = McpServers::start(
         registry,
@@ -398,6 +404,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
             .cloned()
             .unwrap_or_else(ShellPermissions::prompt_always),
         mcp_config,
+        &disabled,
         &workspace_root,
         &client_env,
         |state| live.change(|draft| draft.emit(LiveChange::Mcp(Arc::new(state)))),

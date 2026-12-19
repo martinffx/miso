@@ -2,6 +2,7 @@
 //! given what to ask about before that. Uses the fake server of `mcp_tests`.
 
 use super::mcp_tests::{ECHO, Pids, offered, open, settled, status, submit, write_server};
+use crate::agent::mcp_permissions::ServerName;
 use crate::agent::types::McpStatus;
 use crate::config::{DirectoryTrust, FileHash, ProjectServerDecision, ServerAnswer, TrustKey};
 use crate::daemon::test_support::{
@@ -25,6 +26,8 @@ enum Saved {
     ApprovedChanged,
     /// The root is marked untrusted, and the file approved.
     Untrusted,
+    /// The file is approved, and `miso.toml` has switched off its server `fake`.
+    ApprovedWithFakeDisabled,
 }
 
 /// A fixture whose `work` root holds `file` with `{dir}` replaced, and `saved` for it.
@@ -58,6 +61,15 @@ async fn repo_fixture(
                     Some(decision(ServerAnswer::Declined, text.as_bytes())),
                 ),
                 Saved::ApprovedChanged => (None, Some(decision(ServerAnswer::Approved, b"{}"))),
+                Saved::ApprovedWithFakeDisabled => {
+                    defaults
+                        .disabled_servers
+                        .insert(ServerName::try_from("fake".to_owned()).unwrap());
+                    (
+                        None,
+                        Some(decision(ServerAnswer::Approved, text.as_bytes())),
+                    )
+                }
                 Saved::Untrusted => (
                     Some(DirectoryTrust::Untrusted),
                     Some(decision(ServerAnswer::Approved, text.as_bytes())),
@@ -155,6 +167,42 @@ async fn an_approved_repo_tool_is_offered_and_the_files_own_rules_allow_nothing(
     assert!(offered(&f).await.contains(&ECHO.to_owned()));
     let waiting = session.awaiting_approvals();
     assert!(waiting[0].approval().unwrap().title.contains("fake/echo"));
+    drop(root);
+    f.settle().await;
+}
+
+/// The server `fake` of `miso.toml`, which is switched off while the repo's file names it too.
+const DISABLED_MISO: &str = r#"
+[mcp.servers.fake]
+command = "/bin/sh"
+args = ["{dir}/server.sh"]
+env = { FAKE_LOG = "{dir}/miso.log", FAKE_NAME = "fake", PATH = "/usr/bin:/bin" }
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repo_server_named_like_a_disabled_miso_toml_server_does_not_start() {
+    let (f, _pids) = repo_fixture(
+        instant("hi"),
+        DISABLED_MISO,
+        REPO_FILE,
+        Saved::ApprovedWithFakeDisabled,
+    )
+    .await;
+    let root = open(&f).await;
+
+    let state = settled(&root).await;
+    submit(&root, "hi").await;
+    until_session(&root, |session| answered(session, "hi")).await;
+
+    assert_eq!(*status(&state, "fake"), McpStatus::Disabled);
+    assert_eq!(state.servers.len(), 1, "{state:?}");
+    assert!(
+        state.problems.iter().any(|p| p.label == "fake"),
+        "{state:?}"
+    );
+    let dir = f.tmp.path();
+    assert!(!dir.join("miso.log").exists() && !dir.join("repo.log").exists());
+    assert!(!offered(&f).await.contains(&ECHO.to_owned()));
     drop(root);
     f.settle().await;
 }

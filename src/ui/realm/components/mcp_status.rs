@@ -73,7 +73,6 @@ impl AppComponent<UiMsg, NoUserEvent> for McpStatusRows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::mcp_permissions::ServerName;
     use crate::agent::types::{LiveChange, McpServerState, McpState, McpStatus};
     use crate::config::McpProblem;
     use crate::ui::store::test_support::LiveFixture;
@@ -83,10 +82,7 @@ mod tests {
         LiveChange::Mcp(Arc::new(McpState {
             servers: servers
                 .iter()
-                .map(|(name, status)| McpServerState {
-                    name: ServerName::try_from(name.to_string()).unwrap(),
-                    status: status.clone(),
-                })
+                .map(|(name, status)| McpServerState::new(name, status.clone()))
                 .collect(),
             problems: problems
                 .iter()

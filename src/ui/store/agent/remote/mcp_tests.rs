@@ -5,14 +5,10 @@ use super::*;
 
 #[test]
 fn a_late_store_starts_with_the_mcp_state_and_a_live_change_replaces_it() {
-    use crate::agent::mcp_permissions::ServerName;
     use crate::agent::types::{McpServerState, McpState, McpStatus};
     let state = |status| {
         std::sync::Arc::new(McpState {
-            servers: vec![McpServerState {
-                name: ServerName::try_from("docs".to_owned()).unwrap(),
-                status,
-            }],
+            servers: vec![McpServerState::new("docs", status)],
             problems: Vec::new(),
         })
     };
