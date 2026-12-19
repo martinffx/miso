@@ -188,7 +188,11 @@ fn rig(calls: Vec<Call>, setup: Setup) -> Rig {
         "---\ndescription: shell only\ntools:\n  - shell\n---\nOnly run commands.\n",
     )
     .unwrap();
-    let catalog = AgentCatalog::load(&dir.path().join("config/miso.toml"), dir.path());
+    let catalog = AgentCatalog::load(
+        &dir.path().join("config/miso.toml"),
+        dir.path(),
+        &crate::config::ProviderTable::built_in(),
+    );
     assert!(catalog.get("restricted").is_some(), "the definition loads");
     let config = CoordinatorConfig {
         env: crate::project::ClientEnv::default(),

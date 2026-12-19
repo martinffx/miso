@@ -6,7 +6,7 @@ use super::*;
 use crate::agent::live_session::{FlushHandle, StartupSessionMode};
 use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
 use crate::auth::CredentialStatus;
-use crate::config::{ProviderId, ProviderKind};
+use crate::config::ProviderId;
 use crate::provider::types::{ProviderEvent, ProviderUsage, StopReason, TokenCounts};
 use crate::session_store::SessionStore;
 use crate::tool::{

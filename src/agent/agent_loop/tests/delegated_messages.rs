@@ -320,6 +320,7 @@ impl Rig {
         let catalog = Arc::new(AgentCatalog::load(
             &dir.path().join("config/miso.toml"),
             dir.path(),
+            &crate::config::ProviderTable::built_in(),
         ));
         let child_calls = Arc::new(AtomicUsize::new(0));
         let child_prompts = Arc::new(Mutex::new(Vec::new()));
