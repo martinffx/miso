@@ -82,6 +82,7 @@ fn outline(turns: &[crate::agent::projection::PromptTurn]) -> Vec<String> {
                 format!("output: {}", printed.trim())
             }
             PromptTurn::Reasoning { .. } => "reasoning".to_string(),
+            PromptTurn::Stopped { .. } => "stopped".to_string(),
         })
         .collect()
 }
@@ -89,7 +90,7 @@ fn outline(turns: &[crate::agent::projection::PromptTurn]) -> Vec<String> {
 impl Provider for Child {
     async fn stream(
         &self,
-        _: Uuid,
+        _: &crate::provider::types::CallScope,
         prompt: &crate::agent::projection::PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
@@ -341,6 +342,7 @@ impl Rig {
                 let child = child.clone();
                 let (owner, mut events) = SubagentCoordinator::start_with(
                     CoordinatorConfig {
+                        env: crate::project::ClientEnv::default(),
                         models: crate::model_catalog::ModelCatalog::empty(),
                         delegating_session_id: id,
                         store: store.clone(),
@@ -390,7 +392,10 @@ impl Rig {
                 &ToolLimits::default(),
                 Arc::default(),
                 &[],
-                crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                crate::agent::tools::ShellGate {
+                    permissions: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                    sandbox: Arc::new(crate::agent::tools::sandbox::launch::ShellSandbox::Off),
+                },
             )
             .unwrap()
         } else {

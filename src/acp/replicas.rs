@@ -285,10 +285,9 @@ fn imported_results(root: &Session) -> HashSet<Uuid> {
         .iter()
         .filter_map(|turn| match &**turn {
             Turn::DelegatedResult(result) => Some(result.attribution().child_session_id),
-            Turn::User(_)
-            | Turn::Assistant(_)
-            | Turn::DelegatedMessage(_)
-            | Turn::Summary(_) => None,
+            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
+                None
+            }
         })
         .collect()
 }

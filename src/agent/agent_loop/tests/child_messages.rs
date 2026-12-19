@@ -77,7 +77,7 @@ struct Script {
 impl Provider for Script {
     async fn stream(
         &self,
-        _: Uuid,
+        _: &crate::provider::types::CallScope,
         prompt: &PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
@@ -191,6 +191,7 @@ fn rig(calls: Vec<Call>, setup: Setup) -> Rig {
     let catalog = AgentCatalog::load(&dir.path().join("config/miso.toml"), dir.path());
     assert!(catalog.get("restricted").is_some(), "the definition loads");
     let config = CoordinatorConfig {
+        env: crate::project::ClientEnv::default(),
         models: crate::model_catalog::ModelCatalog::empty(),
         delegating_session_id: root.session().id(),
         store: store.clone(),

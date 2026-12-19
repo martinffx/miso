@@ -304,6 +304,7 @@ fn idle(root: &Session) -> bool {
             result.attribution().delivery == ResultDeliveryState::Accepted
                 || !result.attribution().outcome.delivers_without_prompt()
         }
-        Turn::Summary(_) => true,
+        // The root is never sent a Delegated Message: only a Subagent is.
+        Turn::DelegatedMessage(_) | Turn::Summary(_) => true,
     })
 }
