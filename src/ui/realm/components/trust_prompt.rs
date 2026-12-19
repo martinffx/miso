@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::prompt::{
-    BodyLine, Clock, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState,
+    BodyLine, Clock, HELD_KEY_DWELL, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState,
 };
 use crate::config::{DirectoryTrust, Projects, Setting, SettingKey, TrustStanding};
 use crate::protocol::SandboxStatus;
@@ -93,8 +93,10 @@ impl TrustPrompt {
         clock: Clock,
     ) -> Self {
         let theme = ui.borrow().select(active_theme);
+        let mut panel = PromptPanel::new(theme, clock).staying_on_commit();
+        panel.set_dwell(HELD_KEY_DWELL);
         Self {
-            panel: PromptPanel::new(theme, clock).staying_on_commit(),
+            panel,
             agent,
             ui,
             root,
@@ -209,6 +211,8 @@ impl TrustPrompt {
         if let TrustStanding::Decided(_, trust) = standing {
             let highlight = usize::from(*trust == DirectoryTrust::Untrusted);
             self.panel.set_draft((), highlight, String::new());
+            // The cursor may have moved under an Enter on its way to the other option.
+            self.panel.restart(());
         }
     }
 
@@ -267,12 +271,6 @@ impl TrustPrompt {
     #[cfg(test)]
     pub(crate) fn set_dwell(&mut self, dwell: std::time::Duration) {
         self.panel.set_dwell(dwell);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn without_dwell(mut self) -> Self {
-        self.set_dwell(std::time::Duration::ZERO);
-        self
     }
 }
 

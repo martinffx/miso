@@ -50,6 +50,18 @@ impl ScrollList {
             .is_none_or(|wrapped| self.seen >= wrapped.required_rows)
     }
 
+    /// Starts the reading again from the top if a window of `height` rows would cut off a required
+    /// row that is on screen now. Call it between [`ScrollList::fit`] and [`ScrollList::render`].
+    pub fn restart_if_cut(&mut self, height: usize) {
+        let required = self.wrapped.as_ref().map_or(0, |it| it.required_rows);
+        if self.scroll.saturating_add(height)
+            < required.min(self.scroll.saturating_add(self.window))
+        {
+            self.scroll = 0;
+            self.seen = 0;
+        }
+    }
+
     pub fn follow_selection(&mut self) {
         self.follow = true;
     }

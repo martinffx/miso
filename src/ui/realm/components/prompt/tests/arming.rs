@@ -437,3 +437,43 @@ fn a_held_enter_never_commits_until_it_pauses() {
     advance(&now, DWELL);
     assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
 }
+
+#[test]
+fn a_resize_that_cuts_off_the_required_rows_during_the_dwell_disarms_the_panel() {
+    // Fewer rows, then fewer columns, so the same line wraps past the window.
+    for (tab, large, small) in [
+        (tab_with("a", 40, 10), (80, 24), (80, 12)),
+        (one_long_line("a", 90), (200, 24), (30, 9)),
+    ] {
+        let (clock, now) = test_clock();
+        let mut panel = PromptPanel::new(ActiveTheme::default(), clock);
+        panel.set_tabs("chip", vec![tab]);
+        let drawn = screen(&mut panel, large.0, large.1);
+        assert!(!shows(&drawn, "read the rest"), "{drawn:#?}");
+
+        advance(&now, DWELL / 2);
+        let cut = screen(&mut panel, small.0, small.1);
+        assert!(shows(&cut, "Ctrl-↓: read"), "{cut:#?}");
+        advance(&now, DWELL);
+        assert_eq!(tap(&mut panel, Key::Enter), None);
+
+        // Read to the end of the required rows, it takes an answer again.
+        for _ in 0..30 {
+            press(&mut panel, Key::Down, KeyModifiers::CONTROL);
+            screen(&mut panel, small.0, small.1);
+        }
+        advance(&now, DWELL);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
+    }
+}
+
+#[test]
+fn a_resize_after_the_dwell_leaves_the_panel_armed() {
+    let (clock, now) = test_clock();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), clock);
+    panel.set_tabs("chip", vec![tab_with("a", 40, 10)]);
+    screen(&mut panel, 80, 24);
+    advance(&now, DWELL);
+    screen(&mut panel, 80, 12);
+    assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
+}

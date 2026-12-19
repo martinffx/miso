@@ -8,6 +8,7 @@ use crate::config::{
     ProjectServersSummary, ServerAnswer, ServerTarget, Setting, TrustKey,
 };
 use crate::protocol::{SandboxBackend, SandboxStatus};
+use crate::ui::realm::components::prompt::HELD_KEY_DWELL;
 use crate::ui::store::screen::PromptKind;
 use std::path::Path;
 
@@ -444,19 +445,16 @@ fn yolo_mode_still_asks_and_does_not_answer() {
 #[test]
 fn a_second_enter_meant_for_an_approval_does_not_answer_the_prompt_behind_it() {
     use tuirealm::event::Key;
-    let second = std::time::Duration::from_secs(1);
     let mut harness = asked(b"{}");
-    harness
-        .model
-        .set_prompt_dwell(std::time::Duration::from_millis(300));
-    harness.advance(second);
+    harness.model.set_prompt_dwell(HELD_KEY_DWELL);
+    harness.advance(HELD_KEY_DWELL);
     harness.frame();
     assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
 
     let child = harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "test")]);
     harness.frame();
     assert_eq!(prompt(&harness), Some(PromptKind::Approval));
-    harness.advance(second);
+    harness.advance(HELD_KEY_DWELL);
     harness.key(Key::Enter);
     let sent = harness.commands();
     assert!(
@@ -473,7 +471,7 @@ fn a_second_enter_meant_for_an_approval_does_not_answer_the_prompt_behind_it() {
 
     // Read again, it takes an answer.
     harness.frame();
-    harness.advance(second);
+    harness.advance(HELD_KEY_DWELL);
     harness.key(Key::Enter);
     let sent = harness.commands();
     assert!(

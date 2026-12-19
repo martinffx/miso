@@ -146,13 +146,11 @@ pub(crate) struct UiState {
     pub model_names: Arc<ModelNames>,
     /// The Config Prompt is open and lists these providers.
     pub config: Option<Vec<ProviderStatus>>,
-    /// How many times the Config Prompt was opened from closed: the prompt resets its drafts
-    /// when this moves.
+    /// How many times the Config Prompt was opened from closed or on a tab: the prompt resets its
+    /// drafts and shows `config_tab` when this moves.
     pub config_opens: u64,
-    /// The tab the last `/mcp`-style opening asked for, and how many such asks there were: a later
-    /// ask moves an open prompt too, while a plain `/config` leaves the count alone.
-    pub config_tab: Option<ConfigTab>,
-    pub config_tab_asks: u64,
+    /// The tab the last of those openings starts on.
+    pub config_tab: ConfigTab,
     /// The `/permissions` panel is open.
     pub permissions_open: bool,
     /// How many times the panel was opened from closed.
@@ -199,8 +197,7 @@ impl Default for UiState {
             model_names: Arc::new(ModelNames::default()),
             config: None,
             config_opens: 0,
-            config_tab: None,
-            config_tab_asks: 0,
+            config_tab: ConfigTab::General,
             permissions_open: false,
             permissions_opens: 0,
             trust_open: false,
@@ -263,8 +260,8 @@ pub(crate) enum UiAction {
     /// A new Session has no child to inspect.
     ForgetChildren,
     /// `/config`: the Config Prompt opens listing these providers, or refreshes them if open. With
-    /// a tab (`/mcp`), it shows that tab, an open prompt included; without one, a prompt that
-    /// opens starts on its first.
+    /// a tab (`/mcp`), it starts afresh on that tab, an open prompt included; without one, a prompt
+    /// that opens starts on its first.
     OpenConfig(Vec<ProviderStatus>, Option<ConfigTab>),
     /// The Config Prompt closed.
     CloseConfig,
@@ -315,13 +312,16 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             checklist_expanded: false,
             ..state
         },
-        UiAction::OpenConfig(providers, tab) => UiState {
-            config_opens: state.config_opens + u64::from(state.config.is_none()),
-            config: Some(providers),
-            config_tab_asks: state.config_tab_asks + u64::from(tab.is_some()),
-            config_tab: tab.or(state.config_tab),
-            ..state
-        },
+        UiAction::OpenConfig(providers, tab) => {
+            let closed = state.config.is_none();
+            let tab = tab.or(closed.then_some(ConfigTab::General));
+            UiState {
+                config: Some(providers),
+                config_opens: state.config_opens + u64::from(tab.is_some()),
+                config_tab: tab.unwrap_or(state.config_tab),
+                ..state
+            }
+        }
         UiAction::CloseConfig => UiState {
             config: None,
             ..state
@@ -541,14 +541,10 @@ pub(crate) fn list_focus(state: &UiState) -> bool {
     state.list_focus
 }
 
-/// Selector: how many times the Config Prompt was opened, and the providers it lists while open.
-pub(crate) fn config_opening(state: &UiState) -> (u64, Option<Vec<ProviderStatus>>) {
-    (state.config_opens, state.config.clone())
-}
-
-/// Selector: how many times a tab was asked for, and which one was asked for last.
-pub(crate) fn config_tab_ask(state: &UiState) -> (u64, Option<ConfigTab>) {
-    (state.config_tab_asks, state.config_tab)
+/// Selector: how many times the Config Prompt was opened, the tab the last opening starts on, and
+/// the providers it lists while open.
+pub(crate) fn config_opening(state: &UiState) -> (u64, ConfigTab, Option<Vec<ProviderStatus>>) {
+    (state.config_opens, state.config_tab, state.config.clone())
 }
 
 /// Selector: whether the Config Prompt is open.

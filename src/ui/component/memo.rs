@@ -26,6 +26,11 @@ impl<D: Same, T> Memo<D, T> {
             None => unreachable!("cached was just filled"),
         }
     }
+
+    /// The value as last computed; none before the first [`Memo::get`].
+    pub fn cached(&self) -> Option<&T> {
+        self.cached.as_ref().map(|(_, value)| value)
+    }
 }
 
 impl<D: Same, T> Default for Memo<D, T> {
@@ -42,12 +47,14 @@ mod tests {
     #[test]
     fn first_call_computes() {
         let mut memo = Memo::new();
+        assert_eq!(memo.cached(), None);
         let mut calls = 0;
         let v = *memo.get(Arc::new(1), |d| {
             calls += 1;
             **d + 10
         });
         assert_eq!((v, calls), (11, 1));
+        assert_eq!(memo.cached(), Some(&11));
     }
 
     #[test]

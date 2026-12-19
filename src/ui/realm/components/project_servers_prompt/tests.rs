@@ -3,10 +3,12 @@ use crate::agent::mcp_permissions::ServerName;
 use crate::agent::protocol::Action;
 use crate::agent::types::LiveChange;
 use crate::config::{ConfigState, FileHash, ProjectServerSummary, ServerTarget, TrustKey};
-use crate::ui::realm::components::prompt::{system_clock, test_support};
+use crate::ui::realm::components::prompt::{HELD_KEY_DWELL, test_support};
 use crate::ui::store::test_support::{ActionReceiver, LiveFixture, running_tool_turn};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tuirealm::event::{Key, KeyModifiers};
 
 const ROOT: &str = "/work/proj";
@@ -17,6 +19,7 @@ struct Rig {
     prompt: ProjectServersPrompt,
     ui: Shared<UiStore>,
     rx: ActionReceiver,
+    now: Arc<Mutex<Instant>>,
     height: u16,
 }
 
@@ -64,7 +67,16 @@ struct Setup {
     turns: bool,
 }
 
+/// A prompt that has been drawn and takes an answer without a dwell.
 fn rig(summary: ProjectServersSummary, setup: Setup) -> Rig {
+    let mut rig = rig_with_dwell(summary, setup);
+    rig.prompt.set_dwell(Duration::ZERO);
+    rig
+}
+
+/// As the Runtime mounts it, with a clock the test moves.
+fn rig_with_dwell(summary: ProjectServersSummary, setup: Setup) -> Rig {
+    let (clock, now) = test_support::test_clock();
     let mut fixture = LiveFixture::new();
     if setup.turns {
         fixture.edit(|session| {
@@ -92,14 +104,14 @@ fn rig(summary: ProjectServersSummary, setup: Setup) -> Rig {
         ui.clone(),
         PathBuf::from(ROOT),
         Some(PathBuf::from(HOME)),
-        system_clock(),
-    )
-    .without_dwell();
+        clock,
+    );
     let mut rig = Rig {
         prompt,
         fixture,
         ui,
         rx,
+        now,
         height: 24,
     };
     rig.draw();
@@ -371,4 +383,30 @@ fn drawing_twice_gives_the_same_frame_and_a_reopened_prompt_starts_afresh() {
     rig.ui.borrow_mut().dispatch(UiAction::OpenProjectServers);
 
     assert!(!shows(&rig.draw(), "Saving"));
+}
+
+#[test]
+fn an_enter_held_on_an_approval_in_front_never_starts_the_servers() {
+    let mut rig = rig_with_dwell(docs(), Setup::default());
+    test_support::advance(&rig.now, HELD_KEY_DWELL);
+    // The approval takes the keys and the first Enter, and gives the keys back.
+    rig.prompt.attr(Attribute::Focus, AttrValue::Flag(false));
+    rig.prompt.attr(Attribute::Focus, AttrValue::Flag(true));
+    rig.draw();
+
+    for wait in test_support::held_key() {
+        test_support::advance(&rig.now, wait);
+        rig.tap(Key::Enter);
+    }
+    let sent = rig.sent();
+    assert!(sent.is_empty(), "{sent:?}");
+
+    test_support::advance(&rig.now, HELD_KEY_DWELL);
+    rig.tap(Key::Enter);
+    let sent = rig.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        format!("{:?}", sent[0]),
+        format!("{:?}", setting(ServerAnswer::Approved, &docs()))
+    );
 }

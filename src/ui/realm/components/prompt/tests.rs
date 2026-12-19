@@ -1,6 +1,6 @@
 use super::*;
 use crate::ui::theme::default_theme;
-use test_support::shows;
+use test_support::{advance, shows, test_clock};
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
 fn tab(key: &'static str, state: TabState) -> PromptTab<&'static str> {
@@ -80,17 +80,6 @@ fn tab_with(key: &'static str, lines: usize, required: usize) -> PromptTab<&'sta
     )];
     tab.required_lines = required;
     tab
-}
-
-/// A clock the test moves by hand.
-fn test_clock() -> (Clock, std::sync::Arc<std::sync::Mutex<std::time::Instant>>) {
-    let now = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
-    let shared = now.clone();
-    (std::sync::Arc::new(move || *shared.lock().unwrap()), now)
-}
-
-fn advance(now: &std::sync::Arc<std::sync::Mutex<std::time::Instant>>, by: Duration) {
-    *now.lock().unwrap() += by;
 }
 
 mod arming;

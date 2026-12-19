@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::prompt::{
-    BodyLine, Clock, DWELL, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState,
+    BodyLine, Clock, DWELL, HELD_KEY_DWELL, PanelOutcome, PromptOption, PromptPanel, PromptTab,
+    TabState,
 };
 use crate::agent::protocol::ProviderStatus;
 use crate::agent::types::Effort;
@@ -26,8 +27,8 @@ use crate::keymap::Keymap;
 use crate::ui::realm::slash::{ModeCatalogEntry, theme_catalog};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::{
-    ActiveTheme, ConfigTab as TabKey, UiAction, active_theme, config_opening, config_tab_ask,
-    keymap, model_names, provider_table,
+    ActiveTheme, ConfigTab as TabKey, UiAction, active_theme, config_opening, keymap, model_names,
+    provider_table,
 };
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use ratatui::{Frame, layout::Rect};
@@ -176,10 +177,8 @@ pub(crate) struct ConfigPrompt {
     /// The canonical Workspace Root and HOME, which name the folder an `.mcp.json` answer is for.
     root: PathBuf,
     home: Option<PathBuf>,
-    /// How many openings from closed it has started afresh for.
+    /// How many openings it has started afresh for.
     opens_seen: u64,
-    /// How many tab asks it has followed.
-    tab_asks_seen: u64,
     providers: Vec<ProviderStatus>,
     modes: Vec<ModeCatalogEntry>,
     config: Option<Arc<ConfigState>>,
@@ -209,7 +208,6 @@ impl ConfigPrompt {
             root,
             home,
             opens_seen: 0,
-            tab_asks_seen: 0,
             providers: Vec::new(),
             modes,
             config: None,
@@ -250,19 +248,19 @@ impl ConfigPrompt {
     }
 
     /// Follows the UI Store and the published config. A new opening drops every draft and starts
-    /// on the first tab; an open prompt takes the providers the store lists now. The tabs are
+    /// on the tab it names; an open prompt takes the providers the store lists now. The tabs are
     /// rebuilt only when something they show moved.
     pub(crate) fn sync(&mut self) {
         self.follow_theme();
-        let (opens, providers) = self.ui.borrow().select(config_opening);
-        let mut rebuild = false;
-        if opens != self.opens_seen {
+        let (opens, start, providers) = self.ui.borrow().select(config_opening);
+        let opened = opens != self.opens_seen;
+        let mut rebuild = opened;
+        if opened {
             self.opens_seen = opens;
             self.panel.clear();
             self.views.clear();
             self.mcp.close();
             self.config = self.published_config();
-            rebuild = true;
         }
         if let Some(providers) = providers
             && providers != self.providers
@@ -273,7 +271,9 @@ impl ConfigPrompt {
         if rebuild {
             self.refresh();
         }
-        self.follow_tab_ask();
+        if opened {
+            self.panel.select(start);
+        }
         let config = self.published_config();
         let same = match (&self.config, &config) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -292,32 +292,18 @@ impl ConfigPrompt {
         self.follow_tab();
     }
 
-    /// Shows the tab a new ask names (`/mcp`), also on an open prompt: an editor or a list of
-    /// values left open on another tab goes, and the MCP tab shows its list.
-    fn follow_tab_ask(&mut self) {
-        let (asks, tab) = self.ui.borrow().select(config_tab_ask);
-        if asks == self.tab_asks_seen {
-            return;
-        }
-        self.tab_asks_seen = asks;
-        let Some(tab) = tab else {
-            return;
-        };
-        self.panel.close_editor();
-        self.views.clear();
-        self.mcp.close();
-        self.refresh();
-        self.panel.select(tab);
-        self.panel.set_draft(tab, 0, String::new());
-    }
-
     /// The footer and the dwell of the selected tab. Only the MCP tab makes Enter wait: it alone
-    /// starts and stops programs, and its rows change on their own.
+    /// starts and stops programs, and its rows change on their own. `sync` ends with this, and every
+    /// key and draw starts with `sync`, so the dwell is always that of the options a key meets.
     fn follow_tab(&mut self) {
         if self.panel.selected() == Some(TabKey::Mcp) {
             let [text, scrolling] = self.mcp.footers();
             self.panel.set_footers(text, scrolling);
-            self.panel.set_dwell(DWELL);
+            self.panel.set_dwell(if self.mcp.must_be_read() {
+                HELD_KEY_DWELL
+            } else {
+                DWELL
+            });
         } else {
             self.panel.set_footer(FOOTER);
             self.panel.set_dwell(Duration::ZERO);
