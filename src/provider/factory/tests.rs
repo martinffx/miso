@@ -289,24 +289,6 @@ fn startup_constructs_openrouter_when_provider_is_openrouter() {
     assert!(matches!(provider, ActiveProvider::OpenRouter(_)));
 }
 
-#[test]
-fn startup_constructs_claude_agent_without_claude_or_a_credential() {
-    let config = Config {
-        model: "claude-agent/opus".parse().unwrap(),
-        ..Config::default()
-    };
-    let auth = crate::auth::resolve_credentials_for_provider(
-        &config,
-        &crate::auth::AuthStore::default(),
-        |_| None,
-    )
-    .unwrap();
-
-    let provider = build_provider(&config, &auth, Path::new("auth.json")).unwrap();
-
-    assert!(matches!(provider, ActiveProvider::ClaudeAgent(_)));
-}
-
 #[tokio::test]
 async fn credential_errors_are_generic_and_do_not_leak_the_auth_store_path() {
     let dir = tempfile::tempdir().unwrap();
@@ -412,8 +394,6 @@ impl std::io::Write for LogWriter {
     }
 }
 
-const CLAUDE_HINT: &str = "`claude` not found on the Daemon's PATH; install Claude Code";
-
 fn configured_config(
     provider: &str,
     url: &str,
@@ -468,9 +448,7 @@ fn statuses_report_available_when_a_credential_is_present() {
             (provider_id("openrouter"), CredentialStatus::Available),
             (
                 provider_id("claude-agent"),
-                CredentialStatus::Missing {
-                    hint: CLAUDE_HINT.to_string()
-                }
+                super::credential_tests::claude_not_found()
             ),
         ]
     );
@@ -500,12 +478,7 @@ fn statuses_report_todays_hints_when_credentials_are_absent() {
                         .to_string()
                 }
             ),
-            (
-                provider_id("claude-agent"),
-                CredentialStatus::Missing {
-                    hint: CLAUDE_HINT.to_string()
-                }
-            ),
+            (provider_id("claude-agent"), super::credential_tests::claude_not_found()),
         ]
     );
 }
@@ -762,80 +735,6 @@ async fn get_builds_an_uncached_provider_from_the_pools_auth_path() {
     assert!(matches!(*provider, ActiveProvider::OpenRouter(_)));
 }
 
-#[tokio::test]
-async fn a_missing_credential_is_unavailable_with_the_fix_and_is_never_cached() {
-    let dir = tempfile::tempdir().unwrap();
-    let auth_path = dir.path().join("auth.json");
-    let pool = seeded_pool(auth_path.clone());
-
-    let provider = pool
-        .get_or_unavailable(&provider_id("openrouter"))
-        .await
-        .unwrap();
-
-    let reason = provider
-        .unavailable()
-        .expect("no credential, so unavailable");
-    assert!(reason.contains("miso auth openrouter"), "{reason}");
-    assert!(
-        !reason.contains(&auth_path.display().to_string()),
-        "the fix must not leak the auth-store path: {reason}"
-    );
-    let mut store = crate::auth::AuthStore::default();
-    store.insert(
-        crate::config::OPENROUTER_PROVIDER,
-        crate::auth::AuthRecord::ApiKey {
-            key: SecretValue::from("sk-or"),
-        },
-    );
-    store.write_to(&auth_path).unwrap();
-    let provider = pool
-        .get_or_unavailable(&provider_id("openrouter"))
-        .await
-        .unwrap();
-    assert!(matches!(*provider, ActiveProvider::OpenRouter(_)));
-}
-
-#[tokio::test]
-async fn an_unreadable_auth_store_still_fails() {
-    let dir = tempfile::tempdir().unwrap();
-    let auth_path = dir.path().join("auth.json");
-    std::fs::write(&auth_path, "{not-json").unwrap();
-
-    let result = seeded_pool(auth_path)
-        .get_or_unavailable(&provider_id("openrouter"))
-        .await;
-
-    assert!(matches!(result, Err(ProviderError::Credential(_))));
-}
-
-#[tokio::test]
-async fn an_unavailable_provider_fails_its_one_call_with_the_reason() {
-    use futures::StreamExt;
-    let provider = ActiveProvider::Unavailable("no login".into());
-    let events: Vec<_> = provider
-        .stream(
-            &CallScope {
-                session_id: Uuid::new_v4(),
-                workspace_root: PathBuf::from("/work"),
-                env: crate::project::ClientEnv::default(),
-                purpose: crate::provider::types::CallPurpose::Conversation,
-            },
-            &PromptProjection::new(crate::prompt::SystemContext::from_prompt_body(""), vec![]),
-            &crate::agent::types::CallSettings::default(),
-        )
-        .await
-        .collect()
-        .await;
-    assert_eq!(
-        events,
-        [ProviderEvent::Error(ProviderError::Credential(
-            "no login".into()
-        ))]
-    );
-}
-
-
 const TEST_PROVIDER_LABEL: &str = "Gateway";
 const TEST_BACKEND_LABEL: &str = "gateway";
 const TEST_TOKEN: &str = "gateway-token";
@@ -1090,23 +989,6 @@ async fn redirects_are_not_followed_and_become_api_errors() {
         assert!(
             target.received_requests().await.unwrap().is_empty(),
             "{endpoint:?} followed the redirect"
-        );
-    }
-}
-
-#[test]
-fn empty_token_is_a_credential_error() {
-    for token in ["", "   "] {
-        let err = build_provider_from_definition(
-            &built_in_definition("https://gateway.example.com/v1", Endpoint::Responses),
-            SecretValue::from(token),
-            TEST_PROVIDER_LABEL,
-            TEST_BACKEND_LABEL,
-        )
-        .unwrap_err();
-        assert!(
-            matches!(err, ProviderError::Credential(_)),
-            "{token:?}: {err:?}"
         );
     }
 }
