@@ -52,7 +52,7 @@ impl TurnActivity {
 /// Where a loop stops its work, and so which recovery follows the drain.
 pub(super) enum StopPoint {
     /// Cancel in `stage`. The idle stage drains only if a turn, a read or a User Shell Call is in
-    /// flight.
+    /// flight, or a call that could start is held.
     Cancel(CallStage),
     /// The loop is ending. Durable Materializing text is kept for activation recovery.
     Shutdown,
@@ -700,6 +700,13 @@ impl Work {
                 self.drain_for(live, cause).await?;
                 live.change(|draft| assistant_turns::interrupt(draft, cause));
                 self.after_interrupt(live.session());
+            }
+            // The loop holds a call that could start, until a config save settles: stopped like one
+            // whose stream is starting.
+            StopPoint::Cancel(CallStage::Idle) if self.may_start(live.session()) => {
+                self.restore_unsent_messages(live)?;
+                self.drain_for(live, cause).await?;
+                self.close();
             }
             StopPoint::Cancel(CallStage::Idle) => {
                 // Stop a loading turn: see `restore_cancelled_materialization`.

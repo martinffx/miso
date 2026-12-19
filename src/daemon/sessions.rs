@@ -138,6 +138,11 @@ impl SessionRegistry {
         self.0.host.config_state()
     }
 
+    #[cfg(test)]
+    pub(crate) fn config_owner_for_test(&self) -> &crate::agent::config_owner::ConfigOwner {
+        self.0.host.config_owner()
+    }
+
     /// How long `files` and `git` let a `git` call run: the Saved Default as of now.
     pub(crate) fn git_timeout(&self) -> Duration {
         let saved = self.0.host.config_state();

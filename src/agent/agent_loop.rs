@@ -582,13 +582,19 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 &mut state.reviews,
                 &mut last_review_session,
             );
-            if state.call.stage() == CallStage::Idle
+            let may_start = state.call.stage() == CallStage::Idle
                 && state.work.may_start(live.session())
-                && !live.session().is_in_flight()
-            {
+                && !live.session().is_in_flight();
+            // A fresh call waits for the user's last change, so it is not offered the tools of a
+            // server that was just turned off. The `saves` arm below wakes the loop.
+            let held = may_start
+                && !live.session().has_assistant_continuation_ready()
+                && state.saves.unsettled();
+            if may_start && !held {
                 request_stream(role, &env, live, state);
             }
             if let Some(close) = &mut state.close
+                && !held
                 && close.ready(live, &state.call, command_rx)
             {
                 state.work.stop(live, StopPoint::Shutdown).await?;

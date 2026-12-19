@@ -8,8 +8,9 @@
 use crate::agent::types::{McpState, McpStatus};
 use crate::ui::component::Memo;
 use crate::ui::theme::UiTheme;
+use crate::ui::views::mcp_servers::problem_text;
 use crate::ui::views::projection::truncate_to_display_width;
-use crate::ui::views::text::SafeText;
+use crate::ui::views::text::one_line;
 use ratatui::text::Line;
 use std::sync::Arc;
 
@@ -26,12 +27,10 @@ struct Row {
     failure: bool,
 }
 
-/// Server-written names and reasons reach the terminal here, so they are cleaned of control
-/// characters and kept to one row.
-fn failure(label: &str, reason: &str) -> Row {
-    let text = format!("MCP {label}: {reason}");
+/// `text` is safe to draw and fits one row but for its width.
+fn failure(text: String) -> Row {
     Row {
-        text: SafeText::from_raw(&text).as_str().replace('\n', " "),
+        text,
         failure: true,
     }
 }
@@ -49,13 +48,18 @@ fn rows(state: &McpState) -> Vec<Row> {
         .servers
         .iter()
         .filter_map(|server| match &server.status {
-            McpStatus::Failed(reason) => Some(failure(server.name.as_str(), reason)),
+            // A server may have written its reason, so it is cleaned.
+            McpStatus::Failed(reason) => Some(failure(format!(
+                "MCP {}: {}",
+                server.name.as_str(),
+                one_line(reason)
+            ))),
             McpStatus::Connecting | McpStatus::Connected | McpStatus::Disabled => None,
         });
     let problems = state
         .problems
         .iter()
-        .map(|problem| failure(&problem.label, &problem.reason));
+        .map(|problem| failure(problem_text(problem)));
     connecting
         .into_iter()
         .chain(failed)

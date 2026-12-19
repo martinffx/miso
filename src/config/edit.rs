@@ -15,7 +15,7 @@ use toml_edit::{Decor, DocumentMut, InlineTable, Item, Table, value};
 /// Saved Defaults read back from the new text. A symlink is resolved first so the link survives,
 /// even a dangling one; a missing file starts from the default template. `off` are the servers that
 /// were off before; those the file has no valid entry for stay off, except the one this save
-/// enables.
+/// enables. The one it disables joins them, so a server with no entry is off until `/restart`.
 pub fn save(
     path: &Path,
     setting: &Setting,
@@ -52,8 +52,10 @@ pub fn save(
         known_model_provider(model, providers).map_err(ConfigError::Validation)?;
     }
     let mut off = off.clone();
-    if let Setting::McpServerEnabled(name, true) = setting {
-        off.remove(name);
+    match setting {
+        Setting::McpServerEnabled(name, true) => drop(off.remove(name)),
+        Setting::McpServerEnabled(name, false) => drop(off.insert(name.clone())),
+        _ => {}
     }
     let saved = SavedDefaults::from_file(&table, providers, model_names).keeping_off(&table, &off);
     let dir = target
@@ -221,16 +223,20 @@ fn assign_in_project(
     assign_in(root, &["projects", project.as_str()], key, new)
 }
 
+/// A server's entry: a table, a dotted table or an inline table. None when the file has none.
+fn server_entry<'a>(root: &'a mut Table, name: &str) -> Option<&'a mut Item> {
+    root.get_mut("mcp")
+        .and_then(|mcp| mcp.get_mut("servers"))
+        .and_then(|servers| servers.get_mut(name))
+        .filter(|entry| entry.is_table_like())
+}
+
 /// Removes `enabled` from a server's entry, which may be a table or an inline table. The comment
 /// lines above it move to the next key, or to the entry's own header when it was the last key or the
 /// next key is dotted, so they stay with their server. A comment on the same line as the key is dropped with it. A server
 /// that is not in the file has nothing to remove.
 fn enable_server(root: &mut Table, name: &str) {
-    let Some(item) = root
-        .get_mut("mcp")
-        .and_then(|mcp| mcp.get_mut("servers"))
-        .and_then(|servers| servers.get_mut(name))
-    else {
+    let Some(item) = server_entry(root, name) else {
         return;
     };
     let Some(entry) = item.as_table_like_mut() else {
@@ -312,6 +318,8 @@ pub fn set(doc: &str, setting: &Setting) -> Result<String, ConfigError> {
             entry.insert("sha256", String::from(decision.hash).into());
             assign_in_project(root, key, "mcp_json", entry)?;
         }
+        // An entry with only `enabled` would be broken, and would take the name from a repo's server.
+        Setting::McpServerEnabled(name, false) if server_entry(root, name.as_str()).is_none() => {}
         Setting::McpServerEnabled(name, false) => {
             assign_in(root, &["mcp", "servers", name.as_str()], "enabled", false)?;
         }
