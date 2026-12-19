@@ -318,7 +318,10 @@ mod tests {
         assert!(!session.has_submitting_user_turn());
         assert!(!session.has_unanswered_user_turn());
         assert!(session.open_accumulation_turn_id().is_none());
-        assert!(!session.is_executing());
+        assert!(
+            session.is_executing(),
+            "a message still sending holds the root"
+        );
     }
 
     #[test]

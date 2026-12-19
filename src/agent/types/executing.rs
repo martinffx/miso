@@ -11,6 +11,7 @@ impl Session {
     ///   open call that is neither parked awaiting manual/escalated approval nor an asked question
     ///   (a call under automated `Reviewing` counts as executing);
     /// - a Delegated Result whose delivery is Submitting;
+    /// - a Delegated Message still Sending;
     /// - a listed child whose run is unsettled, unless it is parked (it has an open assistant
     ///   turn and nothing in it is executing).
     ///
@@ -32,7 +33,8 @@ impl Session {
                     | UserTurnStatus::Submitting
             ),
             Turn::Assistant(assistant) => Self::assistant_executing(assistant, &asked),
-            Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
+            Turn::DelegatedMessage(message) => !message.is_settled(),
+            Turn::DelegatedResult(_) | Turn::Summary(_) => false,
         }) || self.has_submitting_child_results()
             || self.live.children().iter().any(|(_, child)| {
                 child.delegation().is_some_and(|run| !run.is_settled())
