@@ -183,12 +183,12 @@ async fn ctrl_c_while_mains_log_flush_is_held_refuses_the_command_and_starts_not
     rig.resume_writer();
 
     let message = reply(message).await;
-    assert_eq!(rejected(&message), Some(Rejection::ChildNotWaiting));
+    assert_eq!(rejected(&message), Some(main_stopped()));
     assert!(matches!(reply(stop).await, Reply::Accepted { .. }));
     assert_eq!(
         rig.recorded()[0].delivery(),
         &DelegatedMessageStatus::NotDelivered {
-            reason: Rejection::ChildNotWaiting.to_string()
+            reason: main_stopped().to_string()
         }
     );
     tokio::time::sleep(SETTLE).await;

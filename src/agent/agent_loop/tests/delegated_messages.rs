@@ -630,6 +630,11 @@ pub(super) async fn reply(receiver: oneshot::Receiver<Reply>) -> Reply {
         .expect("the reply is sent")
 }
 
+/// What a message is refused with when main stopped before it could be sent.
+pub(super) fn main_stopped() -> Rejection {
+    Rejection::DeliveryFailed("main was stopped before it was sent".into())
+}
+
 /// Whether `reply` accepted a user's text, whichever lines it wrote.
 pub(super) fn is_accepted(reply: &Reply) -> bool {
     matches!(

@@ -167,7 +167,9 @@ impl Sending {
             let sent = match flush.flush().await {
                 Ok(()) => gate
                     .pass(|| handle.begin_delivery(child_id, message))
-                    .ok_or(Rejection::ChildNotWaiting),
+                    .ok_or_else(|| {
+                        Rejection::DeliveryFailed("main was stopped before it was sent".into())
+                    }),
                 Err(error) => Err(Rejection::DeliveryFailed(format!(
                     "main's log could not be written: {error}"
                 ))),
