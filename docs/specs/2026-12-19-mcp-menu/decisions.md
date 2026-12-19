@@ -32,3 +32,9 @@ Choices made while running the plan without asking. Each is for review in the PR
 - **Answer:** Fixed here. Publishing a `/reload` reads the Saved Defaults again under the owner's lock, so a save made while the reload was preparing is kept.
 - **Why:** The race is older than this work, but now it could start servers the user had just declined or disabled, which breaks the first preserved behaviour in plan.json.
 - **Source:** Loop batch 2
+
+## T8: the startup prompt closed at once on "Don't start"
+
+- **Answer:** Both answers keep the prompt open, showing "Saving…", until the published summary has the answer. If the save fails, the prompt says so and Enter sends the answer again.
+- **Why:** The plan closes the prompt "when the published summary has an answer" and shows a failed save. Closing at once hid a decline that was not saved.
+- **Source:** Loop batch 3

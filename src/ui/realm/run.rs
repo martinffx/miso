@@ -257,7 +257,6 @@ impl<T: MisoTerminal> Runtime<T> {
         let closed = self.agent.borrow().is_closed();
         self.observe_session();
         steps::trust_answered(&self.agent, &self.ui);
-        steps::project_servers_answered(&self.agent, &self.ui);
         if closed {
             self.on_agent_closed();
         }

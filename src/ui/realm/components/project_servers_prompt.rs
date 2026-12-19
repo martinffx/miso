@@ -3,8 +3,9 @@
 //!
 //! The Daemon sends what the file would start, with its hash. Enter sends `Setting::ProjectServers`
 //! with that hash, never one computed here. Esc saves nothing, so Miso asks again in the next
-//! Session. Approving in a Session with no turns starts a fresh Session, as `/clear` does, once
-//! the save is published (`steps::project_servers_answered`); declining only closes.
+//! Session. An answer leaves the prompt open until the published summary shows an answer
+//! (`steps::apply` closes it, whoever answered), so a failed save is still on screen and can be
+//! sent again. The Agent starts or stops the servers when it follows the saved answer.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,14 +14,12 @@ use super::prompt::{
     BodyLine, Clock, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState,
 };
 use super::trust_prompt;
-use crate::agent::types::McpStatus;
 use crate::config::{
     ProjectServerDecision, ProjectServerSummary, ProjectServersSummary, ServerAnswer, ServerTarget,
     Setting, SettingKey, TrustStanding,
 };
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::agent::composer_free;
 use crate::ui::store::ui::{UiAction, active_theme, project_servers_opens};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::text::escaped_line;
@@ -32,18 +31,14 @@ use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::state::State;
 
 const FOOTER: &str = "↑/↓ choose · Enter save · Esc ask again next Session";
-const SAVED: &str = "Saved. The servers start from the next Session (/clear or restart).";
-const CONNECTING: &str =
-    "Answer saved once the servers finish connecting. A new Session will follow.";
+const SAVING: &str = "Saving…";
 
 /// A failed save, as the Session publishes it.
 type SaveError = Arc<(SettingKey, String)>;
 
-/// An approval sent, and the save error published when it was sent: only a different one is this
-/// save's. `fresh` says a new Session follows the publish; otherwise it applies from the next one.
+/// The save error published when an answer was sent: only a different one is this save's.
 struct Sent {
     before: Option<SaveError>,
-    fresh: bool,
 }
 
 /// What the tab was last built from, so an unchanged view rebuilds nothing.
@@ -95,20 +90,6 @@ impl ProjectServersPrompt {
             .flatten()
     }
 
-    fn connecting(&self) -> bool {
-        self.agent
-            .borrow()
-            .select(|session| {
-                session.live().mcp().is_some_and(|state| {
-                    state
-                        .servers
-                        .iter()
-                        .any(|server| server.status == McpStatus::Connecting)
-                })
-            })
-            .unwrap_or(false)
-    }
-
     fn save_error(&self) -> Option<SaveError> {
         self.agent
             .borrow()
@@ -127,11 +108,10 @@ impl ProjectServersPrompt {
                     .as_ref()
                     .is_none_or(|old| !Arc::ptr_eq(old, error))
         });
-        match (failed, sent.fresh) {
-            (Some(error), _) => Some(format!("Not saved: {}", error.1)),
-            (None, false) => Some(SAVED.to_owned()),
-            (None, true) => self.connecting().then(|| CONNECTING.to_owned()),
-        }
+        Some(match failed {
+            Some(error) => format!("Not saved: {}", error.1),
+            None => SAVING.to_owned(),
+        })
     }
 
     fn standing(&self) -> TrustStanding {
@@ -177,6 +157,9 @@ impl ProjectServersPrompt {
         }
         let required_lines = body.len();
         body.push(BodyLine::muted(
+            "Start servers starts them now, or when the running turn ends.",
+        ));
+        body.push(BodyLine::muted(
             "A change to .mcp.json asks again. Esc saves nothing, so Miso asks again in the next Session.",
         ));
         let options = ["Start servers", "Don't start"]
@@ -209,10 +192,8 @@ impl ProjectServersPrompt {
         }
     }
 
-    /// Saves the choice with the hash of the file the user was shown. Declining closes. Approving
-    /// with no turns yet waits for the published save and then starts a fresh Session
-    /// (`steps::project_servers_answered`); otherwise the prompt stays to say it applies from the
-    /// next Session.
+    /// Saves the choice with the hash of the file the user was shown. The prompt stays until the
+    /// published summary shows the answer, or the save fails.
     fn answer(&mut self, option: usize) {
         let (Some(summary), Some(key)) = (self.summary(), self.standing().key().cloned()) else {
             return;
@@ -227,30 +208,12 @@ impl ProjectServersPrompt {
             hash: summary.hash,
         };
         let before = self.save_error();
-        if !self
+        if self
             .agent
             .borrow_mut()
-            .set_setting(Setting::ProjectServers(key.clone(), decision))
+            .set_setting(Setting::ProjectServers(key, decision))
         {
-            return;
-        }
-        if answer == ServerAnswer::Declined {
-            self.ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
-            return;
-        }
-        let fresh = {
-            let agent = self.agent.borrow();
-            composer_free(agent.state())
-                && agent
-                    .select(|session| session.turns().is_empty())
-                    .unwrap_or(false)
-        };
-        self.sent = Some(Sent { before, fresh });
-        if fresh {
-            self.ui
-                .borrow_mut()
-                .dispatch(UiAction::AwaitProjectServers(key, decision));
-        } else {
+            self.sent = Some(Sent { before });
             self.sync();
         }
     }

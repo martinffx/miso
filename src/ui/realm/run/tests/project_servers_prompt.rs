@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::agent::mcp_permissions::ServerName;
-use crate::agent::types::{McpServerState, McpState, McpStatus};
 use crate::config::{
     ConfigState, DirectoryTrust, FileHash, ProjectServerDecision, ProjectServerSummary,
     ProjectServersSummary, ServerAnswer, ServerTarget, Setting, TrustKey,
@@ -135,7 +134,7 @@ fn harness_without_summary() -> UiHarness {
 }
 
 #[test]
-fn approving_saves_the_shown_hash_then_starts_a_fresh_session_once_it_is_published() {
+fn approving_saves_the_shown_hash_and_closes_once_the_answer_is_published_with_no_clear() {
     let mut harness = asked(b"{}");
     let frame = harness.frame();
     assert!(
@@ -154,45 +153,65 @@ fn approving_saves_the_shown_hash_then_starts_a_fresh_session_once_it_is_publish
         Setting::ProjectServers(TrustKey::new(Path::new(ROOT)).unwrap(), approval(b"{}"))
     );
     harness.frame();
-    assert!(harness.commands().is_empty(), "/clear waits for the save");
-    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+    assert_eq!(
+        prompt(&harness),
+        Some(PromptKind::ProjectServers),
+        "no flicker"
+    );
 
+    publish_summary(&mut harness, b"{}", Some(ServerAnswer::Approved));
     publish_saved(&mut harness, None, Some(approval(b"{}")));
     harness.frame();
 
-    let sent = harness.commands();
-    let [Action::SubmitComposer { text, .. }] = sent.as_slice() else {
-        panic!("expected /clear, got {sent:?}");
-    };
-    assert_eq!(text, "/clear");
     assert_eq!(prompt(&harness), None);
     harness.frame();
-    assert!(harness.commands().is_empty(), "not cleared twice");
+    assert!(harness.commands().is_empty(), "nothing is submitted");
+    assert_eq!(prompt(&harness), None);
 }
 
 #[test]
-fn an_answer_given_while_servers_connect_still_leads_to_a_new_session() {
-    let mut harness = harness(SandboxStatus::Off);
-    root_asking(&mut harness, Session::new(), b"{}");
-    harness.model.update_published(|root| {
-        root.live_mut().set_mcp(Arc::new(McpState {
-            servers: vec![McpServerState::new("mine", McpStatus::Connecting)],
-            problems: Vec::new(),
-        }))
-    });
-    harness.frame();
+fn an_unrelated_publish_while_the_answer_is_unpublished_keeps_the_prompt() {
+    let mut harness = asked(b"{}");
     harness.key(tuirealm::event::Key::Enter);
     harness.commands();
 
-    harness.frame();
-    publish_saved(&mut harness, None, Some(approval(b"{}")));
+    publish_unrelated_change(&mut harness.model);
     harness.frame();
 
-    let sent = harness.commands();
-    assert!(
-        matches!(sent.as_slice(), [Action::SubmitComposer { text, .. }] if text == "/clear"),
-        "{sent:?}"
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+    let opens = crate::ui::store::ui::project_servers_opens;
+    assert_eq!(harness.model.ui.borrow().select(opens), 1, "not reopened");
+}
+
+#[test]
+fn a_failed_save_is_shown_in_the_prompt_and_the_answer_can_be_sent_again() {
+    let mut harness = asked(b"{}");
+    harness.key(tuirealm::event::Key::Enter);
+    harness.commands();
+    let mut config = ConfigState::for_test_on(
+        crate::config::Config::on_openai().model,
+        Default::default(),
+        Path::new("/cfg/miso.toml"),
     );
+    config.save_error = Some(Arc::new((
+        crate::config::SettingKey::ProjectTrust,
+        "Disk full".into(),
+    )));
+    let config = Arc::new(config);
+    harness
+        .model
+        .update_published(|root| root.live_mut().set_config(config));
+
+    let frame = harness.frame();
+
+    assert!(frame.contains("Not saved: Disk full"), "{frame}");
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+    harness.frame();
+    harness.key(tuirealm::event::Key::Enter);
+    assert!(matches!(
+        harness.commands().as_slice(),
+        [Action::SetSetting(Setting::ProjectServers(..))]
+    ));
 }
 
 #[test]
@@ -266,23 +285,17 @@ fn publish_summary(harness: &mut UiHarness, file: &[u8], answer: Option<ServerAn
 }
 
 #[test]
-fn an_approval_still_starts_a_fresh_session_when_the_file_is_published_as_approved() {
-    let mut harness = asked(b"{}");
-    harness.key(tuirealm::event::Key::Enter);
-    harness.commands();
-
-    publish_summary(&mut harness, b"{}", Some(ServerAnswer::Approved));
+fn a_new_unanswered_version_opens_the_prompt_again_after_escape() {
+    let mut harness = asked(b"old");
+    harness.key(tuirealm::event::Key::Esc);
     harness.frame();
-    assert!(harness.commands().is_empty(), "/clear waits for the save");
-    publish_saved(&mut harness, None, Some(approval(b"{}")));
-    harness.frame();
-
-    let sent = harness.commands();
-    assert!(
-        matches!(sent.as_slice(), [Action::SubmitComposer { text, .. }] if text == "/clear"),
-        "{sent:?}"
-    );
     assert_eq!(prompt(&harness), None);
+
+    publish_summary(&mut harness, b"new", None);
+    harness.frame();
+
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+    assert!(harness.commands().is_empty());
 }
 
 #[test]
