@@ -313,3 +313,26 @@ bounds: it changes no agreed contract and weakens no acceptance criterion.
 - **Why:** a merge resolves each conflict once and needs no force-push; a separate enum keeps every
   HTTP provider configuration, so it is not the "closed enum plus one open variant" ADR-0020 rejects.
 - **Source:** grill session with the user
+
+## `/reload` applies providers
+
+- **Answer:** `/reload` also applies `[providers]` and the URL overrides to the running daemon, as
+  it does the rest of `miso.toml`. The Provider Pool holds the config and the cached providers
+  under one lock and `reload` drops those whose definition changed, was added or went away, keeps
+  the rest (so a Claude Process survives, ADR-0019), and returns the changed names; a changed
+  `claude_code_prompt` counts as a change to `claude-agent`. The daemon also replaces the config
+  owner's table and model names (saves read them inside the save lock), the model catalog's table
+  and, in the Client that ran `/reload`, the pickers' table and names.
+- **Open Sessions:** an idle Session on a changed provider builds it again through the existing
+  `set_model` switch path; a failed rebuild reports the error and keeps the old provider. A
+  Session with a turn running keeps its provider. Its Active Choice remembers that the provider is
+  out of date until the provider is replaced, so a later idle `/reload` picks the change up even
+  though that `/reload` names no change. A removed profile moves an idle Session to the default
+  model by main's rule. Running subagents keep theirs; new ones use the new table.
+- **Limits:** the daemon reads credentials from its own environment (a variable exported later
+  needs `/restart`); only the Client that ran `/reload` updates its pickers, and `miso acp` keeps
+  its startup table.
+- **Why:** the first design fixed providers at daemon start, which made `/reload` stale for them;
+  a default model on a newly added provider would break new Sessions.
+- **Replaces:** the `/exit` restart note, `miso-ddca.20`.
+- **Source:** the choice "`/reload` applies providers too" when merging `origin/main`

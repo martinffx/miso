@@ -857,7 +857,7 @@ mod tests {
         assert_eq!(catalog.diagnostics()[0].path, personal.join("openrai.md"));
         assert_eq!(
             catalog.diagnostics()[0].message,
-            "unsupported provider 'openrai'; supported providers: openai, openrouter; add a Provider Profile with `[providers.<name>]` in miso.toml"
+            "unsupported provider 'openrai'; supported providers: openai, openrouter, claude-agent; add a Provider Profile with `[providers.<name>]` in miso.toml"
         );
     }
 

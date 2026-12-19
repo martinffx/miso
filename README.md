@@ -60,7 +60,7 @@ theme = "catppuccin"
 # endpoint = "chat_completions"         # or "responses"
 # credential = "EXAMPLE_API_KEY"       # the environment variable that holds the token
 
-# URL overrides for openrouter and openai log a warning at startup; requests and the credential go there.
+# URL overrides for openrouter and openai log a warning when they start or change; requests and the credential go there.
 # [openrouter]
 # url = "https://<proxy-host>/api/v1"
 # [openai]                              # API key credential only; fails with a stored ChatGPT login

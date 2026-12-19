@@ -213,7 +213,7 @@ Every snippet was checked against the provider's documentation. The Cloudflare l
 
 - Keep the generic work on `feat/provider-cf-ai-gateway`: shared SSE framing and HTTP errors,
   the Responses client with an owned URL, the Chat Completions client, and the provider pool
-  built from the startup config.
+  built from the config, and replaced on `/reload`.
 - Remove the Cloudflare-specific work: `[cloudflare]`, `ProviderKind::Cloudflare`,
   `CloudflareProvider`, its endpoint table and catalog, and `miso auth cloudflare`. None of
   it has shipped.
@@ -292,7 +292,7 @@ Every snippet was checked against the provider's documentation. The Cloudflare l
 
 ### Model lists
 
-- The app reads the models.dev cache file once at startup and keeps the model names of each
+- The app reads the models.dev cache file at startup and on `/reload` and keeps the model names of each
   models.dev provider. No provider types are involved, so the UI may use them.
 - The picker asks for the names of the profile's mapping, then the profile's extra models, each
   group alphabetically by model name. It calls the same function it calls today.
@@ -427,7 +427,7 @@ Rules applied when config loads:
 - `openai` with an OAuth login and an override fails when the provider is built:
   `[openai] url applies only to the API key credential; remove the override or log out of
   OpenAI OAuth`. The OAuth backend is never redirected.
-- One warning is logged at startup for each override. It names the profile and the URL, and
+- One warning is logged for each override when it starts or changes (startup, `/reload`). It names the profile and the URL, and
   says that model calls and the credential go there.
 
 ### Chat Completions stream
@@ -449,7 +449,7 @@ Rules applied when config loads:
 | Credential variable unset when a call starts | The call fails with an error that names the variable |
 | models.dev provider or model missing | A warning is logged; the model works without price or limits |
 | `openai` OAuth with a URL override | Building the provider fails with the error above |
-| URL override set | One warning at startup |
+| URL override set | One warning when it starts or changes |
 
 ## Data Model
 
@@ -458,7 +458,7 @@ Rules applied when config loads:
 - **Sessions:** no format change. Model IDs and reasoning tags store the provider's name, and
   any name is accepted when a session is read.
 - **Auth store:** unchanged. Configured profiles do not use it.
-- **models.dev cache:** unchanged. Miso reads the model names from it at startup.
+- **models.dev cache:** unchanged. Miso reads the model names from it at startup and on `/reload`.
 - **Daemon protocol:** no new messages. Provider names are already strings in every message
   that carries one.
 
@@ -493,8 +493,8 @@ The work lands as a series of stacked commits.
 - **Chat Completions reasoning** is shown and not replayed, and no reasoning effort is sent.
 - **One Endpoint per profile.** A gateway that speaks both styles needs two entries, and
   switching between them loses reasoning replay, as any profile switch does.
-- **The model picker reads model names once at startup.** A list refreshed during a long
-  session appears after a restart. Prices and limits follow the refresh.
+- **The model picker reads model names at startup and on `/reload`.** A list refreshed during a long
+  session appears after the next `/reload` or a restart. Prices and limits follow the refresh.
 - **Body fields** can send anything Miso does not set. A provider that rejects unknown fields
   fails at request time.
 - **Every snippet was checked against the provider's documentation; the Cloudflare live check is still pending.**
