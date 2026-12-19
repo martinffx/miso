@@ -538,3 +538,30 @@ async fn a_message_a_crash_left_ready_is_sent_once_with_the_next_assignment() {
     let prompt = next_assignment_completes_after_a_crash(queue_ready).await;
     assert_eq!(prompt.matches("an earlier steer").count(), 1, "{prompt}");
 }
+
+#[tokio::test]
+async fn a_message_kept_by_an_early_stop_is_sent_with_the_next_assignment() {
+    let (_dir, store) = store();
+    let child = answered_once(&store, "first answer").await;
+    let live = messaged(&store, child, "and the tests?", true);
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let (commands, task) = run(live, ChannelProvider(calls_tx), ToolRegistry::default());
+    let _open_stream = tokio::time::timeout(Duration::from_secs(3), calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    commands.send(stop()).unwrap();
+    ends(task).await;
+
+    let live = messaged(&store, child, "and the docs?", true);
+    let (provider, prompts) = Script::new(vec![says("second answer")]);
+    let (_commands, task) = run(live, provider, ToolRegistry::default());
+    ends(task).await;
+
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    let sent = format!("{:?}", prompts[0].turns());
+    for expected in ["and the tests?", "and the docs?"] {
+        assert_eq!(sent.matches(expected).count(), 1, "{expected}: {sent}");
+    }
+}
