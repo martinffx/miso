@@ -112,6 +112,7 @@ fn the_project_servers_step_runs_for_a_new_root_or_a_new_summary_only() {
     let summary = |file: &[u8]| {
         Arc::new(ProjectServersSummary {
             hash: FileHash::of(file),
+            answer: None,
             servers: Vec::new(),
         })
     };
@@ -134,6 +135,17 @@ fn the_project_servers_step_runs_for_a_new_root_or_a_new_summary_only() {
     assert!(!project_servers_moved(Some(&asking), &unrelated));
     let changed = moved(&asking, |s| s.live_mut().set_project_servers(summary(b"b")));
     assert!(project_servers_moved(Some(&asking), &changed));
+    let answered = moved(&asking, |s| {
+        s.live_mut()
+            .set_project_servers(Arc::new(ProjectServersSummary {
+                answer: Some(crate::config::ServerAnswer::Approved),
+                ..(*summary(b"a")).clone()
+            }))
+    });
+    assert!(
+        project_servers_moved(Some(&asking), &answered),
+        "an answer closes the question"
+    );
 }
 
 #[test]

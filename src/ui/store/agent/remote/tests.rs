@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// A store over a fake Daemon connection, attached to `root`.
-struct Rig {
+pub(super) struct Rig {
     store: AgentStore,
     wire: FakeConnection,
     root: Uuid,
@@ -33,7 +33,7 @@ impl Rig {
         Self::over(snapshot(Session::default()))
     }
 
-    fn over(snapshot: Snapshot) -> Self {
+    pub(super) fn over(snapshot: Snapshot) -> Self {
         let wire = FakeConnection::default();
         let root = snapshot.session.id();
         let store = AgentStore::remote(Box::new(wire.clone()), open(), snapshot);
@@ -54,7 +54,7 @@ impl Rig {
         self.store.pin_root();
     }
 
-    fn update(&mut self, update: Update) {
+    pub(super) fn update(&mut self, update: Update) {
         self.receive(updated(self.root, update));
     }
 
@@ -62,7 +62,7 @@ impl Rig {
         self.update(Update::Committed { lines });
     }
 
-    fn session(&self) -> Session {
+    pub(super) fn session(&self) -> Session {
         self.store.root().expect("pinned").clone()
     }
 
@@ -85,7 +85,7 @@ fn open() -> OpenParams {
     }
 }
 
-fn snapshot(session: Session) -> Snapshot {
+pub(super) fn snapshot(session: Session) -> Snapshot {
     Snapshot {
         seq: 0,
         session,
@@ -224,39 +224,6 @@ fn the_snapshot_the_store_starts_from_is_its_root() {
     assert_eq!(rig.store.root().map(Session::id), Some(rig.root));
     assert_eq!(todo_texts(rig.store.root().unwrap()), ["first"]);
     assert_eq!(mode(&rig.store, "startup"), "plan");
-}
-
-#[test]
-fn a_late_store_starts_with_the_mcp_state_and_a_live_change_replaces_it() {
-    use crate::agent::mcp_permissions::ServerName;
-    use crate::agent::types::{McpServerState, McpState, McpStatus};
-    let state = |status| {
-        std::sync::Arc::new(McpState {
-            servers: vec![McpServerState {
-                name: ServerName::try_from("docs".to_owned()).unwrap(),
-                status,
-            }],
-            problems: Vec::new(),
-        })
-    };
-    let mut rig = Rig::over(Snapshot {
-        mcp: Some(state(McpStatus::Connecting)),
-        ..snapshot(Session::default())
-    });
-    let held = |rig: &Rig| {
-        rig.session()
-            .live()
-            .mcp()
-            .map(|state| state.servers[0].status.clone())
-    };
-    assert_eq!(held(&rig), Some(McpStatus::Connecting));
-
-    rig.update(Update::Live {
-        after_seq: 0,
-        change: LiveChange::Mcp(state(McpStatus::Connected)),
-    });
-
-    assert_eq!(held(&rig), Some(McpStatus::Connected));
 }
 
 #[test]

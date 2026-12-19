@@ -48,6 +48,8 @@ mod children;
 #[cfg(test)]
 pub(crate) mod fake;
 #[cfg(test)]
+mod mcp_tests;
+#[cfg(test)]
 mod tests;
 
 /// What the store needs of the Client: write a call, take what has arrived, and connect again
