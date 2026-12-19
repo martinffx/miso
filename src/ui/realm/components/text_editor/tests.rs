@@ -130,7 +130,12 @@ fn rows_wrap_the_text_at_the_width() {
     let mut editor = editor();
     assert_eq!(editor.rows(10), 1, "empty text is a row");
     editor.set_text(&"word ".repeat(10), 0);
-    assert_eq!(editor.rows(50), 1);
+    assert_eq!(editor.rows(51), 1, "the text and a cell for the cursor");
+    assert_eq!(
+        editor.rows(50),
+        2,
+        "the cursor after a full row needs its own"
+    );
     assert!(editor.rows(10) >= 5, "{}", editor.rows(10));
     assert!(editor.rows(10) > editor.rows(20));
     editor.set_text("one\ntwo\nthree", 0);

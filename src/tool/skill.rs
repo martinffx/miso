@@ -1,4 +1,5 @@
 use crate::config::ToolLimits;
+use crate::hash::sha256_hex;
 use crate::skills::{SkillCatalog, read_skill_source, split_frontmatter};
 use crate::tool::context::ToolOrigin;
 use crate::tool::{
@@ -7,7 +8,6 @@ use crate::tool::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 #[derive(Deserialize, Serialize)]
@@ -99,7 +99,7 @@ impl Tool for SkillTool {
             Ok::<_, ToolError>(ToolOutput {
                 text: body.into(),
                 data: Some(Box::new(json!({"name":arguments.name, "base_directory":base_directory, "arguments":arguments.arguments}))),
-                source_sha256: Some(format!("{:x}", Sha256::digest(body.as_bytes()))),
+                source_sha256: Some(sha256_hex(body)),
                 ..Default::default()
             })
         }).await.map_err(|error| ToolError::failure("io", error.to_string()))??;
@@ -187,10 +187,7 @@ mod tests {
                             output.data.as_ref().unwrap()["arguments"],
                             "$HOME @file $(touch nope)"
                         );
-                        assert_eq!(
-                            output.source_sha256,
-                            Some(format!("{:x}", Sha256::digest(b"Original body\n")))
-                        );
+                        assert_eq!(output.source_sha256, Some(sha256_hex(b"Original body\n")));
                     } else {
                         assert_eq!(result.code(), Some("skill_invocation_disabled"));
                     }

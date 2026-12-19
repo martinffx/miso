@@ -1,10 +1,10 @@
 use crate::config::ToolLimits;
+use crate::hash::sha256_hex;
 use crate::tool::context::{GateRequest, ToolContext};
 use crate::tool::protocol::{Tool, ToolDefinition, ToolEligibility, ToolError, ToolScope};
 use crate::tool::{ResolvedPath, ToolFailure, ToolOutput, WorkspaceResolver};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -160,7 +160,7 @@ pub(crate) fn read_file_with_metadata(
     if bytes.len() as u64 > limits.read_source_bytes.get() as u64 {
         return Err(ToolFailure::TooLarge);
     }
-    let source_sha256 = Some(format!("{:x}", Sha256::digest(&bytes)));
+    let source_sha256 = Some(sha256_hex(&bytes));
     let output = bounded_text(
         arguments,
         String::from_utf8(bytes).map_err(|_| ToolFailure::InvalidUtf8)?,
@@ -254,7 +254,6 @@ mod tests {
     use crate::tool::{ReadArguments, ToolFailure, WorkspaceResolver};
     use crate::tool::{Tool, ToolRegistry};
     use serde_json::json;
-    use sha2::Digest;
     use std::fs;
     use std::sync::Arc;
     use tempfile::tempdir;
@@ -356,10 +355,7 @@ mod tests {
             request.decision.send(Ok(())).unwrap();
             let output = task.await.unwrap().unwrap();
             assert_eq!(output.text, format!("1: {contents}"));
-            assert_eq!(
-                output.source_sha256,
-                Some(format!("{:x}", Sha256::digest(contents.as_bytes())))
-            );
+            assert_eq!(output.source_sha256, Some(sha256_hex(contents)));
         }
     }
 
@@ -409,10 +405,7 @@ mod tests {
         let changed = read_file_with_metadata(&arguments, &path, &ToolLimits::default()).unwrap();
         assert_eq!(first.text, changed.text);
         assert_ne!(first.source_sha256, changed.source_sha256);
-        assert_eq!(
-            changed.source_sha256,
-            Some(format!("{:x}", sha2::Sha256::digest(b"first\nchanged")))
-        );
+        assert_eq!(changed.source_sha256, Some(sha256_hex(b"first\nchanged")));
     }
 
     #[test]
@@ -434,10 +427,7 @@ mod tests {
             let output =
                 read_file_with_metadata(&arguments, &path, &ToolLimits::default()).unwrap();
             assert_eq!(output.text, expected);
-            assert_eq!(
-                output.source_sha256,
-                Some(format!("{:x}", Sha256::digest(bytes.as_bytes())))
-            );
+            assert_eq!(output.source_sha256, Some(sha256_hex(bytes)));
         }
     }
 
