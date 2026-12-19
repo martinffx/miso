@@ -274,7 +274,11 @@ impl SessionTurn {
                 _ => None,
             })
         };
-        let working = user_turns().any(|user| user.status() == UserTurnStatus::Materializing);
+        let settled_delegation = session
+            .delegation()
+            .is_some_and(|delegation| delegation.is_settled());
+        let working = !settled_delegation
+            && user_turns().any(|user| user.status() == UserTurnStatus::Materializing);
         let materializing = user_turns().any(|user| user.is_reading_files());
         let summary = if session.is_in_flight()
             || session.has_pending_user_turn()
@@ -721,5 +725,57 @@ mod tests {
         let own = SessionTurn::of(&session);
         assert_eq!(own.summary, TurnSummary::Streaming);
         assert!(own.materializing);
+    }
+
+    fn delegated_session(settled: bool) -> Session {
+        let mut session = Session::delegated(
+            Default::default(),
+            crate::agent::types::DelegationMetadata::new(
+                Uuid::new_v4(),
+                "spawn".into(),
+                "general".into(),
+                None,
+                crate::agent::types::DelegatedAssignment {
+                    provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
+                    text: "assignment".into(),
+                },
+                "general label".into(),
+            ),
+        );
+        if settled {
+            apply_decider(&mut session, |s| {
+                s.settle_delegation(crate::agent::types::RunOutcome::Cancelled {
+                    incomplete_response: String::new(),
+                })
+            })
+            .unwrap();
+        }
+        session
+    }
+
+    fn materializing_turn(mut session: Session) -> Session {
+        let id = apply_decider(&mut session, |s| {
+            s.create_pending_user_turn(crate::agent::types::UserMessage::new("see @notes.txt"))
+        })
+        .unwrap();
+        apply_decider(&mut session, |s| s.start_user_turn_materialization(id)).unwrap();
+        session
+    }
+
+    #[test]
+    fn a_settled_subagents_kept_loading_turn_is_not_streaming() {
+        let unsettled = materializing_turn(delegated_session(false));
+        assert_eq!(
+            SessionTurn::of(&unsettled).summary,
+            TurnSummary::Streaming,
+            "an open Assignment is still working"
+        );
+
+        let settled = materializing_turn(delegated_session(true));
+        assert_ne!(
+            SessionTurn::of(&settled).summary,
+            TurnSummary::Streaming,
+            "a settled Subagent holding a kept loading turn is not working"
+        );
     }
 }

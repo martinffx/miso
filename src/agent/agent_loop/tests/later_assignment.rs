@@ -5,12 +5,14 @@
 use super::harness::follower::Follower;
 use super::harness::{ChannelProvider, HoldTool, RootCommands, root_channel, seed};
 use super::*;
+use crate::agent::agent_loop::queue_message;
 use crate::agent::definitions::ChildSettings;
 use crate::agent::live_session::StartupSessionMode;
 use crate::agent::projection::PromptProjection;
+use crate::agent::protocol::{Message, Sender};
 use crate::agent::types::{
     AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome, UserMessage,
-    apply_certain_decider, apply_decider,
+    UserTurnStatus, apply_certain_decider, apply_decider,
 };
 use crate::project::Project;
 use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
@@ -563,5 +565,119 @@ async fn a_message_kept_by_an_early_stop_is_sent_with_the_next_assignment() {
     let sent = format!("{:?}", prompts[0].turns());
     for expected in ["and the tests?", "and the docs?"] {
         assert_eq!(sent.matches(expected).count(), 1, "{expected}: {sent}");
+    }
+}
+
+/// Runs the Subagent's next Assignment on a message that loads `@notes.txt` through a read the
+/// test holds, sends the stop while the read is still in flight, and returns the settled Session.
+async fn stopped_while_loading(store: &SessionStore, child: (Uuid, Uuid)) -> Session {
+    let live = messaged(store, child, "look at @notes.txt", false);
+    let read = Arc::new(HoldTool::new("read"));
+    let mut tools = ToolRegistry::default();
+    tools
+        .register_all(vec![read.clone() as Arc<dyn crate::tool::Tool>])
+        .unwrap();
+    let (commands, task) = run(live, Script::new(Vec::new()).0, tools);
+    tokio::time::timeout(Duration::from_secs(3), read.entered.notified())
+        .await
+        .unwrap();
+    commands.send(stop()).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), read.signalled.notified())
+        .await
+        .unwrap();
+    read.release.notify_one();
+    ends(task).await
+}
+
+#[tokio::test]
+async fn a_stop_during_a_load_keeps_the_message_materializing_for_the_next_assignment() {
+    let (_dir, store) = store();
+    let child = answered_once(&store, "first answer").await;
+    let ended = stopped_while_loading(&store, child).await;
+
+    assert_eq!(
+        ended.delegation().unwrap().outcome(),
+        Some(&RunOutcome::Cancelled {
+            incomplete_response: String::new()
+        })
+    );
+    let kept = ended
+        .turns()
+        .iter()
+        .find_map(|turn| turn.as_user())
+        .expect("the loading message is kept, not removed");
+    assert_eq!(kept.text(), "look at @notes.txt");
+    assert_eq!(kept.status(), UserTurnStatus::Materializing);
+    assert!(
+        ended.has_unanswered_user_turn(),
+        "the message is still unanswered"
+    );
+    assert!(
+        ended.pending_restorations().is_empty(),
+        "no restoration is queued for the Composer"
+    );
+}
+
+/// Reopens the Subagent, opens its next Assignment, and delivers the user's loading `message`
+/// there, as a restart by a message does: it joins the kept Materializing turn.
+fn restarted_with(store: &SessionStore, (parent, id): (Uuid, Uuid), message: &str) -> LiveSession {
+    let mut live = LiveSession::reopen_child(store.clone(), parent, id).unwrap();
+    let message = Message {
+        id: Uuid::new_v4(),
+        text: message.into(),
+        from: Sender::User { skill: None },
+    };
+    live.change(|draft| {
+        draft.apply_decider(|s| s.open_assignment()).unwrap();
+        queue_message(draft, &message, None).unwrap();
+    });
+    live
+}
+
+#[tokio::test]
+async fn the_next_assignment_loads_the_kept_message_and_answers_it() {
+    let (_dir, store) = store();
+    let child = answered_once(&store, "first answer").await;
+    stopped_while_loading(&store, child).await;
+
+    let live = restarted_with(&store, child, "also @notes.txt");
+    let read = Arc::new(HoldTool::new("read"));
+    let mut tools = ToolRegistry::default();
+    tools
+        .register_all(vec![read.clone() as Arc<dyn crate::tool::Tool>])
+        .unwrap();
+    let (provider, prompts) = Script::new(vec![says("second answer")]);
+    let (_commands, task) = run(live, provider, tools);
+    tokio::time::timeout(Duration::from_secs(3), read.entered.notified())
+        .await
+        .unwrap();
+    read.release.notify_one();
+    let ended = ends(task).await;
+
+    assert_eq!(
+        ended.delegation().unwrap().outcome(),
+        Some(&RunOutcome::Completed {
+            response: "second answer".into()
+        })
+    );
+    let kept = ended
+        .turns()
+        .iter()
+        .find_map(|turn| turn.as_user())
+        .expect("the kept turn");
+    assert_eq!(kept.text(), "look at @notes.txt\n\nalso @notes.txt");
+    assert_eq!(
+        kept.status(),
+        UserTurnStatus::Done,
+        "answered in this Assignment"
+    );
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1, "one call carries the kept message");
+    let sent = format!("{:?}", prompts[0].turns());
+    for expected in ["look at @notes.txt", "also @notes.txt", "held"] {
+        assert!(
+            sent.contains(expected),
+            "{expected} is in the prompt: {sent}"
+        );
     }
 }
