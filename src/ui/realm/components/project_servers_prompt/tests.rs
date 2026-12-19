@@ -1,11 +1,10 @@
 use super::*;
 use crate::agent::mcp_permissions::ServerName;
 use crate::agent::protocol::Action;
-use crate::agent::types::{LiveChange, McpServerState, McpState};
+use crate::agent::types::LiveChange;
 use crate::config::{ConfigState, FileHash, TrustKey};
 use crate::ui::realm::components::prompt::{system_clock, test_support};
 use crate::ui::store::test_support::{ActionReceiver, LiveFixture, running_tool_turn};
-use crate::ui::store::ui::project_servers_awaited;
 use std::collections::BTreeMap;
 use std::path::Path;
 use tuirealm::event::{Key, KeyModifiers};
@@ -205,6 +204,7 @@ fn it_lists_each_server_with_what_it_runs_reads_and_sets_and_says_it_runs_unsand
         "1. Start servers",
         "2. Don't start",
         "in the next Session",
+        "starts them now",
     ] {
         assert!(shows(&screen, text), "{text}: {screen:#?}");
     }
@@ -240,7 +240,7 @@ fn repo_text_is_cleaned_and_cannot_draw_a_line_of_its_own() {
 }
 
 #[test]
-fn approving_saves_the_hash_shown_and_with_no_turns_waits_for_the_published_config() {
+fn approving_saves_the_hash_shown_and_stays_until_the_answer_is_published() {
     let shown = docs();
     let mut rig = rig(shown.clone(), Setup::default());
 
@@ -251,19 +251,12 @@ fn approving_saves_the_hash_shown_and_with_no_turns_waits_for_the_published_conf
         matches!(sent.as_slice(), [one] if same(one, &setting(ServerAnswer::Approved, &shown))),
         "{sent:?}"
     );
-    let key = TrustKey::new(Path::new(ROOT)).unwrap();
-    let decision = ProjectServerDecision {
-        answer: ServerAnswer::Approved,
-        hash: shown.hash,
-    };
-    assert_eq!(
-        rig.ui.borrow().select(project_servers_awaited),
-        Some((key, decision))
-    );
+    assert!(rig.is_open(), "the step closes it once the answer shows");
+    assert!(shows(&rig.draw(), "Saving"));
 }
 
 #[test]
-fn declining_saves_and_closes_with_no_new_session() {
+fn declining_saves_the_hash_shown_and_stays_until_the_answer_is_published() {
     let shown = docs();
     let mut rig = rig(shown.clone(), Setup::default());
 
@@ -275,8 +268,7 @@ fn declining_saves_and_closes_with_no_new_session() {
         matches!(sent.as_slice(), [one] if same(one, &setting(ServerAnswer::Declined, &shown))),
         "{sent:?}"
     );
-    assert!(!rig.is_open());
-    assert_eq!(rig.ui.borrow().select(project_servers_awaited), None);
+    assert!(rig.is_open());
 }
 
 #[test]
@@ -290,35 +282,19 @@ fn escape_closes_without_saving() {
 }
 
 #[test]
-fn a_session_with_turns_keeps_going_and_says_the_servers_start_next_session() {
+fn a_session_with_turns_says_the_same_and_promises_no_later_session() {
     let mut rig = rig(docs(), Setup { turns: true });
+    let before = rig.draw();
+    assert!(shows(&before, "when the running turn ends"), "{before:#?}");
 
     rig.tap(Key::Enter);
 
     assert_eq!(rig.sent().len(), 1);
-    assert!(rig.is_open());
-    assert_eq!(rig.ui.borrow().select(project_servers_awaited), None);
     let screen = rig.draw();
     assert!(
-        shows(&screen, "Saved. The servers start from the next Session"),
+        !shows(&screen, "start from the next Session"),
         "{screen:#?}"
     );
-}
-
-#[test]
-fn an_answer_given_while_servers_connect_says_it_is_saved_and_a_new_session_follows() {
-    let mut rig = rig(docs(), Setup::default());
-    let connecting = McpState {
-        servers: vec![McpServerState::new("mine", McpStatus::Connecting)],
-        problems: Vec::new(),
-    };
-    rig.tap(Key::Enter);
-    assert!(!shows(&rig.draw(), "A new Session will follow"));
-
-    rig.publish(LiveChange::Mcp(Arc::new(connecting)));
-
-    let screen = rig.draw();
-    assert!(shows(&screen, "A new Session will follow"), "{screen:#?}");
 }
 
 #[test]
@@ -327,12 +303,16 @@ fn a_failed_save_shows_its_error_and_an_older_one_does_not() {
     let old = rig.save_error("old failure");
     rig.publish(old);
     rig.tap(Key::Enter);
+    assert_eq!(rig.sent().len(), 1);
     assert!(!shows(&rig.draw(), "old failure"));
 
     let new = rig.save_error("Disk full");
     rig.publish(new);
 
     assert!(shows(&rig.draw(), "Not saved: Disk full"));
+    assert!(rig.is_open());
+    rig.tap(Key::Enter);
+    assert_eq!(rig.sent().len(), 1, "the answer can be sent again");
 }
 
 #[test]
@@ -365,10 +345,10 @@ fn drawing_twice_gives_the_same_frame_and_a_reopened_prompt_starts_afresh() {
     let mut rig = rig(docs(), Setup { turns: true });
     assert_eq!(rig.draw(), rig.draw());
     rig.tap(Key::Enter);
-    assert!(shows(&rig.draw(), "Saved."));
+    assert!(shows(&rig.draw(), "Saving"));
 
     rig.ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
     rig.ui.borrow_mut().dispatch(UiAction::OpenProjectServers);
 
-    assert!(!shows(&rig.draw(), "Saved."));
+    assert!(!shows(&rig.draw(), "Saving"));
 }

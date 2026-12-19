@@ -26,9 +26,7 @@ use crate::ui::store::turn::{
     SessionTurn, SessionTurnMemo, TurnAction, TurnInputs, TurnState, TurnSummary, selected_turn,
     write_turn,
 };
-use crate::ui::store::ui::{
-    PickerRequest, UiAction, config_open, project_servers_awaited, trust_awaited,
-};
+use crate::ui::store::ui::{PickerRequest, UiAction, config_open, trust_awaited};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -98,9 +96,9 @@ fn checklist_collapses(previous: Option<&Session>, now: &Session) -> bool {
     }
 }
 
-/// Project Servers step: the root, or what its `.mcp.json` asks, changed. A new root asks about its
-/// own file, so the question of the root before it closes first. The previous Session's answer
-/// and a Session that asks nothing both leave it closed.
+/// Project Servers step: the root, or what its `.mcp.json` says, changed. The question closes, and
+/// opens again only for an unanswered file, so an answer given by anyone closes it and a new
+/// version asks afresh.
 fn project_servers_moved(previous: Option<&Session>, now: &Session) -> bool {
     moved(
         previous,
@@ -108,16 +106,6 @@ fn project_servers_moved(previous: Option<&Session>, now: &Session) -> bool {
         |s| s.live().project_servers().cloned(),
         |a, b| a == b,
     )
-}
-
-/// Whether the file is published as approved by the answer the prompt waits for. That prompt stays
-/// for `project_servers_answered`, which closes it once the config shows the answer too.
-fn approval_shown(session: &Session, ui: &Shared<UiStore>) -> bool {
-    let awaited = ui.borrow().select(project_servers_awaited);
-    let summary = session.live().project_servers();
-    awaited.zip(summary).is_some_and(|((_, awaited), summary)| {
-        summary.hash == awaited.hash && summary.answer == Some(awaited.answer)
-    })
 }
 
 /// Agents step: launch order and delivery.
@@ -242,9 +230,7 @@ fn apply(
     if checklist_collapses(previous, session) {
         collapse_checklist(ui);
     }
-    if project_servers_moved(previous, session)
-        && (new_session(previous, session) || !approval_shown(session, ui))
-    {
+    if project_servers_moved(previous, session) {
         ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
         // An answered file is published too, but only an unanswered one asks.
         if let Some(summary) = session.live().project_servers()
@@ -325,30 +311,6 @@ pub(super) fn trust_answered(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
     if shown {
         ui.borrow_mut().dispatch(UiAction::CloseTrust);
         // The fresh Session asks about its own file; the old root's question is moot.
-        ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
-        agent
-            .borrow_mut()
-            .submit("/clear".to_owned(), SubmissionSource::Picker);
-    }
-}
-
-/// The Project Servers Prompt step: once the published config shows the approval awaited, closes
-/// the prompt and starts the fresh Session, so the new root reads the decision. Only an approval
-/// is awaited. Gated on its own state and idempotent, as `trust_answered` is.
-pub(super) fn project_servers_answered(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
-    let Some((key, approval)) = ui.borrow().select(project_servers_awaited) else {
-        return;
-    };
-    let shown = agent
-        .borrow()
-        .select(|session| {
-            session
-                .live()
-                .config()
-                .is_some_and(|config| config.saved.project_servers.get(&key) == Some(&approval))
-        })
-        .unwrap_or(false);
-    if shown {
         ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
         agent
             .borrow_mut()
