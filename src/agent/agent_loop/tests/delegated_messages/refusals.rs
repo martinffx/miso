@@ -96,13 +96,7 @@ async fn a_missing_agent_definition_refuses_the_message() {
     let (id, answer) = rig.text(child, "again");
 
     let reason = rejected(&reply(answer).await).expect("refused");
-    assert!(
-        matches!(
-            reason,
-            Rejection::DefinitionMissing(_) | Rejection::DeliveryFailed(_)
-        ),
-        "{reason:?}"
-    );
+    assert_eq!(reason, Rejection::DefinitionMissing("temp".into()));
     assert_eq!(
         rig.recorded()[0].delivery(),
         &DelegatedMessageStatus::NotDelivered {

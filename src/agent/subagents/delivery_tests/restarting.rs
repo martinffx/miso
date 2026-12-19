@@ -401,3 +401,25 @@ async fn a_reload_that_lowers_the_limit_refuses_a_message_to_an_idle_subagent_ov
     assert_eq!(rig.calls_made(), 2, "no restart began");
     rig.finish().await;
 }
+
+#[tokio::test]
+async fn a_drain_requested_during_a_store_lookup_refuses_the_message_and_makes_no_call() {
+    let rig = rig(4, vec![says("never")]);
+    let id = stored_idle(
+        &rig.store,
+        rig.owner.delegating_session_id,
+        "general",
+        vec![],
+    );
+    rig.handle.set_context(context());
+
+    // Nothing is awaited between the two, so the drain reaches the coordinator while the store
+    // is still being read for the message.
+    let answer = rig.handle.begin_delivery(id, message("MSG-STOPPED"));
+    rig.owner.request_cancel_all().unwrap();
+    let delivery = crate::agent::subagents::delivery::answered(answer).await;
+
+    assert_eq!(delivery, Delivery::Refused(Rejection::ChildNotWaiting));
+    assert_eq!(rig.calls_made(), 0);
+    rig.finish().await;
+}

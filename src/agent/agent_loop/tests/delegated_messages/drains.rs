@@ -221,13 +221,14 @@ async fn a_message_in_flight_when_a_provider_switch_is_abandoned_is_answered() {
     let stopped = rig.ctrl_c();
 
     let answer = reply(message).await;
-    assert!(
-        is_accepted(&answer) || rejected(&answer).is_some(),
-        "{answer:?}"
-    );
     reply(stopped).await;
     reply(switching).await;
     assert!(rig.recorded()[0].is_settled());
+    assert_eq!(
+        is_accepted(&answer),
+        rig.recorded()[0].delivery() == &DelegatedMessageStatus::Delivered,
+        "{answer:?}"
+    );
     rig.finish().await;
 }
 
