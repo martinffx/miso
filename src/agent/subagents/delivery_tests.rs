@@ -104,7 +104,7 @@ struct Script {
 impl Provider for Script {
     async fn stream(
         &self,
-        _: Uuid,
+        _: &crate::provider::types::CallScope,
         prompt: &PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
@@ -206,6 +206,7 @@ where
         Project::from_cwd(dir.path()).unwrap(),
     );
     let config = CoordinatorConfig {
+        env: crate::project::ClientEnv::default(),
         models: crate::model_catalog::ModelCatalog::empty(),
         delegating_session_id: Uuid::new_v4(),
         store: store.clone(),
@@ -250,6 +251,11 @@ where
 }
 
 impl Rig {
+    /// Ends the Subagents' loops while the directory of their logs still exists.
+    async fn finish(self) {
+        self.owner.shutdown().await.unwrap();
+    }
+
     async fn spawn(&self) -> Uuid {
         self.handle
             .spawn(request(), context())
@@ -575,6 +581,7 @@ async fn a_message_over_the_limit_is_refused_naming_the_limit() {
     assert_eq!(reason, Rejection::SubagentLimit(1));
     assert!(reason.to_string().contains("1"), "{reason}");
     assert!(reason.to_string().contains("agents.max_concurrent"));
+    rig.finish().await;
 }
 
 #[tokio::test]
@@ -590,6 +597,7 @@ async fn a_slot_is_held_by_a_subagent_that_has_ended_but_is_not_confirmed() {
 
     assert!(refused.is_err(), "its result is not in main's log yet");
     assert!(accepted.is_ok(), "an idle Subagent holds no slot");
+    rig.finish().await;
 }
 
 #[tokio::test]
@@ -719,4 +727,5 @@ async fn turning_yolo_mode_on_or_off_while_a_subagent_is_idle_applies_to_its_nex
         .await;
     assert!(!workspace.path().join("off.txt").exists());
     drop(waiting);
+    rig.finish().await;
 }

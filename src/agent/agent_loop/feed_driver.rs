@@ -208,8 +208,8 @@ impl LoopFeed {
                 Call {
                     before: tool_call(
                         "spawn-item",
-                        "spawn_agent",
-                        r#"{"description":"inspection","prompt":"look around"}"#,
+                        "subagent",
+                        r#"{"action":"start","description":"inspection","prompt":"look around"}"#,
                     ),
                     gate: None,
                     after: vec![done()],
@@ -221,8 +221,8 @@ impl LoopFeed {
                 Call {
                     before: tool_call(
                         "spawn-item",
-                        "spawn_agent",
-                        r#"{"description":"inspection","prompt":"look around"}"#,
+                        "subagent",
+                        r#"{"action":"start","description":"inspection","prompt":"look around"}"#,
                     ),
                     gate: None,
                     after: vec![done()],

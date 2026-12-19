@@ -61,6 +61,7 @@ async fn rig() -> Rig {
         let (store, calls) = (store.clone(), calls.clone());
         Box::new(move |root| {
             let config = CoordinatorConfig {
+                env: crate::project::ClientEnv::default(),
                 models: crate::model_catalog::ModelCatalog::empty(),
                 delegating_session_id: root,
                 store: store.clone(),
@@ -133,6 +134,13 @@ impl Rig {
             .unwrap();
     }
 
+    /// Ends the Subagents' loops while the directory of their logs still exists.
+    async fn finish(self) {
+        if let LoopRole::Root(Some(children)) = self.role {
+            children.shutdown().await.unwrap();
+        }
+    }
+
     fn message(text: &str) -> Message {
         Message {
             id: uuid::Uuid::new_v4(),
@@ -200,6 +208,7 @@ async fn a_subagent_opens_no_assignment_before_its_result_is_flushed_to_mains_lo
             .any(|turn| matches!(&**turn, crate::agent::types::Turn::DelegatedResult(_))),
         "the first result was in main's log when the next Assignment opened"
     );
+    rig.finish().await;
 }
 
 #[tokio::test]
@@ -242,6 +251,7 @@ async fn a_drain_while_main_still_flushes_a_result_does_not_release_its_subagent
             .any(|turn| matches!(&**turn, crate::agent::types::Turn::DelegatedResult(_))),
         "the first result was in main's log when the next Assignment opened"
     );
+    rig.finish().await;
 }
 
 #[tokio::test]
@@ -268,6 +278,7 @@ async fn after_a_drain_a_message_to_an_idle_subagent_still_starts_it() {
         .await;
 
     assert_eq!(delivery, Delivery::Started);
+    rig.finish().await;
 }
 
 #[test]

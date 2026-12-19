@@ -62,8 +62,8 @@ async fn a_root_and_its_subagent_run_claude_in_the_sessions_environment() {
     // The root's first reply delegates. Root and child race for the rest, so all are alike.
     claude.reply(calls(&[(
         "toolu_1",
-        "spawn_agent",
-        json!({"description": "Child", "prompt": "Say ok"}),
+        "subagent",
+        json!({"action": "start", "description": "Child", "prompt": "Say ok"}),
     )]));
     for _ in 0..8 {
         claude.reply(says("ok"));

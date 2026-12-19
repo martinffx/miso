@@ -93,6 +93,7 @@ impl Rig {
                     let child_calls = child_calls.clone();
                     let (owner, mut events) = SubagentCoordinator::start_with(
                         CoordinatorConfig {
+                            env: crate::project::ClientEnv::default(),
                             models: crate::model_catalog::ModelCatalog::empty(),
                             delegating_session_id: id,
                             store: store.clone(),

@@ -7,7 +7,6 @@ use crate::agent::live_session::{FlushHandle, StartupSessionMode};
 use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
 use crate::auth::CredentialStatus;
 use crate::config::ProviderKind;
-use crate::project::Project;
 use crate::provider::types::{ProviderEvent, ProviderUsage, StopReason, TokenCounts};
 use crate::session_store::SessionStore;
 use crate::tool::{
@@ -783,7 +782,7 @@ impl CountingProvider {
 impl Provider for CountingProvider {
     async fn stream(
         &self,
-        _: uuid::Uuid,
+        _: &crate::provider::types::CallScope,
         _: &crate::agent::projection::PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {

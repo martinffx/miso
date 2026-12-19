@@ -426,6 +426,7 @@ async fn auto_approval_turned_on_or_off_while_a_subagent_is_idle_applies_to_its_
     let ((calls_tx, mut calls), (rev_tx, mut rev_calls)) =
         (mpsc::unbounded_channel(), mpsc::unbounded_channel());
     let cfg = CoordinatorConfig {
+        env: crate::project::ClientEnv::default(),
         delegating_session_id: uuid::Uuid::new_v4(),
         store,
         catalog: Arc::new(AgentCatalog::default()),

@@ -313,6 +313,7 @@ async fn a_message_to_a_stored_idle_subagent_whose_log_is_held_is_refused_and_fr
     };
     assert!(!reason.is_empty());
     assert!(spawned.is_ok(), "the refused restart gave its slot back");
+    rig.finish().await;
 }
 
 #[tokio::test]

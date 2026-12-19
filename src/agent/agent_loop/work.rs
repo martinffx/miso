@@ -675,11 +675,15 @@ impl Work {
             StopPoint::Cancel(CallStage::Starting {
                 continuation_start: false,
             }) => {
-                // Nothing was sent: the messages go back to the Composer, not to the next call.
-                restore_unsent_user_turns(live, &mut self.materialization)?;
-                self.drain_for(live, cause).await?;
                 // A child's early message started its first Assistant Turn before the stream
-                // opened; with no open turn this does nothing.
+                // opened: that turn took the messages up, so they stay queued behind its stop.
+                if live.session().has_active_assistant_turn() {
+                    restore_cancelled_materialization(live, &mut self.materialization)?;
+                } else {
+                    // Nothing was sent: the messages go back to the Composer, not to the next call.
+                    restore_unsent_user_turns(live, &mut self.materialization)?;
+                }
+                self.drain_for(live, cause).await?;
                 live.change(|draft| assistant_turns::interrupt(draft, cause));
                 self.close();
             }

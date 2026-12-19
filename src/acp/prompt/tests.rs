@@ -174,6 +174,7 @@ fn a_recorded_user_turn_does_not_hold_it() {
 /// A Delegated Result of `outcome` in `delivery`, after what the Session holds.
 pub(super) fn push_result(scene: &mut Scene, outcome: RunOutcome, delivery: ResultDeliveryState) {
     let result = ResultAttribution {
+        assignment_number: 0,
         child_session_id: Uuid::new_v4(),
         definition: "general".into(),
         color: None,
