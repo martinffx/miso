@@ -2,7 +2,7 @@
 
 use super::ChildCommand;
 use crate::agent::live_session::SharedReplies;
-use crate::agent::protocol::{Command, Message, ReplySender};
+use crate::agent::protocol::{Action, Command, Message, ReplySender};
 use crate::agent::types::RunOutcome;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,6 +92,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn is_cancel(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Request {
+            action: Action::Cancel { .. },
+            ..
+        }
+    )
+}
+
 /// Answers a command addressed to Subagent `id`: replays a settled reply, hands the command to a
 /// serving child, or refuses it. A request settled while this function is looking (before the
 /// servicing flag is cleared, or before the queue send fails) is re-read from the shared index and
@@ -128,8 +138,12 @@ pub(super) fn deliver_child_command(
     match state {
         // A child that has stopped serving never reads the queue again. `finish_request` writes a
         // settled reply before `servicing` is cleared, so re-read once before refusing: a request
-        // settled in that window is replayed, not refused.
-        SubagentState::Running(child) if !child.servicing.load(Ordering::SeqCst) => {
+        // settled in that window is replayed, not refused. A Cancel is queued regardless, as
+        // `stop_child` does: a restart waiting for its provider reads it as a stop, and a loop that
+        // has ended has closed its queue, so the send fails and it is refused below.
+        SubagentState::Running(child)
+            if !child.servicing.load(Ordering::SeqCst) && !is_cancel(&command) =>
+        {
             replay_or_refuse(&child.replies)
         }
         SubagentState::Running(child) => match child.commands.send(command) {

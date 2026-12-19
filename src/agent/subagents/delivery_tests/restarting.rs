@@ -75,6 +75,32 @@ async fn a_stop_while_a_restart_waits_for_its_provider_refuses_the_message_and_o
 }
 
 #[tokio::test]
+async fn a_client_stop_while_a_restart_waits_for_its_provider_refuses_the_message_and_opens_nothing()
+ {
+    let (mut rig, mut entered, _hold) = rig_holding_the_restart(vec![says("a"), says("b")]);
+    let id = idle(&mut rig).await;
+    let first = restarting(&rig, id, message("MSG-FIRST"), &mut entered).await;
+
+    let (reply, _receiver) = ReplySender::channel();
+    let stop = Action::Cancel {
+        turn_id: Uuid::nil(),
+    };
+    let command = rig
+        .owner
+        .command(id, Uuid::new_v4(), reply, stop)
+        .await
+        .unwrap();
+
+    assert_eq!(command, ChildCommand::Delivered);
+    let first = tokio::time::timeout(WAIT, first).await.unwrap().unwrap();
+    assert!(
+        matches!(first, Delivery::Refused(Rejection::DeliveryFailed(_))),
+        "{first:?}"
+    );
+    starts_assignment_one(&mut rig, id).await;
+}
+
+#[tokio::test]
 async fn a_drain_while_a_restart_waits_for_its_provider_refuses_the_message_and_opens_nothing() {
     let (mut rig, mut entered, _hold) = rig_holding_the_restart(vec![says("a"), says("b")]);
     let id = idle(&mut rig).await;
