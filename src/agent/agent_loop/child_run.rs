@@ -20,7 +20,7 @@ use crate::model_catalog::ModelCatalog;
 use crate::project::ClientEnv;
 use crate::prompt::PromptModeRegistry;
 use crate::provider::trait_def::Provider;
-use crate::tool::SharedAdmission;
+use crate::tool::{SharedAdmission, ToolRegistry};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -239,12 +239,13 @@ impl ChildRun {
     pub(super) fn run_start(
         &mut self,
         env: &LoopEnv,
+        registry: &ToolRegistry,
         live: &mut LiveSession,
         work: &mut Work,
     ) -> Result<(), AgentError> {
         std::mem::take(&mut self.start)
             .iter()
-            .try_for_each(|command| self.take_message(env, live, work, command))
+            .try_for_each(|command| self.take_message(env, registry, live, work, command))
     }
 
     /// Takes a delivered message into the Assignment. Before the model's first event the
@@ -253,6 +254,7 @@ impl ChildRun {
     pub(super) fn take_message(
         &self,
         env: &LoopEnv,
+        registry: &ToolRegistry,
         live: &mut LiveSession,
         work: &mut Work,
         message: &Message,
@@ -263,12 +265,12 @@ impl ChildRun {
         if matches!(message.from, Sender::UserShellCall) {
             // A known id (a retry, or taken before a restart) runs nothing.
             if live.begin_request(message.id, ReplySender::channel().0) {
-                work.submit_shell(&env.registry, live, &message.text);
+                work.submit_shell(registry, live, &message.text);
             }
             return Ok(());
         }
         match accept_message(live, message, env.catalog.as_deref())? {
-            Some(turn_id) => work.prepare_user_turn(env, live, turn_id, true),
+            Some(turn_id) => work.prepare_user_turn(env, registry, live, turn_id, true),
             None => {
                 work.resync(live.session());
                 Ok(())

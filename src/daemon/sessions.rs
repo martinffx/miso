@@ -203,6 +203,7 @@ impl SessionRegistry {
                 context: context.clone(),
                 tool_limits,
                 shell_rules,
+                config_mcp_rules: self.0.host.config_mcp_rules().clone(),
                 read_roots,
                 sandbox,
                 max_children,

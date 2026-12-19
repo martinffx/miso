@@ -37,6 +37,7 @@ pub(super) async fn dispatch_command<P: Provider>(
         auto_approval,
         auto_approval_toggle,
         reviews,
+        mcp,
         ..
     } = state;
     let cmd = match cmd {
@@ -46,7 +47,7 @@ pub(super) async fn dispatch_command<P: Provider>(
                 Some(Routed::Shutdown) => return Ok(Next::Shutdown),
                 Some(Routed::Message(message)) => {
                     if let LoopRole::Child(run) = role {
-                        run.take_message(env, live, work, &message)?;
+                        run.take_message(env, mcp.registry(), live, work, &message)?;
                     }
                     return Ok(Next::Continue);
                 }
@@ -94,7 +95,16 @@ pub(super) async fn dispatch_command<P: Provider>(
             } else {
                 TurnActivity::Running
             };
-            match handle_submission(env, choice, live, work, submission_id, &text, activity).await?
+            match handle_submission(
+                env,
+                mcp.registry(),
+                choice,
+                live,
+                work,
+                (submission_id, &text),
+                activity,
+            )
+            .await?
             {
                 SubmissionStep::Handled => {}
                 SubmissionStep::NewSession => {
@@ -117,7 +127,7 @@ pub(super) async fn dispatch_command<P: Provider>(
                 }
             }
         }
-        Action::SubmitShell { command, .. } => work.submit_shell(&env.registry, live, &command),
+        Action::SubmitShell { command, .. } => work.submit_shell(mcp.registry(), live, &command),
         Action::ToolResponse {
             tool_item_id,
             response,
