@@ -1,6 +1,6 @@
 # Agent
 
-Decisions: ADR-0011 (Session as shared state, changed only by Session Events), ADR-0012 (`Same`), ADR-0008 (layers). Vocabulary (Session, Turn, Item, Steering, Subagent): `src/agent/CONTEXT.md`. Do not restate it here.
+Decisions: ADR-0011 (Session as shared state, changed only by Session Events), ADR-0012 (`Same`), ADR-0008 (layers), ADR-0020 (lasting Subagents: one loop per Assignment). Vocabulary (Session, Turn, Item, Steering, Subagent): `src/agent/CONTEXT.md`. Do not restate it here.
 
 ## Shape
 

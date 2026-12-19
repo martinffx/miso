@@ -456,8 +456,8 @@ While children run, the Agent List shows under the Mode Line, after a blank row:
 `main` first, then one row per running child. `●` marks the agent you are viewing
 and `○` the others. Each row has the agent name, its latest activity, then its
 elapsed time and output tokens on the right. On a narrow terminal the activity is cut first.
-The list shows `main` plus at most five more rows; rows past that scroll to keep the viewed
-agent shown, with a "+N more" row counting the rest.
+The list has at most six rows, `main` included; past that it scrolls to keep the viewed agent
+shown, and the last row is "+N more", counting the rest.
 A prompt on a short terminal takes the rows first. Press
 Down in an empty Composer (with no history left to recall) to give the list the
 keys: a `❯` cursor marks the agent you are viewing and the Mode Line reads
@@ -506,7 +506,7 @@ also stops children.
 
 Child transcripts stay inspectable after completion or restart. Recovery marks
 unfinished children interrupted and never restarts one by itself; a message from
-the assistant does.
+you or the assistant does.
 
 ## File references
 

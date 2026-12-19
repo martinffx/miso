@@ -41,7 +41,8 @@ Reply with a single JSON object only (no markdown code fences, no surrounding pr
 
 Include a concise \"reason\" whenever you \"deny\" or \"escalate\".";
 
-/// Bounded context extracted from a `Session` for one waiting tool call under automated review.
+/// Context extracted from a `Session` for one waiting tool call under automated review. Each
+/// text is bounded, not the total.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReviewRequest {
     pub(crate) command: String,
