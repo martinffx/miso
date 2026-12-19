@@ -254,6 +254,66 @@ fn a_file_changed_between_prompt_and_answer_is_not_started_and_asks_again() {
     );
 }
 
+/// Publishes the root's `.mcp.json` again, as the Daemon does once an answer is saved.
+fn publish_summary(harness: &mut UiHarness, file: &[u8], answer: Option<ServerAnswer>) {
+    let published = ProjectServersSummary {
+        answer,
+        ..summary(file)
+    };
+    harness
+        .model
+        .update_published(|root| root.live_mut().set_project_servers(Arc::new(published)));
+}
+
+#[test]
+fn an_approval_still_starts_a_fresh_session_when_the_file_is_published_as_approved() {
+    let mut harness = asked(b"{}");
+    harness.key(tuirealm::event::Key::Enter);
+    harness.commands();
+
+    publish_summary(&mut harness, b"{}", Some(ServerAnswer::Approved));
+    harness.frame();
+    assert!(harness.commands().is_empty(), "/clear waits for the save");
+    publish_saved(&mut harness, None, Some(approval(b"{}")));
+    harness.frame();
+
+    let sent = harness.commands();
+    assert!(
+        matches!(sent.as_slice(), [Action::SubmitComposer { text, .. }] if text == "/clear"),
+        "{sent:?}"
+    );
+    assert_eq!(prompt(&harness), None);
+}
+
+#[test]
+fn an_approval_of_a_file_that_changed_meanwhile_asks_once_about_the_new_version() {
+    let mut harness = asked(b"old");
+    harness.key(tuirealm::event::Key::Enter);
+    harness.commands();
+
+    publish_summary(&mut harness, b"new", None);
+    publish_saved(&mut harness, None, Some(approval(b"old")));
+    harness.frame();
+
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+    assert!(harness.commands().is_empty(), "nothing was started");
+    let opens = crate::ui::store::ui::project_servers_opens;
+    assert_eq!(harness.model.ui.borrow().select(opens), 2);
+}
+
+#[test]
+fn an_answer_another_client_gave_closes_the_question() {
+    for answer in [ServerAnswer::Approved, ServerAnswer::Declined] {
+        let mut harness = asked(b"{}");
+
+        publish_summary(&mut harness, b"{}", Some(answer));
+        harness.frame();
+
+        assert_eq!(prompt(&harness), None, "{answer:?}");
+        assert!(harness.commands().is_empty());
+    }
+}
+
 #[test]
 fn it_comes_after_the_trust_prompt_and_a_trust_answer_that_starts_a_session_asks_once() {
     let seatbelt = SandboxStatus::On(SandboxBackend::Seatbelt);

@@ -19,7 +19,7 @@ use std::time::Duration;
 /// to `life.log`, and `end PID` when it leaves by itself. While `hold` exists a start waits before
 /// it reads, with `broken` it exits at once, `tools` names its tool list, and with `slow_end` it
 /// takes a while to leave.
-const CONTROLLED: &str = r#"
+pub(super) const CONTROLLED: &str = r#"
 echo $$ > "$CTL/$$.pid"
 echo "start $$" >> "$CTL/life.log"
 if [ -e "$CTL/broken" ]; then exit 1; fi
@@ -31,7 +31,7 @@ echo "end $$" >> "$CTL/life.log"
 "#;
 
 /// One server `fake`, controlled through the fixture's directory, with its tools allowed.
-const ONE: McpSetup = McpSetup {
+pub(super) const ONE: McpSetup = McpSetup {
     toml: r#"
 [mcp.servers.fake]
 command = "/bin/sh"
@@ -42,7 +42,7 @@ env = { CTL = "{dir}", FAKE_NAME = "fake", PATH = "/usr/bin:/bin" }
 };
 
 /// Like `ONE`, and a tool call waits until the file `answer` exists.
-const ONE_HELD: McpSetup = McpSetup {
+pub(super) const ONE_HELD: McpSetup = McpSetup {
     toml: r#"
 [mcp.servers.fake]
 command = "/bin/sh"
@@ -53,30 +53,30 @@ env = { CTL = "{dir}", FAKE_HOLD = "{dir}/answer", FAKE_NAME = "fake", PATH = "/
 };
 
 /// A fixture with its root open, and the files that control the server `fake`.
-struct Rig {
-    f: Fixture,
-    root: Attached,
-    ctl: Control,
+pub(super) struct Rig {
+    pub(super) f: Fixture,
+    pub(super) root: Attached,
+    pub(super) ctl: Control,
 }
 
 /// The directory of one controlled server. Dropping it kills what a failed test left behind.
-struct Control(Pids);
+pub(super) struct Control(pub(super) Pids);
 
 impl Control {
-    fn path(&self, file: &str) -> PathBuf {
+    pub(super) fn path(&self, file: &str) -> PathBuf {
         self.0.0.join(file)
     }
 
-    fn set(&self, file: &str, text: &str) {
+    pub(super) fn set(&self, file: &str, text: &str) {
         std::fs::write(self.path(file), text).unwrap();
     }
 
-    fn clear(&self, file: &str) {
+    pub(super) fn clear(&self, file: &str) {
         std::fs::remove_file(self.path(file)).unwrap();
     }
 
     /// The lines of `life.log`: what happened to which pid, in order.
-    fn life(&self) -> Vec<(String, i32)> {
+    pub(super) fn life(&self) -> Vec<(String, i32)> {
         std::fs::read_to_string(self.path("life.log"))
             .unwrap_or_default()
             .lines()
@@ -87,26 +87,26 @@ impl Control {
             .collect()
     }
 
-    fn started(&self) -> Vec<i32> {
+    pub(super) fn started(&self) -> Vec<i32> {
         self.life()
             .into_iter()
             .filter_map(|(what, pid)| (what == "start").then_some(pid))
             .collect()
     }
 
-    async fn until_started(&self, count: usize) -> Vec<i32> {
+    pub(super) async fn until_started(&self, count: usize) -> Vec<i32> {
         eventually("the server has started", || self.started().len() >= count).await;
         let started = self.started();
         assert_eq!(started.len(), count, "{:?}", self.life());
         started
     }
 
-    async fn until_written(&self, file: &str) {
+    pub(super) async fn until_written(&self, file: &str) {
         eventually(file, || self.path(file).exists()).await;
     }
 }
 
-async fn rig(script: Script, setup: McpSetup) -> Rig {
+pub(super) async fn rig(script: Script, setup: McpSetup) -> Rig {
     let (f, pids) = fixture(script, setup).await;
     std::fs::write(f.tmp.path().join("controlled.sh"), CONTROLLED).unwrap();
     let root = open(&f).await;
@@ -119,13 +119,13 @@ async fn rig(script: Script, setup: McpSetup) -> Rig {
 }
 
 impl Rig {
-    async fn reconnect(&self, name: &str) {
+    pub(super) async fn reconnect(&self, name: &str) {
         let reply = request(&self.root, self.root.session_id(), reconnect(name)).await;
         assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
     }
 
     /// Waits until no change is pending and no server connects.
-    async fn until_steady(&self) -> Session {
+    pub(super) async fn until_steady(&self) -> Session {
         until_session(&self.root, |session| {
             let state = session.live().mcp().unwrap();
             state
@@ -136,7 +136,7 @@ impl Rig {
         .await
     }
 
-    async fn until_status(&self, name: &str, wanted: McpStatus) -> Session {
+    pub(super) async fn until_status(&self, name: &str, wanted: McpStatus) -> Session {
         until_session(&self.root, |session| {
             let server = server(session, name);
             !server.pending && server.status == wanted
@@ -145,12 +145,12 @@ impl Rig {
     }
 
     /// Submits `text` and waits until `turns` Assistant Turns have ended.
-    async fn run_turn(&self, text: &str, turns: usize) -> Session {
+    pub(super) async fn run_turn(&self, text: &str, turns: usize) -> Session {
         submit(&self.root, text).await;
         until_session(&self.root, |session| ended_turns(session) == turns).await
     }
 
-    async fn end(self) {
+    pub(super) async fn end(self) {
         drop(self.root);
         self.f.settle().await;
         for pid in self.ctl.started() {
@@ -159,14 +159,14 @@ impl Rig {
     }
 }
 
-fn reconnect(name: &str) -> Action {
+pub(super) fn reconnect(name: &str) -> Action {
     Action::McpServer {
         name: ServerName::try_from(name.to_owned()).unwrap(),
         change: McpServerChange::Reconnect,
     }
 }
 
-fn server<'a>(session: &'a Session, name: &str) -> &'a McpServerState {
+pub(super) fn server<'a>(session: &'a Session, name: &str) -> &'a McpServerState {
     session
         .live()
         .mcp()
@@ -187,7 +187,7 @@ fn ended_turns(session: &Session) -> usize {
 }
 
 /// The tool names of every request the model got, in order.
-async fn offered_each(f: &Fixture) -> Vec<Vec<String>> {
+pub(super) async fn offered_each(f: &Fixture) -> Vec<Vec<String>> {
     f.model
         .received_requests()
         .await

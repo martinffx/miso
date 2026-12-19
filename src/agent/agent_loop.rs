@@ -51,7 +51,7 @@ pub(crate) use child_run::{accept_message, child_task_with_handoff, queue_messag
 use command::dispatch_command;
 use config_saves::SaveQueue;
 use fresh_session::begin_fresh_session;
-pub(crate) use mcp_servers::McpServers;
+pub(crate) use mcp_servers::{McpServers, RootServers};
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
 pub(crate) use review_outcomes::{AutoApproval, ChildAutoApproval, initial_auto_approval};
@@ -115,8 +115,9 @@ pub struct LoopWiring<P> {
     pub(crate) close: Option<RootClose>,
     /// The Session's Client Environment, which every Provider Call carries.
     pub(crate) env: ClientEnv,
-    /// The MCP servers a root connects before it serves commands; none for every other loop.
-    pub(crate) mcp: McpConfig,
+    /// The MCP servers a root connects before it serves commands, and what it needs to follow a
+    /// published config with them; none for every other loop.
+    pub(crate) mcp: RootServers,
 }
 
 impl<P> Default for LoopWiring<P> {
@@ -134,7 +135,7 @@ impl<P> Default for LoopWiring<P> {
             auto_approval_toggle: None,
             close: None,
             env: ClientEnv::default(),
-            mcp: McpConfig::default(),
+            mcp: McpConfig::default().into(),
         }
     }
 }
@@ -363,7 +364,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
                 auto_approval_toggle,
                 close,
                 env: client_env,
-                mcp: mcp_config,
+                mcp: root_servers,
             },
     } = config;
     // Built once from the session's own kind: a delegated child never receives
@@ -390,6 +391,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         |admission| Scheduler::with_shared_admission_and_limits(admission, &tool_limits),
     );
     let workspace_root = live.store().origin().workspace_root().to_path_buf();
+    // The config the root was started with: one saved while the servers connect is followed after.
     let disabled = live
         .session()
         .live()
@@ -403,8 +405,8 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
             .reader()
             .cloned()
             .unwrap_or_else(ShellPermissions::prompt_always),
-        mcp_config,
-        &disabled,
+        root_servers,
+        disabled,
         &workspace_root,
         &client_env,
         |state| mcp_servers::publish(&mut live, state),
@@ -694,7 +696,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             }
             saved = state.saves.next(), if state.saves.listening() => {
                 if let Some(config) = saved {
-                    config_saves::publish(live, config.clone());
+                    config_saves::publish(live, &mut state.mcp, config.clone()).await;
                     review_outcomes::on_config_saved(
                         live,
                         &config,

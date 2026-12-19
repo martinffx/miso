@@ -743,8 +743,8 @@ env = {{ FAKE_NAME = "a_", FAKE_TOOLS = "b", FAKE_DELAY = "{other_delay}", PATH 
     let servers = McpServers::start(
         Arc::default(),
         ShellPermissions::prompt_always(),
-        config,
-        &Default::default(),
+        config.into(),
+        Default::default(),
         dir.path(),
         &client_env(),
         |state| published.push(state),
@@ -822,12 +822,11 @@ env = { FAKE_NAME = "fake", FAKE_DELAY = "30", FAKE_STUBBORN = "1", FAKE_PIDS = 
 "#,
     );
     let env = client_env();
-    let disabled = Default::default();
     let connecting = McpServers::start(
         Arc::default(),
         ShellPermissions::prompt_always(),
-        config,
-        &disabled,
+        config.into(),
+        Default::default(),
         dir.path(),
         &env,
         |_| {},
@@ -859,8 +858,8 @@ env = { FAKE_NAME = "fake", FAKE_STUBBORN = "1", FAKE_PIDS = "{dir}", PATH = "/u
     let servers = McpServers::start(
         Arc::default(),
         ShellPermissions::prompt_always(),
-        config,
-        &Default::default(),
+        config.into(),
+        Default::default(),
         dir.path(),
         &client_env(),
         |_| {},
@@ -910,7 +909,7 @@ env = {{ FAKE_NAME = "fake", FAKE_DELAY = "{delay}", FAKE_STUBBORN = "1", FAKE_P
     let provider = crate::provider::openai::OpenAiProvider::for_api_key("sk-test".into()).unwrap();
     let (_commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut wiring = LoopWiring::default();
-    wiring.mcp = config;
+    wiring.mcp = config.into();
     wiring.env = client_env();
     let run = tokio::spawn(run_agent_loop(LoopConfig {
         wiring,

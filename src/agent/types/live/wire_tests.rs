@@ -28,6 +28,14 @@ fn live_changes_round_trip() {
             }],
         })));
     }
+    assert_round_trips(LiveChange::ProjectServers(None));
+    assert_round_trips(LiveChange::ProjectServers(Some(Arc::new(
+        ProjectServersSummary {
+            hash: crate::config::FileHash::of(b"{}"),
+            answer: Some(crate::config::ServerAnswer::Declined),
+            servers: Vec::new(),
+        },
+    ))));
     assert_round_trips(LiveChange::PreparationFailed {
         submission_id: Uuid::new_v4(),
         failures: vec![PreparationFailure {
