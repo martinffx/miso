@@ -1,9 +1,9 @@
-//! Delivering a message to a Subagent. `deliver` answers at once: the message steered a running
-//! loop, started a new Assignment, is held for one, or is refused. A held message settles later
-//! through a `ChildEvent::MessageSettled`, so a caller that is main's own loop never waits on a
-//! confirmation it sends itself. A caller that is a tool call in its own task uses
-//! `deliver_waiting`: each held message owns who waits for it, and the coordinator answers that
-//! call directly, or drops the message if the call is gone.
+//! Delivering a message to a Subagent. `begin_delivery` answers at once: the message was sent to a
+//! running loop (one the loop ends without reading is held), started a new Assignment, is held for
+//! one, or is refused. A held message settles later through a `ChildEvent::MessageSettled`, so a
+//! caller that is main's own loop never waits on a confirmation it sends itself. A caller that is
+//! a tool call in its own task uses `deliver_waiting`: each held message owns who waits for it,
+//! and the coordinator answers that call directly, or drops the message if the call is gone.
 
 use super::state::{ActiveChild, ChildHandoff, HandedBack, Settled, SubagentState};
 use super::{
@@ -24,10 +24,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-/// What `deliver` answers at once.
+/// What `begin_delivery` answers at once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Delivery {
-    /// A running loop took the message into its current Assignment.
+    /// The message was sent to a running loop; one the loop ends without reading is held.
     Steered,
     /// An idle Subagent opened its next Assignment on the message.
     Started,
@@ -39,7 +39,7 @@ pub(crate) enum Delivery {
 /// How a message was taken, once it is no longer held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Received {
-    /// A running loop took it into its current Assignment.
+    /// It was sent to a running loop; one the loop ends without reading is held.
     Steered,
     /// An idle Subagent opened its next Assignment on it.
     Started,
@@ -71,7 +71,7 @@ pub(crate) type Settlement = Result<(), Rejection>;
 
 /// Where the answer to a message goes.
 pub(super) enum Answer {
-    /// `deliver` hears at once, `Held` included: a `MessageSettled` event follows.
+    /// `begin_delivery` hears at once, `Held` included: a `MessageSettled` event follows.
     AtOnce(oneshot::Sender<Delivery>),
     /// `deliver_waiting` hears once the message is taken or refused.
     OnceSettled(oneshot::Sender<Result<Received, Rejection>>),
@@ -149,7 +149,7 @@ impl SubagentHandle {
         }
     }
 
-    /// Like `deliver`, but a held message is waited for, so the answer is never `Held`. Dropping
+    /// Like `begin_delivery`, but a held message is waited for, so the answer is never `Held`. Dropping
     /// this future drops the message too, unless the Subagent has taken it.
     pub async fn deliver_waiting(&self, id: Uuid, message: Message) -> Result<Received, Rejection> {
         let (tx, rx) = oneshot::channel();

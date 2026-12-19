@@ -17,7 +17,7 @@ One piece of a Subagent's work, opened by a start, or by a message or User Shell
 _Avoid_: Task, run, job.
 
 **Message Delivery**:
-How a message reaches a Subagent, answered at once as steered (a running Subagent's open Assignment took it), started (an idle Subagent opened its next Assignment on it), held or refused with a reason. Main's message is plain text: nothing in it is read as a command or a File Reference. The user's message is read in the Subagent as the user's own: its File References and Skill load there, in a User Turn of their own that main's text never joins. A Subagent takes each message once, by its Request Id, so a repeat does nothing. The user's `!cmd` is delivered the same way and runs in the Subagent instead of being read as input.
+How a message reaches a Subagent, answered at once as steered (sent to a running loop; one the loop ends without reading is held), started (an idle Subagent opened its next Assignment on it), held or refused with a reason. Main's message is plain text: nothing in it is read as a command or a File Reference. The user's message is read in the Subagent as the user's own: its File References and Skill load there, in a User Turn of their own that main's text never joins. A Subagent takes each message once, by its Request Id, so a repeat does nothing. The user's `!cmd` is delivered the same way and runs in the Subagent instead of being read as input.
 _Avoid_: send, post, forward.
 
 **Held Message**:

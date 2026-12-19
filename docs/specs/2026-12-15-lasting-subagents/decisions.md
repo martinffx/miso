@@ -290,7 +290,7 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 - **Why:** US-2 asks only for a `subagent` call marked as the user's. Main's model gets both the label and the definition in the note. Adding the label is a wording choice for the human. Reconsider if two Subagents of one definition are common.
 - **Source:** Finish follow-up pass (PR 3)
 
-## `root_subagents.rs`: `Sending::is_empty` exists only for a `debug_assert` in `refresh`
+## `delegated_messages.rs`: `Sending::is_empty` exists only for a `debug_assert` in `refresh`
 
 - **Answer:** Left.
 - **Why:** The assert is the clear error at the one place the drain's guarantee matters: where `/clear` drops the old receiver. It costs nothing in release builds.
@@ -311,3 +311,21 @@ Decisions spec-loop took in the human's place. Review each in the PR.
   emptying `follow_viewed()` fails a different set). Deleting them on that evidence would weaken the suite. They still
   pin that opening a view and a row key land at the bottom.
 - **Source:** Finish follow-up pass (PR 3)
+
+## `delegation.rs`: an Assignment is its start plus an optional outcome (miso-h2be)
+
+- **Answer:** Done. The delegation holds the Assignment's start and `outcome: Option<RunOutcome>`; the `AssignmentState` enum, `StoredDelegation` and the two `From` impls are gone. The stored shape is unchanged.
+- **Why:** A trial removed 109 lines net with every test passing and no change to the log. The rule the enum carried still holds because only settling sets the outcome and only opening the next Assignment clears it (ADR-0020).
+- **Source:** Review fix pass (PR 3)
+
+## `delegated_messages.rs`: `record_stop` writes a stop note the Subagent may refuse
+
+- **Answer:** Left. The note is written once the coordinator has queued the Cancel, so it can say a stop was delivered when the Subagent then refuses it.
+- **Why:** The Cancel is checked against main's copy of the Subagent, and the Subagent's own newer Session can answer `TurnMoved`. No state is corrupted, and it needs replica lag. Reconsider if the Subagent's reply should say the stop took effect and become the record's source.
+- **Source:** Review fix pass (PR 3)
+
+## Delegated Messages: the record stays delivered, and two Clients' messages are not ordered against each other
+
+- **Answer:** Left. A message the Subagent took stays delivered in main's transcript even when its Assignment is stopped before the model reads it, and it stays queued for the next one. Messages from two Clients to one Subagent reach it in the order the coordinator receives them, which may differ from the order main's log records them.
+- **Why:** Delivered means taken, not read or answered. Two Clients sending to the same Subagent at the same moment is rare.
+- **Source:** Review fix pass (PR 3)
