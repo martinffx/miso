@@ -29,7 +29,7 @@ The ordered models.dev providers a Provider Definition maps to; `claude-agent` m
 _Avoid_: Provider catalog, model list.
 
 **URL Override**:
-A base URL written in config for a built-in Provider Profile, replacing the URL its Provider Definition carries in code for model calls. Only `openrouter` and `openai` accept one, and a URL Override logs a warning at startup.
+A base URL written in config for a built-in Provider Profile, replacing the URL its Provider Definition carries in code for model calls. Only `openrouter` and `openai` accept one, and a URL Override logs a warning when it starts or changes (at startup and on `/reload`).
 _Avoid_: Custom endpoint, provider URL.
 
 **Credential Header**:

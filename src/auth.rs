@@ -388,14 +388,21 @@ pub async fn resolve_credentials_for_startup(
     auth_path: &Path,
 ) -> Result<ResolvedAuth, AuthError> {
     let provider = config.model.provider();
-    let definition = config
-        .providers
-        .get(&provider)
+    let kind = ProviderKind::resolve(&provider, &config.providers)
         .ok_or_else(|| AuthError::UnsupportedProvider(provider.to_string()))?;
-    let store = load_auth_store_for(definition, auth_path)?;
-    let resolved = resolve_credentials_for_definition(&provider, definition, &store, |key| {
-        std::env::var(key).ok()
-    })?;
+    let resolved = match kind {
+        ProviderKind::ClaudeAgent => ResolvedAuth::ClaudeCode,
+        ProviderKind::Http(id) => {
+            let definition = config
+                .providers
+                .get(&id)
+                .ok_or_else(|| AuthError::UnsupportedProvider(provider.to_string()))?;
+            let store = load_auth_store_for(definition, auth_path)?;
+            resolve_credentials_for_definition(&provider, definition, &store, |key| {
+                std::env::var(key).ok()
+            })?
+        }
+    };
     finish_startup(
         resolved,
         auth_path,
