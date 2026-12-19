@@ -2,7 +2,7 @@
 //! override changed.
 
 use super::*;
-use crate::agent::protocol::{Action, Reply, ReplySender};
+use crate::agent::protocol::{Action, Rejection, Reply, ReplySender};
 use crate::config::{Config, Endpoint, ProviderDefinition, ProviderId};
 use crate::daemon::test_support::{
     Fixture, Script, answered, eventually, instant, model, until_session,
@@ -10,19 +10,36 @@ use crate::daemon::test_support::{
 use std::time::Duration;
 use wiremock::MockServer;
 
+/// Submits `text`, again while the loop refuses it because it is still rebuilding the provider: a
+/// reload publishes its config before that rebuild ends.
 async fn submit(attached: &Attached, text: &str) {
-    let (reply, answered) = ReplySender::channel();
-    let sent = attached.send(Command::Request {
-        request_id: Uuid::new_v4(),
-        session_id: attached.session_id(),
-        reply,
-        action: Action::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: text.into(),
-        },
-    });
-    assert!(sent.is_ok(), "the root's loop takes the request");
-    assert!(matches!(answered.await.unwrap(), Reply::Accepted { .. }));
+    let send = async {
+        loop {
+            let (reply, answered) = ReplySender::channel();
+            let sent = attached.send(Command::Request {
+                request_id: Uuid::new_v4(),
+                session_id: attached.session_id(),
+                reply,
+                action: Action::SubmitComposer {
+                    submission_id: Uuid::new_v4(),
+                    text: text.into(),
+                },
+            });
+            assert!(sent.is_ok(), "the root's loop takes the request");
+            match answered.await.unwrap() {
+                Reply::Accepted { .. } => return,
+                Reply::Rejected {
+                    reason: Rejection::SwitchInProgress,
+                } => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                other => panic!("the submit was refused: {other:?}"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), send)
+        .await
+        .expect("the provider rebuild ends");
 }
 
 async fn requests(server: &MockServer) -> usize {
