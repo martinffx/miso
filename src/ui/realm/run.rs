@@ -177,7 +177,11 @@ impl<T: MisoTerminal> Runtime<T> {
     /// Applies a successful `/reload`: the Client config and the root's fresh catalogs to the
     /// Runtime and the components that hold startup metadata.
     fn apply_reload(&mut self, reloaded: crate::ui::store::agent::remote::Reloaded) {
-        let crate::ui::store::agent::remote::Reloaded { catalogs, config } = reloaded;
+        let crate::ui::store::agent::remote::Reloaded {
+            catalogs,
+            config,
+            model_names,
+        } = reloaded;
         let config = config.config;
         let theme_name = if config.theme.trim().is_empty() {
             "default".to_string()
@@ -189,8 +193,8 @@ impl<T: MisoTerminal> Runtime<T> {
         let old = &self.selection_metadata;
         let metadata = StartupSelectionMetadata {
             skills: Arc::new(catalogs.skills),
-            provider_table: old.provider_table.clone(),
-            model_names: old.model_names.clone(),
+            provider_table: config.providers.clone(),
+            model_names,
             provider_profile: config.model.provider().to_string(),
             current_model: crate::ui::realm::slash::catalog::picker_model_name(&config.model),
             current_theme: theme_name.clone(),
@@ -214,6 +218,10 @@ impl<T: MisoTerminal> Runtime<T> {
         self.ui
             .borrow_mut()
             .dispatch(UiAction::Keymap(metadata.keymap.clone()));
+        self.ui.borrow_mut().dispatch(UiAction::ProviderModels {
+            provider_table: metadata.provider_table.clone(),
+            model_names: metadata.model_names.clone(),
+        });
         self.composer_store
             .borrow_mut()
             .set_skills(metadata.skills.clone());

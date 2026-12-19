@@ -260,7 +260,7 @@ impl AgentStore {
             crate::config::config_path(),
             &model_names,
         ) {
-            Ok(loaded) => self.remote.reload(loaded),
+            Ok(loaded) => self.remote.reload(loaded, model_names),
             Err(error) => {
                 self.remote
                     .queue_notice(crate::ui::store::turn::TurnSummary::Error(format!(

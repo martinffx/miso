@@ -792,7 +792,7 @@ async fn clear_reseeds_auto_approval_from_live_saved_defaults() {
         ..(*fx.config_owner.follow().current().saved).clone()
     };
     fx.config_owner
-        .save(SettingKey::AutoApproval, || Ok(next_saved));
+        .save(SettingKey::AutoApproval, |_, _| Ok(next_saved));
     fx.session_until(|s| s.live().config().is_some_and(|c| c.saved.auto_approval))
         .await;
 
@@ -803,7 +803,7 @@ async fn clear_reseeds_auto_approval_from_live_saved_defaults() {
     let mut disabled_saved = (*fx.config_owner.follow().current().saved).clone();
     disabled_saved.decision_model = None;
     fx.config_owner
-        .save(SettingKey::DecisionModel, || Ok(disabled_saved));
+        .save(SettingKey::DecisionModel, |_, _| Ok(disabled_saved));
     fx.session_until(|s| {
         s.live()
             .config()
@@ -835,7 +835,7 @@ async fn clearing_decision_model_via_config_save_disables_auto_approval_and_esca
     let mut next_saved = (*fx.config_owner.follow().current().saved).clone();
     next_saved.decision_model = None;
     fx.config_owner
-        .save(SettingKey::DecisionModel, || Ok(next_saved));
+        .save(SettingKey::DecisionModel, |_, _| Ok(next_saved));
 
     let escalated = fx
         .session_until(|s| !s.auto_approval() && !s.awaiting_approvals().is_empty())

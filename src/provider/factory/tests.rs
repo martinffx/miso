@@ -527,7 +527,7 @@ async fn get_fails_with_a_hint_to_add_a_profile_the_daemon_does_not_have_and_res
         message.contains("add [providers.acme] to miso.toml"),
         "{message}"
     );
-    assert!(message.contains("/restart"), "{message}");
+    assert!(message.contains("/reload"), "{message}");
 }
 
 #[test]

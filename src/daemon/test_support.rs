@@ -126,7 +126,7 @@ fn text(text: &str) -> Vec<serde_json::Value> {
     ]
 }
 
-async fn model(script: Script) -> MockServer {
+pub(super) async fn model(script: Script) -> MockServer {
     let server = MockServer::start().await;
     let requests = AtomicUsize::new(0);
     let root_requests = AtomicUsize::new(0);
@@ -242,6 +242,22 @@ async fn model(script: Script) -> MockServer {
     server
 }
 
+/// What a registry starts on: its config, and the provider its pool is seeded with (the
+/// scripted OpenAI one when none).
+struct Launch {
+    config: Config,
+    seed: Option<ActiveProvider>,
+}
+
+impl Launch {
+    fn on_openai() -> Self {
+        Self {
+            config: Config::on_openai(),
+            seed: None,
+        }
+    }
+}
+
 /// A registry over a temp user directory, whose model is a `Script`.
 pub(super) struct Fixture {
     pub(super) tmp: Arc<tempfile::TempDir>,
@@ -259,7 +275,16 @@ impl Fixture {
         script: Script,
         env_locks: BTreeMap<SettingKey, EnvLock>,
     ) -> Self {
-        Self::build(script, env_locks, None, false, false, None).await
+        Self::build(
+            script,
+            env_locks,
+            None,
+            false,
+            false,
+            None,
+            Launch::on_openai(),
+        )
+        .await
     }
 
     /// A registry whose Sandbox Mode is `mode` and which saves `trust` for the Workspace Root
@@ -277,6 +302,7 @@ impl Fixture {
             false,
             false,
             Some((mode, root, trust)),
+            Launch::on_openai(),
         )
         .await
     }
@@ -296,6 +322,7 @@ impl Fixture {
             auto_approval,
             with_credentials,
             None,
+            Launch::on_openai(),
         )
         .await
     }
@@ -311,7 +338,9 @@ impl Fixture {
             &str,
             Option<crate::config::DirectoryTrust>,
         )>,
+        start: Launch,
     ) -> Self {
+        let Launch { config, seed } = start;
         let tmp = Arc::new(tempfile::tempdir().unwrap());
         let model = model(script).await;
         let config_path = tmp.path().join("miso.toml");
@@ -330,7 +359,7 @@ impl Fixture {
             auth.write_to(&auth_path).unwrap();
         }
         let mut config_state =
-            ConfigState::for_test_on(Config::on_openai().model, env_locks, &config_path);
+            ConfigState::for_test_on(config.model.clone(), env_locks, &config_path);
         config_state.saved = Arc::new(crate::config::SavedDefaults {
             decision_model,
             auto_approval,
@@ -349,14 +378,21 @@ impl Fixture {
                 ..(*config_state.saved).clone()
             });
         }
-        let provider = Arc::new(ActiveProvider::OpenAi(
-            OpenAiProvider::for_api_key_at(SecretValue::from("sk-test"), model.uri()).unwrap(),
-        ));
+        let provider = Arc::new(seed.unwrap_or_else(|| {
+            ActiveProvider::OpenAi(
+                OpenAiProvider::for_api_key_at(SecretValue::from("sk-test"), model.uri()).unwrap(),
+            )
+        }));
         let host = Host::new(HostInputs {
-            config: &Config::on_openai(),
+            config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
             // Seeded with the mocked OpenAI; any other provider resolves from `auth_path`.
-            providers: ProviderPool::seeded("openai", provider, auth_path.clone()),
+            providers: ProviderPool::new(
+                crate::config::ProviderId::new("openai").unwrap(),
+                provider,
+                auth_path.clone(),
+                &config,
+            ),
             auth_path,
             config_state,
             model_names: crate::config::ModelNames::default(),
@@ -375,6 +411,74 @@ impl Fixture {
             tmp,
             model,
             registry,
+        }
+    }
+
+    /// A registry started on OpenRouter, whose `[openrouter] url` is `url` and whose auth store
+    /// holds an OpenRouter key, so a Session on it calls `url`.
+    pub(super) async fn on_openrouter_at(url: &str) -> Self {
+        let config = Self::openrouter_config(url);
+        let seed = ActiveProvider::OpenRouter(
+            crate::provider::openrouter::OpenRouterProvider::with_url_override(
+                SecretValue::from("sk-or"),
+                format!("{url}/responses"),
+            )
+            .unwrap(),
+        );
+        let f = Self::build(
+            instant("unused"),
+            Default::default(),
+            None,
+            false,
+            false,
+            None,
+            Launch {
+                config,
+                seed: Some(seed),
+            },
+        )
+        .await;
+        let mut auth = crate::auth::AuthStore::default();
+        auth.insert(
+            crate::config::OPENROUTER_PROVIDER,
+            crate::auth::AuthRecord::ApiKey {
+                key: SecretValue::from("sk-or"),
+            },
+        );
+        auth.write_to(f.tmp.path().join("auth.json")).unwrap();
+        f
+    }
+
+    /// The config `on_openrouter_at` starts on: the model is OpenRouter's and its url is `url`.
+    pub(super) fn openrouter_config(url: &str) -> Config {
+        let id = crate::config::ProviderId::new(crate::config::OPENROUTER_PROVIDER).unwrap();
+        let mut providers = crate::config::ProviderTable::built_in();
+        providers.override_built_in_url(id.clone(), url);
+        Config {
+            model: crate::config::ModelId::from_legacy(id, "z-ai/glm-5.3-flash"),
+            providers,
+            ..Config::default()
+        }
+    }
+
+    /// What `/reload` would read if `miso.toml` held `config`.
+    pub(super) fn reloaded(&self, config: Config) -> super::host::LoadedReload {
+        let state = ConfigState::for_test_on(
+            config.model.clone(),
+            Default::default(),
+            &self.tmp.path().join("miso.toml"),
+        );
+        super::host::LoadedReload {
+            loaded: crate::config::LoadedConfig {
+                config,
+                saved: crate::config::SavedDefaults {
+                    sandbox_mode: crate::config::SandboxMode::Off,
+                    ..(*state.saved).clone()
+                },
+                env_locks: Default::default(),
+            },
+            modes: PromptModeRegistry::built_in(),
+            model_names: crate::config::ModelNames::default(),
         }
     }
 

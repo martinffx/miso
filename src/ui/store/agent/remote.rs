@@ -30,7 +30,7 @@ use crate::agent::replica::{NeedsAttach, Replica};
 use crate::agent::types::event::{Rejection, SessionDraft, SessionEvent, SessionField};
 use crate::agent::types::{CallSettings, LiveChange, RestoredUserTurn, Session, TurnId};
 use crate::client::Inbound;
-use crate::config::LoadedConfig;
+use crate::config::{LoadedConfig, ModelNames};
 use crate::file_search::FileReference;
 use crate::git_snapshot::GitSnapshot;
 use crate::identity::Same;
@@ -68,6 +68,8 @@ pub(crate) trait DaemonConnection: Send {
 pub(crate) struct Reloaded {
     pub(crate) catalogs: Catalogs,
     pub(crate) config: LoadedConfig,
+    /// The models.dev names read with it, for the pickers.
+    pub(crate) model_names: ModelNames,
 }
 
 /// Whether the copy is being replaced by a Snapshot the store asked for. Updates that arrive
@@ -137,7 +139,7 @@ pub(super) struct Remote {
     /// A UI notice received from the Daemon, waiting for the next frame to take it.
     notice: Option<TurnSummary>,
     /// A `/reload` sent and awaiting its answer, with the Client config to apply on success.
-    reloading: Option<(RequestId, LoadedConfig)>,
+    reloading: Option<(RequestId, LoadedConfig, ModelNames)>,
     /// A successful `/reload` result waiting for the next frame to apply it.
     reloaded: Option<Reloaded>,
 }
@@ -318,7 +320,7 @@ impl Remote {
     }
 
     /// Sends `/reload` with the Client config to apply once the Daemon answers successfully.
-    pub(super) fn reload(&mut self, config: LoadedConfig) -> bool {
+    pub(super) fn reload(&mut self, config: LoadedConfig, model_names: ModelNames) -> bool {
         if self.lost || self.reloading.is_some() {
             self.notice = Some(TurnSummary::Error(
                 "could not reload: the daemon is not reachable".into(),
@@ -330,7 +332,7 @@ impl Remote {
             session_id: self.root,
         });
         if self.send_call(id, call) {
-            self.reloading = Some((id, config));
+            self.reloading = Some((id, config, model_names));
             true
         } else {
             self.notice = Some(TurnSummary::Error(
@@ -478,12 +480,13 @@ impl Remote {
                 self.git = Git::Answered(snapshot);
             }
             ServerResult::Reloaded(catalogs) => {
-                if let Some((asked, config)) = self.reloading.take()
+                if let Some((asked, config, model_names)) = self.reloading.take()
                     && asked == id
                 {
                     self.reloaded = Some(Reloaded {
                         catalogs: *catalogs,
                         config,
+                        model_names,
                     });
                     self.notice = Some(TurnSummary::Notice("Reloaded".into()));
                 }
@@ -545,7 +548,7 @@ impl Remote {
         if self
             .reloading
             .as_ref()
-            .is_some_and(|(asked, _)| *asked == id)
+            .is_some_and(|(asked, ..)| *asked == id)
         {
             self.reloading = None;
             self.notice = Some(TurnSummary::Error(format!("could not reload: {error}")));

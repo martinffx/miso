@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::host::Host;
+use super::host::{Host, LoadedReload};
 use crate::agent::agent_loop::RootClose;
 use crate::agent::live_session::attach::FeedHandle;
 use crate::agent::live_session::{LiveSessionError, StartupSessionMode, resolve_stored_model};
@@ -147,12 +147,17 @@ impl SessionRegistry {
     /// Re-reads config, Modes, instruction files, skills, agent definitions and per-root
     /// resources, then swaps them into every live root for future turns and tool calls.
     pub(crate) async fn reload(&self) -> Result<(), String> {
-        let (loaded, modes) = self.0.host.load_reload().await?;
-        let saved = loaded.saved.clone();
+        let reload = self.0.host.load_reload().await?;
+        self.apply_reload(reload).await
+    }
+
+    /// Prepares every live root against the reloaded config, publishes it and sends each root
+    /// what it swaps in. A root that cannot be prepared changes nothing.
+    pub(super) async fn apply_reload(&self, reload: LoadedReload) -> Result<(), String> {
+        let saved = reload.loaded.saved.clone();
+        let providers = reload.loaded.config.providers.clone();
         let config_path = self.0.host.config_state().path.to_path_buf();
         let auth_path = self.0.host.auth_path().to_path_buf();
-        // The startup Provider Table: a reload applies no provider changes.
-        let providers = self.0.host.providers().table().clone();
         let roots: Vec<Arc<LiveRoot>> = self
             .0
             .roots
@@ -181,7 +186,7 @@ impl SessionRegistry {
             .map_err(|error| error.to_string())??;
             prepared.push((root, built));
         }
-        let config = self.0.host.commit_reload(loaded, modes);
+        let (config, changed_providers) = self.0.host.commit_reload(reload);
         for (root, built) in prepared {
             let PreparedRoot {
                 context,
@@ -201,6 +206,7 @@ impl SessionRegistry {
                 read_roots,
                 sandbox,
                 max_children,
+                changed_providers: changed_providers.clone(),
             };
             *root
                 .context
@@ -304,7 +310,7 @@ impl SessionRegistry {
         );
         let defaults = host.config_state();
         let limits = defaults.saved.tool_limits.clone();
-        let providers = host.providers().table().clone();
+        let providers = (*host.providers().table()).clone();
         let startup = joined(
             tokio::task::spawn_blocking(move || -> Result<Startup, OpenError> {
                 let launch = cwd.canonicalize()?;
@@ -315,9 +321,11 @@ impl SessionRegistry {
             .await,
         )??;
         let model = match startup.model() {
-            Some(stored) => {
-                resolve_stored_model(stored, defaults.effective_model(), host.providers().table())
-            }
+            Some(stored) => resolve_stored_model(
+                stored,
+                defaults.effective_model(),
+                &host.providers().table(),
+            ),
             None => defaults.effective_model(),
         };
         // A missing credential must not keep the Session closed: it opens, shows why, and
@@ -713,6 +721,8 @@ fn joined<T>(result: Result<T, tokio::task::JoinError>) -> Result<T, OpenError> 
     })
 }
 
+#[cfg(test)]
+mod reload_tests;
 #[cfg(test)]
 mod tests;
 

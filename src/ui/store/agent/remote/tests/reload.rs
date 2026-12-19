@@ -15,7 +15,7 @@ fn loaded_config() -> LoadedConfig {
 fn a_reload_success_hands_the_ui_the_fresh_catalogs_and_config() {
     let mut rig = Rig::new();
 
-    assert!(rig.store.remote.reload(loaded_config()));
+    assert!(rig.store.remote.reload(loaded_config(), Default::default()));
     let calls = rig.calls();
     let Some(ClientMessage {
         id,
@@ -42,7 +42,7 @@ fn a_reload_success_hands_the_ui_the_fresh_catalogs_and_config() {
 #[test]
 fn a_refused_reload_shows_its_error_and_keeps_nothing_to_apply() {
     let mut rig = Rig::new();
-    assert!(rig.store.remote.reload(loaded_config()));
+    assert!(rig.store.remote.reload(loaded_config(), Default::default()));
     let id = rig.calls().last().unwrap().id;
 
     rig.receive(Inbound::Message(ServerMessage::Error {

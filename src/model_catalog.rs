@@ -122,7 +122,7 @@ fn micro_usd(usd: &Value) -> Option<u64> {
 #[derive(Debug, Clone)]
 pub struct ModelCatalog {
     /// Each Provider Profile's models.dev mapping.
-    providers: Arc<ProviderTable>,
+    providers: Arc<RwLock<Arc<ProviderTable>>>,
     current: Arc<RwLock<Option<Arc<Catalog>>>>,
     /// Models already warned as missing from the published catalog.
     warned: Arc<Mutex<HashSet<String>>>,
@@ -143,10 +143,26 @@ impl ModelCatalog {
     /// A handle whose lookups resolve each Provider Profile's mapping from `providers`.
     pub fn with_providers(providers: ProviderTable) -> Self {
         Self {
-            providers: Arc::new(providers),
+            providers: Arc::new(RwLock::new(Arc::new(providers))),
             current: Arc::new(RwLock::new(None)),
             warned: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    /// Replaces the Provider Table lookups resolve mappings from (`/reload`); every clone of the
+    /// handle sees it, so prices and windows follow an edited `models_dev` mapping.
+    pub(crate) fn replace_providers(&self, providers: ProviderTable) {
+        *self
+            .providers
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(providers);
+    }
+
+    fn providers(&self) -> Arc<ProviderTable> {
+        self.providers
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     // review-decision: `loaded` is the planned public constructor (design.md "Handle", plan T3) that tests use to get a published handle in one step; production starts from `empty()` and the refresh calls `publish`. ADR-0003 forbids asserting on private fields or `cfg(test)`-only counters, not a public constructor that only tests call. Reconsider if the handle's interface is redesigned.
@@ -166,9 +182,10 @@ impl ModelCatalog {
     }
 
     fn warn_missing_providers(&self, catalog: &Catalog) {
+        let providers = self.providers();
         let mut missing = BTreeSet::new();
-        for kind in ProviderKind::all(&self.providers) {
-            for provider in kind.models_dev(&self.providers) {
+        for kind in ProviderKind::all(&providers) {
+            for provider in kind.models_dev(&providers) {
                 if !catalog.has_provider(&provider) {
                     missing.insert(provider);
                 }
@@ -187,8 +204,9 @@ impl ModelCatalog {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()?;
-        let kind = ProviderKind::resolve(&model.provider(), &self.providers)?;
-        for provider in kind.models_dev(&self.providers) {
+        let providers = self.providers();
+        let kind = ProviderKind::resolve(&model.provider(), &providers)?;
+        for provider in kind.models_dev(&providers) {
             if let Some(info) = catalog.get(&provider, model.model()) {
                 return Some(info);
             }
@@ -242,5 +260,34 @@ mod claude_agent_tests {
             catalog().lookup(&"claude-agent/opus".parse().unwrap()),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod reload_tests {
+    use super::*;
+    const DOC: &[u8] = br#"{
+        "first":{"models":{"m":{"cost":{"input":1,"output":2},"limit":{"context":100}}}},
+        "second":{"models":{"m":{"cost":{"input":3,"output":4},"limit":{"context":200}}}}}"#;
+
+    fn table(models_dev: &str) -> ProviderTable {
+        let raw: toml::Table = toml::from_str(&format!(
+            "[cf]\nurl = \"https://gateway.example/v1\"\nendpoint = \"responses\"\ncredential = \"T\"\nmodels_dev = [\"{models_dev}\"]\n"
+        ))
+        .unwrap();
+        ProviderTable::parse_with_overrides(Some(&raw), None, None).unwrap()
+    }
+
+    #[test]
+    fn a_replaced_table_changes_which_prices_and_windows_a_lookup_finds() {
+        let catalog = ModelCatalog::with_providers(table("first"));
+        catalog.publish(Catalog::parse(DOC).unwrap());
+        let handle = catalog.clone();
+        let model: ModelId = "cf/m".parse().unwrap();
+        assert_eq!(catalog.lookup(&model).unwrap().context, Some(100));
+
+        handle.replace_providers(table("second"));
+
+        assert_eq!(catalog.lookup(&model).unwrap().context, Some(200));
     }
 }

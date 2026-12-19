@@ -609,7 +609,7 @@ fn save_defaults(f: &Fixture, key: SettingKey, change: impl FnOnce(&mut SavedDef
     let owner = f.registry.0.host.config_owner().clone();
     let mut saved = (*owner.follow().current().saved).clone();
     change(&mut saved);
-    owner.save(key, || Ok(saved));
+    owner.save(key, |_, _| Ok(saved));
 }
 
 fn o3_mini() -> ModelId {
