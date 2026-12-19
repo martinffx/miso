@@ -112,6 +112,29 @@ fn the_call_id_is_the_item_id() {
 }
 
 #[test]
+fn read_sends_the_absolute_location_and_the_line_it_starts_from() {
+    for (path, expected) in [
+        ("src/a.rs", "/work/space/src/a.rs"),
+        ("/skills/b.md", "/skills/b.md"),
+    ] {
+        let arguments = json!({"path": path, "offset": 40, "limit": 10});
+        let tool = item(
+            "read",
+            ToolItemStatus::Completed,
+            Some(arguments),
+            "40: text",
+        );
+
+        let call = call(&tool);
+
+        assert_eq!(call.locations.len(), 1);
+        assert_eq!(call.locations[0].path, PathBuf::from(expected));
+        assert_eq!(call.locations[0].line, Some(40));
+        assert_eq!(texts(&call).len(), 1);
+    }
+}
+
+#[test]
 fn edit_sends_a_diff_and_the_absolute_location() {
     let arguments = json!({"path": "src/a.rs", "old_string": "one", "new_string": "two"});
     let tool = item("edit", ToolItemStatus::Completed, Some(arguments), "Edited");
@@ -195,7 +218,20 @@ fn an_edit_whose_arguments_are_not_known_or_not_valid_has_no_diff() {
         "",
     );
 
-    for tool in [unprepared, invalid, blank] {
+    let invalid_read = item(
+        "read",
+        ToolItemStatus::Running,
+        Some(json!({"path": 3})),
+        "",
+    );
+    let blank_read = item(
+        "read",
+        ToolItemStatus::Running,
+        Some(json!({"path": " ", "offset": 1})),
+        "",
+    );
+
+    for tool in [unprepared, invalid, blank, invalid_read, blank_read] {
         let call = call(&tool);
         assert!(call.content.is_empty());
         assert!(call.locations.is_empty());

@@ -250,6 +250,8 @@ What works in the editor:
 
 - Prompts with streamed text, reasoning, tool calls, the checklist and usage. `edit` and
   `write` show as diffs.
+- Following the agent: the editor can open each file `read`, `edit` and `write` work on. A
+  read opens at the line it starts from; an edit or write names only the file.
 - Shell approvals: Allow once, Always allow (when the call offers rules) and Reject. If
   another Client decides first, the editor's request is withdrawn.
 - Stop (`session/cancel`) cancels the turn.
