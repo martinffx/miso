@@ -53,6 +53,7 @@ with it, then the rest.
 | `/theme` | Choose the theme for this run |
 | `/mode` | Choose the prompt Mode |
 | `/config` | Open the Config Prompt: view and save settings |
+| `/mcp` | Open the Config Prompt on its MCP tab: the servers and their status. Works while servers connect and during a turn |
 | `/trust` | Trust or distrust this folder for the shell Sandbox (applies from the next Session) |
 | `/agents` | View child agents |
 | `/permissions` | View and edit shell permission rules and [MCP rules](#mcp-servers) |

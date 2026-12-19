@@ -391,7 +391,7 @@ fn a_modal_reads_no_keys_when_a_prompt_has_them() {
     fixture
         .ui
         .borrow_mut()
-        .dispatch(UiAction::OpenConfig(Vec::new()));
+        .dispatch(UiAction::OpenConfig(Vec::new(), None));
     // The Screen gives the keys to the Config Prompt: the Picker loses the keyboard.
     fixture
         .picker

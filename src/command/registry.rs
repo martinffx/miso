@@ -74,6 +74,12 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         description: "Open the config panel",
     },
     SlashCommand {
+        id: SlashCommandId::Mcp,
+        name: "mcp",
+        aliases: &[],
+        description: "Show MCP servers",
+    },
+    SlashCommand {
         id: SlashCommandId::Trust,
         name: "trust",
         aliases: &[],
@@ -113,6 +119,8 @@ pub enum SlashCommandId {
     Auto,
     Yolo,
     Config,
+    /// Opens the Config Prompt on its MCP tab, from the Client alone.
+    Mcp,
     /// Opens the Trust Prompt for the Workspace Root.
     Trust,
     /// Re-reads `miso.toml` and the config-driven inputs for the live Clients and roots.
@@ -266,13 +274,14 @@ mod tests {
                 "auto",
                 "yolo",
                 "config",
+                "mcp",
                 "trust",
                 "reload",
                 "restart",
                 "exit",
             ]
         );
-        assert_eq!(commands().len(), 16);
+        assert_eq!(commands().len(), 17);
     }
 
     #[test]

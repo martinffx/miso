@@ -99,7 +99,8 @@ fn rig_with(config: Option<ConfigState>, keymap: Option<Arc<crate::keymap::Keyma
         provider_table: ProviderTable::built_in(),
         model_names: model_names(),
     });
-    ui.borrow_mut().dispatch(UiAction::OpenConfig(providers()));
+    ui.borrow_mut()
+        .dispatch(UiAction::OpenConfig(providers(), None));
     let now = Arc::new(Mutex::new(Instant::now()));
     let clock = now.clone();
     let mut rig = Rig {
@@ -385,13 +386,14 @@ fn a_configured_profiles_model_list_shows_its_mapping_then_its_extra_models() {
         provider_table: config.providers,
         model_names: names,
     });
-    rig.ui
-        .borrow_mut()
-        .dispatch(UiAction::OpenConfig(vec![ProviderStatus {
+    rig.ui.borrow_mut().dispatch(UiAction::OpenConfig(
+        vec![ProviderStatus {
             kind: ProviderId::new("cf").unwrap(),
             status: CredentialStatus::Available,
             current: true,
-        }]));
+        }],
+        None,
+    ));
     go_to(&mut rig, 1);
     down(&mut rig, 1);
     rig.tap(Key::Enter);
@@ -713,7 +715,7 @@ fn a_reopened_prompt_measures_its_fresh_panel_before_any_draw() {
     rig.ui.borrow_mut().dispatch(UiAction::CloseConfig);
     rig.ui
         .borrow_mut()
-        .dispatch(UiAction::OpenConfig(providers()));
+        .dispatch(UiAction::OpenConfig(providers(), None));
     // No draw in between: the measure alone rebuilds the panel on its first tab.
     let fresh = rig.prompt.desired_height(80);
     assert_ne!(fresh, on_the_list);
@@ -739,7 +741,9 @@ fn config_shows_the_claude_hint_without_claiming_signed_in() {
             status,
             current: false,
         });
-        rig.ui.borrow_mut().dispatch(UiAction::OpenConfig(entries));
+        rig.ui
+            .borrow_mut()
+            .dispatch(UiAction::OpenConfig(entries, None));
         go_to(&mut rig, 1);
         rig.tap(Key::Enter);
         let screen = rig.draw();
@@ -759,7 +763,7 @@ fn new_providers_replace_the_status_shown() {
     let mut rig = rig(Some(state(|_| {})));
     rig.ui
         .borrow_mut()
-        .dispatch(UiAction::OpenConfig(Vec::new()));
+        .dispatch(UiAction::OpenConfig(Vec::new(), None));
     go_to(&mut rig, 1);
     rig.tap(Key::Enter);
     let screen = rig.draw();
@@ -778,7 +782,7 @@ fn reopened_config_shows_fresh_providers_and_no_stale_draft() {
     rig.ui.borrow_mut().dispatch(UiAction::CloseConfig);
     rig.ui
         .borrow_mut()
-        .dispatch(UiAction::OpenConfig(providers()));
+        .dispatch(UiAction::OpenConfig(providers(), None));
     let screen = rig.draw();
     assert!(
         !shows(&screen, "signed in"),
@@ -797,7 +801,7 @@ fn reopened_config_lists_the_providers_it_is_given_now() {
     rig.ui.borrow_mut().dispatch(UiAction::CloseConfig);
     rig.ui
         .borrow_mut()
-        .dispatch(UiAction::OpenConfig(Vec::new()));
+        .dispatch(UiAction::OpenConfig(Vec::new(), None));
     go_to(&mut rig, 1);
     rig.tap(Key::Enter);
     assert!(!shows(&rig.draw(), "signed in"));
@@ -806,23 +810,56 @@ fn reopened_config_lists_the_providers_it_is_given_now() {
 #[test]
 fn a_configured_profile_with_an_unset_variable_shows_its_hint_in_the_provider_list() {
     let mut rig = rig(Some(state(|_| {})));
-    rig.ui.borrow_mut().dispatch(UiAction::OpenConfig(vec![
-        ProviderStatus {
-            kind: ProviderId::new("openai").unwrap(),
-            status: CredentialStatus::Available,
-            current: true,
-        },
-        ProviderStatus {
-            kind: ProviderId::new("cf").unwrap(),
-            status: CredentialStatus::Missing {
-                hint: "set CF_TOKEN".into(),
+    rig.ui.borrow_mut().dispatch(UiAction::OpenConfig(
+        vec![
+            ProviderStatus {
+                kind: ProviderId::new("openai").unwrap(),
+                status: CredentialStatus::Available,
+                current: true,
             },
-            current: false,
-        },
-    ]));
+            ProviderStatus {
+                kind: ProviderId::new("cf").unwrap(),
+                status: CredentialStatus::Missing {
+                    hint: "set CF_TOKEN".into(),
+                },
+                current: false,
+            },
+        ],
+        None,
+    ));
     go_to(&mut rig, 1);
     rig.tap(Key::Enter);
     let screen = rig.draw();
     assert!(shows(&screen, "cf"), "{screen:?}");
     assert!(shows(&screen, "Missing: set CF_TOKEN"), "{screen:?}");
+}
+
+#[test]
+fn opened_on_the_mcp_tab_without_providers_the_model_tab_still_saves_a_provider_and_model() {
+    let mut rig = rig(Some(state(|_| {})));
+    rig.ui.borrow_mut().dispatch(UiAction::CloseConfig);
+    // What `/mcp` opens with: no provider list.
+    rig.ui
+        .borrow_mut()
+        .dispatch(UiAction::OpenConfig(Vec::new(), Some(TabKey::Mcp)));
+    let screen = rig.draw();
+    assert!(shows(&screen, "MCP"), "{screen:?}");
+    assert_eq!(rig.prompt.panel.selected(), Some(TabKey::Mcp));
+
+    for _ in 0..3 {
+        rig.tap(Key::Left);
+    }
+    rig.tap(Key::Enter);
+    let screen = rig.draw();
+    // The hints are the only thing the empty list loses.
+    assert!(shows(&screen, "Current"), "{screen:?}");
+    assert!(!shows(&screen, "signed in"), "{screen:?}");
+    assert!(shows(&screen, "openrouter"), "{screen:?}");
+
+    down(&mut rig, 1);
+    rig.tap(Key::Enter);
+    down(&mut rig, 3);
+    rig.tap(Key::Enter);
+    let expected: ModelId = "openrouter/anthropic/claude-opus-5.5".parse().unwrap();
+    assert_eq!(rig.sent(), vec![Setting::Model(expected)]);
 }

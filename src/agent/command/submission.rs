@@ -69,6 +69,7 @@ fn builtin_for(id: SlashCommandId) -> Builtin {
         | SlashCommandId::Permissions
         | SlashCommandId::Auto
         | SlashCommandId::Yolo
+        | SlashCommandId::Mcp
         | SlashCommandId::Trust
         | SlashCommandId::Reload => Builtin::ClientOnly,
         SlashCommandId::Restart | SlashCommandId::Exit => Builtin::ClientOnly,
@@ -136,6 +137,7 @@ mod tests {
             ("/auto", ClientOnly),
             ("/yolo", ClientOnly),
             ("/trust", ClientOnly),
+            ("/mcp", ClientOnly),
             ("/config", OpenConfig),
             ("/clear", NewSession),
             ("/quit", Exit),
@@ -154,6 +156,7 @@ mod tests {
             "/auto on",
             "/yolo on",
             "/config now",
+            "/mcp now",
         ] {
             assert!(
                 matches!(

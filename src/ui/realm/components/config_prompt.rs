@@ -26,7 +26,8 @@ use crate::keymap::Keymap;
 use crate::ui::realm::slash::{ModeCatalogEntry, theme_catalog};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::{
-    ActiveTheme, UiAction, active_theme, config_opening, keymap, model_names, provider_table,
+    ActiveTheme, ConfigTab as TabKey, UiAction, active_theme, config_opening, config_tab_ask,
+    keymap, model_names, provider_table,
 };
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use ratatui::{Frame, layout::Rect};
@@ -43,15 +44,6 @@ use values::{
 const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 const RESTART: &str = "Applies on restart.";
 const FOOTER: &str = "←/→ tab · Enter edit · Esc back";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum TabKey {
-    General,
-    Model,
-    Permissions,
-    Tools,
-    Mcp,
-}
 
 const TABS: [TabKey; 5] = [
     TabKey::General,
@@ -186,6 +178,8 @@ pub(crate) struct ConfigPrompt {
     home: Option<PathBuf>,
     /// How many openings from closed it has started afresh for.
     opens_seen: u64,
+    /// How many tab asks it has followed.
+    tab_asks_seen: u64,
     providers: Vec<ProviderStatus>,
     modes: Vec<ModeCatalogEntry>,
     config: Option<Arc<ConfigState>>,
@@ -215,6 +209,7 @@ impl ConfigPrompt {
             root,
             home,
             opens_seen: 0,
+            tab_asks_seen: 0,
             providers: Vec::new(),
             modes,
             config: None,
@@ -278,6 +273,7 @@ impl ConfigPrompt {
         if rebuild {
             self.refresh();
         }
+        self.follow_tab_ask();
         let config = self.published_config();
         let same = match (&self.config, &config) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -294,6 +290,25 @@ impl ConfigPrompt {
             self.refresh();
         }
         self.follow_tab();
+    }
+
+    /// Shows the tab a new ask names (`/mcp`), also on an open prompt: an editor or a list of
+    /// values left open on another tab goes, and the MCP tab shows its list.
+    fn follow_tab_ask(&mut self) {
+        let (asks, tab) = self.ui.borrow().select(config_tab_ask);
+        if asks == self.tab_asks_seen {
+            return;
+        }
+        self.tab_asks_seen = asks;
+        let Some(tab) = tab else {
+            return;
+        };
+        self.panel.close_editor();
+        self.views.clear();
+        self.mcp.close();
+        self.refresh();
+        self.panel.select(tab);
+        self.panel.set_draft(tab, 0, String::new());
     }
 
     /// The footer and the dwell of the selected tab. Only the MCP tab makes Enter wait: it alone

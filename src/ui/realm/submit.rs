@@ -6,7 +6,7 @@ use crate::ui::realm::components::activity::activity_props;
 use crate::ui::store::agent::{SubmissionSource, agent_gone, auto_approval, composer_free, yolo};
 use crate::ui::store::composer::DraftKind;
 use crate::ui::store::turn::{SessionTurnMemo, TurnAction, TurnSummary, write_notice, write_turn};
-use crate::ui::store::ui::{PickerRequest, UiAction, permissions_open};
+use crate::ui::store::ui::{ConfigTab, PickerRequest, UiAction, permissions_open};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::views::Activity;
 
@@ -14,6 +14,8 @@ use crate::ui::views::Activity;
 enum LocalBuiltin {
     Picker(PickerRequest),
     Permissions,
+    /// The Config Prompt on its MCP tab, without asking the Agent.
+    Mcp,
     Trust,
     Auto,
     /// Flips Yolo Mode on the root Session.
@@ -40,6 +42,7 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
                 SlashCommandId::Mode => Some(Picker(PickerRequest::Modes)),
                 SlashCommandId::Agents => Some(Picker(PickerRequest::Agents)),
                 SlashCommandId::Permissions => Some(Permissions),
+                SlashCommandId::Mcp => Some(LocalBuiltin::Mcp),
                 SlashCommandId::Trust => Some(LocalBuiltin::Trust),
                 SlashCommandId::Auto => Some(LocalBuiltin::Auto),
                 SlashCommandId::Yolo => Some(Yolo),
@@ -169,6 +172,16 @@ fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuil
                 ui.borrow_mut().dispatch(UiAction::ClosePicker);
                 ui.borrow_mut().dispatch(UiAction::OpenPermissions);
             }
+        }
+        LocalBuiltin::Mcp => {
+            // No provider list is fetched, so the Model tab only lacks its signed-in hints. An
+            // open prompt keeps the list it has.
+            let providers = ui.borrow().select(|state| state.config.clone());
+            ui.borrow_mut().dispatch(UiAction::ClosePicker);
+            ui.borrow_mut().dispatch(UiAction::OpenConfig(
+                providers.unwrap_or_default(),
+                Some(ConfigTab::Mcp),
+            ));
         }
         LocalBuiltin::Trust => {
             ui.borrow_mut().dispatch(UiAction::ClosePicker);
