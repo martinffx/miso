@@ -233,7 +233,7 @@ Run with a throwaway agent over `Channel::duplex()` and over real stdio (SDK 5.9
 1. **Yes.** A v1 agent built with `Agent.v1()` runs over `Channel::duplex()` and over `Stdio::new()`; `initialize` answers `protocolVersion` 1 on both.
 2. **Yes, with `SentRequest::cancel()`.** On the wire it is a plain `$/cancel_request` notification with the request's id, sent right after the request. The request is still answered once: an SDK client sees its `Responder::cancellation()` fire and answers `cancelled` (permission) or `cancel` (form); a client that answers `-32800` reaches the agent as an error. Whether Zed dismisses its dialog was not tried. If it does not, US-2's late answer is still ignored but the prompt stays on screen. Dropping a `SentRequest` sends the same cancel.
 3. **Yes.** Notifications sent before `responder.respond` reach the editor before the response, whether sent from the handler or from one spawned task: they share one outgoing queue. Sending from another task is not ordered against the response.
-4. **Pending, by hand in Zed.** Only T18 depends on it. The wire half is proved: with a client that advertises forms, the agent sends `elicitation/create` with `mode: form` and `requestId` equal to the unanswered `session/new` id, then answers `session/new` once the form is answered. To check Zed, run the spike agent at `~/.cache/miso-acp-spike` (its `README.md` says how). If no form appears, T18 builds the fallback in Trust step.
+4. **Yes (2026-12-19).** Zed shows a form scoped to the unanswered `session/new` while the thread is opening, with Submit, Decline and Cancel; tried with the built Trust step in a real undecided folder.
 
 ### SDK facts for later tasks
 
