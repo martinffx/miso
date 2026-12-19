@@ -116,6 +116,7 @@ fn saving_another_setting_keeps_claude_code_prompt() {
         &Setting::Theme("dracula".into()),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap();
     let text = std::fs::read_to_string(&path).unwrap();

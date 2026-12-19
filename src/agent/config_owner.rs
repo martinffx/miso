@@ -1,8 +1,10 @@
 //! The config owner: the one config state every root follows, and the lock that orders saves.
 
+use crate::agent::mcp_permissions::ServerName;
 use crate::config::{
     ConfigState, LoadedConfig, ModelNames, ProviderTable, SavedDefaults, SettingKey,
 };
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
@@ -59,7 +61,9 @@ impl ConfigOwner {
 
     /// Publishes a config re-read from disk (`/reload`) with the Provider Table and model names
     /// it was read against, under the same lock as saves so the order the file changed in is the
-    /// order every root sees.
+    /// order every root sees. A save may have changed the file since `loaded` was read, so the
+    /// Saved Defaults are read again under the lock, against the new tables and with the servers
+    /// that are off now; `loaded.saved` is published only when the file cannot be read.
     pub(crate) fn publish_loaded(
         &self,
         path: &Path,
@@ -69,12 +73,16 @@ impl ConfigOwner {
         let mut tables = self.tables();
         tables.providers = Arc::new(loaded.config.providers.clone());
         tables.model_names = Arc::new(model_names);
-        let next = Arc::new(ConfigState::new(
-            loaded.saved.clone(),
-            loaded.env_locks.clone(),
-            path,
-        ));
+        let off = self.state.borrow().saved.disabled_servers.clone();
+        let saved = SavedDefaults::read(path, &tables.providers, &tables.model_names, &off)
+            .unwrap_or_else(|_| loaded.saved.clone());
+        let next = Arc::new(ConfigState::new(saved, loaded.env_locks.clone(), path));
         self.state.send_replace(next);
+    }
+
+    /// The servers that are off in the config published now.
+    pub(crate) fn disabled_servers(&self) -> HashSet<ServerName> {
+        self.state.borrow().saved.disabled_servers.clone()
     }
 
     /// Runs `write` (a save that reads, edits and replaces the config file, given the Provider
@@ -213,5 +221,36 @@ mod tests {
         });
 
         assert_eq!(seen, [false, true]);
+    }
+
+    #[test]
+    fn a_reload_read_before_a_save_publishes_the_file_as_the_save_left_it() {
+        use crate::config::{Config, Setting};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("miso.toml");
+        let entry = "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"responses\"\ncredential = \"CF_TOKEN\"\n";
+        std::fs::write(
+            &path,
+            format!("model = \"cf/m\"\ntheme = \"old\"\n\n{entry}"),
+        )
+        .unwrap();
+        let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
+        let owner = ConfigOwner::new(
+            ConfigState::for_test(Default::default(), &path),
+            ProviderTable::built_in(),
+            ModelNames::default(),
+        );
+
+        // The save runs after the reload read the file, against the table the owner still holds.
+        owner.save(SettingKey::Theme, |providers, model_names| {
+            let theme = Setting::Theme("new".into());
+            crate::config::save(&path, &theme, providers, model_names, &Default::default())
+                .map_err(|error| error.to_string())
+        });
+        owner.publish_loaded(&path, &loaded, ModelNames::default());
+
+        let saved = owner.follow().current().saved.clone();
+        assert_eq!(saved.theme, "new");
+        assert_eq!(saved.model.to_string(), "cf/m");
     }
 }
