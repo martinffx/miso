@@ -47,7 +47,7 @@ Choices made while running the plan without asking. Each is for review in the PR
 
 ## T11: an Enter could choose something the user was not looking at
 
-- **Answer:** On the MCP tab, Enter is ignored for 300 ms after the options change what they stand for, and after another prompt covered the tab. Where "Start servers" or "Trust" is offered the wait is 1 s, because a held key first repeats after about 500 ms: holding Enter on "Don't start" could otherwise end as an approval. The startup prompt and the Directory Trust prompt get the same protection when another prompt covered them: a second Enter meant for an approval could trust the folder or approve its servers.
+- **Answer:** On the MCP tab, Enter is ignored for 300 ms after the options change what they stand for, and after another prompt covered the tab. Where "Start servers" or "Trust" is offered the wait is 1 s, because a held key first repeats after about 500 ms: holding Enter on "Don't start" could otherwise end as an approval. A keyboard set to wait 1 s or more before it repeats can still get through; telling a repeat from a press needs a terminal feature that not all have. The startup prompt and the Directory Trust prompt get the same protection when another prompt covered them: a second Enter meant for an approval could trust the folder or approve its servers.
 - **Why:** An approval must carry the version that was shown, and starting a repo's servers runs its code. The plan asks for the dwell only on the required lines.
 - **Source:** Loop batch 4
 

@@ -357,7 +357,16 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                 row(banner_height),
             );
         }
+        // Rows that were on screen for less than the dwell have not been read, so a resize that cuts
+        // off a required one starts the reading again. Once the dwell has passed they have been.
+        let dwelling = matches!(self.arming, Arming::ShownAt(_)) && !self.is_armed();
+        if dwelling {
+            self.body_list.restart_if_cut(usize::from(body_height));
+        }
         self.body_list.render(frame, row(body_height));
+        if dwelling && !self.body_list.has_seen_required() {
+            self.arming = Arming::Disarmed;
+        }
         row(gap_after_body);
         if editor_height > 0 {
             // The note opens under its option, indented to line up with the descriptions. The

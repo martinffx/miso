@@ -18,6 +18,7 @@ use crate::agent::types::{McpServerState, McpState, McpStatus};
 use crate::config::mcp::ServerSource;
 use crate::config::{FileHash, ProjectServersSummary, ServerAnswer};
 use crate::identity::Same;
+use crate::ui::component::Memo;
 use crate::ui::realm::components::project_servers_prompt::{
     DONT_START, START, WHEN_STARTED, question, send_answer,
 };
@@ -76,6 +77,8 @@ impl Same for Deps {
 struct Row {
     entry: Entry,
     label: String,
+    /// What a server would run, as shown: its options stand for this definition, not only its name.
+    definition: Vec<String>,
     detail: Vec<BodyLine>,
     /// How many leading lines of `detail` must have been on screen before a choice counts.
     required_lines: usize,
@@ -83,7 +86,6 @@ struct Row {
 }
 
 /// The list and the details behind it.
-#[derive(Default)]
 struct Rows {
     /// Above the options: the note for an empty list, and the faults that are no server's status.
     body: Vec<BodyLine>,
@@ -92,13 +94,12 @@ struct Rows {
 
 #[derive(Default)]
 pub(super) struct McpTab {
-    /// What `rows` was built from; none before the first build.
-    deps: Option<Deps>,
-    rows: Rows,
+    rows: Memo<Deps, Rows>,
     /// The entry whose details are shown in place of the list.
     detail: Option<Entry>,
-    /// What each option on the panel does, in order.
+    /// What each option on the panel does, in order, and the definition of the server it is for.
     picks: Vec<Pick>,
+    definition: Vec<String>,
 }
 
 impl McpTab {
@@ -110,9 +111,19 @@ impl McpTab {
         self.detail = None;
     }
 
+    fn rows(&self) -> &[Row] {
+        self.rows.cached().map_or(&[], |rows| &rows.rows)
+    }
+
     fn shown(&self) -> Option<&Row> {
         let entry = self.detail.as_ref()?;
-        self.rows.rows.iter().find(|row| row.entry == *entry)
+        self.rows().iter().find(|row| row.entry == *entry)
+    }
+
+    /// Whether the details ask the user to read before choosing, which is where the choice starts
+    /// a repo's servers.
+    pub(super) fn must_be_read(&self) -> bool {
+        self.shown().is_some_and(|row| row.required_lines > 0)
     }
 
     /// Whether the details are open on an entry that is gone.
@@ -148,31 +159,35 @@ impl ConfigPrompt {
 
     /// Builds the rows again if what they show moved, and says whether it did.
     pub(super) fn mcp_moved(&mut self) -> bool {
-        let deps = Some(self.mcp_deps());
-        if deps.same(&self.mcp.deps) {
-            return false;
-        }
-        self.mcp.rows = deps
-            .as_ref()
-            .map(|deps| build(deps, &self.root))
-            .unwrap_or_default();
-        self.mcp.deps = deps;
-        true
+        let deps = self.mcp_deps();
+        let mut moved = false;
+        self.mcp.rows.get(deps, |deps| {
+            moved = true;
+            build(deps, &self.root)
+        });
+        moved
     }
 
     /// The tab: the details that are open, else the list.
     pub(super) fn mcp_tab(&mut self) -> PromptTab<TabKey> {
-        let rows = &self.mcp.rows;
-        let (body, required_lines, picks) = match self.mcp.shown() {
-            Some(row) => (row.detail.clone(), row.required_lines, row.picks.clone()),
+        let (body, required_lines, picks, definition) = match self.mcp.shown() {
+            Some(row) => (
+                row.detail.clone(),
+                row.required_lines,
+                row.picks.clone(),
+                row.definition.clone(),
+            ),
             None => {
                 let open = |row: &Row| Pick::Open(row.entry.clone()).option(row.label.clone());
-                (rows.body.clone(), 0, rows.rows.iter().map(open).collect())
+                let body = self.mcp.rows.cached().map(|rows| rows.body.clone());
+                let picks = self.mcp.rows().iter().map(open).collect();
+                (body.unwrap_or_default(), 0, picks, Vec::new())
             }
         };
         let (picks, options): (Vec<_>, Vec<_>) = picks.into_iter().unzip();
-        if picks != self.mcp.picks {
+        if picks != self.mcp.picks || definition != self.mcp.definition {
             self.mcp.picks = picks;
+            self.mcp.definition = definition;
             self.panel.restart(TabKey::Mcp);
         }
         let mut tab = tab(TabKey::Mcp, body, options);
@@ -217,7 +232,7 @@ impl ConfigPrompt {
             (Entry::File(_), Entry::File(_)) => true,
             (listed, left) => listed == left,
         };
-        let at = self.mcp.rows.rows.iter().position(same_row).unwrap_or(0);
+        let at = self.mcp.rows().iter().position(same_row).unwrap_or(0);
         self.panel.set_draft(TabKey::Mcp, at, String::new());
     }
 }
@@ -263,10 +278,11 @@ fn server_row(server: &McpServerState) -> Row {
         _ => (status_text(server), None),
     };
     // The first line names the server.
-    let mut detail = server
+    let definition = server
         .summary
         .as_ref()
         .map_or_else(|| vec![shown_name.clone()], server_lines);
+    let mut detail = definition.clone();
     detail.push(format!("source: {source}"));
     detail.push(format!("status: {status}{pending}"));
     detail.extend(error.map(|reason| format!("error: {reason}")));
@@ -295,28 +311,27 @@ fn server_row(server: &McpServerState) -> Row {
     Row {
         entry: Entry::Server(name.clone()),
         label: format!("{shown_name} · {source} · {}{pending}", status_text(server)),
+        definition,
         detail: detail.into_iter().map(BodyLine::strong).collect(),
         required_lines: 0,
         picks,
     }
 }
 
-/// Whether the answer for `file` waits for the turn to end: approved, a server it lists is not
-/// there yet, and otherwise one still has to stop. A server that cannot start is a problem, so
-/// nothing waits for it.
+/// Whether the answer for `file` waits for the turn to end: a repo server still has to stop, be
+/// replaced or be reconnected, or, approved, a server the file lists is not there yet. A server
+/// that cannot start is a problem, so nothing waits for it.
 fn answer_pending(file: &ProjectServersSummary, state: Option<&McpState>) -> bool {
     let servers = state.map_or(&[][..], |state| &state.servers[..]);
     let problems = state.map_or(&[][..], |state| &state.problems[..]);
-    if file.answer == Some(ServerAnswer::Approved) {
-        file.servers.iter().any(|listed| {
-            servers.iter().all(|server| server.name != listed.name)
-                && problems.iter().all(|it| it.label != listed.name.as_str())
-        })
-    } else {
-        servers
-            .iter()
-            .any(|server| server.source == ServerSource::McpJson && server.pending)
-    }
+    let changing = servers
+        .iter()
+        .any(|server| server.source == ServerSource::McpJson && server.pending);
+    let missing = file.servers.iter().any(|listed| {
+        servers.iter().all(|server| server.name != listed.name)
+            && problems.iter().all(|it| it.label != listed.name.as_str())
+    });
+    changing || (file.answer == Some(ServerAnswer::Approved) && missing)
 }
 
 fn file_row(file: &ProjectServersSummary, root: &Path, deps: &Deps) -> Row {
@@ -346,6 +361,8 @@ fn file_row(file: &ProjectServersSummary, root: &Path, deps: &Deps) -> Row {
     Row {
         entry: Entry::File(file.hash),
         label: format!(".mcp.json · {answer} · {listed}{pending}"),
+        // The entry names the version of the file, so its picks already do.
+        definition: Vec::new(),
         detail,
         required_lines,
         picks: vec![pick],

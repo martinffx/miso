@@ -843,8 +843,7 @@ fn opened_on_the_mcp_tab_without_providers_the_model_tab_still_saves_a_provider_
         .borrow_mut()
         .dispatch(UiAction::OpenConfig(Vec::new(), Some(TabKey::Mcp)));
     let screen = rig.draw();
-    assert!(shows(&screen, "MCP"), "{screen:?}");
-    assert_eq!(rig.prompt.panel.selected(), Some(TabKey::Mcp));
+    assert!(shows(&screen, "No MCP servers"), "{screen:?}");
 
     for _ in 0..3 {
         rig.tap(Key::Left);

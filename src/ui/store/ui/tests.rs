@@ -175,10 +175,13 @@ fn the_agent_list_asks_for_the_keys_and_gives_them_back_and_a_new_session_drops_
 #[test]
 fn config_counts_an_opening_from_closed_and_a_reopen_while_open_only_refreshes() {
     let mut store = UiStore::default();
-    assert_eq!(store.select(config_opening), (0, None));
+    assert_eq!(store.select(config_opening), (0, ConfigTab::General, None));
     store.dispatch(UiAction::OpenConfig(Vec::new(), None));
     store.dispatch(UiAction::OpenConfig(Vec::new(), None));
-    assert_eq!(store.select(config_opening), (1, Some(Vec::new())));
+    assert_eq!(
+        store.select(config_opening),
+        (1, ConfigTab::General, Some(Vec::new()))
+    );
     assert!(store.select(config_open));
     store.dispatch(UiAction::CloseConfig);
     assert!(!store.select(config_open));
@@ -287,14 +290,19 @@ fn the_trust_prompt_counts_an_opening_from_closed() {
 }
 
 #[test]
-fn a_tab_ask_counts_each_time_and_a_plain_open_keeps_the_last_tab_without_a_new_ask() {
+fn opening_on_a_tab_counts_each_time_and_a_plain_open_starts_on_the_first_tab_only_from_closed() {
     let mut store = UiStore::default();
-    assert_eq!(store.select(config_tab_ask), (0, None));
+    let opening = |store: &UiStore| {
+        let (opens, tab, _) = store.select(config_opening);
+        (opens, tab)
+    };
     store.dispatch(UiAction::OpenConfig(Vec::new(), Some(ConfigTab::Mcp)));
     store.dispatch(UiAction::OpenConfig(Vec::new(), Some(ConfigTab::Mcp)));
-    assert_eq!(store.select(config_tab_ask), (2, Some(ConfigTab::Mcp)));
-    // `/config` asks for no tab, so a prompt that follows the count shows nothing new.
+    assert_eq!(opening(&store), (2, ConfigTab::Mcp));
+    // `/config` over an open prompt only refreshes it.
     store.dispatch(UiAction::OpenConfig(Vec::new(), None));
-    assert_eq!(store.select(config_tab_ask).0, 2);
-    assert_eq!(store.select(config_opening).0, 1);
+    assert_eq!(opening(&store), (2, ConfigTab::Mcp));
+    store.dispatch(UiAction::CloseConfig);
+    store.dispatch(UiAction::OpenConfig(Vec::new(), None));
+    assert_eq!(opening(&store), (3, ConfigTab::General));
 }

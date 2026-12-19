@@ -4,6 +4,7 @@
 use super::*;
 use crate::config::{ConfigState, DirectoryTrust, TrustKey};
 use crate::protocol::{OpenParams, OpenStart, SandboxBackend, SandboxStatus, Snapshot};
+use crate::ui::realm::components::prompt::HELD_KEY_DWELL;
 use crate::ui::store::agent::AgentStore;
 use crate::ui::store::agent::remote::fake::FakeConnection;
 use crate::ui::store::screen::PromptKind;
@@ -331,21 +332,18 @@ fn a_waiting_approval_takes_the_band_and_the_trust_prompt_returns_after_it() {
 #[test]
 fn a_second_enter_meant_for_an_approval_does_not_answer_the_prompt_behind_it() {
     use tuirealm::event::Key;
-    let second = std::time::Duration::from_secs(1);
     let mut harness = harness(seatbelt());
     harness.root(Session::new());
     harness.frame();
-    harness
-        .model
-        .set_prompt_dwell(std::time::Duration::from_millis(300));
-    harness.advance(second);
+    harness.model.set_prompt_dwell(HELD_KEY_DWELL);
+    harness.advance(HELD_KEY_DWELL);
     harness.frame();
     assert_eq!(harness.model.screen().prompt, Some(PromptKind::Trust));
 
     let child = harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "test")]);
     harness.frame();
     assert_eq!(harness.model.screen().prompt, Some(PromptKind::Approval));
-    harness.advance(second);
+    harness.advance(HELD_KEY_DWELL);
     harness.key(Key::Enter);
     let sent = harness.commands();
     assert!(
@@ -362,7 +360,7 @@ fn a_second_enter_meant_for_an_approval_does_not_answer_the_prompt_behind_it() {
 
     // Read again, it takes an answer.
     harness.frame();
-    harness.advance(second);
+    harness.advance(HELD_KEY_DWELL);
     harness.key(Key::Enter);
     let sent = harness.commands();
     assert!(

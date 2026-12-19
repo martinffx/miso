@@ -5,6 +5,7 @@ use super::super::super::tests::ROOT;
 use super::*;
 use crate::agent::protocol::{Action, McpServerChange};
 use crate::config::{ProjectServerDecision, TrustKey};
+use crate::ui::realm::components::prompt::HELD_KEY_DWELL;
 use crate::ui::store::test_support::{child_with_outcome, publish_child};
 use std::path::Path;
 use std::time::Duration;
@@ -199,9 +200,57 @@ fn start_servers_waits_for_the_dwell_so_a_burst_of_enters_only_opens_the_view() 
     }
     assert_shows(&rig.draw(), &[START]);
     assert!(rig.sent().is_empty(), "a held Enter never approves");
-    rig.wait(Duration::from_millis(300));
+    rig.wait(HELD_KEY_DWELL);
     rig.press(Key::Enter);
     assert_eq!(rig.sent().len(), 1);
+}
+
+/// The repeats of an Enter that stays down after a press.
+fn hold_enter(rig: &mut Rig) {
+    for wait in test_support::held_key() {
+        rig.wait(wait);
+        rig.press(Key::Enter);
+    }
+}
+
+#[test]
+fn an_enter_held_on_the_files_row_opens_it_and_never_approves() {
+    let mut rig = details(Vec::new(), Some(version(b"one", None, &["one"])));
+    hold_enter(&mut rig);
+    assert!(rig.sent().is_empty());
+    assert_shows(&rig.draw(), &[START]);
+
+    rig.wait(HELD_KEY_DWELL);
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), [answered(b"one", ServerAnswer::Approved)]);
+}
+
+#[test]
+fn an_enter_held_on_dont_start_never_approves_once_start_servers_takes_its_place() {
+    let file = |answer| Some(version(b"one", Some(answer), &["one"]));
+    let mut rig = details(Vec::new(), file(ServerAnswer::Approved));
+    rig.tap(Key::Enter);
+    assert_eq!(rig.sent(), [answered(b"one", ServerAnswer::Declined)]);
+    publish(
+        &mut rig,
+        Vec::new(),
+        Vec::new(),
+        file(ServerAnswer::Declined),
+    );
+    assert_shows(&rig.draw(), &[START]);
+
+    hold_enter(&mut rig);
+    assert!(rig.sent().is_empty());
+}
+
+#[test]
+fn coming_back_from_another_tab_to_start_servers_waits_as_long() {
+    let mut rig = details(Vec::new(), Some(version(b"one", None, &["one"])));
+    rig.tap(Key::Left);
+    rig.press(Key::Right);
+    assert_shows(&rig.draw(), &[START]);
+    hold_enter(&mut rig);
+    assert!(rig.sent().is_empty());
 }
 
 #[test]
@@ -349,6 +398,30 @@ fn a_server_that_goes_or_changes_its_choices_takes_no_key_meant_for_it() {
 }
 
 #[test]
+fn a_server_whose_definition_changes_takes_no_key_meant_for_the_old_one() {
+    let docs = |command: &str| {
+        let mut docs = connected("docs", ServerSource::MisoToml);
+        let summary = docs.summary.as_mut().unwrap();
+        summary.target = ServerTarget::Command {
+            command: command.into(),
+            args: Vec::new(),
+        };
+        docs
+    };
+    let mut rig = details(vec![docs("old")], None);
+    publish(&mut rig, vec![docs("new")], Vec::new(), None);
+    rig.wait(Duration::from_secs(1));
+    rig.press(Key::Enter);
+    rig.press(Key::Enter);
+    let sent = rig.actions();
+    assert!(sent.is_empty(), "{sent:?}");
+    assert_shows(&rig.draw(), &["docs: new"]);
+
+    rig.tap(Key::Enter);
+    assert_eq!(rig.actions().len(), 1);
+}
+
+#[test]
 fn an_answer_shows_as_pending_until_the_turn_ends() {
     // Approved during a turn: the server is not there yet.
     let approved = || Some(file(Some(ServerAnswer::Approved), &["one"]));
@@ -363,6 +436,19 @@ fn an_answer_shows_as_pending_until_the_turn_ends() {
     let mut one = connected("one", ServerSource::McpJson);
     publish(&mut rig, vec![one.clone()], Vec::new(), approved());
     assert!(!shows(&rig.draw(), "pending"));
+    // A new version that lists the same name is approved: the old version's server still runs.
+    let mut old = one.clone();
+    old.pending = true;
+    publish(
+        &mut rig,
+        vec![old],
+        Vec::new(),
+        Some(version(b"new", Some(ServerAnswer::Approved), &["one"])),
+    );
+    assert_shows(
+        &rig.draw(),
+        &[".mcp.json · approved · 1 server · change pending"],
+    );
     // Declined during a turn: the server still runs.
     one.pending = true;
     publish(

@@ -179,15 +179,18 @@ mod mcp {
     fn mcp_over_an_open_config_moves_to_the_tab_and_drops_an_open_editor() {
         let mut harness = harness(Session::default());
         harness.open_config();
-        // General: the first row is the theme list; open the editor of a number row instead.
-        for _ in 0..2 {
-            tap(&mut harness, Key::Down);
-        }
+        harness.frame();
+        // General: the first row is the theme list; open the editor of the number row after it.
+        tap(&mut harness, Key::Down);
+        let frame = harness.frame();
         tap(&mut harness, Key::Enter);
-        assert!(
-            harness.frame().contains("max agents"),
-            "an editor or list is open"
-        );
+        tap(&mut harness, Key::Char('7'));
+        let edited = harness.frame();
+        let row = frame.lines().find(|row| row.contains("max agents: "));
+        let number = row.and_then(|row| row.trim().rsplit(' ').next()).unwrap();
+        let typed = format!("max agents: {number}7");
+        assert!(!frame.contains(&typed), "{frame}");
+        assert!(edited.contains(&typed), "the editor is open: {edited}");
 
         open_mcp(&mut harness);
 

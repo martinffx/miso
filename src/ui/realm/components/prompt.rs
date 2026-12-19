@@ -42,6 +42,10 @@ pub(crate) fn system_wall_clock() -> WallClock {
 /// on its way when the selection moved cannot land on a call nobody has had time to read.
 pub(super) const DWELL: Duration = Duration::from_millis(300);
 
+/// The dwell where Enter could start a repo's servers or trust a folder. A held key first repeats
+/// after about 500 ms and the repeat looks like a new press, so `DWELL` would let it through.
+pub(crate) const HELD_KEY_DWELL: Duration = Duration::from_secs(1);
+
 /// Indents an option's description and note under its label.
 const DETAIL_INDENT: &str = "     ";
 
@@ -669,7 +673,27 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    use super::Clock;
     use ratatui::Frame;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// A clock the test moves by hand.
+    pub(crate) fn test_clock() -> (Clock, Arc<Mutex<Instant>>) {
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let shared = now.clone();
+        (Arc::new(move || *shared.lock().unwrap()), now)
+    }
+
+    pub(crate) fn advance(now: &Arc<Mutex<Instant>>, by: Duration) {
+        *now.lock().unwrap() += by;
+    }
+
+    /// The wait before each repeat of a key that stays down, for more than a second of repeats.
+    pub(crate) fn held_key() -> impl Iterator<Item = Duration> {
+        let repeats = std::iter::repeat_n(Duration::from_millis(33), 40);
+        std::iter::once(Duration::from_millis(500)).chain(repeats)
+    }
 
     /// Draws one frame of `width` x `height` and returns its rows with trailing blanks trimmed.
     pub(crate) fn rows(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> Vec<String> {
