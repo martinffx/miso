@@ -266,6 +266,14 @@ pub(crate) struct SessionTurn {
 mod current_run;
 pub(crate) use current_run::CurrentRun;
 
+/// Whether `session` is a Subagent whose Assignment has settled, so a User Turn it keeps loading
+/// is no work in progress.
+fn is_settled_delegation(session: &Session) -> bool {
+    session
+        .delegation()
+        .is_some_and(|delegation| delegation.is_settled())
+}
+
 impl SessionTurn {
     pub(crate) fn of(session: &Session) -> Self {
         let user_turns = || {
@@ -274,12 +282,10 @@ impl SessionTurn {
                 _ => None,
             })
         };
-        let settled_delegation = session
-            .delegation()
-            .is_some_and(|delegation| delegation.is_settled());
+        let settled_delegation = is_settled_delegation(session);
         let working = !settled_delegation
             && user_turns().any(|user| user.status() == UserTurnStatus::Materializing);
-        let materializing = user_turns().any(|user| user.is_reading_files());
+        let materializing = !settled_delegation && user_turns().any(|user| user.is_reading_files());
         let summary = if session.is_in_flight()
             || session.has_pending_user_turn()
             || session.has_submitting_user_turn()
@@ -305,18 +311,23 @@ impl SessionTurn {
 /// selectors, so a frame neither repeats the scan nor clones the Session.
 #[derive(Debug, Default)]
 pub(crate) struct SessionTurnMemo {
-    cached: Option<(imbl::Vector<Arc<Turn>>, SessionTurn)>,
+    cached: Option<(imbl::Vector<Arc<Turn>>, bool, SessionTurn)>,
 }
 
 impl SessionTurnMemo {
     pub(crate) fn of(&mut self, session: &Session) -> SessionTurn {
         let fresh = matches!(&self.cached,
-            Some((turns, _)) if same_vec_by(turns, session.turns(), Arc::ptr_eq));
+            Some((turns, settled, _)) if *settled == is_settled_delegation(session)
+                && same_vec_by(turns, session.turns(), Arc::ptr_eq));
         if !fresh {
-            self.cached = Some((session.turns().clone(), SessionTurn::of(session)));
+            self.cached = Some((
+                session.turns().clone(),
+                is_settled_delegation(session),
+                SessionTurn::of(session),
+            ));
         }
         match &self.cached {
-            Some((_, from_session)) => from_session.clone(),
+            Some((_, _, from_session)) => from_session.clone(),
             None => unreachable!("cached was just filled"),
         }
     }

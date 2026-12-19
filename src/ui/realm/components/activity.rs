@@ -400,4 +400,47 @@ mod tests {
         });
         assert!(!Arc::ptr_eq(&row.current_text(), &first));
     }
+
+    #[test]
+    fn a_settled_subagent_that_keeps_a_loading_message_stops_reading_files() {
+        use crate::agent::types::{
+            LiveChange, RunOutcome, UserMessage, UserTurnStatus, apply_decider,
+        };
+        use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
+        let mut fixture = LiveFixture::new();
+        let mut store = fixture.store();
+        let mut child = child_with_outcome(fixture.live.session(), "general", None);
+        apply_decider(&mut child, |s| {
+            s.create_pending_user_turn(UserMessage::new("@file"))
+        })
+        .unwrap();
+        let crate::agent::types::Turn::User(user) = &mut child.turns_mut_for_test()[0] else {
+            panic!("user");
+        };
+        user.set_status_for_test(UserTurnStatus::Materializing);
+        let id = child.id();
+        publish_child(&mut fixture, &mut store, child);
+        let ui = Shared::new(UiStore::default());
+        ui.borrow_mut().dispatch(UiAction::Inspect(Some(id)));
+        let agent = Shared::new(store);
+        let mut row = ActivityRow::new(agent.clone(), ui, Shared::default());
+        assert_eq!(drawn(&mut row), "Reading files...");
+
+        // The root announces the end: the listed copy settles and keeps its turns.
+        fixture.live_change(LiveChange::ChildEnded {
+            session_id: id,
+            outcome: RunOutcome::Completed {
+                response: "done".into(),
+            },
+        });
+        {
+            let mut store = agent.borrow_mut();
+            store.drain_inbound();
+            store.pin_root();
+            store.observe_children();
+        }
+
+        assert_eq!(drawn(&mut row), "", "a settled Subagent is not reading");
+        assert_eq!(row.desired_height(40), 0);
+    }
 }
