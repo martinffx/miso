@@ -211,6 +211,7 @@ fn a_turn_cut_off_by_a_daemon_restart_is_recovered_and_continued() {
     client.attach(id);
     client.submit(id, "restart marker");
     home.proxy.wait_for_connections(1);
+    client.wait_until_stored(id);
 
     // What `/restart` comes to: the daemon stops, a new one starts. The stop is a crash, so the
     // daemon drains nothing.
@@ -277,6 +278,7 @@ fn after_a_shutdown_a_turnless_root_is_opened_new_and_a_root_with_a_turn_is_resu
     client.attach(with_turn);
     client.submit(with_turn, "shutdown marker");
     home.proxy.wait_for_connections(1);
+    client.wait_until_stored(with_turn);
     let mut turnless_client = home.client();
     let turnless = turnless_client.open_new(&home);
     turnless_client.attach(turnless);

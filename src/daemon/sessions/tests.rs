@@ -749,7 +749,7 @@ async fn until_next_error(attached: &Attached, shown: &Arc<AgentError>) -> Sessi
     .await
 }
 
-/// Waits until the root has logged past line `seq`: the call a Resumed Session starts at once for
+/// Waits until the root has logged past line `seq` and is idle again: the call a Resumed Session starts at once for
 /// its Ready message has failed and written its lines. Waiting on a changed error instead races
 /// the call, which may fail before the Client first looks.
 async fn until_logged_past(attached: &Attached, seq: u64) -> Session {
@@ -758,6 +758,7 @@ async fn until_logged_past(attached: &Attached, seq: u64) -> Session {
             if let Start::Snapshot { seq: now, session } =
                 attached.feed().attach(None).await.unwrap().start
                 && now > seq
+                && !working(&session)
             {
                 return *session;
             }

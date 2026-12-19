@@ -56,12 +56,12 @@ impl Follower {
 /// A user directory holding the shared `miso.toml` and the Session Store, plus one directory per
 /// Client to launch from.
 struct Fixture {
-    tmp: tempfile::TempDir,
+    tmp: Arc<tempfile::TempDir>,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = Arc::new(tempfile::tempdir().unwrap());
         Self { tmp }
     }
 
@@ -111,7 +111,8 @@ impl Fixture {
             config_state: saved_with(config, &self.config_path(), projects),
             providers: seeded(config, &provider),
             models: ModelCatalog::empty(),
-        });
+        })
+        .keeping(&self.tmp);
         (host, provider)
     }
 }
@@ -467,7 +468,8 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
         config_state: saved_as(&config, &f.config_path()),
         providers: seeded(&config, &provider),
         models: ModelCatalog::empty(),
-    });
+    })
+    .keeping(&f.tmp);
     let agent = host
         .start_root(
             f.startup(&f.launch("work"), sh()),
@@ -612,7 +614,8 @@ fn saved_auto_approval_without_a_decision_model_starts_off_with_an_error() {
         config_state: state,
         providers: seeded(&config, &provider),
         models: ModelCatalog::empty(),
-    });
+    })
+    .keeping(&f.tmp);
 
     let agent = host
         .start_root(
@@ -700,7 +703,8 @@ async fn a_root_starts_in_the_configured_mode() {
         config_state: saved_as(&config, &f.config_path()),
         providers: seeded(&config, &provider),
         models: ModelCatalog::empty(),
-    });
+    })
+    .keeping(&f.tmp);
     let agent = host
         .start_root(
             f.startup(&f.launch("work"), sh()),
