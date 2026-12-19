@@ -274,7 +274,7 @@ The Modal opened by `/provider` that lists each Provider Profile, marks the curr
 _Avoid_: Config editor, credential manager.
 
 **Config Prompt**:
-The prompt in the prompt band opened by `/config`, on the shared Prompt Panel like a question or permission prompt. Its Tabs (General, Model, Permissions, Tools) are forms of `field: value` rows over `miso.toml`. It replaces the Composer and has the keys while shown; Esc goes back a step, then closes it, and the draft returns untouched.
+The prompt in the prompt band opened by `/config`, on the shared Prompt Panel like a question or permission prompt. Its Tabs (General, Model, Permissions, Tools) are forms of `field: value` rows over `miso.toml`; the MCP Tab lists the root's MCP Servers and its `.mcp.json` from the published MCP Status, and Enter on a row shows that server's details. It replaces the Composer and has the keys while shown; Esc goes back a step, then closes it, and the draft returns untouched.
 _Avoid_: Config Panel, overlay, page, preferences, settings screen.
 
 **Trust Prompt**:

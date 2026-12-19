@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::mcp_permissions::ServerName;
 use crate::agent::protocol::Action;
 use crate::agent::types::LiveChange;
-use crate::config::{ConfigState, FileHash, TrustKey};
+use crate::config::{ConfigState, FileHash, ProjectServerSummary, ServerTarget, TrustKey};
 use crate::ui::realm::components::prompt::{system_clock, test_support};
 use crate::ui::store::test_support::{ActionReceiver, LiveFixture, running_tool_turn};
 use std::collections::BTreeMap;

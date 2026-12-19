@@ -10,14 +10,14 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use tuirealm::event::KeyModifiers;
 
-struct Rig {
-    _fixture: LiveFixture,
-    prompt: ConfigPrompt,
-    ui: Shared<UiStore>,
+pub(super) struct Rig {
+    pub(super) fixture: LiveFixture,
+    pub(super) prompt: ConfigPrompt,
+    pub(super) ui: Shared<UiStore>,
     rx: crate::ui::store::test_support::ActionReceiver,
 }
 
-fn state(mutate: impl FnOnce(&mut ConfigState)) -> ConfigState {
+pub(super) fn state(mutate: impl FnOnce(&mut ConfigState)) -> ConfigState {
     let mut state = ConfigState::for_test_on(
         crate::config::Config::on_openai().model,
         BTreeMap::new(),
@@ -71,7 +71,7 @@ fn providers() -> Vec<ProviderStatus> {
     ]
 }
 
-fn rig(config: Option<ConfigState>) -> Rig {
+pub(super) fn rig(config: Option<ConfigState>) -> Rig {
     rig_with(config, None)
 }
 
@@ -105,7 +105,7 @@ fn rig_with(config: Option<ConfigState>, keymap: Option<Arc<crate::keymap::Keyma
             ],
             system_clock(),
         ),
-        _fixture: fixture,
+        fixture,
         ui,
         rx,
     };
@@ -114,12 +114,12 @@ fn rig_with(config: Option<ConfigState>, keymap: Option<Arc<crate::keymap::Keyma
 }
 
 impl Rig {
-    fn draw(&mut self) -> Vec<String> {
+    pub(super) fn draw(&mut self) -> Vec<String> {
         test_support::rows(80, 40, |frame| self.prompt.view(frame, frame.area()))
     }
 
     /// A key, then a frame so the panel is armed for the next Enter.
-    fn tap(&mut self, code: Key) {
+    pub(super) fn tap(&mut self, code: Key) {
         self.prompt.on_key(&KeyEvent {
             code,
             modifiers: KeyModifiers::NONE,
@@ -145,11 +145,11 @@ impl Rig {
     }
 }
 
-fn shows(screen: &[String], text: &str) -> bool {
+pub(super) fn shows(screen: &[String], text: &str) -> bool {
     test_support::shows(screen, text)
 }
 
-fn go_to(rig: &mut Rig, tab: usize) {
+pub(super) fn go_to(rig: &mut Rig, tab: usize) {
     for _ in 0..tab {
         rig.tap(Key::Right);
     }

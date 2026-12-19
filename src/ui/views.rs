@@ -7,6 +7,7 @@ pub(crate) mod banner;
 mod checklist;
 pub(crate) mod footer;
 mod inspector;
+pub(crate) mod mcp_servers;
 mod mcp_status;
 mod mode_line;
 mod permissions;
