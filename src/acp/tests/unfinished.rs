@@ -1,5 +1,5 @@
 //! When a thread counts a Subagent as unfinished: those a Snapshot lists, and those a finished
-//! `spawn_agent` call names before the root has announced them.
+//! `subagent` call names before the root has announced them.
 
 use uuid::Uuid;
 
@@ -78,6 +78,7 @@ fn a_child_whose_result_the_root_imported_is_not() {
     let mut root = Session::default();
     let child = subagent(&root);
     let result = ResultAttribution {
+        assignment_number: 0,
         child_session_id: child.id(),
         definition: "general".into(),
         color: None,
@@ -97,16 +98,16 @@ fn a_child_whose_result_the_root_imported_is_not() {
     assert!(!replicas.subagents_unfinished());
 }
 
-// ---- spawn_agent calls
+// ---- subagent calls
 
-/// The root's lines for a `spawn_agent` call that settled with a receipt naming `child`.
+/// The root's lines for a `subagent` call that settled with a receipt naming `child`.
 fn spawning(script: &mut Script, child: Uuid) -> Vec<Update> {
     script.commit(None, |draft| {
         let delta = draft.session().start_assistant_turn().unwrap();
         draft.stream(&delta).unwrap();
         let tool = draft
             .apply_decider(|s| {
-                s.append_provider_tool_call("fc_spawn", "call_spawn", "spawn_agent", "{}")
+                s.append_provider_tool_call("fc_spawn", "call_spawn", "subagent", "{}")
             })
             .unwrap();
         draft

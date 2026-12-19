@@ -21,7 +21,7 @@ struct HeldProvider(Arc<Notify>, Vec<ProviderEvent>);
 impl Provider for HeldProvider {
     async fn stream(
         &self,
-        _: Uuid,
+        _: &crate::provider::types::CallScope,
         _: &PromptProjection,
         _: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
@@ -64,6 +64,7 @@ fn fixture_with_limit(credentials: bool, events: Vec<ProviderEvent>, limit: usiz
     let catalog = AgentCatalog::default();
     let (owner, events) = SubagentCoordinator::start_with(
         CoordinatorConfig {
+            env: crate::project::ClientEnv::default(),
             models: crate::model_catalog::ModelCatalog::empty(),
             delegating_session_id: Uuid::new_v4(),
             store: store.clone(),

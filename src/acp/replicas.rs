@@ -156,14 +156,14 @@ impl Replicas {
     }
 
     /// Whether a Subagent may still be running: one has not ended, or the root's Session holds a
-    /// finished `spawn_agent` call for one that is not announced yet (the receipt is sent before
+    /// finished `subagent` call for one that is not announced yet (the receipt is sent before
     /// the announcement). Only the root's `ChildEnded` ends one: the child's own outcome is
     /// written before the root imports its result, so reading it would show a gap.
     pub(super) fn subagents_unfinished(&self) -> bool {
         !self.unfinished.is_empty() || self.unannounced_spawn()
     }
 
-    /// Whether a `spawn_agent` call that settled in this thread's time names a Subagent the root
+    /// Whether a `subagent` call that settled in this thread's time names a Subagent the root
     /// has not announced, ended, or imported the result of.
     fn unannounced_spawn(&self) -> bool {
         let imported = imported_results(self.root());
@@ -290,7 +290,7 @@ fn imported_results(root: &Session) -> HashSet<Uuid> {
         .collect()
 }
 
-/// The Subagents the root's finished `spawn_agent` calls name, from their receipts.
+/// The Subagents the root's finished `subagent` calls name, from their receipts.
 fn spawned(root: &Session) -> impl Iterator<Item = Uuid> + '_ {
     root.turns()
         .iter()
@@ -301,7 +301,7 @@ fn spawned(root: &Session) -> impl Iterator<Item = Uuid> + '_ {
         .flat_map(|assistant| assistant.items().iter())
         .filter_map(|item| match &**item {
             Item::Tool(tool)
-                if tool.name() == "spawn_agent" && tool.status() == ToolItemStatus::Completed =>
+                if tool.name() == "subagent" && tool.status() == ToolItemStatus::Completed =>
             {
                 let Some(ToolResult::Completed { output }) = tool.result() else {
                     return None;

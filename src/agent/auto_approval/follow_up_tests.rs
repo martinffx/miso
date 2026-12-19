@@ -37,6 +37,7 @@ fn messaged_subagent(messages: &[&str]) -> (Session, crate::agent::types::ItemId
         title: "Run shell command".into(),
         details: json!({ "command": command, "shell": "/bin/zsh", "workspace_root": "/repo" }),
         shell: Some(ShellApproval {
+            justification: None,
             command: command.into(),
             offer: Vec::new(),
         }),

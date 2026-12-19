@@ -18,7 +18,7 @@
 //!   the User Turn, so the second finds the new turn open and notes nothing.
 //! - A child's result is imported, as a line, before its `ChildEnded`; an unfinished Subagent
 //!   is one the root has not ended, so the result holds the prompt from there on.
-//! - A Subagent is announced after the `spawn_agent` receipt, but the turn that spawned it stays
+//! - A Subagent is announced after the `subagent` receipt, but the turn that spawned it stays
 //!   open until its continuation finishes, which cannot happen before the announcement.
 //!
 //! How it ended is read from the last Assistant Turn once the Session has settled, because steering
