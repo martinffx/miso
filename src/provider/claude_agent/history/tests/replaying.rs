@@ -139,6 +139,7 @@ async fn the_checklist_reads_as_it_does_for_the_other_providers() {
         default_instructions: || None,
         request_headers: |_| Ok(Default::default()),
         auto_reasoning_continuity: false,
+        model_not_found: None,
     };
     let request = build_request(
         chat.projection.as_ref().unwrap(),

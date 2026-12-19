@@ -14,6 +14,7 @@ fn test_policy() -> ResponsesBackendPolicy {
         default_instructions: || None,
         request_headers: |_session_id| Ok(HeaderMap::new()),
         auto_reasoning_continuity: true,
+        model_not_found: None,
     }
 }
 

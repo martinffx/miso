@@ -38,7 +38,10 @@ pub(crate) fn non_success_error(
         "Responses request failed"
     );
 
-    let message = user_facing_error_message(policy.provider_label, status, error_code.as_deref());
+    let message = match (policy.model_not_found, error_code.as_deref()) {
+        (Some(message), Some("model_not_found")) => message.to_string(),
+        (_, code) => user_facing_error_message(policy.provider_label, status, code),
+    };
 
     ProviderError::Api {
         message,

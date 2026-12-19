@@ -50,6 +50,9 @@ pub(crate) struct ResponsesBackendPolicy {
     pub default_instructions: fn() -> Option<String>,
     pub request_headers: fn(Uuid) -> Result<HeaderMap, ProviderError>,
     pub auto_reasoning_continuity: bool,
+    /// What to tell the user when the backend answers `model_not_found`; `None` keeps the plain
+    /// error.
+    pub model_not_found: Option<&'static str>,
 }
 
 #[derive(Clone, Debug)]

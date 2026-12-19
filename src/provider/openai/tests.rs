@@ -633,6 +633,43 @@ fn non_success_error_includes_status_and_code() {
     );
 }
 
+/// What ChatGPT answers for a model the login's plan does not include.
+const MODEL_NOT_ON_PLAN: &str = r#"{"detail":"The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.","error":{"type":"invalid_request_error","code":"model_not_found"}}"#;
+
+#[test]
+fn a_model_a_chatgpt_login_may_not_use_says_to_pick_another() {
+    let err = non_success_error_for_backend(
+        OpenAiBackend::ChatGptCodex,
+        StatusCode::BAD_REQUEST,
+        &HeaderMap::new(),
+        MODEL_NOT_ON_PLAN,
+    );
+
+    assert_eq!(
+        err,
+        ProviderError::Api {
+            message: "Your ChatGPT login cannot use this model; pick another with /model, such as gpt-6-luna"
+                .to_string(),
+            status_code: Some(400),
+            error_code: Some("model_not_found".to_string()),
+        }
+    );
+}
+
+#[test]
+fn an_unknown_model_on_an_api_key_keeps_the_plain_error() {
+    let err = non_success_error(
+        StatusCode::BAD_REQUEST,
+        &HeaderMap::new(),
+        MODEL_NOT_ON_PLAN,
+    );
+
+    assert_eq!(
+        err.to_string(),
+        "API error: OpenAI Responses request failed: 400 Bad Request [model_not_found]"
+    );
+}
+
 #[test]
 fn non_success_error_reads_top_level_message_shape() {
     let headers = HeaderMap::new();
