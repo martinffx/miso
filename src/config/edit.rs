@@ -212,22 +212,24 @@ fn assign_in_project(
     assign_in(root, &["projects", project.as_str()], key, new)
 }
 
-/// Removes `enabled` from a server's entry. The comment lines above it move to the next key, else
-/// to the next table header, else to the end of the file, so they are not lost with the key. A
-/// server that is not in the file has nothing to remove.
-fn enable_server(doc: &mut DocumentMut, name: &str) {
-    let root = doc.as_table_mut();
-    let Some(entry) = root
+/// Removes `enabled` from a server's entry, which may be a table or an inline table. The comment
+/// lines above it move to the next key, or to the entry's own header when it was the last key, so
+/// they stay with their server. A comment on the same line as the key is dropped with it. A server
+/// that is not in the file has nothing to remove.
+fn enable_server(root: &mut Table, name: &str) {
+    let Some(item) = root
         .get_mut("mcp")
         .and_then(|mcp| mcp.get_mut("servers"))
         .and_then(|servers| servers.get_mut(name))
-        .and_then(Item::as_table_mut)
     else {
         return;
     };
+    let Some(entry) = item.as_table_like_mut() else {
+        return;
+    };
     let prefix = entry
-        .key("enabled")
-        .and_then(|key| key.leaf_decor().prefix())
+        .get_key_value("enabled")
+        .and_then(|(key, _)| key.leaf_decor().prefix())
         .and_then(|prefix| prefix.as_str())
         .unwrap_or_default()
         .to_owned();
@@ -236,55 +238,23 @@ fn enable_server(doc: &mut DocumentMut, name: &str) {
         .map(|(key, _)| key.to_owned())
         .skip_while(|key| key != "enabled")
         .nth(1);
-    let position = entry.position();
     entry.remove("enabled");
     if prefix.trim().is_empty() {
         return;
     }
-    let prepend = |decor: &mut Decor| {
-        let rest = decor.prefix().and_then(|p| p.as_str()).unwrap_or_default();
-        decor.set_prefix(format!("{prefix}{rest}"));
-    };
     if let Some(mut key) = next.and_then(|next| entry.key_mut(&next)) {
-        prepend(key.leaf_decor_mut());
-        return;
-    }
-    let mut later = None;
-    if let Some(position) = position {
-        next_table_after(doc.as_table(), &mut Vec::new(), position, &mut later);
-    }
-    let header = later.and_then(|(_, path)| {
-        let mut table = doc.as_table_mut();
-        for key in &path {
-            table = table.get_mut(key)?.as_table_mut()?;
-        }
-        Some(table)
-    });
-    match header {
-        Some(table) => prepend(table.decor_mut()),
-        None => {
-            let trailing = doc.trailing().as_str().unwrap_or_default().to_owned();
-            doc.set_trailing(format!("{prefix}{trailing}"));
-        }
-    }
-}
-
-/// The table written after position `after` that comes first, with its key path.
-fn next_table_after(
-    table: &Table,
-    path: &mut Vec<String>,
-    after: isize,
-    best: &mut Option<(isize, Vec<String>)>,
-) {
-    for (key, item) in table {
-        let Item::Table(child) = item else { continue };
-        path.push(key.to_owned());
-        let nearer = |at: isize| at > after && best.as_ref().is_none_or(|(b, _)| at < *b);
-        if let Some(at) = child.position().filter(|at| nearer(*at)) {
-            *best = Some((at, path.clone()));
-        }
-        next_table_after(child, path, after, best);
-        path.pop();
+        let rest = key
+            .leaf_decor()
+            .prefix()
+            .and_then(|p| p.as_str())
+            .unwrap_or_default();
+        let joined = format!("{prefix}{rest}");
+        key.leaf_decor_mut().set_prefix(joined);
+    } else if let Some(table) = item.as_table_mut() {
+        let decor = table.decor_mut();
+        let head = decor.prefix().and_then(|p| p.as_str()).unwrap_or_default();
+        let joined = format!("{head}{prefix}");
+        decor.set_prefix(joined);
     }
 }
 
@@ -334,7 +304,7 @@ pub fn set(doc: &str, setting: &Setting) -> Result<String, ConfigError> {
         Setting::McpServerEnabled(name, false) => {
             assign_in(root, &["mcp", "servers", name.as_str()], "enabled", false)?;
         }
-        Setting::McpServerEnabled(name, true) => enable_server(&mut parsed, name.as_str()),
+        Setting::McpServerEnabled(name, true) => enable_server(root, name.as_str()),
     }
     Ok(parsed.to_string())
 }
