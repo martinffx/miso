@@ -280,7 +280,7 @@ fn main_returns_to_where_it_was_after_a_subagents_view_when_the_screen_was_not_f
         // Nothing is lost: what the live area pushed up is in the scrollback.
         for kept in ["history 00", "history 01", "fresh a"] {
             assert!(
-                everything.contains(&kept.to_string()),
+                everything.iter().any(|row| row == kept),
                 "{live} -> {back}: {everything:#?}"
             );
         }
