@@ -468,6 +468,43 @@ fn a_resize_that_cuts_off_the_required_rows_during_the_dwell_disarms_the_panel()
 }
 
 #[test]
+fn opening_the_note_editor_during_the_dwell_does_not_disarm_the_panel() {
+    // Tall enough for the ten required rows, and no taller: the editor takes one of them.
+    let height = (1..40)
+        .find(|&height| {
+            let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock());
+            panel.set_tabs("chip", vec![tab_with("a", 10, 10)]);
+            let drawn = screen(&mut panel, 80, height);
+            shows(&drawn, "row 9") && shows(&drawn, "Tab note")
+        })
+        .unwrap();
+    let (clock, now) = test_clock();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), clock);
+    panel.set_tabs("chip", vec![tab_with("a", 10, 10)]);
+    screen(&mut panel, 80, height);
+
+    advance(&now, DWELL / 2);
+    tap(&mut panel, Key::Tab);
+    assert!(panel.is_editing());
+    screen(&mut panel, 80, height);
+    for ch in "why".chars() {
+        tap(&mut panel, Key::Char(ch));
+    }
+    screen(&mut panel, 80, height);
+
+    advance(&now, DWELL);
+    screen(&mut panel, 80, height);
+    assert_eq!(
+        tap(&mut panel, Key::Enter),
+        Some(PanelOutcome::Commit {
+            key: "a",
+            option: 0,
+            note: "why".into()
+        })
+    );
+}
+
+#[test]
 fn a_resize_after_the_dwell_leaves_the_panel_armed() {
     let (clock, now) = test_clock();
     let mut panel = PromptPanel::new(ActiveTheme::default(), clock);

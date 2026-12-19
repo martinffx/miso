@@ -149,7 +149,7 @@ The servers still end with the loop, because the loop owns `McpServers`.
 - All text from a repo or a server goes through `one_line`, as in the startup prompt.
 - The startup prompt says the servers start now, or when the running turn ends.
 - `/mcp` has the default key `<leader>i`, because every command needs one, and is listed after `config`.
-- On the tab, Enter is ignored for 300 ms, or 1 s where "Start servers" is offered, after the options change what they stand for, and after another prompt covered it. The startup prompt and the Directory Trust prompt get the same protection.
+- On the tab, Enter is ignored for 300 ms in the list and for 1 s in every detail view, after the options change what they stand for, and after another prompt covered it. Both startup prompts wait 1 s.
 - A repo server that is off with no `miso.toml` entry has no action. A Disable that waits for the turn cannot be undone until it applied. The file's row reads "change pending" while its servers still have to start or stop.
 
 ### Seams

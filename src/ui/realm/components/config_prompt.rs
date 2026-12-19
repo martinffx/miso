@@ -293,13 +293,14 @@ impl ConfigPrompt {
     }
 
     /// The footer and the dwell of the selected tab. Only the MCP tab makes Enter wait: it alone
-    /// starts and stops programs, and its rows change on their own. `sync` ends with this, and every
+    /// starts and stops programs, and its rows change on their own. Every detail view waits as long
+    /// as a held key takes to repeat, because the Enter that opened it may still be down. `sync` ends with this, and every
     /// key and draw starts with `sync`, so the dwell is always that of the options a key meets.
     fn follow_tab(&mut self) {
         if self.panel.selected() == Some(TabKey::Mcp) {
             let [text, scrolling] = self.mcp.footers();
             self.panel.set_footers(text, scrolling);
-            self.panel.set_dwell(if self.mcp.must_be_read() {
+            self.panel.set_dwell(if self.mcp.is_open() {
                 HELD_KEY_DWELL
             } else {
                 DWELL

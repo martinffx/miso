@@ -120,12 +120,6 @@ impl McpTab {
         self.rows().iter().find(|row| row.entry == *entry)
     }
 
-    /// Whether the details ask the user to read before choosing, which is where the choice starts
-    /// a repo's servers.
-    pub(super) fn must_be_read(&self) -> bool {
-        self.shown().is_some_and(|row| row.required_lines > 0)
-    }
-
     /// Whether the details are open on an entry that is gone.
     pub(super) fn lost_its_entry(&self) -> bool {
         self.is_open() && self.shown().is_none()
