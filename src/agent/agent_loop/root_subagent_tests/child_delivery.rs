@@ -361,6 +361,7 @@ async fn failed_child_delivery_names_the_delivery_in_the_live_error() {
         Box::new(move |id| {
             SubagentCoordinator::start_with(
                 CoordinatorConfig {
+                    env: crate::project::ClientEnv::default(),
                     models: crate::model_catalog::ModelCatalog::empty(),
                     delegating_session_id: id,
                     store: factory_store.clone(),
