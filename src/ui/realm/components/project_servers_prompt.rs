@@ -15,13 +15,13 @@ use super::prompt::{
 };
 use super::trust_prompt;
 use crate::config::{
-    ProjectServerDecision, ProjectServerSummary, ProjectServersSummary, ServerAnswer, ServerTarget,
-    Setting, SettingKey, TrustStanding,
+    ProjectServerDecision, ProjectServersSummary, ServerAnswer, Setting, SettingKey, TrustStanding,
 };
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::{UiAction, active_theme, project_servers_opens};
 use crate::ui::store::{AgentStore, Shared, UiStore};
+use crate::ui::views::mcp_servers::server_lines;
 use crate::ui::views::text::escaped_line;
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
@@ -153,7 +153,7 @@ impl ProjectServersPrompt {
             ),
         ];
         for server in &summary.servers {
-            body.extend(server_lines(server));
+            body.extend(server_lines(server).into_iter().map(BodyLine::strong));
         }
         let required_lines = body.len();
         body.push(BodyLine::muted(
@@ -227,54 +227,6 @@ impl ProjectServersPrompt {
     pub(crate) fn without_dwell(mut self) -> Self {
         self.set_dwell(std::time::Duration::ZERO);
         self
-    }
-}
-
-/// The lines that say what one server would run. All of it is repo text, so each part is cleaned
-/// and kept on one line, and a word with a space or a quote is quoted so the words stay apart.
-fn server_lines(server: &ProjectServerSummary) -> Vec<BodyLine> {
-    let (what, sets) = match &server.target {
-        ServerTarget::Command { command, args } => (
-            std::iter::once(command)
-                .chain(args)
-                .map(|word| quoted(&escaped_line(word)))
-                .collect::<Vec<_>>()
-                .join(" "),
-            "env",
-        ),
-        ServerTarget::Url(url) => (escaped_line(url), "headers"),
-    };
-    let names = |names: &[String]| {
-        names
-            .iter()
-            .map(|name| escaped_line(name))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let mut lines = vec![BodyLine::strong(format!(
-        "{}: {what}",
-        escaped_line(server.name.as_str())
-    ))];
-    if !server.variables.is_empty() {
-        lines.push(BodyLine::strong(format!(
-            "  reads: {}",
-            names(&server.variables)
-        )));
-    }
-    if !server.entries.is_empty() {
-        lines.push(BodyLine::strong(format!(
-            "  sets {sets}: {}",
-            names(&server.entries)
-        )));
-    }
-    lines
-}
-
-fn quoted(word: &str) -> String {
-    if word.is_empty() || word.contains(|c: char| c.is_whitespace() || c == '"' || c == '\\') {
-        format!("{word:?}")
-    } else {
-        word.to_owned()
     }
 }
 

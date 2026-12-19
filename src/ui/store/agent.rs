@@ -5,7 +5,7 @@ use crate::agent::mcp_permissions::McpRule;
 use crate::agent::protocol::Action;
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::{McpState, Session};
-use crate::config::{ModelId, Setting, SettingKey};
+use crate::config::{ModelId, ProjectServersSummary, Setting, SettingKey};
 use crate::file_search::FileReference;
 use crate::git_snapshot::GitSnapshot;
 use std::sync::Arc;
@@ -109,6 +109,14 @@ pub(crate) fn yolo(agent: &AgentStore) -> bool {
 pub(crate) fn mcp_state(agent: &AgentStore) -> Option<Arc<McpState>> {
     agent
         .select(|session| session.live().mcp().cloned())
+        .flatten()
+}
+
+/// Selector: the root's `.mcp.json` and the answer for it, by pointer. None when there is no file
+/// to show.
+pub(crate) fn project_servers(agent: &AgentStore) -> Option<Arc<ProjectServersSummary>> {
+    agent
+        .select(|session| session.live().project_servers().cloned())
         .flatten()
 }
 

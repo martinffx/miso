@@ -48,13 +48,15 @@ enum TabKey {
     Model,
     Permissions,
     Tools,
+    Mcp,
 }
 
-const TABS: [TabKey; 4] = [
+const TABS: [TabKey; 5] = [
     TabKey::General,
     TabKey::Model,
     TabKey::Permissions,
     TabKey::Tools,
+    TabKey::Mcp,
 ];
 
 impl TabKey {
@@ -64,6 +66,7 @@ impl TabKey {
             Self::Model => "Model",
             Self::Permissions => "Permissions",
             Self::Tools => "Tools",
+            Self::Mcp => "MCP",
         }
     }
 
@@ -79,10 +82,10 @@ impl TabKey {
             | SettingKey::ReadRoots
             | SettingKey::DecisionModel
             | SettingKey::AutoApproval
-            | SettingKey::SandboxMode
-            | SettingKey::ProjectTrust
-            // Until the MCP tab exists, the closest tab.
-            | SettingKey::McpServers => Self::Permissions,
+            | SettingKey::SandboxMode => Self::Permissions,
+            // `ProjectTrust` also stands for the `.mcp.json` answer, which this tab sends, so a
+            // failed save of either shows here. The trust setting has no row in `/config`.
+            SettingKey::ProjectTrust | SettingKey::McpServers => Self::Mcp,
             SettingKey::ToolLimit(_) => Self::Tools,
         }
     }
@@ -169,6 +172,8 @@ enum View {
     Values(Values),
     /// The editor is open on the highlighted form row.
     Editing(Edit),
+    /// The MCP tab shows the details of one entry, followed by name.
+    McpDetail(mcp::Entry),
 }
 
 pub(crate) struct ConfigPrompt {
@@ -184,6 +189,9 @@ pub(crate) struct ConfigPrompt {
     views: HashMap<TabKey, View>,
     /// The field behind each option row of each form, parallel to its options.
     fields: HashMap<TabKey, Vec<Field>>,
+    mcp: mcp::McpTab,
+    /// What each option row of the MCP list opens, parallel to its options.
+    mcp_entries: Vec<mcp::Entry>,
 }
 
 impl ConfigPrompt {
@@ -208,6 +216,8 @@ impl ConfigPrompt {
             config: None,
             views: HashMap::new(),
             fields: HashMap::new(),
+            mcp: mcp::McpTab::default(),
+            mcp_entries: Vec::new(),
         };
         prompt.config = prompt.published_config();
         prompt.refresh();
@@ -273,8 +283,11 @@ impl ConfigPrompt {
             (None, None) => true,
             _ => false,
         };
+        let mcp_moved = self.mcp_moved();
         if !same {
             self.config = config;
+        }
+        if !same || mcp_moved {
             self.refresh();
         }
     }
@@ -287,38 +300,48 @@ impl ConfigPrompt {
         let mut tabs = Vec::new();
         self.fields.clear();
         for key in TABS {
-            let tab = match self.config.clone() {
-                None => tab(
-                    key,
-                    vec![BodyLine::muted("Settings are not loaded yet.")],
-                    Vec::new(),
-                ),
-                Some(config) => match self.view_of(key).clone() {
-                    View::Values(values) => tab(
-                        key,
-                        vec![BodyLine::muted(values.title)],
-                        values
-                            .choices
-                            .into_iter()
-                            .map(|choice| PromptOption {
-                                label: choice.label,
-                                description: choice.description,
-                            })
-                            .collect(),
-                    ),
-                    View::Form | View::Editing(_) => {
-                        let (rows, body) = self.form(key, &config);
-                        let (fields, options): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
-                        self.fields.insert(key, fields);
-                        let mut tab = tab(key, body, options);
-                        tab.banner = banner(key, &config);
-                        tab
-                    }
-                },
+            // The MCP tab reads the Agent Store, not the config, so it shows without one.
+            let tab = if key == TabKey::Mcp {
+                self.mcp_tab()
+            } else {
+                self.settings_tab(key)
             };
             tabs.push(tab);
         }
         self.panel.set_tabs("Config", tabs);
+    }
+
+    /// The tab `key` of a form over the saved config.
+    fn settings_tab(&mut self, key: TabKey) -> PromptTab<TabKey> {
+        let Some(config) = self.config.clone() else {
+            return tab(
+                key,
+                vec![BodyLine::muted("Settings are not loaded yet.")],
+                Vec::new(),
+            );
+        };
+        match self.view_of(key).clone() {
+            View::Values(values) => tab(
+                key,
+                vec![BodyLine::muted(values.title)],
+                values
+                    .choices
+                    .into_iter()
+                    .map(|choice| PromptOption {
+                        label: choice.label,
+                        description: choice.description,
+                    })
+                    .collect(),
+            ),
+            View::Form | View::Editing(_) | View::McpDetail(_) => {
+                let (rows, body) = self.form(key, &config);
+                let (fields, options): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+                self.fields.insert(key, fields);
+                let mut tab = tab(key, body, options);
+                tab.banner = banner(key, &config);
+                tab
+            }
+        }
     }
 
     /// The form rows of `key` and its body.
@@ -431,6 +454,8 @@ impl ConfigPrompt {
                     )],
                 )
             }
+            // Built by `mcp_tab`, from the Agent Store.
+            TabKey::Mcp => (Vec::new(), Vec::new()),
             TabKey::Tools => (
                 ToolLimit::ALL
                     .into_iter()
@@ -627,10 +652,14 @@ impl ConfigPrompt {
                 self.panel.set_draft(tab, values.back, String::new());
             }
             Some(View::Editing(_)) => self.panel.close_editor(),
+            Some(View::McpDetail(entry)) => self.mcp_back(&entry),
         }
     }
 
     fn commit(&mut self, tab: TabKey, option: usize, note: &str) {
+        if tab == TabKey::Mcp {
+            return self.mcp_commit(option);
+        }
         let Some(config) = self.config.clone() else {
             return;
         };
@@ -638,6 +667,7 @@ impl ConfigPrompt {
             View::Form => self.commit_form(tab, option, &config),
             View::Values(values) => self.commit_value(tab, &values, option, &config),
             View::Editing(edit) => self.commit_edit(tab, edit, option, note, &config),
+            View::McpDetail(_) => {}
         }
     }
 
@@ -859,6 +889,7 @@ impl AppComponent<UiMsg, NoUserEvent> for ConfigPrompt {
     }
 }
 
+mod mcp;
 mod rows;
 mod values;
 
