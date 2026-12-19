@@ -256,7 +256,8 @@ impl<P> ActiveChoice<P> {
             | Setting::AutoApproval(_)
             | Setting::SandboxMode(_)
             | Setting::ProjectTrust(..)
-            | Setting::ProjectServers(..) => Change::Applied,
+            | Setting::ProjectServers(..)
+            | Setting::McpServerEnabled(..) => Change::Applied,
         }
     }
 

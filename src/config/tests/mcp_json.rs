@@ -328,3 +328,13 @@ fn no_startable_server_means_no_summary() {
     assert_eq!(asked(r#"{"mcpServers":{"bad":{}}}"#).summary, None);
     assert_eq!(asked("{}").summary, None);
 }
+
+#[test]
+fn a_repo_entry_cannot_set_enabled() {
+    let loaded = approved(r#"{"mcpServers":{"off":{"command":"x","enabled":false}}}"#);
+    assert_eq!(names(&loaded), Vec::<&str>::new());
+    assert_eq!(
+        reasons(&loaded),
+        [("off", "unknown key `enabled` for a stdio server")]
+    );
+}
