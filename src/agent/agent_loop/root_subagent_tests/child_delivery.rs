@@ -428,7 +428,7 @@ async fn failed_child_delivery_names_the_delivery_in_the_live_error() {
         .await;
     assert_eq!(
         session.live().error().unwrap().to_string(),
-        "delivering 1 Subagent result failed: Provider error: 403 forbidden"
+        "delivering Subagent results failed: Provider error: 403 forbidden"
     );
     assert!(session.has_pending_child_results());
 
@@ -444,7 +444,35 @@ async fn failed_child_delivery_names_the_delivery_in_the_live_error() {
             .error()
             .unwrap()
             .to_string()
-            .starts_with("delivering 2 Subagent results failed")
+            .starts_with("delivering Subagent results failed")
+    );
+    assert!(session.has_pending_child_results());
+
+    // A call that carries the user's message as well as the results fails as a plain provider
+    // error: the message is not a Subagent result.
+    commands
+        .send(Action::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "and now?".into(),
+        })
+        .unwrap();
+    let (_, stream) = tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    stream.send(provider_error()).unwrap();
+    let session = follower
+        .session_until_within(std::time::Duration::from_secs(2), |session| {
+            session
+                .live()
+                .error()
+                .is_some_and(|error| !error.to_string().starts_with("delivering"))
+                && !session.has_submitting_child_results()
+        })
+        .await;
+    assert_eq!(
+        session.live().error().unwrap().to_string(),
+        "Provider error: 403 forbidden"
     );
     assert!(session.has_pending_child_results());
     commands.send_command(Command::Shutdown).unwrap();
