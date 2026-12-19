@@ -784,6 +784,25 @@ fn the_agent_going_away_quits_on_an_empty_draft_or_a_quit_and_always_shows_the_e
 }
 
 #[test]
+fn the_agent_going_away_does_not_quit_while_main_s_draft_is_parked_behind_a_subagent_view() {
+    let mut rig = Rig::new();
+    rig.publish(|_| {});
+    rig.composer.borrow_mut().edit("keep me", 7);
+    rig.composer.borrow_mut().view(Some(Uuid::new_v4()));
+    assert_eq!(rig.composer.borrow().draft().to_string(), "");
+    let turn = Shared::default();
+    rig.disconnect();
+    rig.observe();
+
+    agent_closed(&rig.agent, &rig.ui, &rig.composer, &turn);
+
+    assert!(
+        !rig.ui.borrow().select(quit),
+        "main's unsent draft is parked, not discarded"
+    );
+}
+
+#[test]
 fn the_agent_going_away_shows_the_lost_link_over_an_error_already_shown() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
