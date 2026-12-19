@@ -580,7 +580,7 @@
             "ADR-0022 says a dead server stays dead and an answer applies to the next Session",
             "domain-modelling rules in AGENTS.md"
           ],
-          "description": "Update ADR-0022, the usage docs, the README commands and the Agent and UI glossaries. Bring design.md in line with the approved plan: Start servers only in the detail view, a Subagent's call in flight also ends, marking the folder untrusted stops its repo servers, and /mcp opens locally without the signed-in hints. Say what /reload does: it keeps the servers running and follows `enabled` and the answers, but a new or edited definition needs /restart.",
+          "description": "Update ADR-0022, the usage docs, the README commands and the Agent and UI glossaries. Bring design.md in line with the approved plan: Start servers only in the detail view, a Subagent's call in flight also ends, marking the folder untrusted stops its repo servers, and /mcp opens locally without the signed-in hints. Say what /reload does: it keeps the servers running and follows `enabled` and the answers, but a new or edited definition needs /restart. Point the two miso-development skill files and ADR-0022 decision 3 at src/agent/agent_loop/mcp_servers.rs, where the servers now start.",
           "files": {
             "reuse": [],
             "create": [],
@@ -590,7 +590,9 @@
               "README.md",
               "src/agent/CONTEXT.md",
               "src/ui/CONTEXT.md",
-              "docs/specs/2026-12-19-mcp-menu/design.md"
+              "docs/specs/2026-12-19-mcp-menu/design.md",
+              ".agent/skills/miso-development/SKILL.md",
+              ".agent/skills/miso-development/references/tools-and-permissions.md"
             ],
             "delete": []
           },
