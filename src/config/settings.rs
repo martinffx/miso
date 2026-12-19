@@ -4,8 +4,8 @@
 use super::project_servers::ProjectServerDecisions;
 use super::{
     AgentsConfig, DirectoryTrust, ModelId, ModelNames, ProjectServerDecision, Projects, ProviderId,
-    ProviderTable, SandboxMode, ToolLimits, TrustKey, default_log_level, default_mode,
-    effective_log_filter, resolve_model,
+    ProviderKind, ProviderTable, SandboxMode, ToolLimits, TrustKey, default_log_level,
+    default_mode, effective_log_filter, resolve_model,
 };
 use crate::agent::types::Effort;
 use crate::identity::Same;
@@ -210,7 +210,8 @@ impl SavedDefaults {
     /// `Config` validation still rejects what the effective config cannot use.
     ///
     /// `providers` is the Provider Table the running process built from, so a saved `model` whose
-    /// profile it lacks falls back to the default instead of one the daemon cannot open.
+    /// profile is neither in it nor `claude-agent` falls back to the default instead of one the
+    /// daemon cannot open.
     pub(super) fn from_file(
         table: &toml::Table,
         providers: &ProviderTable,
@@ -222,7 +223,7 @@ impl SavedDefaults {
             .and_then(|model| {
                 resolve_model(provider.clone(), super::default_provider(), model).ok()
             })
-            .filter(|model| providers.get(&model.provider()).is_some())
+            .filter(|model| ProviderKind::resolve(&model.provider(), providers).is_some())
             .unwrap_or_else(|| super::default_model_for(provider.as_ref(), providers, model_names));
         let max_concurrent = table
             .get("agents")

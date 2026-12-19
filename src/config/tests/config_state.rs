@@ -60,6 +60,16 @@ fn rust_log_wins_the_log_level_lock() {
 }
 
 #[test]
+fn a_saved_claude_agent_model_is_the_effective_model() {
+    let loaded = load_state("model = \"claude-agent/claude-opus-5-5\"\n", &[]).unwrap();
+    assert_eq!(
+        loaded.saved.model,
+        "claude-agent/claude-opus-5-5".parse().unwrap()
+    );
+    assert_eq!(loaded.saved.model, loaded.config.model);
+}
+
+#[test]
 fn saved_defaults_ignore_env_overrides() {
     let file = "theme = \"gruvbox\"\nmodel = \"openai/gpt-6-luna\"\nmode = \"plan\"\nlog_level = \"warn\"\nreasoning_effort = \"low\"\n[agents]\nmax_concurrent = 2\n";
     let env = [

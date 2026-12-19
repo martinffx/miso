@@ -89,6 +89,35 @@ async fn a_profile_added_by_reload_opens_a_new_session_on_its_default_model() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_claude_agent_model_in_the_file_is_kept_by_reload_for_open_and_new_sessions() {
+    let f = Fixture::new(instant("answer")).await;
+    let opus = "claude-agent/claude-opus-5-5".parse().unwrap();
+    let open = f
+        .registry
+        .open(OpenStart::New, f.launch(), ClientEnv::default())
+        .await
+        .unwrap();
+    std::fs::write(
+        f.tmp.path().join("miso.toml"),
+        "model = \"claude-agent/claude-opus-5-5\"\n",
+    )
+    .unwrap();
+
+    f.registry.reload().await.unwrap();
+
+    until_session(&open, |s| s.settings().model == opus).await;
+    let new = f
+        .registry
+        .open(OpenStart::New, f.launch(), ClientEnv::default())
+        .await
+        .unwrap();
+    let session = until_session(&new, |_| true).await;
+    assert_eq!(session.settings().model, opus);
+    drop((open, new));
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_invalid_file_changes_nothing_and_the_old_table_keeps_working() {
     let f = Fixture::new(instant("answer")).await;
     std::fs::write(
