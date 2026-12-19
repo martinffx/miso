@@ -176,8 +176,9 @@ pub fn parse(value: Option<&toml::Value>) -> McpConfig {
     config
 }
 
-/// The servers of `miso.toml` that say `enabled = false`. The definition stays in `McpConfig`; this
-/// set, kept in Saved Defaults, is the only record that a server is off.
+/// The servers of `miso.toml` whose entry says `enabled = false`, valid or not. The definition stays
+/// in `McpConfig`; the set in Saved Defaults is the only record that a server is off, and it also
+/// keeps the servers that were off whose entry is gone (`SavedDefaults::keeping_off`).
 pub(super) fn disabled(value: Option<&toml::Value>) -> HashSet<ServerName> {
     let servers = value
         .and_then(|mcp| mcp.get("servers"))

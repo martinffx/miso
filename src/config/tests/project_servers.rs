@@ -28,6 +28,7 @@ fn save(path: &Path, setting: &Setting) -> Result<SavedDefaults, ConfigError> {
         setting,
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
 }
 

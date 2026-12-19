@@ -555,17 +555,10 @@ env = { CTL = "{dir}/work", FAKE_NAME = "other", PATH = "/usr/bin:/bin" }
 "#,
         rules: &["fake/*"],
     };
-    let (f, pids) = fixture(Script::McpCall(ECHO), setup).await;
-    std::fs::write(f.tmp.path().join("controlled.sh"), CONTROLLED).unwrap();
-    let path = f.tmp.path().join("miso.toml");
-    let other = Control(Pids(f.launch()));
-    let root = open(&f).await;
-    until_listed(&root, 2).await;
-    let rig = Rig {
-        f,
-        root,
-        ctl: Control(pids),
-    };
+    let rig = rig(Script::McpCall(ECHO), setup).await;
+    let path = rig.f.tmp.path().join("miso.toml");
+    let other = Control(Pids(rig.f.launch()));
+    until_listed(&rig.root, 2).await;
     submit(&rig.root, "call it").await;
     rig.ctl.until_written("answer.called").await;
     rig.reconnect("other").await;
@@ -596,4 +589,85 @@ env = { CTL = "{dir}/work", FAKE_NAME = "other", PATH = "/usr/bin:/bin" }
     for pid in other.started() {
         gone("the other server", pid).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_was_disabled_stays_off_when_its_entry_is_deleted_by_hand() {
+    let rig = rig(instant("hi"), ONE).await;
+    set(&rig.root, enabled("fake", false)).await;
+    rig.until_status("fake", McpStatus::Disabled).await;
+    let by_hand = format!("model = \"openai/gpt-6.2-sol\"\n{SANDBOX_OFF}");
+    std::fs::write(rig.f.tmp.path().join("miso.toml"), by_hand).unwrap();
+
+    set(&rig.root, Setting::Theme("dracula".into())).await;
+    until_session(&rig.root, |session| {
+        session.live().config().unwrap().saved.theme == "dracula"
+    })
+    .await;
+    rig.f
+        .registry
+        .apply_reload(rig.f.reloaded(Config::on_openai()))
+        .await
+        .unwrap();
+    // Answered only after the loop has applied the reload.
+    request(&rig.root, rig.root.session_id(), reconnect("nobody")).await;
+    let second = open(&rig.f).await;
+
+    let new = until_session(&second, |session| {
+        listed(session).len() == 1 && server(session, "fake").status != McpStatus::Connecting
+    })
+    .await;
+    for session in [new, snapshot(&rig.root).await] {
+        assert_eq!(server(&session, "fake").status, McpStatus::Disabled);
+        assert!(!server(&session, "fake").pending);
+    }
+    assert_eq!(rig.ctl.started().len(), 1);
+
+    drop(second);
+    eventually("the second root closes", || rig.f.roots().len() == 1).await;
+    set(&rig.root, enabled("fake", true)).await;
+    rig.until_status("fake", McpStatus::Connected).await;
+    rig.ctl.until_started(2).await;
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_read_before_a_decline_does_not_start_the_declined_servers() {
+    let repo = Repo::new(instant("hi"), NONE).await;
+    let (root, file) = (&repo.rig.root, repo.file("first"));
+    repo.approve(&file).await;
+    let approved = until_listed(root, 1).await;
+    let mut older = repo.rig.f.reloaded(Config::on_openai());
+    older.loaded.saved = (*approved.live().config().unwrap().saved).clone();
+    repo.answer(ServerAnswer::Declined, &file).await;
+    until_listed(root, 0).await;
+
+    repo.rig.f.registry.apply_reload(older).await.unwrap();
+    // Answered only after the loop has applied the reload.
+    request(root, root.session_id(), reconnect("nobody")).await;
+
+    let session = snapshot(root).await;
+    assert_eq!(published(&session), Some(Some(ServerAnswer::Declined)));
+    assert!(listed(&session).is_empty());
+    assert_eq!(repo.rig.ctl.started().len(), 1);
+    repo.rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_read_before_a_disable_does_not_start_the_disabled_server() {
+    let rig = rig(instant("hi"), ONE).await;
+    let mut older = rig.f.reloaded(Config::on_openai());
+    older.loaded.saved = (*snapshot(&rig.root).await.live().config().unwrap().saved).clone();
+    set(&rig.root, enabled("fake", false)).await;
+    rig.until_status("fake", McpStatus::Disabled).await;
+
+    rig.f.registry.apply_reload(older).await.unwrap();
+    // Answered only after the loop has applied the reload.
+    request(&rig.root, rig.root.session_id(), reconnect("nobody")).await;
+
+    let session = snapshot(&rig.root).await;
+    assert_eq!(server(&session, "fake").status, McpStatus::Disabled);
+    assert!(!server(&session, "fake").pending);
+    assert_eq!(rig.ctl.started().len(), 1);
+    rig.end().await;
 }

@@ -401,6 +401,7 @@ fn definitions_never_enter_saved_defaults_or_a_save() {
         &Setting::Theme("dracula".into()),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
@@ -435,4 +436,80 @@ fn a_disabled_server_stays_in_the_config() {
     let mcp = parsed(&entry("command = \"a\"\nenabled = false"));
     assert_eq!(mcp.servers.len(), 1);
     assert_eq!(mcp.problems, vec![]);
+}
+
+/// The names that are off after a save of the theme over a file that says `text`, when `before`
+/// were off in the config published until now.
+fn off_after_a_save(text: &str, before: &[&str]) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, text).unwrap();
+    let before = before.iter().map(|each| name(each)).collect();
+    let saved = edit::save(
+        &path,
+        &Setting::Theme("dracula".into()),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+        &before,
+    )
+    .unwrap();
+    let mut off: Vec<String> = saved
+        .disabled_servers
+        .iter()
+        .map(|server| server.as_str().to_owned())
+        .collect();
+    off.sort();
+    off
+}
+
+#[test]
+fn a_server_that_was_off_stays_off_when_its_entry_is_gone_or_broken() {
+    for text in [
+        "",
+        "[mcp.servers.docs]\ncommand = \"a\"\nenabled = \"false\"\n",
+        "[mcp.servers.docs]\n",
+        "mcp = 1\n",
+    ] {
+        assert_eq!(off_after_a_save(text, &["docs"]), ["docs"], "{text}");
+    }
+}
+
+#[test]
+fn a_server_that_was_off_is_on_when_the_file_has_a_valid_entry_for_it() {
+    for text in [
+        "[mcp.servers.docs]\ncommand = \"a\"\n",
+        "[mcp.servers.docs]\ncommand = \"a\"\nenabled = true\n",
+    ] {
+        assert_eq!(
+            off_after_a_save(text, &["docs"]),
+            Vec::<String>::new(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_server_that_was_not_off_is_not_made_off_by_a_gone_or_broken_entry() {
+    for text in [
+        "",
+        "[mcp.servers.docs]\ncommand = \"a\"\nenabled = \"false\"\n",
+    ] {
+        assert_eq!(off_after_a_save(text, &[]), Vec::<String>::new(), "{text}");
+    }
+}
+
+#[test]
+fn enabling_a_server_takes_it_off_the_set_even_when_its_entry_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "theme = \"x\"\n").unwrap();
+    let saved = edit::save(
+        &path,
+        &Setting::McpServerEnabled(name("docs"), true),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+        &[name("docs")].into(),
+    )
+    .unwrap();
+    assert!(saved.disabled_servers.is_empty());
 }

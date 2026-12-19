@@ -403,17 +403,7 @@ env = { CTL = "{dir}/work", FAKE_LISTED = "{dir}/work/listed", FAKE_NAME = "othe
 "#,
         rules: &["fake/*"],
     };
-    let rig = {
-        let (f, pids) = fixture(Script::McpCall(ECHO), setup).await;
-        std::fs::write(f.tmp.path().join("controlled.sh"), CONTROLLED).unwrap();
-        let root = open(&f).await;
-        settled(&root).await;
-        Rig {
-            f,
-            root,
-            ctl: Control(pids),
-        }
-    };
+    let rig = rig(Script::McpCall(ECHO), setup).await;
     let other = Control(Pids(rig.f.launch()));
     other.set("hold", "");
     rig.reconnect("other").await;

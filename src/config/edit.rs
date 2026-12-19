@@ -4,6 +4,8 @@ use super::{
     ConfigError, ModelNames, ProviderTable, SavedDefaults, Setting, TrustKey, default_config_toml,
     known_model_provider,
 };
+use crate::agent::mcp_permissions::ServerName;
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -11,12 +13,15 @@ use toml_edit::{Decor, DocumentMut, InlineTable, Item, Table, value};
 
 /// Re-reads the file at `path`, applies `setting`, replaces the file atomically and returns the
 /// Saved Defaults read back from the new text. A symlink is resolved first so the link survives,
-/// even a dangling one; a missing file starts from the default template.
+/// even a dangling one; a missing file starts from the default template. `off` are the servers that
+/// were off before; those the file has no valid entry for stay off, except the one this save
+/// enables.
 pub fn save(
     path: &Path,
     setting: &Setting,
     providers: &ProviderTable,
     model_names: &ModelNames,
+    off: &HashSet<ServerName>,
 ) -> Result<SavedDefaults, ConfigError> {
     let read_err = |e| ConfigError::ReadError(path.to_path_buf(), e);
     let write_err = |e| ConfigError::WriteError(path.to_path_buf(), e);
@@ -46,7 +51,11 @@ pub fn save(
     if let Setting::DecisionModel(Some(model)) = setting {
         known_model_provider(model, providers).map_err(ConfigError::Validation)?;
     }
-    let saved = SavedDefaults::from_file(&table, providers, model_names);
+    let mut off = off.clone();
+    if let Setting::McpServerEnabled(name, true) = setting {
+        off.remove(name);
+    }
+    let saved = SavedDefaults::from_file(&table, providers, model_names).keeping_off(&table, &off);
     let dir = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

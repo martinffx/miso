@@ -88,6 +88,7 @@ fn saving_the_mode_writes_the_sandbox_section_and_reloads() {
             &Setting::SandboxMode(mode),
             &ProviderTable::built_in(),
             &ModelNames::default(),
+            &Default::default(),
         )
         .unwrap();
         assert_eq!(saved.sandbox_mode, mode);

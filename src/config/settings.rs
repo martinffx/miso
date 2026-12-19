@@ -3,9 +3,9 @@
 
 use super::project_servers::ProjectServerDecisions;
 use super::{
-    AgentsConfig, DirectoryTrust, ModelId, ModelNames, ProjectServerDecision, Projects, ProviderId,
-    ProviderKind, ProviderTable, SandboxMode, ToolLimits, TrustKey, default_log_level,
-    default_mode, effective_log_filter, resolve_model,
+    AgentsConfig, ConfigError, DirectoryTrust, ModelId, ModelNames, ProjectServerDecision,
+    Projects, ProviderId, ProviderKind, ProviderTable, SandboxMode, ToolLimits, TrustKey,
+    default_log_level, default_mode, effective_log_filter, resolve_model,
 };
 use crate::agent::mcp_permissions::ServerName;
 use crate::agent::types::Effort;
@@ -208,13 +208,43 @@ pub struct SavedDefaults {
     /// The Project Server Decisions; absent in an older Daemon's state.
     #[serde(default)]
     pub project_servers: ProjectServerDecisions,
-    /// The `miso.toml` servers that say `enabled = false`: the only record that a server is off.
-    /// Absent in an older Daemon's state.
+    /// The `miso.toml` servers that are off: the only record that one is. A server is off when its
+    /// entry says `enabled = false`, or when it was off in the config published before and the
+    /// file has no valid entry for it. Absent in an older Daemon's state.
     #[serde(default)]
     pub disabled_servers: HashSet<ServerName>,
 }
 
 impl SavedDefaults {
+    /// Reads the file at `path` as `from_file` does, and keeps off the servers of `off` that it
+    /// has no valid entry for. It never creates the file.
+    pub fn read(
+        path: &Path,
+        providers: &ProviderTable,
+        model_names: &ModelNames,
+        off: &HashSet<ServerName>,
+    ) -> Result<Self, ConfigError> {
+        let contents = std::fs::read_to_string(path)
+            .map_err(|e| ConfigError::ReadError(path.to_path_buf(), e))?;
+        let table = contents
+            .parse::<toml::Table>()
+            .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e.into()))?;
+        Ok(Self::from_file(&table, providers, model_names).keeping_off(&table, off))
+    }
+
+    /// Adds the names of `off` that `table` has no valid entry for. A deleted or broken entry says
+    /// nothing, so a server that was off stays off until it is enabled; one with a valid entry
+    /// follows the entry.
+    pub(super) fn keeping_off(mut self, table: &toml::Table, off: &HashSet<ServerName>) -> Self {
+        let defined = super::mcp::parse(table.get("mcp")).servers;
+        self.disabled_servers.extend(
+            off.iter()
+                .filter(|name| defined.iter().all(|server| server.name != **name))
+                .cloned(),
+        );
+        self
+    }
+
     /// Reads the file's values leniently: a value that is missing or unsupported falls back to
     /// its default, because an environment override may be what makes the config load at all.
     /// `Config` validation still rejects what the effective config cannot use.

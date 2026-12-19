@@ -148,6 +148,7 @@ fn config_file_save_round_trips_every_setting_through_load() {
             &setting,
             &ProviderTable::built_in(),
             &ModelNames::default(),
+            &Default::default(),
         )
         .unwrap();
         let saved = Config::load_with_state_from(&path, &ModelNames::default())
@@ -189,6 +190,7 @@ fn config_file_save_model_over_legacy_provider_round_trips() {
         &Setting::Model(target.clone()),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap();
     assert_eq!(
@@ -216,6 +218,7 @@ fn config_file_save_round_trips_a_configured_model_id_with_comments() {
         &Setting::Model(target.clone()),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap();
 
@@ -256,6 +259,7 @@ fn config_file_save_with_model_names_resolves_a_configured_profiles_default() {
         &Setting::Mode("plan".into()),
         &configured,
         &model_names,
+        &Default::default(),
     )
     .unwrap();
 
@@ -281,6 +285,7 @@ fn config_file_save_returns_parse_error_and_leaves_file_unchanged() {
         &Setting::Mode("plan".into()),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap_err();
     assert!(
@@ -303,6 +308,7 @@ fn config_file_save_fails_in_a_read_only_directory() {
         &Setting::Mode("plan".into()),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     );
     let writable = std::fs::write(dir.path().join("probe"), "").is_ok();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -326,6 +332,7 @@ fn config_file_save_through_symlink_keeps_link_and_edits_target() {
         &Setting::Mode("plan".into()),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap();
     assert!(
@@ -356,6 +363,7 @@ fn edit_save_returns_the_saved_defaults_read_back() {
         &Setting::Mode("plan".into()),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap();
     assert_eq!(
@@ -383,6 +391,7 @@ fn edit_save_through_dangling_symlink_keeps_link_and_creates_target() {
         &Setting::Mode("plan".into()),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap();
     assert!(
@@ -406,6 +415,7 @@ fn edit_save_new_file_gets_umask_permissions_not_owner_only() {
         &Setting::Mode("plan".into()),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap();
     let plain = dir.path().join("plain");
@@ -427,6 +437,7 @@ fn edit_save_fails_on_a_read_only_file_and_leaves_it_unchanged() {
         &Setting::Mode("plan".into()),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap_err();
     assert!(
@@ -590,6 +601,7 @@ fn config_file_save_decision_model_none_and_auto_approval_false_round_trip() {
         &Setting::DecisionModel(None),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap();
     assert_eq!(saved.decision_model, None);
@@ -603,6 +615,7 @@ fn config_file_save_decision_model_none_and_auto_approval_false_round_trip() {
         &Setting::AutoApproval(false),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap();
     assert!(!saved.auto_approval);
@@ -626,6 +639,7 @@ fn config_file_save_rejects_an_unconfigured_decision_model_provider_and_leaves_t
         &Setting::DecisionModel(Some(model("cf/llama-1"))),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap_err();
 
@@ -645,6 +659,7 @@ fn config_file_save_auto_approval_true_without_decision_model_round_trips_saved_
         &Setting::AutoApproval(true),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap();
     assert!(saved.auto_approval);
@@ -673,6 +688,7 @@ fn config_file_save_decision_model_on_a_profile_in_the_passed_table_is_written()
         &Setting::DecisionModel(Some(model("cf/llama-1"))),
         &cf_table(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap();
 
@@ -698,6 +714,7 @@ fn config_file_save_defaults_a_file_model_whose_profile_the_passed_table_lacks()
         &Setting::Mode("plan".into()),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap();
 
@@ -763,6 +780,7 @@ fn saving_a_disabled_server_publishes_it_in_the_saved_defaults() {
         &Setting::McpServerEnabled(server_name("docs"), false),
         &ProviderTable::built_in(),
         &ModelNames::default(),
+        &Default::default(),
     )
     .unwrap();
     assert!(saved.disabled_servers.contains(&server_name("docs")));
