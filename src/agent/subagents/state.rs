@@ -92,16 +92,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn is_cancel(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::Request {
-            action: Action::Cancel { .. },
-            ..
-        }
-    )
-}
-
 /// Answers a command addressed to Subagent `id`: replays a settled reply, hands the command to a
 /// serving child, or refuses it. A request settled while this function is looking (before the
 /// servicing flag is cleared, or before the queue send fails) is re-read from the shared index and
@@ -138,12 +128,20 @@ pub(super) fn deliver_child_command(
     match state {
         // A child that has stopped serving never reads the queue again. `finish_request` writes a
         // settled reply before `servicing` is cleared, so re-read once before refusing: a request
-        // settled in that window is replayed, not refused. A Cancel is queued regardless, as
-        // `stop_child` does: a restart waiting for its provider reads it as a stop, and a loop that
-        // has ended has closed its queue, so the send fails and it is refused below.
-        SubagentState::Running(child)
-            if !child.servicing.load(Ordering::SeqCst) && !is_cancel(&command) =>
-        {
+        // settled in that window is replayed, not refused. A Client's Cancel also queues the
+        // coordinator's own reply-less stop: a restart waiting for its provider reads that as a
+        // stop, and the Client's own request is never queued, so its reply cannot be lost. A loop
+        // that has ended has closed its queue, so the send fails and is ignored.
+        SubagentState::Running(child) if !child.servicing.load(Ordering::SeqCst) => {
+            if matches!(
+                command,
+                Command::Request {
+                    action: Action::Cancel { .. },
+                    ..
+                }
+            ) {
+                let _ = child.commands.send(super::cancel_child(id));
+            }
             replay_or_refuse(&child.replies)
         }
         SubagentState::Running(child) => match child.commands.send(command) {
