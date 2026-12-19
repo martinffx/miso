@@ -233,6 +233,49 @@ async fn a_stop_before_the_first_provider_event_settles_as_cancelled_with_no_ear
         })
     );
     assert_eq!(assistant_texts(&ended), ["first answer"]);
+    assert!(
+        ended.has_ready_user_turn(),
+        "the message waits for the next Assignment"
+    );
+}
+
+/// Never opens its stream: the call stays in `Starting`.
+struct NeverOpens(Arc<tokio::sync::Notify>);
+
+impl Provider for NeverOpens {
+    async fn stream(
+        &self,
+        _: &crate::provider::types::CallScope,
+        _: &PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        self.0.notify_one();
+        futures::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn a_stop_before_the_stream_opens_keeps_the_message_queued() {
+    let (_dir, store) = store();
+    let child = answered_once(&store, "first answer").await;
+    let live = messaged(&store, child, "and the tests?", true);
+    let called = Arc::new(tokio::sync::Notify::new());
+
+    let (commands, task) = run(live, NeverOpens(called.clone()), ToolRegistry::default());
+    tokio::time::timeout(Duration::from_secs(3), called.notified())
+        .await
+        .unwrap();
+    commands.send(stop()).unwrap();
+    let ended = ends(task).await;
+
+    assert!(matches!(
+        ended.delegation().unwrap().outcome(),
+        Some(RunOutcome::Cancelled { .. })
+    ));
+    assert!(
+        ended.has_ready_user_turn(),
+        "the message waits for the next Assignment"
+    );
 }
 
 #[tokio::test]
