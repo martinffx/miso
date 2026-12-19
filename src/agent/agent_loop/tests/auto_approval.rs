@@ -870,7 +870,11 @@ fn host_start_root_initializes_auto_approval_and_writes_no_log_for_empty_session
             prompt_modes: PromptModeRegistry::built_in(),
             auth_path: auth,
             config_state: cfg_state,
-            provider: provider.clone(),
+            providers: crate::provider::factory::ProviderPool::seeded(
+                &Config::default().model.provider().to_string(),
+                provider.clone(),
+                "unused".into(),
+            ),
             models: crate::model_catalog::ModelCatalog::empty(),
         });
         let startup = crate::startup::resolve_startup(

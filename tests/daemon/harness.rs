@@ -132,14 +132,24 @@ impl Home {
 
     /// Starts `miso daemon` in the foreground on this home.
     pub fn spawn_daemon(&self) -> Daemon {
+        self.spawn(self.miso_command())
+    }
+
+    /// `spawn_daemon` for a user with no login and no API key.
+    pub fn spawn_daemon_without_credentials(&self) -> Daemon {
+        let mut command = self.miso_command();
+        command.env_remove("OPENAI_API_KEY");
+        self.spawn(command)
+    }
+
+    fn spawn(&self, mut command: Command) -> Daemon {
         let diagnostics = self.diagnostics();
         let stderr = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&diagnostics.0[0])
             .expect("open the daemon's stderr file");
-        let child = self
-            .miso_command()
+        let child = command
             .arg("daemon")
             .stdin(Stdio::null())
             .stdout(Stdio::null())

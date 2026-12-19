@@ -21,7 +21,7 @@ pub enum ActiveProvider {
     OpenAi(OpenAiProvider),
     OpenRouter(OpenRouterProvider),
     ClaudeAgent(ClaudeAgentProvider),
-    /// Stands in for a provider whose credential is missing, so a Session on it can still open
+    /// Stands in for a provider whose credential is missing or unusable, so a Session on it can still open
     /// and switch away. Its one call fails with this reason, which names the fix. The pool never
     /// holds one, so a login made later is picked up.
     Unavailable(String),
@@ -48,17 +48,22 @@ pub struct ProviderPool {
 }
 
 impl ProviderPool {
-    pub fn new(provider: &str, root: Arc<ActiveProvider>, auth_path: PathBuf) -> Self {
-        let cell = OnceCell::new();
-        // `set` cannot fail on a freshly constructed cell.
-        let _ = cell.set(root);
+    /// A pool that resolves each provider on first use, from the auth store at `auth_path`.
+    pub fn new(auth_path: PathBuf) -> Self {
         Self {
-            providers: Arc::new(Mutex::new(HashMap::from([(
-                provider.to_string(),
-                Arc::new(cell),
-            )]))),
+            providers: Arc::default(),
             auth_path,
             claude_code_prompt: Config::default().claude_code_prompt,
+        }
+    }
+
+    /// Test constructor: a pool that already holds `root` for `provider`.
+    #[cfg(test)]
+    pub(crate) fn seeded(provider: &str, root: Arc<ActiveProvider>, auth_path: PathBuf) -> Self {
+        let cell = Arc::new(OnceCell::new_with(Some(root)));
+        Self {
+            providers: Arc::new(Mutex::new(HashMap::from([(provider.to_string(), cell)]))),
+            ..Self::new(auth_path)
         }
     }
 
@@ -103,8 +108,9 @@ impl ProviderPool {
         .await
     }
 
-    /// Like `get`, but a provider whose credential is missing becomes `Unavailable` instead of an
-    /// error. Any other failure stays one. The result is never cached.
+    /// Like `get`, but a provider whose credential is missing or cannot be used (an expired login
+    /// that does not refresh, say) becomes `Unavailable` instead of an error. Any other failure,
+    /// an unreadable auth store among them, stays one. The result is never cached.
     pub async fn get_or_unavailable(
         &self,
         kind: ProviderKind,
@@ -115,12 +121,15 @@ impl ProviderPool {
                     .map_err(|err| ProviderError::Credential(err.to_string()))?;
                 let status =
                     crate::auth::credential_status(kind, &store, |name| std::env::var(name).ok());
-                match status.readiness(kind) {
-                    Readiness::Blocked(hint) => Ok(Arc::new(ActiveProvider::Unavailable(format!(
-                        "{kind} has no credential: {hint}; or switch provider with /provider"
-                    )))),
-                    _ => self.get(kind.as_str()).await,
-                }
+                let problem = match status.readiness(kind) {
+                    Readiness::Blocked(hint) => format!("{kind} has no credential: {hint}"),
+                    Readiness::Ready | Readiness::Unchecked(_) => format!(
+                        "the {kind} credential could not be used; run 'miso auth {kind}' to sign in again"
+                    ),
+                };
+                Ok(Arc::new(ActiveProvider::Unavailable(format!(
+                    "{problem}; or switch provider with /provider"
+                ))))
             }
             other => other,
         }
@@ -282,7 +291,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let pool = ProviderPool::new(
+        let pool = ProviderPool::seeded(
             crate::config::OPENAI_API_KEY_PROVIDER,
             root.clone(),
             Path::new("unused").to_path_buf(),
@@ -341,7 +350,7 @@ mod tests {
         let root = Arc::new(ActiveProvider::OpenAi(
             OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
         ));
-        let pool = ProviderPool::new(
+        let pool = ProviderPool::seeded(
             crate::config::OPENAI_API_KEY_PROVIDER,
             root.clone(),
             path.clone(),
@@ -397,7 +406,7 @@ mod tests {
         let root = Arc::new(ActiveProvider::OpenAi(
             OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
         ));
-        let pool = ProviderPool::new(
+        let pool = ProviderPool::seeded(
             crate::config::OPENAI_API_KEY_PROVIDER,
             root,
             Path::new("unused").to_path_buf(),
@@ -429,7 +438,7 @@ mod tests {
         let root = Arc::new(ActiveProvider::OpenAi(
             OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
         ));
-        let pool = ProviderPool::new(
+        let pool = ProviderPool::seeded(
             crate::config::OPENAI_API_KEY_PROVIDER,
             root,
             Path::new("unused").to_path_buf(),
@@ -559,7 +568,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let auth_path = dir.path().join("auth.json");
         std::fs::write(&auth_path, "{not-json").unwrap();
-        let pool = ProviderPool::new(
+        let pool = ProviderPool::seeded(
             crate::config::OPENAI_API_KEY_PROVIDER,
             Arc::new(
                 build_provider(
@@ -597,7 +606,7 @@ mod tests {
     }
 
     fn pool_over(auth_path: PathBuf) -> ProviderPool {
-        ProviderPool::new(
+        ProviderPool::seeded(
             crate::config::OPENAI_API_KEY_PROVIDER,
             Arc::new(ActiveProvider::OpenAi(
                 OpenAiProvider::for_api_key(SecretValue::from("seed")).unwrap(),
@@ -638,6 +647,31 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(*provider, ActiveProvider::OpenRouter(_)));
+    }
+
+    #[tokio::test]
+    async fn a_stored_login_that_cannot_be_used_is_unavailable_with_the_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth_path = dir.path().join("auth.json");
+        let mut store = crate::auth::AuthStore::default();
+        // Present, so its status is available, but no request can carry it: it fails where an
+        // expired login's refresh does, with no network.
+        store.insert(
+            crate::config::OPENROUTER_PROVIDER,
+            crate::auth::AuthRecord::ApiKey {
+                key: SecretValue::from("not\na header"),
+            },
+        );
+        store.write_to(&auth_path).unwrap();
+
+        let provider = pool_over(auth_path)
+            .get_or_unavailable(ProviderKind::OpenRouter)
+            .await
+            .unwrap();
+
+        let reason = provider.unavailable().expect("unusable, so unavailable");
+        assert!(reason.contains("miso auth openrouter"), "{reason}");
+        assert!(reason.contains("/provider"), "{reason}");
     }
 
     #[tokio::test]

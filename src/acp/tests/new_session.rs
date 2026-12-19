@@ -138,15 +138,14 @@ async fn the_editors_mcp_servers_are_ignored() {
     daemon.seated();
 }
 
-/// The error says what to try and where to look when the Daemon does not come up.
-fn names_auth_and_the_log(message: &str) {
-    assert!(message.contains("miso auth"), "{message}");
+/// The error says where to look when the Daemon does not come up.
+fn names_the_log(message: &str) {
     let log = crate::config::log_path();
     assert!(message.contains(&log.display().to_string()), "{message}");
 }
 
 #[tokio::test]
-async fn a_daemon_that_does_not_start_is_an_error_naming_miso_auth_and_the_log() {
+async fn a_daemon_that_does_not_start_is_an_error_naming_the_log() {
     let dir = tempfile::tempdir().unwrap();
     let target = Target {
         socket: dir.path().join("daemon.sock"),
@@ -160,11 +159,11 @@ async fn a_daemon_that_does_not_start_is_an_error_naming_miso_auth_and_the_log()
         .await
         .unwrap_err();
 
-    names_auth_and_the_log(&error.message);
+    names_the_log(&error.message);
 }
 
 #[tokio::test]
-async fn a_daemon_that_cannot_be_launched_is_an_error_naming_miso_auth_and_the_log() {
+async fn a_daemon_that_cannot_be_launched_is_an_error_naming_the_log() {
     struct Broken;
     impl Launcher for Broken {
         fn launch(&self) -> std::io::Result<()> {
@@ -184,5 +183,5 @@ async fn a_daemon_that_cannot_be_launched_is_an_error_naming_miso_auth_and_the_l
         .await
         .unwrap_err();
 
-    names_auth_and_the_log(&error.message);
+    names_the_log(&error.message);
 }

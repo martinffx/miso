@@ -45,8 +45,8 @@ pub(crate) struct HostInputs<'a> {
     pub auth_path: PathBuf,
     /// The Saved Defaults and Env Locks every root publishes.
     pub config_state: ConfigState,
-    /// The first Provider and the Provider Profile it was built for; the pool starts with it.
-    pub provider: Arc<ActiveProvider>,
+    /// The Providers every root shares.
+    pub providers: ProviderPool,
     /// The Model Catalog every root's Agent loops read.
     pub models: ModelCatalog,
 }
@@ -90,16 +90,11 @@ impl Host {
             prompt_modes,
             auth_path,
             config_state,
-            provider,
+            providers,
             models,
         } = inputs;
         Self {
-            providers: ProviderPool::new(
-                &config.model.provider().to_string(),
-                provider,
-                auth_path.clone(),
-            )
-            .with_claude_code_prompt(config.claude_code_prompt),
+            providers: providers.with_claude_code_prompt(config.claude_code_prompt),
             prompt_modes: Arc::new(RwLock::new(prompt_modes)),
             auth_path,
             config_owner: ConfigOwner::new(config_state),

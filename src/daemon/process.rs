@@ -13,7 +13,6 @@ use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::{UnixListener, UnixStream};
@@ -32,7 +31,7 @@ use crate::fs_private::{
 use crate::model_catalog::ModelCatalog;
 use crate::project::UserPaths;
 use crate::prompt::PromptModeRegistry;
-use crate::provider::factory::ActiveProvider;
+use crate::provider::factory::ProviderPool;
 
 /// How long the Daemon stays up with no Client and no executing work.
 pub const IDLE_GRACE: Duration = Duration::from_secs(5 * 60);
@@ -58,7 +57,6 @@ pub struct DaemonInputs {
     pub auth_path: PathBuf,
     pub config_path: PathBuf,
     pub config_state: ConfigState,
-    pub provider: ActiveProvider,
     /// The Model Catalog the caller refreshes; the Daemon never fetches it itself.
     pub models: ModelCatalog,
 }
@@ -111,7 +109,6 @@ pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Re
         auth_path,
         config_path,
         config_state,
-        provider,
         models,
     } = inputs;
     let store_root = config_path
@@ -121,9 +118,10 @@ pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Re
     let host = Host::new(HostInputs {
         config: &config,
         prompt_modes,
+        // Nothing is resolved here: a Session whose provider has no credential still opens.
+        providers: ProviderPool::new(auth_path.clone()),
         auth_path,
         config_state,
-        provider: Arc::new(provider),
         models,
     });
     let user = UserPaths {

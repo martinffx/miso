@@ -217,8 +217,9 @@ first exits or crashes.
 Every root Session records its Model ID, and resuming
 restores it, so the next message goes to that provider. Other settings come from
 your current config; a Session saved before this change has no Model ID and uses your config.
-If that provider has no credential (you logged out, or the variable is unset), the Session still
-opens and shows the error with the fix. A message sent meanwhile fails and stays queued; it goes out with the next call, after you log in
+If that provider has no credential (you logged out, or the variable is unset), or its login has
+expired and cannot be renewed, the Session still opens and shows the error with the fix. The same
+goes for a new Session. A message sent meanwhile fails and stays queued; it goes out with the next call, after you log in
 or switch provider with `/provider`.
 Child (subagent) Sessions are excluded from `--continue` and
 `--resume`.
@@ -251,8 +252,8 @@ to `settings.json`:
 }
 ```
 
-Sign in first with `miso auth`; if the daemon cannot start, the error names `miso auth`
-and the log path. Logs go to `miso.log`, never to stdout.
+Sign in first with `miso auth`; without a login the thread opens and shows how to sign in. If the
+daemon cannot start, the error names the log path. Logs go to `miso.log`, never to stdout.
 
 What works in the editor:
 
