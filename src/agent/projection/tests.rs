@@ -10,7 +10,6 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 fn skill_snapshot(name: &str, directory: &str, body: &str, args: &str, assistant: bool) -> Turn {
-    use sha2::Digest;
     let mut turn = snapshot_turn("unused", None, body, UserTurnStatus::Done);
     let Turn::User(user) = &mut turn else {
         unreachable!()
@@ -18,7 +17,7 @@ fn skill_snapshot(name: &str, directory: &str, body: &str, args: &str, assistant
     let tool = Arc::make_mut(&mut user.tool_items_mut_for_test()[0]);
     tool.name = "skill".into();
     tool.input = serde_json::json!({"name":name,"arguments":args}).to_string();
-    tool.source_sha256 = Some(format!("{:x}", sha2::Sha256::digest(body)));
+    tool.source_sha256 = Some(crate::hash::sha256_hex(body));
     tool.lifecycle = tool
         .lifecycle
         .settled(crate::tool::ToolResult::from_execution(

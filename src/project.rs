@@ -1,5 +1,5 @@
+use crate::hash::sha256_hex;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
@@ -370,10 +370,7 @@ fn sanitize_name(name: &str) -> String {
 }
 
 fn hex_hash(path: &Path) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(path.to_string_lossy().as_bytes());
-    let digest = hasher.finalize();
-    format!("{:x}", digest)[..12].to_string()
+    sha256_hex(path.to_string_lossy().as_bytes())[..12].to_string()
 }
 
 /// Git fixtures pinned away from the developer's git config.

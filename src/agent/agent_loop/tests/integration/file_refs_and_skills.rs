@@ -5,7 +5,6 @@ use crate::agent::protocol::Action;
 use crate::agent::types::{ToolItemStatus, Turn, TurnStatus};
 use crate::config::ToolLimits;
 use crate::provider::types::{ProviderEvent, StopReason};
-use sha2::Digest;
 use std::path::Path;
 use std::sync::Arc;
 use std::{fs, path::PathBuf};
@@ -67,10 +66,7 @@ async fn file_reference_snapshots_deduplicate_and_replay_after_source_deletion()
                 .output()
                 .unwrap()
                 .source_sha256,
-            Some(format!(
-                "{:x}",
-                sha2::Sha256::digest(expected_content.as_bytes())
-            ))
+            Some(crate::hash::sha256_hex(expected_content))
         );
         let prompts = agent.observations.prompts.lock().unwrap();
         let prompt = &prompts[index];

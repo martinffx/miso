@@ -14,6 +14,7 @@ pub(crate) mod file_search;
 pub(crate) mod fs_private;
 pub(crate) mod git_command;
 pub(crate) mod git_snapshot;
+pub(crate) mod hash;
 pub mod identity;
 pub(crate) mod input_limits;
 pub mod instructions;

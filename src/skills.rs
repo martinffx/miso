@@ -10,35 +10,12 @@ use std::path::{Path, PathBuf};
 pub struct SkillMetadata {
     pub name: String,
     pub description: String,
-    #[serde(
-        default = "default_user_invocable",
-        rename = "user-invocable",
-        deserialize_with = "deserialize_bool"
-    )]
+    #[serde(default = "default_user_invocable", rename = "user-invocable")]
     pub user_invocable: bool,
-    #[serde(
-        default,
-        rename = "disable-model-invocation",
-        deserialize_with = "deserialize_bool"
-    )]
+    #[serde(default, rename = "disable-model-invocation")]
     pub disable_model_invocation: bool,
     #[serde(default, rename = "argument-hint")]
     pub argument_hint: Option<String>,
-}
-
-// Typed YAML coercion accepts quoted strings; skill flags require actual booleans.
-fn deserialize_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    struct BoolVisitor;
-    impl serde::de::Visitor<'_> for BoolVisitor {
-        type Value = bool;
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("a boolean")
-        }
-        fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<bool, E> {
-            Ok(value)
-        }
-    }
-    deserializer.deserialize_any(BoolVisitor)
 }
 
 fn default_user_invocable() -> bool {
