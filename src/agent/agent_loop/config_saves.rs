@@ -7,7 +7,7 @@
 //! published, whichever root saved it, and `publish` puts it on the Session.
 
 use super::send_error;
-use crate::agent::config_owner::{ConfigFollow, ConfigOwner};
+use crate::agent::config_owner::ConfigFollow;
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::AgentError;
 use crate::agent::types::LiveChange;
@@ -86,28 +86,25 @@ impl SaveQueue {
     fn spawn(&mut self, SaveRequest { setting, path }: SaveRequest) {
         let key = setting.key();
         let owner = self.config.as_ref().map(ConfigFollow::owner);
-        let model_names = owner
-            .as_ref()
-            .map(ConfigOwner::model_names)
-            .unwrap_or_default();
-        let providers = owner
-            .as_ref()
-            .map(ConfigOwner::providers)
-            .unwrap_or_else(|| Arc::new(crate::config::ProviderTable::built_in()));
         self.running.spawn_blocking(move || {
-            let write = || {
-                config::save(&path, &setting, &providers, &model_names)
+            let write = |providers: &crate::config::ProviderTable,
+                         model_names: &crate::config::ModelNames| {
+                config::save(&path, &setting, providers, model_names)
                     .map_err(|error| error.to_string())
             };
             match owner {
                 // Saved and published under the owner's lock: another root saving the same file
-                // waits, and its result cannot be published before this one.
+                // waits, and its result cannot be published before this one. The tables are read
+                // inside that lock.
                 Some(owner) => owner.save(key, write),
                 // review-decision: with no config owner the save writes the file and publishes
                 // nothing — only bare test loops (LoopConfig::new) run without an owner; every root
                 // the Host starts has one. Reconsider if a production loop can run without a
                 // ConfigFollow: then let SaveRequest carry the owner so this arm cannot exist.
-                None => drop(write()),
+                None => drop(write(
+                    &crate::config::ProviderTable::built_in(),
+                    &crate::config::ModelNames::default(),
+                )),
             }
         });
     }

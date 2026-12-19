@@ -26,8 +26,8 @@ use crate::agent::tools::sandbox::probe;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{
-    Config, ConfigState, DirectoryTrust, LoadedConfig, ModelNames, SandboxMode, ToolLimits,
-    TrustStanding, home_of,
+    Config, ConfigState, DirectoryTrust, LoadedConfig, ModelNames, ProviderId, SandboxMode,
+    ToolLimits, TrustStanding, home_of,
 };
 use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;
@@ -74,6 +74,13 @@ fn sandbox_status(
         SandboxMode::Prompt => SandboxStatus::Prompt(backend),
         SandboxMode::On | SandboxMode::Off => SandboxStatus::On(backend),
     }
+}
+
+/// What `/reload` read and validated, ready to commit.
+pub(crate) struct LoadedReload {
+    pub(crate) loaded: LoadedConfig,
+    pub(crate) modes: PromptModeRegistry,
+    pub(super) model_names: ModelNames,
 }
 
 /// The process-wide state every root shares.
@@ -137,46 +144,59 @@ impl Host {
         &self.auth_path
     }
 
-    /// Re-reads and validates `miso.toml` and the configured Mode prompts without publishing
-    /// them, so a caller can prepare every root before committing. A failure changes nothing.
-    pub(crate) async fn load_reload(
-        self: &Arc<Self>,
-    ) -> Result<(LoadedConfig, PromptModeRegistry), String> {
+    /// Re-reads and validates `miso.toml`, the models.dev names in the cache and the configured
+    /// Mode prompts without publishing them, so a caller can prepare every root before
+    /// committing. A failure changes nothing.
+    pub(crate) async fn load_reload(self: &Arc<Self>) -> Result<LoadedReload, String> {
         let host = Arc::clone(self);
         tokio::task::spawn_blocking(move || host.load_reload_blocking())
             .await
             .map_err(|error| error.to_string())?
     }
 
-    fn load_reload_blocking(&self) -> Result<(LoadedConfig, PromptModeRegistry), String> {
+    fn load_reload_blocking(&self) -> Result<LoadedReload, String> {
         let path = self.config_state().path.to_path_buf();
-        let loaded = Config::load_with_state_from(&path, &self.config_owner.model_names())
-            .map_err(|error| error.to_string())?;
+        let model_names = crate::model_catalog::fetch::read_model_names();
+        let loaded =
+            Config::load_with_state_from(&path, &model_names).map_err(|error| error.to_string())?;
         let modes = loaded
             .config
             .load_prompt_mode_registry(&path)
             .map_err(|error| error.to_string())?;
-        Ok((loaded, modes))
+        Ok(LoadedReload {
+            loaded,
+            modes,
+            model_names,
+        })
     }
 
-    /// Publishes a reloaded config and Mode registry to every root and future root.
+    /// Publishes a reloaded config, Provider Table and Mode registry to every root and future
+    /// root, and says which providers' definitions changed.
     pub(crate) fn commit_reload(
         &self,
-        loaded: LoadedConfig,
-        modes: PromptModeRegistry,
-    ) -> Arc<ConfigState> {
+        reload: LoadedReload,
+    ) -> (Arc<ConfigState>, Vec<ProviderId>) {
+        let LoadedReload {
+            loaded,
+            modes,
+            model_names,
+        } = reload;
         let path = self.config_state().path.to_path_buf();
         let log_filter = crate::config::effective_log_filter(&loaded.config.log_level, |key| {
             std::env::var(key).ok()
         })
         .0;
-        self.config_owner.publish_loaded(&path, &loaded);
+        let changed = self.providers.reload(&loaded.config);
+        self.models
+            .replace_providers(loaded.config.providers.clone());
+        self.config_owner
+            .publish_loaded(&path, &loaded, model_names);
         *self
             .prompt_modes
             .write()
             .unwrap_or_else(|poison| poison.into_inner()) = modes;
         crate::logging::reload_filter(&log_filter);
-        self.config_state()
+        (self.config_state(), changed)
     }
 
     /// The catalogs of the Session `context` was resolved for: its skills and agents, the Modes,

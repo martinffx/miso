@@ -98,6 +98,10 @@ pub(super) struct ActiveChoice<P> {
     mode: PromptMode,
     provider: Arc<P>,
     switch: Option<ProviderSwitch<P>>,
+    /// The provider's definition changed in a `/reload` that could not rebuild it (a turn was
+    /// running, or the rebuild failed). The choice keeps asking until the provider is replaced,
+    /// so a later idle `/reload` still picks up the new definition.
+    stale: bool,
 }
 
 impl<P> ActiveChoice<P> {
@@ -119,6 +123,7 @@ impl<P> ActiveChoice<P> {
             mode,
             provider: Arc::new(provider),
             switch,
+            stale: false,
         })
     }
 
@@ -190,13 +195,17 @@ impl<P> ActiveChoice<P> {
     }
 
     /// Applies the reloaded Mode registry and saved Model, Mode and reasoning effort to the
-    /// choice. A Model of another provider is returned for the caller to switch when it can.
+    /// choice. `changed` are the providers whose definition changed. A Model for the caller to
+    /// switch when it can is returned for another provider, or for this one when its definition
+    /// changed (now or in an earlier reload that could not rebuild it).
     pub(super) fn apply_reloaded(
         &mut self,
         modes: PromptModeRegistry,
         state: &ConfigState,
+        changed: &[ProviderId],
         live: &mut LiveSession,
     ) -> Option<ModelId> {
+        self.stale |= changed.contains(&self.settings.model.provider());
         self.modes = modes;
         if self.mode.id() != state.saved.mode {
             let _ = self.set_mode(&state.saved.mode, live);
@@ -207,14 +216,14 @@ impl<P> ActiveChoice<P> {
             live.change(|draft| draft.set_reasoning_effort(effort));
         }
         let model = state.effective_model();
-        if self.settings.model == model {
-            None
-        } else if self.settings.model.provider() == model.provider() {
-            let _ = self.apply_model(model, live);
-            None
-        } else {
-            Some(model)
+        if self.settings.model.provider() != model.provider() {
+            return Some(model);
         }
+        if self.settings.model != model {
+            let _ = self.apply_model(model, live);
+        }
+        // Same provider: a stale one is rebuilt through `set_model` with the model now held.
+        self.stale.then(|| self.settings.model.clone())
     }
 
     /// Applies a `/config` Set to the live choice. Settings that only need saving apply
@@ -273,9 +282,11 @@ impl<P> ActiveChoice<P> {
         P: Provider,
     {
         // A pick on the provider an Unavailable one stands in for resolves it again, so a credential
-        // added since is picked up; the phases that hold the provider keep today's behaviour.
+        // added since is picked up, and so does a provider whose definition changed; the phases
+        // that hold the provider keep today's behaviour.
         let same_provider = model.provider() == self.settings.model.provider();
-        if same_provider && (wait.is_none() || self.provider.unavailable().is_none()) {
+        let rebuild = self.stale || self.provider.unavailable().is_some();
+        if same_provider && (wait.is_none() || !rebuild) {
             return self.apply_model(model, live);
         }
         let Some(mut wait) = wait else {
@@ -328,6 +339,7 @@ impl<P> ActiveChoice<P> {
                 // The provider left must not keep anything for this Session.
                 self.end_session(live.session().id());
                 self.provider = Arc::new(new_provider);
+                self.stale = false;
                 self.apply_model(model, live)
             }
             Err(error) => {

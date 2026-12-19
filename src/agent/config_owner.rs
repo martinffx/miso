@@ -4,19 +4,25 @@ use crate::config::{
     ConfigState, LoadedConfig, ModelNames, ProviderTable, SavedDefaults, SettingKey,
 };
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 
 /// The config every root publishes: one state, replaced whenever any root finishes a save.
 #[derive(Clone)]
 pub(crate) struct ConfigOwner {
     state: Arc<watch::Sender<Arc<ConfigState>>>,
-    /// Held while a save reads, edits and replaces the file, so two roots never interleave.
-    saving: Arc<Mutex<()>>,
-    /// The models.dev model names read at startup, passed to each save's saved defaults.
-    model_names: Arc<ModelNames>,
-    /// The Provider Table the daemon started with: a saved model must be one it can build.
+    /// Held while a save reads, edits and replaces the file, so two roots never interleave. It
+    /// also holds the tables a save checks against, so a save reads them inside the lock and
+    /// cannot check against a table that a `/reload` has just replaced.
+    saving: Arc<Mutex<Tables>>,
+}
+
+/// What a save validates a setting against.
+struct Tables {
+    /// The Provider Table in force: a saved model must be one it can build.
     providers: Arc<ProviderTable>,
+    /// The models.dev model names, passed to each save's saved defaults.
+    model_names: Arc<ModelNames>,
 }
 
 impl ConfigOwner {
@@ -27,20 +33,15 @@ impl ConfigOwner {
     ) -> Self {
         Self {
             state: Arc::new(watch::Sender::new(Arc::new(state))),
-            saving: Arc::default(),
-            model_names: Arc::new(model_names),
-            providers: Arc::new(providers),
+            saving: Arc::new(Mutex::new(Tables {
+                providers: Arc::new(providers),
+                model_names: Arc::new(model_names),
+            })),
         }
     }
 
-    /// The Provider Table the daemon started with.
-    pub(crate) fn providers(&self) -> Arc<ProviderTable> {
-        Arc::clone(&self.providers)
-    }
-
-    /// The models.dev model names read at startup.
-    pub(crate) fn model_names(&self) -> Arc<ModelNames> {
-        Arc::clone(&self.model_names)
+    fn tables(&self) -> MutexGuard<'_, Tables> {
+        self.saving.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A reader that has seen the state as of now.
@@ -56,10 +57,18 @@ impl ConfigOwner {
         self.state.subscribe()
     }
 
-    /// Publishes a config re-read from disk (`/reload`), under the same lock as saves so the
-    /// order the file changed in is the order every root sees.
-    pub(crate) fn publish_loaded(&self, path: &Path, loaded: &LoadedConfig) {
-        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Publishes a config re-read from disk (`/reload`) with the Provider Table and model names
+    /// it was read against, under the same lock as saves so the order the file changed in is the
+    /// order every root sees.
+    pub(crate) fn publish_loaded(
+        &self,
+        path: &Path,
+        loaded: &LoadedConfig,
+        model_names: ModelNames,
+    ) {
+        let mut tables = self.tables();
+        tables.providers = Arc::new(loaded.config.providers.clone());
+        tables.model_names = Arc::new(model_names);
         let next = Arc::new(ConfigState::new(
             loaded.saved.clone(),
             loaded.env_locks.clone(),
@@ -68,17 +77,18 @@ impl ConfigOwner {
         self.state.send_replace(next);
     }
 
-    /// Runs `write` (a save that reads, edits and replaces the config file) under the save lock
-    /// and publishes its outcome before releasing it, so the order the file changed in is the
-    /// order every root sees: the new Saved Defaults with `save_error` cleared, or the failure as
-    /// `save_error`. Applied to the state now, since another root's save may have moved it.
+    /// Runs `write` (a save that reads, edits and replaces the config file, given the Provider
+    /// Table and model names in force inside the lock) and publishes its outcome before
+    /// releasing it, so the order the file changed in is the order every root sees: the new
+    /// Saved Defaults with `save_error` cleared, or the failure as `save_error`. Applied to the
+    /// state now, since another root's save may have moved it.
     pub(crate) fn save(
         &self,
         key: SettingKey,
-        write: impl FnOnce() -> Result<SavedDefaults, String>,
+        write: impl FnOnce(&ProviderTable, &ModelNames) -> Result<SavedDefaults, String>,
     ) {
-        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
-        let outcome = write();
+        let tables = self.tables();
+        let outcome = write(&tables.providers, &tables.model_names);
         self.state.send_modify(|state| {
             let mut next = (**state).clone();
             match outcome {
@@ -149,7 +159,7 @@ mod tests {
         let slow = thread::spawn({
             let owner = owner.clone();
             move || {
-                owner.save(SettingKey::Theme, || {
+                owner.save(SettingKey::Theme, |_, _| {
                     started_tx.send(()).unwrap();
                     release_rx.recv().unwrap();
                     Ok(first)
@@ -160,12 +170,48 @@ mod tests {
         let fast = thread::spawn({
             let owner = owner.clone();
             let second = second.clone();
-            move || owner.save(SettingKey::Theme, || Ok(second))
+            move || owner.save(SettingKey::Theme, |_, _| Ok(second))
         });
         release_tx.send(()).unwrap();
         slow.join().unwrap();
         fast.join().unwrap();
 
         assert_eq!(owner.follow().current().saved.theme, second.theme);
+    }
+
+    #[test]
+    fn a_save_after_a_reload_sees_the_provider_table_the_reload_published() {
+        use crate::config::{Config, Endpoint, ProviderDefinition, ProviderId};
+        let path = std::path::Path::new("miso.toml");
+        let owner = ConfigOwner::new(
+            ConfigState::for_test(Default::default(), path),
+            ProviderTable::built_in(),
+            ModelNames::default(),
+        );
+        let cf = ProviderId::new("cf").unwrap();
+        let mut config = Config::default();
+        config.providers.with_definition(
+            cf.clone(),
+            ProviderDefinition::configured("https://gateway.example/v1", Endpoint::Responses, "T"),
+        );
+        let state = ConfigState::for_test(Default::default(), path);
+        let loaded = LoadedConfig {
+            config,
+            saved: (*state.saved).clone(),
+            env_locks: Default::default(),
+        };
+
+        let mut seen = Vec::new();
+        owner.save(SettingKey::Theme, |providers, _| {
+            seen.push(providers.get(&cf).is_some());
+            Ok(saved_with(&owner, "a"))
+        });
+        owner.publish_loaded(path, &loaded, ModelNames::default());
+        owner.save(SettingKey::Theme, |providers, _| {
+            seen.push(providers.get(&cf).is_some());
+            Ok(saved_with(&owner, "b"))
+        });
+
+        assert_eq!(seen, [false, true]);
     }
 }

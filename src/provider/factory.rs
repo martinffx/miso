@@ -20,9 +20,9 @@ use reqwest_tracing::TracingMiddleware;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -84,18 +84,25 @@ const PROVIDER_RESOLUTION_TIMEOUT: std::time::Duration = std::time::Duration::fr
 
 type ProviderCell = Arc<OnceCell<Arc<ActiveProvider>>>;
 
+/// The config and the providers built under it, always read and replaced together so a lookup
+/// sees a matching pair.
+#[derive(Debug)]
+struct PoolState {
+    config: Arc<Config>,
+    table: Arc<ProviderTable>,
+    cells: HashMap<ProviderId, ProviderCell>,
+}
+
 /// Process-local provider instances keyed by configured provider identity.
 /// Models and reasoning effort remain per-call settings. Each key's `OnceCell`
 /// resolves independently, so one slow or hung build never blocks lookups for
 /// an already-cached or differently-keyed provider; a failed build is not
-/// cached and can be retried on the next call.
+/// cached and can be retried on the next call. `reload` swaps the config and drops the
+/// providers whose definition changed.
 #[derive(Clone, Debug)]
 pub struct ProviderPool {
-    providers: Arc<Mutex<HashMap<ProviderId, ProviderCell>>>,
+    state: Arc<std::sync::Mutex<PoolState>>,
     auth_path: PathBuf,
-    /// The startup Config: the Provider Table reaches every build; a change to it takes effect
-    /// after a restart.
-    config: Arc<Config>,
 }
 
 impl ProviderPool {
@@ -105,78 +112,104 @@ impl ProviderPool {
         auth_path: PathBuf,
         config: &Config,
     ) -> Self {
-        for (profile, definition) in config.providers.iter() {
-            if definition.is_url_override() {
-                let url = definition.base_url();
-                tracing::warn!(
-                    provider = %profile,
-                    url = %url,
-                    "[{profile}] url override: model calls and the credential go to {url}"
-                );
-            }
-        }
+        warn_url_overrides(config, None);
         let cell = OnceCell::new();
         // `set` cannot fail on a freshly constructed cell.
         let _ = cell.set(root);
         Self {
-            providers: Arc::new(Mutex::new(HashMap::from([(provider, Arc::new(cell))]))),
+            state: Arc::new(std::sync::Mutex::new(PoolState {
+                config: Arc::new(config.clone()),
+                table: Arc::new(config.providers.clone()),
+                cells: HashMap::from([(provider, Arc::new(cell))]),
+            })),
             auth_path,
-            config: Arc::new(config.clone()),
         }
     }
 
     /// A pool that resolves each provider on first use, from the startup Config.
     pub fn from_config(auth_path: PathBuf, config: &Config) -> Self {
         Self {
-            providers: Arc::default(),
+            state: Arc::new(std::sync::Mutex::new(PoolState {
+                config: Arc::new(config.clone()),
+                table: Arc::new(config.providers.clone()),
+                cells: HashMap::new(),
+            })),
             auth_path,
-            config: Arc::new(config.clone()),
         }
     }
 
-    /// Test constructor: a pool that already holds `root` for `provider`.
-    #[cfg(test)]
-    pub(crate) fn seeded(provider: &str, root: Arc<ActiveProvider>, auth_path: PathBuf) -> Self {
-        Self::new(
-            ProviderId::new(provider).expect("a seeded provider name is valid"),
-            root,
-            auth_path,
-            &Config::default(),
-        )
+    fn state(&self) -> std::sync::MutexGuard<'_, PoolState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Swaps in a reloaded `config` and drops every cached provider whose definition changed or
+    /// went away, so the next lookup builds it again from the new definition. Providers whose
+    /// definition did not change stay the same instance (a Claude Process is kept). A build
+    /// already running finishes outside the new cache. Returns the names whose definition
+    /// changed, were added or were removed; a changed `claude_code_prompt` counts as a change
+    /// to `claude-agent`.
+    pub(crate) fn reload(&self, config: &Config) -> Vec<ProviderId> {
+        let mut state = self.state();
+        let mut changed: Vec<ProviderId> = state
+            .config
+            .providers
+            .iter()
+            .filter(|(id, definition)| config.providers.get(id) != Some(*definition))
+            .map(|(id, _)| id.clone())
+            .collect();
+        changed.extend(
+            config
+                .providers
+                .iter()
+                .filter(|(id, _)| state.config.providers.get(id).is_none())
+                .map(|(id, _)| id.clone()),
+        );
+        if state.config.claude_code_prompt != config.claude_code_prompt {
+            changed.push(ProviderKind::ClaudeAgent.id());
+        }
+        warn_url_overrides(config, Some(&state.config.providers));
+        for id in &changed {
+            state.cells.remove(id);
+        }
+        state.config = Arc::new(config.clone());
+        state.table = Arc::new(config.providers.clone());
+        changed
     }
 
     /// Resolve credentials only for an uncached provider, without a fallback.
     pub async fn get(&self, provider: &ProviderId) -> Result<Arc<ActiveProvider>, ProviderError> {
-        if ProviderKind::resolve(provider, &self.config.providers).is_none() {
-            return Err(ProviderError::Configuration(missing_profile_hint(provider)));
-        }
-        self.get_with(provider, || {
-            let profile = provider.clone();
-            async move {
-                // Only the provider matters in this pairing; the model is a placeholder.
-                let config = Config {
-                    model: crate::config::ModelId::from_legacy(
-                        profile.clone(),
-                        Config::default().model.model(),
-                    ),
-                    ..(*self.config).clone()
-                };
-                let auth =
-                    crate::auth::resolve_credentials_for_startup(&config, &self.auth_path)
-                        .await
-                        .map_err(|err| {
-                            tracing::warn!(provider = %profile, error = %err, "credential resolution failed");
-                            match err {
-                                crate::auth::AuthError::MissingCredentials(message) => {
-                                    ProviderError::Credential(message)
-                                }
-                                _ => ProviderError::Credential(format!(
-                                    "credentials unavailable for provider {profile}"
-                                )),
-                            }
-                        })?;
-                build_provider(&config, &auth, &self.auth_path)
+        let (cell, config) = {
+            let mut state = self.state();
+            if ProviderKind::resolve(provider, &state.table).is_none() {
+                return Err(ProviderError::Configuration(missing_profile_hint(provider)));
             }
+            let cell = state.cells.entry(provider.clone()).or_default().clone();
+            (cell, state.config.clone())
+        };
+        let profile = provider.clone();
+        Self::build_in(&cell, || async move {
+            // Only the provider matters in this pairing; the model is a placeholder.
+            let config = Config {
+                model: crate::config::ModelId::from_legacy(
+                    profile.clone(),
+                    Config::default().model.model(),
+                ),
+                ..(*config).clone()
+            };
+            let auth = crate::auth::resolve_credentials_for_startup(&config, &self.auth_path)
+                .await
+                .map_err(|err| {
+                    tracing::warn!(provider = %profile, error = %err, "credential resolution failed");
+                    match err {
+                        crate::auth::AuthError::MissingCredentials(message) => {
+                            ProviderError::Credential(message)
+                        }
+                        _ => ProviderError::Credential(format!(
+                            "credentials unavailable for provider {profile}"
+                        )),
+                    }
+                })?;
+            build_provider(&config, &auth, &self.auth_path)
         })
         .await
     }
@@ -209,38 +242,36 @@ impl ProviderPool {
         }
     }
 
-    /// The startup Provider Table.
-    pub(crate) fn table(&self) -> &ProviderTable {
-        &self.config.providers
+    /// The Provider Table in force now.
+    pub(crate) fn table(&self) -> Arc<ProviderTable> {
+        self.state().table.clone()
     }
 
     /// `provider`'s local Credential status from the auth store and the environment.
     pub(crate) fn credential_status(&self, provider: &ProviderId) -> CredentialStatus {
-        let definition = self.config.providers.get(provider);
-        let store = match ProviderKind::resolve(provider, &self.config.providers) {
-            Some(ProviderKind::Http(_)) => {
-                let Some(definition) = definition else {
-                    return CredentialStatus::Missing {
-                        hint: missing_profile_hint(provider),
-                    };
-                };
-                self.auth_store_for(definition)
-            }
-            Some(ProviderKind::ClaudeAgent) => crate::auth::AuthStore::default(),
-            None => {
-                return CredentialStatus::Missing {
-                    hint: missing_profile_hint(provider),
-                };
-            }
-        };
-        match ProviderKind::resolve(provider, &self.config.providers) {
-            Some(kind) => credential_status(&kind, &self.config.providers, &store, |name| {
-                std::env::var(name).ok()
-            }),
+        let table = self.table();
+        match ProviderKind::resolve(provider, &table) {
+            Some(kind) => self.status_of(&table, &kind, |name| std::env::var(name).ok()),
             None => CredentialStatus::Missing {
                 hint: missing_profile_hint(provider),
             },
         }
+    }
+
+    fn status_of(
+        &self,
+        table: &ProviderTable,
+        kind: &ProviderKind,
+        get_env: impl FnMut(&str) -> Option<String>,
+    ) -> CredentialStatus {
+        let store = match kind {
+            ProviderKind::Http(provider) => table
+                .get(provider)
+                .map(|definition| self.auth_store_for(definition))
+                .unwrap_or_default(),
+            ProviderKind::ClaudeAgent => Default::default(),
+        };
+        credential_status(kind, table, &store, get_env)
     }
 
     /// The auth store for `definition`, empty (and logged) when it cannot be loaded.
@@ -260,21 +291,15 @@ impl ProviderPool {
         &self,
         mut get_env: impl FnMut(&str) -> Option<String>,
     ) -> Vec<(ProviderId, CredentialStatus)> {
-        let table = &self.config.providers;
-        ProviderKind::all(table)
+        let table = self.table();
+        ProviderKind::all(&table)
             .iter()
-            .map(|kind| {
-                let id = kind.id();
-                let store = table
-                    .get(&id)
-                    .map(|definition| self.auth_store_for(definition))
-                    .unwrap_or_default();
-                let status = credential_status(kind, table, &store, &mut get_env);
-                (id, status)
-            })
+            .map(|kind| (kind.id(), self.status_of(&table, kind, &mut get_env)))
             .collect()
     }
 
+    /// Test seam: `get` with `build` standing in for the credential lookup and the build.
+    #[cfg(test)]
     async fn get_with<F, Fut>(
         &self,
         provider: &ProviderId,
@@ -284,16 +309,26 @@ impl ProviderPool {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<ActiveProvider, ProviderError>>,
     {
-        // Only the map entry lookup/insert holds the lock; the (possibly slow,
-        // possibly network-bound) build itself runs after it's released, so
-        // resolving one provider never blocks a concurrent lookup of another.
-        let cell = {
-            let mut providers = self.providers.lock().await;
-            providers
-                .entry(provider.clone())
-                .or_insert_with(|| Arc::new(OnceCell::new()))
-                .clone()
-        };
+        let cell = self
+            .state()
+            .cells
+            .entry(provider.clone())
+            .or_default()
+            .clone();
+        Self::build_in(&cell, build).await
+    }
+
+    /// Builds into `cell` unless it holds a provider already. The state lock is never held
+    /// here: the (possibly slow, possibly network-bound) build runs without it, so resolving
+    /// one provider never blocks a concurrent lookup of another.
+    async fn build_in<F, Fut>(
+        cell: &ProviderCell,
+        build: F,
+    ) -> Result<Arc<ActiveProvider>, ProviderError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<ActiveProvider, ProviderError>>,
+    {
         cell.get_or_try_init(|| async {
             match tokio::time::timeout(PROVIDER_RESOLUTION_TIMEOUT, build()).await {
                 Ok(result) => result.map(Arc::new),
@@ -304,6 +339,34 @@ impl ProviderPool {
         })
         .await
         .cloned()
+    }
+}
+
+/// The URL overrides in `config` that are not already in `before` (unchanged ones were logged
+/// when they started): each profile with the URL its requests and credential go to.
+fn new_url_overrides<'a>(
+    config: &'a Config,
+    before: Option<&ProviderTable>,
+) -> Vec<(&'a ProviderId, &'a str)> {
+    config
+        .providers
+        .iter()
+        .filter(|(profile, definition)| {
+            definition.is_url_override()
+                && before.and_then(|table| table.get(profile)) != Some(*definition)
+        })
+        .map(|(profile, definition)| (profile, definition.base_url()))
+        .collect()
+}
+
+/// Logs one warning for each URL override in `config` that is new or changed since `before`.
+fn warn_url_overrides(config: &Config, before: Option<&ProviderTable>) {
+    for (profile, url) in new_url_overrides(config, before) {
+        tracing::warn!(
+            provider = %profile,
+            url = %url,
+            "[{profile}] url override: model calls and the credential go to {url}"
+        );
     }
 }
 
@@ -420,7 +483,7 @@ pub(crate) fn missing_profile_hint(provider: &ProviderId) -> String {
         format!("'{name}'")
     };
     format!(
-        "provider '{provider}' is not in the daemon's config; add [providers.{table}] to miso.toml, then /restart"
+        "provider '{provider}' is not in the daemon's config; add [providers.{table}] to miso.toml, then /reload"
     )
 }
 
@@ -576,6 +639,8 @@ impl Provider for ActiveProvider {
 
 #[cfg(test)]
 mod credential_tests;
+#[cfg(test)]
+mod reload_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

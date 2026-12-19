@@ -3,7 +3,7 @@
 use crate::agent::shell_permissions::ShellRules;
 use crate::agent::tools::sandbox::launch::ShellSandbox;
 use crate::agent::workspace_scope::ReadRoot;
-use crate::config::{ConfigState, ToolLimits};
+use crate::config::{ConfigState, ProviderId, ToolLimits};
 use crate::project::ProjectContext;
 use crate::prompt::PromptModeRegistry;
 use std::sync::Arc;
@@ -21,4 +21,7 @@ pub(crate) struct RootReload {
     pub read_roots: Vec<ReadRoot>,
     pub sandbox: Arc<ShellSandbox>,
     pub max_children: usize,
+    /// The providers whose definition changed, were added or were removed. A root on one of
+    /// them rebuilds its provider when it can; a running turn keeps the one it started with.
+    pub changed_providers: Vec<ProviderId>,
 }
