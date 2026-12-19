@@ -374,3 +374,30 @@ async fn a_restart_that_panics_refuses_the_held_message_and_frees_the_slot() {
     assert_eq!(again, Delivery::Started, "it can be messaged again");
     assert_eq!(response(&rig.finished().await), "second");
 }
+
+#[tokio::test]
+async fn a_reload_that_lowers_the_limit_refuses_a_message_to_an_idle_subagent_over_it() {
+    let (running, _open) = says_after("busy");
+    let mut rig = rig(2, vec![says("first"), running]);
+    let idle = rig.spawn().await;
+    rig.finished().await;
+    rig.handle.confirm(idle, Confirmation::Imported);
+    let _busy = rig.spawn().await;
+    rig.call_started().await;
+    rig.call_started().await;
+
+    rig.owner
+        .update(CoordinatorUpdate {
+            catalog: Arc::new(AgentCatalog::default()),
+            limits: ToolLimits::default(),
+            max_concurrent: 1,
+            shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+        })
+        .await
+        .unwrap();
+    let delivery = deliver(&rig.handle, idle, message("MSG-RELOADED")).await;
+
+    assert_eq!(delivery, Delivery::Refused(Rejection::SubagentLimit(1)));
+    assert_eq!(rig.calls_made(), 2, "no restart began");
+    rig.finish().await;
+}
