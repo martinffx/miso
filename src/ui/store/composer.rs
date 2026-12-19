@@ -142,14 +142,11 @@ impl ComposerStore {
         self.viewed = agent;
     }
 
-    /// Forgets every Subagent's parked draft, as a new Session forgets its children; when a
-    /// Subagent was shown, the view returns to main with a blank draft.
+    /// Forgets every Subagent's draft, as a new Session forgets its children, and returns the
+    /// view to main with the draft main had.
     pub(crate) fn forget_children(&mut self) {
+        self.view(None);
         self.parked.clear();
-        if self.viewed.is_some() {
-            self.shown = Draft::default();
-            self.viewed = None;
-        }
     }
 
     /// Runs `write` on the draft of `agent`, then shows the draft that was shown.

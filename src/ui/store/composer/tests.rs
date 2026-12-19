@@ -717,3 +717,26 @@ fn restored_text_goes_to_mains_draft_whichever_agent_is_viewed() {
     assert_eq!(&**store.draft(), "restored\n\nlater");
     assert_eq!(store.cursor(), 15);
 }
+
+#[test]
+fn forgetting_the_children_keeps_mains_draft_and_drops_every_subagents() {
+    let mut store = store();
+    let sub = subagent();
+    store.edit("fix the parser", 3);
+    store.view(sub);
+    store.edit("for the child", 13);
+    let other = subagent();
+    store.view(other);
+    store.edit("!ls", 3);
+
+    store.forget_children();
+
+    assert_eq!(store.viewed(), None);
+    assert_eq!(&**store.draft(), "fix the parser");
+    assert_eq!(store.cursor(), 3);
+    store.view(sub);
+    assert_eq!(&**store.draft(), "", "a Subagent's draft is gone");
+    store.view(other);
+    assert_eq!(store.draft_kind(), DraftKind::Prompt);
+    assert_eq!(&**store.draft(), "");
+}
