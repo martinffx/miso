@@ -260,7 +260,9 @@ impl Component for ProjectServersPrompt {
         None
     }
 
-    fn attr(&mut self, _attr: Attribute, _value: AttrValue) {}
+    fn attr(&mut self, attr: Attribute, value: AttrValue) {
+        self.panel.follow_focus((), attr, &value);
+    }
 
     fn state(&self) -> State {
         State::None

@@ -888,12 +888,8 @@ impl Component for ConfigPrompt {
         None
     }
 
-    /// Another prompt took the keys. A key meant for that one must not choose here once it goes, so
-    /// the MCP tab has to be shown again first.
     fn attr(&mut self, attr: Attribute, value: AttrValue) {
-        if (attr, value) == (Attribute::Focus, AttrValue::Flag(false)) {
-            self.panel.restart(TabKey::Mcp);
-        }
+        self.panel.follow_focus(TabKey::Mcp, attr, &value);
     }
 
     fn state(&self) -> State {

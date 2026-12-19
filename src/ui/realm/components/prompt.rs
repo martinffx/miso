@@ -14,6 +14,7 @@ use super::text_editor::TextEditor;
 use crate::keymap::Keymap;
 use crate::ui::store::ui::ActiveTheme;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+use tuirealm::props::{AttrValue, Attribute};
 
 mod render;
 pub(super) use render::body_text_width;
@@ -347,6 +348,14 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             self.arming = Arming::Disarmed;
             self.body_list.reset();
             self.option_list.reset();
+        }
+    }
+
+    /// Passes on what the application says about the keys. When another prompt takes them, tab `key`
+    /// has to be shown again: a key meant for that prompt must not choose here once it goes.
+    pub(crate) fn follow_focus(&mut self, key: K, attr: Attribute, value: &AttrValue) {
+        if attr == Attribute::Focus && *value == AttrValue::Flag(false) {
+            self.restart(key);
         }
     }
 

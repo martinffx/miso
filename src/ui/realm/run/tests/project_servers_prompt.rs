@@ -37,19 +37,22 @@ fn root_asking(harness: &mut UiHarness, session: Session, file: &[u8]) {
 }
 
 fn harness(sandbox: SandboxStatus) -> UiHarness {
-    UiHarness::build_with(
+    let clock = FakeClock::new();
+    let mut harness = UiHarness::build_with(
         FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
         },
-        frozen_clock(),
+        clock.clock(),
         |mut opts| {
             opts.selection_metadata.sandbox = sandbox;
             opts.selection_metadata.workspace_root = PathBuf::from(ROOT);
             opts.selection_metadata.home = Some(PathBuf::from(HOME));
             opts
         },
-    )
+    );
+    harness.fake_clock = Some(clock);
+    harness
 }
 
 /// The Session as published once a save finished: its config holds these answers.
@@ -436,4 +439,48 @@ fn yolo_mode_still_asks_and_does_not_answer() {
     assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
     harness.frame();
     assert!(harness.commands().is_empty());
+}
+
+#[test]
+fn a_second_enter_meant_for_an_approval_does_not_answer_the_prompt_behind_it() {
+    use tuirealm::event::Key;
+    let second = std::time::Duration::from_secs(1);
+    let mut harness = asked(b"{}");
+    harness
+        .model
+        .set_prompt_dwell(std::time::Duration::from_millis(300));
+    harness.advance(second);
+    harness.frame();
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+
+    let child = harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "test")]);
+    harness.frame();
+    assert_eq!(prompt(&harness), Some(PromptKind::Approval));
+    harness.advance(second);
+    harness.key(Key::Enter);
+    let sent = harness.commands();
+    assert!(
+        matches!(sent.as_slice(), [Action::ToolApproval { .. }]),
+        "{sent:?}"
+    );
+    harness.clear_waiting(child);
+    harness.frame();
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+
+    harness.key(Key::Enter);
+    let sent = harness.commands();
+    assert!(sent.is_empty(), "{sent:?}");
+
+    // Read again, it takes an answer.
+    harness.frame();
+    harness.advance(second);
+    harness.key(Key::Enter);
+    let sent = harness.commands();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Action::SetSetting(Setting::ProjectServers(..))]
+        ),
+        "{sent:?}"
+    );
 }
