@@ -244,7 +244,7 @@ async fn model(script: Script) -> MockServer {
 
 /// A registry over a temp user directory, whose model is a `Script`.
 pub(super) struct Fixture {
-    pub(super) tmp: tempfile::TempDir,
+    pub(super) tmp: Arc<tempfile::TempDir>,
     pub(super) model: MockServer,
     pub(super) registry: SessionRegistry,
 }
@@ -312,7 +312,7 @@ impl Fixture {
             Option<crate::config::DirectoryTrust>,
         )>,
     ) -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = Arc::new(tempfile::tempdir().unwrap());
         let model = model(script).await;
         let config_path = tmp.path().join("miso.toml");
         let auth_path = tmp.path().join("auth.json");
@@ -336,6 +336,8 @@ impl Fixture {
             auto_approval,
             // These tests drive approvals and running tools, not the Sandbox.
             sandbox_mode: crate::config::SandboxMode::Off,
+            // `git` can take longer than the default under a loaded test run.
+            file_reference_git_timeout_ms: 30_000.try_into().unwrap(),
             ..(*config_state.saved).clone()
         });
         if let Some((mode, root, trust)) = sandbox {
@@ -358,7 +360,8 @@ impl Fixture {
             auth_path,
             config_state,
             models: ModelCatalog::empty(),
-        });
+        })
+        .keeping(&tmp);
         let registry = SessionRegistry::new(
             host,
             tmp.path().join("state"),

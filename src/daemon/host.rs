@@ -81,6 +81,8 @@ pub(crate) struct Host {
     auth_path: PathBuf,
     config_owner: ConfigOwner,
     models: ModelCatalog,
+    #[cfg(test)]
+    folder: Option<Arc<tempfile::TempDir>>,
 }
 
 impl Host {
@@ -99,6 +101,18 @@ impl Host {
             auth_path,
             config_owner: ConfigOwner::new(config_state),
             models,
+            #[cfg(test)]
+            folder: None,
+        }
+    }
+
+    /// Test support: keeps `folder` alive until the last root is gone. A root replays its Session
+    /// Log when it closes, which can be after the test has ended.
+    #[cfg(test)]
+    pub(crate) fn keeping(self, folder: &Arc<tempfile::TempDir>) -> Self {
+        Self {
+            folder: Some(folder.clone()),
+            ..self
         }
     }
 
@@ -205,6 +219,11 @@ impl Host {
         provider: Arc<ActiveProvider>,
     ) -> io::Result<Root> {
         let (session_store, target, context) = startup.into_parts();
+        #[cfg(test)]
+        let session_store = match &self.folder {
+            Some(folder) => session_store.keeping(folder),
+            None => session_store,
+        };
         let mut live_session =
             LiveSession::start(session_store, target.session).map_err(map_live_session_error)?;
         let mut config = self.config_owner.follow();

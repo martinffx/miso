@@ -304,16 +304,23 @@ impl Conn {
         self.writer.write_all(&line).expect("write to the daemon");
     }
 
+    /// macOS refuses with `EINVAL` once the daemon has closed its end; a read then returns at once,
+    /// so it needs no timeout.
+    fn set_read_timeout(&self, timeout: Duration) {
+        match self.writer.set_read_timeout(Some(timeout)) {
+            Err(error) if error.kind() != io::ErrorKind::InvalidInput => {
+                panic!("read timeout: {error}")
+            }
+            _ => {}
+        }
+    }
+
     /// The next line, or `None` after `timeout` with nothing sent.
     fn read_within(&mut self, timeout: Duration) -> Option<Value> {
-        self.writer
-            .set_read_timeout(Some(timeout))
-            .expect("read timeout");
+        self.set_read_timeout(timeout);
         let mut line = String::new();
         let read = self.reader.read_line(&mut line);
-        self.writer
-            .set_read_timeout(Some(WAIT))
-            .expect("read timeout");
+        self.set_read_timeout(WAIT);
         match read {
             Ok(0) => panic!("the daemon closed the connection"),
             Ok(_) => Some(serde_json::from_str(&line).expect("the daemon sends JSON")),
@@ -389,6 +396,20 @@ impl Conn {
             .call("attach", json!({ "session_id": id }))
             .expect("attach");
         snapshot["Snapshot"].clone()
+    }
+
+    /// Waits until the Session is on disk. Its log is written in the background, so a daemon
+    /// killed right after a turn starts may leave none. `sessions` reads what is on disk.
+    pub fn wait_until_stored(&mut self, id: Uuid) {
+        eventually("the Session is on disk", || {
+            let listed = self.call("sessions", json!({})).expect("sessions");
+            listed["Sessions"]
+                .as_array()
+                .expect("a list of Sessions")
+                .iter()
+                .any(|entry| entry["id"] == json!(id))
+                .then_some(())
+        });
     }
 
     /// Sends `action` to the Session and returns the `Reply`.
