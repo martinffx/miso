@@ -176,10 +176,7 @@ fn an_answer_given_while_servers_connect_still_leads_to_a_new_session() {
     root_asking(&mut harness, Session::new(), b"{}");
     harness.model.update_published(|root| {
         root.live_mut().set_mcp(Arc::new(McpState {
-            servers: vec![McpServerState {
-                name: ServerName::try_from("mine".to_owned()).unwrap(),
-                status: McpStatus::Connecting,
-            }],
+            servers: vec![McpServerState::new("mine", McpStatus::Connecting)],
             problems: Vec::new(),
         }))
     });

@@ -1,14 +1,13 @@
 use super::session_fixtures::viewport_child;
 use super::*;
-use crate::agent::mcp_permissions::ServerName;
 use crate::agent::types::{McpServerState, McpState, McpStatus};
 
 fn failed_git() -> std::sync::Arc<McpState> {
     std::sync::Arc::new(McpState {
-        servers: vec![McpServerState {
-            name: ServerName::try_from("git".to_string()).unwrap(),
-            status: McpStatus::Failed("timed out".into()),
-        }],
+        servers: vec![McpServerState::new(
+            "git",
+            McpStatus::Failed("timed out".into()),
+        )],
         problems: Vec::new(),
     })
 }

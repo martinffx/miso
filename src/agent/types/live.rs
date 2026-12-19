@@ -3,7 +3,8 @@
 use crate::agent::mcp_permissions::ServerName;
 use crate::agent::protocol::{AgentError, PreparationFailure, SubmissionId};
 use crate::agent::types::{DelegationMetadata, ItemId, RunOutcome, Session, TurnId, TurnOutput};
-use crate::config::{ConfigState, McpProblem, ProjectServersSummary};
+use crate::config::mcp::ServerSource;
+use crate::config::{ConfigState, McpProblem, ProjectServerSummary, ProjectServersSummary};
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
 use crate::tool::context::ToolProgress;
 use std::sync::Arc;
@@ -63,12 +64,41 @@ pub struct McpState {
 pub struct McpServerState {
     pub name: ServerName,
     pub status: McpStatus,
+    /// Absent in an older Daemon's state.
+    #[serde(default)]
+    pub source: ServerSource,
+    /// The target as written, the variables it reads and the names of its `env` or `headers`
+    /// entries, never a value.
+    #[serde(default)]
+    pub summary: Option<ProjectServerSummary>,
+    /// The tools the model is offered, by the server's own names.
+    #[serde(default)]
+    pub tools: Vec<String>,
+    /// A change to the server waits for the turn to end.
+    #[serde(default)]
+    pub pending: bool,
+}
+
+#[cfg(test)]
+impl McpServerState {
+    pub(crate) fn new(name: &str, status: McpStatus) -> Self {
+        Self {
+            name: ServerName::try_from(name.to_owned()).unwrap(),
+            status,
+            source: ServerSource::default(),
+            summary: None,
+            tools: Vec::new(),
+            pending: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum McpStatus {
     Connecting,
     Connected,
+    /// Turned off in `miso.toml`: listed, never started.
+    Disabled,
     /// Why the server is not used, in fixed words.
     Failed(String),
 }
@@ -686,10 +716,7 @@ mod tests {
 
     fn mcp_state(status: McpStatus) -> Arc<McpState> {
         Arc::new(McpState {
-            servers: vec![McpServerState {
-                name: ServerName::try_from("docs".to_owned()).unwrap(),
-                status,
-            }],
+            servers: vec![McpServerState::new("docs", status)],
             problems: vec![McpProblem {
                 label: "problem-label".into(),
                 reason: "needs `command` (stdio) or `url` (HTTP)".into(),

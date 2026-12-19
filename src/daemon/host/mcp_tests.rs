@@ -417,6 +417,76 @@ async fn a_subagent_started_after_a_reload_uses_the_same_connection() {
     f.settle().await;
 }
 
+/// A server with a `tools` list, an `env` value that must never be published, and `FAKE_LOG`.
+const DETAILED: McpSetup = McpSetup {
+    toml: r#"
+[mcp.servers.fake]
+command = "/bin/sh"
+args = ["{dir}/server.sh"]
+tools = ["echo"]
+env = { FAKE_LOG = "{dir}/fake.log", FAKE_NAME = "fake", FAKE_SECRET = "s3cr3t-env", PATH = "/usr/bin:/bin" }
+"#,
+    rules: &["fake/*"],
+};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connected_server_publishes_its_source_target_and_tool_names_but_no_value() {
+    use crate::config::ServerTarget;
+    use crate::config::mcp::ServerSource;
+    let (f, _pids) = fixture(instant("hi"), DETAILED).await;
+    let root = open(&f).await;
+
+    let state = settled(&root).await;
+
+    let server = &state.servers[0];
+    assert_eq!(server.status, McpStatus::Connected);
+    assert_eq!(server.source, ServerSource::MisoToml);
+    assert_eq!(server.tools, ["echo"]);
+    assert!(!server.pending);
+    let summary = server.summary.as_ref().unwrap();
+    let dir = f.tmp.path().display().to_string();
+    assert_eq!(
+        summary.target,
+        ServerTarget::Command {
+            command: "/bin/sh".into(),
+            args: vec![format!("{dir}/server.sh")],
+        }
+    );
+    let mut entries = summary.entries.clone();
+    entries.sort();
+    assert_eq!(entries, ["FAKE_LOG", "FAKE_NAME", "FAKE_SECRET", "PATH"]);
+    let published = format!("{state:?}{}", serde_json::to_string(&state).unwrap());
+    assert!(!published.contains("s3cr3t-env"), "{published}");
+    assert!(!published.contains("fake.log"), "{published}");
+    drop(root);
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disabled_server_is_listed_and_no_process_starts() {
+    use crate::agent::mcp_permissions::ServerName;
+    let f = Fixture::with_mcp_saved(instant("hi"), FAKE_ALLOWED, |_, saved| {
+        saved
+            .disabled_servers
+            .insert(ServerName::try_from("fake".to_owned()).unwrap());
+    })
+    .await;
+    write_server(&f);
+    let root = open(&f).await;
+
+    let state = settled(&root).await;
+    submit(&root, "hi").await;
+    until_session(&root, |session| answered(session, "hi")).await;
+
+    assert_eq!(*status(&state, "fake"), McpStatus::Disabled);
+    assert!(state.servers[0].tools.is_empty());
+    assert!(state.servers[0].summary.is_some());
+    assert!(!f.tmp.path().join("fake.log").exists(), "the server ran");
+    assert!(!offered(&f).await.contains(&ECHO.to_owned()));
+    drop(root);
+    f.settle().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn one_failed_server_does_not_stop_the_others_and_no_value_is_published() {
     let setup = McpSetup {
@@ -448,17 +518,20 @@ headers = { Authorization = "s3cr3t-header" }
 
     assert_eq!(*status(&state, "fake"), McpStatus::Connected);
     for name in ["gone", "unset", "web"] {
-        assert!(
-            matches!(status(&state, name), McpStatus::Failed(_)),
-            "{name}: {state:?}"
-        );
+        let McpStatus::Failed(reason) = status(&state, name) else {
+            panic!("{name}: {state:?}");
+        };
+        // The target itself is published as written, but a reason quotes none of it.
+        assert!(!reason.contains("s3cr3t"), "{reason}");
     }
     assert!(state.problems.is_empty(), "{state:?}");
     submit(&root, "call it").await;
     let session = until_session(&root, |session| answered(session, "done")).await;
     assert_eq!(tool_results(&session)[0].1, "echoed by fake");
     let published = serde_json::to_string(&Snapshot::of(0, session, Vec::new())).unwrap();
-    assert!(!published.contains("s3cr3t"), "{published}");
+    for value in ["s3cr3t-env", "s3cr3t-header"] {
+        assert!(!published.contains(value), "{published}");
+    }
     drop(root);
     f.settle().await;
 }
@@ -657,6 +730,7 @@ env = {{ FAKE_NAME = "a_", FAKE_TOOLS = "b", FAKE_DELAY = "{other_delay}", PATH 
         Arc::default(),
         ShellPermissions::prompt_always(),
         config,
+        &Default::default(),
         dir.path(),
         &client_env(),
         |state| published.push(state),
@@ -734,10 +808,12 @@ env = { FAKE_NAME = "fake", FAKE_DELAY = "30", FAKE_STUBBORN = "1", FAKE_PIDS = 
 "#,
     );
     let env = client_env();
+    let disabled = Default::default();
     let connecting = McpServers::start(
         Arc::default(),
         ShellPermissions::prompt_always(),
         config,
+        &disabled,
         dir.path(),
         &env,
         |_| {},
@@ -770,6 +846,7 @@ env = { FAKE_NAME = "fake", FAKE_STUBBORN = "1", FAKE_PIDS = "{dir}", PATH = "/u
         Arc::default(),
         ShellPermissions::prompt_always(),
         config,
+        &Default::default(),
         dir.path(),
         &client_env(),
         |_| {},

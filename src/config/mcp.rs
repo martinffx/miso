@@ -64,10 +64,19 @@ impl Default for McpTimeouts {
     }
 }
 
+/// The file a server is defined in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ServerSource {
+    #[default]
+    MisoToml,
+    McpJson,
+}
+
 /// One server as written: its text may still hold `${VAR}` references.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpServer {
     pub name: ServerName,
+    pub source: ServerSource,
     pub transport: McpTransport,
     /// The tools to offer; `None` offers every tool.
     pub tools: Option<Vec<String>>,
@@ -159,7 +168,7 @@ pub fn parse(value: Option<&toml::Value>) -> McpConfig {
         return config;
     };
     for (name, entry) in servers {
-        match parse_server(name, entry, &COMMON_KEYS) {
+        match parse_server(name, entry, &COMMON_KEYS, ServerSource::MisoToml) {
             Ok(server) => config.servers.push(server),
             Err(reason) => config.problems.push(McpProblem::new(name, reason)),
         }
@@ -186,6 +195,7 @@ pub(super) fn parse_server(
     name: &str,
     entry: &toml::Value,
     common: &[&str],
+    source: ServerSource,
 ) -> Result<McpServer, String> {
     let name = ServerName::try_from(name.to_owned()).map_err(|err| err.to_string())?;
     let table = entry.as_table().ok_or("the entry must be a table")?;
@@ -222,6 +232,7 @@ pub(super) fn parse_server(
     };
     Ok(McpServer {
         name,
+        source,
         transport,
         tools,
         timeouts: McpTimeouts {

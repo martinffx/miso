@@ -17,13 +17,11 @@ fn live_changes_round_trip() {
     for status in [
         McpStatus::Connecting,
         McpStatus::Connected,
+        McpStatus::Disabled,
         McpStatus::Failed("could not be started".into()),
     ] {
         assert_round_trips(LiveChange::Mcp(Arc::new(McpState {
-            servers: vec![McpServerState {
-                name: ServerName::try_from("docs".to_owned()).unwrap(),
-                status,
-            }],
+            servers: vec![McpServerState::new("docs", status)],
             problems: vec![McpProblem {
                 label: "bad".into(),
                 reason: "why".into(),
@@ -98,4 +96,16 @@ fn a_config_change_keeps_its_value() {
         panic!("expected a config change");
     };
     assert_eq!(*back, *state);
+}
+
+#[test]
+fn an_mcp_state_without_the_newer_fields_still_deserializes() {
+    let old = r#"{"servers":[{"name":"docs","status":"Connected"}],"problems":[]}"#;
+
+    let state: McpState = serde_json::from_str(old).unwrap();
+
+    assert_eq!(
+        state.servers,
+        [McpServerState::new("docs", McpStatus::Connected)]
+    );
 }

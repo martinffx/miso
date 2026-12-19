@@ -68,6 +68,17 @@ pub(crate) struct McpTool {
     permissions: ShellPermissions,
 }
 
+impl McpTool {
+    pub(crate) fn server(&self) -> &ServerName {
+        &self.server
+    }
+
+    /// The name the server gave the tool.
+    pub(crate) fn own_name(&self) -> &str {
+        &self.tool
+    }
+}
+
 /// Turns the tools of `servers` into adapters. Names depend only on the order of `servers` and of
 /// each server's `listed` tools, never on which server answered first.
 pub(crate) fn adapt_tools(

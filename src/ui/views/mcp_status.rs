@@ -50,7 +50,7 @@ fn rows(state: &McpState) -> Vec<Row> {
         .iter()
         .filter_map(|server| match &server.status {
             McpStatus::Failed(reason) => Some(failure(server.name.as_str(), reason)),
-            McpStatus::Connecting | McpStatus::Connected => None,
+            McpStatus::Connecting | McpStatus::Connected | McpStatus::Disabled => None,
         });
     let problems = state
         .problems
@@ -127,16 +127,12 @@ impl McpStatusView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::mcp_permissions::ServerName;
     use crate::agent::types::McpServerState;
     use crate::config::McpProblem;
     use crate::ui::theme::default_theme;
 
     fn server(name: &str, status: McpStatus) -> McpServerState {
-        McpServerState {
-            name: ServerName::try_from(name.to_string()).unwrap(),
-            status,
-        }
+        McpServerState::new(name, status)
     }
 
     fn problem(label: &str, reason: &str) -> McpProblem {
@@ -180,10 +176,23 @@ mod tests {
     fn nothing_is_drawn_without_servers_or_once_all_are_connected() {
         let mut view = McpStatusView::default();
         let connected = state(vec![server("docs", McpStatus::Connected)], vec![]);
-        for state in [None, state(vec![], vec![]), connected] {
+        let disabled = state(vec![server("docs", McpStatus::Disabled)], vec![]);
+        for state in [None, state(vec![], vec![]), connected, disabled] {
             assert_eq!(view.desired_height(&state), 0);
             assert!(view.lines(&state, (60, 5), &default_theme()).is_empty());
         }
+    }
+
+    #[test]
+    fn a_disabled_server_has_no_row_beside_a_failed_one() {
+        let state = state(
+            vec![
+                server("docs", McpStatus::Disabled),
+                server("git", McpStatus::Failed("timed out".into())),
+            ],
+            vec![],
+        );
+        assert_eq!(drawn(&state, (60, 5)), ["MCP git: timed out"]);
     }
 
     #[test]

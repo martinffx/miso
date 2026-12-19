@@ -8,16 +8,19 @@
 //! loop ended, panicked or was aborted. A Subagent's registry copy holds only a weak handle, so it
 //! cannot keep a server alive past the root.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::mcp_permissions::ServerName;
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::tools::mcp::{McpCaller, ServerTools, adapt_tools};
 use crate::agent::types::{McpServerState, McpState, McpStatus};
 use crate::config::mcp::McpServer;
+use crate::config::mcp_json::summarize;
 use crate::config::{McpConfig, McpProblem};
 use crate::mcp::{CallFailure, CallResult, McpConnection};
 use crate::project::ClientEnv;
@@ -39,9 +42,13 @@ pub(crate) struct McpServers {
 struct Server {
     definition: McpServer,
     link: Link,
+    /// The server's own names of the tools in the registry, set when it is rebuilt.
+    offered: Vec<String>,
 }
 
 enum Link {
+    /// Turned off in `miso.toml`: never resolved or connected.
+    Disabled,
     Connecting,
     Connected(Arc<McpConnection>),
     Failed(String),
@@ -50,12 +57,14 @@ enum Link {
 impl McpServers {
     /// Connects the servers of `config` in parallel, each within its own startup timeout, and
     /// publishes the state through `publish`: first every server as connecting, then how each
-    /// ended. Publishes nothing when the configuration has no server and no problem. Dropping the
-    /// future ends the servers it started.
+    /// ended. A server named in `disabled` is listed as disabled and never started. Publishes
+    /// nothing when the configuration has no server and no problem. Dropping the future ends the
+    /// servers it started.
     pub(crate) async fn start(
         tools: Arc<ToolRegistry>,
         permissions: ShellPermissions,
         config: McpConfig,
+        disabled: &HashSet<ServerName>,
         workspace_root: &Path,
         env: &ClientEnv,
         mut publish: impl FnMut(McpState),
@@ -65,11 +74,21 @@ impl McpServers {
             .servers
             .into_iter()
             .map(|definition| {
-                let (link, resolved) = match definition.resolve(env) {
-                    Ok(resolved) => (Link::Connecting, Some(resolved)),
-                    Err(problem) => (Link::Failed(problem.reason), None),
+                let (link, resolved) = if disabled.contains(&definition.name) {
+                    (Link::Disabled, None)
+                } else {
+                    match definition.resolve(env) {
+                        Ok(resolved) => (Link::Connecting, Some(resolved)),
+                        Err(problem) => (Link::Failed(problem.reason), None),
+                    }
                 };
-                (Server { definition, link }, resolved)
+                let offered = Vec::new();
+                let server = Server {
+                    definition,
+                    link,
+                    offered,
+                };
+                (server, resolved)
             })
             .unzip();
         let mut this = Self {
@@ -128,16 +147,22 @@ impl McpServers {
                     listed: connection.tools(),
                     caller: Arc::new(Held(Arc::downgrade(connection))),
                 }),
-                Link::Connecting | Link::Failed(_) => None,
+                Link::Disabled | Link::Connecting | Link::Failed(_) => None,
             })
             .collect();
         let adapted = adapt_tools(&connected, &self.permissions);
         let mut problems = adapted.problems;
         let mut registry = (*self.tools).clone();
+        let mut offered: HashMap<ServerName, Vec<String>> = HashMap::new();
         for tool in adapted.tools {
-            if let Err(error) = registry.register(Arc::new(tool)) {
-                problems.push(not_registered(&error));
+            let (server, own_name) = (tool.server().clone(), tool.own_name().to_owned());
+            match registry.register(Arc::new(tool)) {
+                Ok(()) => offered.entry(server).or_default().push(own_name),
+                Err(error) => problems.push(not_registered(&error)),
             }
+        }
+        for server in &mut self.servers {
+            server.offered = offered.remove(&server.definition.name).unwrap_or_default();
         }
         self.tool_problems = problems;
         self.registry = Arc::new(registry);
@@ -151,10 +176,16 @@ impl McpServers {
                 .map(|server| McpServerState {
                     name: server.definition.name.clone(),
                     status: match &server.link {
+                        Link::Disabled => McpStatus::Disabled,
                         Link::Connecting => McpStatus::Connecting,
                         Link::Connected(_) => McpStatus::Connected,
                         Link::Failed(reason) => McpStatus::Failed(reason.clone()),
                     },
+                    source: server.definition.source,
+                    summary: Some(summarize(&server.definition)),
+                    tools: server.offered.clone(),
+                    // Nothing sets it yet: changes apply between turns.
+                    pending: false,
                 })
                 .collect(),
             problems: [&self.config_problems[..], &self.tool_problems[..]].concat(),

@@ -4,7 +4,9 @@
 //! The file is read once; its hash and its parse come from those same bytes. Only an approved,
 //! unchanged file adds servers. Every problem has a fixed reason that quotes nothing of the file.
 
-use super::mcp::{McpConfig, McpProblem, McpServer, McpTransport, Template, parse_server};
+use super::mcp::{
+    McpConfig, McpProblem, McpServer, McpTransport, ServerSource, Template, parse_server,
+};
 use super::project_servers::{
     FileHash, ProjectServerDecisions, ProjectServerStanding, ServerAnswer,
 };
@@ -193,10 +195,10 @@ fn parse_entry(name: &str, entry: &serde_json::Value) -> Result<McpServer, Strin
             Some(_) => return Err("has a `type` that is not a string".into()),
         }
     }
-    parse_server(name, &entry, &[])
+    parse_server(name, &entry, &[], ServerSource::McpJson)
 }
 
-fn summarize(server: &McpServer) -> ProjectServerSummary {
+pub(crate) fn summarize(server: &McpServer) -> ProjectServerSummary {
     let (target, own, entries) = match &server.transport {
         McpTransport::Stdio { command, args, env } => (
             ServerTarget::Command {
