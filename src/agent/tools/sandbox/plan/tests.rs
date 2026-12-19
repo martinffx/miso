@@ -29,7 +29,6 @@ fn sandbox(mode: SandboxMode, availability: Availability) -> ShellSandbox {
 
 /// All 3 modes x 3 availabilities x 2 containments, each under both verdicts, through the
 /// Sandbox a mode and an availability make.
-
 #[test]
 fn plan_call_truth_table() {
     let availabilities = [

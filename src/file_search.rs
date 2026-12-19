@@ -305,8 +305,8 @@ mod tests {
 
         assert_eq!(paths[0], "visible.txt");
         assert_eq!(paths.len(), 3);
-        assert!(paths.contains(&".config/secret.toml".to_string()));
-        assert!(paths.contains(&".env".to_string()));
+        assert!(paths.iter().any(|i| i == ".config/secret.toml"));
+        assert!(paths.iter().any(|i| i == ".env"));
     }
 
     #[test]
@@ -337,9 +337,9 @@ mod tests {
         let paths = discovered_paths(&root);
 
         assert_eq!(paths.len(), 3);
-        assert!(paths.contains(&".gitignore".to_string()));
-        assert!(paths.contains(&"Cargo.toml".to_string()));
-        assert!(paths.contains(&"src/main.rs".to_string()));
+        assert!(paths.iter().any(|i| i == ".gitignore"));
+        assert!(paths.iter().any(|i| i == "Cargo.toml"));
+        assert!(paths.iter().any(|i| i == "src/main.rs"));
     }
 
     #[test]
@@ -378,9 +378,9 @@ mod tests {
         let paths = discovered_paths(temp.path());
 
         assert_eq!(paths.len(), 3);
-        assert!(paths.contains(&"normal.rs".to_string()));
-        assert!(paths.contains(&"path with spaces.rs".to_string()));
-        assert!(paths.contains(&"report,final.rs".to_string()));
+        assert!(paths.iter().any(|i| i == "normal.rs"));
+        assert!(paths.iter().any(|i| i == "path with spaces.rs"));
+        assert!(paths.iter().any(|i| i == "report,final.rs"));
     }
 
     #[cfg(unix)]

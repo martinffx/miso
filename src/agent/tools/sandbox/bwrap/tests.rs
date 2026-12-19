@@ -118,7 +118,7 @@ fn a_file_secret_is_bound_over_with_dev_null_and_a_dir_secret_gets_a_tmpfs() {
 
     position(&args, &["--tmpfs", "/h/dir"]);
     position(&args, &["--ro-bind", "/dev/null", "/h/file"]);
-    assert!(!args.contains(&"/run/user/1000".to_string()));
+    assert!(!args.iter().any(|i| i == "/run/user/1000"));
 }
 
 #[test]
