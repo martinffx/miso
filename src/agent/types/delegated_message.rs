@@ -59,14 +59,6 @@ impl DelegatedMessageTurn {
         &self.name
     }
 
-    pub fn color(&self) -> Option<AgentColor> {
-        self.color
-    }
-
-    pub fn label(&self) -> &str {
-        &self.label
-    }
-
     pub fn content(&self) -> &MessageContent {
         &self.content
     }
@@ -340,8 +332,8 @@ mod tests {
         let held = message(&session, id);
         assert_eq!(held.subagent(), child.id());
         assert_eq!(held.name(), "general");
-        assert_eq!(held.label(), "Inspection");
-        assert_eq!(held.color(), Some(AgentColor::Cyan));
+        assert_eq!(held.label, "Inspection");
+        assert_eq!(held.color, Some(AgentColor::Cyan));
         assert_eq!(held.content(), &MessageContent::Stop);
         assert_eq!(held.delivery(), &DelegatedMessageStatus::Sending);
         assert!(!held.is_settled());
