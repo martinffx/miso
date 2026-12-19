@@ -291,10 +291,9 @@ fn a_session_with_turns_says_the_same_and_promises_no_later_session() {
 
     assert_eq!(rig.sent().len(), 1);
     let screen = rig.draw();
-    assert!(
-        !shows(&screen, "start from the next Session"),
-        "{screen:#?}"
-    );
+    for text in ["Saving…", "now, or when the running turn ends"] {
+        assert!(shows(&screen, text), "{text}: {screen:#?}");
+    }
 }
 
 #[test]
@@ -313,6 +312,27 @@ fn a_failed_save_shows_its_error_and_an_older_one_does_not() {
     assert!(rig.is_open());
     rig.tap(Key::Enter);
     assert_eq!(rig.sent().len(), 1, "the answer can be sent again");
+}
+
+#[test]
+fn a_failed_dont_start_save_shows_its_error_and_can_be_sent_again() {
+    let shown = docs();
+    let mut rig = rig(shown.clone(), Setup::default());
+    rig.tap(Key::Down);
+    rig.tap(Key::Enter);
+    assert_eq!(rig.sent().len(), 1);
+
+    let error = rig.save_error("Disk full");
+    rig.publish(error);
+
+    assert!(shows(&rig.draw(), "Not saved: Disk full"));
+    assert!(rig.is_open());
+    rig.tap(Key::Enter);
+    let sent = rig.sent();
+    assert!(
+        matches!(sent.as_slice(), [one] if same(one, &setting(ServerAnswer::Declined, &shown))),
+        "{sent:?}"
+    );
 }
 
 #[test]

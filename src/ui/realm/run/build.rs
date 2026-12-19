@@ -140,6 +140,10 @@ impl<T: MisoTerminal> Runtime<T> {
             agent.clone(),
             ui.clone(),
             opts.selection_metadata.modes.clone(),
+            (
+                opts.selection_metadata.workspace_root.clone(),
+                opts.selection_metadata.home.clone(),
+            ),
             opts.clock.clone(),
         );
         let permission_prompt = PermissionPrompt::new(

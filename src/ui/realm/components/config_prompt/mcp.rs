@@ -2,38 +2,84 @@
 //! Agent Store.
 //!
 //! The list has one option row for each server and one for the file. Enter opens a row's details
-//! in place of the list and Esc goes back. A detail view holds the name of what it shows, not a
-//! position, so it follows its server while the state changes and returns to the list when that
-//! server, or the file, is gone. The rows are derived from the published state in a `Memo`, and
-//! nothing of it is copied. The state is the root's, so a Subagent's view shows the same servers.
+//! in place of the list, with what can be done as its options, and Esc goes back. A detail view
+//! holds the name of what it shows, not a position, so it follows its server while the state
+//! changes and returns to the list when that server, or that version of the file, is gone.
+//!
+//! An option holds the request it sends, naming the server or the hash of the file that was shown.
+//! When the options come to stand for something else, whatever changed them, the tab starts over:
+//! it takes no choice until it has been drawn again and the dwell has passed, so a key on its way
+//! never lands on a choice the user did not see. The state is the root's, so a Subagent's view
+//! shows the same servers, with nothing to choose in their details.
 
 use super::*;
 use crate::agent::mcp_permissions::ServerName;
 use crate::agent::types::{McpServerState, McpState, McpStatus};
-use crate::config::ProjectServersSummary;
+use crate::config::mcp::ServerSource;
+use crate::config::{FileHash, ProjectServersSummary, ServerAnswer};
 use crate::identity::Same;
-use crate::ui::component::Memo;
+use crate::ui::realm::components::project_servers_prompt::{
+    DONT_START, START, WHEN_STARTED, question, send_answer,
+};
 use crate::ui::store::agent::{mcp_state, project_servers};
+use crate::ui::store::screen;
 use crate::ui::views::mcp_servers::{answer_text, counted, server_lines, source_name, status_text};
 use crate::ui::views::text::one_line;
+use std::path::Path;
 
 const DOCS: &str = "docs/usage.md#mcp-servers";
 
 /// What a row of the list stands for, and what a detail view follows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Entry {
+enum Entry {
     Server(ServerName),
-    File,
+    /// One version of the `.mcp.json`.
+    File(FileHash),
 }
 
-/// The published state the tab is built from, by pointer.
-type Deps = (Option<Arc<McpState>>, Option<Arc<ProjectServersSummary>>);
+/// What choosing an option does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Pick {
+    Open(Entry),
+    Reconnect(ServerName),
+    Enable(ServerName, bool),
+    Answer(FileHash, ServerAnswer),
+}
 
-/// One row of the list and what its details say.
+impl Pick {
+    fn option(self, label: impl Into<String>) -> (Self, PromptOption) {
+        let option = PromptOption {
+            label: label.into(),
+            description: None,
+        };
+        (self, option)
+    }
+}
+
+/// What the tab is built from, the published state by pointer.
+struct Deps {
+    state: Option<Arc<McpState>>,
+    file: Option<Arc<ProjectServersSummary>>,
+    /// A Subagent is the Viewed Agent, so there is nothing to choose.
+    read_only: bool,
+}
+
+impl Same for Deps {
+    fn same(&self, other: &Self) -> bool {
+        self.state.same(&other.state)
+            && self.file.same(&other.file)
+            && self.read_only == other.read_only
+    }
+}
+
+/// One row of the list and its details.
 struct Row {
     entry: Entry,
     label: String,
     detail: Vec<BodyLine>,
+    /// How many leading lines of `detail` must have been on screen before a choice counts.
+    required_lines: usize,
+    picks: Vec<(Pick, PromptOption)>,
 }
 
 /// The list and the details behind it.
@@ -46,57 +92,91 @@ struct Rows {
 
 #[derive(Default)]
 pub(super) struct McpTab {
-    rows: Memo<Deps, Rows>,
-    /// What the tab was last built for, so a change to the state rebuilds it.
-    seen: Deps,
+    /// What `rows` was built from; none before the first build.
+    deps: Option<Deps>,
+    rows: Rows,
+    /// The entry whose details are shown in place of the list.
+    detail: Option<Entry>,
+    /// What each option on the panel does, in order.
+    picks: Vec<Pick>,
+}
+
+impl McpTab {
+    pub(super) fn is_open(&self) -> bool {
+        self.detail.is_some()
+    }
+
+    pub(super) fn close(&mut self) {
+        self.detail = None;
+    }
+
+    fn shown(&self) -> Option<&Row> {
+        let entry = self.detail.as_ref()?;
+        self.rows.rows.iter().find(|row| row.entry == *entry)
+    }
+
+    /// Whether the details are open on an entry that is gone.
+    pub(super) fn lost_its_entry(&self) -> bool {
+        self.is_open() && self.shown().is_none()
+    }
+
+    /// The footer, and the one for when the content does not fit.
+    pub(super) fn footers(&self) -> [String; 2] {
+        let (enter, esc) = if self.is_open() {
+            ("Enter choose · ", "Esc back")
+        } else {
+            ("Enter open · ", "Esc close")
+        };
+        let enter = if self.picks.is_empty() { "" } else { enter };
+        ["", "Ctrl-↑/↓ scroll · "].map(|scroll| format!("←/→ tab · {enter}{scroll}{esc}"))
+    }
 }
 
 impl ConfigPrompt {
     fn mcp_deps(&self) -> Deps {
         let agent = self.agent.borrow();
-        (mcp_state(&agent), project_servers(&agent))
+        let ui = self.ui.borrow();
+        Deps {
+            state: mcp_state(&agent),
+            file: project_servers(&agent),
+            read_only: ui
+                .select(|state| screen::current(&agent, state))
+                .viewed()
+                .is_some(),
+        }
     }
 
-    /// Whether the published MCP state moved since the tab was last built; true once per move.
+    /// Builds the rows again if what they show moved, and says whether it did.
     pub(super) fn mcp_moved(&mut self) -> bool {
-        let deps = self.mcp_deps();
-        if deps.same(&self.mcp.seen) {
+        let deps = Some(self.mcp_deps());
+        if deps.same(&self.mcp.deps) {
             return false;
         }
-        self.mcp.seen = deps;
+        self.mcp.rows = deps
+            .as_ref()
+            .map(|deps| build(deps, &self.root))
+            .unwrap_or_default();
+        self.mcp.deps = deps;
         true
     }
 
-    /// The tab: the list, or the details of the entry a view follows. A view whose entry is gone
-    /// is dropped, which shows the list.
+    /// The tab: the details that are open, else the list.
     pub(super) fn mcp_tab(&mut self) -> PromptTab<TabKey> {
-        let deps = self.mcp_deps();
-        let rows = self.mcp.rows.get(deps, build);
-        let following = match self.views.get(&TabKey::Mcp) {
-            Some(View::McpDetail(entry)) => Some(entry.clone()),
-            _ => None,
+        let rows = &self.mcp.rows;
+        let (body, required_lines, picks) = match self.mcp.shown() {
+            Some(row) => (row.detail.clone(), row.required_lines, row.picks.clone()),
+            None => {
+                let open = |row: &Row| Pick::Open(row.entry.clone()).option(row.label.clone());
+                (rows.body.clone(), 0, rows.rows.iter().map(open).collect())
+            }
         };
-        let shown = following
-            .as_ref()
-            .and_then(|entry| rows.rows.iter().find(|row| row.entry == *entry));
-        if following.is_some() && shown.is_none() {
-            self.views.remove(&TabKey::Mcp);
+        let (picks, options): (Vec<_>, Vec<_>) = picks.into_iter().unzip();
+        if picks != self.mcp.picks {
+            self.mcp.picks = picks;
+            self.panel.restart(TabKey::Mcp);
         }
-        self.mcp_entries = rows.rows.iter().map(|row| row.entry.clone()).collect();
-        let (body, options) = match shown {
-            Some(row) => (row.detail.clone(), Vec::new()),
-            None => (
-                rows.body.clone(),
-                rows.rows
-                    .iter()
-                    .map(|row| PromptOption {
-                        label: row.label.clone(),
-                        description: None,
-                    })
-                    .collect(),
-            ),
-        };
         let mut tab = tab(TabKey::Mcp, body, options);
+        tab.required_lines = required_lines;
         tab.banner = self
             .config
             .as_deref()
@@ -104,34 +184,54 @@ impl ConfigPrompt {
         tab
     }
 
-    /// Enter on a row of the list opens its details.
+    /// Enter: opens a row of the list, or asks for what an option of the details says. The details
+    /// stay open, to show what becomes of it.
     pub(super) fn mcp_commit(&mut self, option: usize) {
-        if matches!(self.view_of(TabKey::Mcp), View::McpDetail(_)) {
+        let Some(pick) = self.mcp.picks.get(option).cloned() else {
             return;
-        }
-        if let Some(entry) = self.mcp_entries.get(option).cloned() {
-            self.views.insert(TabKey::Mcp, View::McpDetail(entry));
-            self.refresh();
+        };
+        match pick {
+            Pick::Open(entry) => {
+                self.mcp.detail = Some(entry);
+                self.refresh();
+                self.panel.set_draft(TabKey::Mcp, 0, String::new());
+            }
+            Pick::Reconnect(name) => {
+                self.agent.borrow_mut().reconnect_mcp_server(name);
+            }
+            Pick::Enable(name, on) => self.save(Setting::McpServerEnabled(name, on)),
+            Pick::Answer(hash, answer) => {
+                send_answer(&self.agent, &self.root, self.home.as_deref(), hash, answer);
+            }
         }
     }
 
-    /// Esc in the details: the list again, with the cursor on the row that was open.
-    pub(super) fn mcp_back(&mut self, entry: &Entry) {
+    /// Leaves the details: the list again, with the cursor on the row that was open. For the file
+    /// that is its row whatever version it stands for now.
+    pub(super) fn mcp_back(&mut self) {
+        let Some(left) = self.mcp.detail.take() else {
+            return;
+        };
         self.refresh();
-        let at = self
-            .mcp_entries
-            .iter()
-            .position(|listed| listed == entry)
-            .unwrap_or(0);
+        let same_row = |row: &Row| match (&row.entry, &left) {
+            (Entry::File(_), Entry::File(_)) => true,
+            (listed, left) => listed == left,
+        };
+        let at = self.mcp.rows.rows.iter().position(same_row).unwrap_or(0);
         self.panel.set_draft(TabKey::Mcp, at, String::new());
     }
 }
 
-fn build(deps: &Deps) -> Rows {
-    let (state, file) = deps;
+fn build(deps: &Deps, root: &Path) -> Rows {
+    let Deps { state, file, .. } = deps;
     let servers = state.as_deref().map_or(&[][..], |state| &state.servers[..]);
     let mut rows: Vec<Row> = servers.iter().map(server_row).collect();
-    rows.extend(file.as_deref().map(file_row));
+    rows.extend(file.as_deref().map(|file| file_row(file, root, deps)));
+    if deps.read_only {
+        for row in &mut rows {
+            row.picks.clear();
+        }
+    }
     let mut body = Vec::new();
     if rows.is_empty() {
         body.push(BodyLine::strong("No MCP servers"));
@@ -149,66 +249,106 @@ fn build(deps: &Deps) -> Rows {
     Rows { body, rows }
 }
 
+fn pending_text(pending: bool) -> &'static str {
+    if pending { " · change pending" } else { "" }
+}
+
 fn server_row(server: &McpServerState) -> Row {
-    let name = one_line(server.name.as_str());
-    let pending = if server.pending {
-        " · change pending"
-    } else {
-        ""
-    };
+    let name = &server.name;
+    let shown_name = one_line(name.as_str());
+    let source = source_name(server.source);
+    let pending = pending_text(server.pending);
     let (status, error) = match &server.status {
         McpStatus::Failed(reason) => ("failed".to_owned(), Some(one_line(reason))),
         _ => (status_text(server), None),
     };
-    let mut detail = vec![
-        BodyLine::strong(name.clone()),
-        BodyLine::strong(format!("source: {}", source_name(server.source))),
-        BodyLine::strong(format!("status: {status}{pending}")),
-    ];
-    detail.extend(error.map(|reason| BodyLine::strong(format!("error: {reason}"))));
-    if let Some(summary) = &server.summary {
-        detail.extend(server_lines(summary).into_iter().map(BodyLine::strong));
-    }
+    // The first line names the server.
+    let mut detail = server
+        .summary
+        .as_ref()
+        .map_or_else(|| vec![shown_name.clone()], server_lines);
+    detail.push(format!("source: {source}"));
+    detail.push(format!("status: {status}{pending}"));
+    detail.extend(error.map(|reason| format!("error: {reason}")));
     if server.tools.is_empty() {
-        detail.push(BodyLine::strong("tools: none"));
+        detail.push("tools: none".to_owned());
     } else {
-        detail.push(BodyLine::strong(format!(
-            "tools: {}",
-            counted(server.tools.len(), "tool")
-        )));
+        detail.push("tools:".to_owned());
         detail.extend(
             server
                 .tools
                 .iter()
-                .map(|tool| BodyLine::strong(format!("  {}", one_line(tool)))),
+                .map(|tool| format!("  {}", one_line(tool))),
         );
     }
+    // Only a miso.toml server can be turned off or on: the repo's file is answered as a whole.
+    let from_miso = server.source == ServerSource::MisoToml;
+    let disabled = server.status == McpStatus::Disabled;
+    let mut picks = Vec::new();
+    if !disabled {
+        picks.push(Pick::Reconnect(name.clone()).option("Reconnect"));
+    }
+    if from_miso {
+        let label = if disabled { "Enable" } else { "Disable" };
+        picks.push(Pick::Enable(name.clone(), disabled).option(label));
+    }
     Row {
-        entry: Entry::Server(server.name.clone()),
-        label: format!(
-            "{name} · {} · {}{pending}",
-            source_name(server.source),
-            status_text(server)
-        ),
-        detail,
+        entry: Entry::Server(name.clone()),
+        label: format!("{shown_name} · {source} · {}{pending}", status_text(server)),
+        detail: detail.into_iter().map(BodyLine::strong).collect(),
+        required_lines: 0,
+        picks,
     }
 }
 
-fn file_row(file: &ProjectServersSummary) -> Row {
+/// Whether the answer for `file` waits for the turn to end: approved, a server it lists is not
+/// there yet, and otherwise one still has to stop. A server that cannot start is a problem, so
+/// nothing waits for it.
+fn answer_pending(file: &ProjectServersSummary, state: Option<&McpState>) -> bool {
+    let servers = state.map_or(&[][..], |state| &state.servers[..]);
+    let problems = state.map_or(&[][..], |state| &state.problems[..]);
+    if file.answer == Some(ServerAnswer::Approved) {
+        file.servers.iter().any(|listed| {
+            servers.iter().all(|server| server.name != listed.name)
+                && problems.iter().all(|it| it.label != listed.name.as_str())
+        })
+    } else {
+        servers
+            .iter()
+            .any(|server| server.source == ServerSource::McpJson && server.pending)
+    }
+}
+
+fn file_row(file: &ProjectServersSummary, root: &Path, deps: &Deps) -> Row {
     let answer = answer_text(file.answer);
     let listed = counted(file.servers.len(), "server");
+    let pending = pending_text(answer_pending(file, deps.state.as_deref()));
     let mut detail = vec![
         BodyLine::strong(".mcp.json"),
-        BodyLine::strong(format!("answer: {answer}")),
+        BodyLine::strong(format!("answer: {answer}{pending}")),
         BodyLine::strong(format!("lists: {listed}")),
     ];
-    for server in &file.servers {
-        detail.extend(server_lines(server).into_iter().map(BodyLine::strong));
+    let approved = file.answer == Some(ServerAnswer::Approved);
+    let mut required_lines = 0;
+    if approved || deps.read_only {
+        let lines = file.servers.iter().flat_map(server_lines);
+        detail.extend(lines.map(BodyLine::strong));
+    } else {
+        detail.extend(question(root, file));
+        required_lines = detail.len();
+        detail.push(BodyLine::muted(WHEN_STARTED));
     }
+    let pick = if approved {
+        Pick::Answer(file.hash, ServerAnswer::Declined).option(DONT_START)
+    } else {
+        Pick::Answer(file.hash, ServerAnswer::Approved).option(START)
+    };
     Row {
-        entry: Entry::File,
-        label: format!(".mcp.json · {answer} · {listed}"),
+        entry: Entry::File(file.hash),
+        label: format!(".mcp.json · {answer} · {listed}{pending}"),
         detail,
+        required_lines,
+        picks: vec![pick],
     }
 }
 
