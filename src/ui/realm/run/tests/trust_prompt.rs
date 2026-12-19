@@ -62,12 +62,13 @@ fn started(
 
 /// A harness whose folder is `ROOT`, with `sandbox`, and the Trust Prompt in front when it asks.
 fn harness(sandbox: SandboxStatus) -> UiHarness {
+    let clock = FakeClock::new();
     let mut harness = UiHarness::build_with(
         FakeTerminal {
             screen_height: Some(24),
             ..Default::default()
         },
-        frozen_clock(),
+        clock.clock(),
         |mut opts| {
             opts.selection_metadata.sandbox = sandbox;
             opts.selection_metadata.workspace_root = PathBuf::from(ROOT);
@@ -75,6 +76,7 @@ fn harness(sandbox: SandboxStatus) -> UiHarness {
             opts
         },
     );
+    harness.fake_clock = Some(clock);
     harness.model.focus_keys(false);
     harness
 }
@@ -324,4 +326,50 @@ fn a_waiting_approval_takes_the_band_and_the_trust_prompt_returns_after_it() {
     harness.frame();
     assert_eq!(harness.model.screen().prompt, Some(PromptKind::Trust));
     assert_eq!(harness.focus(), Some(Id::Trust));
+}
+
+#[test]
+fn a_second_enter_meant_for_an_approval_does_not_answer_the_prompt_behind_it() {
+    use tuirealm::event::Key;
+    let second = std::time::Duration::from_secs(1);
+    let mut harness = harness(seatbelt());
+    harness.root(Session::new());
+    harness.frame();
+    harness
+        .model
+        .set_prompt_dwell(std::time::Duration::from_millis(300));
+    harness.advance(second);
+    harness.frame();
+    assert_eq!(harness.model.screen().prompt, Some(PromptKind::Trust));
+
+    let child = harness.waiting_child(vec![simple_call(uuid::Uuid::new_v4(), "test")]);
+    harness.frame();
+    assert_eq!(harness.model.screen().prompt, Some(PromptKind::Approval));
+    harness.advance(second);
+    harness.key(Key::Enter);
+    let sent = harness.commands();
+    assert!(
+        matches!(sent.as_slice(), [Action::ToolApproval { .. }]),
+        "{sent:?}"
+    );
+    harness.clear_waiting(child);
+    harness.frame();
+    assert_eq!(harness.model.screen().prompt, Some(PromptKind::Trust));
+
+    harness.key(Key::Enter);
+    let sent = harness.commands();
+    assert!(sent.is_empty(), "{sent:?}");
+
+    // Read again, it takes an answer.
+    harness.frame();
+    harness.advance(second);
+    harness.key(Key::Enter);
+    let sent = harness.commands();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Action::SetSetting(crate::config::Setting::ProjectTrust(..))]
+        ),
+        "{sent:?}"
+    );
 }
