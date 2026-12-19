@@ -50,7 +50,7 @@ const RESPONSES_STATEFUL_BODY_FIELDS: [&str; 2] = ["previous_response_id", "conv
 /// The built-in `openai` profile's default model.
 const OPENAI_DEFAULT_MODEL: &str = "openai/gpt-6.2-sol";
 /// The built-in `openrouter` profile's default model.
-const OPENROUTER_DEFAULT_MODEL: &str = "openrouter/deepseek/deepseek-v4.1-flash-1017";
+const OPENROUTER_DEFAULT_MODEL: &str = "openrouter/deepseek/deepseek-v4.1-flash-1214";
 
 /// Model names of each models.dev provider, alphabetically. It holds plain names and no Provider
 /// types, so the UI may use it.

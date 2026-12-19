@@ -93,7 +93,7 @@ fn a_profile_named_claude_agent_without_a_model_starts_on_a_full_model_id() {
 fn the_default_model_is_not_claude_agent() {
     assert_eq!(
         Config::default().model.to_string(),
-        "openrouter/deepseek/deepseek-v4.1-flash-1017"
+        "openrouter/deepseek/deepseek-v4.1-flash-1214"
     );
 }
 

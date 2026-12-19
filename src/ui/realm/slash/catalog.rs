@@ -168,7 +168,7 @@ mod tests {
                     "moonshotai/kimi-k3.1-pro".to_string(),
                     "moonshotai/kimi-k3".to_string(),
                     "anthropic/claude-fable-5.2".to_string(),
-                    "deepseek/deepseek-v4.1-flash-1017".to_string(),
+                    "deepseek/deepseek-v4.1-flash-1214".to_string(),
                 ],
             ),
         ]))
@@ -261,7 +261,7 @@ mod tests {
             labels,
             [
                 "anthropic/claude-fable-5.2",
-                "deepseek/deepseek-v4.1-flash-1017",
+                "deepseek/deepseek-v4.1-flash-1214",
                 "moonshotai/kimi-k3",
                 "moonshotai/kimi-k3.1-pro",
             ]
@@ -418,14 +418,14 @@ mod tests {
             (
                 "openrouter".to_string(),
                 vec![
-                    "deepseek/deepseek-v4.1-flash-1017".to_string(),
+                    "deepseek/deepseek-v4.1-flash-1214".to_string(),
                     "moonshotai/kimi-k2.6".to_string(),
                 ],
             ),
         ]));
         let providers = config.providers.clone();
         for (configured, expected) in [
-            (config.model.clone(), "deepseek/deepseek-v4.1-flash-1017"),
+            (config.model.clone(), "deepseek/deepseek-v4.1-flash-1214"),
             (openrouter, "moonshotai/kimi-k2.6"),
         ] {
             let current = picker_model_name(&configured);
