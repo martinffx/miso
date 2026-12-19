@@ -1,15 +1,16 @@
 //! The Model ID a client runs with: the stored Model ID over the configured default.
 
-use crate::config::{ModelId, ProviderTable};
+use crate::config::{ModelId, ProviderKind, ProviderTable};
 
-/// The Model ID to run with when `stored` names a Provider Profile in `providers`: `stored`
-/// itself, else `default` (which respects Env Locks) with a warning that the profile is gone.
+/// The Model ID to run with: `stored` when its Provider Profile is in `providers` or is
+/// `claude-agent`, else `default` (which respects Env Locks) with a warning that the profile is
+/// gone.
 pub fn resolve_stored_model(
     stored: &ModelId,
     default: ModelId,
     providers: &ProviderTable,
 ) -> ModelId {
-    if providers.get(&stored.provider()).is_some() {
+    if ProviderKind::resolve(&stored.provider(), providers).is_some() {
         return stored.clone();
     }
     tracing::warn!(
@@ -81,5 +82,17 @@ mod tests {
         let resolved = resolve_stored_model(&stored, config.model.clone(), &config.providers);
 
         assert_eq!(resolved, stored);
+    }
+
+    #[test]
+    fn a_stored_claude_agent_model_resolves_to_itself_without_a_warning() {
+        let stored: ModelId = "claude-agent/claude-opus-5-5".parse().unwrap();
+        let default: ModelId = "openai/gpt-5".parse().unwrap();
+
+        let (resolved, logs) =
+            logged(|| resolve_stored_model(&stored, default, &ProviderTable::built_in()));
+
+        assert_eq!(resolved, stored);
+        assert!(logs.is_empty(), "{logs}");
     }
 }
