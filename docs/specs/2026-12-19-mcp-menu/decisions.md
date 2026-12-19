@@ -23,6 +23,7 @@ Choices made while running the plan without asking. Each is for review in the PR
 ## mcp_servers.rs: deleting a disabled server's entry from miso.toml started it
 
 - **Answer:** A missing or invalid entry says nothing, so the server stays as it was until `/restart`: a disabled one stays off, an enabled one keeps running. The set of disabled names stays the only record. It is carried over where the config is published, so a new root agrees. Enable always takes the name off the set.
+- **Accepted limit:** The set goes by name. If the user adds a disabled `miso.toml` entry with the name of a running `.mcp.json` server and later deletes it again, the repo's server stays off until `/restart`, because the tab offers Enable only for `miso.toml` servers.
 - **Why:** US-4 says a disabled server does not start. Stopping an enabled server whose entry is gone was rejected: it goes against "/reload keeps the running MCP servers" in plan.json and against existing tests.
 - **Source:** Loop batch 2
 
