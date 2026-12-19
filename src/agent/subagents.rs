@@ -439,7 +439,7 @@ impl CoordinatorLifecycle {
 }
 
 async fn coordinate<P, F, Fut>(
-    mut config: Arc<CoordinatorConfig>,
+    config: Arc<CoordinatorConfig>,
     resolve: Arc<F>,
     mut requests: mpsc::UnboundedReceiver<Request>,
     events: mpsc::UnboundedSender<ChildEvent>,
@@ -461,7 +461,7 @@ async fn coordinate<P, F, Fut>(
     let mut waiters = Vec::<Reply<()>>::new();
     let mut deliveries = Deliveries::new(config.delegating_session_id, events.clone());
     let mut wiring = Arc::new(LaunchWiring {
-        config: config.clone(),
+        config,
         resolve,
         events: events.clone(),
         feeds: feeds.clone(),
@@ -508,7 +508,7 @@ async fn coordinate<P, F, Fut>(
                         let (replies, definition) = ended.map(SubagentState::into_parts).unwrap_or_default();
                         states.insert(id, SubagentState::Ending(Settled { outcome, replies, definition }));
                     }
-                    let _ = events.send(ChildEvent::Finished { delegating_session_id: config.delegating_session_id, child_session_id: id, result });
+                    let _ = events.send(ChildEvent::Finished { delegating_session_id: wiring.config.delegating_session_id, child_session_id: id, result });
                     }
                 }
                 // A Subagent that is not coming back takes no more messages.
@@ -532,8 +532,8 @@ async fn coordinate<P, F, Fut>(
                             answer.refuse(Rejection::UnknownSession);
                             continue;
                         }
-                        let step = deliveries.deliver(&mut states, &config, id, message, answer);
-                        follow(step, id, &config, &mut lookups, &mut restarts);
+                        let step = deliveries.deliver(&mut states, &wiring.config, id, message, answer);
+                        follow(step, id, &wiring.config, &mut lookups, &mut restarts);
                     }
                 }
             }
@@ -543,11 +543,11 @@ async fn coordinate<P, F, Fut>(
                         let _ = reply.send(Err(closed()));
                         continue;
                     }
-                    if states.values().filter(|state| state.holds_slot()).count() >= config.max_concurrent {
-                        let _ = reply.send(Err(AgentError::Other(Rejection::SubagentLimit(config.max_concurrent).to_string())));
+                    if states.values().filter(|state| state.holds_slot()).count() >= wiring.config.max_concurrent {
+                        let _ = reply.send(Err(AgentError::Other(Rejection::SubagentLimit(wiring.config.max_concurrent).to_string())));
                         continue;
                     }
-                    let Some(definition) = config.catalog.get(&request.definition) else {
+                    let Some(definition) = wiring.config.catalog.get(&request.definition) else {
                         let _ = reply.send(Err(AgentError::Config(format!("unknown agent definition '{}'", request.definition))));
                         continue;
                     };
@@ -565,7 +565,7 @@ async fn coordinate<P, F, Fut>(
                     }
                     deliveries.set_context(*context);
                     let (definition_name, label) = (request.definition.clone(), request.label.clone());
-                    let session = Session::delegated(settings.call_settings.clone(), DelegationMetadata::new(config.delegating_session_id, request.spawn_tool_call_id, request.definition, definition.color, DelegatedAssignment {
+                    let session = Session::delegated(settings.call_settings.clone(), DelegationMetadata::new(wiring.config.delegating_session_id, request.spawn_tool_call_id, request.definition, definition.color, DelegatedAssignment {
                             provenance: AssignmentProvenance::DelegatingAssistant,
                             text: request.assignment,
                         }, request.label).with_call_settings(&settings.call_settings));
@@ -603,8 +603,8 @@ async fn coordinate<P, F, Fut>(
                     match states.get(&id) {
                         Some(state) => { let _ = reply.send(Ok(stop_child(id, state))); }
                         None => {
-                            let store = config.store.clone();
-                            let parent = config.delegating_session_id;
+                            let store = wiring.config.store.clone();
+                            let parent = wiring.config.delegating_session_id;
                             lookups.spawn(async move {
                                 Lookup::Stop(id, reply, read_settled(store, parent, id).await)
                             });
@@ -623,14 +623,13 @@ async fn coordinate<P, F, Fut>(
                     let _ = reply.send(Ok(outcome));
                 }
                 Some(Request::Update(update, reply)) => {
-                    let mut next = (*config).clone();
+                    let mut next = (*wiring.config).clone();
                     next.catalog = update.catalog;
                     next.limits = update.limits;
                     next.max_concurrent = update.max_concurrent;
                     next.shell_rules = update.shell_rules;
-                    config = Arc::new(next);
                     wiring = Arc::new(LaunchWiring {
-                        config: config.clone(),
+                        config: Arc::new(next),
                         resolve: wiring.resolve.clone(),
                         events: wiring.events.clone(),
                         feeds: wiring.feeds.clone(),
@@ -644,15 +643,15 @@ async fn coordinate<P, F, Fut>(
                         answer.refuse(Rejection::ChildNotWaiting);
                         continue;
                     }
-                    let step = deliveries.deliver(&mut states, &config, id, message, answer);
-                    follow(step, id, &config, &mut lookups, &mut restarts);
+                    let step = deliveries.deliver(&mut states, &wiring.config, id, message, answer);
+                    follow(step, id, &wiring.config, &mut lookups, &mut restarts);
                 }
                 Some(Request::Confirm(id, confirmation)) => {
                     // A drain ends every Assignment, so nothing held may open one now.
                     if lifecycle.is_draining() {
                         deliveries.refuse_held(id, Rejection::ChildNotWaiting);
                     }
-                    restarts.extend(deliveries.confirm(&mut states, &config, id, confirmation).map(|restart| *restart));
+                    restarts.extend(deliveries.confirm(&mut states, &wiring.config, id, confirmation).map(|restart| *restart));
                 }
                 Some(Request::Context(context)) => deliveries.set_context(*context),
                 Some(Request::Drain { close, reply }) => {
