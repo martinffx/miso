@@ -27,6 +27,10 @@ use uuid::Uuid;
 
 const OPENAI_API_RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
 const OPENAI_CODEX_RESPONSES_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
+/// Which models a ChatGPT login may use depends on its plan. `gpt-6-luna` works on Go, where the
+/// larger models are refused (checked 2026-12-19).
+const CHATGPT_MODEL_NOT_FOUND: &str =
+    "Your ChatGPT login cannot use this model; pick another with /model, such as gpt-6-luna";
 const CODEX_DEFAULT_INSTRUCTIONS: &str = "You are a helpful assistant.";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
@@ -399,6 +403,7 @@ fn responses_policy(backend: OpenAiBackend) -> ResponsesBackendPolicy {
             default_instructions: no_default_instructions,
             request_headers: public_api_request_headers,
             auto_reasoning_continuity: true,
+            model_not_found: None,
         },
         OpenAiBackend::ChatGptCodex => ResponsesBackendPolicy {
             provider_label: "OpenAI",
@@ -408,6 +413,7 @@ fn responses_policy(backend: OpenAiBackend) -> ResponsesBackendPolicy {
             default_instructions: codex_default_instructions,
             request_headers: codex_request_headers,
             auto_reasoning_continuity: true,
+            model_not_found: Some(CHATGPT_MODEL_NOT_FOUND),
         },
     }
 }

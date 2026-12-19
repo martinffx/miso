@@ -939,6 +939,10 @@ new place.
 back to `OPENAI_API_KEY`. It also falls back to the key when the stored login is
 unusable or cannot be refreshed, and logs a warning.
 
+Which models a ChatGPT login may use depends on your ChatGPT plan, and `/model` lists them all. If
+yours does not include the one you picked, the error says so: pick another, such as
+`openai/gpt-6-luna`.
+
 **Older configs still work.** `provider` plus a bare `model` (and `MISO_PROVIDER`
 with `MISO_MODEL`) give the same provider and model as before. The provider names
 `openai_oauth` and `openai_api_key` are accepted as aliases of `openai`.
