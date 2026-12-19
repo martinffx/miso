@@ -407,7 +407,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         &disabled,
         &workspace_root,
         &client_env,
-        |state| live.change(|draft| draft.emit(LiveChange::Mcp(Arc::new(state)))),
+        |state| mcp_servers::publish(&mut live, state),
     )
     .await;
     live.change_at_startup(|draft| {
@@ -542,6 +542,15 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 }
                 Some(ChildSignal::Wake) => state.work.wake(),
                 Some(ChildSignal::Idle) | None => {}
+            }
+            // Before the launch refresh and the next call, so both read the new tools.
+            if TurnActivity::of(live.session(), &state.work, &state.call) == TurnActivity::Idle
+                && let Some(mcp) = state.mcp.settle()
+            {
+                mcp_servers::publish(live, mcp);
+                if let Some(children) = role.root_subagents_mut() {
+                    children.invalidate_launch();
+                }
             }
             if let Some(children) = role.root_subagents_mut() {
                 children
@@ -694,6 +703,8 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 }
                 Next::Continue
             }
+            // The top of the loop takes it in once no turn is running.
+            () = state.mcp.connect_ended() => Next::Continue,
             () = seats => Next::Continue,
         };
         match next {

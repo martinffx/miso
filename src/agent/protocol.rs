@@ -214,6 +214,12 @@ pub enum Action {
     /// Remove exactly one MCP Rule from the root Session. A Config MCP Rule is not stored there,
     /// so it cannot be removed.
     RemoveSessionMcpRule(crate::agent::mcp_permissions::McpRule),
+    /// Change one MCP server of this root Session. It happens between turns. A name the root does
+    /// not have, or a server that is disabled, changes nothing.
+    McpServer {
+        name: crate::agent::mcp_permissions::ServerName,
+        change: McpServerChange,
+    },
     /// Turn Yolo Mode on or off for the root Session: shell calls the Agent cannot read or that
     /// leave the workspace are refused, and every other shell call runs without asking, except that
     /// a command whose program word is a path outside the workspace goes through the rules and
@@ -224,6 +230,13 @@ pub enum Action {
     /// Turn automated review of waiting approvals on or off for this root Session.
     SetAutoApproval(bool),
     // Approve(ApprovalId, Decision) is stubbed for v2
+}
+
+/// What `Action::McpServer` does to the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum McpServerChange {
+    /// Close the connection and start the server again with the definition the Session holds.
+    Reconnect,
 }
 
 /// What the user decides for one waiting call. The optional note is delivered to the model.
@@ -391,6 +404,10 @@ mod tests {
         let _ = Action::RemoveSessionMcpRule(
             crate::agent::mcp_permissions::McpRule::try_from("docs/search".to_owned()).unwrap(),
         );
+        let _ = Action::McpServer {
+            name: "docs".to_owned().try_into().unwrap(),
+            change: McpServerChange::Reconnect,
+        };
         let _ = Action::SetYolo(true);
         let (reply, _receiver) = ReplySender::channel();
         let _ = Command::Request {
@@ -614,6 +631,10 @@ mod wire_tests {
             Action::RemoveSessionMcpRule(
                 crate::agent::mcp_permissions::McpRule::try_from("docs/search".to_owned()).unwrap(),
             ),
+            Action::McpServer {
+                name: "docs".to_owned().try_into().unwrap(),
+                change: McpServerChange::Reconnect,
+            },
             Action::SetYolo(true),
             Action::SetYolo(false),
             Action::SetSetting(Setting::Theme("dracula".into())),
@@ -637,6 +658,20 @@ mod wire_tests {
     #[test]
     fn an_unknown_action_is_rejected() {
         assert!(serde_json::from_str::<Action>(r#"{"Explode":{}}"#).is_err());
+    }
+
+    #[test]
+    fn an_mcp_server_action_with_a_bad_name_or_an_unknown_change_is_rejected() {
+        for wire in [
+            r#"{"McpServer":{"name":"a__b","change":"Reconnect"}}"#,
+            r#"{"McpServer":{"name":"docs","change":"Explode"}}"#,
+        ] {
+            assert!(serde_json::from_str::<Action>(wire).is_err(), "{wire}");
+        }
+        assert!(
+            serde_json::from_str::<Action>(r#"{"McpServer":{"name":"docs","change":"Reconnect"}}"#)
+                .is_ok()
+        );
     }
 
     #[test]

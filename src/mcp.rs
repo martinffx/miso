@@ -22,12 +22,17 @@ use rmcp::model::{
 use rmcp::service::{RoleClient, RunningService, ServiceError};
 use serde_json::{Map, Value};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::filter::{FilterFn, filter_fn};
 
 /// Longest tool description kept, in bytes. The server wrote it, so it is bounded.
 const MAX_DESCRIPTION_BYTES: usize = 2 * 1024;
+/// How long a connect waits for the server's earlier process to end. Closing one takes `rmcp` up to
+/// 2 s to stop its messages and then the 4 s of grace before the kill.
+const EARLIER_PROCESS_LIMIT: Duration = Duration::from_secs(10);
 /// Longest MIME type kept, in bytes.
 const MAX_MIME_BYTES: usize = 128;
 
@@ -45,6 +50,8 @@ pub fn without_library_logs() -> FilterFn<impl Fn(&tracing::Metadata<'_>) -> boo
 pub enum McpFailure {
     #[error("could not be started")]
     NotStarted,
+    #[error("did not stop, so it was not started again")]
+    StillRunning,
     #[error("did not finish starting in time")]
     StartupTimedOut,
     #[error("did not complete the MCP handshake")]
@@ -119,6 +126,23 @@ pub enum BinaryKind {
     Resource,
 }
 
+/// The place for the one process of a server. Connections made with the same slot never have two
+/// processes at once: a process holds the slot until it has ended or its group was killed, whether
+/// its connection was closed, dropped, or never finished.
+#[derive(Clone, Default)]
+pub struct ProcessSlot(Arc<Mutex<()>>);
+
+type HeldSlot = OwnedMutexGuard<()>;
+
+impl ProcessSlot {
+    /// Waits for the earlier process to end, at most `EARLIER_PROCESS_LIMIT`.
+    async fn take(&self) -> Result<HeldSlot, McpFailure> {
+        tokio::time::timeout(EARLIER_PROCESS_LIMIT, Arc::clone(&self.0).lock_owned())
+            .await
+            .map_err(|_| McpFailure::StillRunning)
+    }
+}
+
 /// A started server with its handshake done and its tools listed. Dropping it closes the
 /// connection: the server's input ends, and after at most 4 s its whole process group is killed.
 /// Nothing waits for that.
@@ -135,14 +159,17 @@ impl std::fmt::Debug for McpConnection {
 }
 
 impl McpConnection {
-    /// Starts `server` in `workspace_root`, shakes hands and lists every page of its tools, all
-    /// within the server's startup timeout.
+    /// Waits until the earlier process of `slot` has ended, then starts `server` in
+    /// `workspace_root`, shakes hands and lists every page of its tools, all within the server's
+    /// startup timeout.
     pub async fn connect(
         server: &ResolvedMcpServer,
+        slot: &ProcessSlot,
         workspace_root: &Path,
         env: &ClientEnv,
     ) -> Result<Self, McpFailure> {
-        let start = start(server, workspace_root, env);
+        let slot = slot.take().await?;
+        let start = start(server, slot, workspace_root, env);
         match tokio::time::timeout(server.timeouts.startup, start).await {
             Ok(Ok((service, tools))) => Ok(Self {
                 service,
@@ -156,6 +183,12 @@ impl McpConnection {
 
     pub fn tools(&self) -> &[ListedTool] {
         &self.tools
+    }
+
+    /// Closes the connection now, also when someone else holds it for a call: that call and every
+    /// later one fail as `Unavailable`. It does not wait; the next connect with the same slot does.
+    pub fn close(&self) {
+        self.service.cancellation_token().cancel();
     }
 
     /// Calls `tool`. When the tool timeout passes or `cancel` fires the request is abandoned,
@@ -188,6 +221,7 @@ impl McpConnection {
 
 async fn start(
     server: &ResolvedMcpServer,
+    slot: HeldSlot,
     workspace_root: &Path,
     env: &ClientEnv,
 ) -> Result<(RunningService<RoleClient, ClientConfig>, Vec<ListedTool>), McpFailure> {
@@ -202,8 +236,9 @@ async fn start(
             args,
             env: vars,
         } => {
-            let transport = stdio::spawn(&server.name, command, args, vars, workspace_root, env)
-                .map_err(|_| McpFailure::NotStarted)?;
+            let transport =
+                stdio::spawn(&server.name, command, args, vars, slot, workspace_root, env)
+                    .map_err(|_| McpFailure::NotStarted)?;
             info.serve(transport)
                 .await
                 .map_err(|_| McpFailure::HandshakeFailed)?

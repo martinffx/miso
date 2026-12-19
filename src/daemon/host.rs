@@ -444,6 +444,8 @@ impl Root {
 }
 
 #[cfg(test)]
+mod mcp_control_tests;
+#[cfg(test)]
 mod mcp_repo_tests;
 #[cfg(test)]
 mod mcp_tests;
