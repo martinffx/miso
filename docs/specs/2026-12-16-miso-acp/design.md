@@ -141,6 +141,7 @@ These rules are a pure state machine in `src/acp/prompt.rs`.
 
 **Tool calls**
 - `edit` sends a diff from `old_string` and `new_string`. `write` sends a diff with no old text. Both include the file location.
+- `read` sends the file location with the line it starts from, so an editor can follow the agent.
 - `shell` sends its command and output, updated as it runs.
 - Others send their text output.
 - Status: waiting → `pending`; Running → `in_progress`; Completed → `completed`; Failed, Denied, Cancelled and Interrupted → `failed`.

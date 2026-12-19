@@ -40,15 +40,23 @@ use crate::tool::context::ToolProgress;
 const TITLE_CHARS: usize = 80;
 
 /// A tool item as an ACP tool call, with Miso's item id as its id. `root` makes the paths of
-/// `edit` and `write` absolute, as the tools resolve them; `progress` is the live output of a
-/// running call. A call whose arguments are not parsed yet keeps its tool name as its title and
-/// has no diff.
+/// `read`, `edit` and `write` absolute, as the tools resolve them; `progress` is the live output
+/// of a running call. A call whose arguments are not parsed yet keeps its tool name as its title
+/// and has no diff or location.
 pub(super) fn tool_call(tool: &ToolItem, root: &Path, progress: Option<&ToolProgress>) -> ToolCall {
     let arguments = tool.canonical_arguments();
     let status = status(tool.status());
     let mut call = ToolCall::new(tool.id().to_string(), title(tool, arguments))
         .kind(kind(tool.kind()))
         .status(status);
+    if tool.kind() == ToolKind::Read {
+        call = call.locations(
+            arguments
+                .and_then(|a| read_location(a, root))
+                .into_iter()
+                .collect::<Vec<_>>(),
+        );
+    }
     let output = output_text(tool, progress);
     match (
         tool.kind(),
@@ -198,6 +206,24 @@ fn live_text(progress: &ToolProgress) -> String {
         previous = Some(chunk);
     }
     text
+}
+
+/// The arguments of `read` that say where it starts.
+#[derive(Deserialize)]
+struct ReadStart {
+    path: String,
+    offset: Option<u64>,
+}
+
+/// The file a `read` call reads and the line it starts from, which an editor that follows the
+/// agent opens. `None` for arguments that do not name a file.
+fn read_location(arguments: &Value, root: &Path) -> Option<ToolCallLocation> {
+    let start = ReadStart::deserialize(arguments).ok()?;
+    if start.path.trim().is_empty() {
+        return None;
+    }
+    let line = start.offset.and_then(|line| u32::try_from(line).ok());
+    Some(ToolCallLocation::new(root.join(start.path)).line(line))
 }
 
 /// The arguments of `edit` and `write`, whose canonical form keeps the path as the model wrote it.
