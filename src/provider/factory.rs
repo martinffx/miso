@@ -196,7 +196,10 @@ impl ProviderPool {
             Err(ProviderError::Credential(_)) => {
                 crate::auth::load_auth_store(&self.auth_path)
                     .map_err(|err| ProviderError::Credential(err.to_string()))?;
-                let problem = match self.credential_status(provider).readiness(provider.as_str()) {
+                let problem = match self
+                    .credential_status(provider)
+                    .readiness(provider.as_str())
+                {
                     Readiness::Blocked(hint) => format!("{provider} has no credential: {hint}"),
                     Readiness::Ready | Readiness::Unchecked(_) => format!(
                         "the {provider} credential could not be used; run 'miso auth {provider}' to sign in again"
