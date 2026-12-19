@@ -442,7 +442,7 @@ async fn auto_approval_turned_on_or_off_while_a_subagent_is_idle_applies_to_its_
     let (owner, mut events) = SubagentCoordinator::start_with(
         cfg,
         move |kind| {
-            let tx = if kind == "openrouter" {
+            let tx = if kind.as_str() == "openrouter" {
                 rev_tx.clone()
             } else {
                 calls_tx.clone()
