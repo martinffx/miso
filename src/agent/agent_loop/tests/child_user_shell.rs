@@ -326,7 +326,7 @@ async fn a_command_after_a_stop_before_the_models_first_event_is_answered_and_se
     let context = shell_context(rig.dir.path(), "code");
     let child = rig.spawn_with("general", context).await;
     until("the model to be called", || calls(&rig) == 1).await;
-    // No turn exists yet, so a Cancel request has no turn id to name: stop it as Ctrl-C does.
+    // Stop it through the coordinator, as a drain does; a Client's Cancel names the nil turn id.
     rig.handle().stop(child).await.unwrap();
     rig.follower.session_until(|s| results(s) == 1).await;
     let ran = rig.dir.path().join("ran");
