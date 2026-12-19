@@ -38,3 +38,15 @@ Choices made while running the plan without asking. Each is for review in the PR
 - **Answer:** Both answers keep the prompt open, showing "Saving…", until the published summary has the answer. If the save fails, the prompt says so and Enter sends the answer again.
 - **Why:** The plan closes the prompt "when the published summary has an answer" and shows a failed save. Closing at once hid a decline that was not saved.
 - **Source:** Loop batch 3
+
+## T11: what the tab offers where the design leaves room
+
+- **Answer:** For an unanswered `.mcp.json` the tab offers only "Start servers"; "Don't start" for it stays in the startup prompt. A repo server that is off (see the limit above) has no action. A Disable that waits for the turn to end cannot be undone until it applied. The `.mcp.json` row shows "change pending" while its servers still have to start or stop.
+- **Why:** US-5 offers "Start servers" for an unanswered or declined file and "Don't start" for an approved one. US-4 gives an `.mcp.json` server no Disable, and Enable would write to a `miso.toml` entry that does not exist.
+- **Source:** Loop batch 4
+
+## T11: an Enter could choose something the user was not looking at
+
+- **Answer:** On the MCP tab, Enter is ignored for 300 ms after the options change what they stand for, and after another prompt covered the tab. The startup prompt gets the same protection when another prompt covered it.
+- **Why:** An approval must carry the version that was shown, and starting a repo's servers runs its code. The plan asks for the dwell only on the required lines.
+- **Source:** Loop batch 4

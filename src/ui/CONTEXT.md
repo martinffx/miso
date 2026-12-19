@@ -274,7 +274,7 @@ The Modal opened by `/provider` that lists each Provider Profile, marks the curr
 _Avoid_: Config editor, credential manager.
 
 **Config Prompt**:
-The prompt in the prompt band opened by `/config`, on the shared Prompt Panel like a question or permission prompt. Its Tabs (General, Model, Permissions, Tools) are forms of `field: value` rows over `miso.toml`; the MCP Tab lists the root's MCP Servers and its `.mcp.json` from the published MCP Status, and Enter on a row shows that server's details. It replaces the Composer and has the keys while shown; Esc goes back a step, then closes it, and the draft returns untouched.
+The prompt in the prompt band opened by `/config`, on the shared Prompt Panel like a question or permission prompt. It has five Tabs. General, Model, Permissions and Tools are forms of `field: value` rows over `miso.toml`. MCP lists the root's MCP Servers and its `.mcp.json` as published; Enter on a row shows its details with what the user can do there: reconnect, disable or enable a server, or give the Project Server Decision. In a Subagent's view it offers nothing to do. It replaces the Composer and has the keys while shown; Esc goes back a step, then closes it, and the draft returns untouched.
 _Avoid_: Config Panel, overlay, page, preferences, settings screen.
 
 **Trust Prompt**:
@@ -286,7 +286,7 @@ The prompt in the prompt band that asks whether to start the MCP servers a repo'
 _Avoid_: MCP dialog, server approval.
 
 **Tab**:
-One form of the Config Prompt. It is not a Screen and not a Modal.
+One of the titled parts of the Config Prompt, shown one at a time: a form over `miso.toml`, or the list of MCP Servers. It is not a Screen and not a Modal.
 _Avoid_: Page.
 
 **Theme Picker**:

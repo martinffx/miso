@@ -39,7 +39,7 @@ pub(crate) fn system_wall_clock() -> WallClock {
 
 /// How long Enter stays off after a tab is shown or a key moved the choice, so a keystroke already
 /// on its way when the selection moved cannot land on a call nobody has had time to read.
-const DWELL: Duration = Duration::from_millis(300);
+pub(super) const DWELL: Duration = Duration::from_millis(300);
 
 /// Indents an option's description and note under its label.
 const DETAIL_INDENT: &str = "     ";
@@ -175,6 +175,8 @@ pub(crate) struct PromptPanel<K> {
     editor_error: Option<String>,
     /// Replaces the footer keys; a panel with one has no notes, so Tab does not open the editor.
     footer_text: Option<String>,
+    /// Replaces `footer_text` while the body does not fit, to name the keys that scroll it.
+    scroll_footer: Option<String>,
     /// A commit keeps the selected tab instead of moving to the next open one.
     stay_on_commit: bool,
 }
@@ -199,6 +201,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             editor_label: None,
             editor_error: None,
             footer_text: None,
+            scroll_footer: None,
             stay_on_commit: false,
         }
     }
@@ -226,6 +229,13 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     /// Replaces the footer text. With a footer set, Tab no longer opens the note editor.
     pub(crate) fn set_footer(&mut self, text: impl Into<String>) {
         self.footer_text = Some(text.into());
+        self.scroll_footer = None;
+    }
+
+    /// As `set_footer`, with `scrolling` in place of `text` while the body does not fit.
+    pub(crate) fn set_footers(&mut self, text: impl Into<String>, scrolling: impl Into<String>) {
+        self.set_footer(text);
+        self.scroll_footer = Some(scrolling.into());
     }
 
     /// Sets the draft of tab `key` and opens the editor on that option, as Tab would.
@@ -247,12 +257,13 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.set_editing(false);
     }
 
-    #[cfg(test)]
+    /// How long a tab must have been shown before Enter acts on it.
     pub(crate) fn set_dwell(&mut self, dwell: Duration) {
         self.dwell = dwell;
     }
 
-    /// Enter acts as soon as a draw has shown the tab (the Config Prompt, and tests).
+    /// Enter acts as soon as a draw has shown the tab.
+    #[cfg(test)]
     pub(crate) fn without_dwell(mut self) -> Self {
         self.dwell = Duration::ZERO;
         self
@@ -326,6 +337,17 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.drafts.insert(key, Draft { highlight, notes });
         self.load_note();
         self.option_list.invalidate();
+    }
+
+    /// Shows tab `key`, if it is selected, as if it had just been opened: from the top, with nothing
+    /// read, and with the choice off until a draw has shown it and the dwell has passed. For a tab
+    /// whose options now stand for something else.
+    pub(crate) fn restart(&mut self, key: K) {
+        if self.selected == Some(key) {
+            self.arming = Arming::Disarmed;
+            self.body_list.reset();
+            self.option_list.reset();
+        }
     }
 
     /// Marks the selected tab as shown long enough, so Enter acts on it.

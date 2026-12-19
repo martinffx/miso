@@ -1,7 +1,7 @@
-//! The Config Prompt: `/config` as four tabs of the shared [`PromptPanel`], each a form over
-//! `miso.toml`.
+//! The Config Prompt: `/config` as tabs of the shared [`PromptPanel`], each a form over `miso.toml`
+//! but the last, which shows the root's MCP servers (`mcp.rs`).
 //!
-//! A tab shows one option row per field as `field: value`. Enter on a list field swaps the form
+//! A form shows one option row per field as `field: value`. Enter on a list field swaps the form
 //! for its values, Enter on a number field or a `+ Add` row opens the inline editor, and Esc goes
 //! back one step; Esc on a form closes the prompt. A choice sends `Action::SetSetting` and
 //! returns to the form; the prompt reads the saved config back from the Agent Store, so a row
@@ -9,10 +9,12 @@
 
 use crate::ui::realm::layout::Measure;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::prompt::{
-    BodyLine, Clock, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState,
+    BodyLine, Clock, DWELL, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState,
 };
 use crate::agent::protocol::ProviderStatus;
 use crate::agent::types::Effort;
@@ -172,8 +174,6 @@ enum View {
     Values(Values),
     /// The editor is open on the highlighted form row.
     Editing(Edit),
-    /// The MCP tab shows the details of one entry, followed by name.
-    McpDetail(mcp::Entry),
 }
 
 pub(crate) struct ConfigPrompt {
@@ -181,6 +181,9 @@ pub(crate) struct ConfigPrompt {
     agent: Shared<AgentStore>,
     /// Where it learns it was opened, and with which providers.
     ui: Shared<UiStore>,
+    /// The canonical Workspace Root and HOME, which name the folder an `.mcp.json` answer is for.
+    root: PathBuf,
+    home: Option<PathBuf>,
     /// How many openings from closed it has started afresh for.
     opens_seen: u64,
     providers: Vec<ProviderStatus>,
@@ -190,8 +193,6 @@ pub(crate) struct ConfigPrompt {
     /// The field behind each option row of each form, parallel to its options.
     fields: HashMap<TabKey, Vec<Field>>,
     mcp: mcp::McpTab,
-    /// What each option row of the MCP list opens, parallel to its options.
-    mcp_entries: Vec<mcp::Entry>,
 }
 
 impl ConfigPrompt {
@@ -200,6 +201,7 @@ impl ConfigPrompt {
         agent: Shared<AgentStore>,
         ui: Shared<UiStore>,
         modes: Vec<ModeCatalogEntry>,
+        (root, home): (PathBuf, Option<PathBuf>),
         clock: Clock,
     ) -> Self {
         let (theme, keymap) = {
@@ -210,6 +212,8 @@ impl ConfigPrompt {
             panel: Self::fresh_panel(theme, clock, keymap),
             agent,
             ui,
+            root,
+            home,
             opens_seen: 0,
             providers: Vec::new(),
             modes,
@@ -217,7 +221,6 @@ impl ConfigPrompt {
             views: HashMap::new(),
             fields: HashMap::new(),
             mcp: mcp::McpTab::default(),
-            mcp_entries: Vec::new(),
         };
         prompt.config = prompt.published_config();
         prompt.refresh();
@@ -233,12 +236,9 @@ impl ConfigPrompt {
     }
 
     fn fresh_panel(theme: ActiveTheme, clock: Clock, keymap: Arc<Keymap>) -> PromptPanel<TabKey> {
-        let mut panel = PromptPanel::new(theme, clock)
+        PromptPanel::new(theme, clock)
             .with_keymap(keymap)
-            .without_dwell()
-            .staying_on_commit();
-        panel.set_footer(FOOTER);
-        panel
+            .staying_on_commit()
     }
 
     /// Follows the UI Store's theme, and gives a prompt opened later the one in force.
@@ -265,6 +265,7 @@ impl ConfigPrompt {
             self.opens_seen = opens;
             self.panel.clear();
             self.views.clear();
+            self.mcp.close();
             self.config = self.published_config();
             rebuild = true;
         }
@@ -287,8 +288,24 @@ impl ConfigPrompt {
         if !same {
             self.config = config;
         }
-        if !same || mcp_moved {
+        if self.mcp.lost_its_entry() {
+            self.mcp_back();
+        } else if !same || mcp_moved {
             self.refresh();
+        }
+        self.follow_tab();
+    }
+
+    /// The footer and the dwell of the selected tab. Only the MCP tab makes Enter wait: it alone
+    /// starts and stops programs, and its rows change on their own.
+    fn follow_tab(&mut self) {
+        if self.panel.selected() == Some(TabKey::Mcp) {
+            let [text, scrolling] = self.mcp.footers();
+            self.panel.set_footers(text, scrolling);
+            self.panel.set_dwell(DWELL);
+        } else {
+            self.panel.set_footer(FOOTER);
+            self.panel.set_dwell(Duration::ZERO);
         }
     }
 
@@ -333,7 +350,7 @@ impl ConfigPrompt {
                     })
                     .collect(),
             ),
-            View::Form | View::Editing(_) | View::McpDetail(_) => {
+            View::Form | View::Editing(_) => {
                 let (rows, body) = self.form(key, &config);
                 let (fields, options): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
                 self.fields.insert(key, fields);
@@ -645,6 +662,9 @@ impl ConfigPrompt {
         let Some(tab) = self.panel.selected() else {
             return;
         };
+        if tab == TabKey::Mcp && self.mcp.is_open() {
+            return self.mcp_back();
+        }
         match self.views.remove(&tab) {
             None | Some(View::Form) => self.ui.borrow_mut().dispatch(UiAction::CloseConfig),
             Some(View::Values(values)) => {
@@ -652,7 +672,6 @@ impl ConfigPrompt {
                 self.panel.set_draft(tab, values.back, String::new());
             }
             Some(View::Editing(_)) => self.panel.close_editor(),
-            Some(View::McpDetail(entry)) => self.mcp_back(&entry),
         }
     }
 
@@ -667,7 +686,6 @@ impl ConfigPrompt {
             View::Form => self.commit_form(tab, option, &config),
             View::Values(values) => self.commit_value(tab, &values, option, &config),
             View::Editing(edit) => self.commit_edit(tab, edit, option, note, &config),
-            View::McpDetail(_) => {}
         }
     }
 
@@ -870,7 +888,13 @@ impl Component for ConfigPrompt {
         None
     }
 
-    fn attr(&mut self, _attr: Attribute, _value: AttrValue) {}
+    /// Another prompt took the keys. A key meant for that one must not choose here once it goes, so
+    /// the MCP tab has to be shown again first.
+    fn attr(&mut self, attr: Attribute, value: AttrValue) {
+        if (attr, value) == (Attribute::Focus, AttrValue::Flag(false)) {
+            self.panel.restart(TabKey::Mcp);
+        }
+    }
 
     fn state(&self) -> State {
         State::None

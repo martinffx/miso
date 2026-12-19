@@ -7,7 +7,7 @@
 //! (`steps::apply` closes it, whoever answered), so a failed save is still on screen and can be
 //! sent again. The Agent starts or stops the servers when it follows the saved answer.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::prompt::{
@@ -15,10 +15,11 @@ use super::prompt::{
 };
 use super::trust_prompt;
 use crate::config::{
-    ProjectServerDecision, ProjectServersSummary, ServerAnswer, Setting, SettingKey, TrustStanding,
+    FileHash, ProjectServerDecision, ProjectServersSummary, ServerAnswer, Setting, SettingKey,
 };
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
+use crate::ui::store::agent::project_servers;
 use crate::ui::store::ui::{UiAction, active_theme, project_servers_opens};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::mcp_servers::server_lines;
@@ -31,6 +32,10 @@ use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::state::State;
 
 const FOOTER: &str = "↑/↓ choose · Enter save · Esc ask again next Session";
+pub(super) const START: &str = "Start servers";
+pub(super) const DONT_START: &str = "Don't start";
+pub(super) const WHEN_STARTED: &str =
+    "Start servers starts them now, or when the running turn ends.";
 const SAVING: &str = "Saving…";
 
 /// A failed save, as the Session publishes it.
@@ -46,6 +51,42 @@ struct Sent {
 struct Shown {
     summary: Option<Arc<ProjectServersSummary>>,
     banner: Option<String>,
+}
+
+/// What the user must have read before the servers of `root`'s `.mcp.json` may start: the question,
+/// the warning, and every line of every server. All of them are required lines.
+pub(super) fn question(root: &Path, summary: &ProjectServersSummary) -> Vec<BodyLine> {
+    let mut lines = vec![
+        BodyLine::strong("Start this folder's MCP servers?"),
+        BodyLine::strong(escaped_line(&root.display().to_string())),
+        BodyLine::strong(
+            "They run as you, outside the sandbox, with your full access. \
+             What follows is the text of .mcp.json.",
+        ),
+    ];
+    for server in &summary.servers {
+        lines.extend(server_lines(server).into_iter().map(BodyLine::strong));
+    }
+    lines
+}
+
+/// Saves `answer` for the version of the file the user was shown, `hash`, and says whether it
+/// reached the Agent. A root that cannot have an answer sends nothing.
+pub(super) fn send_answer(
+    agent: &Shared<AgentStore>,
+    root: &Path,
+    home: Option<&Path>,
+    hash: FileHash,
+    answer: ServerAnswer,
+) -> bool {
+    let standing = trust_prompt::standing(&agent.borrow(), root, home);
+    let Some(key) = standing.key().cloned() else {
+        return false;
+    };
+    let decision = ProjectServerDecision { answer, hash };
+    agent
+        .borrow_mut()
+        .set_setting(Setting::ProjectServers(key, decision))
 }
 
 pub(crate) struct ProjectServersPrompt {
@@ -83,13 +124,6 @@ impl ProjectServersPrompt {
         }
     }
 
-    fn summary(&self) -> Option<Arc<ProjectServersSummary>> {
-        self.agent
-            .borrow()
-            .select(|session| session.live().project_servers().cloned())
-            .flatten()
-    }
-
     fn save_error(&self) -> Option<SaveError> {
         self.agent
             .borrow()
@@ -114,10 +148,6 @@ impl ProjectServersPrompt {
         })
     }
 
-    fn standing(&self) -> TrustStanding {
-        trust_prompt::standing(&self.agent.borrow(), &self.root, self.home.as_deref())
-    }
-
     /// Follows the stores: the theme, a new opening, and what the tab shows.
     fn sync(&mut self) {
         let active = self.ui.borrow().select(active_theme);
@@ -130,7 +160,7 @@ impl ProjectServersPrompt {
             self.panel.clear();
         }
         let view = Shown {
-            summary: self.summary(),
+            summary: project_servers(&self.agent.borrow()),
             banner: self.banner(),
         };
         if self.shown.as_ref() != Some(&view) {
@@ -144,25 +174,13 @@ impl ProjectServersPrompt {
             self.panel.set_tabs("Servers", Vec::new());
             return;
         };
-        let mut body = vec![
-            BodyLine::strong("Start this folder's MCP servers?"),
-            BodyLine::strong(escaped_line(&self.root.display().to_string())),
-            BodyLine::strong(
-                "They run as you, outside the sandbox, with your full access. \
-                 What follows is the text of .mcp.json.",
-            ),
-        ];
-        for server in &summary.servers {
-            body.extend(server_lines(server).into_iter().map(BodyLine::strong));
-        }
+        let mut body = question(&self.root, summary);
         let required_lines = body.len();
-        body.push(BodyLine::muted(
-            "Start servers starts them now, or when the running turn ends.",
-        ));
+        body.push(BodyLine::muted(WHEN_STARTED));
         body.push(BodyLine::muted(
             "A change to .mcp.json asks again. Esc saves nothing, so Miso asks again in the next Session.",
         ));
-        let options = ["Start servers", "Don't start"]
+        let options = [START, DONT_START]
             .map(|label| PromptOption {
                 label: label.into(),
                 description: None,
@@ -195,7 +213,7 @@ impl ProjectServersPrompt {
     /// Saves the choice with the hash of the file the user was shown. The prompt stays until the
     /// published summary shows the answer, or the save fails.
     fn answer(&mut self, option: usize) {
-        let (Some(summary), Some(key)) = (self.summary(), self.standing().key().cloned()) else {
+        let Some(summary) = project_servers(&self.agent.borrow()) else {
             return;
         };
         let answer = if option == 0 {
@@ -203,16 +221,9 @@ impl ProjectServersPrompt {
         } else {
             ServerAnswer::Declined
         };
-        let decision = ProjectServerDecision {
-            answer,
-            hash: summary.hash,
-        };
         let before = self.save_error();
-        if self
-            .agent
-            .borrow_mut()
-            .set_setting(Setting::ProjectServers(key, decision))
-        {
+        let home = self.home.as_deref();
+        if send_answer(&self.agent, &self.root, home, summary.hash, answer) {
             self.sent = Some(Sent { before });
             self.sync();
         }

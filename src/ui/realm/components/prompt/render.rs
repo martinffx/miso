@@ -200,12 +200,13 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     }
 
     /// The one-line footer: the keys, or why Enter is off while the call is not fully on screen.
-    fn footer(&self, shown: bool) -> String {
+    fn footer(&self, shown: bool, scrolls: bool) -> String {
         if !shown {
             return "Ctrl-↓: read the rest of the call before answering, or enlarge the terminal."
                 .to_owned();
         }
-        if let Some(text) = &self.footer_text {
+        let scrolling = self.scroll_footer.as_ref().filter(|_| scrolls);
+        if let Some(text) = scrolling.or(self.footer_text.as_ref()) {
             return text.clone();
         }
         let call = if self.tabs.len() > 1 {
@@ -328,7 +329,9 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let gap_before_footer = u16::from(spare >= 2);
         let gap_after_strip = u16::from(spare >= 3);
         let content_height = content_height - gap_after_body - gap_before_footer - gap_after_strip;
-        let option_height = rows(option_total).min(content_height.saturating_sub(1));
+        // A body keeps at least one row, so long options never hide all of it.
+        let body_row = u16::from(body_total > 0);
+        let option_height = rows(option_total).min(content_height.saturating_sub(body_row));
         // Rows nobody needs sit under the options, not between the call and its options.
         let body_height = (content_height - option_height).min(rows(body_total));
         let unused = content_height - option_height - body_height;
@@ -407,8 +410,9 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let shown = matches!(self.arming, Arming::ShownAt(_))
             || (options_shown && self.body_list.has_seen_required());
         if footer_height > 0 {
+            let scrolls = rows(body_total) > body_height;
             frame.render_widget(
-                Paragraph::new(self.footer(shown)).style(self.theme.theme.secondary),
+                Paragraph::new(self.footer(shown, scrolls)).style(self.theme.theme.secondary),
                 row(footer_height),
             );
         }

@@ -1,8 +1,8 @@
 //! The Agent Store: the UI's one seam to the Agent. It reads the latest Session the Agent
 //! published, sends the Agent Commands, and records that the Agent is gone.
 
-use crate::agent::mcp_permissions::McpRule;
-use crate::agent::protocol::Action;
+use crate::agent::mcp_permissions::{McpRule, ServerName};
+use crate::agent::protocol::{Action, McpServerChange};
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::types::{McpState, Session};
 use crate::config::{ModelId, ProjectServersSummary, Setting, SettingKey};
@@ -217,6 +217,12 @@ impl AgentStore {
     /// Removes `rule` from the root Session's MCP Rules.
     pub(crate) fn remove_mcp_rule(&mut self, rule: McpRule) -> bool {
         self.dispatch(Action::RemoveSessionMcpRule(rule))
+    }
+
+    /// Asks the root Session to close its MCP server `name` and start it again.
+    pub(crate) fn reconnect_mcp_server(&mut self, name: ServerName) -> bool {
+        let change = McpServerChange::Reconnect;
+        self.dispatch(Action::McpServer { name, change })
     }
 
     /// Asks the root Session to turn Auto Approval on or off and says whether it reached the Agent.

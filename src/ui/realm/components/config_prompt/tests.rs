@@ -2,12 +2,14 @@ use super::*;
 use crate::agent::protocol::Action;
 use crate::auth::CredentialStatus;
 use crate::config::{EnvLock, ModelNames, ProviderTable, SandboxMode};
-use crate::ui::realm::components::prompt::{system_clock, test_support};
+use crate::ui::realm::components::prompt::test_support;
 use crate::ui::store::test_support::LiveFixture;
 use crate::ui::store::ui::{UiAction, config_open};
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tuirealm::event::KeyModifiers;
 
 pub(super) struct Rig {
@@ -15,7 +17,10 @@ pub(super) struct Rig {
     pub(super) prompt: ConfigPrompt,
     pub(super) ui: Shared<UiStore>,
     rx: crate::ui::store::test_support::ActionReceiver,
+    now: Arc<Mutex<Instant>>,
 }
+
+pub(super) const ROOT: &str = "/work/proj";
 
 pub(super) fn state(mutate: impl FnOnce(&mut ConfigState)) -> ConfigState {
     let mut state = ConfigState::for_test_on(
@@ -95,7 +100,10 @@ fn rig_with(config: Option<ConfigState>, keymap: Option<Arc<crate::keymap::Keyma
         model_names: model_names(),
     });
     ui.borrow_mut().dispatch(UiAction::OpenConfig(providers()));
+    let now = Arc::new(Mutex::new(Instant::now()));
+    let clock = now.clone();
     let mut rig = Rig {
+        now,
         prompt: ConfigPrompt::new(
             Shared::new(store),
             ui.clone(),
@@ -103,7 +111,8 @@ fn rig_with(config: Option<ConfigState>, keymap: Option<Arc<crate::keymap::Keyma
                 ModeCatalogEntry::new("code", "Code"),
                 ModeCatalogEntry::new("plan", "Plan"),
             ],
-            system_clock(),
+            (ROOT.into(), Some("/home/me".into())),
+            Arc::new(move || *clock.lock().unwrap()),
         ),
         fixture,
         ui,
@@ -118,8 +127,18 @@ impl Rig {
         test_support::rows(80, 40, |frame| self.prompt.view(frame, frame.area()))
     }
 
-    /// A key, then a frame so the panel is armed for the next Enter.
+    /// A key from a user who has had time to read the frame, then the next frame.
     pub(super) fn tap(&mut self, code: Key) {
+        self.wait(Duration::from_secs(1));
+        self.press(code);
+    }
+
+    pub(super) fn wait(&mut self, by: Duration) {
+        *self.now.lock().unwrap() += by;
+    }
+
+    /// A key that follows the last one at once, then the next frame.
+    pub(super) fn press(&mut self, code: Key) {
         self.prompt.on_key(&KeyEvent {
             code,
             modifiers: KeyModifiers::NONE,
@@ -133,15 +152,18 @@ impl Rig {
         }
     }
 
-    fn sent(&mut self) -> Vec<Setting> {
-        let mut sent = Vec::new();
-        while let Ok(command) = self.rx.try_recv() {
-            match command {
-                Action::SetSetting(setting) => sent.push(setting),
+    pub(super) fn actions(&mut self) -> Vec<Action> {
+        std::iter::from_fn(|| self.rx.try_recv().ok()).collect()
+    }
+
+    pub(super) fn sent(&mut self) -> Vec<Setting> {
+        self.actions()
+            .into_iter()
+            .map(|action| match action {
+                Action::SetSetting(setting) => setting,
                 other => panic!("unexpected {other:?}"),
-            }
-        }
-        sent
+            })
+            .collect()
     }
 }
 

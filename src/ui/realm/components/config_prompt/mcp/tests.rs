@@ -100,7 +100,7 @@ fn no_servers_and_no_file_says_so_and_points_to_the_docs() {
             "   │ No MCP servers",
             "   │ Define them in miso.toml or a repo's .mcp.json. See",
             "   │ docs/usage.md#mcp-servers.",
-            "  ←/→ tab · Enter edit · Esc back",
+            "  ←/→ tab · Esc close",
             BOTTOM,
         ]
         .join("\n"),
@@ -152,7 +152,7 @@ fn the_list_has_a_row_for_each_server_and_one_for_the_file() {
             "    4. bad · .mcp.json · failed: timed out",
             "    5. off · miso.toml · disabled",
             "    6. .mcp.json · unanswered · 2 servers",
-            "  ←/→ tab · Enter edit · Esc back",
+            "  ←/→ tab · Enter open · Esc close",
             BOTTOM,
         ]
         .join("\n"),
@@ -233,16 +233,17 @@ fn enter_shows_a_servers_details_and_esc_goes_back_to_the_list() {
         [
             TOP,
             STRIP,
-            "   │ docs",
-            "   │ source: miso.toml",
-            "   │ status: connected, 2 tools",
             "   │ docs: npx -y docs-mcp",
             "   │   reads: DOCS_TOKEN",
             "   │   sets env: API_KEY",
-            "   │ tools: 2 tools",
+            "   │ source: miso.toml",
+            "   │ status: connected, 2 tools",
+            "   │ tools:",
             "   │   search",
             "   │   fetch page",
-            "  ←/→ tab · Enter edit · Esc back",
+            "  ❯ 1. Reconnect",
+            "    2. Disable",
+            "  ←/→ tab · Enter choose · Esc back",
             BOTTOM,
         ]
         .join("\n"),
@@ -279,11 +280,15 @@ fn enter_shows_the_file_and_every_server_it_lists() {
     let mut rig = mcp_rig();
     publish(
         &mut rig,
-        Vec::new(),
+        ["one", "two"]
+            .map(|named| server(named, McpStatus::Connected, ServerSource::McpJson, &[]))
+            .to_vec(),
         Vec::new(),
         Some(file(Some(ServerAnswer::Approved), &["one", "two"])),
     );
     rig.draw();
+    rig.tap(Key::Down);
+    rig.tap(Key::Down);
     rig.tap(Key::Enter);
     let screen = rig.draw();
     assert_eq!(
@@ -298,7 +303,8 @@ fn enter_shows_the_file_and_every_server_it_lists() {
             "   │   sets headers: Authorization",
             "   │ two: https://two.example/mcp",
             "   │   sets headers: Authorization",
-            "  ←/→ tab · Enter edit · Esc back",
+            "  ❯ 1. Don't start",
+            "  ←/→ tab · Enter choose · Esc back",
             BOTTOM,
         ]
         .join("\n"),
@@ -467,6 +473,30 @@ fn long_details_scroll_inside_the_panel() {
 }
 
 #[test]
+fn every_row_is_drawn_at_the_height_the_tab_asks_for() {
+    for count in [1, 3] {
+        let mut rig = mcp_rig();
+        let servers = (1..=count)
+            .map(|n| {
+                server(
+                    &format!("s{n}"),
+                    McpStatus::Connected,
+                    ServerSource::MisoToml,
+                    &[],
+                )
+            })
+            .collect();
+        publish(&mut rig, servers, Vec::new(), None);
+        let height = rig.prompt.desired_height(80);
+        let screen = test_support::rows(80, height, |frame| rig.prompt.view(frame, frame.area()));
+        for n in 1..=count {
+            assert_shows(&screen, &[&format!("{n}. s{n} ")]);
+        }
+        assert_shows(&screen, &["Enter open"]);
+    }
+}
+
+#[test]
 fn drawing_twice_gives_the_same_frame() {
     let mut rig = mcp_rig();
     publish(
@@ -552,3 +582,5 @@ fn a_failed_save_of_the_trust_or_the_answer_shows_on_this_tab() {
         );
     }
 }
+
+mod actions;
