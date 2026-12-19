@@ -774,13 +774,26 @@ fn enabling_keeps_the_comment_above_enabled_when_it_is_the_last_key() {
     let before_table = "[mcp.servers.docs]\nurl = \"https://x.test\"\n# why off\nenabled = false\n\n[mcp.servers.other]\ncommand = \"x\"\n";
     let out = edit::set(before_table, &Setting::McpServerEnabled(name.clone(), true)).unwrap();
     assert!(!out.contains("enabled"), "{out}");
-    assert!(out.contains("# why off\n"), "{out}");
-    assert!(
-        out.find("# why off") < out.find("[mcp.servers.other]"),
-        "{out}"
-    );
+    assert!(out.contains("# why off\n[mcp.servers.docs]\nurl"), "{out}");
     let at_end = "[mcp.servers.docs]\nurl = \"https://x.test\"\n# why off\nenabled = false\n";
     let out = edit::set(at_end, &Setting::McpServerEnabled(name, true)).unwrap();
     assert!(!out.contains("enabled"), "{out}");
-    assert!(out.contains("# why off\n"), "{out}");
+    assert!(out.contains("# why off\n[mcp.servers.docs]\nurl"), "{out}");
+}
+
+#[test]
+fn an_inline_server_can_be_disabled_and_enabled() {
+    let name = server_name("docs");
+    for doc in [
+        "[mcp.servers]\ndocs = { url = \"https://x.test\" }\n",
+        "mcp = { servers = { docs = { url = \"https://x.test\" } } }\n",
+    ] {
+        let off = edit::set(doc, &Setting::McpServerEnabled(name.clone(), false)).unwrap();
+        assert_eq!(disabled_after(&off), ["docs"], "{off}");
+        let on = edit::set(&off, &Setting::McpServerEnabled(name.clone(), true)).unwrap();
+        assert!(!on.contains("enabled"), "{on}");
+        assert!(on.contains("url = \"https://x.test\""), "{on}");
+        on.parse::<toml::Table>().unwrap();
+        assert_eq!(disabled_after(&on), Vec::<String>::new());
+    }
 }
