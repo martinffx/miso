@@ -106,3 +106,43 @@ async fn mains_own_ctrl_c_stops_its_subagents_and_records_no_message() {
     assert!(rig.recorded().is_empty());
     rig.finish().await;
 }
+
+#[tokio::test]
+async fn a_stop_with_no_turn_id_reaches_a_subagent_whose_model_has_not_answered() {
+    let mut rig = Rig::start(Setup::default());
+    let child = rig.spawn("general").await;
+    tokio::time::timeout(WAIT, async {
+        while rig.child_calls.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the model is called");
+
+    // The UI names no turn when the Subagent has none yet.
+    let (_, answer) = rig.request(
+        child,
+        Action::Cancel {
+            turn_id: Uuid::nil(),
+        },
+    );
+
+    let answer = reply(answer).await;
+    assert!(matches!(answer, Reply::Accepted { .. }), "{answer:?}");
+    let session = rig
+        .follower
+        .session_until(|s| {
+            s.turns()
+                .iter()
+                .any(|turn| matches!(&**turn, Turn::DelegatedResult(_)))
+        })
+        .await;
+    assert!(
+        session
+            .turns()
+            .iter()
+            .any(|turn| matches!(&**turn, Turn::DelegatedResult(_))),
+        "the Subagent stopped and its result was recorded"
+    );
+    rig.finish().await;
+}
