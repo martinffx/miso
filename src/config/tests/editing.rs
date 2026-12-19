@@ -782,6 +782,15 @@ fn enabling_keeps_the_comment_above_enabled_when_it_is_the_last_key() {
 }
 
 #[test]
+fn enabling_keeps_the_comment_when_the_next_key_is_dotted() {
+    let doc = "[mcp.servers.docs]\ncommand = \"x\"\n# why off\nenabled = false\nenv.A = \"1\"\n";
+    let out = edit::set(doc, &Setting::McpServerEnabled(server_name("docs"), true)).unwrap();
+    assert!(!out.contains("enabled"), "{out}");
+    assert!(out.contains("# why off"), "{out}");
+    assert!(out.contains("env.A = \"1\""), "{out}");
+}
+
+#[test]
 fn an_inline_server_can_be_disabled_and_enabled() {
     let name = server_name("docs");
     for doc in [

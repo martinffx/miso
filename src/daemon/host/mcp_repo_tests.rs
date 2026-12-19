@@ -220,9 +220,10 @@ async fn a_symlinked_file_starts_nothing_and_is_reported() {
 }
 
 /// A root opened through the Daemon gives the Client a Snapshot that carries the summary, in the
-/// field of its own and never as a Live Change; an untrusted root has none.
+/// field of its own and never as a Live Change, with the answer saved for this version of the
+/// file; an untrusted root has none.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_snapshot_carries_the_summary_only_when_the_question_applies() {
+async fn a_snapshot_carries_the_summary_with_the_saved_answer_unless_the_root_is_blocked() {
     use crate::agent::types::LiveChange;
     let summary_of = |saved| async move {
         let (f, _pids) = repo_fixture(instant("hi"), "", REPO_FILE, saved).await;
@@ -242,8 +243,19 @@ async fn a_snapshot_carries_the_summary_only_when_the_question_applies() {
         received.project_servers
     };
 
-    let asked = summary_of(Saved::Nothing).await.expect("asks");
+    let answer_of = |saved| async move { summary_of(saved).await.expect("summarised").answer };
+    let asked = summary_of(Saved::Nothing).await.expect("summarised");
     assert_eq!(asked.servers.len(), 1);
     assert_eq!(asked.servers[0].name.as_str(), "fake");
+    assert_eq!(asked.answer, None);
+    assert_eq!(
+        answer_of(Saved::Approved).await,
+        Some(ServerAnswer::Approved)
+    );
+    assert_eq!(
+        answer_of(Saved::Declined).await,
+        Some(ServerAnswer::Declined)
+    );
+    assert_eq!(answer_of(Saved::ApprovedChanged).await, None);
     assert!(summary_of(Saved::Untrusted).await.is_none());
 }
