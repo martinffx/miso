@@ -60,7 +60,7 @@ reads it too. The Runtime gets mount and frame wiring only.
 
 UI prompt (a question or approval panel):
 
-1. Panels are components in `src/ui/realm/components/` (`prompt.rs` has `PromptPanel`, `PromptTab` and `Arming`; `permission_prompt.rs` and `question_prompt.rs` are the concrete prompts, mounted directly; `config_prompt.rs` is the Config Prompt (`ConfigPrompt`, also mounted directly): four `PromptTab`s of forms that send `Command::SetSetting`; `permissions.rs` is the `/permissions` panel). Ownership is in `src/ui/store/agent/prompt_queue.rs` (`Owner`, `PromptQueue`); hot selectors use `waiting_kind`, not `prompt_head`, which copies the head.
+1. Panels are components in `src/ui/realm/components/` (`prompt.rs` has `PromptPanel`, `PromptTab` and `Arming`; `permission_prompt.rs` and `question_prompt.rs` are the concrete prompts, mounted directly; `config_prompt.rs` is the Config Prompt (`ConfigPrompt`, also mounted directly): five `PromptTab`s: four forms that send `Command::SetSetting`, and the MCP tab (`config_prompt/mcp.rs`), which reads the Agent Store and sends a reconnect, a setting or an answer; `permissions.rs` is the `/permissions` panel). Ownership is in `src/ui/store/agent/prompt_queue.rs` (`Owner`, `PromptQueue`); hot selectors use `waiting_kind`, not `prompt_head`, which copies the head.
 2. The prompt's arming and dwell are the prompt's own state, against the `Clock`.
 3. Who has the keys is `Screen::keys`, derived in `src/ui/store/screen.rs` (a prompt band, once shown, has the keys and replaces the Composer; there is no Ctrl-O handoff).
 4. Outcomes leave as `Command`s; test the component through its stores with a scripted Session.

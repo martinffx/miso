@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Amends [ADR-0004](0004-shell-permission-rules.md) (MCP calls have rules of their own, with the same purpose), [ADR-0007](0007-minimal-terminal-only-scope.md) (MCP is now built, as the fourth extension route), [ADR-0016](0016-auto-approval-by-a-decision-model.md) (the Decision Model also reviews MCP calls), [ADR-0017](0017-yolo-mode.md) (Yolo Mode permits MCP calls) and [ADR-0018](0018-os-native-shell-sandbox.md) (MCP servers and their calls are outside the Sandbox). Builds on [ADR-0003](0003-type-driven-simplification-and-file-size.md), [ADR-0008](0008-event-driven-layered-architecture.md), [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0015](0015-agent-daemon-and-client-protocol.md).
+Accepted. Amended 2026-12-19 for the MCP menu (see the amendment below). Amends [ADR-0004](0004-shell-permission-rules.md) (MCP calls have rules of their own, with the same purpose), [ADR-0007](0007-minimal-terminal-only-scope.md) (MCP is now built, as the fourth extension route), [ADR-0016](0016-auto-approval-by-a-decision-model.md) (the Decision Model also reviews MCP calls), [ADR-0017](0017-yolo-mode.md) (Yolo Mode permits MCP calls) and [ADR-0018](0018-os-native-shell-sandbox.md) (MCP servers and their calls are outside the Sandbox). Builds on [ADR-0003](0003-type-driven-simplification-and-file-size.md), [ADR-0008](0008-event-driven-layered-architecture.md), [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0015](0015-agent-daemon-and-client-protocol.md).
 
 ## Context
 
@@ -12,11 +12,11 @@ This ADR covers servers defined in the user's `miso.toml` and, from decision 11,
 
 ## Decision
 
-1. **Two transports, static credentials.** A server is a child process speaking MCP over stdio, or a Streamable HTTP endpoint with static `headers`. Miso uses `rmcp`, the official SDK, and no other code imports it (`src/mcp/`). Not supported: OAuth (a 401 fails the server with "needs credentials; set `headers`"), the legacy SSE transport, MCP resources, prompts, sampling and elicitation, `tools/list_changed`, and reconnecting a dead server.
+1. **Two transports, static credentials.** A server is a child process speaking MCP over stdio, or a Streamable HTTP endpoint with static `headers`. Miso uses `rmcp`, the official SDK, and no other code imports it (`src/mcp/`). Not supported: OAuth (a 401 fails the server with "needs credentials; set `headers`"), the legacy SSE transport, MCP resources, prompts, sampling and elicitation, `tools/list_changed`, and reconnecting a server by itself. (Amended: the user can reconnect one.)
 
 2. **Definitions are parsed once, at the config boundary.** `[mcp.servers.<name>]` becomes an `McpServer` (`src/config/mcp.rs`). The name is 1 to 32 characters of `[A-Za-z0-9_-]` without `__`. `${VAR}` and `${VAR:-default}` expand in `command`, `args`, `env`, `url` and `headers` from the Client Environment of each Session, never the Daemon's. A bad entry or a nested `${` inside a default fails that server only and is reported as an MCP Problem; the config still loads. A variable that is missing from the Client Environment makes that server Failed, with a reason that names the variable. Servers are kept in name order, because TOML tables have no order, so tool names never depend on which server answered first.
 
-3. **One set of connections per root Session.** `Root::spawn` connects every server in parallel, each within its own startup timeout (default 10 s, covering the handshake and the tool list), registers the tools, and only then starts the Agent loop. Commands sent meanwhile queue. The Tool Registry stays immutable for the life of the loop, so the Provider's prompt cache is not invalidated by a late server. The connections end when the loop ends: `/clear` starts the servers again, and Subagents share the root's connections through a weak handle.
+3. **One set of connections per root Session.** The loop's `McpServers` (`src/agent/agent_loop/mcp_servers.rs`) connects every server in parallel, each within its own startup timeout (default 10 s, covering the handshake and the tool list), registers the tools, and only then starts the Agent loop. Commands sent meanwhile queue. A Tool Registry is immutable, so a late server cannot change a turn already running. (Amended: `McpServers` replaces the registry between turns.) The connections end when the loop ends: `/clear` starts the servers again, and Subagents share the root's connections through a weak handle.
 
 4. **A stdio server runs in the Workspace Root, in its own process group, with a minimal environment.** It gets `HOME`, `LOGNAME`, `PATH`, `SHELL`, `USER`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `TZ` from the Client Environment, plus the definition's `env`. Its stderr goes to `miso.log`, tagged with the server name. An HTTP server is reached without following redirects, so a header cannot reach another host.
 
@@ -30,13 +30,13 @@ This ADR covers servers defined in the user's `miso.toml` and, from decision 11,
 
 9. **A tool call has a result contract.** The registry validates arguments, the adapter asks the gate, and only then calls the server. Cancelling or timing out (default 300 s) sends MCP's cancel notification. Text blocks are joined; structured data is used only when there is no text; images and other binary content become a short placeholder; `isError` becomes a tool failure (`mcp_tool_error`, with `mcp_timeout` and `mcp_unavailable` for the other two). Text is cut at 100 KiB before it is stored.
 
-10. **Servers in `miso.toml` apply from the next Daemon start.** The Daemon reads the config once, so a change to `[mcp.servers]` or `[permissions] mcp` needs `/restart`.
+10. **Server definitions in `miso.toml` apply from the next Daemon start.** The Daemon reads the config once, so a new or edited `[mcp.servers]` entry, or a change to `[permissions] mcp`, needs `/restart`. (Amended: `enabled` and the answers of decision 11 apply live.)
 
 11. **A repo's `.mcp.json` starts only after a Project Server Decision.** The Decision is the user's saved answer, approved or declined, for one Workspace Root and one exact version of the file. It is saved in `miso.toml` as `[projects."<root>"] mcp_json = { decision, sha256 }`, where the hash is of the bytes the user was shown. The Daemon reads the file once, hashes it and parses those same bytes. A file that differs from the saved hash is unanswered: nothing starts and Miso asks again. For a root marked untrusted, or HOME or a parent of it, nothing starts and Miso does not ask. Otherwise the Project Servers Prompt lists each command with its arguments or each URL, the names of the `env` or `headers` entries it sets and the `${VAR}` names it reads, never a value. Esc saves nothing, so the next Session asks again. A parsed entry becomes the same `McpServer` as one from `miso.toml`, with default timeouts and no `tools`. `sse`, and a `type` that does not fit the entry, are problems for that server. A name that `miso.toml` uses stays with `miso.toml`. A repo file grants no MCP Rule. The file is read through Miso's bounded regular-file reader, so a symlink is reported and ignored. Neither Yolo Mode nor Auto Approval answers the question.
 
 ## Considered Options
 
-- **Start the loop at once and add tools as servers connect:** rejected. The registry would become live state in the loop, and each late server would invalidate the Provider's prompt cache.
+- **Start the loop at once and add tools as servers connect:** rejected. Each late server would change the tool list of a running turn and invalidate the Provider's prompt cache. The amendment below changes the list only between turns.
 - **Two fixed tools, `mcp_search` and `mcp_call`:** rejected. The model needs extra steps and sees no schemas, and approval would have to look inside the call.
 - **A hand-written MCP client:** rejected. `rmcp` is the official SDK and fits Miso's dependencies (reqwest, tokio).
 - **Trust read-only hints for approval:** rejected. The hint is only the server's own claim.
@@ -56,11 +56,28 @@ This ADR covers servers defined in the user's `miso.toml` and, from decision 11,
 - **A schema can be expensive to check.** Nested `$ref`s are not limited, because `$defs` and `$ref` are normal output of Pydantic and Zod and a static count would refuse working tools. A server can list a small schema whose nested references take very long to check. The check runs on the Session's loop before approval, so Cancel cannot stop it; `/restart` does. Configure only servers you trust.
 - **Startup delays the first answer.** A slow server delays the first answer of every Session, `/clear` included, by up to its startup timeout. A first `npx` run that downloads a package can take longer than 10 s and be reported as failed; raise `startup_timeout_ms`.
 - **Order is by name.** A user cannot choose which of two clashing tool names gets the hash suffix.
-- **A dead server stays dead.** Its calls fail with `mcp_unavailable`, and the message tells the user to start a new Session.
+- **A dead server stays dead until the user reconnects it.** Its calls fail with `mcp_unavailable`, and the message tells the user to reconnect it in `/mcp`.
 - **Approving `.mcp.json` does not cover what it runs.** If it starts `node ./server.js`, the model can still edit `server.js`. The user is asked about the file, not about the files it names.
 - **The answer belongs to one folder.** Each clone or linked worktree asks again.
 - **An approved file can read any variable of the Client Environment** through `${VAR}`. The prompt names them.
 - **Rules match by server name.** A Project Server named `github` gets the user's `github/*` rule.
 - **The model can write an `.mcp.json`** and so cause the question. The user must read what the prompt lists before approving.
-- **To undo a decline, remove the `mcp_json` entry from `miso.toml`.** Then `/restart`, because the Daemon keeps the config it read at start. There is no command for it.
+- **To undo a decline, choose "Start servers" in the MCP tab.** (Amended: it needed removing the `mcp_json` entry and `/restart`.)
 - **Protocol.** The question and the saved answer add Protocol messages that an older peer cannot read. The release that ships them raises `MIN_SUPPORTED`, with the other additions.
+
+## Amendment (2026-12-19): the MCP menu
+
+Design: [MCP Menu](../specs/2026-12-19-mcp-menu/design.md). `/mcp`, or the MCP tab of `/config`, lists a Session's servers and changes them live. These decisions change:
+
+- **A dead server can be reconnected.** The user reconnects one server in the tab. Miso still never reconnects by itself, and `mcp_unavailable` tells the model that the user can.
+- **The loop owns the servers, and the registry changes only between turns.** `McpServers` replaces the start in `Root::spawn`. The loop still waits for the first connects. Later connects run in the background, and a new registry replaces the old one when no turn runs, so a turn's tool list never changes and no call of the root is cut off. A prompt sent while a server connects starts without its tools. A Subagent holds only a weak handle, so a server that is reconnected or disabled ends for it, a call in flight included. The servers still end with the loop.
+- **`enabled = false` turns a `miso.toml` server off.** The saved defaults hold the names that are off, and every root follows the published config. So a disabled server is off in every open Session of the Daemon, and a reconnect affects one. A `.mcp.json` entry cannot set it.
+- **An answer applies in the running Session.** A saved Project Server Decision, or a change in the folder's trust, starts or stops the repo's servers in every open root on that folder, between turns. The file is read again when either changes, and a file that no longer matches the approval stops the servers of its old version. Neither `/clear` nor `/restart` is needed.
+- **`/reload` keeps the servers.** It leaves the connections running and follows `enabled`, trust and the answers. A new or edited definition and `[permissions] mcp` still need `/restart`, and a deleted or broken entry leaves its server as it was.
+
+Consequences added:
+
+- **A command, its arguments and a URL are shown as written**, in the tab and in the state sent to Clients, so a secret written there is visible. Keep secrets in `env`, `headers` or a `${VAR}`. Values of `env` and `headers` are still never published or drawn, and decision 8 still holds for failure reasons.
+- **A change of tools can invalidate the Provider's prompt cache.** The next call may be slower and cost more.
+- **Disabled servers are kept by name.** A disabled `miso.toml` entry whose name a running `.mcp.json` server shares, deleted later, leaves the repo's server off until `/restart`.
+- **Protocol.** The new action, the server state and the saved answer in the summary are additive. An older Client ignores the state it cannot read, and an older Daemon refuses the action. The release that ships them raises `MIN_SUPPORTED` with the others.

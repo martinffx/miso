@@ -32,7 +32,7 @@ The Store of the drafts the user is writing: for each agent (main and each Subag
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -238,7 +238,7 @@ The UI projection-only content block rendered inside an ItemCard or AnswerBlock,
 _Avoid_: Agent Content Block when the UI-derived form matters.
 
 **Slash Command**:
-Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, `/auto`, `/yolo`, a bare `/`, `/reload`, `/restart`, which stops the Daemon so the Client starts one from its own build, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/provider`, `/clear`, `/config`, `/quit`, a Skill). `/reload` re-reads `miso.toml` (including `[providers]` and URL overrides), Modes, instruction files, skills and agent definitions for the Client and every live root, showing `Reloaded` or an error notice and keeping the old inputs when either read fails. A built-in creates no User Turn.
+Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, `/auto`, `/yolo`, `/mcp`, a bare `/`, `/reload`, `/restart`, which stops the Daemon so the Client starts one from its own build, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/provider`, `/clear`, `/config`, `/quit`, a Skill). `/reload` re-reads `miso.toml` (including `[providers]` and URL overrides), Modes, instruction files, skills and agent definitions for the Client and every live root, showing `Reloaded` or an error notice and keeping the old inputs when either read fails. A built-in creates no User Turn.
 _Avoid_: UI control, session history, prompt text.
 
 **Command Registry**:
@@ -274,7 +274,7 @@ The Modal opened by `/provider` that lists each Provider Profile, marks the curr
 _Avoid_: Config editor, credential manager.
 
 **Config Prompt**:
-The prompt in the prompt band opened by `/config`, on the shared Prompt Panel like a question or permission prompt. It has five Tabs. General, Model, Permissions and Tools are forms of `field: value` rows over `miso.toml`. MCP lists the root's MCP Servers and its `.mcp.json` as published; Enter on a row shows its details with what the user can do there: reconnect, disable or enable a server, or give the Project Server Decision. In a Subagent's view it offers nothing to do. It replaces the Composer and has the keys while shown; Esc goes back a step, then closes it, and the draft returns untouched.
+The prompt in the prompt band opened by `/config`, on the shared Prompt Panel like a question or permission prompt. It has five Tabs. General, Model, Permissions and Tools are forms of `field: value` rows over `miso.toml`. MCP lists the root's MCP Servers and its `.mcp.json` as published; Enter on a row shows its details with what the user can do there: reconnect, disable or enable a server, or give the Project Server Decision. In a Subagent's view it offers nothing to do. `/mcp` opens it on the MCP Tab. It replaces the Composer and has the keys while shown; Esc goes back a step, then closes it, and the draft returns untouched.
 _Avoid_: Config Panel, overlay, page, preferences, settings screen.
 
 **Trust Prompt**:
@@ -282,7 +282,7 @@ The prompt in the prompt band that asks whether the Workspace Root is trusted (D
 _Avoid_: Trust dialog, onboarding screen.
 
 **Project Servers Prompt**:
-The prompt in the prompt band that asks whether to start the MCP servers a repo's `.mcp.json` defines, listing each server's command or URL and the names it reads or sets. It comes after the Trust Prompt, opens for each root whose Daemon says the question applies, and is a Project Server Decision's question. Esc saves nothing, so the next Session asks again.
+The prompt in the prompt band that asks whether to start the MCP servers a repo's `.mcp.json` defines, listing each server's command or URL and the names it reads or sets. It comes after the Trust Prompt, opens for each root whose Daemon says the question applies, and is a Project Server Decision's question. Its answer starts or stops the servers in the running Session. Esc saves nothing, so the next Session asks again.
 _Avoid_: MCP dialog, server approval.
 
 **Tab**:
