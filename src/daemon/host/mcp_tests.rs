@@ -2,7 +2,9 @@
 //! after they connect, and what ends them. The servers are an `sh` script that speaks just enough
 //! MCP; the model is the scripted one of `test_support`.
 
-use super::mcp::start;
+use crate::agent::agent_loop::{LoopConfig, LoopWiring, McpServers, run_agent_loop};
+use crate::agent::live_session::attach::Start;
+use crate::agent::live_session::{LiveSession, StartupSessionMode};
 use crate::agent::protocol::{Command, Reply, ReplySender};
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{Item, McpState, McpStatus, Session};
@@ -11,10 +13,12 @@ use crate::daemon::sessions::Attached;
 use crate::daemon::test_support::{
     Fixture, McpSetup, Script, answered, eventually, instant, snapshot, until_session,
 };
-use crate::project::ClientEnv;
+use crate::project::{ClientEnv, Project, SessionOrigin};
 use crate::protocol::{OpenStart, Snapshot};
+use crate::session_store::SessionStore;
 use crate::tool::{ToolRegistry, ToolResult};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -275,6 +279,144 @@ async fn the_same_call_with_no_rule_waits_for_approval() {
     f.settle().await;
 }
 
+/// `/reload` of an unchanged config. The root's loop gets it before any command sent after this.
+async fn reload(f: &Fixture) {
+    f.registry
+        .apply_reload(f.reloaded(Config::on_openai()))
+        .await
+        .unwrap();
+}
+
+fn starts(f: &Fixture) -> usize {
+    std::fs::read_to_string(f.tmp.path().join("fake.log"))
+        .unwrap()
+        .lines()
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_model_is_offered_the_built_in_delegation_and_mcp_tools() {
+    let (f, _pids) = fixture(instant("hi"), FAKE_ALLOWED).await;
+    let root = open(&f).await;
+
+    submit(&root, "hi").await;
+    until_session(&root, |session| answered(session, "hi")).await;
+
+    let tools = offered(&f).await;
+    for name in ["read", "shell", "subagent", ECHO] {
+        assert_eq!(
+            tools.iter().filter(|tool| *tool == name).count(),
+            1,
+            "{name} in {tools:?}"
+        );
+    }
+    drop(root);
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_keeps_the_mcp_tools_and_the_running_server() {
+    let (f, _pids) = fixture(instant("hi"), FAKE_ALLOWED).await;
+    let root = open(&f).await;
+    submit(&root, "hi").await;
+    until_session(&root, |session| answered(session, "hi")).await;
+    let before = offered(&f).await;
+
+    reload(&f).await;
+    submit(&root, "again").await;
+    until_session(&root, |session| {
+        session.turns().len() == 4
+            && session.turns().iter().skip(3).all(|turn| {
+                turn.as_assistant()
+                    .is_some_and(|turn| turn.ended_at().is_some())
+            })
+    })
+    .await;
+
+    assert_eq!(offered(&f).await, before);
+    assert!(before.contains(&ECHO.to_owned()));
+    assert_eq!(before.iter().filter(|tool| *tool == "subagent").count(), 1);
+    assert_eq!(starts(&f), 1, "the server was not started again");
+    drop(root);
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_reload_a_call_a_config_rule_allows_reaches_the_same_server_without_a_prompt() {
+    let (f, _pids) = fixture(Script::McpCall(ECHO), FAKE_ALLOWED).await;
+    let root = open(&f).await;
+    settled(&root).await;
+
+    reload(&f).await;
+    submit(&root, "call it").await;
+    let session = until_session(&root, |session| {
+        answered(session, "done") || !session.awaiting_approvals().is_empty()
+    })
+    .await;
+
+    assert!(session.awaiting_approvals().is_empty(), "the rule was lost");
+    assert_eq!(
+        tool_results(&session),
+        [(ECHO.to_owned(), "echoed by fake".to_owned())]
+    );
+    assert_eq!(starts(&f), 1, "the server was not started again");
+    drop(root);
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_reload_a_call_with_no_rule_still_waits_for_approval() {
+    let no_rule = McpSetup {
+        rules: &[],
+        ..FAKE_ALLOWED
+    };
+    let (f, _pids) = fixture(Script::McpCall(ECHO), no_rule).await;
+    let root = open(&f).await;
+    settled(&root).await;
+
+    reload(&f).await;
+    submit(&root, "call it").await;
+    let session = until_session(&root, |session| {
+        answered(session, "done") || !session.awaiting_approvals().is_empty()
+    })
+    .await;
+
+    assert_eq!(
+        session.awaiting_approvals().len(),
+        1,
+        "{:?}",
+        tool_results(&session)
+    );
+    drop(root);
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_started_after_a_reload_uses_the_same_connection() {
+    let (f, _pids) = fixture(Script::McpFromChild(ECHO), FAKE_ALLOWED).await;
+    let root = open(&f).await;
+    settled(&root).await;
+
+    reload(&f).await;
+    submit(&root, "delegate").await;
+    let session = until_session(&root, |session| {
+        session.live().children().front().is_some_and(|(_, child)| {
+            tool_results(child)
+                .iter()
+                .any(|(_, result)| !result.is_empty())
+        })
+    })
+    .await;
+
+    assert_eq!(
+        tool_results(&session.live().children()[0].1),
+        [(ECHO.to_owned(), "echoed by fake".to_owned())]
+    );
+    assert_eq!(starts(&f), 1);
+    drop(root);
+    f.settle().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn one_failed_server_does_not_stop_the_others_and_no_value_is_published() {
     let setup = McpSetup {
@@ -509,15 +651,14 @@ env = {{ FAKE_NAME = "a_", FAKE_TOOLS = "b", FAKE_DELAY = "{other_delay}", PATH 
 "#
         ),
     );
-    let mut registry = ToolRegistry::default();
     let mut published = Vec::new();
 
-    let _connections = start(
-        &config,
+    let servers = McpServers::start(
+        Arc::default(),
+        ShellPermissions::prompt_always(),
+        config,
         dir.path(),
         &client_env(),
-        &ShellPermissions::prompt_always(),
-        &mut registry,
         |state| published.push(state),
     )
     .await;
@@ -535,7 +676,8 @@ env = {{ FAKE_NAME = "a_", FAKE_TOOLS = "b", FAKE_DELAY = "{other_delay}", PATH 
             .iter()
             .all(|server| server.status == McpStatus::Connected)
     );
-    registry
+    servers
+        .registry()
         .definitions()
         .map(|definition| definition.name.clone())
         .collect()
@@ -591,15 +733,13 @@ args = ["{dir}/server.sh"]
 env = { FAKE_NAME = "fake", FAKE_DELAY = "30", FAKE_STUBBORN = "1", FAKE_PIDS = "{dir}", PATH = "/usr/bin:/bin" }
 "#,
     );
-    let mut registry = ToolRegistry::default();
-    let permissions = ShellPermissions::prompt_always();
     let env = client_env();
-    let connecting = start(
-        &config,
+    let connecting = McpServers::start(
+        Arc::default(),
+        ShellPermissions::prompt_always(),
+        config,
         dir.path(),
         &env,
-        &permissions,
-        &mut registry,
         |_| {},
     );
 
@@ -626,22 +766,21 @@ args = ["{dir}/server.sh"]
 env = { FAKE_NAME = "fake", FAKE_STUBBORN = "1", FAKE_PIDS = "{dir}", PATH = "/usr/bin:/bin" }
 "#,
     );
-    let mut registry = ToolRegistry::default();
-    let connections = start(
-        &config,
+    let servers = McpServers::start(
+        Arc::default(),
+        ShellPermissions::prompt_always(),
+        config,
         dir.path(),
         &client_env(),
-        &ShellPermissions::prompt_always(),
-        &mut registry,
         |_| {},
     )
     .await;
     // What a Subagent holds: a copy of the root's registry.
-    let child = registry.for_child("code", None);
+    let child = servers.registry().for_child("code", None);
     let (server, helper) = pids.stubborn("fake").await;
     assert_eq!(child.definitions().count(), 1);
 
-    drop((connections, registry));
+    drop(servers);
 
     gone("the server", server).await;
     gone("its helper", helper).await;
@@ -650,4 +789,80 @@ env = { FAKE_NAME = "fake", FAKE_STUBBORN = "1", FAKE_PIDS = "{dir}", PATH = "/u
         1,
         "the copy still lists the tool"
     );
+}
+
+/// Aborts a loop once its server, which starts after `delay` seconds, has `reached` a status.
+async fn abort_a_loop_at(delay: &str, reached: McpStatus) {
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    std::fs::write(dir.path().join("server.sh"), SERVER).unwrap();
+    let pids = Pids(dir.path().to_path_buf());
+    let config = config_in(
+        dir.path(),
+        &format!(
+            r#"
+[mcp.servers.fake]
+command = "/bin/sh"
+args = ["{{dir}}/server.sh"]
+env = {{ FAKE_NAME = "fake", FAKE_DELAY = "{delay}", FAKE_STUBBORN = "1", FAKE_PIDS = "{{dir}}", PATH = "/usr/bin:/bin" }}
+"#
+        ),
+    );
+    let origin = SessionOrigin::from_launch(dir.path()).unwrap();
+    let store = SessionStore::new(
+        dir.path().join("state"),
+        Project::from_origin(&origin).unwrap(),
+        origin,
+    )
+    .keeping(&dir);
+    let live = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let feed = live.feed_handle();
+    let provider = crate::provider::openai::OpenAiProvider::for_api_key("sk-test".into()).unwrap();
+    let (_commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut wiring = LoopWiring::default();
+    wiring.mcp = config;
+    wiring.env = client_env();
+    let run = tokio::spawn(run_agent_loop(LoopConfig {
+        wiring,
+        ..LoopConfig::new(
+            command_rx,
+            provider,
+            live,
+            Arc::new(ToolRegistry::default()),
+        )
+    }));
+    let (server, helper) = pids.stubborn("fake").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let Start::Snapshot { session, .. } = feed.attach(None).await.unwrap().start else {
+                unreachable!("a feed attached with no seq starts from a snapshot");
+            };
+            if session
+                .live()
+                .mcp()
+                .is_some_and(|state| *status(state, "fake") == reached)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the server reaches the status");
+    assert!(alive(server) && alive(helper));
+
+    run.abort();
+
+    assert!(run.await.unwrap_err().is_cancelled());
+    gone("the server", server).await;
+    gone("its helper", helper).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_aborted_loop_ends_its_servers() {
+    abort_a_loop_at("0", McpStatus::Connected).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loop_aborted_while_its_servers_connect_ends_them() {
+    abort_a_loop_at("30", McpStatus::Connecting).await;
 }

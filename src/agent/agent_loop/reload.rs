@@ -1,5 +1,6 @@
 //! `/reload` in a live root loop: swaps the catalogs, limits, tools and rules for future turns
-//! and tool calls, and brings the Active Choice, Auto Approval and child Coordinator in line.
+//! and tool calls, keeps the MCP servers running, and brings the Active Choice, Auto Approval and
+//! child Coordinator in line.
 
 use super::active_choice::Change;
 use super::{
@@ -18,7 +19,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 /// Applies `reload` to a root loop. Work already in flight keeps its old tools and rules; the
-/// next Provider call and tool call read the new `LoopEnv`.
+/// next Provider call and tool call read the new `LoopEnv` and registry.
 pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
     role: &mut LoopRole,
     live: &mut LiveSession,
@@ -34,6 +35,7 @@ pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
         auto_approval,
         auto_approval_toggle,
         scope,
+        mcp,
         reload_epoch,
         ..
     } = state;
@@ -46,6 +48,7 @@ pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
             live.session().shell_rules().clone(),
             WorkspaceScope::new(workspace_root.clone()).with_read_roots(&reload.read_roots),
         );
+        let reader = reader.with_config_mcp(reload.config_mcp_rules.clone());
         let rules = LoopRules::Root { reader, writer };
         activate_session_rules(&rules, live.session());
         let reader = rules
@@ -74,7 +77,6 @@ pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
     let new_env = LoopEnv {
         catalog: Some(reload.context.agents.clone()),
         instruction_set: Arc::new(reload.context.instructions.clone()),
-        registry: Arc::new(registry),
         tool_limits: reload.tool_limits.clone(),
         skills: reload.context.skills.clone(),
         rules,
@@ -85,7 +87,7 @@ pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
                 catalog: reload.context.agents.clone(),
                 limits: reload.tool_limits.clone(),
                 max_concurrent: reload.max_children,
-                shell_rules: permissions,
+                shell_rules: permissions.clone(),
             })
             .await
     {
@@ -113,6 +115,7 @@ pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
         }
     }
     review_outcomes::apply_on_reload(live, auto_approval.as_ref(), auto_approval_toggle.as_ref());
+    mcp.reload(Arc::new(registry), permissions);
     state.env = new_env;
     state.reload_epoch = reload_epoch.saturating_add(1);
     Ok(Next::Continue)

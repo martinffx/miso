@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 mod edit;
-mod mcp;
+pub(crate) mod mcp;
 pub(crate) mod mcp_json;
 mod project_servers;
 mod provider_kind;

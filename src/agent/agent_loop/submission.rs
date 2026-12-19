@@ -12,6 +12,7 @@ use crate::agent::protocol::{AgentError, Builtin, Outcome, SubmissionId};
 use crate::agent::todo::TodoStatus;
 use crate::agent::types::event::{Rejection, SessionDraft};
 use crate::agent::types::{LiveChange, TurnId, UserItem, UserMessage, UserTurnStatus};
+use crate::tool::ToolRegistry;
 
 /// What the calling phase does after one raw submission was handled.
 pub(super) enum SubmissionStep {
@@ -27,11 +28,11 @@ pub(super) enum SubmissionStep {
 /// acknowledgement and the parent then sends `Command::Shutdown`.
 pub(super) async fn handle_submission<P>(
     env: &LoopEnv,
+    registry: &ToolRegistry,
     choice: &ActiveChoice<P>,
     live: &mut LiveSession,
     work: &mut Work,
-    submission_id: SubmissionId,
-    text: &str,
+    (submission_id, text): (SubmissionId, &str),
     activity: TurnActivity,
 ) -> Result<SubmissionStep, AgentError> {
     let previous = live.session().live();
@@ -50,7 +51,7 @@ pub(super) async fn handle_submission<P>(
         }
         Ok(ResolvedSubmission::UserInput(message)) => {
             work.note_submission(submission_id);
-            accept_user_message(env, live, work, message).await?;
+            accept_user_message(env, registry, live, work, message).await?;
         }
         Ok(ResolvedSubmission::Builtin(Builtin::NewSession)) => {
             return Ok(SubmissionStep::NewSession);
@@ -81,17 +82,18 @@ pub(super) async fn handle_submission<P>(
 pub(super) async fn prepare_activated_session(
     role: &mut LoopRole,
     env: &LoopEnv,
+    registry: &ToolRegistry,
     live: &mut LiveSession,
     work: &mut Work,
 ) -> Result<(), AgentError> {
     let catalog = env.catalog.as_deref();
     work.resync(live.session());
     if let LoopRole::Child(run) = role {
-        run.run_start(env, live, work)?;
+        run.run_start(env, registry, live, work)?;
     }
     let Some(turn_id) = live.session().pending_user_turn_id() else {
         return match live.session().materializing_user_turn_id() {
-            Some(turn_id) => work.prepare_user_turn(env, live, turn_id, true),
+            Some(turn_id) => work.prepare_user_turn(env, registry, live, turn_id, true),
             None => Ok(()),
         };
     };
@@ -101,7 +103,7 @@ pub(super) async fn prepare_activated_session(
             .iter()
             .any(|item| needs_preparation(item, catalog))
     });
-    work.prepare_user_turn(env, live, turn_id, prepare)
+    work.prepare_user_turn(env, registry, live, turn_id, prepare)
 }
 
 pub(super) fn append_pending_user_turn(
@@ -128,6 +130,7 @@ pub(super) fn append_pending_user_turn(
 
 async fn accept_user_message(
     env: &LoopEnv,
+    registry: &ToolRegistry,
     live: &mut LiveSession,
     work: &mut Work,
     message: UserMessage,
@@ -155,7 +158,7 @@ async fn accept_user_message(
                 .is_some_and(|item| needs_preparation(item, catalog))
         })
         .ok_or_else(|| AgentError::Other("accepted user turn is missing".to_string()))?;
-    work.prepare_user_turn(env, live, turn_id, prepare)
+    work.prepare_user_turn(env, registry, live, turn_id, prepare)
 }
 
 /// A new User Turn replaces a Checklist whose every Todo is Done with an empty one.

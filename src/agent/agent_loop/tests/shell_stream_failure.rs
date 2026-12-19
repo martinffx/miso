@@ -117,18 +117,17 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     let env = LoopEnv {
         catalog: None,
         instruction_set: Arc::new(instruction_set),
-        registry,
         tool_limits,
         skills: Arc::new(skills),
         rules: Arc::new(rules),
     };
     handle_submission(
         &env,
+        &registry,
         &choice,
         &mut runtime,
         &mut work,
-        uuid::Uuid::new_v4(),
-        "read @context.txt",
+        (uuid::Uuid::new_v4(), "read @context.txt"),
         TurnActivity::Idle,
     )
     .await

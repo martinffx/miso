@@ -148,6 +148,10 @@ impl Host {
             .clone()
     }
 
+    pub(crate) fn config_mcp_rules(&self) -> &McpRules {
+        &self.config_mcp_rules
+    }
+
     pub(crate) fn auth_path(&self) -> &Path {
         &self.auth_path
     }
@@ -361,7 +365,7 @@ pub(crate) struct Root {
     max_children: usize,
     config: ConfigFollow,
     models: ModelCatalog,
-    /// The MCP servers to start before the loop does.
+    /// The MCP servers the loop connects before it serves commands.
     mcp: McpConfig,
     /// How the root's loop closes itself; the daemon's registry sets it; a root spawned
     /// outside the registry (host tests) has none.
@@ -394,31 +398,19 @@ impl Root {
         )
     }
 
-    /// Starts the Agent loop and hands back its task. The task first connects the root's MCP
+    /// Starts the Agent loop and hands back its task. The loop first connects the root's MCP
     /// servers: commands sent meanwhile wait in the channel, and the servers end with the task.
     pub(crate) fn spawn(
-        mut self,
+        self,
         command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
     ) -> JoinHandle<Result<(), AgentError>> {
         let registry = self.tool_registry();
         tokio::spawn(async move {
-            let mut registry = registry?;
-            let live_session = &mut self.live_session;
-            let _connections = mcp::start(
-                &self.mcp,
-                self.context.origin.workspace_root(),
-                &self.context.env,
-                &self.shell_permissions,
-                &mut registry,
-                |state| {
-                    live_session.change(|draft| draft.emit(LiveChange::Mcp(Arc::new(state))));
-                },
-            )
-            .await;
             let mut wiring = LoopWiring::default();
             wiring.config = Some(self.config);
             wiring.models = self.models;
             wiring.env = self.context.env.clone();
+            wiring.mcp = self.mcp;
             {
                 wiring.close = self.close;
             }
@@ -434,7 +426,7 @@ impl Root {
                     command_rx,
                     self.provider,
                     self.live_session,
-                    Arc::new(registry),
+                    Arc::new(registry?),
                 )
             };
             agent_task_with_subagents(
@@ -451,7 +443,6 @@ impl Root {
     }
 }
 
-mod mcp;
 #[cfg(test)]
 mod mcp_repo_tests;
 #[cfg(test)]

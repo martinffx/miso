@@ -537,6 +537,7 @@ impl Work {
     pub(super) fn prepare_user_turn(
         &mut self,
         env: &LoopEnv,
+        registry: &ToolRegistry,
         live: &mut LiveSession,
         turn_id: TurnId,
         needs_preparation: bool,
@@ -568,12 +569,7 @@ impl Work {
             .materialization
             .as_mut()
             .expect("materialization coordinator was initialized")
-            .prepare_with_catalog(
-                turn,
-                &env.registry,
-                &env.tool_limits,
-                env.catalog.as_deref(),
-            );
+            .prepare_with_catalog(turn, registry, &env.tool_limits, env.catalog.as_deref());
         for invocation in update.invocations {
             self.scheduler.admit_user_materialization(invocation);
         }

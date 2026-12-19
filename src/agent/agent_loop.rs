@@ -8,6 +8,7 @@ mod command;
 mod config_saves;
 mod delegated_messages;
 mod fresh_session;
+mod mcp_servers;
 mod prompt_decisions;
 mod provider_call;
 mod reload;
@@ -33,7 +34,7 @@ use crate::agent::types::event::Rejection;
 #[cfg(test)]
 use crate::agent::types::event::SessionDraft;
 use crate::agent::types::{CallSettings, LiveChange, Session, SessionKind};
-use crate::config::ToolLimits;
+use crate::config::{McpConfig, ToolLimits};
 use crate::instructions::InstructionSet;
 use crate::model_catalog::ModelCatalog;
 use crate::project::ClientEnv;
@@ -50,6 +51,7 @@ pub(crate) use child_run::{accept_message, child_task_with_handoff, queue_messag
 use command::dispatch_command;
 use config_saves::SaveQueue;
 use fresh_session::begin_fresh_session;
+pub(crate) use mcp_servers::McpServers;
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
 pub(crate) use review_outcomes::{AutoApproval, ChildAutoApproval, initial_auto_approval};
@@ -87,9 +89,9 @@ pub struct LoopConfig<P> {
 }
 
 /// What distinguishes a root loop or a child loop from a bare one: its place in the delegation
-/// tree and its shell rules. Opaque outside the loop except `config`, `models`, `env` and (with
-/// the daemon) `close`, which the Host sets; `Default` is a loop with no children, no config and
-/// no close.
+/// tree and its shell rules. Opaque outside the loop except `config`, `models`, `env`, `mcp` and
+/// (with the daemon) `close`, which the Host sets; `Default` is a loop with no children, no config,
+/// no MCP servers and no close.
 pub struct LoopWiring<P> {
     admission: Option<crate::tool::SharedAdmission>,
     catalog: Option<Arc<AgentCatalog>>,
@@ -113,6 +115,8 @@ pub struct LoopWiring<P> {
     pub(crate) close: Option<RootClose>,
     /// The Session's Client Environment, which every Provider Call carries.
     pub(crate) env: ClientEnv,
+    /// The MCP servers a root connects before it serves commands; none for every other loop.
+    pub(crate) mcp: McpConfig,
 }
 
 impl<P> Default for LoopWiring<P> {
@@ -130,6 +134,7 @@ impl<P> Default for LoopWiring<P> {
             auto_approval_toggle: None,
             close: None,
             env: ClientEnv::default(),
+            mcp: McpConfig::default(),
         }
     }
 }
@@ -297,7 +302,6 @@ impl LoopRole {
 struct LoopEnv {
     catalog: Option<Arc<AgentCatalog>>,
     instruction_set: Arc<InstructionSet>,
-    registry: Arc<ToolRegistry>,
     tool_limits: ToolLimits,
     /// Skill Catalog that resolves Composer submissions (empty for child loops).
     skills: Arc<crate::skills::SkillCatalog>,
@@ -316,6 +320,8 @@ struct LoopState<P> {
     auto_approval_toggle: Option<watch::Sender<bool>>,
     reviews: Reviews,
     close: Option<RootClose>,
+    /// The root's MCP servers, and the Tool Registry every loop reads.
+    mcp: McpServers,
     /// Where this loop's Provider Calls run (always Conversation); each call renews the Session id.
     scope: CallScope,
     /// The catalogs, limits and rules the next turn or tool call reads.
@@ -357,6 +363,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
                 auto_approval_toggle,
                 close,
                 env: client_env,
+                mcp: mcp_config,
             },
     } = config;
     // Built once from the session's own kind: a delegated child never receives
@@ -382,6 +389,20 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         || Scheduler::with_limits(tool_limits.concurrent_tools, &tool_limits),
         |admission| Scheduler::with_shared_admission_and_limits(admission, &tool_limits),
     );
+    let workspace_root = live.store().origin().workspace_root().to_path_buf();
+    // Commands sent meanwhile wait in the channel.
+    let mcp = McpServers::start(
+        registry,
+        rules
+            .reader()
+            .cloned()
+            .unwrap_or_else(ShellPermissions::prompt_always),
+        mcp_config,
+        &workspace_root,
+        &client_env,
+        |state| live.change(|draft| draft.emit(LiveChange::Mcp(Arc::new(state)))),
+    )
+    .await;
     live.change_at_startup(|draft| {
         draft.replace_settings(choice.settings().clone());
         draft.emit(LiveChange::Mode(choice.mode().id().to_string()));
@@ -390,11 +411,9 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     if let Some(toggle) = &auto_approval_toggle {
         toggle.send_replace(live.session().auto_approval());
     }
-    let workspace_root = live.store().origin().workspace_root().to_path_buf();
     let env = LoopEnv {
         catalog: agent_catalog,
         instruction_set: Arc::new(instruction_set),
-        registry,
         tool_limits,
         skills,
         rules: Arc::new(rules.clone()),
@@ -408,6 +427,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         auto_approval_toggle,
         reviews: Reviews::new(workspace_root.clone(), client_env.clone()),
         close,
+        mcp,
         scope: CallScope {
             session_id: live.session().id(),
             workspace_root,
@@ -480,7 +500,14 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
     state: &mut LoopState<P>,
     command_rx: &mut mpsc::UnboundedReceiver<Command>,
 ) -> Result<(), AgentError> {
-    prepare_activated_session(role, &state.env, live, &mut state.work).await?;
+    prepare_activated_session(
+        role,
+        &state.env,
+        state.mcp.registry(),
+        live,
+        &mut state.work,
+    )
+    .await?;
 
     let mut last_review_session: Option<Session> = None;
     let mut rule_watch = RuleWatch::new(state.env.rules.reader());
@@ -516,6 +543,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                         (state.choice.settings(), state.choice.mode()),
                         &state.call,
                         &env,
+                        state.mcp.registry(),
                     )
                     .await?;
             }
@@ -710,7 +738,7 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
         state.choice.mode(),
         &env.instruction_set,
         live.session(),
-        &env.registry,
+        state.mcp.registry(),
         &env.tool_limits,
     );
     let tool_names = startup_prompt.tool_names();
@@ -728,7 +756,7 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
     state.call.start(
         startup,
         model,
-        env.registry.clone(),
+        Arc::clone(state.mcp.registry()),
         tool_names,
         env.tool_limits.clone(),
         continuation_start,

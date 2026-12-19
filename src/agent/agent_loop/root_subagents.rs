@@ -15,6 +15,7 @@ use crate::agent::types::{
 };
 use crate::config::ModelId;
 use crate::prompt::PromptMode;
+use crate::tool::ToolRegistry;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
@@ -175,6 +176,7 @@ impl RootSubagents {
         (settings, prompt_mode): (&CallSettings, &PromptMode),
         call: &ProviderCall,
         env: &LoopEnv,
+        registry: &ToolRegistry,
     ) -> impl std::future::Future<Output = Result<(), AgentError>> + Send + use<'a> {
         let generation = (
             session.id(),
@@ -188,7 +190,7 @@ impl RootSubagents {
             let prompt_mode = prompt_mode.clone();
             let context = LaunchContext {
                 settings: settings.clone(),
-                tools: Arc::new(env.registry.for_child(prompt_mode.id(), None)),
+                tools: Arc::new(registry.for_child(prompt_mode.id(), None)),
                 mode: prompt_mode,
                 instructions: (*env.instruction_set).clone(),
             };

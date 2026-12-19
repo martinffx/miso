@@ -1,5 +1,6 @@
 //! Inputs re-read from disk for a live root loop by `/reload`.
 
+use crate::agent::mcp_permissions::McpRules;
 use crate::agent::shell_permissions::ShellRules;
 use crate::agent::tools::sandbox::launch::ShellSandbox;
 use crate::agent::workspace_scope::ReadRoot;
@@ -18,6 +19,8 @@ pub(crate) struct RootReload {
     pub context: Arc<ProjectContext>,
     pub tool_limits: ToolLimits,
     pub shell_rules: ShellRules,
+    /// `[permissions] mcp` as the process started with it: a change to it needs `/restart`.
+    pub config_mcp_rules: McpRules,
     pub read_roots: Vec<ReadRoot>,
     pub sandbox: Arc<ShellSandbox>,
     pub max_children: usize,
