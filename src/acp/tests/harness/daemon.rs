@@ -263,7 +263,7 @@ impl Conn {
             lines: BufReader::new(stream.try_clone().unwrap()),
             stream,
             statuses: vec![ProviderStatus {
-                kind: state.catalogs.model.provider().into(),
+                kind: state.catalogs.model.provider(),
                 status: CredentialStatus::Available,
                 current: true,
             }],
