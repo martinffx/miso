@@ -326,6 +326,6 @@ Decisions spec-loop took in the human's place. Review each in the PR.
 
 ## Delegated Messages: the record stays delivered, and two Clients' messages are not ordered against each other
 
-- **Answer:** Left. A message the Subagent took stays delivered in main's transcript even when its Assignment is stopped before the model reads it, and it stays queued for the next one. One whose File Reference or Skill was still loading is loaded again by that Assignment. Messages from two Clients to one Subagent reach it in the order the coordinator receives them, which may differ from the order main's log records them.
+- **Answer:** Left. A message the Subagent took stays delivered in main's transcript even when its Assignment is stopped before the model reads it, and it stays queued for the next one. One whose File Reference or Skill was still loading is loaded again by that Assignment. When plain text opens that Assignment, the plain text goes first and the kept message follows in its own call, so main's result is the answer to the kept message. Messages from two Clients to one Subagent reach it in the order the coordinator receives them, which may differ from the order main's log records them.
 - **Why:** Delivered means taken, not read or answered. Two Clients sending to the same Subagent at the same moment is rare.
 - **Source:** Review fix pass (PR 3)

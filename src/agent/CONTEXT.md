@@ -51,7 +51,7 @@ The Session-wide state for taking in user messages: the open accumulation, meani
 _Avoid_: Composer state, input queue.
 
 **Pending Restoration**:
-A Session entry retaining a removed User Turn's identity and ordered text until the UI acknowledges insertion into the Composer. It is excluded from conversation and Provider projections. A rejected or cancelled User Turn becomes one, and so does every User Turn of a root that a Cancel stops before the model's first Event.
+A Session entry retaining a removed User Turn's identity and ordered text until the UI acknowledges insertion into the Composer. It is excluded from conversation and Provider projections. A rejected User Turn becomes one, and so does a root's cancelled one and every User Turn of a root that a Cancel stops before the model's first Event.
 _Avoid_: User Turn, persisted Composer draft.
 
 **Source Hash**:
