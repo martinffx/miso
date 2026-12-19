@@ -1,0 +1,101 @@
+use super::*;
+use crate::agent::protocol::PreparationFailureReason;
+
+/// `LiveChange` is not comparable, so compare what it writes.
+fn assert_round_trips(change: LiveChange) {
+    let wire = serde_json::to_value(&change).unwrap();
+    let back: LiveChange = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&back).unwrap(), wire);
+}
+
+#[test]
+fn live_changes_round_trip() {
+    assert_round_trips(LiveChange::Mode("plan".into()));
+    assert_round_trips(LiveChange::Config(test_config_state()));
+    assert_round_trips(LiveChange::Error(None));
+    assert_round_trips(LiveChange::Error(Some(AgentError::Other("oops".into()))));
+    for status in [
+        McpStatus::Connecting,
+        McpStatus::Connected,
+        McpStatus::Failed("could not be started".into()),
+    ] {
+        assert_round_trips(LiveChange::Mcp(Arc::new(McpState {
+            servers: vec![McpServerState {
+                name: ServerName::try_from("docs".to_owned()).unwrap(),
+                status,
+            }],
+            problems: vec![McpProblem {
+                label: "bad".into(),
+                reason: "why".into(),
+            }],
+        })));
+    }
+    assert_round_trips(LiveChange::PreparationFailed {
+        submission_id: Uuid::new_v4(),
+        failures: vec![PreparationFailure {
+            token: "@gone.md".into(),
+            reason: PreparationFailureReason::MissingFile,
+        }],
+    });
+    let child = Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            Uuid::new_v4(),
+            "spawn".into(),
+            "general".into(),
+            None,
+            crate::agent::types::DelegatedAssignment {
+                provenance: crate::agent::types::AssignmentProvenance::DelegatingAssistant,
+                text: "look".into(),
+            },
+            "label".into(),
+        ),
+    );
+    assert_round_trips(LiveChange::ChildStarted {
+        session_id: child.id(),
+        delegation: child.delegation().unwrap().clone(),
+    });
+    for outcome in [
+        RunOutcome::Completed {
+            response: "ok".into(),
+        },
+        RunOutcome::Failed {
+            error: "boom".into(),
+            incomplete_response: "half".into(),
+        },
+        RunOutcome::Cancelled {
+            incomplete_response: String::new(),
+        },
+    ] {
+        assert_round_trips(LiveChange::ChildEnded {
+            session_id: child.id(),
+            outcome,
+        });
+    }
+}
+
+#[test]
+fn a_turn_output_live_change_round_trips_and_sets_the_tally() {
+    let tally = TurnOutput::start(Uuid::new_v4());
+    assert_round_trips(LiveChange::TurnOutput(tally));
+
+    let session = Session::default().apply_live(&LiveChange::TurnOutput(tally));
+
+    assert_eq!(*session.live().turn_output(), tally);
+    assert!(!session.same(&Session::default()));
+}
+
+#[test]
+fn an_unknown_live_change_is_rejected() {
+    assert!(serde_json::from_str::<LiveChange>(r#"{"Teleport":"x"}"#).is_err());
+}
+
+#[test]
+fn a_config_change_keeps_its_value() {
+    let state = test_config_state();
+    let wire = serde_json::to_string(&LiveChange::Config(state.clone())).unwrap();
+    let LiveChange::Config(back) = serde_json::from_str(&wire).unwrap() else {
+        panic!("expected a config change");
+    };
+    assert_eq!(*back, *state);
+}

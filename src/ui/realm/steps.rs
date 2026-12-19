@@ -234,7 +234,10 @@ fn apply(
     }
     if project_servers_moved(previous, session) {
         ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
-        if session.live().project_servers().is_some() {
+        // An answered file is published too, but only an unanswered one asks.
+        if let Some(summary) = session.live().project_servers()
+            && summary.answer.is_none()
+        {
             ui.borrow_mut().dispatch(UiAction::OpenProjectServers);
         }
     }

@@ -18,6 +18,7 @@ const HOME: &str = "/home/me";
 fn summary(file: &[u8]) -> ProjectServersSummary {
     ProjectServersSummary {
         hash: FileHash::of(file),
+        answer: None,
         servers: vec![ProjectServerSummary {
             name: ServerName::try_from("docs".to_owned()).unwrap(),
             target: ServerTarget::Url("https://example.com/mcp".into()),
@@ -106,6 +107,24 @@ fn a_root_with_a_summary_opens_the_prompt_and_one_without_does_not() {
     let mut none = harness_without_summary();
     assert_eq!(prompt(&none), None);
     none.frame();
+}
+
+#[test]
+fn a_root_whose_file_is_answered_does_not_open_the_prompt() {
+    for answer in [ServerAnswer::Approved, ServerAnswer::Declined] {
+        let mut harness = harness(SandboxStatus::Off);
+        harness.root(Session::new());
+        harness.model.update_published(|root| {
+            let answered = ProjectServersSummary {
+                answer: Some(answer),
+                ..summary(b"{}")
+            };
+            root.live_mut().set_project_servers(Arc::new(answered))
+        });
+        harness.frame();
+
+        assert_eq!(prompt(&harness), None, "{answer:?}");
+    }
 }
 
 fn harness_without_summary() -> UiHarness {

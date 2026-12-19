@@ -5,7 +5,9 @@
 //! unchanged file adds servers. Every problem has a fixed reason that quotes nothing of the file.
 
 use super::mcp::{McpConfig, McpProblem, McpServer, McpTransport, Template, parse_server};
-use super::project_servers::{FileHash, ProjectServerDecisions, ProjectServerStanding};
+use super::project_servers::{
+    FileHash, ProjectServerDecisions, ProjectServerStanding, ServerAnswer,
+};
 use super::trust::TrustStanding;
 use crate::agent::mcp_permissions::ServerName;
 use serde::{Deserialize, Serialize};
@@ -20,7 +22,8 @@ const MAX_BYTES: usize = 1024 * 1024;
 pub struct ProjectServers {
     /// The servers of `miso.toml`, with those of an approved `.mcp.json`.
     pub mcp: McpConfig,
-    /// Set when the user has to answer and at least one entry of the file parses.
+    /// Set for every root that is not Blocked and whose file has an entry that parses, with the
+    /// answer saved for this version of the file.
     pub summary: Option<ProjectServersSummary>,
 }
 
@@ -28,6 +31,9 @@ pub struct ProjectServers {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectServersSummary {
     pub hash: FileHash,
+    /// The answer saved for exactly this version of the file; none means Miso has to ask.
+    #[serde(default)]
+    pub answer: Option<ServerAnswer>,
     pub servers: Vec<ProjectServerSummary>,
 }
 
@@ -86,15 +92,26 @@ pub fn load(
     let hash = FileHash::of(text.as_bytes());
     let saved = trust.key().and_then(|key| decisions.get(key));
     let standing = ProjectServerStanding::of(trust, saved, &hash);
-    if !matches!(
-        standing,
-        ProjectServerStanding::Ask | ProjectServerStanding::Approved
-    ) {
-        return out;
-    }
+    let answer = match standing {
+        ProjectServerStanding::Blocked => return out,
+        ProjectServerStanding::Ask => None,
+        ProjectServerStanding::Approved => Some(ServerAnswer::Approved),
+        ProjectServerStanding::Declined => Some(ServerAnswer::Declined),
+    };
     let (servers, problems) = parse_file(&text);
-    out.mcp.problems.extend(problems);
-    if standing == ProjectServerStanding::Approved {
+    // A declined file is reported by its summary alone, as before.
+    if answer != Some(ServerAnswer::Declined) {
+        out.mcp.problems.extend(problems);
+    }
+    if !servers.is_empty() {
+        // Every entry that parses, so an approval never covers a server the prompt did not list.
+        out.summary = Some(ProjectServersSummary {
+            hash,
+            answer,
+            servers: servers.iter().map(summarize).collect(),
+        });
+    }
+    if answer == Some(ServerAnswer::Approved) {
         for server in servers {
             let name = server.name.as_str();
             let taken = miso.servers.iter().any(|s| s.name.as_str() == name)
@@ -109,12 +126,6 @@ pub fn load(
         out.mcp
             .servers
             .sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
-    } else if !servers.is_empty() {
-        // Every entry that parses, so an approval never covers a server the prompt did not list.
-        out.summary = Some(ProjectServersSummary {
-            hash,
-            servers: servers.iter().map(summarize).collect(),
-        });
     }
     out
 }

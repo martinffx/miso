@@ -3,7 +3,7 @@
 use super::mcp::parsed;
 use super::*;
 use crate::config::mcp::{McpTimeouts, McpTransport};
-use crate::config::mcp_json::{ProjectServers, ServerTarget, load};
+use crate::config::mcp_json::{ProjectServers, ProjectServersSummary, ServerTarget, load};
 use crate::config::project_servers::{ProjectServerDecision, ProjectServerDecisions};
 use std::os::unix::fs::symlink;
 use std::path::Path;
@@ -256,7 +256,12 @@ fn only_an_approved_unchanged_file_adds_servers_and_only_ask_and_approved_report
     for none in [&declined, &changed, &ask] {
         assert_eq!(none.mcp.servers, vec![], "{none:?}");
     }
-    assert_eq!(declined, ProjectServers::default());
+    assert_eq!(
+        declined.mcp,
+        McpConfig::default(),
+        "a declined file reports nothing"
+    );
+    assert!(declined.summary.is_some());
     assert_eq!(ask.mcp.problems.len(), 1);
     assert!(ask.summary.is_some());
     assert_eq!(changed.mcp.problems.len(), 1, "a changed file asks again");
@@ -321,6 +326,60 @@ fn the_summary_shows_text_as_written_and_names_but_no_values() {
     for secret in ["s3cr3t", "node", "srv.js", "x.test"] {
         assert!(!debug.contains(secret), "{secret} in {debug}");
     }
+}
+
+#[test]
+fn the_summary_carries_the_answer_saved_for_this_version_of_the_file() {
+    let file = r#"{"mcpServers":{"a":{"command":"x"}}}"#;
+    let with = |answer, text: &str| {
+        loaded(
+            Some(file),
+            |root| answered(root, answer, text.as_bytes()),
+            &McpConfig::default(),
+        )
+    };
+    let answer_of = |loaded: ProjectServers| loaded.summary.expect("summarised").answer;
+
+    assert_eq!(answer_of(asked(file)), None);
+    assert_eq!(
+        answer_of(with(ServerAnswer::Approved, file)),
+        Some(ServerAnswer::Approved)
+    );
+    assert_eq!(
+        answer_of(with(ServerAnswer::Declined, file)),
+        Some(ServerAnswer::Declined)
+    );
+    assert_eq!(
+        answer_of(with(ServerAnswer::Approved, "{}")),
+        None,
+        "an answer for another version is no answer"
+    );
+}
+
+#[test]
+fn an_answered_summary_still_lists_every_entry_and_keeps_secrets_out() {
+    let file =
+        r#"{"mcpServers":{"a":{"command":"x","env":{"K":"s3cr3t"}},"b":{"url":"https://h.test"}}}"#;
+    for answer in [ServerAnswer::Approved, ServerAnswer::Declined] {
+        let loaded = loaded(
+            Some(file),
+            |root| answered(root, answer, file.as_bytes()),
+            &McpConfig::default(),
+        );
+        let summary = loaded.summary.clone().expect("summarised");
+        let listed: Vec<_> = summary.servers.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(listed, ["a", "b"]);
+        assert!(!format!("{loaded:?}").contains("s3cr3t"));
+        assert!(!serde_json::to_string(&summary).unwrap().contains("s3cr3t"));
+    }
+}
+
+#[test]
+fn a_summary_without_an_answer_field_still_deserializes_as_unanswered() {
+    let hash = String::from(FileHash::of(b"{}"));
+    let wire = format!(r#"{{"hash":"{hash}","servers":[]}}"#);
+    let summary: ProjectServersSummary = serde_json::from_str(&wire).unwrap();
+    assert_eq!(summary.answer, None);
 }
 
 #[test]

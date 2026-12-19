@@ -46,6 +46,7 @@ fn command(command: &str, args: &[&str]) -> ServerTarget {
 fn summary(servers: Vec<ProjectServerSummary>) -> ProjectServersSummary {
     ProjectServersSummary {
         hash: FileHash::of(b"{\"mcpServers\":{}}"),
+        answer: None,
         servers,
     }
 }
