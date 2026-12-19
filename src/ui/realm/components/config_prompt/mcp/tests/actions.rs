@@ -226,6 +226,21 @@ fn an_enter_held_on_the_files_row_opens_it_and_never_approves() {
 }
 
 #[test]
+fn an_enter_held_on_a_disabled_servers_row_opens_it_and_never_enables_it() {
+    let mut rig = mcp_rig();
+    publish(&mut rig, vec![off("docs")], Vec::new(), None);
+    rig.draw();
+    rig.tap(Key::Enter);
+    hold_enter(&mut rig);
+    assert!(rig.actions().is_empty());
+    assert_shows(&rig.draw(), &["1. Enable"]);
+
+    rig.wait(HELD_KEY_DWELL);
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), [Setting::McpServerEnabled(name("docs"), true)]);
+}
+
+#[test]
 fn an_enter_held_on_dont_start_never_approves_once_start_servers_takes_its_place() {
     let file = |answer| Some(version(b"one", Some(answer), &["one"]));
     let mut rig = details(Vec::new(), file(ServerAnswer::Approved));

@@ -359,7 +359,10 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         }
         // Rows that were on screen for less than the dwell have not been read, so a resize that cuts
         // off a required one starts the reading again. Once the dwell has passed they have been.
-        let dwelling = matches!(self.arming, Arming::ShownAt(_)) && !self.is_armed();
+        // The note editor takes a row of its own, so it is not a resize: opening it cuts nothing the
+        // user was shown.
+        let dwelling =
+            matches!(self.arming, Arming::ShownAt(_)) && !self.is_armed() && !self.editing;
         if dwelling {
             self.body_list.restart_if_cut(usize::from(body_height));
         }
