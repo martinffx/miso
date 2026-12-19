@@ -333,3 +333,65 @@ async fn a_later_assignments_result_wakes_main_and_adds_only_its_own_usage() {
     );
     rig.shut_down().await;
 }
+
+#[tokio::test]
+async fn a_root_with_no_client_stays_up_while_a_message_to_a_subagent_is_still_sending() {
+    use crate::agent::types::{
+        AssignmentProvenance, DelegatedAssignment, DelegationMetadata, MessageContent,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let mut runtime = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
+    let root = runtime.session().id();
+    let child = Session::delegated(
+        CallSettings::default(),
+        DelegationMetadata::new(
+            root,
+            "spawn-1".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect".into(),
+            },
+            "Inspection".into(),
+        ),
+    );
+    runtime.change(|draft| {
+        draft.apply_certain_decider(|s| {
+            s.record_delegated_message(
+                uuid::Uuid::new_v4(),
+                &child,
+                MessageContent::Text("hello".into()),
+            )
+        });
+    });
+    let (_seats, seats_rx) = tokio::sync::watch::channel(0usize);
+    let (commands, input) = root_channel(root);
+    let (calls, _streams) = mpsc::unbounded_channel();
+    let run = tokio::spawn(run_agent_loop(LoopConfig {
+        wiring: LoopWiring {
+            close: Some(crate::agent::agent_loop::RootClose::new(
+                seats_rx,
+                Box::new(|| true),
+            )),
+            ..LoopWiring::default()
+        },
+        ..LoopConfig::new(
+            input,
+            ChannelProvider(calls),
+            runtime,
+            Arc::new(ToolRegistry::default()),
+        )
+    }));
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    assert!(!run.is_finished(), "the message is not yet delivered");
+    commands.send_command(Command::Shutdown).unwrap();
+    tokio::time::timeout(WAIT, run)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
