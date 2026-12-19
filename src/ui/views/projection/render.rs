@@ -516,8 +516,7 @@ pub(in crate::ui::views) fn wrap_logical_line(logical_line: &str, width: usize) 
     for ch in logical_line.chars() {
         let ch_width = char_display_width(ch);
         if current_width > 0 && current_width + ch_width > width {
-            lines.push(current);
-            current = String::new();
+            lines.push(std::mem::take(&mut current));
             current_width = 0;
         }
 
