@@ -36,7 +36,7 @@ pub const OPENAI_API_KEY_PROVIDER: &str = "openai_api_key";
 pub const OPENROUTER_PROVIDER: &str = "openrouter";
 pub const CLAUDE_AGENT_PROVIDER: &str = "claude-agent";
 pub(crate) const LEGACY_OPENAI_PROVIDER: &str = "openai";
-const DEFAULT_MODEL: &str = "openrouter/deepseek/deepseek-v4.1-flash-1017";
+const DEFAULT_MODEL: &str = "openrouter/deepseek/deepseek-v4.1-flash-1214";
 pub const DEFAULT_FILE_REFERENCE_GIT_TIMEOUT_MS: u64 = 2_000;
 
 /// A provider-qualified model, e.g. `openrouter/moonshotai/kimi-k3`: the first
@@ -904,7 +904,7 @@ fn write_default_config(path: &Path) -> Result<(), ConfigError> {
 
 pub(crate) fn default_config_toml() -> &'static str {
     concat!(
-        "model = \"openrouter/deepseek/deepseek-v4.1-flash-1017\"\n",
+        "model = \"openrouter/deepseek/deepseek-v4.1-flash-1214\"\n",
         "mode = \"code\"\n",
         "theme = \"\"\n",
         "log_level = \"info\"\n",

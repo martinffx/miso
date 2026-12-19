@@ -56,7 +56,7 @@ fn default_config_has_all_sensible_defaults() {
     assert_eq!(config.log_level, "info");
     assert_eq!(
         config.model,
-        ModelId::from_legacy(profile("openrouter"), "deepseek/deepseek-v4.1-flash-1017")
+        ModelId::from_legacy(profile("openrouter"), "deepseek/deepseek-v4.1-flash-1214")
     );
     assert_eq!(config.mode, "code");
     assert_eq!(config.reasoning_effort, None);

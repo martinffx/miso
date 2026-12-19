@@ -173,7 +173,7 @@ fn provider_without_model_keeps_the_default_model_for_that_provider() {
     let config: Config = toml::from_str("provider = \"openrouter\"").unwrap();
     assert_eq!(
         config.model,
-        ModelId::from_legacy(profile("openrouter"), "deepseek/deepseek-v4.1-flash-1017")
+        ModelId::from_legacy(profile("openrouter"), "deepseek/deepseek-v4.1-flash-1214")
     );
 
     let config: Config = toml::from_str("provider = \"openai\"").unwrap();
@@ -332,7 +332,7 @@ fn a_model_without_a_slash_falls_back_to_the_default_provider() {
 fn env_provider_alone_keeps_the_default_model_string() {
     let config = load_with_env("", &[("MISO_PROVIDER", OPENROUTER_PROVIDER)]).unwrap();
     assert_eq!(config.model.provider(), profile("openrouter"));
-    assert_eq!(config.model.model(), "deepseek/deepseek-v4.1-flash-1017");
+    assert_eq!(config.model.model(), "deepseek/deepseek-v4.1-flash-1214");
 }
 
 #[test]

@@ -29,7 +29,7 @@ fn each_env_override_locks_its_key_with_its_value() {
             "MISO_PROVIDER",
             "openrouter",
             SettingKey::Model,
-            "openrouter/deepseek/deepseek-v4.1-flash-1017",
+            "openrouter/deepseek/deepseek-v4.1-flash-1214",
         ),
         ("MISO_LOG_LEVEL", "debug", SettingKey::LogLevel, "debug"),
         ("RUST_LOG", "miso=trace", SettingKey::LogLevel, "miso=trace"),

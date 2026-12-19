@@ -11,7 +11,7 @@ fn load_from_missing_file_returns_defaults() {
 
     assert_eq!(
         config.model,
-        ModelId::from_legacy(profile("openrouter"), "deepseek/deepseek-v4.1-flash-1017")
+        ModelId::from_legacy(profile("openrouter"), "deepseek/deepseek-v4.1-flash-1214")
     );
     assert_eq!(config.mode, "code");
     assert!(path.exists());
@@ -176,7 +176,7 @@ fn load_from_missing_file_creates_default_config() {
     assert!(path.exists());
     let contents = std::fs::read_to_string(&path).unwrap();
     assert!(!contents.contains("provider ="));
-    assert!(contents.contains("model = \"openrouter/deepseek/deepseek-v4.1-flash-1017\""));
+    assert!(contents.contains("model = \"openrouter/deepseek/deepseek-v4.1-flash-1214\""));
     assert!(contents.contains("mode = \"code\""));
     assert!(contents.contains("file_reference_git_timeout_ms = 2000"));
     assert!(contents.contains("[tools.limits]"));
@@ -184,7 +184,7 @@ fn load_from_missing_file_creates_default_config() {
     assert!(!contents.contains("[providers."));
     assert_eq!(
         config.model,
-        ModelId::from_legacy(profile("openrouter"), "deepseek/deepseek-v4.1-flash-1017")
+        ModelId::from_legacy(profile("openrouter"), "deepseek/deepseek-v4.1-flash-1214")
     );
     assert_eq!(config.mode, "code");
     assert!(!contents.contains("decision_model"));
