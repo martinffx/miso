@@ -232,6 +232,19 @@ fn a_turn_cut_off_by_a_daemon_restart_is_recovered_and_continued() {
 }
 
 #[test]
+fn a_daemon_with_no_credential_starts_and_its_session_says_how_to_sign_in() {
+    let home = Home::new();
+    let _daemon = home.spawn_daemon_without_credentials();
+    let mut client = home.client();
+
+    let id = client.open_new(&home);
+
+    let snapshot = client.attach(id).to_string();
+    assert!(snapshot.contains("miso auth openai"), "{snapshot}");
+    assert!(snapshot.contains("/provider"), "{snapshot}");
+}
+
+#[test]
 fn shutdown_is_answered_and_the_daemon_exits_and_frees_the_lock_for_the_next() {
     let home = Home::new();
     let mut daemon = home.spawn_daemon();

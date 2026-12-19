@@ -19,7 +19,7 @@ use crate::config::{Config, ConfigState, EnvLock, SettingKey};
 use crate::model_catalog::ModelCatalog;
 use crate::project::UserPaths;
 use crate::prompt::PromptModeRegistry;
-use crate::provider::factory::ActiveProvider;
+use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::openai::OpenAiProvider;
 
 /// A gate the test opens to let the model answer. A closed gate holds the mock server's answer,
@@ -353,9 +353,10 @@ impl Fixture {
         let host = Host::new(HostInputs {
             config: &Config::on_openai(),
             prompt_modes: PromptModeRegistry::built_in(),
+            // Seeded with the mocked OpenAI; any other provider resolves from `auth_path`.
+            providers: ProviderPool::seeded("openai", provider, auth_path.clone()),
             auth_path,
             config_state,
-            provider,
             models: ModelCatalog::empty(),
         });
         let registry = SessionRegistry::new(

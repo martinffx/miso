@@ -391,15 +391,12 @@ pub(super) fn refused(error: &ConnectError) -> Error {
     Error::new(code, describe(error))
 }
 
-/// What the editor is told of a connect that failed. A Daemon that cannot start is mostly one with
-/// no credential, and only its log says.
+/// What the editor is told of a connect that failed. Only the log says why a Daemon did not start;
+/// `NotStarted` names it already.
 fn describe(error: &ConnectError) -> String {
-    const AUTH: &str =
-        "if no provider is signed in, run `miso auth openai` or `miso auth openrouter`";
     match error {
-        ConnectError::NotStarted { .. } => format!("{error}; {AUTH}"),
         ConnectError::Launch(_) => format!(
-            "{error}; {AUTH}; the log is {}",
+            "{error}; the log is {}",
             crate::config::log_path().display()
         ),
         _ => error.to_string(),

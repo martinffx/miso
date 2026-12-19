@@ -115,31 +115,6 @@ fn load_startup_config(
     Ok(startup)
 }
 
-async fn resolve_startup_state(
-    config: &miso::config::Config,
-    auth_path: &std::path::Path,
-    auth_store: &miso::auth::AuthStore,
-    stored_model: Option<&miso::config::ModelId>,
-) -> std::io::Result<(
-    miso::provider::factory::ActiveProvider,
-    miso::agent::types::CallSettings,
-)> {
-    let resolved_auth = miso::auth::resolve_credentials_for_startup(config, auth_store, auth_path)
-        .await
-        .map_err(|e| match stored_model {
-            // Name the session's Model ID so the user can tell which provider's Credential failed.
-            Some(model) => startup_error(std::io::ErrorKind::InvalidInput, format!("{model}: {e}")),
-            None => startup_error(std::io::ErrorKind::InvalidInput, e),
-        })?;
-    let provider = miso::provider::factory::build_provider(config, &resolved_auth, auth_path)
-        .map_err(|e| startup_error(std::io::ErrorKind::InvalidInput, e))?;
-    let initial_settings = miso::agent::types::CallSettings {
-        model: config.model.clone(),
-        reasoning_effort: config.reasoning_effort,
-    };
-    Ok((provider, initial_settings))
-}
-
 fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
     let (log_level, _) =
         miso::config::effective_log_filter(&config.log_level, |key| std::env::var(key).ok());
@@ -320,16 +295,11 @@ fn run() -> std::io::Result<()> {
         tracing::error!(error = %e, "failed to resolve auth store path");
         startup_error(std::io::ErrorKind::InvalidData, e)
     })?;
-    let auth_store = miso::auth::load_auth_store(&auth_path).map_err(|e| {
-        tracing::error!(error = %e, "failed to load auth store");
-        startup_error(std::io::ErrorKind::InvalidData, e)
-    })?;
     run_daemon(
         lock,
         config,
         prompt_modes,
         auth_path,
-        auth_store,
         config_path,
         config_state,
     )
@@ -387,7 +357,6 @@ fn run_daemon(
     config: miso::config::Config,
     prompt_modes: miso::prompt::PromptModeRegistry,
     auth_path: std::path::PathBuf,
-    auth_store: miso::auth::AuthStore,
     config_path: std::path::PathBuf,
     config_state: miso::config::ConfigState,
 ) -> std::io::Result<()> {
@@ -397,9 +366,6 @@ fn run_daemon(
     })?;
     let stop = runtime
         .block_on(async {
-            let (provider, _) = resolve_startup_state(&config, &auth_path, &auth_store, None)
-                .await
-                .inspect_err(|e| tracing::error!(error = %e, "failed to resolve startup state"))?;
             let models = miso::model_catalog::ModelCatalog::empty();
             miso::model_catalog::fetch::spawn_refresh(models.clone());
             miso::daemon::run_foreground(
@@ -410,7 +376,6 @@ fn run_daemon(
                     auth_path,
                     config_path,
                     config_state,
-                    provider,
                     models,
                 },
             )
@@ -432,10 +397,8 @@ fn run_daemon(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use miso::agent::types::Effort;
     use miso::auth::{AuthRecord, AuthStore, SecretValue};
     use miso::config::Config;
-    use std::error::Error;
 
     #[test]
     fn auth_command_config_failures_fall_back_to_default_tracing_config() {
@@ -493,59 +456,6 @@ mod tests {
         assert_eq!(err.to_string(), "bad config");
     }
 
-    #[tokio::test]
-    async fn successful_startup_passes_resolved_active_model_into_call_settings() {
-        let config = Config {
-            model: miso::config::ModelId::from_legacy(
-                miso::config::ProviderKind::OpenRouter,
-                "moonshotai/kimi-k2.6",
-            ),
-            reasoning_effort: Some(Effort::High),
-            ..Config::default()
-        };
-        let mut auth_store = AuthStore::default();
-        auth_store.insert(
-            "openrouter",
-            AuthRecord::ApiKey {
-                key: SecretValue::from("sk-or-123"),
-            },
-        );
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-
-        let (_provider, settings) = resolve_startup_state(&config, &path, &auth_store, None)
-            .await
-            .unwrap();
-
-        assert_eq!(
-            settings.model,
-            "openrouter/moonshotai/kimi-k2.6".parse().unwrap()
-        );
-        assert_eq!(settings.reasoning_effort, Some(Effort::High));
-    }
-
-    #[tokio::test]
-    async fn startup_succeeds_on_claude_agent_without_claude() {
-        let config = Config {
-            model: "claude-agent/opus".parse().unwrap(),
-            ..Config::default()
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-
-        let (provider, settings) =
-            resolve_startup_state(&config, &path, &AuthStore::default(), None)
-                .await
-                .unwrap();
-
-        assert!(matches!(
-            provider,
-            miso::provider::factory::ActiveProvider::ClaudeAgent(_)
-        ));
-        assert_eq!(settings.model, "claude-agent/opus".parse().unwrap());
-    }
-
     /// The default config started on OpenAI, whose credentials these tests resolve.
     fn openai_config() -> Config {
         Config {
@@ -555,25 +465,6 @@ mod tests {
             ),
             ..Config::default()
         }
-    }
-
-    #[tokio::test]
-    async fn fail_fast_config_and_auth_errors_stop_before_tui_initialization() {
-        let config = openai_config();
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-
-        let err = resolve_startup_state(&config, &path, &AuthStore::default(), None)
-            .await
-            .unwrap_err();
-
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-        assert_eq!(
-            err.to_string(),
-            "OpenAI credentials not found; run 'miso auth openai' or set OPENAI_API_KEY"
-        );
-        assert!(err.source().is_none());
     }
 
     #[tokio::test]
@@ -615,28 +506,6 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(err.to_string(), "system clock error");
-    }
-
-    #[tokio::test]
-    async fn credential_failure_for_a_stored_provider_names_the_session_model_id() {
-        let stored: miso::config::ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
-        let config = Config {
-            model: stored.clone(),
-            ..Config::default()
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-
-        let err = resolve_startup_state(&config, &path, &AuthStore::default(), Some(&stored))
-            .await
-            .unwrap_err();
-
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-        assert!(
-            err.to_string()
-                .starts_with("openrouter/moonshotai/kimi-k3: "),
-            "{err}"
-        );
     }
 
     #[test]

@@ -109,11 +109,20 @@ impl Fixture {
             prompt_modes: PromptModeRegistry::built_in(),
             auth_path: self.tmp.path().join("auth.json"),
             config_state: saved_with(config, &self.config_path(), projects),
-            provider: provider.clone(),
+            providers: seeded(config, &provider),
             models: ModelCatalog::empty(),
         });
         (host, provider)
     }
+}
+
+/// A pool that already holds `provider` as the one `config` starts on.
+fn seeded(config: &Config, provider: &Arc<ActiveProvider>) -> ProviderPool {
+    ProviderPool::seeded(
+        &config.model.provider().to_string(),
+        provider.clone(),
+        "unused".into(),
+    )
 }
 
 use crate::config::{DirectoryTrust, Projects, SavedDefaults, ToolLimits, TrustKey};
@@ -456,7 +465,7 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
         prompt_modes: PromptModeRegistry::built_in(),
         auth_path: f.tmp.path().join("auth.json"),
         config_state: saved_as(&config, &f.config_path()),
-        provider: provider.clone(),
+        providers: seeded(&config, &provider),
         models: ModelCatalog::empty(),
     });
     let agent = host
@@ -601,7 +610,7 @@ fn saved_auto_approval_without_a_decision_model_starts_off_with_an_error() {
         prompt_modes: PromptModeRegistry::built_in(),
         auth_path: f.tmp.path().join("auth.json"),
         config_state: state,
-        provider: provider.clone(),
+        providers: seeded(&config, &provider),
         models: ModelCatalog::empty(),
     });
 
@@ -689,7 +698,7 @@ async fn a_root_starts_in_the_configured_mode() {
         ]),
         auth_path: f.tmp.path().join("auth.json"),
         config_state: saved_as(&config, &f.config_path()),
-        provider: provider.clone(),
+        providers: seeded(&config, &provider),
         models: ModelCatalog::empty(),
     });
     let agent = host
