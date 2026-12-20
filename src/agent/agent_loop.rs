@@ -545,8 +545,27 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 Some(ChildSignal::Wake) => state.work.wake(),
                 Some(ChildSignal::Idle) | None => {}
             }
-            // Before the launch refresh and the next call, so both read the new tools.
-            if TurnActivity::of(live.session(), &state.work, &state.call) == TurnActivity::Idle
+            // Above `may_start`, because it decides waiting calls: until the next call starts, nothing
+            // below moves the turn or the start latch.
+            review_outcomes::sync_top(
+                live,
+                &env,
+                &mut state.work,
+                &mut state.call,
+                state.auto_approval.as_ref(),
+                &mut state.reviews,
+                &mut last_review_session,
+            );
+            let may_start = state.call.stage() == CallStage::Idle
+                && state.work.may_start(live.session())
+                && !live.session().is_in_flight();
+            // A call that begins a turn; any other one continues the open turn.
+            let fresh_call = may_start && !live.session().has_active_assistant_turn();
+            // Before the launch refresh and the next call, so both read the new tools. A fresh call
+            // can be due while the scheduler still holds a denied call or another prompt's file
+            // reads. Neither uses a server, so its servers change first all the same.
+            if (fresh_call
+                || TurnActivity::of(live.session(), &state.work, &state.call) == TurnActivity::Idle)
                 && let Some(mcp) = state.mcp.settle()
             {
                 mcp_servers::publish(live, mcp);
@@ -573,23 +592,9 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             {
                 break;
             }
-            review_outcomes::sync_top(
-                live,
-                &env,
-                &mut state.work,
-                &mut state.call,
-                state.auto_approval.as_ref(),
-                &mut state.reviews,
-                &mut last_review_session,
-            );
-            let may_start = state.call.stage() == CallStage::Idle
-                && state.work.may_start(live.session())
-                && !live.session().is_in_flight();
             // A fresh call waits for the user's last change, so it is not offered the tools of a
             // server that was just turned off. The `saves` arm below wakes the loop.
-            let held = may_start
-                && !live.session().has_assistant_continuation_ready()
-                && state.saves.unsettled();
+            let held = fresh_call && state.saves.unsettled();
             if may_start && !held {
                 request_stream(role, &env, live, state);
             }
