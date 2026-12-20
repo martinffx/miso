@@ -265,7 +265,7 @@ mod tests {
         for hidden in unseen.chain(bidi).chain(marks).chain(blank) {
             let line = server_lines(&command(&format!("a{hidden}b"))).join("\n");
             assert!(!line.contains(hidden), "{hidden:?} in {line:?}");
-            assert_ne!(line, "srv: runs node ab", "{hidden:?} left no trace");
+            assert_ne!(line, r#"srv: runs node "ab""#, "{hidden:?} left no trace");
         }
     }
 
