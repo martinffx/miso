@@ -751,15 +751,29 @@ fn disabling_a_server_writes_enabled_false_and_keeps_the_rest() {
 }
 
 #[test]
-fn enabling_a_server_removes_the_key_and_keeps_the_rest() {
-    let doc = "[mcp.servers.docs]\nurl = \"https://x.test\"\n# why off\nenabled = false\ntools = [\"a\"]\n\n[mcp.servers.other]\ncommand = \"x\"\nenabled = false\n";
-    let out = edit::set(doc, &Setting::McpServerEnabled(server_name("docs"), true)).unwrap();
-    assert!(!out.contains("enabled = false\ntools"), "{out}");
-    assert!(out.contains("# why off\ntools"), "{out}");
-    assert!(out.contains("tools = [\"a\"]"), "{out}");
-    assert_eq!(disabled_after(&out), ["other"]);
-    let again = edit::set(&out, &Setting::McpServerEnabled(server_name("docs"), true)).unwrap();
-    assert_eq!(again, out);
+fn enabling_a_server_changes_only_the_value() {
+    let name = server_name("docs");
+    for doc in [
+        "[mcp.servers.docs]\nurl = \"https://x.test\"\n# why off\nenabled = false # for now\ntools = [\"a\"]\n\n[mcp.servers.other]\ncommand = \"x\"\n",
+        "[mcp.servers.docs]\ncommand = \"x\"\n# why off\nenabled = false\nenv.A = \"1\"\n",
+        "[mcp.servers.docs]\nurl = \"https://x.test\"\n# why off\nenabled = false\n",
+        "[mcp.servers]\n# the docs\ndocs.url = \"https://x.test\"\n# why off\ndocs.enabled = false # for now\n",
+        "[mcp.servers]\ndocs = { enabled = false, url = \"https://x.test\" } # inline\n",
+        "[mcp.servers]\ndocs = {\n  url = \"https://x.test\",\n  # why off\n  enabled = false, # for now\n}\n",
+    ] {
+        let on = edit::set(doc, &Setting::McpServerEnabled(name.clone(), true)).unwrap();
+        assert_eq!(on, doc.replace("enabled = false", "enabled = true"));
+        assert_eq!(disabled_after(&on), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn enabling_a_server_that_does_not_say_enabled_changes_nothing() {
+    let doc = "[mcp.servers.docs]\nurl = \"https://x.test\"\n";
+    for name in ["docs", "missing"] {
+        let out = edit::set(doc, &Setting::McpServerEnabled(server_name(name), true)).unwrap();
+        assert_eq!(out, doc);
+    }
 }
 
 #[test]
@@ -787,28 +801,6 @@ fn saving_a_disabled_server_publishes_it_in_the_saved_defaults() {
 }
 
 #[test]
-fn enabling_keeps_the_comment_above_enabled_when_it_is_the_last_key() {
-    let name = server_name("docs");
-    let before_table = "[mcp.servers.docs]\nurl = \"https://x.test\"\n# why off\nenabled = false\n\n[mcp.servers.other]\ncommand = \"x\"\n";
-    let out = edit::set(before_table, &Setting::McpServerEnabled(name.clone(), true)).unwrap();
-    assert!(!out.contains("enabled"), "{out}");
-    assert!(out.contains("# why off\n[mcp.servers.docs]\nurl"), "{out}");
-    let at_end = "[mcp.servers.docs]\nurl = \"https://x.test\"\n# why off\nenabled = false\n";
-    let out = edit::set(at_end, &Setting::McpServerEnabled(name, true)).unwrap();
-    assert!(!out.contains("enabled"), "{out}");
-    assert!(out.contains("# why off\n[mcp.servers.docs]\nurl"), "{out}");
-}
-
-#[test]
-fn enabling_keeps_the_comment_when_the_next_key_is_dotted() {
-    let doc = "[mcp.servers.docs]\ncommand = \"x\"\n# why off\nenabled = false\nenv.A = \"1\"\n";
-    let out = edit::set(doc, &Setting::McpServerEnabled(server_name("docs"), true)).unwrap();
-    assert!(!out.contains("enabled"), "{out}");
-    assert!(out.contains("# why off"), "{out}");
-    assert!(out.contains("env.A = \"1\""), "{out}");
-}
-
-#[test]
 fn an_inline_or_dotted_server_can_be_disabled_and_enabled() {
     let name = server_name("docs");
     for doc in [
@@ -820,7 +812,7 @@ fn an_inline_or_dotted_server_can_be_disabled_and_enabled() {
         let off = edit::set(doc, &Setting::McpServerEnabled(name.clone(), false)).unwrap();
         assert_eq!(disabled_after(&off), ["docs"], "{off}");
         let on = edit::set(&off, &Setting::McpServerEnabled(name.clone(), true)).unwrap();
-        assert!(!on.contains("enabled"), "{on}");
+        assert!(on.contains("enabled = true"), "{on}");
         assert!(on.contains("url = \"https://x.test\""), "{on}");
         on.parse::<toml::Table>().unwrap();
         assert_eq!(disabled_after(&on), Vec::<String>::new());

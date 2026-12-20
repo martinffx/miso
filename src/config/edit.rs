@@ -231,47 +231,14 @@ fn server_entry<'a>(root: &'a mut Table, name: &str) -> Option<&'a mut Item> {
         .filter(|entry| entry.is_table_like())
 }
 
-/// Removes `enabled` from a server's entry, which may be a table or an inline table. The comment
-/// lines above it move to the next key, or to the entry's own header when it was the last key or the
-/// next key is dotted, so they stay with their server. A comment on the same line as the key is dropped with it. A server
-/// that is not in the file has nothing to remove.
+/// Sets `enabled` to true in a server's entry. Only the value changes, so every comment stays. An
+/// entry without the key is enabled as it is.
 fn enable_server(root: &mut Table, name: &str) {
-    let Some(item) = server_entry(root, name) else {
-        return;
-    };
-    let Some(entry) = item.as_table_like_mut() else {
-        return;
-    };
-    let prefix = entry
-        .get_key_value("enabled")
-        .and_then(|(key, _)| key.leaf_decor().prefix())
-        .and_then(|prefix| prefix.as_str())
-        .unwrap_or_default()
-        .to_owned();
-    // A dotted key prints only its last part's decor, so a comment moved onto it would be lost.
-    let next = entry
-        .iter()
-        .skip_while(|(key, _)| *key != "enabled")
-        .nth(1)
-        .filter(|(_, value)| !value.as_table_like().is_some_and(|t| t.is_dotted()))
-        .map(|(key, _)| key.to_owned());
-    entry.remove("enabled");
-    if prefix.trim().is_empty() {
-        return;
-    }
-    if let Some(mut key) = next.and_then(|next| entry.key_mut(&next)) {
-        let rest = key
-            .leaf_decor()
-            .prefix()
-            .and_then(|p| p.as_str())
-            .unwrap_or_default();
-        let joined = format!("{prefix}{rest}");
-        key.leaf_decor_mut().set_prefix(joined);
-    } else if let Some(table) = item.as_table_mut() {
-        let decor = table.decor_mut();
-        let head = decor.prefix().and_then(|p| p.as_str()).unwrap_or_default();
-        let joined = format!("{head}{prefix}");
-        decor.set_prefix(joined);
+    let enabled = server_entry(root, name)
+        .and_then(Item::as_table_like_mut)
+        .and_then(|entry| entry.get_mut("enabled"));
+    if let Some(enabled) = enabled {
+        replace_value(enabled, true);
     }
 }
 

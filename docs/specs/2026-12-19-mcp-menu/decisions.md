@@ -123,5 +123,10 @@ Choices made while running the plan without asking. Each is for review in the PR
 
 - `miso-6pnn`: a `.mcp.json` server can set `PATH` and so choose the program its command runs.
 - `miso-f72v`: the tab shows a server that died as connected.
-- `miso-x9po`: Enable can lose the comment above `enabled` in a dotted or inline entry.
 - `miso-vhhb`: `/reload` is lost for a Session that is switching provider (older than this work).
+
+## Decided by the owner, 2026-12-20
+
+- **Enable** changes `enabled = false` to `true` and no longer removes the key, so every comment stays (`miso-x9po`). This replaces US-4's "the key is removed".
+- **`PATH` and other values in a `.mcp.json`** (`miso-6pnn`): left as it is. The prompt shows the names, warns that the values are hidden, and blocks none.
+- **A server that dies** (`miso-f72v`): restarted up to 3 times, in a separate PR.

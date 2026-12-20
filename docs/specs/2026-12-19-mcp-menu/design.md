@@ -53,7 +53,7 @@ As a Miso user, I want to reconnect a server, so that I can recover it without l
 
 As a Miso user, I want to turn a `miso.toml` server off and on, so that I can control which tools the model has.
 
-- Given Disable, then `enabled = false` is saved in the server's entry and the server stops. Given Enable, then the key is removed and the server starts. Both wait for a running turn to end.
+- Given Disable, then `enabled = false` is saved in the server's entry and the server stops. Given Enable, then `enabled = true` replaces it and the server starts. Both wait for a running turn to end.
 - Given a disabled server, then it does not start with a Session, and the tab still lists it.
 - Given an entry that is deleted or broken by hand, then the server stays as it was until `/restart`: a disabled one stays off and one that runs keeps running.
 - Given a save that fails, then the error is shown and the server does not change.

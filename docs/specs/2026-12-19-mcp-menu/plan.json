@@ -49,7 +49,7 @@
             "tests": [
               "parse: enabled true, false, absent and a non-boolean",
               "a .mcp.json entry with `enabled` is reported and not used",
-              "save: disable adds the key, enable removes it, comments and other keys survive",
+              "save: disable adds the key, enable sets it to true, comments and other keys survive",
               "SavedDefaults without the new field still deserializes"
             ],
             "acceptance": [
