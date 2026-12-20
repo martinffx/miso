@@ -1371,7 +1371,7 @@ never shown. The details end with what you can do:
 - **Reconnect** closes the server and starts it again with the config the Session holds, then lists
   its tools again. It changes this Session only. A server that fails again shows the new reason.
 - **Disable** and **Enable** are for a server of `miso.toml`. Disable writes `enabled = false` into
-  its entry and stops it, and Enable removes the key and starts it. The change is saved, so a
+  its entry and stops it, and Enable changes that to `true` and starts it. The change is saved, so a
   disabled server is off in every open Session of this Daemon and does not start with a new one. If
   the save fails the tab shows `Not saved: …` and the server does not change. A server of
   `.mcp.json` has neither: answer the file instead.

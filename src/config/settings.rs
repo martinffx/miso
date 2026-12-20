@@ -158,7 +158,7 @@ pub enum Setting {
     /// `[projects."<root>"] mcp_json`: the Project Server Decision for one Workspace Root. It
     /// shares `SettingKey::ProjectTrust`, as both write the root's `[projects]` entry.
     ProjectServers(TrustKey, ProjectServerDecision),
-    /// `[mcp.servers.<name>] enabled`: `false` is written, `true` removes the key.
+    /// `[mcp.servers.<name>] enabled`: `false` is written, `true` replaces a written `false`.
     McpServerEnabled(ServerName, bool),
 }
 
