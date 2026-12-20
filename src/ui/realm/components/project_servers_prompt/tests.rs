@@ -216,10 +216,10 @@ fn it_lists_each_server_with_what_it_runs_reads_and_sets_and_says_it_runs_unsand
         "Start this folder's MCP servers?",
         ROOT,
         "run as you, outside the sandbox",
-        r#"local: node server.js "two words" """#,
+        r#"local: runs node server.js "two words" """#,
         "reads: API_KEY",
         "sets env: TOKEN",
-        "docs: https://example.com/mcp",
+        "docs: connects to https://example.com/mcp",
         "reads: HOST",
         "sets headers: Authorization",
         "1. Start servers",
@@ -257,7 +257,7 @@ fn repo_text_is_cleaned_and_cannot_draw_a_line_of_its_own() {
     assert!(
         shows(
             &screen,
-            r#"evil: "run\u{1b}[31m\nsets env: FAKE" "a\u{7}b""#
+            r#"evil: runs "run\u{1b}[31m\nsets env: FAKE" "a\u{7}b""#
         ),
         "{screen:#?}"
     );
@@ -304,11 +304,11 @@ fn every_part_of_a_server_is_shown_and_none_can_be_read_as_another() {
             "   │ They run as you, outside the sandbox, with your full access. What follows",
             "   │ is from .mcp.json; the values of env and headers are not shown and can",
             "   │ change what runs.",
-            "   │ local: node srv.js",
+            "   │ local: runs node srv.js",
             r#"   │      "--exec=012345678901234567890123456789012345678901234567890123456789"#,
             r#"   │      01234567890123456789" "a\u{202e}b""#,
             "   │   sets env: PATH",
-            r#"   │ docs: "https://\u{440}\u{430}ypal.com/mcp""#,
+            r#"   │ docs: connects to "https://\u{440}\u{430}ypal.com/mcp""#,
             "   │   sets headers: Authorization",
             "   │ Start servers starts them now, or when the running turn ends.",
             "   │ A change to .mcp.json asks again. Esc saves nothing, so Miso asks again",

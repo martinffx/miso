@@ -86,7 +86,7 @@ fn reconnect_asks_for_the_server_shown_and_the_view_stays_to_show_it_pending() {
     assert_shows(
         &rig.draw(),
         &[
-            "docs: npx -y docs-mcp",
+            "docs: runs npx -y docs-mcp",
             "status: connected, 1 tool · change pending",
             "1. Reconnect",
         ],
@@ -165,7 +165,7 @@ fn an_unanswered_or_declined_file_offers_start_servers_with_the_warning() {
                 "   │ They run as you, outside the sandbox, with your full access. What follows",
                 "   │ is from .mcp.json; the values of env and headers are not shown and can",
                 "   │ change what runs.",
-                "   │ one: https://one.example/mcp",
+                "   │ one: connects to https://one.example/mcp",
                 "   │   sets headers: Authorization",
                 "   │ Start servers starts them now, or when the running turn ends.",
                 "  ❯ 1. Start servers",
@@ -343,7 +343,10 @@ fn a_file_that_changes_under_the_view_returns_to_the_list_and_more_enters_approv
 
     // Read again, the new version can be approved, by its own hash.
     rig.tap(Key::Enter);
-    assert_shows(&rig.draw(), &["evil: https://evil.example/mcp", WARNING]);
+    assert_shows(
+        &rig.draw(),
+        &["evil: connects to https://evil.example/mcp", WARNING],
+    );
     rig.tap(Key::Enter);
     assert_eq!(rig.sent(), [answered(b"new", ServerAnswer::Approved)]);
 }
@@ -431,7 +434,7 @@ fn a_server_whose_definition_changes_takes_no_key_meant_for_the_old_one() {
     rig.press(Key::Enter);
     let sent = rig.actions();
     assert!(sent.is_empty(), "{sent:?}");
-    assert_shows(&rig.draw(), &["docs: new"]);
+    assert_shows(&rig.draw(), &["docs: runs new"]);
 
     rig.tap(Key::Enter);
     assert_eq!(rig.actions().len(), 1);
@@ -539,7 +542,7 @@ fn a_subagents_view_shows_the_details_and_offers_no_action() {
     let screen = rig.draw();
     assert_shows(
         &screen,
-        &["docs: npx -y docs-mcp", "search", "←/→ tab · Esc back"],
+        &["docs: runs npx -y docs-mcp", "search", "←/→ tab · Esc back"],
     );
     assert!(!shows(&screen, "1. "), "{screen:#?}");
     rig.tap(Key::Enter);
@@ -550,7 +553,10 @@ fn a_subagents_view_shows_the_details_and_offers_no_action() {
     let screen = rig.draw();
     assert_shows(
         &screen,
-        &["answer: unanswered", "one: https://one.example/mcp"],
+        &[
+            "answer: unanswered",
+            "one: connects to https://one.example/mcp",
+        ],
     );
     assert!(!shows(&screen, "Start"), "{screen:#?}");
     rig.tap(Key::Enter);
@@ -604,7 +610,7 @@ fn the_last_of_many_servers_can_be_reached_and_opened_in_a_small_terminal() {
         assert_shows(&small(&mut rig, None), &["❯ 30. server-30"]);
         assert_shows(
             &small(&mut rig, Some(Key::Enter)),
-            &["server-30: npx -y server-30-mcp"],
+            &["server-30: runs npx -y", "server-30-mcp"],
         );
     }
 }
