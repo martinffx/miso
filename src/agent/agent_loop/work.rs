@@ -34,11 +34,11 @@ pub(super) enum TurnActivity {
 
 impl TurnActivity {
     /// Running while a provider stream, tool, approval, question or file-reference
-    /// read belongs to the current turn. A drained call stage left behind by a
-    /// finished stream is not activity: the open turn and the scheduler say so.
+    /// read belongs to the current turn. The scheduler holds a read until its result
+    /// is taken in, as it does a tool. A drained call stage left behind by a finished
+    /// stream is not activity: the open turn and the scheduler say so.
     pub(super) fn of(session: &Session, work: &Work, call: &ProviderCall) -> Self {
         if work.is_idle()
-            && !work.is_materializing()
             && !session.has_active_assistant_turn()
             && call.stage() != CallStage::Streaming
         {
@@ -237,11 +237,6 @@ impl Work {
     /// Whether the scheduler has nothing running or queued.
     pub(super) fn is_idle(&self) -> bool {
         self.scheduler.is_idle()
-    }
-
-    /// Whether file references of a User Turn are being read.
-    pub(super) fn is_materializing(&self) -> bool {
-        self.materialization.is_some()
     }
 
     /// Whether the start latch is open, whatever the Session holds.

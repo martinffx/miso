@@ -159,9 +159,9 @@ impl std::fmt::Debug for McpConnection {
 }
 
 impl McpConnection {
-    /// Waits until the earlier process of `slot` has ended, then starts `server` in
-    /// `workspace_root`, shakes hands and lists every page of its tools, all within the server's
-    /// startup timeout.
+    /// Waits at most `EARLIER_PROCESS_LIMIT` for the earlier process of `slot` to end. Then starts
+    /// `server` in `workspace_root`, shakes hands and lists every page of its tools, all of that
+    /// within the server's startup timeout.
     pub async fn connect(
         server: &ResolvedMcpServer,
         slot: &ProcessSlot,

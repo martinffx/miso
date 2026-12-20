@@ -302,7 +302,8 @@ fn timeout(table: &toml::Table, key: &str, default: Duration) -> Result<Duration
         .ok_or_else(|| format!("`{key}` must be a whole number of milliseconds above zero"))
 }
 
-fn clip(text: &str) -> String {
+/// `text` cut to `MAX_ECHO_CHARS`, with `…` when something was cut.
+pub(crate) fn clip(text: &str) -> String {
     let mut chars = text.chars();
     let mut clipped: String = chars.by_ref().take(MAX_ECHO_CHARS).collect();
     if chars.next().is_some() {

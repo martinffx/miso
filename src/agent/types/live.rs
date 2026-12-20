@@ -53,8 +53,10 @@ pub(crate) enum LiveChange {
 }
 
 /// What a root's MCP servers are doing: a status per server, in the order their tools register,
-/// and the faults that belong to no server. Live only. A text may name a server, a setting, or a
-/// tool the server lists (cleaned and bounded), and none quotes a configured value.
+/// and the faults that belong to no server. Live only. A failure reason or a problem may name a
+/// server, a setting, or a tool the server lists (cleaned and bounded), and quotes no configured
+/// value. A `summary` holds the command, arguments and URL as written, but no value of `env` or
+/// `headers`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct McpState {
     pub servers: Vec<McpServerState>,
@@ -72,7 +74,7 @@ pub struct McpServerState {
     /// entries, never a value.
     #[serde(default)]
     pub summary: Option<ProjectServerSummary>,
-    /// The tools the model is offered, by the server's own names.
+    /// The tools the model is offered, by the server's own names. A long name is cut.
     #[serde(default)]
     pub tools: Vec<String>,
     /// A change to the server waits for the turn to end.
