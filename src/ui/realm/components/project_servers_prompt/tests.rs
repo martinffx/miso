@@ -62,9 +62,18 @@ fn docs() -> ProjectServersSummary {
     )])
 }
 
-#[derive(Default)]
 struct Setup {
+    root: &'static str,
     turns: bool,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            root: ROOT,
+            turns: false,
+        }
+    }
 }
 
 /// A prompt that has been drawn and takes an answer without a dwell.
@@ -102,7 +111,7 @@ fn rig_with_dwell(summary: ProjectServersSummary, setup: Setup) -> Rig {
     let prompt = ProjectServersPrompt::new(
         Shared::new(store),
         ui.clone(),
-        PathBuf::from(ROOT),
+        PathBuf::from(setup.root),
         Some(PathBuf::from(HOME)),
         clock,
     );
@@ -255,6 +264,79 @@ fn repo_text_is_cleaned_and_cannot_draw_a_line_of_its_own() {
 }
 
 #[test]
+fn the_folder_is_on_one_line_with_what_is_hidden_in_its_name_as_escapes() {
+    let setup = Setup {
+        root: "/work/a\nb\u{1b}[31mc",
+        ..Setup::default()
+    };
+    let screen = rig(docs(), setup).draw();
+    assert!(
+        shows(&screen, r#"│ "/work/a\nb\u{1b}[31mc""#),
+        "{screen:#?}"
+    );
+}
+
+#[test]
+fn every_part_of_a_server_is_shown_and_none_can_be_read_as_another() {
+    let long = format!("--exec={}", "0123456789".repeat(8));
+    let shown = summary(vec![
+        server(
+            "local",
+            command("node", &["srv.js", &long, "a\u{202e}b"]),
+            &[],
+            &["PATH"],
+        ),
+        server(
+            "docs",
+            ServerTarget::Url("https://\u{440}\u{430}ypal.com/mcp".into()),
+            &[],
+            &["Authorization"],
+        ),
+    ]);
+    let mut rig = rig(shown, Setup::default());
+    let screen = rig.draw();
+    let body: Vec<_> = screen.iter().filter(|row| row.contains('│')).collect();
+    assert_eq!(
+        body,
+        [
+            "   │ Start this folder's MCP servers?",
+            "   │ /work/proj",
+            "   │ They run as you, outside the sandbox, with your full access. What follows",
+            "   │ is from .mcp.json; the values of env and headers are not shown and can",
+            "   │ change what runs.",
+            "   │ local: node srv.js",
+            r#"   │      "--exec=012345678901234567890123456789012345678901234567890123456789"#,
+            r#"   │      01234567890123456789" "a\u{202e}b""#,
+            "   │   sets env: PATH",
+            r#"   │ docs: "https://\u{440}\u{430}ypal.com/mcp""#,
+            "   │   sets headers: Authorization",
+            "   │ Start servers starts them now, or when the running turn ends.",
+            "   │ A change to .mcp.json asks again. Esc saves nothing, so Miso asks again",
+            "   │ in the next Session.",
+        ]
+    );
+}
+
+#[test]
+fn it_says_that_esc_asks_again_only_while_that_is_true() {
+    let says = |screen: &[String]| {
+        ["ask again next Session", "Esc saves nothing"].map(|text| shows(screen, text))
+    };
+    let mut rig = rig(docs(), Setup::default());
+    assert_eq!(says(&rig.draw()), [true, true]);
+
+    rig.tap(Key::Enter);
+    let saving = rig.draw();
+    assert_eq!(says(&saving), [false, false], "{saving:#?}");
+    assert!(shows(&saving, "A change to .mcp.json asks again."));
+    assert!(shows(&saving, "Esc close"), "{saving:#?}");
+
+    let error = rig.save_error("Disk full");
+    rig.publish(error);
+    assert_eq!(says(&rig.draw()), [true, true]);
+}
+
+#[test]
 fn approving_saves_the_hash_shown_and_stays_until_the_answer_is_published() {
     let shown = docs();
     let mut rig = rig(shown.clone(), Setup::default());
@@ -298,7 +380,13 @@ fn escape_closes_without_saving() {
 
 #[test]
 fn a_session_with_turns_says_the_same_and_promises_no_later_session() {
-    let mut rig = rig(docs(), Setup { turns: true });
+    let mut rig = rig(
+        docs(),
+        Setup {
+            turns: true,
+            ..Setup::default()
+        },
+    );
     let before = rig.draw();
     assert!(shows(&before, "when the running turn ends"), "{before:#?}");
 
@@ -377,7 +465,13 @@ fn many_servers_scroll_and_enter_waits_until_all_of_them_were_on_screen() {
 
 #[test]
 fn drawing_twice_gives_the_same_frame_and_a_reopened_prompt_starts_afresh() {
-    let mut rig = rig(docs(), Setup { turns: true });
+    let mut rig = rig(
+        docs(),
+        Setup {
+            turns: true,
+            ..Setup::default()
+        },
+    );
     assert_eq!(rig.draw(), rig.draw());
     rig.tap(Key::Enter);
     assert!(shows(&rig.draw(), "Saving"));

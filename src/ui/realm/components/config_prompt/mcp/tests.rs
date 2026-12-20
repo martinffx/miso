@@ -240,7 +240,7 @@ fn enter_shows_a_servers_details_and_esc_goes_back_to_the_list() {
             "   │ status: connected, 2 tools",
             "   │ tools:",
             "   │   search",
-            "   │   fetch page",
+            r#"   │   "fetch page""#,
             "  ❯ 1. Reconnect",
             "    2. Disable",
             "  ←/→ tab · Enter choose · Esc back",
@@ -428,7 +428,10 @@ fn text_from_a_repo_or_a_server_is_drawn_on_one_line_without_control_characters(
     }
     assert_shows(
         &list,
-        &["failed: line one line twored", r"MCP a\nb: c\u{1b}[0md\ne"],
+        &[
+            "failed: line one line twored",
+            r#"MCP "a\nb": c\u{1b}[0md\ne"#,
+        ],
     );
     assert_shows(
         &detail,
@@ -437,7 +440,7 @@ fn text_from_a_repo_or_a_server_is_drawn_on_one_line_without_control_characters(
             r#"bad: "run\u{1b}[2Jme" "two\nlines""#,
             r#"reads: "V\u{8}AR""#,
             r#"sets env: "K\rEY""#,
-            "  tool name",
+            r#"  "tool\nname\u{1b}]0;title\u{7}""#,
         ],
     );
 }

@@ -281,6 +281,21 @@ fn an_arrow_inside_the_dwell_restarts_it_like_a_digit() {
 }
 
 #[test]
+fn a_letter_inside_the_dwell_restarts_it_so_the_enter_that_ends_a_message_answers_nothing() {
+    let (clock, now) = test_clock();
+    let mut panel = PromptPanel::new(ActiveTheme::default(), clock);
+    panel.set_tabs("chip", open(&["a"]));
+    screen(&mut panel, 80, 24);
+
+    advance(&now, DWELL - Duration::from_millis(1));
+    tap(&mut panel, Key::Char('x'));
+    advance(&now, Duration::from_millis(1));
+    assert_eq!(tap(&mut panel, Key::Enter), None);
+    advance(&now, DWELL);
+    assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
+}
+
+#[test]
 fn a_page_of_scrolling_is_the_height_of_the_body_window() {
     let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![one_long_line("a", 3000)]);

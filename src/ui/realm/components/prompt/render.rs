@@ -131,11 +131,17 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             };
             sanitize_terminal_text(&line.text)
                 .split('\n')
-                .map(|logical| (style, logical.to_owned()))
+                .map(|logical| (style, line.hanging, logical.to_owned()))
                 .collect::<Vec<_>>()
         });
-        for (index, (style, logical)) in logical_lines.enumerate() {
-            let wrapped = wrap_to_width(&logical, text_width);
+        for (index, (style, hanging, logical)) in logical_lines.enumerate() {
+            let mut wrapped = wrap_to_width(&logical, text_width);
+            if hanging && wrapped.len() > 1 && text_width > DETAIL_INDENT.len() {
+                wrapped = wrap_to_width(&logical, text_width - DETAIL_INDENT.len());
+                for row in wrapped.iter_mut().skip(1) {
+                    row.insert_str(0, DETAIL_INDENT);
+                }
+            }
             if index < tab.required_lines {
                 required += wrapped.len();
             }

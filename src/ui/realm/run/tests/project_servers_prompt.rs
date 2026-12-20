@@ -389,7 +389,31 @@ fn after_dont_trust_the_fresh_session_has_no_summary_and_nothing_is_asked() {
 }
 
 #[test]
-fn dont_trust_in_a_session_with_turns_closes_the_question_it_could_not_restart() {
+fn dont_trust_in_a_session_with_turns_closes_the_question_once_it_is_published() {
+    let mut harness = not_trusted_with_turns();
+    // The Agent blocks the folder once the answer is saved.
+    harness
+        .model
+        .update_published(|root| root.live_mut().set_project_servers(None));
+    harness.frame();
+    assert_eq!(
+        prompt(&harness),
+        Some(PromptKind::Trust),
+        "the answer is shown"
+    );
+    harness.key(tuirealm::event::Key::Esc);
+    assert_eq!(prompt(&harness), None, "nothing is left to ask");
+}
+
+#[test]
+fn dont_trust_that_was_not_saved_leaves_the_question() {
+    let mut harness = not_trusted_with_turns();
+    harness.key(tuirealm::event::Key::Esc);
+    assert_eq!(prompt(&harness), Some(PromptKind::ProjectServers));
+}
+
+/// A Session with turns that asks both questions, after "Don't trust" was sent for the first.
+fn not_trusted_with_turns() -> UiHarness {
     let mut harness = harness(SandboxStatus::On(SandboxBackend::Seatbelt));
     let mut session = Session::new();
     session
@@ -420,8 +444,7 @@ fn dont_trust_in_a_session_with_turns_closes_the_question_it_could_not_restart()
         Some(PromptKind::Trust),
         "the answer is shown"
     );
-    harness.key(tuirealm::event::Key::Esc);
-    assert_eq!(prompt(&harness), None, "nothing is left to ask");
+    harness
 }
 
 #[test]

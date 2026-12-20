@@ -92,3 +92,35 @@ Choices made while running the plan without asking. Each is for review in the PR
 - **Answer:** Server changes apply before any new turn starts, also while the scheduler still holds a denied call or another prompt's file read. The earlier fix only made a new turn wait for the save; this is another cause of the same symptom.
 - **Why:** Reproduced: the next turn was offered the disabled server, and a call to it ran.
 - **Source:** Finish review round 2
+
+## Follow-up pass: what was fixed
+
+- **How an approval draws text.** One rule for command words, names, paths and problem labels: a word of plain ASCII up to 64 characters without a quote mark is shown bare, anything else in quotes. In a URL, and in a word that holds `://`, every character outside ASCII is an escape, because a host can look like another one. A server line that takes several rows is indented from the second row on. An accented path is therefore in quotes.
+- **Hidden values.** The prompt says that the values of `env` and `headers` are not shown and can change what runs.
+- **Trust prompt.** It says "Any approved MCP servers in a .mcp.json here start or stop now, or when the running turn ends". After a save it says only "Saved.". In HOME without a sandbox it no longer says that shell calls run read-only. "Don't trust" no longer closes the `.mcp.json` question before the save is published.
+- **Typing.** A letter typed while a prompt still waits starts the wait again, so the Enter that ends a message does not answer it. This holds for every prompt that waits.
+- **After an `@file` prompt** the Session was never idle again, so a change in the tab waited for the next prompt. The check that caused it is gone.
+- **Two queued `/reload`s** no longer leave a false error about an unknown Mode.
+- **Tool names** that a server sends are published cut to 64 characters. The calls use the full name.
+- **`mcp_unavailable`** also says that a running Subagent does not get the server back.
+- Tests for the reconnect of a server that died and for a Cancel with a pending reconnect, and corrections of false sentences in the docs and comments.
+
+## Follow-up pass: what was left, and why
+
+- `V` on a long command within the wait makes the user scroll to its end: it errs on the safe side.
+- No feedback in the tab while a Session's first servers connect, and the list keeps its cursor by row: no wrong action follows.
+- `/reload` reads `miso.toml` on an async thread: a small local file, rarely.
+- Trust in a Session with no turns starts the servers twice, with a short overlap, as any `/clear` does.
+- An old save error can show again after a lost connection: comparing by value would hide a second, equal failure.
+- The disabled names are passed beside `RootServers`, the registry is a parameter of six functions, `offered` and `reconnect` sit beside `Link`, the private struct `Server`, the public `config::mcp` module, `McpServerChange` with one variant, the second footer, and one test that calls private helpers: refactors or taste, with no wrong behaviour shown.
+- `keeping_off` and the resize check stay: earlier reviews asked for them.
+- The process-order tests stay: reconnect, disable and decline reach the process slot by different paths.
+- A long run of spaces inside a word can be drawn shorter at a row break, and a host without `://` in an argument is not escaped: all other text is shown, in quotes.
+- A fixed 200 ms wait in one test: it asserts that something does not happen, and cannot fail falsely.
+
+## Follow-up pass: filed for the owner to decide
+
+- `miso-6pnn`: a `.mcp.json` server can set `PATH` and so choose the program its command runs.
+- `miso-f72v`: the tab shows a server that died as connected.
+- `miso-x9po`: Enable can lose the comment above `enabled` in a dotted or inline entry.
+- `miso-vhhb`: `/reload` is lost for a Session that is switching provider (older than this work).
