@@ -25,7 +25,7 @@ use crate::ui::realm::components::project_servers_prompt::{
 use crate::ui::store::agent::{mcp_state, project_servers};
 use crate::ui::store::screen;
 use crate::ui::views::mcp_servers::{
-    answer_text, counted, problem_text, server_lines, source_name, status_text,
+    answer_text, counted, problem_text, quoted, server_lines, source_name, status_text,
 };
 use crate::ui::views::text::one_line;
 use std::path::Path;
@@ -251,13 +251,17 @@ fn build(deps: &Deps, root: &Path) -> Rows {
         )));
     }
     for problem in state.iter().flat_map(|state| &state.problems) {
-        body.push(BodyLine::strong(problem_text(problem)));
+        body.push(hanging(problem_text(problem)));
     }
     Rows { body, rows }
 }
 
 fn pending_text(pending: bool) -> &'static str {
     if pending { " · change pending" } else { "" }
+}
+
+fn hanging(line: String) -> BodyLine {
+    BodyLine::strong(line).hanging()
 }
 
 fn server_row(server: &McpServerState) -> Row {
@@ -286,7 +290,7 @@ fn server_row(server: &McpServerState) -> Row {
             server
                 .tools
                 .iter()
-                .map(|tool| format!("  {}", one_line(tool))),
+                .map(|tool| format!("  {}", quoted(tool))),
         );
     }
     // Only a miso.toml server can be turned off or on: the repo's file is answered as a whole.
@@ -304,7 +308,7 @@ fn server_row(server: &McpServerState) -> Row {
         entry: Entry::Server(name.clone()),
         label: format!("{shown_name} · {source} · {}{pending}", status_text(server)),
         definition,
-        detail: detail.into_iter().map(BodyLine::strong).collect(),
+        detail: detail.into_iter().map(hanging).collect(),
         required_lines: 0,
         picks,
     }
@@ -339,7 +343,7 @@ fn file_row(file: &ProjectServersSummary, root: &Path, deps: &Deps) -> Row {
     let mut required_lines = 0;
     if approved || deps.read_only {
         let lines = file.servers.iter().flat_map(server_lines);
-        detail.extend(lines.map(BodyLine::strong));
+        detail.extend(lines.map(hanging));
     } else {
         detail.extend(question(root, file));
         required_lines = detail.len();

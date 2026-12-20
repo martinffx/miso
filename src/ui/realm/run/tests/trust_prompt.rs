@@ -274,10 +274,7 @@ fn an_answer_in_a_session_with_turns_saves_it_and_says_it_applies_next_session()
         "no new Session: {sent:?}"
     );
     let frame = harness.frame();
-    assert!(
-        frame.contains("Saved. For shell commands it applies from the next Session"),
-        "{frame}"
-    );
+    assert!(frame.contains("Saved."), "{frame}");
     assert_eq!(harness.model.screen().prompt, Some(PromptKind::Trust));
 }
 

@@ -22,8 +22,7 @@ use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::project_servers;
 use crate::ui::store::ui::{UiAction, active_theme, project_servers_opens};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::mcp_servers::server_lines;
-use crate::ui::views::text::escaped_line;
+use crate::ui::views::mcp_servers::{quoted, server_lines};
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -32,6 +31,8 @@ use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::state::State;
 
 const FOOTER: &str = "↑/↓ choose · Enter save · Esc ask again next Session";
+/// Once the answer is sent, Esc only closes: the answer is saved all the same.
+const FOOTER_SAVING: &str = "↑/↓ choose · Enter save · Esc close";
 pub(super) const START: &str = "Start servers";
 pub(super) const DONT_START: &str = "Don't start";
 pub(super) const WHEN_STARTED: &str =
@@ -58,14 +59,16 @@ struct Shown {
 pub(super) fn question(root: &Path, summary: &ProjectServersSummary) -> Vec<BodyLine> {
     let mut lines = vec![
         BodyLine::strong("Start this folder's MCP servers?"),
-        BodyLine::strong(escaped_line(&root.display().to_string())),
+        BodyLine::strong(quoted(&root.display().to_string())).hanging(),
         BodyLine::strong(
             "They run as you, outside the sandbox, with your full access. \
-             What follows is the text of .mcp.json.",
+             What follows is from .mcp.json; \
+             the values of env and headers are not shown and can change what runs.",
         ),
     ];
     for server in &summary.servers {
-        lines.extend(server_lines(server).into_iter().map(BodyLine::strong));
+        let shown = server_lines(server).into_iter();
+        lines.extend(shown.map(|line| BodyLine::strong(line).hanging()));
     }
     lines
 }
@@ -179,9 +182,15 @@ impl ProjectServersPrompt {
         let mut body = question(&self.root, summary);
         let required_lines = body.len();
         body.push(BodyLine::muted(WHEN_STARTED));
-        body.push(BodyLine::muted(
-            "A change to .mcp.json asks again. Esc saves nothing, so Miso asks again in the next Session.",
-        ));
+        let (footer, asks_again) = if view.banner.as_deref() == Some(SAVING) {
+            (FOOTER_SAVING, "A change to .mcp.json asks again.")
+        } else {
+            (
+                FOOTER,
+                "A change to .mcp.json asks again. Esc saves nothing, so Miso asks again in the next Session.",
+            )
+        };
+        body.push(BodyLine::muted(asks_again));
         let options = [START, DONT_START]
             .map(|label| PromptOption {
                 label: label.into(),
@@ -197,7 +206,7 @@ impl ProjectServersPrompt {
             options,
             state: TabState::Open,
         };
-        self.panel.set_footer(FOOTER);
+        self.panel.set_footer(footer);
         self.panel.set_tabs("Servers", vec![tab]);
     }
 

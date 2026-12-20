@@ -101,6 +101,8 @@ pub(crate) enum Tone {
 pub(crate) struct BodyLine {
     pub tone: Tone,
     pub text: String,
+    /// Every row after the first is indented, so that none can be read as a line of its own.
+    pub hanging: bool,
 }
 
 impl BodyLine {
@@ -108,6 +110,7 @@ impl BodyLine {
         Self {
             tone: Tone::Strong,
             text: text.into(),
+            hanging: false,
         }
     }
 
@@ -115,6 +118,15 @@ impl BodyLine {
         Self {
             tone: Tone::Muted,
             text: text.into(),
+            hanging: false,
+        }
+    }
+
+    /// This line, with its rows after the first indented.
+    pub(crate) fn hanging(self) -> Self {
+        Self {
+            hanging: true,
+            ..self
         }
     }
 }
@@ -527,7 +539,8 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     }
 
     /// A key that moves the choice or needs an armed tab arrived too soon. Starting the wait over means a burst of
-    /// keys, a held Enter included, has to pause before anything commits.
+    /// keys, a held Enter included, has to pause before anything commits. A key that means nothing
+    /// here does the same, as it may be the end of a message being typed.
     fn restart_dwell_if_early(&mut self) {
         if !self.is_armed() && matches!(self.arming, Arming::ShownAt(_)) {
             self.arming = Arming::ShownAt((self.clock)());
@@ -666,7 +679,10 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                     None
                 }
             }
-            _ => None,
+            _ => {
+                self.restart_dwell_if_early();
+                None
+            }
         }
     }
 }

@@ -164,7 +164,7 @@ fn an_undecided_folder_asks_with_its_path_and_two_options() {
         "2. Don't trust",
         "whether sandboxed shell commands may write here",
         "applies from the next Session",
-        "The approved MCP servers of its .mcp.json start or stop now",
+        "Any approved MCP servers in a .mcp.json here start or stop now",
     ] {
         assert!(shows(&screen, text), "{text}: {screen:#?}");
     }
@@ -223,13 +223,10 @@ fn a_session_with_turns_keeps_going_and_says_the_change_applies_next_session() {
     );
     assert!(rig.ui.borrow().select(trust_open), "stays open");
     let screen = rig.draw();
-    assert!(
-        shows(
-            &screen,
-            "Saved. For shell commands it applies from the next Session"
-        ),
-        "{screen:#?}"
-    );
+    for text in ["Saved.", "applies from the next Session"] {
+        assert!(shows(&screen, text), "{text}: {screen:#?}");
+    }
+    assert!(!shows(&screen, "Saved. "), "{screen:#?}");
 }
 
 #[test]
@@ -277,6 +274,19 @@ fn home_and_its_parents_get_an_explanation_and_no_options() {
         rig.tap(Key::Esc);
         assert!(!rig.ui.borrow().select(trust_open), "{root}");
     }
+}
+
+#[test]
+fn home_without_a_sandbox_is_not_said_to_run_read_only() {
+    let mut rig = rig(Setup {
+        root: HOME,
+        sandbox: SandboxStatus::Off,
+        ..Setup::default()
+    });
+    let screen = rig.draw();
+    assert!(shows(&screen, "never trusted"), "{screen:#?}");
+    assert!(!shows(&screen, "read-only"), "{screen:#?}");
+    assert!(shows(&screen, "No sandbox is active"), "{screen:#?}");
 }
 
 #[test]
@@ -350,10 +360,7 @@ fn a_failed_save_replaces_the_saved_line_in_a_session_with_turns() {
     rig.publish_save_error(SettingKey::ProjectTrust, "old failure");
     rig.tap(Key::Enter);
     let screen = rig.draw();
-    assert!(
-        shows(&screen, "Saved. For shell commands it applies"),
-        "{screen:#?}"
-    );
+    assert!(shows(&screen, "Saved."), "{screen:#?}");
     assert!(!shows(&screen, "old failure"), "{screen:#?}");
 
     rig.publish_save_error(SettingKey::Theme, "other key");
@@ -365,10 +372,7 @@ fn a_failed_save_replaces_the_saved_line_in_a_session_with_turns() {
         shows(&screen, "Not saved: Permission denied"),
         "{screen:#?}"
     );
-    assert!(
-        !shows(&screen, "Saved. For shell commands it applies"),
-        "{screen:#?}"
-    );
+    assert!(!shows(&screen, "Saved."), "{screen:#?}");
 }
 
 #[test]
@@ -453,4 +457,33 @@ fn enter_waits_until_the_line_about_the_mcp_servers_was_on_screen() {
     }
     rig.tap(Key::Enter);
     assert_eq!(rig.sent().len(), 1);
+}
+
+#[test]
+fn a_newline_in_the_folders_name_is_an_escape_and_lets_no_required_line_go_unseen() {
+    let mut rig = rig(Setup {
+        root: "/work/a\nb",
+        ..Setup::default()
+    });
+    let screen = rig.draw();
+    assert!(shows(&screen, r#"│ "/work/a\nb""#), "{screen:#?}");
+
+    rig.height = 8;
+    // Opened again, so nothing of it has been read.
+    rig.ui.borrow_mut().dispatch(UiAction::CloseTrust);
+    rig.ui.borrow_mut().dispatch(UiAction::OpenTrust);
+    for _ in 0..6 {
+        let screen = rig.draw();
+        let last_line = shows(&screen, "running turn ends.");
+        rig.tap(Key::Enter);
+        assert_eq!(rig.sent().len(), usize::from(last_line), "{screen:#?}");
+        if last_line {
+            return;
+        }
+        rig.prompt.on_key(&KeyEvent {
+            code: Key::Down,
+            modifiers: KeyModifiers::CONTROL,
+        });
+    }
+    panic!("the last required line was never drawn");
 }

@@ -672,7 +672,7 @@ sandbox its write roots; `untrusted`, or no entry, makes it read-only (see
 parent of it is ignored, and entries with a relative path or an unknown value are
 skipped. `mcp_json` records whether a root's `.mcp.json` may start servers (see
 [Servers from `.mcp.json`](#servers-from-mcpjson)). A hand edit of `mcp_json` applies to open
-Sessions on `/reload`, and to a new Session after a Daemon restart (`/exit`, then start Miso again).
+and new Sessions after `/reload`, or after a Daemon restart (`/exit`, then start Miso again).
 
 **Removed keys.** `api_key`, `endpoint`, and `modes` are rejected with a message
 saying what replaced them. Miso rewrites your config file only when you save a
@@ -1224,7 +1224,7 @@ Each entry is read like a `[mcp.servers.<name>]` table of `miso.toml`, with the 
 
 - `type` is `stdio`, `http` or absent. When it is absent, `command` means stdio and `url` means
   HTTP. `sse` is not supported, and a `type` that does not fit the entry fails that server.
-- `tools`, `startup_timeout_ms` and `tool_timeout_ms` are keys of `miso.toml` only. An entry that
+- `enabled`, `tools`, `startup_timeout_ms` and `tool_timeout_ms` are keys of `miso.toml` only. An entry that
   sets one fails. A repo server always uses the default timeouts and offers every tool.
 - If `miso.toml` defines a server of the same name, the `miso.toml` one is used and the repo's is
   reported and skipped.
@@ -1236,10 +1236,14 @@ Each entry is read like a `[mcp.servers.<name>]` table of `miso.toml`, with the 
 **The prompt.** When a root has an `.mcp.json` that you have not answered, Miso shows the Project
 Servers Prompt after the trust prompt, if that applies. It lists each server's command and
 arguments, or its URL, the names of the `env` or `headers` entries it sets and the `${VAR}` names it
-reads. It never shows a variable's value. A word that holds a space, a control character or one you
-could not see is shown in quotes, with such characters as escapes (`\u{1b}`). Read it before you approve: the servers run as you, outside
-the sandbox, and an approved file can read any variable of your environment. No server starts while
-the question is open. A file with no entry that parses does not ask.
+reads. It never shows the values of `env` and `headers`, and they can change what runs (`PATH`, for
+example), so open the file to see them. Read the prompt before you approve: the servers run as you,
+outside the sandbox, and an approved file can read any variable of your environment. No server starts
+while the question is open. A file with no entry that parses does not ask.
+
+A short word of plain ASCII is shown as it is. Any other word, such as a long one or one with a space
+or a quote mark, is shown in quotes, with characters you could not see as escapes (`\u{1b}`). In a URL
+every character outside ASCII is an escape, because a host can look like another one.
 
 Choose `Start servers` or `Don't start`. Either answer is saved in `miso.toml` with the SHA-256 of
 the file you were shown:
@@ -1337,7 +1341,9 @@ to stop.
 A server that has a bad definition, does not start, or does not answer in time never stops the Session.
 Miso starts without its tools and shows one row above the Composer, such as
 `MCP github: did not finish starting in time`. While servers connect the row reads
-`Connecting to MCP servers…`, and a prompt you send waits and runs afterwards. At most five rows show,
+`Connecting to MCP servers…`. When a Session starts, a prompt you send meanwhile waits and runs
+afterwards. When a server starts later or is reconnected, a prompt does not wait for it and runs
+without its tools. At most five rows show,
 the last saying how many more there were. A rejected tool, such as one whose schema Providers would
 refuse, is a row too. Reasons may name a server, variable, key or `tools` entry you wrote, but
 never quote a configured value, so a header or a variable's value does not reach the screen or the
@@ -1389,7 +1395,9 @@ The Daemon reads `miso.toml` when it starts, so a new or edited server definitio
 `[permissions] mcp` apply after `/restart`. `enabled`, the trust of a folder and your `.mcp.json`
 answers apply to open Sessions as soon as they are saved, or on `/reload` when you edited the file by
 hand, each between turns. A prompt you send right after a change waits until the change is saved, so a
-server you turned off is not offered to it.
+server you turned off is not offered to it. A message you send to a Subagent does not wait: it can
+still be offered that server's tools, and its calls to them fail with `mcp_unavailable` once the server
+has stopped.
 
 `/reload` keeps the servers running with their tools and rules. It follows `enabled`, trust and the
 answers, as above. A server you deleted from `miso.toml`, or whose entry you broke, stays as it was

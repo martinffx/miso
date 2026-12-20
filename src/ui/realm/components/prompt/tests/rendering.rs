@@ -180,6 +180,76 @@ fn a_long_prose_body_wraps_at_words() {
     );
 }
 
+fn hanging(text: &str, required_lines: usize) -> PromptPanel<&'static str> {
+    let mut tab = tab("a", TabState::Open);
+    tab.body = vec![BodyLine::strong(text).hanging()];
+    tab.required_lines = required_lines;
+    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    panel.set_tabs("chip", vec![tab]);
+    panel
+}
+
+#[test]
+fn a_hanging_line_indents_every_row_but_the_first() {
+    let mut panel = hanging("alpha bravo charlie delta echo foxtrot golf hotel", 0);
+    let body: Vec<_> = screen(&mut panel, 27, 24)
+        .into_iter()
+        .filter(|row| row.starts_with("   │ "))
+        .collect();
+    assert_eq!(
+        body,
+        [
+            "   │ alpha bravo",
+            "   │      charlie delta",
+            "   │      echo foxtrot",
+            "   │      golf hotel"
+        ]
+    );
+    // One that fits stays as it is.
+    let mut panel = hanging("alpha bravo charlie", 0);
+    assert!(shows(
+        &screen(&mut panel, 27, 24),
+        "   │ alpha bravo charlie"
+    ));
+}
+
+#[test]
+fn a_hanging_line_keeps_all_its_text_on_a_panel_with_no_room_for_the_indent() {
+    let text = "0123456789abcdefghijklmnopqrstuvwxyz";
+    for width in 8..=16 {
+        let mut panel = hanging(text, 0);
+        let rows: Vec<_> = screen(&mut panel, width, 60)
+            .into_iter()
+            .filter_map(|row| row.strip_prefix("   │ ").map(str::to_owned))
+            .collect();
+        let drawn: String = rows.iter().map(|row| row.trim_start()).collect();
+        assert_eq!(drawn, text, "{width}: {rows:#?}");
+        // The padding and the bar take 7 cells, so the indent needs more than 5 others.
+        assert_eq!(
+            rows[1].starts_with("     "),
+            width > 12,
+            "{width}: {rows:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_required_hanging_line_arms_only_once_its_last_row_was_on_screen() {
+    let mut panel = hanging("alpha bravo charlie delta echo foxtrot golf hotel", 1);
+    let mut last_row_seen = false;
+    for _ in 0..6 {
+        let shown = screen(&mut panel, 27, 8);
+        last_row_seen |= shows(&shown, "   │      golf hotel");
+        let committed = tap(&mut panel, Key::Enter);
+        assert_eq!(committed.is_some(), last_row_seen, "{shown:#?}");
+        if last_row_seen {
+            return;
+        }
+        press(&mut panel, Key::Down, KeyModifiers::CONTROL);
+    }
+    panic!("the last row was never drawn");
+}
+
 #[test]
 fn a_long_description_wraps_at_words_with_the_indent_on_every_row() {
     let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();

@@ -22,6 +22,7 @@ use crate::ui::store::agent::composer_free;
 use crate::ui::store::ui::{UiAction, active_theme, trust_opens};
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::banner::UNTRUSTABLE_NOTE;
+use crate::ui::views::mcp_servers::quoted;
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -32,8 +33,9 @@ use tuirealm::state::State;
 const FOOTER_CHOOSE: &str = "↑/↓ choose · Enter save · Esc close";
 const FOOTER_CLOSE: &str = "Esc close";
 const NO_SANDBOX: &str = "No sandbox is active, so it has no effect on shell commands yet.";
-const SAVED: &str =
-    "Saved. For shell commands it applies from the next Session (/clear or restart).";
+/// As [`UNTRUSTABLE_NOTE`], without what holds only in a Sandbox.
+const NEVER_TRUSTED: &str = "Home directory (and its parents) is never trusted.";
+const SAVED: &str = "Saved.";
 
 /// Whether a Sandbox contains Shell Calls, so Directory Trust has an effect.
 pub(crate) fn sandbox_active(sandbox: &SandboxStatus) -> bool {
@@ -162,10 +164,17 @@ impl TrustPrompt {
     }
 
     fn rebuild(&mut self, standing: &TrustStanding, failure: Option<&str>) {
-        let path = self.root.display().to_string();
+        let path = quoted(&self.root.display().to_string());
         let (mut body, required_lines, options, footer) = match standing {
             TrustStanding::Untrustable => (
-                vec![BodyLine::strong(UNTRUSTABLE_NOTE), BodyLine::muted(path)],
+                vec![
+                    BodyLine::strong(if self.sandbox_active {
+                        UNTRUSTABLE_NOTE
+                    } else {
+                        NEVER_TRUSTED
+                    }),
+                    BodyLine::muted(path).hanging(),
+                ],
                 0,
                 Vec::new(),
                 FOOTER_CLOSE,
@@ -173,13 +182,13 @@ impl TrustPrompt {
             TrustStanding::Undecided(_) | TrustStanding::Decided(..) => {
                 let mut body = vec![
                     BodyLine::strong("Trust this folder?"),
-                    BodyLine::strong(path),
+                    BodyLine::strong(path).hanging(),
                     BodyLine::muted(
                         "This decides whether sandboxed shell commands may write here. \
                          That part applies from the next Session (/clear or restart).",
                     ),
                     BodyLine::muted(
-                        "The approved MCP servers of its .mcp.json start or stop now, \
+                        "Any approved MCP servers in a .mcp.json here start or stop now, \
                          or when the running turn ends.",
                     ),
                 ];
@@ -235,7 +244,7 @@ impl TrustPrompt {
 
     /// Saves the choice. With no turns yet a fresh Session follows once the save is published
     /// (`steps::trust_answered`), so the answer applies at once; otherwise the prompt
-    /// stays to say that for shell commands it applies from the next Session.
+    /// stays open and shows that the answer was saved.
     fn answer(&mut self, option: usize) {
         let Some(key) = self.standing().key().cloned() else {
             return;
@@ -269,10 +278,6 @@ impl TrustPrompt {
                 .dispatch(UiAction::AwaitTrust(key, trust));
         } else {
             self.answer = Answer::Saved { before };
-            if trust == DirectoryTrust::Untrusted {
-                // The root stays as it is, so a repo's servers are not to be asked about.
-                self.ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
-            }
             self.sync();
         }
     }

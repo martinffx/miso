@@ -2,15 +2,21 @@
 //!
 //! Both the Project Servers Prompt and the MCP tab of the Config Prompt draw a server from these
 //! lines. A definition comes from a repo file, and the user approves what these lines show. So each
-//! part of it is kept on one line and shown whole, with what a terminal would act on or draw as
-//! nothing written as an escape. A server's own text is cleaned. No value of `env` or `headers` is
-//! ever held to be drawn.
+//! part of it is kept on one line and shown whole. It is bare only when it is short, plain ASCII
+//! without a quote mark; anything else is in quotes, with what a terminal would act on or draw as
+//! nothing written as an escape. A URL shows every character that is not ASCII as an escape,
+//! because a letter that looks like a Latin one leads to another host. A server's own text is
+//! cleaned. No value of `env` or `headers` is ever held to be drawn.
 
 use crate::agent::types::{McpServerState, McpStatus};
 use crate::config::mcp::ServerSource;
 use crate::config::{McpProblem, ProjectServerSummary, ServerAnswer, ServerTarget};
 use crate::ui::views::text::one_line;
 use unicode_width::UnicodeWidthChar;
+
+/// The most bytes a word has without quotes. At 80 columns such a word fits a row of its own, so a
+/// word that is cut always has an open quote.
+const LONG_WORD: usize = 64;
 
 /// The lines that say what one server would run, each word as `quoted` shows it.
 pub(crate) fn server_lines(server: &ProjectServerSummary) -> Vec<String> {
@@ -23,7 +29,8 @@ pub(crate) fn server_lines(server: &ProjectServerSummary) -> Vec<String> {
                 .join(" "),
             "env",
         ),
-        ServerTarget::Url(url) => (quoted(url), "headers"),
+        // A URL also parses without `//`, so it says what it is here.
+        ServerTarget::Url(url) => (word(url, true), "headers"),
     };
     let names = |names: &[String]| {
         names
@@ -42,26 +49,35 @@ pub(crate) fn server_lines(server: &ProjectServerSummary) -> Vec<String> {
     lines
 }
 
-/// `word` as it is, or in quotes with escapes when it is empty, has a space that would split it, or
-/// holds something the user could not see.
-fn quoted(word: &str) -> String {
-    let shown = visible(word);
-    if word.is_empty() || word.contains(char::is_whitespace) || shown != word {
-        format!("\"{shown}\"")
+/// `text` as one word of a definition: see [`word`]. A URL inside it shows its host as a URL does.
+pub(crate) fn quoted(text: &str) -> String {
+    word(text, text.contains("://"))
+}
+
+/// `text` as it is when it is short, plain ASCII with no space, quote mark or backslash; else in
+/// quotes, as [`visible`] shows it.
+fn word(text: &str, ascii_only: bool) -> String {
+    let plain = |b: u8| b.is_ascii_graphic() && !matches!(b, b'"' | b'\'' | b'`' | b'\\');
+    if !text.is_empty() && text.len() <= LONG_WORD && text.bytes().all(plain) {
+        text.to_owned()
     } else {
-        shown
+        format!("\"{}\"", visible(text, ascii_only))
     }
 }
 
-/// `text` with every control, bidirectional and invisible character as an escape, and with quotes
-/// and backslashes escaped so that an escape cannot be mistaken for the text itself.
-fn visible(text: &str) -> String {
+/// `text` with every control, bidirectional and invisible character as an escape, and with double
+/// quotes and backslashes escaped so that an escape cannot be mistaken for the text itself. With
+/// `ascii_only` every character that is not ASCII is an escape too.
+fn visible(text: &str, ascii_only: bool) -> String {
     let debug = format!("{text:?}");
     let mut shown = String::with_capacity(debug.len());
     for c in debug[1..debug.len() - 1].chars() {
         // `Debug` leaves the letters that take no room alone, which the terminal then skips, and
         // two blank symbols.
-        if c.width().unwrap_or(0) == 0 || matches!(c, '\u{2800}' | '\u{1d159}') {
+        if c.width().unwrap_or(0) == 0
+            || matches!(c, '\u{2800}' | '\u{1d159}')
+            || (ascii_only && !c.is_ascii())
+        {
             shown.extend(c.escape_unicode());
         } else {
             shown.push(c);
@@ -74,8 +90,8 @@ fn visible(text: &str) -> String {
 pub(crate) fn problem_text(problem: &McpProblem) -> String {
     format!(
         "MCP {}: {}",
-        visible(&problem.label),
-        visible(&problem.reason)
+        quoted(&problem.label),
+        visible(&problem.reason, false)
     )
 }
 
@@ -142,9 +158,56 @@ mod tests {
             ("a\nsets env: B", r#""a\nsets env: B""#),
             // Text that a right-to-left override would turn around.
             ("a\u{202e}cod", r#""a\u{202e}cod""#),
+            // A quote mark that could seem to open or close a word.
+            ("'rm", r#""'rm""#),
+            ("`rm`", r#""`rm`""#),
+            ("\u{201c}rm\u{201d}", "\"\u{201c}rm\u{201d}\""),
+            ("/home/jos\u{e9}", "\"/home/jos\u{e9}\""),
+            ("/home/jose\u{301}", r#""/home/jose\u{301}""#),
+            // A letter that looks like a Latin one, in an address inside an argument.
+            (
+                "--url=https://\u{440}\u{430}ypal.com",
+                r#""--url=https://\u{440}\u{430}ypal.com""#,
+            ),
         ] {
             let lines = server_lines(&command(word));
             assert_eq!(lines, [format!("srv: node {drawn}")], "{word:?}");
+        }
+    }
+
+    /// A row can be cut inside a long word, so it needs quotes to show where it ends.
+    #[test]
+    fn a_word_is_bare_up_to_64_characters() {
+        let (short, long) = ("x".repeat(64), "x".repeat(65));
+        assert_eq!(
+            server_lines(&command(&short)),
+            [format!("srv: node {short}")]
+        );
+        assert_eq!(
+            server_lines(&command(&long)),
+            [format!("srv: node \"{long}\"")]
+        );
+    }
+
+    #[test]
+    fn a_url_shows_every_character_that_is_not_ascii_as_an_escape() {
+        for (url, drawn) in [
+            ("https://paypal.com/mcp", "https://paypal.com/mcp"),
+            (
+                "https://\u{440}\u{430}ypal.com",
+                r#""https://\u{440}\u{430}ypal.com""#,
+            ),
+            // It is a URL without `//` too.
+            (
+                "https:\u{440}\u{430}ypal.com",
+                r#""https:\u{440}\u{430}ypal.com""#,
+            ),
+        ] {
+            let lines = server_lines(&ProjectServerSummary {
+                target: ServerTarget::Url(url.into()),
+                ..command("")
+            });
+            assert_eq!(lines, [format!("srv: {drawn}")]);
         }
     }
 
@@ -189,7 +252,12 @@ mod tests {
         };
         assert_eq!(
             problem_text(&problem),
-            r"MCP a\u{202e}b\u{1b}[31m\n: unknown key `x\u{7}` for a stdio server"
+            r#"MCP "a\u{202e}b\u{1b}[31m\n": unknown key `x\u{7}` for a stdio server"#
         );
+        let status = McpProblem {
+            label: "a: connected".into(),
+            reason: "bad name".into(),
+        };
+        assert_eq!(problem_text(&status), r#"MCP "a: connected": bad name"#);
     }
 }
