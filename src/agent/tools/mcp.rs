@@ -402,7 +402,7 @@ impl McpTool {
             CallFailure::Unavailable => ToolError::failure(
                 "mcp_unavailable",
                 format!(
-                    "the MCP server `{}` gave no usable answer, and the call may still have run; if its next call fails too, the user can reconnect the server in `/mcp`",
+                    "the MCP server `{}` gave no usable answer, and the call may still have run; if its next call fails too, the user can reconnect or enable the server in `/mcp`, but a Subagent that is already running does not get it back",
                     self.server
                 ),
             ),

@@ -30,7 +30,7 @@ use crate::agent::mcp_permissions::ServerName;
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::tools::mcp::{McpCaller, ServerTools, adapt_tools};
 use crate::agent::types::{LiveChange, McpServerState, McpState, McpStatus};
-use crate::config::mcp::McpServer;
+use crate::config::mcp::{McpServer, clip};
 use crate::config::mcp_json::{self, ProjectServers, summarize};
 use crate::config::{
     ConfigState, McpConfig, McpProblem, ProjectServerDecision, ProjectServersSummary,
@@ -397,7 +397,7 @@ impl McpServers {
         for tool in adapted.tools {
             let (server, own_name) = (tool.server().clone(), tool.own_name().to_owned());
             match registry.register(Arc::new(tool)) {
-                Ok(()) => offered.entry(server).or_default().push(own_name),
+                Ok(()) => offered.entry(server).or_default().push(clip(&own_name)),
                 Err(error) => problems.push(not_registered(&error)),
             }
         }

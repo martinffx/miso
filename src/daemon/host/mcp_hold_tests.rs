@@ -15,6 +15,7 @@ use crate::daemon::sessions::Attached;
 use crate::daemon::test_support::{
     McpSetup, Script, answered, eventually, instant, snapshot, until_session,
 };
+use crate::prompt::{PromptMode, PromptModeRegistry};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -325,4 +326,61 @@ async fn a_prompt_queued_behind_a_denied_call_follows_a_disable_made_during_that
     assert!(!requests[1].contains(&ECHO.to_owned()), "{:?}", requests[1]);
     gone("the disabled server", rig.ctl.started()[0]).await;
     rig.end().await;
+}
+
+/// A root whose one turn has ended, and whose prompt had a file read into it.
+async fn idle_after_a_file_prompt() -> Rig {
+    let rig = rig(instant("hi"), ONE).await;
+    std::fs::write(rig.f.launch().join("notes.txt"), "a note").unwrap();
+    let session = rig.run_turn("look at @notes.txt", 1).await;
+    let prompt = session.turns()[0].as_user().unwrap();
+    assert_eq!(prompt.tool_items().len(), 1, "the file was not read");
+    rig
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disable_on_an_idle_root_applies_at_once_after_a_prompt_with_a_file() {
+    let rig = idle_after_a_file_prompt().await;
+
+    set(&rig.root, enabled("fake", false)).await;
+
+    rig.until_status("fake", McpStatus::Disabled).await;
+    gone("the disabled server", rig.ctl.started()[0]).await;
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_on_an_idle_root_applies_at_once_after_a_prompt_with_a_file() {
+    let rig = idle_after_a_file_prompt().await;
+
+    rig.reconnect("fake").await;
+
+    rig.ctl.until_started(2).await;
+    rig.until_status("fake", McpStatus::Connected).await;
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mode_that_a_later_queued_reload_brings_is_taken_without_an_error() {
+    let repo = slow_repo(instant("hi")).await;
+    let (second, slow) = connecting_root(&repo).await;
+    let registry = &repo.rig.f.registry;
+    let first = repo.rig.f.reloaded(Config::on_openai());
+    registry.apply_reload(first).await.unwrap();
+    // The Saved Defaults are read from the file again when a reload is published.
+    let path = repo.rig.f.tmp.path().join("miso.toml");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("mode = \"review\"\n{saved}")).unwrap();
+    let mut later = repo.rig.f.reloaded(Config::on_openai());
+    later.loaded.saved.mode = "review".into();
+    let review = PromptMode::new("review", "Review", "review prompt").unwrap();
+    later.modes = PromptModeRegistry::with_configured(vec![review]);
+    registry.apply_reload(later).await.unwrap();
+
+    slow.clear("hold");
+    let session = until_session(&second, |session| session.live().mode() == "review").await;
+
+    assert_eq!(session.live().error(), None);
+    drop(second);
+    repo.rig.end().await;
 }

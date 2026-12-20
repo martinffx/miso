@@ -49,8 +49,17 @@ pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BU
 /// it. The same release must cover `Action::RemoveSessionMcpRule` and
 /// `PermissionsOverview::config_mcp`: an older Daemon answers the action `InvalidParams`, so the
 /// Client settles the request as refused and the Session MCP Rule stays, and an older Client
-/// ignores the field and never lists the Config MCP Rules. The same release must cover `McpServerState::{source, summary, tools, pending}` and `McpStatus::Disabled`: an older Client cannot decode a state that holds a disabled server (the state is ignored, so it shows no MCP servers of that root), and it ignores the new fields. It must also cover a `ProjectServersSummary` that is now published for an answered file too (with `answer`): an older Client would ask again about a file that is answered.
-/// The same release must cover `Action::McpServer`: an older Daemon answers it `InvalidParams`, so the Client settles the request as refused and the server is not reconnected.
+/// ignores the field and never lists the Config MCP Rules. The same release must cover
+/// `McpServerState::{source, summary, tools, pending}` and `McpStatus::Disabled`: an older Client
+/// ignores the new fields and an update it cannot decode, but it cannot decode a Snapshot that
+/// holds a disabled server, so it cannot attach to that root. The same release must cover
+/// `Setting::McpServerEnabled`: an older Daemon answers it `InvalidParams` and saves nothing. It
+/// must cover `SettingKey::McpServers` too, which an older Client cannot decode in a `save_error`,
+/// and `SavedDefaults::disabled_servers`, which it ignores. It must also cover a
+/// `ProjectServersSummary` that is now published for an answered file too (with `answer`): an older
+/// Client would ask again about a file that is answered. The same release must cover
+/// `Action::McpServer`: an older Daemon answers it `InvalidParams`, so the Client settles the
+/// request as refused and the server is not reconnected.
 /// It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
 pub const MIN_SUPPORTED: &str = "0.1.0";
 

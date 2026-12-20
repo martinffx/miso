@@ -207,7 +207,9 @@ impl<P> ActiveChoice<P> {
     ) -> Option<ModelId> {
         self.stale |= changed.contains(&self.settings.model.provider());
         self.modes = modes;
-        if self.mode.id() != state.saved.mode {
+        // The config may be newer than this reload's Modes; the reload that brings the Mode is
+        // queued behind it.
+        if self.mode.id() != state.saved.mode && self.modes.get(&state.saved.mode).is_some() {
             let _ = self.set_mode(&state.saved.mode, live);
         }
         let effort = state.effective_reasoning_effort();

@@ -606,6 +606,65 @@ async fn a_reconnect_pending_during_a_turn_still_happens_after_a_reload_in_that_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_recovers_a_server_that_died() {
+    let rig = rig(instant("hi"), ONE).await;
+    let pids = rig.ctl.until_started(1).await;
+    // SAFETY: the call takes two integers and touches no memory.
+    unsafe { libc::kill(pids[0], libc::SIGKILL) };
+    gone("the killed server", pids[0]).await;
+
+    rig.reconnect("fake").await;
+    // The dead server still reads as connected, so the second start comes first.
+    rig.ctl.until_started(2).await;
+    rig.until_status("fake", McpStatus::Connected).await;
+    rig.run_turn("hi", 1).await;
+
+    assert!(offered(&rig.f).await.contains(&ECHO.to_owned()));
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_pending_during_a_turn_happens_when_the_turn_is_cancelled() {
+    let rig = rig(Script::McpCall(ECHO), ONE_HELD).await;
+    submit(&rig.root, "call it").await;
+    rig.ctl.until_written("answer.called").await;
+    rig.reconnect("fake").await;
+    let waiting = snapshot(&rig.root).await;
+    assert!(server(&waiting, "fake").pending);
+    assert_eq!(rig.ctl.started().len(), 1);
+
+    let turn_id = waiting.turns().last().unwrap().id();
+    let cancel = Action::Cancel { turn_id };
+    let reply = request(&rig.root, rig.root.session_id(), cancel).await;
+    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    // Lets the old process see that its input ended.
+    rig.ctl.set("answer", "");
+
+    rig.ctl.until_started(2).await;
+    rig.until_status("fake", McpStatus::Connected).await;
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_tool_name_is_published_cut() {
+    let rig = rig(instant("hi"), ONE).await;
+    let long = "t".repeat(70);
+    let script = std::fs::read_to_string(rig.ctl.path("server.sh")).unwrap();
+    // A new file, because the running server may still read the old one.
+    rig.ctl.clear("server.sh");
+    let renamed = script.replace(r#""name":"echo""#, &format!(r#""name":"{long}""#));
+    rig.ctl.set("server.sh", &renamed);
+
+    rig.reconnect("fake").await;
+    rig.ctl.until_started(2).await;
+    let session = rig.until_status("fake", McpStatus::Connected).await;
+
+    let cut = format!("{}…", "t".repeat(64));
+    assert_eq!(server(&session, "fake").tools, [cut]);
+    rig.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unknown_or_disabled_server_is_accepted_and_changes_nothing() {
     let f = Fixture::with_mcp_saved(instant("hi"), ONE, |_, saved| {
         saved
