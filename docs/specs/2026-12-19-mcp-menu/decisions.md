@@ -86,3 +86,9 @@ Choices made while running the plan without asking. Each is for review in the PR
 - **Answer:** The file is left alone and the server stops. It is off until `/restart`, when it is gone.
 - **Why:** An entry with only `enabled = false` is an MCP Problem and takes the name from a repo's server.
 - **Source:** Finish review round 1
+
+## src/agent/agent_loop.rs: a prompt queued behind a denied call still got the disabled server's tools
+
+- **Answer:** Server changes apply before any new turn starts, also while the scheduler still holds a denied call or another prompt's file read. The earlier fix only made a new turn wait for the save; this is another cause of the same symptom.
+- **Why:** Reproduced: the next turn was offered the disabled server, and a call to it ran.
+- **Source:** Finish review round 2
