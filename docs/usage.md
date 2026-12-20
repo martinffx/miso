@@ -1234,12 +1234,12 @@ Each entry is read like a `[mcp.servers.<name>]` table of `miso.toml`, with the 
   or one that cannot be read is reported and ignored.
 
 **The prompt.** When a root has an `.mcp.json` that you have not answered, Miso shows the Project
-Servers Prompt after the trust prompt, if that applies. It lists each server's command and
-arguments, or its URL, the names of the `env` or `headers` entries it sets and the `${VAR}` names it
-reads. It never shows the values of `env` and `headers`, and they can change what runs (`PATH`, for
-example), so open the file to see them. Read the prompt before you approve: the servers run as you,
-outside the sandbox, and an approved file can read any variable of your environment. No server starts
-while the question is open. A file with no entry that parses does not ask.
+Servers Prompt after the trust prompt, if that applies. It lists the command and arguments that each
+server `runs`, or the URL it `connects to`, the names of the `env` or `headers` entries it sets and
+the `${VAR}` names it reads. It never shows the values of `env` and `headers`, and they can change what
+runs (`PATH`, for example), so open the file to see them. Read the prompt before you approve: the
+servers run as you, outside the sandbox, and an approved file can read any variable of your
+environment. No server starts while the question is open. A file with no entry that parses does not ask.
 
 A short word of plain ASCII is shown as it is. Any other word, such as a long one or one with a space
 or a quote mark, is shown in quotes, with characters you could not see as escapes (`\u{1b}`). In a URL

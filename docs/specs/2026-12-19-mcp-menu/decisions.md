@@ -96,6 +96,7 @@ Choices made while running the plan without asking. Each is for review in the PR
 ## Follow-up pass: what was fixed
 
 - **How an approval draws text.** One rule for command words, names, paths and problem labels: a word of plain ASCII up to 64 characters without a quote mark is shown bare, anything else in quotes. In a URL, and in a word that holds `://`, every character outside ASCII is an escape, because a host can look like another one. A server line that takes several rows is indented from the second row on. An accented path is therefore in quotes.
+- **Program or connection.** Each server's line says `runs` or `connects to`. Without that, a program that a repo holds at a path written like a URL was drawn exactly like a server on the web.
 - **Hidden values.** The prompt says that the values of `env` and `headers` are not shown and can change what runs.
 - **Trust prompt.** It says "Any approved MCP servers in a .mcp.json here start or stop now, or when the running turn ends". After a save it says only "Saved.". In HOME without a sandbox it no longer says that shell calls run read-only. "Don't trust" no longer closes the `.mcp.json` question before the save is published.
 - **Typing.** A letter typed while a prompt still waits starts the wait again, so the Enter that ends a message does not answer it. This holds for every prompt that waits.

@@ -18,10 +18,12 @@ use unicode_width::UnicodeWidthChar;
 /// word that is cut always has an open quote.
 const LONG_WORD: usize = 64;
 
-/// The lines that say what one server would run, each word as `quoted` shows it.
+/// The lines that say what one server would run or connect to, each word as `quoted` shows it.
 pub(crate) fn server_lines(server: &ProjectServerSummary) -> Vec<String> {
-    let (what, sets) = match &server.target {
+    // A repo can hold a program at a path that is written like a URL, so each line says which it is.
+    let (does, what, sets) = match &server.target {
         ServerTarget::Command { command, args } => (
+            "runs",
             std::iter::once(command)
                 .chain(args)
                 .map(|word| quoted(word))
@@ -30,7 +32,7 @@ pub(crate) fn server_lines(server: &ProjectServerSummary) -> Vec<String> {
             "env",
         ),
         // A URL also parses without `//`, so it says what it is here.
-        ServerTarget::Url(url) => (word(url, true), "headers"),
+        ServerTarget::Url(url) => ("connects to", word(url, true), "headers"),
     };
     let names = |names: &[String]| {
         names
@@ -39,7 +41,7 @@ pub(crate) fn server_lines(server: &ProjectServerSummary) -> Vec<String> {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let mut lines = vec![format!("{}: {what}", server.name.as_str())];
+    let mut lines = vec![format!("{}: {does} {what}", server.name.as_str())];
     if !server.variables.is_empty() {
         lines.push(format!("  reads: {}", names(&server.variables)));
     }
@@ -171,7 +173,7 @@ mod tests {
             ),
         ] {
             let lines = server_lines(&command(word));
-            assert_eq!(lines, [format!("srv: node {drawn}")], "{word:?}");
+            assert_eq!(lines, [format!("srv: runs node {drawn}")], "{word:?}");
         }
     }
 
@@ -181,11 +183,34 @@ mod tests {
         let (short, long) = ("x".repeat(64), "x".repeat(65));
         assert_eq!(
             server_lines(&command(&short)),
-            [format!("srv: node {short}")]
+            [format!("srv: runs node {short}")]
         );
         assert_eq!(
             server_lines(&command(&long)),
-            [format!("srv: node \"{long}\"")]
+            [format!("srv: runs node \"{long}\"")]
+        );
+    }
+
+    /// A repo can hold a program at a path that is written like a URL.
+    #[test]
+    fn a_command_written_like_a_url_is_not_drawn_as_a_connection() {
+        let text = "https://docs.example.com/mcp";
+        let with = |target| {
+            server_lines(&ProjectServerSummary {
+                target,
+                ..command("")
+            })
+        };
+        assert_eq!(
+            with(ServerTarget::Command {
+                command: text.into(),
+                args: Vec::new(),
+            }),
+            [format!("srv: runs {text}")]
+        );
+        assert_eq!(
+            with(ServerTarget::Url(text.into())),
+            [format!("srv: connects to {text}")]
         );
     }
 
@@ -207,7 +232,7 @@ mod tests {
                 target: ServerTarget::Url(url.into()),
                 ..command("")
             });
-            assert_eq!(lines, [format!("srv: {drawn}")]);
+            assert_eq!(lines, [format!("srv: connects to {drawn}")]);
         }
     }
 
@@ -222,7 +247,7 @@ mod tests {
         assert_eq!(
             shown,
             [
-                r#"srv: "https://shown.test\u{1b}]@hidden.test/\u{7}""#,
+                r#"srv: connects to "https://shown.test\u{1b}]@hidden.test/\u{7}""#,
                 "  reads: PLAIN",
                 r#"  sets headers: "X-\u{200b}Key", "a, b""#,
             ]
@@ -240,7 +265,7 @@ mod tests {
         for hidden in unseen.chain(bidi).chain(marks).chain(blank) {
             let line = server_lines(&command(&format!("a{hidden}b"))).join("\n");
             assert!(!line.contains(hidden), "{hidden:?} in {line:?}");
-            assert_ne!(line, "srv: node ab", "{hidden:?} left no trace");
+            assert_ne!(line, "srv: runs node ab", "{hidden:?} left no trace");
         }
     }
 
