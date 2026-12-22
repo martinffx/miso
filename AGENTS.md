@@ -4,7 +4,7 @@ This project uses **bd** (beads) for issue tracking. Run `bd prime` for full wor
 
 ## MANDATORY: load the miso-development skill first
 
-Before building any new feature or changing code in this repo, you MUST load the **miso-development** skill (`.claude/skills/miso-development`, source in `.agent/skills/miso-development/`) and follow its routing table. It covers the UI, the Agent, providers, tools, storage and testing, and points to the ADRs and `CONTEXT.md` files that bind each area. Do not start implementing before you have read the reference the routing table names for your task.
+Before building any new feature or changing code in this repo, you MUST load the **miso-development** skill (`.claude/skills/miso-development`, source in `.agents/skills/miso-development/`) and follow its routing table. It covers the UI, the Agent, providers, tools, storage and testing, and points to the ADRs and `CONTEXT.md` files that bind each area. Do not start implementing before you have read the reference the routing table names for your task.
 
 ## Quick Reference
 
