@@ -212,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn a_non_shell_tool_shows_its_progress_text_in_the_root_and_a_subagents_transcript() {
+    fn a_non_shell_tool_shows_its_progress_text_in_the_root_and_the_inspector() {
         let root = with_tool(
             Session::new(),
             "grep",
@@ -237,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_tool_shows_stdout_and_stderr_in_the_root_and_a_subagents_transcript() {
+    fn a_shell_tool_shows_stdout_and_stderr_in_the_root_and_the_inspector() {
         let root = with_tool(
             Session::new(),
             "shell",
