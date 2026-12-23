@@ -12,7 +12,7 @@ use crate::ui::views::projection::{
 };
 use crate::ui::views::text::one_line;
 use ratatui::{
-    style::{Color, Modifier, Style},
+    style::{Color, Style},
     text::{Line, Span},
 };
 
@@ -115,26 +115,6 @@ pub(crate) fn badge(name: &str, color: Option<AgentColor>, theme: &UiTheme) -> S
     )
 }
 
-pub(crate) fn header(
-    name: &str,
-    color: Option<AgentColor>,
-    label: &str,
-    outcome: Option<&RunOutcome>,
-    theme: &UiTheme,
-    tick: usize,
-    width: u16,
-) -> Line<'static> {
-    header_for(
-        name,
-        color,
-        label,
-        outcome.map(OutcomeKind::from),
-        theme,
-        tick,
-        width,
-    )
-}
-
 /// Which way a child's run ended, without the response text, so props can carry and compare it
 /// without cloning the response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,27 +157,18 @@ impl OutcomeKind {
     }
 }
 
-/// [`header`] from an outcome kind.
-pub(crate) fn header_for(
+/// A Delegated Result's header as its gutter and its text. A terminal too narrow for the badge
+/// gets the outcome, and one too narrow for the dot gets the outcome alone, with no gutter.
+fn header_parts(
     name: &str,
     color: Option<AgentColor>,
     label: &str,
-    outcome: Option<OutcomeKind>,
+    outcome: OutcomeKind,
     theme: &UiTheme,
-    tick: usize,
     width: u16,
-) -> Line<'static> {
-    let dot = match outcome {
-        None => Style::default()
-            .fg(identity_color(name, color, theme))
-            .add_modifier(if (tick / 2).is_multiple_of(2) {
-                Modifier::BOLD
-            } else {
-                Modifier::DIM
-            }),
-        Some(outcome) => outcome.style(theme),
-    };
-    let status = outcome.map_or_else(String::new, |outcome| format!(" · {}", outcome.label()));
+) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
+    let dot = outcome.style(theme);
+    let status = format!(" · {}", outcome.label());
     let width = if width == 0 {
         usize::MAX
     } else {
@@ -206,18 +177,16 @@ pub(crate) fn header_for(
     let truncate = truncate_to_display_width;
     let suffix_width = Span::raw(status.as_str()).width();
     // Prefer the outcome over the badge and assignment when the terminal is narrow.
-    if let Some(outcome) = outcome
-        && width < 2 + suffix_width + 3
-    {
+    if width < 2 + suffix_width + 3 {
         let outcome = outcome.label();
         return if width >= 2 + outcome.len() {
-            Line::from(vec![Span::styled("⏺ ", dot), Span::raw(outcome)])
+            (vec![Span::styled("⏺ ", dot)], vec![Span::raw(outcome)])
         } else {
-            Line::from(Span::styled(truncate(outcome, width), dot))
+            (
+                Vec::new(),
+                vec![Span::styled(truncate(outcome, width), dot)],
+            )
         };
-    }
-    if width < 4 {
-        return Line::from(Span::styled(truncate("⏺ ", width), dot));
     }
     let mut name_badge = badge(name, color, theme);
     // Resolve the color before truncating, so automatic identity survives resizing.
@@ -226,11 +195,13 @@ pub(crate) fn header_for(
     name_badge.content = format!(" {} ", truncate(&name, name_width)).into();
     let label_width = width.saturating_sub(2 + name_badge.width() + suffix_width);
     let label = format!(" {}", one_line(label));
-    Line::from(vec![
-        Span::styled("⏺ ", dot),
-        name_badge,
-        Span::raw(format!("{}{}", truncate(&label, label_width), status)),
-    ])
+    (
+        vec![Span::styled("⏺ ", dot)],
+        vec![
+            name_badge,
+            Span::raw(format!("{}{}", truncate(&label, label_width), status)),
+        ],
+    )
 }
 
 /// A Delegated Result in scrollback is its header line alone: outcome, never the response.
@@ -239,21 +210,14 @@ pub(crate) fn final_lines(
     theme: &UiTheme,
     width: u16,
 ) -> Vec<Line<'static>> {
-    let mut prefix = header(
+    let (prefix, text) = header_parts(
         &attribution.definition,
         attribution.color,
         &attribution.label,
-        Some(&attribution.outcome),
+        OutcomeKind::from(&attribution.outcome),
         theme,
-        0,
         width,
-    )
-    .spans;
-    // The dot is the header's gutter; a terminal too narrow for it gets the outcome alone.
-    let gutter = prefix
-        .first()
-        .is_some_and(|span| span.content.starts_with('⏺'));
-    let text = prefix.split_off(usize::from(gutter));
+    );
     LogicalLine {
         content: Content::Spans { prefix, text },
         fill: Fill::None,
