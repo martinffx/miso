@@ -42,7 +42,7 @@ Corrections approved by the human before the run started, then Unattended Decisi
 ## `design.md`: Position ownership and two delivery rows disagreed with `plan.json`
 
 - **Answer:** `design.md` now says that the UI Store's transcript slice owns the Position, and lists T3-T5 and T11-T13 as one commit each.
-- **Why:** `plan.json` T5 puts the Position there, as ADR-0014's store-or-local rule asks now that the Composer and the reset step use it, and "Before the run" already sets the commits. PR 2 is built from this text.
+- **Why:** `plan.json` T5 puts the Position there, as ADR-0014's store-or-local rule asks now that a new Session and a change of Viewed Agent reset it; the Composer first reads it in T8. "Before the run" already sets the commits. PR 2 is built from this text.
 - **Source:** Finish follow-up pass, PR 1
 
 ## T3-T5: some of the text layout has no caller until selection
@@ -86,3 +86,12 @@ Corrections approved by the human before the run started, then Unattended Decisi
 - **Answer:** an Anchor names a line of its block and a character of that line. Offsets inside `TextLayout` stay in bytes. `plan.json` T4 now says so, and T12 says how a selection keeps its ends.
 - **Why:** a running thought's line starts with a pulse of three bytes or one, always one character, so a row held while the pulse was blank moved up whenever the dot showed. `design.md` names no unit, and the type is private to the views.
 - **Source:** Finish review round 1, PR 2
+
+## PR 2 follow-up pass: minor findings left as they are
+
+- **`src/ui/CONTEXT.md`, the rule for following again names only PgDn and a sent message:** left to T8, which rewrites it for the Esc and follow control stories. It must say that a held view follows again whenever it reaches the end, a larger window included.
+- **`transcript/text.rs` and `cache.rs`, cell columns and `clock_secs` that production does not use yet:** left. T8 passes the clock for the root, and T12 and T13 use the columns. Remove either if its task lands without it.
+- **`transcript/cache.rs`, the error row has its own cache:** left. Without it an unrelated publish lays the row out again, and T4's test that it lays nothing out would have to stop checking that row.
+- **`components/transcript.rs`, `reached_end` could hold `Latest`:** left. The draw never puts it there, and it would change nothing. T8 reworks this struct for the root and can narrow the type then.
+- **`transcript/text.rs`, `TextLayout::new` takes a `Vec` it only reads:** left. Its one production caller drops the lines, so borrowing saves no copy and changes ten call sites.
+- **Source:** Finish follow-up pass, PR 2
