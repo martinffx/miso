@@ -44,8 +44,7 @@ pub(super) enum CallEvent {
 enum CallPhase {
     /// No stream, and no tool calls left over from a previous one.
     Idle,
-    /// The provider is opening a stream. `prior` is the phase it replaced (`Idle` or
-    /// `DrainingTools`).
+    /// The provider is opening a stream.
     Starting {
         startup: Startup,
         /// The Model this call was requested on, which prices its usage even if a same-provider
@@ -55,7 +54,6 @@ enum CallPhase {
         registry: Arc<ToolRegistry>,
         limits: ToolLimits,
         continuation_start: bool,
-        prior: Prior,
     },
     /// A provider stream is being consumed; `tools` assembles its tool calls.
     Streaming {
@@ -68,25 +66,11 @@ enum CallPhase {
     DrainingTools { tools: ToolCallAssembly },
 }
 
-/// The phase a startup replaced: only a call that is not streaming can start another. Its tools
-/// stay reachable while the startup is pending.
-enum Prior {
-    Idle,
-    DrainingTools { tools: Box<ToolCallAssembly> },
-}
-
 impl CallPhase {
     fn tools(&self) -> Option<&ToolCallAssembly> {
         match self {
-            CallPhase::Idle => None,
-            CallPhase::Starting {
-                prior: Prior::DrainingTools { tools, .. },
-                ..
-            } => Some(tools),
-            CallPhase::Starting { .. } => None,
-            CallPhase::Streaming { tools, .. } | CallPhase::DrainingTools { tools, .. } => {
-                Some(tools)
-            }
+            CallPhase::Idle | CallPhase::Starting { .. } => None,
+            CallPhase::Streaming { tools, .. } | CallPhase::DrainingTools { tools } => Some(tools),
         }
     }
 }
@@ -99,16 +83,14 @@ pub(super) struct CallOutcome {
     pub(super) admit: Vec<ToolInvocation>,
     /// What follows the event: a start latch move, or the stream-failure drain.
     pub(super) after: AfterEvent,
-    /// Interrupt the turn once the response's admitted tools settle: `Work` holds the deferral.
-    pub(super) defer_interrupt: bool,
     /// The stream failure this event revealed: a stream error, an unterminated
     /// stream or a tool-call-limit overflow.
     pub(super) failure: Option<String>,
 }
 
 /// What follows a provider event: one of the five start latch moves (the latch says whether the
-/// loop may start its next provider call) or `DrainThenFail`, the stream-failure drain. The call
-/// names it; `Work` carries it out.
+/// loop may start its next provider call), with or without deferring an interrupt, or
+/// `DrainThenFail`, the stream-failure drain. The call names it; `Work` carries it out.
 #[derive(Default)]
 pub(super) enum AfterEvent {
     /// The event does not change the latch.
@@ -116,6 +98,9 @@ pub(super) enum AfterEvent {
     Unchanged,
     /// Close the latch.
     Close,
+    /// Close the latch and interrupt the turn once the response's admitted tools settle:
+    /// `Work` holds the deferral.
+    CloseAndDeferInterrupt,
     /// Read the latch back from the queued User Turns: the turn just ended.
     AfterInterrupt,
     /// Open the latch if true, never close it.
@@ -169,18 +154,13 @@ impl ProviderCall {
         limits: ToolLimits,
         continuation_start: bool,
     ) {
-        let prior = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
-            CallPhase::DrainingTools { tools, .. } => Prior::DrainingTools {
-                tools: Box::new(tools),
-            },
-            other => {
-                debug_assert!(
-                    matches!(other, CallPhase::Idle),
-                    "a call starts only when idle"
-                );
-                Prior::Idle
-            }
-        };
+        debug_assert!(
+            matches!(
+                self.phase,
+                CallPhase::Idle | CallPhase::DrainingTools { .. }
+            ),
+            "a call starts only when idle"
+        );
         self.phase = CallPhase::Starting {
             startup,
             model,
@@ -188,7 +168,6 @@ impl ProviderCall {
             registry,
             limits,
             continuation_start,
-            prior,
         };
     }
 
@@ -278,19 +257,15 @@ impl ProviderCall {
         };
         let (outcome, ended) = apply_event(live, event, tools, &self.models, model)?;
         if ended {
-            self.stop_stream();
-            if let CallPhase::DrainingTools { tools, .. } = &self.phase {
-                self.calls_this_turn = tools.calls_seen();
-            }
+            self.phase = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
+                CallPhase::Streaming { tools, .. } => {
+                    self.calls_this_turn = tools.calls_seen();
+                    CallPhase::DrainingTools { tools }
+                }
+                other => other,
+            };
         }
         Ok(outcome)
-    }
-
-    fn stop_stream(&mut self) {
-        self.phase = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
-            CallPhase::Streaming { tools, .. } => CallPhase::DrainingTools { tools },
-            other => other,
-        };
     }
 
     /// Stop the call from any phase: drops a startup, the stream and the assembly.
@@ -409,11 +384,10 @@ fn apply_event(
                 // waiting is withdrawn rather than offered.
                 live.change(|draft| draft.apply_certain_decider(|s| s.withdraw_asked_questions()));
                 if live.session().has_open_tool_item() {
-                    outcome.defer_interrupt = true;
-                    AfterEvent::Close
+                    AfterEvent::CloseAndDeferInterrupt
                 } else {
                     live.change(|draft| {
-                        assistant_turns::interrupt(draft, InterruptCause::ProviderFailure)
+                        draft.interrupt_assistant_turn(InterruptCause::ProviderFailure)
                     });
                     AfterEvent::AfterInterrupt
                 }

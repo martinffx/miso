@@ -3,9 +3,9 @@
 
 use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::AgentError;
+use crate::agent::types::Session;
 use crate::agent::types::event::ApplyError;
 use crate::agent::types::event::{LiveDelta, SessionDraft};
-use crate::agent::types::{InterruptCause, Session};
 
 /// A streaming change that did not apply to the Session it was decided against: a bug.
 fn update_failed(error: ApplyError) -> AgentError {
@@ -95,8 +95,4 @@ pub(super) fn finalize(draft: &mut SessionDraft) -> Result<(), AgentError> {
     draft
         .apply_decider(Session::finalize_assistant_turn)
         .map_err(AgentError::from)
-}
-
-pub(super) fn interrupt(draft: &mut SessionDraft, cause: InterruptCause) {
-    draft.interrupt_assistant_turn(cause);
 }
