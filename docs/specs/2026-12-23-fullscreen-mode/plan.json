@@ -113,7 +113,7 @@
             "Codex source at commit af74524125 in ~/code/codex, read with git show: codex-rs/tui/src/transcript_view/text.rs, text_logical.rs and text_tabs.rs",
             "Codex LICENSE and NOTICE at the same commit"
           ],
-          "description": "TextLayout over LogicalLines: rows at a width, row and column to source offset and back, grapheme steps, the source text of a range (no gutter, padding or soft wraps). sanitize_terminal_text already expands tabs, so port text_tabs only if a test shows a tab reaching the layout. One commit with T3, T4 and T5.",
+          "description": "TextLayout over LogicalLines: rows at a width, row and column to source offset and back, grapheme steps, the source text of a range (no gutter, padding or soft wraps). sanitize_terminal_text already expands tabs, so port text_tabs only if a test shows a tab reaching the layout. One commit with T3, T4 and T5. unicode-segmentation, already in Cargo.lock, becomes a direct dependency for grapheme steps.",
           "files": {
             "reuse": [
               "src/ui/views/projection/logical.rs",
@@ -128,7 +128,9 @@
             "modify": [
               "src/ui/views.rs",
               ".github/workflows/release.yml",
-              "README.md"
+              "README.md",
+              "Cargo.toml",
+              "Cargo.lock"
             ],
             "delete": []
           },
@@ -645,7 +647,7 @@
             "Codex source at commit af74524125 in ~/code/codex, read with git show: codex-rs/tui/src/clipboard_copy.rs, clipboard_copy/worker.rs and terminal_capabilities/tmux_clipboard.rs",
             "Current arboard documentation, looked up before use"
           ],
-          "description": "a Clipboard trait with a non-blocking copy and drained results. The real one is a worker thread over arboard (no image feature) that keeps the Linux clipboard handle alive. Over SSH and in tmux it also sends to the terminal, capped at 100 kB. OSC 52 is written by the Runtime between frames through MisoTerminal, so it cannot land inside a frame's output. begin_frame drains results into a UiAction; the Mode Line shows copied, sent to terminal, or failed for a short time read from the Clock. At quit, wait at most 250 ms for the worker to hand its text to the system's clipboard manager. One commit with T11, T12 and T13.",
+          "description": "a Clipboard trait with a non-blocking copy and drained results. The real one is a worker thread over arboard 3.7 (default-features off, wayland-data-control on) that keeps the Linux clipboard handle alive. Over SSH and in tmux it also sends to the terminal, capped at 100 kB. OSC 52 is written by the Runtime between frames through MisoTerminal, so it cannot land inside a frame's output. begin_frame drains results into a UiAction; the Mode Line shows copied, sent to terminal, or failed for a short time read from the Clock. At quit, wait at most 250 ms for the worker to hand its text to the system's clipboard manager. One commit with T11, T12 and T13.",
           "files": {
             "reuse": [
               "src/ui/views/footer.rs"
