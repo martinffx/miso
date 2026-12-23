@@ -479,29 +479,6 @@ impl Session {
             && self.turns.is_empty()
     }
 
-    /// Whether a restart or a materialization has a turn to start on. A Recorded turn is not one: it
-    /// starts a call only when a User Shell Call that just ran to its end opens the latch, so a
-    /// recovered one waits for the next prompt.
-    pub(in crate::agent) fn has_user_turn_start(&self) -> bool {
-        self.has_fresh_child_assignment()
-            || self.has_ready_user_turn()
-            || self.has_submitting_user_turn()
-    }
-
-    /// Whether a provider call has something to run on: a fresh assignment, a queued User Turn
-    /// (Ready, or Recorded to ride along) or child result with no turn open, or a continuation ready.
-    /// A Recorded turn starts a call only when the start latch was opened for it, which a User Shell
-    /// Call that ran to its end does; a restart reads Ready turns only.
-    pub(in crate::agent) fn can_start_provider_call(&self) -> bool {
-        self.has_fresh_child_assignment()
-            || ((self.has_ready_user_turn()
-                || self.has_recorded_user_turn()
-                || self.has_submitting_user_turn()
-                || self.has_pending_child_results())
-                && !self.has_active_assistant_turn())
-            || self.has_assistant_continuation_ready()
-    }
-
     pub(in crate::agent) fn has_pending_child_results(&self) -> bool {
         self.has_child_delivery(ResultDeliveryState::Pending)
     }

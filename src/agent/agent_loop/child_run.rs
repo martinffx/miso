@@ -307,7 +307,7 @@ impl ChildRun {
             InterruptCause::UserStop
         };
         live.change(|draft| {
-            super::assistant_turns::interrupt(draft, cause);
+            draft.interrupt_assistant_turn(cause);
             draft.apply_decider(|s| s.settle_delegation(outcome))
         })
         .map_err(|error| AgentError::Other(error.to_string()))?;

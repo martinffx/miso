@@ -8,7 +8,6 @@
 //! start (`resync`), and opened, never closed, by a settled call (`open_if`). A provider call
 //! names the transition it wants as a `AfterEvent`; it never writes the latch.
 
-use super::assistant_turns;
 use super::provider_call::{AfterEvent, CallOutcome, CallStage, ProviderCall};
 use super::user_shell::UserShells;
 use super::{LoopEnv, send_error};
@@ -70,7 +69,7 @@ fn recover_or_interrupt(live: &mut LiveSession, cause: InterruptCause) -> Result
     if live.session().has_submitting_user_turn() && !live.session().has_active_assistant_turn() {
         live.change(recover_startup_gap_user_turn)?;
     } else {
-        live.change(|draft| assistant_turns::interrupt(draft, cause));
+        live.change(|draft| draft.interrupt_assistant_turn(cause));
     }
     Ok(())
 }
@@ -117,6 +116,29 @@ fn restore_unsent_user_turns(
     })
 }
 
+/// Whether a restart or a materialization has a turn to start on. A Recorded turn is not one: it
+/// starts a call only when a User Shell Call that just ran to its end opens the latch, so a
+/// recovered one waits for the next prompt.
+fn has_user_turn_start(session: &Session) -> bool {
+    session.has_fresh_child_assignment()
+        || session.has_ready_user_turn()
+        || session.has_submitting_user_turn()
+}
+
+/// Whether a provider call has something to run on: a fresh assignment, a queued User Turn
+/// (Ready, or Recorded to ride along) or child result with no turn open, or a continuation ready.
+/// A Recorded turn starts a call only when the start latch was opened for it, which a User Shell
+/// Call that ran to its end does; a restart reads Ready turns only.
+fn can_start_provider_call(session: &Session) -> bool {
+    session.has_fresh_child_assignment()
+        || ((session.has_ready_user_turn()
+            || session.has_recorded_user_turn()
+            || session.has_submitting_user_turn()
+            || session.has_pending_child_results())
+            && !session.has_active_assistant_turn())
+        || session.has_assistant_continuation_ready()
+}
+
 /// The tool and materialization machinery a loop drives, plus the start latch saying whether the
 /// next provider call may start.
 pub(super) struct Work {
@@ -151,7 +173,7 @@ impl Work {
             materialization: None,
             submission: None,
             user_shells: UserShells::default(),
-            start_latch: session.has_user_turn_start(),
+            start_latch: has_user_turn_start(session),
             shell_answer_due: false,
             interrupting: InterruptCause::Steering,
             delegated: session.delegation().is_some(),
@@ -190,7 +212,7 @@ impl Work {
 
     /// Re-read from the Session: open when a User Turn is ready to start.
     pub(super) fn resync(&mut self, session: &Session) {
-        self.start_latch = session.has_user_turn_start();
+        self.start_latch = has_user_turn_start(session);
     }
 
     /// Opened by a settled call; never closed by one.
@@ -224,7 +246,7 @@ impl Work {
     /// fresh call, so a prompt typed meanwhile follows its output; a continuation still starts.
     pub(super) fn may_start(&self, session: &Session) -> bool {
         self.start_latch
-            && session.can_start_provider_call()
+            && can_start_provider_call(session)
             && (session.has_assistant_continuation_ready() || !self.user_shells.is_running())
     }
 
@@ -266,10 +288,13 @@ impl Work {
         for invocation in outcome.admit {
             self.admit(invocation);
         }
-        self.deferred_interrupt |= outcome.defer_interrupt;
         match outcome.after {
             AfterEvent::Unchanged => {}
             AfterEvent::Close => self.close(),
+            AfterEvent::CloseAndDeferInterrupt => {
+                self.close();
+                self.deferred_interrupt = true;
+            }
             AfterEvent::AfterInterrupt => self.after_interrupt(live.session()),
             AfterEvent::OpenIf(allow) => self.open_if(allow),
             AfterEvent::DrainThenFail(error) => {
@@ -278,7 +303,7 @@ impl Work {
                 self.interrupting = InterruptCause::Steering;
                 drained?;
                 live.change(|draft| {
-                    assistant_turns::interrupt(draft, InterruptCause::ProviderFailure)
+                    draft.interrupt_assistant_turn(InterruptCause::ProviderFailure)
                 });
                 self.after_interrupt(live.session());
                 // The failure is recorded and settles the Assignment: it ends here.
@@ -339,7 +364,7 @@ impl Work {
 
     /// Runs the interrupt a response that overflowed its tool call limit deferred.
     fn interrupt(&mut self, draft: &mut SessionDraft) {
-        assistant_turns::interrupt(draft, InterruptCause::ProviderFailure);
+        draft.interrupt_assistant_turn(InterruptCause::ProviderFailure);
         self.after_interrupt(draft.session());
     }
 
@@ -664,7 +689,7 @@ impl Work {
             }) => {
                 self.restore_unsent_messages(live)?;
                 self.drain_for(live, cause).await?;
-                live.change(|draft| assistant_turns::interrupt(draft, cause));
+                live.change(|draft| draft.interrupt_assistant_turn(cause));
                 self.close();
             }
             StopPoint::Cancel(CallStage::Starting {
@@ -673,7 +698,7 @@ impl Work {
                 // Stop a loading turn: see `restore_cancelled_materialization`.
                 self.restore_cancelled_materialization(live)?;
                 self.drain_for(live, cause).await?;
-                live.change(|draft| assistant_turns::interrupt(draft, cause));
+                live.change(|draft| draft.interrupt_assistant_turn(cause));
                 self.after_interrupt(live.session());
             }
             // The loop holds a call that could start, until a config save settles: stopped like one
@@ -691,7 +716,7 @@ impl Work {
                     || self.user_shells.is_running()
                 {
                     self.drain_for(live, cause).await?;
-                    live.change(|draft| assistant_turns::interrupt(draft, cause));
+                    live.change(|draft| draft.interrupt_assistant_turn(cause));
                     self.after_interrupt(live.session());
                 }
             }
@@ -707,7 +732,7 @@ impl Work {
                     // Stop a loading turn: see `restore_cancelled_materialization`.
                     self.restore_cancelled_materialization(live)?;
                     self.drain_for(live, cause).await?;
-                    live.change(|draft| assistant_turns::interrupt(draft, cause));
+                    live.change(|draft| draft.interrupt_assistant_turn(cause));
                     self.after_interrupt(live.session());
                 }
             }
