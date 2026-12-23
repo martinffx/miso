@@ -95,3 +95,9 @@ Corrections approved by the human before the run started, then Unattended Decisi
 - **`components/transcript.rs`, `reached_end` could hold `Latest`:** left. The draw never puts it there, and it would change nothing. T8 reworks this struct for the root and can narrow the type then.
 - **`transcript/text.rs`, `TextLayout::new` takes a `Vec` it only reads:** left. Its one production caller drops the lines, so borrowing saves no copy and changes ten call sites.
 - **Source:** Finish follow-up pass, PR 2
+
+## T8: its files and description left out what the root Transcript needs
+
+- **Answer:** T8 may also change `transcript/cache.rs`, `position.rs` and `tests.rs`, and ADR-0014, and its description says that the root passes the clock for a running shell's timer.
+- **Why:** the banner becomes the first entry, and entries are built and placed in those files. Scrollback Mode shows the timer, so Fullscreen Mode must too. ADR-0014 can name the Composer as the Position's reader once T8 makes it one (miso-uroc).
+- **Source:** Loop batch 3

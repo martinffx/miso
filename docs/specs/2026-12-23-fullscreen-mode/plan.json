@@ -464,7 +464,7 @@
             "prepare_frame, commit_stream_section, insert_startup_banner_once and restore_terminal in run.rs",
             "Order of handling in the Composer's on"
           ],
-          "description": "in Fullscreen the Transcript also draws the root, with the startup banner as its first entry. The Runtime skips the banner insert, commit_stream_section and the final flush. The layout gives the Transcript every spare row and always keeps one row under it for the follow control: ↓ Back to bottom, or New activity once output arrived. In Fullscreen a page is the view's height less two rows. The root keeps its place while a Subagent is viewed. Esc: one check in the Composer's on, before agent_list_key and the lock. It acts only when no Modal, Composer Picker or pending Key Sequence is open. One commit with T7 and T8.",
+          "description": "in Fullscreen the Transcript also draws the root, with the startup banner as its first entry. The Runtime skips the banner insert, commit_stream_section and the final flush. The layout gives the Transcript every spare row and always keeps one row under it for the follow control: ↓ Back to bottom, or New activity once output arrived. In Fullscreen a page is the view's height less two rows. The root keeps its place while a Subagent is viewed. The root passes the clock, so a running shell shows its timer. Esc: one check in the Composer's on, before agent_list_key and the lock. It acts only when no Modal, Composer Picker or pending Key Sequence is open. One commit with T7 and T8.",
           "files": {
             "reuse": [
               "src/ui/realm/run/tests/harness.rs",
@@ -478,6 +478,10 @@
             ],
             "modify": [
               "src/ui/views/transcript.rs",
+              "src/ui/views/transcript/cache.rs",
+              "src/ui/views/transcript/position.rs",
+              "src/ui/views/transcript/tests.rs",
+              "docs/adr/0014-react-style-components-stores-and-a-frame-tick.md",
               "src/ui/realm/components/transcript.rs",
               "src/ui/realm/components/transcript/tests.rs",
               "src/ui/realm/components/composer.rs",
