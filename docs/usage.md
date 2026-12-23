@@ -440,11 +440,16 @@ With `fullscreen = true` in [`miso.toml`](#misotoml), Miso fills the terminal's
 alternate screen and scrolls the conversation itself, the startup banner first,
 instead of writing it to the terminal's scrollback. It is opt-in for now.
 
-The view follows new output until you press PageUp. The text then stays where it
-is while output continues, and the row under it reads `↓ Back to bottom`, or
-`New activity` once something new has arrived. You follow again with Esc, by
-reaching the end, or by sending a message. A page is the height of the view less
-two rows.
+The view follows new output until you press PageUp or turn the mouse wheel up.
+The text then stays where it is while output continues, and the row under it
+reads `↓ Back to bottom`, or `New activity` once something new has arrived. You
+follow again with Esc, by clicking that row, by reaching the end, or by sending a
+message. A page is the height of the view less two rows, and the wheel moves
+three rows at a time. The wheel and the click also work while a prompt is shown.
+
+Miso captures the mouse while it is fullscreen. To select text with the
+terminal's own selection, hold its bypass key while you drag: Shift in most
+terminals, Option in iTerm2.
 
 A child's view works the same way and opens at its latest output; main keeps its
 place while you visit it. Here Esc on a scrolled-up child returns to its latest

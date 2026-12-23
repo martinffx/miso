@@ -31,6 +31,12 @@ use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 
 const MIN_INLINE_VIEWPORT_HEIGHT: u16 = 8;
 
+/// Buttons and the wheel (1000) and drags (1002), reported in SGR form (1006). crossterm's
+/// `EnableMouseCapture` also asks for every pointer move (1003), which would flood the loop that
+/// takes one event at a time.
+const CAPTURE_MOUSE: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+const RELEASE_MOUSE: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
+
 pub trait MisoTerminal {
     #[cfg(test)]
     fn draw<F>(&mut self, render: F) -> io::Result<()>
@@ -194,6 +200,7 @@ impl<W: Write> RealmTerminal<W> {
         ratatui::crossterm::execute!(
             this.terminal.backend_mut(),
             EnterAlternateScreen,
+            Print(CAPTURE_MOUSE),
             EnableBracketedPaste
         )?;
         // Each screen has its own keyboard flags, so they are pushed after entering this one.
@@ -401,14 +408,15 @@ fn push_keyboard_flags(out: &mut impl Write) {
 enum AlternateScreen {
     Stay,
     LeaveBeforePop,
+    /// Fullscreen Mode's own screen, on which it also captured the mouse.
     LeaveAfterPop,
 }
 
 /// Gives the shell its terminal modes back, whatever state the UI was in, for an exit that skips
-/// `restore`: leaves the alternate screen and pops the keyboard-enhancement flags in `mode`'s
-/// order, then turns off bracketed paste, shows the cursor and disables raw mode. Every step is
-/// attempted; the first error is returned. It touches no `RealmTerminal` state, so a signal
-/// handler can call it too.
+/// `restore`: releases the mouse in Fullscreen Mode, leaves the alternate screen and pops the
+/// keyboard-enhancement flags in `mode`'s order, then turns off bracketed paste, shows the cursor
+/// and disables raw mode. Every step is attempted; the first error is returned. It touches no
+/// `RealmTerminal` state, so a signal handler can call it too.
 pub fn restore_terminal_modes(mode: DisplayMode) -> io::Result<()> {
     restore_modes_to(&mut io::stdout(), mode)
 }
@@ -431,6 +439,10 @@ fn give_back_modes(
         AlternateScreen::LeaveBeforePop => ratatui::crossterm::execute!(out, LeaveAlternateScreen),
         AlternateScreen::Stay | AlternateScreen::LeaveAfterPop => Ok(()),
     };
+    let mouse = match alternate {
+        AlternateScreen::LeaveAfterPop => ratatui::crossterm::execute!(out, Print(RELEASE_MOUSE)),
+        AlternateScreen::Stay | AlternateScreen::LeaveBeforePop => Ok(()),
+    };
     let keyboard = if pop_keyboard_flags {
         ratatui::crossterm::execute!(out, PopKeyboardEnhancementFlags)
     } else {
@@ -444,6 +456,7 @@ fn give_back_modes(
     let cursor = ratatui::crossterm::execute!(out, ratatui::crossterm::cursor::Show);
     let raw_mode = terminal::disable_raw_mode();
     before
+        .and(mouse)
         .and(keyboard)
         .and(after)
         .and(paste)

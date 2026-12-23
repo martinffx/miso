@@ -43,6 +43,24 @@ fn start(keyboard: bool) -> io::Result<RealmTerminal<Pipe>> {
     RealmTerminal::fullscreen(|| Pipe, SCREEN, keyboard)
 }
 
+/// Buttons (1000) and drags (1002), reported in SGR form (1006); never every pointer move (1003).
+const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
+
+/// Everything a start writes, with keyboard flags.
+fn started() -> String {
+    format!("\x1b[?1049h{MOUSE_ON}\x1b[?2004h\x1b[>1u")
+}
+
+/// Everything a whole run writes when nothing is drawn: the mouse is released while the
+/// alternate screen is still shown.
+fn whole_run() -> String {
+    format!(
+        "{}{MOUSE_OFF}\x1b[<1u\x1b[?1049l\x1b[?2004l\x1b[?25h",
+        started()
+    )
+}
+
 /// What a kitty-protocol terminal remembers of the bytes: the screen shown, the keyboard flags of
 /// each of its two screens, and bracketed paste.
 #[derive(Debug, Default, PartialEq)]
@@ -99,7 +117,7 @@ const GIVEN_BACK: Shell = Shell {
 fn start_enters_the_alternate_screen_then_pushes_that_screens_keyboard_flags() {
     let terminal = start(true).unwrap();
 
-    assert_eq!(output(), "\x1b[?1049h\x1b[?2004h\x1b[>1u");
+    assert_eq!(output(), started());
     drop(terminal);
 }
 
@@ -111,7 +129,19 @@ fn quit_then_drop_gives_the_shell_back_once() {
     terminal.restore().unwrap();
     drop(terminal);
 
-    assert_eq!(Shell::after(&output()), GIVEN_BACK);
+    let bytes = output();
+    assert_eq!(bytes, whole_run());
+    assert_eq!(Shell::after(&bytes), GIVEN_BACK);
+}
+
+#[test]
+fn quit_alone_releases_the_mouse() {
+    let mut terminal = start(true).unwrap();
+
+    terminal.restore().unwrap();
+
+    assert_eq!(output(), whole_run());
+    std::mem::forget(terminal);
 }
 
 #[test]
@@ -119,10 +149,7 @@ fn drop_alone_pops_the_keyboard_flags_before_leaving_the_alternate_screen() {
     drop(start(true).unwrap());
 
     let bytes = output();
-    assert!(
-        bytes.contains("\x1b[<1u\x1b[?1049l\x1b[?2004l\x1b[?25h"),
-        "{bytes:?}"
-    );
+    assert_eq!(bytes, whole_run());
     assert_eq!(Shell::after(&bytes), GIVEN_BACK);
 }
 
@@ -134,7 +161,9 @@ fn a_panic_gives_the_shell_back() {
     }));
 
     assert!(result.is_err());
-    assert_eq!(Shell::after(&output()), GIVEN_BACK);
+    let bytes = output();
+    assert_eq!(bytes, whole_run());
+    assert_eq!(Shell::after(&bytes), GIVEN_BACK);
 }
 
 #[test]
@@ -145,7 +174,9 @@ fn a_hard_exit_gives_the_shell_back() {
     // The process ends here, so nothing is dropped.
     std::mem::forget(terminal);
 
-    assert_eq!(Shell::after(&output()), GIVEN_BACK);
+    let bytes = output();
+    assert_eq!(bytes, whole_run());
+    assert_eq!(Shell::after(&bytes), GIVEN_BACK);
 }
 
 #[test]
@@ -155,6 +186,21 @@ fn a_hard_exit_in_scrollback_mode_leaves_the_alternate_screen_before_popping() {
     restore_modes_to(&mut Pipe, DisplayMode::Scrollback).unwrap();
 
     assert_eq!(output(), "\x1b[?1049l\x1b[<1u\x1b[?2004l\x1b[?25h");
+}
+
+#[test]
+fn scrollback_mode_sends_no_mouse_mode() {
+    let mut terminal =
+        RealmTerminal::over(|| Pipe, SCREEN, Rect::new(0, 0, 40, 8)).expect("a terminal");
+    // As a started one, which has modes to give back.
+    terminal.restored = false;
+
+    terminal.set_inspection(true).unwrap();
+    drop(terminal);
+
+    let bytes = output();
+    assert!(bytes.contains("\x1b[?2004l"), "{bytes:?}");
+    assert!(!bytes.contains("\x1b[?100"), "{bytes:?}");
 }
 
 #[test]
@@ -171,7 +217,12 @@ fn a_start_that_fails_half_way_gives_the_shell_back() {
     let result = start(true);
 
     assert!(result.is_err());
-    assert_eq!(Shell::after(&output()), GIVEN_BACK);
+    let bytes = output();
+    assert_eq!(
+        bytes,
+        format!("\x1b[?1049h{MOUSE_ON}{MOUSE_OFF}\x1b[?1049l\x1b[?2004l\x1b[?25h")
+    );
+    assert_eq!(Shell::after(&bytes), GIVEN_BACK);
 }
 
 fn draw(terminal: &mut RealmTerminal<Pipe>, text: &'static str) {

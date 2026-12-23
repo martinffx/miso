@@ -34,10 +34,9 @@ use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, name_for};
 use crate::ui::views::PermissionsSources;
 use tuirealm::application::{Application, ApplicationResult};
-use tuirealm::event::NoUserEvent;
-use tuirealm::event::{Key, KeyEvent};
+use tuirealm::event::{Key, KeyEvent, KeyModifiers, MouseEventKind, NoUserEvent};
 use tuirealm::listener::EventListenerCfg;
-use tuirealm::subscription::{EventClause, Sub, SubClause};
+use tuirealm::subscription::{EventClause, MouseEventClause, Sub, SubClause};
 
 /// What differs between the live Runtime and a test Runtime.
 pub(super) struct RuntimeParts {
@@ -232,13 +231,21 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// Mounts the Transcript, which selects its props from the stores in its draw. The Composer
     /// has the keys in a Subagent's view, so the Transcript is handed the keys that scroll it or
-    /// follow it (PgUp, PgDn and Enter), and the Tick.
+    /// follow it (PgUp, PgDn and Enter), the mouse, and the Tick.
     fn mount_transcript(&mut self) -> ApplicationResult<()> {
         let keys = [Key::PageUp, Key::PageDown, Key::Enter]
             .map(|key| EventClause::Keyboard(KeyEvent::from(key)));
+        // tuirealm matches a mouse clause by its ranges alone, so this one takes every kind and
+        // modifier; a second clause would hand each event over twice.
+        let mouse = EventClause::Mouse(MouseEventClause {
+            kind: MouseEventKind::Down(tuirealm::event::MouseButton::Left),
+            modifiers: KeyModifiers::NONE,
+            column: 0..u16::MAX,
+            row: 0..u16::MAX,
+        });
         let subscriptions = keys
             .into_iter()
-            .chain([EventClause::Tick])
+            .chain([mouse, EventClause::Tick])
             .map(|event| Sub::new(event, SubClause::Always))
             .collect();
         self.app.mount(

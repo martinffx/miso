@@ -202,6 +202,11 @@ pub(super) fn view<T: MisoTerminal>(
     let prompt = screen.prompt.map(prompt_id);
 
     terminal.draw_with_height(viewport_height, |frame| {
+        // Given no area when something covers the frame, the Transcript forgets what it last
+        // drew, so the mouse reaches nothing there.
+        if prompt_fills_frame || permissions_open {
+            app.view(&Id::Transcript, frame, Rect::default());
+        }
         if prompt_fills_frame {
             if let Some(id) = &prompt {
                 app.view(id, frame, frame.area());
