@@ -604,6 +604,30 @@ fn the_sandbox_row_shows_the_saved_mode_and_that_it_applies_on_restart() {
 }
 
 #[test]
+fn the_fullscreen_row_saves_and_says_it_applies_on_restart() {
+    let mut rig = rig(Some(state(|state| {
+        saved(state, |saved| saved.fullscreen = false)
+    })));
+    down(&mut rig, 4);
+
+    let screen = rig.draw();
+    let at = screen
+        .iter()
+        .position(|line| line.contains("fullscreen: off"))
+        .expect("the fullscreen row is drawn");
+    assert!(
+        shows(&screen[at..at + 2], "Applies on restart."),
+        "{screen:?}"
+    );
+
+    rig.tap(Key::Enter);
+    rig.tap(Key::Up);
+    rig.tap(Key::Enter);
+
+    assert_eq!(rig.sent(), [Setting::Fullscreen(true)]);
+}
+
+#[test]
 fn decision_model_editor_validates_saves_and_clears() {
     let expected: ModelId = "openrouter/anthropic/claude-opus-5.5".parse().unwrap();
     {

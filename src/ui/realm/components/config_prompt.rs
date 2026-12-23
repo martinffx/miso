@@ -38,7 +38,7 @@ use tuirealm::event::{Event, Key, KeyEvent, NoUserEvent};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::state::State;
 use values::{
-    auto_approval_name, effort_name, number_name, number_text, parse_decision_model, parse_item,
+    effort_name, number_name, number_text, on_off_name, parse_decision_model, parse_item,
     parse_number,
 };
 
@@ -71,7 +71,8 @@ impl TabKey {
             SettingKey::Theme
             | SettingKey::LogLevel
             | SettingKey::MaxConcurrentAgents
-            | SettingKey::GitTimeout => Self::General,
+            | SettingKey::GitTimeout
+            | SettingKey::Fullscreen => Self::General,
             SettingKey::Model | SettingKey::Mode | SettingKey::ReasoningEffort => Self::Model,
             SettingKey::ShellRules
             | SettingKey::ReadRoots
@@ -404,6 +405,12 @@ impl ConfigPrompt {
                                 "How long an @path waits for git before reading the file as is. Applies on restart.",
                             ),
                         ),
+                        setting(
+                            SettingKey::Fullscreen,
+                            "fullscreen",
+                            on_off_name(saved.fullscreen).to_owned(),
+                            Some(RESTART),
+                        ),
                     ],
                     Vec::new(),
                 )
@@ -448,7 +455,7 @@ impl ConfigPrompt {
                 rows.push(setting(
                     SettingKey::AutoApproval,
                     "auto approval",
-                    auto_approval_name(saved.auto_approval).to_owned(),
+                    on_off_name(saved.auto_approval).to_owned(),
                     Some("Default for new sessions."),
                 ));
                 rows.push(setting(
@@ -509,6 +516,12 @@ impl ConfigPrompt {
             description,
             action: Action::Save(setting),
         };
+        let on_off = |setting: fn(bool) -> Setting| -> Vec<Choice> {
+            [true, false]
+                .into_iter()
+                .map(|enabled| save(on_off_name(enabled).to_owned(), setting(enabled), None))
+                .collect()
+        };
         let (title, choices, current): (String, Vec<Choice>, String) = match field {
             Field::Setting(SettingKey::Theme) => (
                 "theme".into(),
@@ -554,17 +567,13 @@ impl ConfigPrompt {
             ),
             Field::Setting(SettingKey::AutoApproval) => (
                 "auto approval".into(),
-                [true, false]
-                    .into_iter()
-                    .map(|enabled| {
-                        save(
-                            auto_approval_name(enabled).to_owned(),
-                            Setting::AutoApproval(enabled),
-                            None,
-                        )
-                    })
-                    .collect(),
-                auto_approval_name(saved.auto_approval).to_owned(),
+                on_off(Setting::AutoApproval),
+                on_off_name(saved.auto_approval).to_owned(),
+            ),
+            Field::Setting(SettingKey::Fullscreen) => (
+                "fullscreen".into(),
+                on_off(Setting::Fullscreen),
+                on_off_name(saved.fullscreen).to_owned(),
             ),
             Field::Setting(SettingKey::SandboxMode) => (
                 "sandbox".into(),

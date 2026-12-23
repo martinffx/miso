@@ -256,6 +256,7 @@ impl<P> ActiveChoice<P> {
             | Setting::ReadRoots(_)
             | Setting::DecisionModel(_)
             | Setting::AutoApproval(_)
+            | Setting::Fullscreen(_)
             | Setting::SandboxMode(_)
             | Setting::ProjectTrust(..)
             | Setting::ProjectServers(..)

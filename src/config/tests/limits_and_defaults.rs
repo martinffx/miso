@@ -75,6 +75,17 @@ fn default_config_has_all_sensible_defaults() {
 }
 
 #[test]
+fn fullscreen_is_off_when_nothing_says_otherwise() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
+
+    assert!(!loaded.config.fullscreen);
+    assert!(!loaded.saved.fullscreen);
+    assert!(!Config::default().fullscreen);
+}
+
+#[test]
 fn agent_limits_default_and_validate() {
     let config = Config::default();
     assert_eq!(config.agents.max_concurrent, 128);
