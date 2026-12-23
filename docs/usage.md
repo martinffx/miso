@@ -230,6 +230,38 @@ first exits or crashes.
 - `miso --continue` (`-c`) reopens the most recently updated Session whose Workspace Root is the current one.
 - `miso --resume <session-id>` (`-r`) reopens one exact full UUID of this project, from any of its worktrees; the Session runs in its own stored Workspace Root. A Session is tied to its Workspace Root; if that directory was removed, recreating it (for example with `git worktree add`) lets the Session resume.
 
+Quitting prints the command that reopens the Session. With `fullscreen = false`
+that is all:
+
+```text
+
+Resume this session with:
+miso --resume <session-id>
+```
+
+From [the fullscreen transcript](#the-fullscreen-transcript), which leaves nothing
+in the terminal, it prints the Miso logo, the command and the Session's token
+usage, Subagents included, as plain text:
+
+```text
+███╗   ███╗██╗███████╗ ██████╗
+████╗ ████║██║██╔════╝██╔═══██╗
+██╔████╔██║██║███████╗██║   ██║
+██║╚██╔╝██║██║╚════██║██║   ██║
+██║ ╚═╝ ██║██║███████║╚██████╔╝
+╚═╝     ╚═╝╚═╝╚══════╝ ╚═════╝
+
+Continue  miso --resume 123e4567-e89b-12d3-a456-426614174000
+Usage     ↑27.5k ↓200 · ⟳45.5k · $0.42
+```
+
+The usage reads as in the Status Bar: input and output tokens, cached tokens,
+then the cost. A `+` marks a cost that is missing some calls, an unknown cost is
+left out, and with no usage there is no `Usage` line.
+
+A Session with no turns cannot be reopened, so quitting it prints nothing. A
+forced exit (a second SIGHUP or SIGTERM) prints nothing either.
+
 Every root Session records its Model ID, and resuming
 restores it, so the next message goes to that provider. Other settings come from
 your current config; a Session saved before this change has no Model ID and uses your config. A Session whose profile was removed from the config resumes on the default model.

@@ -5,6 +5,7 @@ pub(crate) mod agent_header;
 mod agent_rows;
 pub(crate) mod banner;
 mod checklist;
+pub(crate) mod exit_summary;
 pub(crate) mod footer;
 pub(crate) mod mcp_servers;
 mod mcp_status;

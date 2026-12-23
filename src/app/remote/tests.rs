@@ -690,6 +690,37 @@ fn the_resume_hint_names_the_command_that_reopens_the_session() {
     );
 }
 
+fn left_behind() -> ResumableSession {
+    ResumableSession {
+        id: Uuid::new_v4(),
+        usage: Default::default(),
+    }
+}
+
+#[test]
+fn quitting_fullscreen_prints_the_exit_summary() {
+    let session = left_behind();
+
+    assert_eq!(
+        exit_text(DisplayMode::Fullscreen, &session),
+        crate::ui::views::exit_summary::lines(&session).join("\n")
+    );
+    assert!(
+        exit_text(DisplayMode::Fullscreen, &session)
+            .ends_with(&format!("\n\nContinue  miso --resume {}", session.id))
+    );
+}
+
+#[test]
+fn quitting_scrollback_mode_prints_the_resume_hint_alone() {
+    let session = left_behind();
+
+    assert_eq!(
+        exit_text(DisplayMode::Scrollback, &session),
+        resume_hint(session.id)
+    );
+}
+
 fn shown_error(app: &ClientApp) -> Option<String> {
     app.store
         .select(|session| session.live().error().map(ToString::to_string))

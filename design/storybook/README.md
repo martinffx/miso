@@ -62,6 +62,10 @@ How `root.tsx` mirrors the Model: `SubmitComposer` becomes `Command::SubmitCompo
 3. Translate struct fields into `useState`/`useMemo`, `Component::on` into `useKeys`, and emitted `UiMsg` into `onMsg`.
 4. Add a story per named state, wrapped in the providers seeded from `fixtures/sessions.ts`; extend the fake Agent only if a new `Command` needs an answer.
 
+## Exit summary
+
+`components/Exit Summary` shows `views/exit_summary.ts`, the plain text the shell gets after quitting Fullscreen Mode (`src/app/remote.rs` prints it; there is no component). Scrollback Mode's resume hint is not mocked.
+
 ## Screens
 
 Open `screens/Screens` (`components/screens.stories.tsx`) for full layouts, sized by the width and height controls; in Scrollback Mode content anchors to the bottom and the top clips like scrollback, and the `Fullscreen*` screens fill the height.

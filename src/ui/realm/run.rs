@@ -41,6 +41,7 @@ use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 #[cfg(test)]
 use crate::ui::views::ActivityProps;
 use crate::ui::views::banner;
+use crate::ui::views::exit_summary::ResumableSession;
 use tuirealm::application::PollStrategy;
 
 /// The frame clock: the Tick that draws.
@@ -469,13 +470,10 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// The root Session `miso --resume` can reopen: None while it has no turns, as it then has
     /// no Session Log.
-    pub fn resumable_session(&mut self) -> Option<uuid::Uuid> {
+    pub(crate) fn resumable_session(&mut self) -> Option<ResumableSession> {
         let mut agent = self.agent.borrow_mut();
         agent.pin_root();
-        agent
-            .root()
-            .filter(|root| !root.is_root_without_turns())
-            .map(Session::id)
+        agent.root().and_then(ResumableSession::of)
     }
 
     fn run_loop(&mut self) -> io::Result<()> {

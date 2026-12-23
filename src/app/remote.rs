@@ -26,7 +26,9 @@ use crate::protocol::{Catalogs, ClientMessage, OpenParams, OpenStart, Snapshot};
 use crate::ui::realm::LoadWarning;
 use crate::ui::store::AgentStore;
 use crate::ui::store::agent::remote::DaemonConnection;
+use crate::ui::store::ui::DisplayMode;
 use crate::ui::theme::UiTheme;
+use crate::ui::views::exit_summary::{self, ResumableSession};
 use uuid::Uuid;
 
 /// What the daemon-build startup is given.
@@ -162,10 +164,19 @@ impl ClientApp {
         if let Some(reason) = ended.reason() {
             eprintln!("{reason}");
         }
-        if let Some(id) = result? {
-            println!("{}", resume_hint(id));
+        if let Some(session) = result? {
+            println!("{}", exit_text(mode, &session));
         }
         Ok(())
+    }
+}
+
+/// What quitting prints about the Session it leaves in the Daemon.
+fn exit_text(mode: DisplayMode, session: &ResumableSession) -> String {
+    match mode {
+        DisplayMode::Fullscreen => exit_summary::lines(session).join("\n"),
+        // The startup banner is still in the terminal's scrollback.
+        DisplayMode::Scrollback => resume_hint(session.id),
     }
 }
 
