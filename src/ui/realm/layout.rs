@@ -6,6 +6,8 @@
 
 use ratatui::layout::{Constraint, Direction, Rect};
 
+use crate::ui::store::ui::DisplayMode;
+
 /// A component that knows how many rows it wants. The layout asks it, once a frame, before any
 /// component draws; a draw writes nothing but its own clamp.
 pub(super) trait Measure {
@@ -43,6 +45,7 @@ pub(super) struct PickerFooter {
 /// What the layout needs to know, as plain values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct LayoutInputs {
+    pub display_mode: DisplayMode,
     pub terminal_height: u16,
     pub composer_lines: u16,
     pub stream_lines: u16,
@@ -60,6 +63,7 @@ pub(super) struct LayoutInputs {
 /// Heights of each band of the frame, top to bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Layout {
+    pub display_mode: DisplayMode,
     pub viewport_height: u16,
     pub stream_height: u16,
     pub stream_composer_gap_height: u16,
@@ -76,7 +80,10 @@ pub(super) struct Layout {
 /// Where each band sits in a frame area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Areas {
+    /// Empty in Fullscreen Mode, which has no Stream Section.
     pub stream: Rect,
+    /// Main's Transcript and its follow control, empty in Scrollback Mode.
+    pub transcript: Rect,
     pub activity: Rect,
     pub todos: Rect,
     pub mcp: Rect,
@@ -129,10 +136,37 @@ pub(super) fn measure(inputs: LayoutInputs, rows_for: impl FnOnce(u16) -> u16) -
         .saturating_add(prompt_height)
         .saturating_add(mcp_height)
         .min(inputs.terminal_height);
+    if inputs.display_mode == DisplayMode::Fullscreen {
+        layout.fill(inputs.terminal_height);
+    }
     layout
 }
 
 impl Layout {
+    /// Fullscreen Mode takes all `height` rows. The Composer and a prompt keep theirs first, then
+    /// the follow control its row, in the gap; the other bands keep what is left in turn, and the
+    /// Transcript, in the stream's place, has the rest.
+    fn fill(&mut self, height: u16) {
+        self.stream_composer_gap_height = STREAM_COMPOSER_GAP_HEIGHT;
+        let mut spare = height;
+        for band in [
+            &mut self.composer_height,
+            &mut self.prompt_height,
+            &mut self.stream_composer_gap_height,
+            &mut self.activity_height,
+            &mut self.status_height,
+            &mut self.mode_line_height,
+            &mut self.todo_height,
+            &mut self.mcp_height,
+            &mut self.agents_height,
+        ] {
+            *band = (*band).min(spare);
+            spare -= *band;
+        }
+        self.stream_height = spare;
+        self.viewport_height = height;
+    }
+
     /// Splits `area` into the bands, in order.
     pub(super) fn areas(&self, area: Rect) -> Areas {
         let chunks = ratatui::layout::Layout::default()
@@ -151,8 +185,22 @@ impl Layout {
             ])
             .split(area);
 
+        let (stream, transcript) = match self.display_mode {
+            DisplayMode::Scrollback => (chunks[0], Rect::default()),
+            DisplayMode::Fullscreen => {
+                let height = chunks[0].height + chunks[1].height;
+                (
+                    Rect::default(),
+                    Rect {
+                        height,
+                        ..chunks[0]
+                    },
+                )
+            }
+        };
         Areas {
-            stream: chunks[0],
+            stream,
+            transcript,
             todos: chunks[2],
             activity: chunks[3],
             mcp: chunks[4],
@@ -436,6 +484,7 @@ fn pass(inputs: &LayoutInputs, terminal_height: u16) -> Layout {
         .max(MIN_STREAM_HEIGHT.min(viewport_height));
 
     Layout {
+        display_mode: inputs.display_mode,
         viewport_height,
         stream_height,
         stream_composer_gap_height,

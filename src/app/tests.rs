@@ -57,3 +57,29 @@ async fn a_signal_quits_the_ui_and_a_second_one_exits_hard() {
         forwarder.await.unwrap();
     }
 }
+
+#[test]
+fn the_display_mode_is_chosen_from_the_config() {
+    for (fullscreen, mode) in [
+        (false, DisplayMode::Scrollback),
+        (true, DisplayMode::Fullscreen),
+    ] {
+        let config = Config {
+            fullscreen,
+            ..Config::default()
+        };
+
+        let metadata = selection_metadata(
+            &config,
+            Vec::new(),
+            Arc::default(),
+            &ModelNames::default(),
+            Path::new("."),
+            PermissionsOverview::default(),
+            Vec::new(),
+            SandboxStatus::Off,
+        );
+
+        assert_eq!(metadata.display_mode, mode);
+    }
+}

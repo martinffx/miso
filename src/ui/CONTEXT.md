@@ -32,7 +32,7 @@ The Store of the drafts the user is writing: for each agent (main and each Subag
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart), the display mode, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It also holds the Stream Section, which the Runtime commits each frame in Scrollback Mode. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -48,7 +48,7 @@ One named part of a Frame that applies one slice of the Replica, or of the repli
 _Avoid_: Effect, reconcile, sync.
 
 **Runtime**:
-What owns the terminal, the Components' application, the Store handles, the clock and the Frame loop. Each Frame it reads the terminal size and what the Daemon sent since the last Frame, has the Agent Store pin the root Session, runs the Frame Steps, derives the Screen and sets focus, commits the Stream Section to scrollback and draws through the App View. It holds no UI state: that lives in the Stores and the Components.
+What owns the terminal, the Components' application, the Store handles, the clock and the Frame loop. Each Frame it reads the terminal size and what the Daemon sent since the last Frame, has the Agent Store pin the root Session, runs the Frame Steps, derives the Screen and sets focus, in Scrollback Mode commits the Stream Section to scrollback, and draws through the App View. It holds no UI state: that lives in the Stores and the Components.
 _Avoid_: Model, App, controller.
 
 **App View**:
@@ -83,9 +83,21 @@ _Avoid_: Subagent Run.
 An exact known `@name` in user-authored text naming an Agent Definition. It does not request a file read or launch a child; `@./name` forces a colliding File Reference.
 _Avoid_: Assignment, UI launch command.
 
+**Fullscreen Mode**:
+The UI fills the terminal's alternate screen and Miso scrolls the Transcript itself.
+_Avoid_: Fullscreen TUI, alternate screen mode.
+
+**Scrollback Mode**:
+The UI is a Viewport at the bottom, and finished lines go to Native Scrollback. The Stream Section and the Committed Line Cursor exist only here.
+_Avoid_: Inline mode.
+
 **Transcript**:
-The scrollable view of a child's whole Session Projection, starting with its prompt. It is read from its Position.
+The scrollable view of the Viewed Agent's whole Session Projection: main's starts with the startup banner, a Subagent's with its prompt. It is read from its Position. In Scrollback Mode only a Subagent's is shown.
 _Avoid_: Inspector, Agent Inspector, transcript view.
+
+**Follow Control**:
+The row under the Transcript in Fullscreen Mode. It is blank while the view follows, and on a held view offers the way back to the latest output, saying so once new output has arrived.
+_Avoid_: Scroll button, jump button.
 
 **Position**:
 Where the Transcript is read from: the latest output, which the view follows as more arrives, or a place in the text being read, which stays at the top whatever arrives.
@@ -308,8 +320,9 @@ _Avoid_: Persistent settings screen, Agent control.
 - The Agent List sits under the Mode Line, after a blank row: `main` first, then one Agent Row per running Subagent; rows that do not fit collapse into "+N more" and keep the Viewed Agent's row shown. Identity colors remain consistent across rows, picker, Viewed Agent and scrollback.
 - Plain Down from an empty unlocked Composer, with nothing newer to recall, gives the Agent List the keys, with the cursor on the Viewed Agent. While it has them, Up and Down switch the Viewed Agent along the list (Up from the first Subagent views main; Up in main and Down on the last row stay), and Enter, typing or Esc give the keys back as under List Focus. In main, Up from the Composer still recalls Composer History, which is root-only. `/agents` reaches finished children.
 - The Composer is shown while viewing a child, drawn as the root's is, with the placeholder `Message @name…` and the child's label in its top border in the child's identity color. A message goes to the Viewed Agent, the draft is the child's own and is kept per agent, and a refused message keeps its text and shows the reason. A prompt or a Modal replaces it as it does over the root.
-- Esc in a child's view, with no Shell Draft open and no prompt shown, returns to the root with its own draft. Ctrl-C stops the Viewed Agent only, and never arms the Exit Confirmation there; a first Esc or Ctrl-C only closes an open Shell Draft.
-- A Viewed Agent that is a child opens at its latest output and follows it. PgUp holds the view, which keeps the same text at the top through new output and a resize; PgDn to the bottom, or sending it a message, follows again. Switching to another child follows too.
+- Esc in a child's view, with no Shell Draft open and no prompt shown, returns to the root with its own draft; in Fullscreen Mode a held view takes that Esc first. Ctrl-C stops the Viewed Agent only, and never arms the Exit Confirmation there; a first Esc or Ctrl-C only closes an open Shell Draft.
+- A Transcript follows the latest output until PgUp holds it, which keeps the same text at the top through new output and a resize. A held view follows again as soon as it reaches the end, whatever brought it there (PgDn, a larger window, showing less tool detail, a new Session), and when a message is sent. A Subagent's view opens at its latest output; main keeps its place while one is viewed.
+- In Fullscreen Mode, Esc on a held view follows again and does nothing else, before it leaves the Agent List or a child's view, closes a Shell Draft or cancels work. A Modal, a Composer Picker, a Pending Prefix and a prompt keep their own Esc; Ctrl-C is not affected.
 - A Subagent that finishes while not viewed leaves the rows; Native Scrollback gets one line with the outcome of each finished Assignment.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
 - Prompts keep immutable Session ownership. A prompt replaces the Composer and has the keyboard while shown; the Composer keeps its draft and gets the keyboard back when the prompt goes. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. A key the prompt does not bind is dropped, never typed into the Composer.

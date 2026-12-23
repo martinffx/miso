@@ -28,6 +28,7 @@ Line 1 of each mirrored file names its Rust file.
 | TS | Rust |
 |---|---|
 | `<Viewport width height>`: monospace grid, 1 cell = 1ch; `height` rows clip at the top | the terminal window size |
+| `<FullHeight fill>`, `<Fill follow>` | Fullscreen Mode's `Layout::fill`: the Transcript over every spare row |
 | `<Column style>` | `Layout::vertical` with `Constraint::Length` rows; `style` is `Paragraph::style` |
 | `<Line>`, `<Span style="accent_bold">` | `Line`, `Span::styled(.., theme.accent_bold)` |
 | `<Panel title style>` | `Block::bordered().title(..).border_style(..)` |
@@ -37,7 +38,7 @@ Line 1 of each mirrored file names its Rust file.
 | `useMemo` | `Memo` |
 | `useEffect`: the 250 ms interval; the blocks effect | the `Tick` subscription / `PHASE_PERIOD` (`model.rs`); `take_awaiting` (`model.rs`) |
 | `AgentStoreProvider`, `useAgentStore(selector)`, `useAgentDispatch()` | `Shared<AgentStore>`: `select` over the published Session, `dispatch(Command) -> bool` |
-| `UiStoreProvider`, `useUiStore(selector)`, `useUiDispatch()`, `UiAction`, `reduce` | `Shared<UiStore>`, `UiAction`, the pure `reduce` in `store/ui.rs` (subset: `phase`, `awaiting`, `git`, `exit`) |
+| `UiStoreProvider`, `useUiStore(selector)`, `useUiDispatch()`, `UiAction`, `reduce` | `Shared<UiStore>`, `UiAction`, the pure `reduce` in `store/ui.rs` (subset: `phase`, `awaiting`, `git`, `exit`, `display_mode`, `transcript`) |
 | `screen(session, ..)` in `store/screen.ts` | `store/screen.rs`: `Screen{base, prompt, keys}`, derived each render and never stored |
 | `UiMsg` (`SubmitComposer`, `Decide`, `Interrupt(CtrlC \| Esc)`) | `realm/types.rs` `UiMsg`, a subset |
 | `Command` (`SubmitComposer`, `ToolApproval`, `Cancel`, `SessionCommand` wrapper) | `agent::protocol::Command`, a subset |
@@ -63,14 +64,14 @@ How `root.tsx` mirrors the Model: `SubmitComposer` becomes `Command::SubmitCompo
 
 ## Screens
 
-Open `screens/Screens` (`components/screens.stories.tsx`) for full layouts, sized by the width and height controls; content anchors to the bottom and the top clips like scrollback.
+Open `screens/Screens` (`components/screens.stories.tsx`) for full layouts, sized by the width and height controls; in Scrollback Mode content anchors to the bottom and the top clips like scrollback, and the `Fullscreen*` screens fill the height.
 
 ## Known limitations
 
 - No text wrapping (rows clip) and no scrollback or commit.
 - Default theme only.
 - The ItemCard status badge is not mocked, so tool card `⏺` markers always use `item_card_prefix` (Rust colours them by badge tone).
-- Not mocked: Composer History, argument hint, `V` unfold of a clipped command, the note editor, arming a decision, `Reading files...`, Checklist, Agent Rows, Transcript, permissions panel, Composer Pickers and Question Prompt.
+- Not mocked: Composer History, argument hint, `V` unfold of a clipped command, the note editor, arming a decision, `Reading files...`, Checklist, Agent Rows, a Subagent's view, the Transcript's scroll keys (a story seeds the held row), permissions panel, Composer Pickers and Question Prompt.
 - Tab, Shift+Tab, Home/End and Ctrl-Up/Down are inert, even though footers mention them.
 - The Composer clears its own draft on Enter (Rust's Model clears it after the submit is accepted). Root cannot see the draft, so Esc or Ctrl-C with a draft does not clear it: Ctrl-C arms the Exit Confirmation and a second Ctrl-C logs `quit`, and typing does not disarm it (Rust clears the draft and `ComposerChanged` disarms).
 - Detail lines (Timeout, Workspace Root, Shell) are omitted from the Permission Prompt.

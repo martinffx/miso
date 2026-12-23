@@ -2,6 +2,7 @@ use super::*;
 
 fn inputs(terminal_height: u16) -> LayoutInputs {
     LayoutInputs {
+        display_mode: DisplayMode::Scrollback,
         terminal_height,
         composer_lines: 1,
         stream_lines: 0,
@@ -738,4 +739,45 @@ fn a_prompt_and_the_agent_rows_take_their_rows_before_the_mcp_rows() {
     assert_eq!(layout.agents_height, 4);
     assert_eq!(layout.mcp_height, 5);
     assert!(total(&layout) <= 20);
+}
+
+#[test]
+fn fullscreen_fills_the_screen_and_always_keeps_the_follow_controls_row() {
+    let fullscreen = |height, activity_visible| LayoutInputs {
+        display_mode: DisplayMode::Fullscreen,
+        activity_visible,
+        ..inputs(height)
+    };
+    let area = |layout: &Layout| layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
+
+    let roomy = measure(fullscreen(30, true), |_| 0);
+    assert_eq!(roomy.viewport_height, 30);
+    assert_eq!(roomy.stream_composer_gap_height, 1);
+    assert_eq!(total(&roomy), 30);
+    assert_eq!(area(&roomy).transcript.bottom(), area(&roomy).activity.y);
+    assert_eq!(area(&roomy).stream, Rect::default());
+
+    // The Composer keeps its rows first, then the follow control, then the Transcript.
+    for height in 0..6 {
+        let layout = measure(fullscreen(height, true), |_| 0);
+        assert_eq!(layout.composer_height, height.min(MIN_COMPOSER_HEIGHT));
+        assert_eq!(
+            layout.stream_composer_gap_height,
+            height.saturating_sub(MIN_COMPOSER_HEIGHT).min(1)
+        );
+        assert!(total(&layout) <= height, "{layout:?}");
+    }
+
+    // A prompt's band leaves the follow control its row, before the Transcript has any.
+    let prompting = measure(
+        LayoutInputs {
+            prompt_rows: Some(40),
+            ..fullscreen(12, true)
+        },
+        |_| 0,
+    );
+    assert_eq!(prompting.prompt_height, 7);
+    assert_eq!(prompting.stream_composer_gap_height, 1);
+    assert_eq!(prompting.stream_height, 0);
+    assert_eq!(total(&prompting), 12);
 }

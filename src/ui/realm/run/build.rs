@@ -65,7 +65,7 @@ impl RuntimeOpts<RealmTerminal> {
     ) -> io::Result<Self> {
         Ok(Self {
             agent,
-            terminal: Some(RealmTerminal::new()?),
+            terminal: Some(RealmTerminal::new(selection_metadata.display_mode)?),
             theme,
             selection_metadata,
             clock: system_clock(),
@@ -99,6 +99,8 @@ impl<T: MisoTerminal> Runtime<T> {
         let configured = &opts.selection_metadata.current_theme;
         let theme_name = name_for(&opts.theme, configured);
         let ui = Shared::<UiStore>::default();
+        ui.borrow_mut()
+            .dispatch(UiAction::DisplayMode(opts.selection_metadata.display_mode));
         ui.borrow_mut()
             .dispatch(UiAction::Theme(Box::new(ActiveTheme {
                 name: theme_name,

@@ -10,6 +10,7 @@ use inline::{
 use screen_backend::{Screen, ScreenBackend};
 
 use super::herdr_status::{self, ProgramStatus};
+use crate::ui::store::ui::DisplayMode;
 
 use ratatui::backend::Backend;
 use ratatui::crossterm::cursor::{MoveTo, position as cursor_position};
@@ -18,7 +19,10 @@ use ratatui::crossterm::event::{
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::style::Print;
-use ratatui::crossterm::terminal::{self, Clear, ClearType, supports_keyboard_enhancement};
+use ratatui::crossterm::terminal::{
+    self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen,
+    supports_keyboard_enhancement,
+};
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 #[cfg(test)]
@@ -58,6 +62,7 @@ pub trait MisoTerminal {
 #[derive(Debug)]
 pub struct RealmTerminal<W: Write = io::Stdout> {
     terminal: Terminal<ScreenBackend<W>>,
+    mode: DisplayMode,
     /// Opens a fresh writer to the same screen, for a Terminal rebuilt after inspection.
     open: fn() -> W,
     screen: Screen,
@@ -71,7 +76,21 @@ pub struct RealmTerminal<W: Write = io::Stdout> {
 }
 
 impl RealmTerminal {
-    pub fn new() -> io::Result<Self> {
+    pub fn new(mode: DisplayMode) -> io::Result<Self> {
+        match mode {
+            DisplayMode::Scrollback => Self::inline(),
+            DisplayMode::Fullscreen => {
+                let keyboard = Self::keyboard_enhancement_supported();
+                let mut terminal = Self::fullscreen(io::stdout, Screen::REAL, keyboard)?;
+                // A failure drops the terminal, which leaves the alternate screen again.
+                terminal::enable_raw_mode()?;
+                terminal.reports_status = herdr_status::in_herdr();
+                Ok(terminal)
+            }
+        }
+    }
+
+    fn inline() -> io::Result<Self> {
         let screen_size = terminal::size().unwrap_or((80, 24));
         let cursor_y = cursor_position()
             .map(|(_, y)| y)
@@ -91,13 +110,11 @@ impl RealmTerminal {
         ratatui::crossterm::execute!(terminal.backend_mut(), EnableBracketedPaste)?;
         let kbd_enhanced = Self::keyboard_enhancement_supported();
         if kbd_enhanced {
-            let _ = ratatui::crossterm::execute!(
-                terminal.backend_mut(),
-                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-            );
+            push_keyboard_flags(terminal.backend_mut());
         }
         Ok(Self {
             terminal,
+            mode: DisplayMode::Scrollback,
             open: io::stdout,
             screen: Screen::REAL,
             kbd_enhanced,
@@ -139,6 +156,7 @@ impl<W: Write> RealmTerminal<W> {
                     viewport: Viewport::Fixed(viewport_area),
                 },
             )?,
+            mode: DisplayMode::Scrollback,
             open,
             screen,
             kbd_enhanced: false,
@@ -149,6 +167,41 @@ impl<W: Write> RealmTerminal<W> {
             viewport_area,
             root_viewport: None,
         })
+    }
+
+    /// Takes the alternate screen for the whole run, leaving raw mode to the caller. A step that
+    /// fails drops the terminal, so what was done before it is undone.
+    fn fullscreen(open: fn() -> W, screen: Screen, keyboard: bool) -> io::Result<Self> {
+        let (width, height) = (screen.size)().unwrap_or((80, 24));
+        let viewport_area = Rect::new(0, 0, width, height);
+        let mut this = Self {
+            terminal: Terminal::with_options(
+                ScreenBackend::new(open(), screen),
+                TerminalOptions {
+                    viewport: Viewport::Fixed(viewport_area),
+                },
+            )?,
+            mode: DisplayMode::Fullscreen,
+            open,
+            screen,
+            kbd_enhanced: false,
+            reports_status: false,
+            restored: false,
+            last_height: height,
+            viewport_area,
+            root_viewport: None,
+        };
+        ratatui::crossterm::execute!(
+            this.terminal.backend_mut(),
+            EnterAlternateScreen,
+            EnableBracketedPaste
+        )?;
+        // Each screen has its own keyboard flags, so they are pushed after entering this one.
+        if keyboard {
+            this.kbd_enhanced = true;
+            push_keyboard_flags(this.terminal.backend_mut());
+        }
+        Ok(this)
     }
 
     fn finish_viewport(&mut self) -> io::Result<()> {
@@ -206,7 +259,8 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
     {
         let screen_size =
             (self.screen.size)().unwrap_or((self.viewport_area.width, self.viewport_area.bottom()));
-        if self.root_viewport.is_some() {
+        // The whole screen is drawn, whatever height was asked for.
+        if self.mode == DisplayMode::Fullscreen || self.root_viewport.is_some() {
             let area = Rect::new(0, 0, screen_size.0, screen_size.1);
             if area != self.viewport_area {
                 self.viewport_area = area;
@@ -238,22 +292,17 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
     }
 
     fn set_inspection(&mut self, active: bool) -> io::Result<()> {
-        if active == self.root_viewport.is_some() {
+        // Fullscreen Mode is on the alternate screen for the whole run.
+        if self.mode == DisplayMode::Fullscreen || active == self.root_viewport.is_some() {
             return Ok(());
         }
         if active {
-            ratatui::crossterm::execute!(
-                self.terminal.backend_mut(),
-                terminal::EnterAlternateScreen
-            )?;
+            ratatui::crossterm::execute!(self.terminal.backend_mut(), EnterAlternateScreen)?;
             self.root_viewport = Some(self.viewport_area);
             let (width, height) = (self.screen.size)()?;
             self.viewport_area = Rect::new(0, 0, width, height);
         } else if let Some(root) = self.root_viewport {
-            ratatui::crossterm::execute!(
-                self.terminal.backend_mut(),
-                terminal::LeaveAlternateScreen
-            )?;
+            ratatui::crossterm::execute!(self.terminal.backend_mut(), LeaveAlternateScreen)?;
             self.root_viewport = None;
             let screen_size = (self.screen.size)()?;
             self.viewport_area = next_viewport_area(root, screen_size, root.height);
@@ -286,6 +335,9 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
     }
 
     fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
+        if self.mode == DisplayMode::Fullscreen {
+            return Err(io::Error::other("Fullscreen Mode has no Native Scrollback"));
+        }
         if self.root_viewport.is_some() {
             return Err(io::Error::other(
                 "cannot insert root history during inspection",
@@ -318,39 +370,85 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
         if self.restored {
             return Ok(());
         }
-        let inspection_result = self.set_inspection(false);
-        let viewport_result = self.finish_viewport();
-        // `set_inspection(false)` already left the alternate screen.
-        let modes_result = restore_terminal_modes(false, self.kbd_enhanced);
+        let (viewport_result, alternate) = match self.mode {
+            DisplayMode::Scrollback => {
+                let inspection_result = self.set_inspection(false);
+                // `set_inspection(false)` already left the alternate screen.
+                (
+                    inspection_result.and(self.finish_viewport()),
+                    AlternateScreen::Stay,
+                )
+            }
+            DisplayMode::Fullscreen => (Ok(()), AlternateScreen::LeaveAfterPop),
+        };
+        let modes_result =
+            give_back_modes(self.terminal.backend_mut(), alternate, self.kbd_enhanced);
         self.restored = true;
-        inspection_result.and(viewport_result).and(modes_result)
+        viewport_result.and(modes_result)
     }
 }
 
-/// Gives the shell its terminal modes back, whatever state the UI was in: optionally leaves the
-/// alternate screen and pops the keyboard-enhancement flags, then turns off bracketed paste,
-/// shows the cursor and disables
-/// raw mode. Every step is attempted; the first error is returned. It touches no `RealmTerminal`
-/// state, so a signal handler can call it too.
-pub fn restore_terminal_modes(
-    leave_alternate_screen: bool,
+fn push_keyboard_flags(out: &mut impl Write) {
+    let _ = ratatui::crossterm::execute!(
+        out,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    );
+}
+
+/// What giving the shell back does about the alternate screen. Its keyboard flags are its own,
+/// so they are popped while it is still shown; flags pushed on the main screen are popped there.
+#[derive(Debug, Clone, Copy)]
+enum AlternateScreen {
+    Stay,
+    LeaveBeforePop,
+    LeaveAfterPop,
+}
+
+/// Gives the shell its terminal modes back, whatever state the UI was in, for an exit that skips
+/// `restore`: leaves the alternate screen and pops the keyboard-enhancement flags in `mode`'s
+/// order, then turns off bracketed paste, shows the cursor and disables raw mode. Every step is
+/// attempted; the first error is returned. It touches no `RealmTerminal` state, so a signal
+/// handler can call it too.
+pub fn restore_terminal_modes(mode: DisplayMode) -> io::Result<()> {
+    restore_modes_to(&mut io::stdout(), mode)
+}
+
+fn restore_modes_to(out: &mut impl Write, mode: DisplayMode) -> io::Result<()> {
+    let alternate = match mode {
+        // Only a Subagent's view may be on the alternate screen; the flags are the main one's.
+        DisplayMode::Scrollback => AlternateScreen::LeaveBeforePop,
+        DisplayMode::Fullscreen => AlternateScreen::LeaveAfterPop,
+    };
+    give_back_modes(out, alternate, true)
+}
+
+fn give_back_modes(
+    out: &mut impl Write,
+    alternate: AlternateScreen,
     pop_keyboard_flags: bool,
 ) -> io::Result<()> {
-    let mut out = io::stdout();
-    let alternate = if leave_alternate_screen {
-        ratatui::crossterm::execute!(out, terminal::LeaveAlternateScreen)
-    } else {
-        Ok(())
+    let before = match alternate {
+        AlternateScreen::LeaveBeforePop => ratatui::crossterm::execute!(out, LeaveAlternateScreen),
+        AlternateScreen::Stay | AlternateScreen::LeaveAfterPop => Ok(()),
     };
     let keyboard = if pop_keyboard_flags {
         ratatui::crossterm::execute!(out, PopKeyboardEnhancementFlags)
     } else {
         Ok(())
     };
+    let after = match alternate {
+        AlternateScreen::LeaveAfterPop => ratatui::crossterm::execute!(out, LeaveAlternateScreen),
+        AlternateScreen::Stay | AlternateScreen::LeaveBeforePop => Ok(()),
+    };
     let paste = ratatui::crossterm::execute!(out, DisableBracketedPaste);
     let cursor = ratatui::crossterm::execute!(out, ratatui::crossterm::cursor::Show);
     let raw_mode = terminal::disable_raw_mode();
-    alternate.and(keyboard).and(paste).and(cursor).and(raw_mode)
+    before
+        .and(keyboard)
+        .and(after)
+        .and(paste)
+        .and(cursor)
+        .and(raw_mode)
 }
 
 impl<W: Write> Drop for RealmTerminal<W> {
@@ -361,6 +459,8 @@ impl<W: Write> Drop for RealmTerminal<W> {
     }
 }
 
+#[cfg(test)]
+mod fullscreen_tests;
 #[cfg(test)]
 mod inspection_tests;
 
@@ -380,7 +480,7 @@ mod tests {
             return;
         }
 
-        let Ok(terminal) = RealmTerminal::new() else {
+        let Ok(terminal) = RealmTerminal::new(DisplayMode::Scrollback) else {
             return;
         };
         assert_eq!(terminal.last_height(), MIN_INLINE_VIEWPORT_HEIGHT);
@@ -392,7 +492,7 @@ mod tests {
             return;
         }
 
-        let Ok(terminal) = RealmTerminal::new() else {
+        let Ok(terminal) = RealmTerminal::new(DisplayMode::Scrollback) else {
             return;
         };
         assert!(terminal.last_height() >= MIN_INLINE_VIEWPORT_HEIGHT);
@@ -409,7 +509,7 @@ mod tests {
             return;
         }
 
-        let Ok(mut terminal) = RealmTerminal::new() else {
+        let Ok(mut terminal) = RealmTerminal::new(DisplayMode::Scrollback) else {
             return;
         };
         assert_eq!(terminal.last_height(), MIN_INLINE_VIEWPORT_HEIGHT);
@@ -427,7 +527,7 @@ mod tests {
             return;
         }
 
-        let Ok(mut terminal) = RealmTerminal::new() else {
+        let Ok(mut terminal) = RealmTerminal::new(DisplayMode::Scrollback) else {
             return;
         };
 

@@ -6,9 +6,12 @@ pub use crate::agent::shell_permissions::PermissionsOverview;
 use crate::config::{ModelNames, ProviderTable};
 use crate::prompt::ModeCatalogEntry;
 use crate::protocol::SandboxStatus;
+use crate::ui::store::ui::DisplayMode;
 
 #[derive(Debug, Clone)]
 pub struct StartupSelectionMetadata {
+    /// Chosen at launch; `/reload` keeps it.
+    pub display_mode: DisplayMode,
     pub skills: Arc<crate::skills::SkillCatalog>,
     /// The built-in and configured Provider Profiles: each profile's mapping and extra models.
     pub provider_table: ProviderTable,
@@ -83,6 +86,7 @@ impl Default for StartupSelectionMetadata {
             vec!["gpt-5.5".to_string(), "gpt-6-luna".to_string()],
         )]));
         Self {
+            display_mode: DisplayMode::default(),
             skills: Arc::default(),
             provider_table,
             model_names,

@@ -18,7 +18,7 @@ use crate::ui::views::projection::{
 };
 use crate::ui::views::text::sanitize_terminal_text;
 use crate::ui::views::tool_progress::tool_progress_output;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -52,6 +52,15 @@ pub(crate) struct TranscriptCache {
 }
 
 impl TranscriptCache {
+    /// The rows that come before everything the Session says: the startup banner.
+    pub(crate) fn set_banner(&mut self, lines: Vec<Line<'static>>) {
+        self.blocks = Blocks {
+            banner_lines: lines,
+            ..Blocks::default()
+        };
+        self.laid = Memo::default();
+    }
+
     pub(crate) fn lay_out(&mut self, props: TranscriptProps) -> &TranscriptLayout {
         self.laid.get(props, |props| self.blocks.lay_out(props))
     }
@@ -66,6 +75,9 @@ impl TranscriptCache {
 #[derive(Default)]
 struct Blocks {
     drawn_with: Option<(u16, UiTheme, Verbosity)>,
+    /// Kept when the rest is dropped, to be laid out again.
+    banner_lines: Vec<Line<'static>>,
+    banner: Option<Block>,
     assignment: Option<(DelegationMetadata, Block)>,
     turns: Vec<CachedTurn>,
     error: Option<(Arc<AgentError>, Block)>,
@@ -130,6 +142,7 @@ impl Blocks {
         if self.drawn_with.as_ref() != Some(&drawn_with) {
             *self = Self {
                 drawn_with: Some(drawn_with),
+                banner_lines: std::mem::take(&mut self.banner_lines),
                 ..Self::default()
             };
         }
@@ -140,10 +153,27 @@ impl Blocks {
             thinking_tick: props.thinking_tick,
             verbosity: props.verbosity,
         };
+        self.lay_out_banner(ctx.width);
         self.lay_out_assignment(session, ctx);
         self.lay_out_turns(session, ctx, props.clock_secs);
         self.lay_out_error(session, ctx.width);
         self.entries(session)
+    }
+
+    fn lay_out_banner(&mut self, width: u16) {
+        if self.banner.is_none() && !self.banner_lines.is_empty() {
+            let lines = self
+                .banner_lines
+                .iter()
+                .map(|line| clipped(line.spans.clone()))
+                .collect();
+            let block = TurnBlock {
+                item: None,
+                lines,
+                joined: false,
+            };
+            self.banner = Some(Block::new(block, width));
+        }
     }
 
     fn lay_out_assignment(&mut self, session: &Session, ctx: RenderContext<'_>) {
@@ -192,13 +222,7 @@ impl Blocks {
             return;
         }
         self.error = error.map(|error| {
-            let line = LogicalLine {
-                content: Content::Spans {
-                    prefix: Vec::new(),
-                    text: Line::from(sanitize_terminal_text(&error.to_string())).spans,
-                },
-                fill: Fill::None,
-            };
+            let line = clipped(Line::from(sanitize_terminal_text(&error.to_string())).spans);
             let block = TurnBlock {
                 item: None,
                 lines: vec![line],
@@ -209,6 +233,10 @@ impl Blocks {
     }
 
     fn entries(&self, session: &Session) -> TranscriptLayout {
+        let banner = self
+            .banner
+            .iter()
+            .map(|block| block.entry(EntryKey::Banner, 0, false));
         let assignment = self
             .assignment
             .iter()
@@ -237,6 +265,17 @@ impl Blocks {
             .error
             .iter()
             .map(|(_, block)| block.entry(EntryKey::Error, session.turns().len(), false));
-        TranscriptLayout::new(assignment.chain(turns).chain(error))
+        TranscriptLayout::new(banner.chain(assignment).chain(turns).chain(error))
+    }
+}
+
+/// One row of `spans`, never wrapped.
+fn clipped(spans: Vec<Span<'static>>) -> LogicalLine {
+    LogicalLine {
+        content: Content::Spans {
+            prefix: Vec::new(),
+            text: spans,
+        },
+        fill: Fill::None,
     }
 }

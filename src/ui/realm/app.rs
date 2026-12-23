@@ -21,6 +21,7 @@ use super::components::project_servers_prompt::ProjectServersPrompt;
 use super::components::question_prompt::QuestionPrompt;
 use super::components::stream_section::Stream;
 use super::components::todos::Checklist;
+use super::components::transcript::Transcript;
 use super::components::trust_prompt::TrustPrompt;
 use super::components::which_key::WhichKey;
 use super::layout::{self, Layout, LayoutInputs, Measure, PickerFooter};
@@ -142,7 +143,11 @@ pub(super) fn measure(
     let stream_lines = rows_of::<Stream>(app, Id::Stream, width);
     let prompt_wanted = prompt_rows(app, screen.prompt, width);
     let status = status_band(app, width, screen.modal_picker);
+    // The Transcript asks for rows in Fullscreen Mode alone.
+    let display_mode = component_mut::<Transcript>(app, Id::Transcript)
+        .map_or_else(Default::default, |transcript| transcript.display_mode());
     let inputs = LayoutInputs {
+        display_mode,
         terminal_height: height,
         composer_lines: rows_of::<Composer>(app, Id::Composer, width),
         stream_lines,
@@ -216,8 +221,8 @@ pub(super) fn view<T: MisoTerminal>(
         }
         let areas = metrics.areas(frame.area());
 
-        // The Transcript is given no area, so it forgets what it last drew.
-        app.view(&Id::Transcript, frame, Rect::default());
+        // Given no area in Scrollback Mode, the Transcript forgets what it last drew.
+        app.view(&Id::Transcript, frame, areas.transcript);
         app.view(&Id::Stream, frame, areas.stream);
         app.view(&Id::ActivityRow, frame, areas.activity);
         app.view(&Id::Checklist, frame, areas.todos);

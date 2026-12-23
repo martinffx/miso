@@ -100,6 +100,7 @@ pub(crate) fn send_submission(
         if sent {
             ui.borrow_mut()
                 .dispatch(UiAction::Turn(TurnAction::Notice(None)));
+            ui.borrow_mut().dispatch(UiAction::MessageSent);
         }
         return sent;
     }
@@ -136,6 +137,7 @@ pub(crate) fn send_submission(
     }
     ui.borrow_mut()
         .dispatch(UiAction::Turn(TurnAction::Notice(None)));
+    ui.borrow_mut().dispatch(UiAction::MessageSent);
     true
 }
 

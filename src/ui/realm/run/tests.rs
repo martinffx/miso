@@ -46,6 +46,7 @@ mod composer_history;
 mod file_reference;
 mod footer_rows;
 mod frame_tick;
+mod fullscreen;
 mod interrupt_hold;
 mod live_tool_progress;
 mod mcp_status;

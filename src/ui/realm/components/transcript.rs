@@ -1,18 +1,26 @@
-//! The Transcript Component: a Viewed Subagent's whole Session, the prompt as its first message,
-//! over the area it is given.
+//! The Transcript Component: the Viewed Agent's whole Session over the area it is given, main's
+//! under the startup banner and a Subagent's under its prompt. Fullscreen Mode draws both, and
+//! keeps the bottom row for the follow control; Scrollback Mode draws a Subagent's alone.
 
-use crate::ui::component::Memo;
+use crate::agent::types::{ItemId, Session, Turn};
+use crate::identity::{Same, same_map, same_vec_by};
+use crate::tool::context::ToolProgress;
+use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{SubmissionSource, awaiting, child};
 use crate::ui::store::screen::{Keys, current};
 use crate::ui::store::turn::SessionTurns;
 use crate::ui::store::ui::{
-    UiAction, inspected, phase, terminal_size, theme, transcript_position, verbosity,
+    DisplayMode, UiAction, display_mode, inspected, phase, terminal_size, theme,
+    transcript_position, verbosity,
 };
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::agent_header::{TickReprojectionMemo, session_needs_tick_reprojection};
 use crate::ui::views::transcript::cache::{TranscriptCache, TranscriptProps};
+use crate::ui::views::transcript::follow_control::FollowControl;
 use crate::ui::views::transcript::position::Position;
+use ratatui::text::Line;
+use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, NoUserEvent};
@@ -23,8 +31,10 @@ use tuirealm::ratatui::widgets::Paragraph;
 use tuirealm::state::State;
 use uuid::Uuid;
 
-/// Rows PgUp and PgDn move.
-const PAGE: isize = 10;
+/// Rows PgUp and PgDn move in Scrollback Mode.
+const SCROLLBACK_PAGE: u16 = 10;
+/// Rows of the view a page keeps in sight in Fullscreen Mode.
+const PAGE_OVERLAP: u16 = 2;
 
 /// It selects its props in its draw and reads its Position from the UI Store's transcript slice.
 /// It never has the keys: the Composer does, and the Application hands it the keys that scroll the
@@ -33,17 +43,54 @@ const PAGE: isize = 10;
 pub(crate) struct Transcript {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
-    cache: TranscriptCache,
-    /// Whether the viewed child has a running reasoning item, scanned once per turns vector.
-    needs_tick: TickReprojectionMemo,
+    /// Main's and the Viewed Subagent's, so a visit to a child lays out nothing of main again.
+    root: Pane,
+    child: Pane,
     /// What the last draw showed, or `None` when it showed no transcript.
     drawn: Option<Drawn>,
 }
 
-#[derive(Clone, Copy)]
+/// What is kept for one of the two views between draws.
+#[derive(Default)]
+struct Pane {
+    cache: TranscriptCache,
+    /// Whether a reasoning item is running, scanned once per turns vector.
+    needs_tick: TickReprojectionMemo,
+    /// What the view showed when it was held: more than that is new activity.
+    held_since: Option<Output>,
+}
+
+/// What a Session has put out, in persistent clones that cost nothing to keep.
+#[derive(Clone)]
+struct Output {
+    turns: imbl::Vector<Arc<Turn>>,
+    /// The live output of running tools, which no turn carries.
+    tool_progress: imbl::HashMap<ItemId, Arc<ToolProgress>>,
+}
+
+impl Output {
+    fn of(session: &Session) -> Self {
+        Self {
+            turns: session.turns().clone(),
+            tool_progress: session.live().tool_progress().clone(),
+        }
+    }
+}
+
+impl Same for Output {
+    fn same(&self, other: &Self) -> bool {
+        same_vec_by(&self.turns, &other.turns, Arc::ptr_eq)
+            && same_map(&self.tool_progress, &other.tool_progress)
+    }
+}
+
+#[derive(Clone)]
 struct Drawn {
-    child: Uuid,
+    /// The Subagent shown, `None` for main.
+    viewed: Option<Uuid>,
+    /// Rows of the transcript, without the follow control.
     height: u16,
+    output: Output,
     /// The held Position the draw showed to the end, which the next Tick turns into `Latest`.
     reached_end: Option<Position>,
 }
@@ -53,10 +100,19 @@ impl Transcript {
         Self {
             agent,
             ui,
-            cache: TranscriptCache::default(),
-            needs_tick: Memo::new(),
+            root: Pane::default(),
+            child: Pane::default(),
             drawn: None,
         }
+    }
+
+    /// Puts the startup banner over main's transcript.
+    pub(crate) fn set_banner(&mut self, lines: Vec<Line<'static>>) {
+        self.root.cache.set_banner(lines);
+    }
+
+    pub(crate) fn display_mode(&self) -> DisplayMode {
+        self.ui.borrow().select(display_mode)
     }
 
     fn position(&self) -> Position {
@@ -67,14 +123,36 @@ impl Transcript {
         self.ui.borrow_mut().dispatch(UiAction::ReadFrom(position));
     }
 
-    /// Moves `rows` rows through what the last draw showed. Before the first draw of a view, and
-    /// after the viewed child changed, there is nothing to move through.
-    fn scroll(&self, rows: isize) {
+    /// The last draw, if it showed the agent that is viewed now.
+    fn drawn_view(&self) -> Option<&Drawn> {
         let viewed = self.ui.borrow().select(inspected);
-        let drawn = self.drawn.filter(|drawn| Some(drawn.child) == viewed);
-        if let (Some(drawn), Some(layout)) = (drawn, self.cache.laid_out()) {
-            self.read_from(layout.scroll(self.position(), drawn.height, rows));
+        self.drawn.as_ref().filter(|drawn| drawn.viewed == viewed)
+    }
+
+    /// Moves a page, `down` or up, through what the last draw showed. Before the first draw of a
+    /// view, and after the viewed agent changed, there is nothing to move through.
+    fn page(&mut self, down: bool) {
+        let Some(drawn) = self.drawn_view().cloned() else {
+            return;
+        };
+        let rows = match self.display_mode() {
+            DisplayMode::Scrollback => SCROLLBACK_PAGE,
+            DisplayMode::Fullscreen => drawn.height.saturating_sub(PAGE_OVERLAP).max(1),
+        };
+        let rows = isize::try_from(rows).unwrap_or(isize::MAX);
+        let from = self.position();
+        let pane = match drawn.viewed {
+            None => &mut self.root,
+            Some(_) => &mut self.child,
+        };
+        let Some(layout) = pane.cache.laid_out() else {
+            return;
+        };
+        let to = layout.scroll(from, drawn.height, if down { rows } else { -rows });
+        if from == Position::Latest {
+            pane.held_since = Some(drawn.output);
         }
+        self.read_from(to);
     }
 
     /// Whether the Composer has the keys, so a key that reaches the Transcript too is its own: a
@@ -98,27 +176,35 @@ impl Transcript {
     }
 }
 
-/// Selector: the props for the child `viewed`, or `None` when the root does not list it. The tick
-/// is passed only while it animates something, so idle ticks change nothing.
+/// Selector: the props for the Subagent `viewed`, or main's for `None`; `None` when there is no
+/// such Session. The tick is passed only while it animates something, so idle ticks change
+/// nothing.
 fn transcript_props(
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
-    viewed: Uuid,
+    viewed: Option<Uuid>,
     needs_tick: &mut TickReprojectionMemo,
 ) -> Option<TranscriptProps> {
-    let (phase, (width, _), theme, verbosity) = {
-        let ui = ui.borrow();
-        (
-            ui.select(phase),
-            ui.select(terminal_size),
-            ui.select(theme),
-            ui.select(verbosity),
-        )
-    };
     let agent = agent.borrow();
-    let view = child(agent.state(), viewed)?;
-    let session = view.session();
-    let animates = view.outcome().is_none()
+    let ui = ui.borrow();
+    let (phase, (width, _), theme, verbosity) = (
+        ui.select(phase),
+        ui.select(terminal_size),
+        ui.select(theme),
+        ui.select(verbosity),
+    );
+    let (session, settled, clock_secs) = match viewed {
+        Some(id) => {
+            let view = child(agent.state(), id)?;
+            // A Subagent's running shell shows no timer.
+            (view.session(), view.outcome().is_some(), None)
+        }
+        None => {
+            let root = agent.root()?;
+            (root, false, ui.shell_clock_secs(root))
+        }
+    };
+    let animates = !settled
         && *needs_tick.get(SessionTurns::of(session), |_| {
             session_needs_tick_reprojection(session)
         });
@@ -128,33 +214,74 @@ fn transcript_props(
         width,
         thinking_tick: if animates { phase } else { 0 },
         verbosity,
-        // A Subagent's running shell shows no timer.
-        clock_secs: None,
+        clock_secs,
     })
+}
+
+impl Measure for Transcript {
+    /// Every row the frame can spare in Fullscreen Mode. In Scrollback Mode the root layout
+    /// gives it none.
+    fn desired_height(&mut self, _width: u16) -> u16 {
+        match self.display_mode() {
+            DisplayMode::Scrollback => 0,
+            DisplayMode::Fullscreen => u16::MAX,
+        }
+    }
 }
 
 impl Component for Transcript {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
         self.drawn = None;
-        // Given no area while no child is viewed.
+        // Given no area while it is not shown.
         if area.height == 0 {
             return;
         }
-        let Some(viewed) = self.ui.borrow().select(inspected) else {
+        let viewed = self.ui.borrow().select(inspected);
+        let fullscreen = self.display_mode() == DisplayMode::Fullscreen;
+        if viewed.is_none() && !fullscreen {
             return;
+        }
+        let position = self.position();
+        let theme = self.ui.borrow().select(theme);
+        let pane = match viewed {
+            None => &mut self.root,
+            Some(_) => &mut self.child,
         };
-        let Some(props) = transcript_props(&self.agent, &self.ui, viewed, &mut self.needs_tick)
+        let Some(props) = transcript_props(&self.agent, &self.ui, viewed, &mut pane.needs_tick)
         else {
             return;
         };
-        let position = self.position();
-        let layout = self.cache.lay_out(props);
-        frame.render_widget(Paragraph::new(layout.rows(position, area.height)), area);
+        let output = Output::of(&props.session);
+        // Fullscreen Mode keeps the bottom row for the follow control.
+        let height = area.height - u16::from(fullscreen);
+        let layout = pane.cache.lay_out(props);
+        frame.render_widget(
+            Paragraph::new(layout.rows(position, height)),
+            Rect { height, ..area },
+        );
         let held = position != Position::Latest;
+        let reached_end = held && !layout.more_below(position, height);
+        if !held {
+            pane.held_since = None;
+        }
+        if fullscreen {
+            let control = match &pane.held_since {
+                _ if !held || reached_end => FollowControl::Following,
+                Some(since) if !since.same(&output) => FollowControl::NewActivity,
+                _ => FollowControl::BackToBottom,
+            };
+            let row = Rect {
+                y: area.y + height,
+                height: 1,
+                ..area
+            };
+            frame.render_widget(Paragraph::new(control.line(&theme)), row);
+        }
         self.drawn = Some(Drawn {
-            child: viewed,
-            height: area.height,
-            reached_end: (held && !layout.more_below(position, area.height)).then_some(position),
+            viewed,
+            height,
+            output,
+            reached_end: reached_end.then_some(position),
         });
     }
 
@@ -178,15 +305,15 @@ impl AppComponent<UiMsg, NoUserEvent> for Transcript {
         match ev {
             // A key since that draw moved the Position, which the Tick then leaves alone.
             Event::Tick => {
-                let reached_end = self.drawn.and_then(|drawn| drawn.reached_end);
+                let reached_end = self.drawn_view().and_then(|drawn| drawn.reached_end);
                 if reached_end == Some(self.position()) {
                     self.read_from(Position::Latest);
                 }
             }
             Event::Keyboard(key) if self.composer_has_keys() => match key.code {
                 Key::Enter if self.sent_to_viewed() => self.read_from(Position::Latest),
-                Key::PageUp => self.scroll(-PAGE),
-                Key::PageDown => self.scroll(PAGE),
+                Key::PageUp => self.page(false),
+                Key::PageDown => self.page(true),
                 _ => {}
             },
             _ => {}

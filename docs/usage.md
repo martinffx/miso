@@ -85,6 +85,9 @@ appear in the picker; see [Skills](#skills).
 
 ### Ctrl+C and Esc
 
+With the [fullscreen transcript](#the-fullscreen-transcript) scrolled up, Esc first
+returns to the latest output and does nothing else. Ctrl+C is not affected. Otherwise:
+
 1. While an approval or question [prompt](#approval-prompts) is on screen,
    either one acts on it.
 2. Otherwise, while the assistant is working, either one cancels the turn
@@ -431,6 +434,22 @@ The banner is printed once, at startup, and shows the mode the session runs unde
 saved in `/config` applies after `/clear`, `/reload` or a restart, which print no new banner in a
 running Miso. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md).
 
+## The fullscreen transcript
+
+With `fullscreen = true` in [`miso.toml`](#misotoml), Miso fills the terminal's
+alternate screen and scrolls the conversation itself, the startup banner first,
+instead of writing it to the terminal's scrollback. It is opt-in for now.
+
+The view follows new output until you press PageUp. The text then stays where it
+is while output continues, and the row under it reads `↓ Back to bottom`, or
+`New activity` once something new has arrived. You follow again with Esc, by
+reaching the end, or by sending a message. A page is the height of the view less
+two rows.
+
+A child's view works the same way and opens at its latest output; main keeps its
+place while you visit it. Here Esc on a scrolled-up child returns to its latest
+output first, and a second Esc returns to main.
+
 ## Approval prompts
 
 When a tool call needs your approval, a panel replaces the Composer with one tab
@@ -514,7 +533,8 @@ the keys return to the Composer.
 While you view a child its transcript fills the screen above the Composer, the
 Status Bar, the Mode Line and the rows, with the child's own working line above the
 Composer. The view opens at the latest output and follows it until you scroll up;
-scrolling back to the bottom follows again. The Composer is the child's own, with the
+scrolling back to the bottom follows again (see
+[The fullscreen transcript](#the-fullscreen-transcript) for what that mode adds). The Composer is the child's own, with the
 placeholder `Message @name…`; the active Session does not change. Root output
 continues while you view and appears once on return. Approval requests name their
 owner and queue.
@@ -728,8 +748,8 @@ approval review as the default for new sessions; if `auto_approval = true` is
 set without `decision_model`, new sessions start with Auto Approval off and show
 the error "auto_approval disabled: set decision_model".
 
-`fullscreen` (default `false`) opts in to the fullscreen transcript. It applies on
-restart.
+`fullscreen` (default `false`) opts in to
+[the fullscreen transcript](#the-fullscreen-transcript). It applies on restart.
 
 `[sandbox] mode` (default `on`) sets how shell calls are sandboxed; see
 [The shell sandbox](#the-shell-sandbox). An unknown value logs a warning and uses
