@@ -289,6 +289,7 @@ pub fn set(doc: &str, setting: &Setting) -> Result<String, ConfigError> {
         Setting::DecisionModel(Some(id)) => assign(root, "decision_model", id.to_string()),
         Setting::DecisionModel(None) => remove_keeping_comments(&mut parsed, "decision_model"),
         Setting::AutoApproval(enabled) => assign(root, "auto_approval", *enabled),
+        Setting::Fullscreen(enabled) => assign(root, "fullscreen", *enabled),
         Setting::SandboxMode(mode) => assign_in(root, &["sandbox"], "mode", mode.as_str())?,
         Setting::ProjectTrust(key, trust) => {
             assign_in_project(root, key, "trust", trust.as_str())?;

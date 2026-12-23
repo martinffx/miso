@@ -1,5 +1,5 @@
 //! The Config Prompt's value text: the names and editor text of its number fields, the parsers
-//! that turn typed text into a [`Setting`], and the names of its effort and auto approval values.
+//! that turn typed text into a [`Setting`], and the names of its effort and on/off values.
 
 use super::List;
 use crate::agent::shell_permissions::PermissionRule;
@@ -72,6 +72,6 @@ pub(super) fn effort_name(effort: Option<Effort>) -> &'static str {
     effort.map_or("default", Effort::as_str)
 }
 
-pub(super) fn auto_approval_name(enabled: bool) -> &'static str {
+pub(super) fn on_off_name(enabled: bool) -> &'static str {
     if enabled { "on" } else { "off" }
 }

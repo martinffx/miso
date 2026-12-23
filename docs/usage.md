@@ -650,6 +650,7 @@ file_reference_git_timeout_ms = 2000
 decision_model = "openai/gpt-6-luna" # optional Model ID for automated approval review
 auto_approval = false            # default for new sessions; requires decision_model
 spinner_verbs = ["Cooking", "Hyperspacing"]  # see below
+fullscreen = false               # opts in to the fullscreen transcript; applies on restart
 
 [permissions]
 shell = ["cargo test *", "npm run *"]
@@ -727,6 +728,9 @@ approval review as the default for new sessions; if `auto_approval = true` is
 set without `decision_model`, new sessions start with Auto Approval off and show
 the error "auto_approval disabled: set decision_model".
 
+`fullscreen` (default `false`) opts in to the fullscreen transcript. It applies on
+restart.
+
 `[sandbox] mode` (default `on`) sets how shell calls are sandboxed; see
 [The shell sandbox](#the-shell-sandbox). An unknown value logs a warning and uses
 `on`. A change applies on `/clear`, `/reload` or restart.
@@ -794,7 +798,7 @@ your [MCP servers](#the-mcp-tab); `/mcp` opens the prompt on it.
 
 | Tab | Fields |
 | --- | --- |
-| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms` |
+| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms`, `fullscreen` |
 | Model | provider (with its credential status), `model`, `reasoning_effort`, `mode` |
 | Permissions | `[permissions]` `shell` rules and `read_roots` (each with `+ Add` and `Remove`), `auto_approval`, `decision_model`, `[sandbox]` `mode` |
 | Tools | the 24 `[tools.limits]` values |
@@ -813,7 +817,7 @@ save fails, the tab shows a `Not saved: ...` banner.
 The form shows the saved defaults in `miso.toml`, which can differ from this run
 after `/model`, `/provider`, `/theme` or `/mode`, and from a resumed session. Theme,
 model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
-the permission lists and the tool limits apply on restart; the sandbox mode also applies on
+fullscreen, the permission lists and the tool limits apply on restart; the sandbox mode also applies on
 `/clear` or `/reload`. A field whose environment
 variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
 and read-only: its row says `set by VAR` and the tab shows a banner.

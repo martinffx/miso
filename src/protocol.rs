@@ -62,7 +62,10 @@ pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BU
 /// `ProjectServersSummary` that is now published for an answered file too (with `answer`): an older
 /// Client would ask again about a file that is answered. The same release must cover
 /// `Action::McpServer`: an older Daemon answers it `InvalidParams`, so the Client settles the
-/// request as refused and the server is not reconnected.
+/// request as refused and the server is not reconnected. The same release must cover
+/// `Setting::Fullscreen`: an older Daemon answers it `InvalidParams` and saves nothing. It must
+/// cover `SettingKey::Fullscreen` too, which an older Client cannot decode in a `save_error`, and
+/// `SavedDefaults::fullscreen`, which it ignores.
 /// It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
 pub const MIN_SUPPORTED: &str = "0.1.0";
 

@@ -96,6 +96,7 @@ fn saved_defaults_ignore_env_overrides() {
             read_roots: Vec::new(),
             decision_model: None,
             auto_approval: false,
+            fullscreen: settings::default_fullscreen(),
             sandbox_mode: SandboxMode::On,
             projects: Projects::new(),
             project_servers: Default::default(),
@@ -127,6 +128,18 @@ fn saved_defaults_from_a_daemon_without_auto_approval_still_read() {
     let read: SavedDefaults = serde_json::from_value(wire).unwrap();
 
     assert_eq!(read, saved);
+}
+
+#[test]
+fn saved_defaults_from_a_daemon_without_fullscreen_read_the_default() {
+    let mut saved = load_state("", &[]).unwrap().saved;
+    saved.fullscreen = !settings::default_fullscreen();
+    let mut wire = serde_json::to_value(&saved).unwrap();
+    wire.as_object_mut().unwrap().remove("fullscreen");
+
+    let read: SavedDefaults = serde_json::from_value(wire).unwrap();
+
+    assert_eq!(read.fullscreen, settings::default_fullscreen());
 }
 
 #[test]
@@ -189,6 +202,7 @@ fn only_log_level_and_max_concurrent_apply_on_restart() {
         ToolLimit(self::ToolLimit::ReadLines),
         ShellRules,
         ReadRoots,
+        Fullscreen,
     ] {
         assert!(key.applies_on_restart(), "{key:?}");
     }

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 mod edit;
 pub(crate) mod mcp;
 pub(crate) mod mcp_json;
+mod paths;
 mod project_servers;
 mod provider_kind;
 mod providers;
@@ -20,6 +21,9 @@ mod trust;
 pub use edit::save;
 pub use mcp::{MAX_ECHO_CHARS, McpConfig, McpProblem, ResolvedMcpServer, ResolvedTransport};
 pub use mcp_json::{ProjectServerSummary, ProjectServersSummary, ServerTarget};
+pub use paths::{config_path, log_path};
+#[cfg(test)]
+use paths::{config_path_from, log_path_from};
 pub use project_servers::{FileHash, ProjectServerDecision, ServerAnswer};
 pub use provider_kind::ProviderKind;
 pub use providers::{
@@ -27,6 +31,7 @@ pub use providers::{
     ProviderIdError, ProviderTable,
 };
 pub use sandbox::SandboxMode;
+use settings::default_fullscreen;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
 pub use spinner_verbs::SpinnerVerbs;
 pub use trust::{DirectoryTrust, Projects, TrustKey, TrustStanding, home_of};
@@ -302,6 +307,9 @@ pub struct Config {
     /// Whether Claude Code's own prompt stays under Miso's for `claude-agent`. Read at startup
     /// only: it is not a setting in `/config`.
     pub claude_code_prompt: bool,
+    /// Whether the UI draws the fullscreen transcript. Read at launch: the mode never changes
+    /// mid-run.
+    pub fullscreen: bool,
     /// From the `[keybinds]` table, which `RawConfig` ignores: see `load_with_state_from_env`.
     pub keymap: crate::keymap::Keymap,
     /// The built-in and configured Provider Profiles.
@@ -339,6 +347,8 @@ struct RawConfig {
     /// Accepted and type-checked here; read through Saved Defaults.
     #[serde(default, rename = "auto_approval")]
     _auto_approval: bool,
+    #[serde(default = "default_fullscreen")]
+    fullscreen: bool,
     /// Accepted and type-checked here; read through Saved Defaults.
     #[serde(default, rename = "sandbox")]
     _sandbox: sandbox::RawSandbox,
@@ -391,6 +401,7 @@ impl Config {
             permissions: raw.permissions,
             spinner_verbs: raw.spinner_verbs.into(),
             claude_code_prompt: raw.claude_code_prompt,
+            fullscreen: raw.fullscreen,
             keymap: crate::keymap::Keymap::default(),
             providers,
             mcp: McpConfig::default(),
@@ -491,6 +502,7 @@ impl Default for Config {
             permissions: PermissionsConfig::default(),
             spinner_verbs: SpinnerVerbs::default(),
             claude_code_prompt: default_claude_code_prompt(),
+            fullscreen: default_fullscreen(),
             keymap: crate::keymap::Keymap::default(),
             providers: ProviderTable::built_in(),
             mcp: McpConfig::default(),
@@ -906,35 +918,6 @@ pub(crate) fn default_config_toml() -> &'static str {
         "scheduler_signal_capacity = 32\n",
         "projection_tool_output_chars = 24000\n"
     )
-}
-
-pub fn config_path() -> PathBuf {
-    config_path_from(
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
-    )
-}
-
-fn config_path_from(xdg_config_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
-    xdg_config_home
-        .or_else(|| home.map(|home| home.join(".config")))
-        .unwrap_or_else(|| PathBuf::from(".config"))
-        .join("miso")
-        .join("miso.toml")
-}
-
-/// Log file location: `$XDG_STATE_HOME/miso/miso.log`, else
-/// `~/.local/state/miso/miso.log`, so launching from a repository never
-/// leaves a log file inside it.
-pub fn log_path() -> PathBuf {
-    log_path_from(
-        std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
-    )
-}
-
-fn log_path_from(xdg_state_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
-    crate::fs_private::state_dir_from(xdg_state_home, home).join("miso.log")
 }
 
 #[derive(Debug)]

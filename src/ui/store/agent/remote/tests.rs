@@ -181,6 +181,7 @@ fn saved(model: &str, effort: Option<Effort>) -> Arc<ConfigState> {
         read_roots: Vec::new(),
         decision_model: None,
         auto_approval: false,
+        fullscreen: crate::config::Config::default().fullscreen,
         sandbox_mode: Default::default(),
         projects: Default::default(),
         project_servers: Default::default(),

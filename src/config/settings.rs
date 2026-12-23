@@ -31,6 +31,7 @@ pub enum SettingKey {
     ReadRoots,
     DecisionModel,
     AutoApproval,
+    Fullscreen,
     SandboxMode,
     ProjectTrust,
     McpServers,
@@ -110,6 +111,7 @@ impl std::fmt::Display for SettingKey {
             Self::ReadRoots => "permissions.read_roots",
             Self::DecisionModel => "decision_model",
             Self::AutoApproval => "auto_approval",
+            Self::Fullscreen => "fullscreen",
             Self::SandboxMode => "sandbox.mode",
             Self::ProjectTrust => "projects",
             Self::McpServers => "mcp.servers",
@@ -128,6 +130,7 @@ impl SettingKey {
                 | Self::ToolLimit(_)
                 | Self::ShellRules
                 | Self::ReadRoots
+                | Self::Fullscreen
                 | Self::SandboxMode
                 | Self::ProjectTrust
         )
@@ -152,6 +155,7 @@ pub enum Setting {
     ReadRoots(Vec<String>),
     DecisionModel(Option<ModelId>),
     AutoApproval(bool),
+    Fullscreen(bool),
     SandboxMode(SandboxMode),
     /// `[projects."<root>"] trust`: the Directory Trust decision for one Workspace Root.
     ProjectTrust(TrustKey, DirectoryTrust),
@@ -177,6 +181,7 @@ impl Setting {
             Self::ReadRoots(_) => SettingKey::ReadRoots,
             Self::DecisionModel(_) => SettingKey::DecisionModel,
             Self::AutoApproval(_) => SettingKey::AutoApproval,
+            Self::Fullscreen(_) => SettingKey::Fullscreen,
             Self::SandboxMode(_) => SettingKey::SandboxMode,
             Self::ProjectTrust(..) | Self::ProjectServers(..) => SettingKey::ProjectTrust,
             Self::McpServerEnabled(..) => SettingKey::McpServers,
@@ -201,6 +206,9 @@ pub struct SavedDefaults {
     /// Missing means `false`, so a Client still reads the Snapshot of a Daemon built before it.
     #[serde(default)]
     pub auto_approval: bool,
+    /// Missing in an older Daemon's state.
+    #[serde(default = "default_fullscreen")]
+    pub fullscreen: bool,
     pub sandbox_mode: SandboxMode,
     /// The Directory Trust decisions; absent in an older Daemon's state.
     #[serde(default)]
@@ -299,6 +307,10 @@ impl SavedDefaults {
             .get("auto_approval")
             .and_then(toml::Value::as_bool)
             .unwrap_or(false);
+        let fullscreen = table
+            .get("fullscreen")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or_else(default_fullscreen);
         let sandbox_mode = SandboxMode::lenient(super::sandbox::raw_mode(table));
         Self {
             theme: text("theme").unwrap_or_default().to_owned(),
@@ -315,12 +327,18 @@ impl SavedDefaults {
             read_roots: strings("read_roots"),
             decision_model,
             auto_approval,
+            fullscreen,
             sandbox_mode,
             projects: super::trust::projects_from_file(table),
             project_servers: super::project_servers::decisions_from_file(table),
             disabled_servers: super::mcp::disabled(table.get("mcp")),
         }
     }
+}
+
+/// Whether fullscreen is on when nothing says.
+pub(super) fn default_fullscreen() -> bool {
+    false
 }
 
 fn default_git_timeout() -> NonZeroU64 {
@@ -416,6 +434,7 @@ impl ConfigState {
             read_roots: Vec::new(),
             decision_model: None,
             auto_approval: false,
+            fullscreen: default_fullscreen(),
             sandbox_mode: SandboxMode::default(),
             projects: Projects::new(),
             project_servers: ProjectServerDecisions::new(),
@@ -608,6 +627,7 @@ mod wire_tests {
             Setting::DecisionModel(None),
             Setting::AutoApproval(true),
             Setting::AutoApproval(false),
+            Setting::Fullscreen(true),
             Setting::SandboxMode(SandboxMode::Prompt),
             Setting::ProjectTrust(
                 TrustKey::new(Path::new("/work/app")).unwrap(),
