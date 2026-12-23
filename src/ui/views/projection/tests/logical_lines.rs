@@ -224,12 +224,12 @@ _:
 _:C[    four]
 _:C[    five]
 _:
-_:M[    ... 3 lines hidden]
+_:M[    ]M[... 3 lines hidden]
 _:T[hm]
 _:T[]
 _:T[long thoughts, wrapped by character]
 == 1
-_:P[⏺]_[ ]r[read] _:_[ ] _:C[    a] _:C[    l] _:C[    p] _:C[    h] _:C[    a] _:C[    b] _:C[    e] _:C[    t] _:C[    a] _:C[    g] _:C[    a] _:C[    m] _:C[    m] _:C[    a] _:C[    d] _:C[    e] _:C[    l] _:C[    t] _:C[    a] _:_[ ] _:C[    f] _:C[    o] _:C[    u] _:C[    r] _:C[    f] _:C[    i] _:C[    v] _:C[    e] _:_[ ] _:M[    ... 3 lines hidden] _:T[h] _:T[m] _:T[]T[ ] _:T[l] _:T[o] _:T[n] _:T[g] _:T[ ] _:T[t] _:T[h] _:T[o] _:T[u] _:T[g] _:T[h] _:T[t] _:T[s] _:T[,] _:T[ ] _:T[w] _:T[r] _:T[a] _:T[p] _:T[p] _:T[e] _:T[d] _:T[ ] _:T[b] _:T[y] _:T[ ] _:T[c] _:T[h] _:T[a] _:T[r] _:T[a] _:T[c] _:T[t] _:T[e] _:T[r]
+_:P[⏺]_[ ]r[read] _:_[ ] _:C[    a] _:C[    l] _:C[    p] _:C[    h] _:C[    a] _:C[    b] _:C[    e] _:C[    t] _:C[    a] _:C[    g] _:C[    a] _:C[    m] _:C[    m] _:C[    a] _:C[    d] _:C[    e] _:C[    l] _:C[    t] _:C[    a] _:_[ ] _:C[    f] _:C[    o] _:C[    u] _:C[    r] _:C[    f] _:C[    i] _:C[    v] _:C[    e] _:_[ ] _:M[    ]M[... 3 lines hidden] _:T[h] _:T[m] _:T[]T[ ] _:T[l] _:T[o] _:T[n] _:T[g] _:T[ ] _:T[t] _:T[h] _:T[o] _:T[u] _:T[g] _:T[h] _:T[t] _:T[s] _:T[,] _:T[ ] _:T[w] _:T[r] _:T[a] _:T[p] _:T[p] _:T[e] _:T[d] _:T[ ] _:T[b] _:T[y] _:T[ ] _:T[c] _:T[h] _:T[a] _:T[r] _:T[a] _:T[c] _:T[t] _:T[e] _:T[r]
 == 20
 _:P[⏺]_[ ]r[read]_[·14]
 _:_[·20]
@@ -239,7 +239,7 @@ _:_[·20]
 _:C[    four]_[·12]
 _:C[    five]_[·12]
 _:_[·20]
-_:M[    ... 3 lines hidden]
+_:M[    ]M[... 3 lines hidden]
 _:T[hm]T[·18]
 _:T[]T[·20]
 _:T[long thoughts, wrap]T[ ]
@@ -252,7 +252,7 @@ _:_[·80]
 _:C[    four]_[·72]
 _:C[    five]_[·72]
 _:_[·80]
-_:M[    ... 3 lines hidden]_[·58]
+_:M[    ]M[... 3 lines hidden]_[·58]
 _:T[hm]T[·78]
 _:T[]T[·80]
 _:T[long thoughts, wrapped by character]T[·45]
@@ -413,15 +413,21 @@ _:R[⏺ 日本語の 長い文章です étude 👍👍]_[·46]
 #[test]
 fn delegated_results_are_one_fitted_header() {
     let outcomes = [
-        RunOutcome::Completed {
-            response: "done".into(),
-        },
-        RunOutcome::Failed {
-            error: "boom".into(),
-            incomplete_response: String::new(),
-        },
+        (
+            RunOutcome::Completed {
+                response: "done".into(),
+            },
+            "_:K[⏺ ]_[completed]",
+        ),
+        (
+            RunOutcome::Failed {
+                error: "boom".into(),
+                incomplete_response: String::new(),
+            },
+            "_:X[⏺ ]_[failed]",
+        ),
     ];
-    for (outcome, expected) in outcomes.into_iter().zip([
+    for ((outcome, narrow), expected) in outcomes.into_iter().zip([
         r#"
 == 0
 _:K[⏺ ]{Some(White) on Some(Blue)}[ general ]_[ Inspect the 日本 parser · completed]
@@ -456,6 +462,12 @@ _:X[⏺ ]{Some(White) on Some(Blue)}[ general ]_[ Inspect the 日本 parser · f
             snapshot(|width| final_lines(&attribution, &theme(), width)),
             expected,
         );
+        // 12 columns hold the dot and the outcome, but not the badge.
+        let rows: Vec<String> = final_lines(&attribution, &theme(), 12)
+            .iter()
+            .map(row)
+            .collect();
+        assert_eq!(rows, [narrow]);
     }
 }
 

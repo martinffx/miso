@@ -1,5 +1,5 @@
-//! Pure agent-header helpers the views and the projection share: the status badge and header
-//! line, the header line of a delegated result, and the thinking-tick decision.
+//! Pure agent-header helpers the views and the projection share: the status badge, the header
+//! line of a delegated result, and the thinking-tick decision.
 
 use std::sync::Arc;
 
