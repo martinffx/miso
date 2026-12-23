@@ -326,9 +326,7 @@ async fn catch_up(
 mod tests {
     use super::*;
     use crate::agent::live_session::{LiveSession, StartupSessionMode};
-    use crate::agent::types::{
-        AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata,
-    };
+    use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
     use crate::project::Project;
 
     fn store(dir: &tempfile::TempDir) -> SessionStore {
@@ -359,14 +357,14 @@ mod tests {
     async fn a_follower_gets_closed_when_the_roots_feed_ends() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(&dir);
-        let mut live = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let live = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         let attachment = live.attach(None).await.unwrap();
         let root = attachment.session_id;
         let mut follow = Follow::new(root, ChildFeeds::default(), store);
         follow.watch(attachment);
 
-        // Moving the Live Session to a new Session closes the feed of the one the Client follows.
-        live.begin_new_session(CallSettings::default(), false).await;
+        // Dropping the Live Session closes the feed the Client follows.
+        drop(live);
 
         let message = follow.next().await;
         assert!(

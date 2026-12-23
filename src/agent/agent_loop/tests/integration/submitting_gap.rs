@@ -136,49 +136,6 @@ async fn cancel_after_stream_start_before_first_event_restores_the_message() {
 }
 
 #[tokio::test]
-async fn new_session_during_submitting_gap_leaves_no_orphaned_submitting_turn() {
-    let settings = CallSettings::with_model("openai/gpt-startup".parse().unwrap());
-    let dir = tempfile::tempdir().unwrap();
-    let store = session_store(dir.path());
-    let (runtime, _session) =
-        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
-
-    let handle = tokio::spawn(agent_task(
-        cmd_rx,
-        BlockingStartupProvider,
-        settings,
-        runtime,
-    ));
-
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "hello".into(),
-        })
-        .unwrap();
-    let submitting = wait_for_snapshot(500, |session| session.turns().len() == 1).await;
-
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "/clear".into(),
-        })
-        .unwrap();
-
-    let cleared = wait_for_snapshot(500, |session| session.turns().is_empty()).await;
-
-    drop(cmd_tx);
-    let _ = handle.await;
-
-    flush_store(&store).await;
-    let persisted = store.read(submitting.id()).unwrap();
-    assert_ne!(cleared.id(), submitting.id());
-    assert!(persisted.session.has_ready_user_turn());
-    assert!(!persisted.session.has_submitting_user_turn());
-}
-
-#[tokio::test]
 async fn shutdown_during_submitting_gap_leaves_durable_state_recoverable_on_restart() {
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();

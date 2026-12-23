@@ -435,15 +435,6 @@ impl AutoFixture {
         self.assert_logged_contains(done.id(), fragment).await
     }
 
-    pub(super) async fn clear_and_wait(&mut self) -> Session {
-        let old_id = self.view.session().id();
-        self.send(Action::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "/clear".into(),
-        });
-        self.session_until(|s| s.id() != old_id).await
-    }
-
     pub(super) async fn shutdown(self) -> Session {
         let _ = self.commands.send(Command::Shutdown);
         within("loop shutdown", self.run)
@@ -770,51 +761,6 @@ async fn daemon_root_stays_open_while_reviewing_and_closes_when_escalated() {
         provider_tool(&final_session, "shell").unwrap().status(),
         ToolItemStatus::Cancelled
     );
-}
-
-#[tokio::test]
-async fn clear_reseeds_auto_approval_from_live_saved_defaults() {
-    let decision_provider = Arc::new(ScriptedCallProvider::scripted(vec![]));
-    let mut fx = AutoFixture::start(
-        FixtureOptions {
-            initial_auto: false,
-            saved_auto: false,
-            ..FixtureOptions::default()
-        },
-        decision_provider,
-        vec![],
-    );
-    assert!(!fx.view.session().auto_approval());
-    assert!(!fx.auto_handle.is_enabled());
-
-    let next_saved = SavedDefaults {
-        auto_approval: true,
-        ..(*fx.config_owner.follow().current().saved).clone()
-    };
-    fx.config_owner
-        .save(SettingKey::AutoApproval, |_, _| Ok(next_saved));
-    fx.session_until(|s| s.live().config().is_some_and(|c| c.saved.auto_approval))
-        .await;
-
-    let cleared = fx.clear_and_wait().await;
-    assert!(cleared.auto_approval());
-    assert!(fx.auto_handle.is_enabled());
-
-    let mut disabled_saved = (*fx.config_owner.follow().current().saved).clone();
-    disabled_saved.decision_model = None;
-    fx.config_owner
-        .save(SettingKey::DecisionModel, |_, _| Ok(disabled_saved));
-    fx.session_until(|s| {
-        s.live()
-            .config()
-            .is_some_and(|c| c.saved.decision_model.is_none())
-    })
-    .await;
-
-    let cleared_again = fx.clear_and_wait().await;
-    assert!(!cleared_again.auto_approval());
-    assert!(!fx.auto_handle.is_enabled());
-    fx.shutdown().await;
 }
 
 #[tokio::test]

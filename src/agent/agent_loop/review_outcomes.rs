@@ -186,7 +186,7 @@ impl<P> AutoApproval<P> {
         (self.credential_status)(provider)
     }
 
-    /// Computes initial `(auto_approval, error)` for `/clear` from the live config.
+    /// Computes `(auto_approval, error)` for `/reload` from the live config.
     pub(super) fn initial_for_live(&self) -> (bool, Option<AgentError>) {
         let state = self.config.borrow().clone();
         resolve_initial_auto_approval(&state.saved, |provider| self.credential_status(provider))

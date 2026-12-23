@@ -36,7 +36,7 @@ pub trait Provider {
         settings: &CallSettings,
     ) -> impl Future<Output = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>> + Send;
 
-    /// The Session ended (closed, replaced by `/clear`, or left for another provider): drop
+    /// The Session ended (its loop closed, or left for another provider): drop
     /// anything held for it. Sync, so a drop-based clean-up fits; does nothing by default.
     fn end_session(&self, _session_id: Uuid) {}
 

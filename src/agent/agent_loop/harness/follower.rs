@@ -173,10 +173,9 @@ impl Follower {
             }
             // A gap: only a Snapshot closes it.
             Err(Lagged(_)) => self.resync(),
-            // The Feed closed: a new Session (`/new`) is followed by attaching again. A close can
-            // also be a turnless root's log deleted or `/clear`, which leaves a live Feed behind
-            // the same Session. Only a Feed that is closed again behind the same Session has
-            // ended.
+            // The Feed closed: attach again. A close can be a turnless root's log deleted, which
+            // leaves a live Feed behind the same Session. Only a Feed that is closed again behind
+            // the same Session has ended.
             Ok(None) => {
                 let before = self.updates.session_id;
                 self.resync();

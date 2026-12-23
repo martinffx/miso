@@ -3,7 +3,7 @@
 use super::super::harness::seed;
 use super::*;
 use crate::agent::protocol::Decision;
-use crate::agent::protocol::{Outcome, Reply, ReplySender, RequestId};
+use crate::agent::protocol::{Reply, ReplySender, RequestId};
 use crate::agent::types::event::{Rejection, SessionEvent};
 use crate::agent::types::{TurnStatus, UserTurnStatus};
 use crate::provider::types::StopReason;
@@ -509,37 +509,6 @@ async fn a_cancel_naming_an_earlier_turn_is_rejected_as_moved_and_changes_nothin
         .session_until(|s| s.turns().len() == before.turns().len() && s != &before)
         .await;
     assert_eq!(last_assistant_status(&after), Some(TurnStatus::Streaming));
-}
-
-#[tokio::test]
-async fn a_clear_request_is_answered_after_the_fresh_session_is_published() {
-    let mut harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
-    reply_of(send_request(
-        &harness,
-        uuid::Uuid::new_v4(),
-        submit("hello"),
-    ))
-    .await;
-    let old = harness.session_until(|s| user_turns(s) == 1).await.id();
-
-    let reply = reply_of(send_request(
-        &harness,
-        uuid::Uuid::new_v4(),
-        submit("/clear"),
-    ))
-    .await;
-
-    assert!(
-        matches!(
-            reply,
-            Reply::Accepted {
-                outcome: Some(Outcome::NewSession { session_id: None }),
-                ..
-            }
-        ),
-        "{reply:?}"
-    );
-    assert_ne!(harness.session().id(), old);
 }
 
 #[tokio::test]

@@ -726,7 +726,7 @@ struct Writer {
     poisoned: Arc<AtomicBool>,
     /// Told once when the log is poisoned, so the Live Session can surface a failure that no
     /// commit observed. Tagged with the log's generation and the Session that owns it, since the
-    /// receiver outlives `/new`.
+    /// receiver outlives a deleted log.
     failure: watch::Sender<Option<(u64, Uuid, String)>>,
     /// The Session this log belongs to, carried into the failure notification.
     session_id: Uuid,

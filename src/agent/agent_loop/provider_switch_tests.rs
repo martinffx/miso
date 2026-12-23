@@ -532,23 +532,6 @@ async fn a_child_launched_after_a_switch_inherits_the_new_provider() {
 }
 
 #[tokio::test]
-async fn clear_keeps_the_switched_model_id() {
-    let picked = model("openrouter/moonshotai/kimi-k3");
-    let mut s = switching(
-        Behaviour::Answer,
-        Resolution::Succeeds(Behaviour::Answer),
-        inert_child(),
-    );
-    switch_to(&mut s.harness, picked.clone()).await;
-    let old = s.harness.session().id();
-    let id = submit(&s.harness, "/clear");
-    answer(id).await.unwrap();
-    s.harness.session_until(|session| session.id() != old).await;
-    run_turn(&mut s.harness, "hello").await;
-    assert_eq!(calls(&s.log), vec![("switched", picked)]);
-}
-
-#[tokio::test]
 async fn a_switch_on_an_empty_session_with_no_record_writes_nothing() {
     let picked = model("openrouter/moonshotai/kimi-k3");
     let mut s = switching(

@@ -1,6 +1,7 @@
 //! Reopening a stored Subagent's Live Session.
 
 use super::*;
+use crate::agent::types::CallSettings;
 
 /// A Subagent launched with a model and a reasoning effort, holding one finished turn.
 fn lasting_child(parent: Uuid) -> Session {

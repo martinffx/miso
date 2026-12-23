@@ -185,13 +185,11 @@ fn child_run_settle_precedence_table() {
 /// behind an internal call counter.
 #[test]
 fn launch_context_stale_first_call_and_on_any_generation_change() {
-    let session = uuid::Uuid::new_v4();
-    let other_session = uuid::Uuid::new_v4();
     let openai = || ProviderId::new("openai").unwrap();
     let openrouter = || ProviderId::new("openrouter").unwrap();
     let model = |provider: ProviderId, name| ModelId::from_legacy(provider, name);
     let model_a = model(openai(), "model-a");
-    let base: LaunchGeneration = (session, model_a.clone(), "mode-a".into(), 0);
+    let base: LaunchGeneration = (model_a.clone(), "mode-a".into(), 0);
 
     assert!(
         launch_context_stale(None, &base),
@@ -203,26 +201,22 @@ fn launch_context_stale_first_call_and_on_any_generation_change() {
     );
     assert!(launch_context_stale(
         Some(&base),
-        &(other_session, model_a.clone(), "mode-a".into(), 0)
-    ));
-    assert!(launch_context_stale(
-        Some(&base),
-        &(session, model(openai(), "model-b"), "mode-a".into(), 0)
+        &(model(openai(), "model-b"), "mode-a".into(), 0)
     ));
     assert!(
         launch_context_stale(
             Some(&base),
-            &(session, model(openrouter(), "model-a"), "mode-a".into(), 0)
+            &(model(openrouter(), "model-a"), "mode-a".into(), 0)
         ),
         "a provider change alone invalidates the launch context"
     );
     assert!(launch_context_stale(
         Some(&base),
-        &(session, model_a.clone(), "mode-b".into(), 0)
+        &(model_a.clone(), "mode-b".into(), 0)
     ));
     assert!(launch_context_stale(
         Some(&base),
-        &(session, model_a.clone(), "mode-a".into(), 1)
+        &(model_a.clone(), "mode-a".into(), 1)
     ));
 }
 

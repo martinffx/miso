@@ -82,38 +82,26 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
     );
 }
 #[tokio::test]
-async fn a_late_child_version_from_a_root_the_loop_has_left_is_not_listed() {
+async fn a_child_version_naming_another_root_is_not_listed() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let mut live = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    let first = live.session().id();
-    let late = ChildEvent::Session {
-        delegating_session_id: first,
+    let version = |root| ChildEvent::Session {
+        delegating_session_id: root,
         session: terminal_child(
-            first,
+            root,
             RunOutcome::Completed {
                 response: "r".into(),
             },
         ),
     };
-    let current = ChildEvent::Session {
-        delegating_session_id: first,
-        session: terminal_child(
-            first,
-            RunOutcome::Completed {
-                response: "r".into(),
-            },
-        ),
-    };
-    forward_child_event(current, &mut live, &LoopRules::None);
+
+    forward_child_event(version(uuid::Uuid::new_v4()), &mut live, &LoopRules::None);
+    assert!(live.session().live().children().is_empty());
+
+    let root = live.session().id();
+    forward_child_event(version(root), &mut live, &LoopRules::None);
     assert_eq!(live.session().live().children().len(), 1);
-
-    live.begin_new_session(CallSettings::default(), false).await;
-    assert!(live.session().live().children().is_empty());
-    forward_child_event(late, &mut live, &LoopRules::None);
-
-    assert!(live.session().live().children().is_empty());
-    assert_ne!(live.session().id(), first);
 }
 
 #[tokio::test]

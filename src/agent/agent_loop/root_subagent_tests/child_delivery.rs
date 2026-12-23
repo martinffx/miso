@@ -42,12 +42,6 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
             },
             "cancel",
         ),
-        (
-            RunOutcome::Completed {
-                response: "switch race".into(),
-            },
-            "switch",
-        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let store =
@@ -66,28 +60,24 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         let catalog = Arc::new(AgentCatalog::default());
         let factory_store = store.clone();
         let factory_catalog = catalog.clone();
-        let mut children = RootSubagents::new(
-            root,
-            Box::new(move |id| {
-                SubagentCoordinator::start_with(
-                    CoordinatorConfig {
-                        env: crate::project::ClientEnv::default(),
-                        models: crate::model_catalog::ModelCatalog::empty(),
-                        delegating_session_id: id,
-                        store: factory_store.clone(),
-                        catalog: factory_catalog.clone(),
-                        limits: ToolLimits::default(),
-                        admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
-                        max_concurrent: 4,
-                        shell_rules:
-                            crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-                        auto_approval: None,
-                    },
-                    |_| async { Ok(Arc::new(RootProvider(AtomicUsize::new(0), false))) },
-                    crate::agent::live_session::attach::ChildFeeds::default(),
-                )
-            }),
-        );
+        let mut children = RootSubagents::new({
+            SubagentCoordinator::start_with(
+                CoordinatorConfig {
+                    env: crate::project::ClientEnv::default(),
+                    models: crate::model_catalog::ModelCatalog::empty(),
+                    delegating_session_id: root,
+                    store: factory_store.clone(),
+                    catalog: factory_catalog.clone(),
+                    limits: ToolLimits::default(),
+                    admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+                    max_concurrent: 4,
+                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                    auto_approval: None,
+                },
+                |_| async { Ok(Arc::new(RootProvider(AtomicUsize::new(0), false))) },
+                crate::agent::live_session::attach::ChildFeeds::default(),
+            )
+        });
         let (child_tx, child_rx) = mpsc::unbounded_channel();
         children.replace_events(child_rx);
         let (calls, mut prompts) = mpsc::unbounded_channel();
@@ -131,14 +121,6 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
         if scenario == "cancel" {
             commands.send(cancel_latest(&follower.session())).unwrap();
         }
-        if scenario == "switch" {
-            commands
-                .send(Action::SubmitComposer {
-                    submission_id: uuid::Uuid::new_v4(),
-                    text: "/clear".into(),
-                })
-                .unwrap();
-        }
         child_tx
             .send(ChildEvent::Finished {
                 delegating_session_id: root,
@@ -146,40 +128,7 @@ async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_promp
                 result: Ok(child.clone()),
             })
             .unwrap();
-        // A child of the Session the loop has switched away from is not listed by the new one.
-        if scenario != "switch" {
-            child_result_taken(&mut follower, child_id).await;
-        }
-        if scenario == "switch" {
-            next_delivery_event(&mut follower, |session| session.id() != root).await;
-            assert!(prompts.try_recv().is_err());
-            flush.flush().await.unwrap();
-            assert!(
-                store
-                    .read(root)
-                    .unwrap()
-                    .session
-                    .has_pending_child_results()
-            );
-            commands
-                .send_to(
-                    follower.session().id(),
-                    Action::SubmitComposer {
-                        submission_id: uuid::Uuid::new_v4(),
-                        text: "new root".into(),
-                    },
-                )
-                .unwrap();
-            let (prompt, _) =
-                tokio::time::timeout(std::time::Duration::from_secs(2), prompts.recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
-            assert!(!prompt.turns().iter().any(|turn| matches!(turn, crate::agent::projection::PromptTurn::User { content } if content.contains("Inspector"))));
-            commands.send_command(Command::Shutdown).unwrap();
-            run.await.unwrap().unwrap();
-            continue;
-        }
+        child_result_taken(&mut follower, child_id).await;
         if let Some(stream) = busy_stream {
             if scenario == "busy" {
                 let second = terminal_child(
@@ -356,27 +305,24 @@ async fn failed_child_delivery_names_the_delivery_in_the_live_error() {
     let mut follower = Follower::attach(runtime.feed_handle());
     let root = follower.session().id();
     let factory_store = store.clone();
-    let mut children = RootSubagents::new(
-        root,
-        Box::new(move |id| {
-            SubagentCoordinator::start_with(
-                CoordinatorConfig {
-                    env: crate::project::ClientEnv::default(),
-                    models: crate::model_catalog::ModelCatalog::empty(),
-                    delegating_session_id: id,
-                    store: factory_store.clone(),
-                    catalog: Arc::new(AgentCatalog::default()),
-                    limits: ToolLimits::default(),
-                    admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
-                    max_concurrent: 4,
-                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-                    auto_approval: None,
-                },
-                |_| async { Ok(Arc::new(UnusedProvider)) },
-                crate::agent::live_session::attach::ChildFeeds::default(),
-            )
-        }),
-    );
+    let mut children = RootSubagents::new({
+        SubagentCoordinator::start_with(
+            CoordinatorConfig {
+                env: crate::project::ClientEnv::default(),
+                models: crate::model_catalog::ModelCatalog::empty(),
+                delegating_session_id: root,
+                store: factory_store.clone(),
+                catalog: Arc::new(AgentCatalog::default()),
+                limits: ToolLimits::default(),
+                admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+                max_concurrent: 4,
+                shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                auto_approval: None,
+            },
+            |_| async { Ok(Arc::new(UnusedProvider)) },
+            crate::agent::live_session::attach::ChildFeeds::default(),
+        )
+    });
     let (child_tx, child_rx) = mpsc::unbounded_channel();
     children.replace_events(child_rx);
     let (calls, mut prompts) = mpsc::unbounded_channel();
@@ -492,27 +438,24 @@ async fn deferred_child_result_is_not_spliced_into_a_tool_continuation() {
     let session = follower.session();
     let root = session.id();
     let factory_store = store.clone();
-    let mut children = RootSubagents::new(
-        root,
-        Box::new(move |id| {
-            SubagentCoordinator::start_with(
-                CoordinatorConfig {
-                    env: crate::project::ClientEnv::default(),
-                    models: crate::model_catalog::ModelCatalog::empty(),
-                    delegating_session_id: id,
-                    store: factory_store.clone(),
-                    catalog: Arc::new(AgentCatalog::default()),
-                    limits: ToolLimits::default(),
-                    admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
-                    max_concurrent: 4,
-                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-                    auto_approval: None,
-                },
-                |_| async { Ok(Arc::new(UnusedProvider)) },
-                crate::agent::live_session::attach::ChildFeeds::default(),
-            )
-        }),
-    );
+    let mut children = RootSubagents::new({
+        SubagentCoordinator::start_with(
+            CoordinatorConfig {
+                env: crate::project::ClientEnv::default(),
+                models: crate::model_catalog::ModelCatalog::empty(),
+                delegating_session_id: root,
+                store: factory_store.clone(),
+                catalog: Arc::new(AgentCatalog::default()),
+                limits: ToolLimits::default(),
+                admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+                max_concurrent: 4,
+                shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                auto_approval: None,
+            },
+            |_| async { Ok(Arc::new(UnusedProvider)) },
+            crate::agent::live_session::attach::ChildFeeds::default(),
+        )
+    });
     let (child_tx, child_rx) = mpsc::unbounded_channel();
     children.replace_events(child_rx);
 

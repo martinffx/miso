@@ -252,9 +252,9 @@ async fn live_only_changes_write_nothing() {
 
 #[tokio::test]
 async fn acknowledging_a_restoration_of_an_earlier_session_is_a_one_shot_append() {
-    let (_dir, mut live) = new_live();
-    let old = live.session().id();
-    let rejected = live.change(|draft| {
+    let (_dir, mut earlier) = new_live();
+    let old = earlier.session().id();
+    let rejected = earlier.change(|draft| {
         let first = draft
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("kept")))
             .unwrap();
@@ -265,12 +265,14 @@ async fn acknowledging_a_restoration_of_an_earlier_session_is_a_one_shot_append(
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("@missing.txt")))
             .unwrap()
     });
-    live.change(|draft| {
+    earlier.change(|draft| {
         draft
             .apply_decider(|s| s.reject_user_turn(rejected))
             .unwrap()
     });
-    live.begin_new_session(CallSettings::default(), false).await;
+    let store = earlier.store().clone();
+    drop(earlier);
+    let mut live = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     assert_eq!(
         live.store()
             .read(old)
@@ -292,9 +294,9 @@ async fn acknowledging_a_restoration_of_an_earlier_session_is_a_one_shot_append(
 
 #[tokio::test]
 async fn acknowledging_on_a_locked_earlier_session_keeps_the_restoration_queued() {
-    let (_dir, mut live) = new_live();
-    let old = live.session().id();
-    let rejected = live.change(|draft| {
+    let (_dir, mut earlier) = new_live();
+    let old = earlier.session().id();
+    let rejected = earlier.change(|draft| {
         let first = draft
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("kept")))
             .unwrap();
@@ -305,12 +307,14 @@ async fn acknowledging_on_a_locked_earlier_session_keeps_the_restoration_queued(
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("@missing.txt")))
             .unwrap()
     });
-    live.change(|draft| {
+    earlier.change(|draft| {
         draft
             .apply_decider(|s| s.reject_user_turn(rejected))
             .unwrap()
     });
-    live.begin_new_session(CallSettings::default(), false).await;
+    let store = earlier.store().clone();
+    drop(earlier);
+    let mut live = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     // Another process holds the earlier Session.
     let store = live.store().clone();
     let (held, _) = SessionLog::open_writer(&store.log_path(old), old, store.origin()).unwrap();

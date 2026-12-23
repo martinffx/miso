@@ -185,32 +185,6 @@ fn start_opens_the_resolved_session_even_if_a_newer_one_appears() {
     assert_eq!(live.session().id(), chosen.id());
 }
 
-#[tokio::test]
-async fn new_after_resuming_from_elsewhere_writes_with_the_live_sessions_origin() {
-    let (tmp, repo, other) = repo_with_worktree();
-    let origin_a = crate::project::SessionOrigin::from_launch(&repo).unwrap();
-    let origin_b = crate::project::SessionOrigin::from_launch(&other).unwrap();
-    let store_a = store_for(tmp.path(), &origin_a);
-    let store_b = store_for(tmp.path(), &origin_b);
-    let record = record_at(&origin_a, finalized_session("a"), Utc::now());
-    seed_record(&store_a, &record);
-    let (origin, target) =
-        LiveSession::validate_startup(&store_b, StartupSessionMode::Resume(record.id())).unwrap();
-    // The store handed to `start` carries the origin `validate_startup` resolved.
-    let live_store = store_for(tmp.path(), &origin);
-    let mut live = LiveSession::start(live_store.clone(), target.session).unwrap();
-
-    let fresh = live.begin_new_session(CallSettings::default(), false).await;
-    live.change(|draft| {
-        draft
-            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("after new")))
-            .unwrap()
-    });
-    drop(live);
-
-    assert_eq!(live_store.read(fresh.id()).unwrap().origin, origin_a);
-}
-
 #[test]
 fn a_resumed_session_whose_origin_was_replaced_logs_the_replacement_once() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,14 +1,12 @@
 use super::*;
-use crate::agent::subagents::LaunchContext;
 use crate::agent::types::Turn;
 use crate::provider::types::ProviderEvent;
 use crate::tool::SchedulerEvent;
 use crate::tool::ToolInvocation;
-use std::collections::HashMap;
 
 #[tokio::test]
 async fn root_runtime_launches_routes_and_drains_owned_children() {
-    for action in ["cancel", "new", "shutdown", "targeted"] {
+    for action in ["cancel", "shutdown", "targeted"] {
         let dir = tempfile::tempdir().unwrap();
         let store =
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
@@ -57,32 +55,28 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         let factory_catalog = catalog.clone();
         let factory_admission = admission.clone();
         let factory_limits = limits.clone();
-        let children = RootSubagents::new(
-            root,
-            Box::new(move |id| {
-                let child_provider = child_provider.clone();
-                SubagentCoordinator::start_with(
-                    CoordinatorConfig {
-                        env: crate::project::ClientEnv::default(),
-                        models: crate::model_catalog::ModelCatalog::empty(),
-                        delegating_session_id: id,
-                        store: factory_store.clone(),
-                        catalog: factory_catalog.clone(),
-                        limits: factory_limits.clone(),
-                        admission: factory_admission.clone(),
-                        max_concurrent: 4,
-                        shell_rules:
-                            crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-                        auto_approval: None,
-                    },
-                    move |_| {
-                        let provider = child_provider.clone();
-                        async move { Ok(provider) }
-                    },
-                    child_feeds.clone(),
-                )
-            }),
-        );
+        let children = RootSubagents::new({
+            let child_provider = child_provider.clone();
+            SubagentCoordinator::start_with(
+                CoordinatorConfig {
+                    env: crate::project::ClientEnv::default(),
+                    models: crate::model_catalog::ModelCatalog::empty(),
+                    delegating_session_id: root,
+                    store: factory_store.clone(),
+                    catalog: factory_catalog.clone(),
+                    limits: factory_limits.clone(),
+                    admission: factory_admission.clone(),
+                    max_concurrent: 4,
+                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                    auto_approval: None,
+                },
+                move |_| {
+                    let provider = child_provider.clone();
+                    async move { Ok(provider) }
+                },
+                child_feeds.clone(),
+            )
+        });
         let mut registry = ToolRegistry::default();
         registry
             .register_all(delegation_tools(&catalog, children.binding()))
@@ -160,10 +154,6 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         );
         match action {
             "cancel" => commands.send(cancel_latest(&follower.session())),
-            "new" => commands.send(Action::SubmitComposer {
-                submission_id: uuid::Uuid::new_v4(),
-                text: "/clear".into(),
-            }),
             "shutdown" => commands.send_command(Command::Shutdown),
             _ => {
                 // The child's own Feed carries the child; the root's carries only its listing.
@@ -175,12 +165,11 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
         }
         .unwrap();
         if action != "shutdown" {
-            // Synchronize through a root snapshot after cancellation/transition, then shut down.
+            // Synchronize through a root snapshot after cancellation, then shut down.
             if action != "targeted" {
                 follower
                     .session_until_within(std::time::Duration::from_secs(3), |snapshot| {
-                        (action == "cancel" && snapshot.id() == root && !snapshot.is_in_flight())
-                            || (action == "new" && snapshot.id() != root)
+                        action == "cancel" && snapshot.id() == root && !snapshot.is_in_flight()
                     })
                     .await;
             }
@@ -208,78 +197,6 @@ async fn root_runtime_launches_routes_and_drains_owned_children() {
     }
 }
 
-/// `RootSubagents.owner` used to be an `Option`, emptied by `.take()` before
-/// awaiting the previous owner's shutdown; a failing shutdown left it `None`
-/// and a later `.expect("coordinator owner")` panicked. `owner` is now a
-/// plain field swapped in with `mem::replace` before that await, so it is
-/// always usable across any number of session changes, by construction.
-#[tokio::test]
-async fn refresh_swaps_owner_before_awaiting_shutdown_and_stays_usable() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let catalog = Arc::new(AgentCatalog::default());
-    let limits = ToolLimits::default();
-    let admission = crate::tool::SharedAdmission::new(NonZeroUsize::new(4).unwrap());
-
-    let factory_store = store.clone();
-    let factory_catalog = catalog.clone();
-    let factory_admission = admission.clone();
-    let factory_limits = limits.clone();
-    let factory: CoordinatorFactory = Box::new(move |id| {
-        SubagentCoordinator::start_with(
-            CoordinatorConfig {
-                env: crate::project::ClientEnv::default(),
-                models: crate::model_catalog::ModelCatalog::empty(),
-                delegating_session_id: id,
-                store: factory_store.clone(),
-                catalog: factory_catalog.clone(),
-                limits: factory_limits.clone(),
-                admission: factory_admission.clone(),
-                max_concurrent: 4,
-                shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-                auto_approval: None,
-            },
-            |_: crate::config::ProviderId| async move { Ok::<_, AgentError>(Arc::new(UnusedProvider)) },
-            crate::agent::live_session::attach::ChildFeeds::default(),
-        )
-    });
-
-    let mode = PromptModeRegistry::built_in().get("code").unwrap().clone();
-    let context = || LaunchContext {
-        settings: CallSettings::default(),
-        tools: Arc::new(ToolRegistry::default()),
-        mode: mode.clone(),
-        instructions: InstructionSet::default(),
-    };
-
-    let first = Session::new();
-    let mut children = RootSubagents::new(first.id(), factory);
-    assert_eq!(children.delegating_session_id(), first.id());
-
-    // Same session id: no swap.
-    children
-        .refresh(&first, context(), HashMap::new())
-        .await
-        .unwrap();
-    assert_eq!(children.delegating_session_id(), first.id());
-
-    // Repeated session changes each force a swap-then-shutdown-old-owner cycle.
-    // None of them may panic, and `owner` must reflect the latest session
-    // immediately afterward.
-    for _ in 0..3 {
-        let next = Session::new();
-        children
-            .refresh(&next, context(), HashMap::new())
-            .await
-            .unwrap();
-        assert_eq!(children.delegating_session_id(), next.id());
-    }
-
-    // The final owner is still fully usable for the normal cleanup path.
-    children.drain().await.unwrap();
-    children.shutdown().await.unwrap();
-}
-
 /// The launch context used to be rebuilt, and the child binding refreshed,
 /// on every single provider stream event — once per streamed token, not just
 /// on a real change to session/model/mode/tool-calls. The skip-when-unchanged
@@ -301,29 +218,24 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
     let mut follower = Follower::attach(runtime.feed_handle());
     let session = follower.session();
     let root = session.id();
-    let children = RootSubagents::new(
-        root,
-        Box::new(move |id| {
-            SubagentCoordinator::start_with(
-                CoordinatorConfig {
-                    env: crate::project::ClientEnv::default(),
-                    models: crate::model_catalog::ModelCatalog::empty(),
-                    delegating_session_id: id,
-                    store: store.clone(),
-                    catalog: Arc::new(AgentCatalog::default()),
-                    limits: ToolLimits::default(),
-                    admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
-                    max_concurrent: 4,
-                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-                    auto_approval: None,
-                },
-                |_: crate::config::ProviderId| async move {
-                    Ok::<_, AgentError>(Arc::new(UnusedProvider))
-                },
-                crate::agent::live_session::attach::ChildFeeds::default(),
-            )
-        }),
-    );
+    let children = RootSubagents::new({
+        SubagentCoordinator::start_with(
+            CoordinatorConfig {
+                env: crate::project::ClientEnv::default(),
+                models: crate::model_catalog::ModelCatalog::empty(),
+                delegating_session_id: root,
+                store: store.clone(),
+                catalog: Arc::new(AgentCatalog::default()),
+                limits: ToolLimits::default(),
+                admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
+                max_concurrent: 4,
+                shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                auto_approval: None,
+            },
+            |_: crate::config::ProviderId| async move { Ok::<_, AgentError>(Arc::new(UnusedProvider)) },
+            crate::agent::live_session::attach::ChildFeeds::default(),
+        )
+    });
 
     let binding = children.binding();
     let launch_tools = move || {
@@ -409,7 +321,7 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
 async fn closed_child_event_channel_parks_instead_of_resolving() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let factory: CoordinatorFactory = Box::new(move |id| {
+    let factory = move |id: uuid::Uuid| {
         SubagentCoordinator::start_with(
             CoordinatorConfig {
                 env: crate::project::ClientEnv::default(),
@@ -426,9 +338,9 @@ async fn closed_child_event_channel_parks_instead_of_resolving() {
             |_: crate::config::ProviderId| async move { Ok::<_, AgentError>(Arc::new(UnusedProvider)) },
             crate::agent::live_session::attach::ChildFeeds::default(),
         )
-    });
+    };
     let root = Session::new();
-    let mut children = RootSubagents::new(root.id(), factory);
+    let mut children = RootSubagents::new(factory(root.id()));
 
     let (closed_tx, closed_rx) = mpsc::unbounded_channel::<ChildEvent>();
     drop(closed_tx);

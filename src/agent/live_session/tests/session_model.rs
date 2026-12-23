@@ -1,39 +1,21 @@
 use super::*;
+use crate::agent::types::CallSettings;
 use crate::agent::types::apply_settings;
-
-#[tokio::test]
-async fn begin_new_session_and_drop_each_sync_the_latest_commit() {
-    let (_dir, mut live) = new_live();
-    let id = live.session().id();
-    let store = live.store().clone();
-    live.change(|draft| add_finished_user_turn(draft, "last words"));
-    let fresh = live.begin_new_session(CallSettings::default(), false).await;
-    assert_ne!(fresh.id(), id);
-    assert_eq!(
-        Follower::attach(&live).await.session().id(),
-        fresh.id(),
-        "a follower attaching now gets the fresh Session"
-    );
-    assert_eq!(store.read(id).unwrap().session.turns().len(), 1);
-
-    live.change(|draft| add_finished_user_turn(draft, "unsaved"));
-    drop(live);
-    assert_eq!(store.read(fresh.id()).unwrap().session.turns().len(), 1);
-}
 
 #[tokio::test]
 async fn the_log_stores_the_settings_model() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
-    let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let model: crate::config::ModelId = "openrouter/moonshotai/kimi-k3".parse().unwrap();
-    let fresh = runtime
-        .begin_new_session(CallSettings::with_model(model.clone()), false)
-        .await;
+    let mut runtime = LiveSession::start_with_session(
+        store.clone(),
+        Session::with_settings(CallSettings::with_model(model.clone())),
+    );
+    let id = runtime.session().id();
     runtime.change(|draft| add_finished_user_turn(draft, "hello"));
     runtime.flush().await.unwrap();
 
-    let record = store.read(fresh.id()).unwrap();
+    let record = store.read(id).unwrap();
     let SessionKind::Root { model: stored, .. } = record.session.kind() else {
         panic!("a saved root Session is a root record");
     };

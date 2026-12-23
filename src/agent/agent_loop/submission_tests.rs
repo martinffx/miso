@@ -1,8 +1,7 @@
 //! Raw Composer submissions resolved by the loop in each phase.
-use super::harness::{ChannelProvider, LoopHarness, RootCommands, root_channel};
+use super::harness::{ChannelProvider, LoopHarness};
 use super::provider_switch_tests::{answer, submit};
 use super::*;
-use crate::agent::agent_loop::harness::follower::Follower;
 use crate::agent::protocol::Outcome;
 use crate::agent::types::Turn;
 use crate::agent::types::event::Rejection;
@@ -213,6 +212,8 @@ async fn client_only_builtins_change_nothing_when_they_reach_the_agent() {
         "/mode",
         "/agents",
         "/permissions",
+        // The Daemon answers `/clear` itself, so the loop never acts on it.
+        "/clear",
     ] {
         let id = submit(&harness, text);
         assert!(accepted_without_outcome(id).await, "{text}");
@@ -258,167 +259,6 @@ async fn client_only_builtin_while_streaming_does_not_interrupt_the_stream() {
         .session_until(|s| matches!(s.turns().get(1).map(|turn| &**turn), Some(Turn::Assistant(t)) if t.response_text() == "one two"))
         .await;
     assert_eq!(user_texts(&harness.record(harness.id).await), ["hello"]);
-}
-
-/// The loop wired with the published Session the UI receives.
-struct Forwarded {
-    _dir: Arc<tempfile::TempDir>,
-    store: crate::session_store::SessionStore,
-    root: uuid::Uuid,
-    commands: RootCommands,
-    /// The root Session as a Client sees it.
-    view: Follower,
-    flush: crate::agent::live_session::FlushHandle,
-}
-
-fn forwarded_root<P: Provider + Send + Sync + 'static>(provider: P) -> Forwarded {
-    use crate::agent::live_session::StartupSessionMode;
-    let dir = Arc::new(tempfile::tempdir().unwrap());
-    let store = crate::session_store::SessionStore::for_test_in(&dir);
-    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let view = Follower::attach(runtime.feed_handle());
-    let flush = runtime.flush_handle();
-    let root = runtime.session().id();
-    let (commands, input) = root_channel(runtime.session().id());
-    tokio::spawn(async move {
-        let _ = run_agent_loop(LoopConfig::new(
-            input,
-            provider,
-            runtime,
-            Arc::new(ToolRegistry::default()),
-        ))
-        .await;
-    });
-    Forwarded {
-        _dir: dir,
-        store,
-        root,
-        commands,
-        view,
-        flush,
-    }
-}
-
-impl Forwarded {
-    async fn flush(&self) {
-        self.flush.flush().await.unwrap();
-    }
-}
-
-/// `/clear` is answered `NewSession`, and the new Session replaces the root.
-async fn assert_clear_acknowledged_under_new_root(forwarded: &mut Forwarded, old: uuid::Uuid) {
-    let (reply, sent) = crate::agent::protocol::ReplySender::channel();
-    forwarded
-        .commands
-        .send_command(Command::Request {
-            request_id: uuid::Uuid::new_v4(),
-            session_id: old,
-            reply,
-            action: Action::SubmitComposer {
-                submission_id: uuid::Uuid::new_v4(),
-                text: "/clear".into(),
-            },
-        })
-        .unwrap();
-    assert_eq!(
-        answer(sent).await,
-        Ok(Outcome::NewSession { session_id: None })
-    );
-    let fresh = forwarded.view.session_until(|s| s.id() != old).await;
-    assert_ne!(fresh.id(), old);
-    assert!(fresh.turns().is_empty());
-}
-
-#[tokio::test]
-async fn clear_while_idle_starts_a_session_and_is_acknowledged_by_the_new_root() {
-    let (streams_tx, mut streams) = mpsc::unbounded_channel();
-    let mut forwarded = forwarded_root(ChannelProvider(streams_tx));
-    let hello = uuid::Uuid::new_v4();
-    forwarded
-        .commands
-        .send(Action::SubmitComposer {
-            submission_id: hello,
-            text: "hello".into(),
-        })
-        .unwrap();
-    let stream = streams.recv().await.unwrap();
-    stream.send(ProviderEvent::TextDelta("hi".into())).unwrap();
-    stream
-        .send(ProviderEvent::Done {
-            stop_reason: StopReason::EndTurn,
-        })
-        .unwrap();
-    forwarded
-        .view
-        .session_until(|s| {
-            matches!(s.turns().get(1).map(|turn| &**turn), Some(Turn::Assistant(t)) if t.status() == crate::agent::types::TurnStatus::Finalized)
-        })
-        .await;
-
-    let old = forwarded.root;
-    assert_clear_acknowledged_under_new_root(&mut forwarded, old).await;
-    forwarded.flush().await;
-    assert!(forwarded.store.read(old).is_ok(), "old session persisted");
-}
-
-#[tokio::test]
-async fn clear_while_streaming_interrupts_persists_and_is_acknowledged_by_the_new_root() {
-    let (streams_tx, mut streams) = mpsc::unbounded_channel();
-    let mut forwarded = forwarded_root(ChannelProvider(streams_tx));
-    forwarded
-        .commands
-        .send(Action::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "hello".into(),
-        })
-        .unwrap();
-    let stream = streams.recv().await.unwrap();
-    stream
-        .send(ProviderEvent::TextDelta("partial".into()))
-        .unwrap();
-    forwarded.view.session_until(|s| s.turns().len() == 2).await;
-
-    let old = forwarded.root;
-    assert_clear_acknowledged_under_new_root(&mut forwarded, old).await;
-    forwarded.flush().await;
-    let persisted = forwarded.store.read(old).unwrap();
-    assert!(matches!(
-        persisted.session.turns().get(1).map(|turn| &**turn),
-        Some(Turn::Assistant(t)) if t.status() == crate::agent::types::TurnStatus::Interrupted
-    ));
-}
-
-#[tokio::test]
-async fn clear_during_the_startup_gap_replaces_the_session_without_an_orphaned_submitting_turn() {
-    let (streams_tx, _streams) = mpsc::unbounded_channel();
-    let mut forwarded = forwarded_root(ChannelProvider(streams_tx));
-    let old = forwarded.root;
-    let hello = uuid::Uuid::new_v4();
-    forwarded
-        .commands
-        .send(Action::SubmitComposer {
-            submission_id: hello,
-            text: "hello".into(),
-        })
-        .unwrap();
-    // The provider call has been requested but its stream has not started yet.
-    assert_clear_acknowledged_under_new_root(&mut forwarded, old).await;
-
-    forwarded.flush().await;
-    let persisted = forwarded.store.read(old).unwrap();
-    assert!(
-        !persisted
-            .session
-            .turns()
-            .iter()
-            .map(|turn| &**turn)
-            .any(|turn| matches!(
-                turn,
-                Turn::User(user) if user.status() == crate::agent::types::UserTurnStatus::Submitting
-            )),
-        "{:?}",
-        persisted.session.turns()
-    );
 }
 
 #[tokio::test]

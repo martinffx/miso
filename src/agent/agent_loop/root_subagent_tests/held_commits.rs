@@ -48,29 +48,26 @@ async fn a_root_does_not_close_while_a_childs_request_holds_commits() {
     let catalog = Arc::new(AgentCatalog::default());
     let spawner: Arc<Mutex<Option<SubagentHandle>>> = Arc::default();
     let factory_slot = spawner.clone();
-    let children = RootSubagents::new(
-        root,
-        Box::new(move |id| {
-            let (owner, events) = SubagentCoordinator::start_with(
-                CoordinatorConfig {
-                    env: crate::project::ClientEnv::default(),
-                    models: crate::model_catalog::ModelCatalog::empty(),
-                    delegating_session_id: id,
-                    store: store.clone(),
-                    catalog: catalog.clone(),
-                    limits: ToolLimits::default(),
-                    admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
-                    max_concurrent: 4,
-                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-                    auto_approval: None,
-                },
-                |_| async { Ok(Arc::new(CommittingChild(AtomicUsize::new(0)))) },
-                crate::agent::live_session::attach::ChildFeeds::default(),
-            );
-            *factory_slot.lock().unwrap() = Some(owner.handle());
-            (owner, events)
-        }),
-    );
+    let children = RootSubagents::new({
+        let (owner, events) = SubagentCoordinator::start_with(
+            CoordinatorConfig {
+                env: crate::project::ClientEnv::default(),
+                models: crate::model_catalog::ModelCatalog::empty(),
+                delegating_session_id: root,
+                store: store.clone(),
+                catalog: catalog.clone(),
+                limits: ToolLimits::default(),
+                admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(2).unwrap()),
+                max_concurrent: 4,
+                shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                auto_approval: None,
+            },
+            |_| async { Ok(Arc::new(CommittingChild(AtomicUsize::new(0)))) },
+            crate::agent::live_session::attach::ChildFeeds::default(),
+        );
+        *factory_slot.lock().unwrap() = Some(owner.handle());
+        (owner, events)
+    });
 
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());

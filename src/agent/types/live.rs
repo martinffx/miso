@@ -390,20 +390,6 @@ impl LiveState {
         self.preparation =
             (!failures.is_empty()).then(|| (submission_id, failures.into_iter().collect()));
     }
-
-    /// A fresh Session keeps the mode, the config and the MCP servers, which belong to the loop;
-    /// everything else starts empty.
-    pub(crate) fn reset_for_new_session(&mut self) {
-        let mode = self.mode.clone();
-        let config = self.config.take();
-        let mcp = self.mcp.take();
-        *self = Self {
-            mode,
-            config,
-            mcp,
-            ..Self::default()
-        };
-    }
 }
 
 #[cfg(test)]
@@ -419,17 +405,6 @@ mod tests {
     use super::*;
     use crate::agent::types::Session;
     use crate::agent::types::apply_decider;
-
-    #[test]
-    fn a_new_session_keeps_the_config() {
-        let mut live = LiveState::default();
-        let state = test_config_state();
-        live.set_config(state.clone());
-
-        live.reset_for_new_session();
-
-        assert!(Arc::ptr_eq(live.config().unwrap(), &state));
-    }
 
     #[test]
     fn setting_a_same_config_changes_nothing() {
@@ -708,18 +683,6 @@ mod tests {
         assert!(live.tool_progress().contains_key(&b));
     }
 
-    #[test]
-    fn a_new_session_keeps_the_mode_and_drops_the_rest() {
-        let mut live = LiveState::default();
-        live.set_mode("plan");
-        live.set_error(AgentError::Other("boom".into()));
-
-        live.reset_for_new_session();
-
-        assert_eq!(live.mode(), "plan");
-        assert!(live.error().is_none());
-    }
-
     fn mcp_state(status: McpStatus) -> Arc<McpState> {
         Arc::new(McpState {
             servers: vec![McpServerState::new("docs", status)],
@@ -728,17 +691,6 @@ mod tests {
                 reason: "needs `command` (stdio) or `url` (HTTP)".into(),
             }],
         })
-    }
-
-    #[test]
-    fn a_new_session_keeps_the_mcp_state() {
-        let mut live = LiveState::default();
-        let state = mcp_state(McpStatus::Connected);
-        live.set_mcp(state.clone());
-
-        live.reset_for_new_session();
-
-        assert!(Arc::ptr_eq(live.mcp().unwrap(), &state));
     }
 
     #[test]

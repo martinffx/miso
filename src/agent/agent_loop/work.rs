@@ -57,8 +57,6 @@ pub(super) enum StopPoint {
     Cancel(CallStage),
     /// The loop is ending. Durable Materializing text is kept for activation recovery.
     Shutdown,
-    /// `/clear` replaces the Session in `stage`. Like `Shutdown`, it keeps Materializing text.
-    NewSession(CallStage),
 }
 
 fn recover_startup_gap_user_turn(draft: &mut SessionDraft) -> Result<(), AgentError> {
@@ -70,15 +68,14 @@ fn recover_startup_gap_user_turn(draft: &mut SessionDraft) -> Result<(), AgentEr
 }
 
 /// Ends the turn a stopped stream left behind: recovers a submitting User Turn that no assistant
-/// turn has taken up (returning true), otherwise interrupts the assistant turn for `cause`.
-fn recover_or_interrupt(live: &mut LiveSession, cause: InterruptCause) -> Result<bool, AgentError> {
+/// turn has taken up, otherwise interrupts the assistant turn for `cause`.
+fn recover_or_interrupt(live: &mut LiveSession, cause: InterruptCause) -> Result<(), AgentError> {
     if live.session().has_submitting_user_turn() && !live.session().has_active_assistant_turn() {
         live.change(recover_startup_gap_user_turn)?;
-        Ok(true)
     } else {
         live.change(|draft| assistant_turns::interrupt(draft, cause));
-        Ok(false)
     }
+    Ok(())
 }
 
 fn apply_materialization_outcome(
@@ -657,10 +654,10 @@ impl Work {
     }
 
     /// Stops the work at `at`. Every stop reverts delivered child results first, then restores a
-    /// cancelled materialization (the cancels, not `Shutdown` or `NewSession`, which keep the
-    /// durable text), drains the scheduler, and recovers or interrupts the turn. The caller
-    /// stops its `ProviderCall` (`ProviderCall::stop`) before calling this, so no startup or
-    /// stream outlives the stop. Child loops stop before a `NewSession`.
+    /// cancelled materialization (the cancels, not `Shutdown`, which keeps the durable text),
+    /// drains the scheduler, and recovers or interrupts the turn. The caller stops its
+    /// `ProviderCall` (`ProviderCall::stop`) before calling this, so no startup or stream
+    /// outlives the stop.
     pub(super) async fn stop(
         &mut self,
         live: &mut LiveSession,
@@ -672,7 +669,7 @@ impl Work {
         // Shutdown is a crash to the Daemon; every other stop is the user's.
         let cause = match at {
             StopPoint::Shutdown => InterruptCause::Restart,
-            StopPoint::Cancel(_) | StopPoint::NewSession(_) => InterruptCause::UserStop,
+            StopPoint::Cancel(_) => InterruptCause::UserStop,
         };
         let cancelled = matches!(at, StopPoint::Cancel(_));
         match at {
@@ -731,21 +728,6 @@ impl Work {
             StopPoint::Shutdown => {
                 self.drain_for(live, cause).await?;
                 recover_or_interrupt(live, cause)?;
-            }
-            StopPoint::NewSession(stage) => {
-                self.drain_for(live, cause).await?;
-                match stage {
-                    CallStage::Starting {
-                        continuation_start: false,
-                    } => live.change(recover_startup_gap_user_turn)?,
-                    CallStage::Streaming => {
-                        recover_or_interrupt(live, cause)?;
-                    }
-                    CallStage::Starting { .. } | CallStage::Idle => {
-                        live.change(|draft| assistant_turns::interrupt(draft, cause))
-                    }
-                }
-                self.close();
             }
         }
         if cancelled {

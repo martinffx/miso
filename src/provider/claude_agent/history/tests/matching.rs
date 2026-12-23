@@ -352,20 +352,6 @@ async fn a_call_without_text_made_on_another_provider_rebuilds() {
     chat.call().await.rebuilt();
 }
 
-#[tokio::test]
-async fn a_new_session_rebuilds() {
-    let mut chat = Chat::start();
-    chat.exchange("hello", "hi").await;
-    chat.submit("/clear");
-    let old = chat.session_id;
-    chat.session_id = chat.until(|session| session.id() != old).await.id();
-
-    assert_eq!(
-        chat.exchange("hello again", "hi").await.rebuilt(),
-        "hello again"
-    );
-}
-
 /// Asks `question` about `notes`, which Claude reads, and returns the process and the next call.
 async fn after_reading(notes: &str, question: &str) -> (Seen, PromptProjection) {
     let mut chat = Chat::start();

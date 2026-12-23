@@ -4,7 +4,6 @@
 
 use super::harness::follower::Follower;
 use super::harness::{ChannelProvider, RootCommands, cancel_latest, root_channel};
-use super::root_subagents::CoordinatorFactory;
 use super::*;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::StartupSessionMode;
@@ -335,11 +334,11 @@ impl Rig {
         let (ended, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
         let handle = Arc::new(Mutex::new(None));
         let feeds: ChildFeeds = runtime.feed_handle().children();
-        let factory: CoordinatorFactory = {
+        let factory = {
             let (store, catalog, handle) = (store.clone(), catalog.clone(), handle.clone());
             let (ended, release) = (ended.clone(), release.clone());
             let (limit, hold, lose) = (setup.limit, setup.hold_finished, setup.lose_settlements);
-            Box::new(move |id| {
+            move |id: uuid::Uuid| {
                 let child = child.clone();
                 let (owner, mut events) = SubagentCoordinator::start_with(
                     CoordinatorConfig {
@@ -382,9 +381,9 @@ impl Rig {
                     }
                 });
                 (owner, relayed)
-            })
+            }
         };
-        let children = RootSubagents::new(root, factory);
+        let children = RootSubagents::new(factory(root));
         let mut registry = if setup.workspace_tools {
             crate::agent::tools::runtime_tools(
                 dir.path().to_path_buf(),

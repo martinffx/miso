@@ -116,44 +116,6 @@ async fn resumed_session_rules_are_live_before_first_call() {
 }
 
 #[tokio::test]
-async fn new_session_clears_live_session_rules() {
-    let (dir, store, id) = seeded_store(&["make *"]);
-    let (permissions, writer) = ShellPermissions::new(
-        ShellRules::default(),
-        rules(&["make *"]),
-        crate::agent::workspace_scope::WorkspaceScope::for_tests(),
-    );
-    let (provider, _streams) = inert();
-    let mut harness = LoopHarness::root_resumed_with_rules(
-        dir,
-        store,
-        id,
-        provider,
-        Arc::new(inert().0),
-        Vec::new(),
-        LoopRules::Root {
-            reader: permissions.clone(),
-            writer,
-        },
-    );
-    harness.send(Action::SetModel("openai/probe".parse().unwrap()));
-    harness.session_until(snapshot_with_rules(1)).await;
-    assert!(permits(&permissions, &["make", "all"]));
-
-    harness.send(Action::SubmitComposer {
-        submission_id: uuid::Uuid::new_v4(),
-        text: "/clear".into(),
-    });
-    let fresh = harness.session_until(|session| session.id() != id).await;
-    let fresh = fresh;
-    assert!(fresh.shell_rules().is_empty());
-    assert!(
-        !permits(&permissions, &["make", "all"]),
-        "rules from the previous session must not leak into the new one"
-    );
-}
-
-#[tokio::test]
 async fn child_loop_never_overwrites_live_rules() {
     let (permissions, _writer) = ShellPermissions::new(
         ShellRules::default(),

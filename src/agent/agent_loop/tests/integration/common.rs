@@ -79,11 +79,6 @@ impl RootCommands {
         receiver
     }
 
-    /// Sends `action` to Session `session_id`, such as the Session `/clear` replaced the root with.
-    pub(crate) fn send_to(&self, session_id: Uuid, action: Action) -> Result<(), String> {
-        self.send_command(Command::request(session_id, action))
-    }
-
     pub(crate) fn send_command(&self, command: Command) -> Result<(), String> {
         self.commands
             .send(command)

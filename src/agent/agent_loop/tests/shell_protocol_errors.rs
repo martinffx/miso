@@ -176,8 +176,8 @@ async fn shell_settlement_does_not_interrupt_for_materializing_user_input() {
 }
 
 #[tokio::test]
-async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_shell_approval() {
-    for action in ["cancel", "new"] {
+async fn cancellation_and_shutdown_preserve_reads_and_cancel_a_waiting_shell_approval() {
+    for action in ["cancel", "shutdown"] {
         let shell = Arc::new(HoldTool::new("shell").approval(shell_approval()));
         let read = Arc::new(HoldTool::new("read"));
         let (calls_tx, mut calls) = mpsc::unbounded_channel();
@@ -208,20 +208,17 @@ async fn cancellation_and_session_changes_preserve_reads_and_cancel_a_waiting_sh
             .await
             .unwrap();
 
-        harness.send(match action {
-            "cancel" => harness.cancel_action(),
-            _ => Action::SubmitComposer {
-                submission_id: uuid::Uuid::new_v4(),
-                text: "/clear".into(),
-            },
-        });
+        match action {
+            "cancel" => harness.send(harness.cancel_action()),
+            _ => harness.send_command(Command::Shutdown),
+        }
         // Cancelling the held read blocks in `HoldTool` until released.
         tokio::time::timeout(std::time::Duration::from_secs(2), read.signalled.notified())
             .await
             .unwrap();
         read.release.notify_one();
 
-        // The abandoned session must durably revoke the shell approval, and
+        // The stopped work must durably revoke the shell approval, and
         // recovery must keep the unfinished read's text for restoration.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
         let saved = loop {

@@ -14,14 +14,6 @@ use crate::agent::types::event::{Rejection, SessionDraft};
 use crate::agent::types::{LiveChange, TurnId, UserItem, UserMessage, UserTurnStatus};
 use crate::tool::ToolRegistry;
 
-/// What the calling phase does after one raw submission was handled.
-pub(super) enum SubmissionStep {
-    /// Accepted or rejected, including `/quit`; the phase carries on.
-    Handled,
-    /// `/clear`: the phase replaces the Session, then records the outcome.
-    NewSession,
-}
-
 /// Resolves one raw Composer submission exactly once. Failures never mutate the
 /// Session; ordinary input and Skill requests are accepted as a Pending User Turn.
 /// `/quit` is acknowledged here: the UI exits on the `/quit`
@@ -34,7 +26,7 @@ pub(super) async fn handle_submission<P>(
     work: &mut Work,
     (submission_id, text): (SubmissionId, &str),
     activity: TurnActivity,
-) -> Result<SubmissionStep, AgentError> {
+) -> Result<(), AgentError> {
     let previous = live.session().live();
     if previous.error().is_some() || !previous.preparation_failures().is_empty() {
         live.change(|draft| {
@@ -53,9 +45,6 @@ pub(super) async fn handle_submission<P>(
             work.note_submission(submission_id);
             accept_user_message(env, registry, live, work, message).await?;
         }
-        Ok(ResolvedSubmission::Builtin(Builtin::NewSession)) => {
-            return Ok(SubmissionStep::NewSession);
-        }
         Ok(ResolvedSubmission::Builtin(Builtin::OpenConfig)) => {
             let current = live.session().settings().model.provider();
             let entries = choice.provider_statuses(current).unwrap_or_default();
@@ -68,11 +57,12 @@ pub(super) async fn handle_submission<P>(
                 Err(rejection) => live.record_rejection(rejection),
             }
         }
-        // The Client opens these itself; a submission that reaches the Agent changes nothing.
-        Ok(ResolvedSubmission::Builtin(Builtin::ClientOnly)) => {}
+        // The Client opens the pure-UI built-ins itself, and the Daemon answers `/clear` by
+        // opening a fresh root; a submission that reaches the Agent changes nothing.
+        Ok(ResolvedSubmission::Builtin(Builtin::ClientOnly | Builtin::NewSession)) => {}
         Ok(ResolvedSubmission::Builtin(Builtin::Exit)) => live.record_outcome(Outcome::Exit),
     }
-    Ok(SubmissionStep::Handled)
+    Ok(())
 }
 
 // Recovered Pending input has never been submitted, so it can still accumulate

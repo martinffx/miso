@@ -3,7 +3,7 @@ use crate::agent::types::RunOutcome;
 use crate::agent::types::event::{
     ApplyError, DraftDelta, LiveDelta, SessionDraft, SessionEvent, SessionField,
 };
-use crate::agent::types::{CallSettings, Session, SessionKind, TurnId};
+use crate::agent::types::{Session, SessionKind, TurnId};
 use crate::config::ModelId;
 use crate::identity::Same;
 use crate::project::SessionOrigin;
@@ -70,12 +70,11 @@ pub struct LiveSession {
     /// A barrier on whichever log is open now, shared with every `FlushHandle`.
     flusher: Arc<Mutex<Option<LogFlusher>>>,
     /// The writer's background failure, once, tagged with the generation and Session that own the
-    /// failing log, so the loop can report a failure that followed an enqueued batch and ignore one
-    /// an earlier Session's log left behind. Handed to each log this Live Session opens; reset on
-    /// `/new`.
+    /// failing log, so the loop can report a failure that followed an enqueued batch and an older
+    /// log never overwrites a newer one's failure. Handed to each log this Live Session opens.
     write_failure: watch::Sender<Option<(u64, Uuid, String)>>,
     /// Orders the logs this Live Session opens, so a detached older writer's failure never stands
-    /// in for a newer log's. Incremented on every open and on `/new`.
+    /// in for a newer log's. Incremented on every open.
     log_generation: u64,
     /// Whether a failed log write has been published as an error: it is told once.
     write_failure_reported: bool,
@@ -86,11 +85,10 @@ pub struct LiveSession {
     /// a root or bare Live Session.
     shared_replies: Option<SharedReplies>,
     /// The reply each request was given, so a retry gets it again. Built from the log on open,
-    /// kept in memory after. It lives as long as the Live Session, across `/new`; after a restart
-    /// only the reopened Session's ids are loaded, so an older id's `Accepted` seqs point into the
-    /// previous Session's log. A `Rejected`-only commit on a root with no log is not written, and
-    /// deleting a turnless root's log drops its lines, so after a reopen only what is on disk can
-    /// be answered; a request that committed no event is known only to this process.
+    /// kept in memory after. It lives as long as the Live Session. A `Rejected`-only commit on a
+    /// root with no log is not written, and deleting a turnless root's log drops its lines, so
+    /// after a reopen only what is on disk can be answered; a request that committed no event is
+    /// known only to this process.
     requests: RequestIndex,
     /// The request being handled: its commits are held and written as one batch.
     open_request: Option<OpenRequest>,
@@ -228,7 +226,7 @@ impl LiveSession {
     /// Starts the Live Session `session` names. A stored Session's log is opened (and its lock
     /// taken) here, recovered, and the recovery committed before this returns; a new Session has
     /// no log until its first durable commit. The store's origin is the one every new log
-    /// stamps, including after `/new`.
+    /// stamps.
     pub fn start(store: SessionStore, session: StartupSession) -> Result<Self, LiveSessionError> {
         match session {
             StartupSession::New => Ok(Self::with_log(store, None, Session::default())),
@@ -589,48 +587,8 @@ impl LiveSession {
         }
     }
 
-    /// Syncs and releases the old log (its lock with it), then starts a fresh Session whose log
-    /// is created by its first durable commit. What the open request committed belongs to the
-    /// Session being left; its reply is delivered once the fresh Session is replaced.
-    pub async fn begin_new_session(
-        &mut self,
-        settings: CallSettings,
-        auto_approval: bool,
-    ) -> Session {
-        let delivery = self.settle_request();
-        *lock(&self.flusher) = None;
-        let log = self.take_log();
-        self.log = LogState::Unopened;
-        if let Some(log) = log {
-            let _ = tokio::task::spawn_blocking(move || close_log(log)).await;
-        }
-        // Only once the old log's writer has finished closing: a failure it reports while closing
-        // belongs to the Session being left, so clearing first would let it land on the fresh one.
-        self.write_failure_reported = false;
-        self.log_generation += 1;
-        self.write_failure.send_replace(None);
-        let mut fresh = Session::with_settings(settings);
-        if auto_approval {
-            let mut d = SessionDraft::new(fresh);
-            let _ = d.apply_decider(|s| s.set_auto_approval(true));
-            fresh = d.into_parts().0;
-        }
-        let mut live = self.session.live().clone();
-        live.reset_for_new_session();
-        *fresh.live_mut() = live;
-        self.session = fresh;
-        // Followers of the log left behind must attach again. The fresh Session is in place
-        // first: `restart_followers` brings the feed's start state up to it under the feed lock,
-        // so a Follower that re-attaches at once is given the fresh Session, never the old one.
-        self.restart_followers();
-        if let Some(delivery) = delivery {
-            delivery();
-        }
-        self.session.clone()
-    }
-
     /// Drops the acknowledged restorations from the Session they belong to. The live Session
-    /// commits them; the UI may acknowledge a batch after `/new`, in which case the earlier
+    /// commits them; the UI may acknowledge a batch of another Session, in which case that
     /// Session's log is opened, appended to and closed. If another process holds that log
     /// (`Locked`), nothing is written and the restoration stays queued for redelivery.
     pub(crate) async fn acknowledge_restorations(

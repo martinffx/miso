@@ -350,7 +350,7 @@ async fn todos_restore_on_continue_and_resume_without_history_replay() {
         seed_record(&store, &record);
         records.push(record);
     }
-    let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::Continue).unwrap();
+    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::Continue).unwrap();
     let continued = runtime.session().clone();
     assert_eq!(
         serde_json::to_value(&continued).unwrap()["todos"][0]["content"],
@@ -361,17 +361,6 @@ async fn todos_restore_on_continue_and_resume_without_history_replay() {
     assert_eq!(
         serde_json::to_value(&resumed).unwrap()["todos"][0]["content"],
         "first"
-    );
-    let new_session = runtime
-        .begin_new_session(CallSettings::default(), false)
-        .await;
-    assert_eq!(
-        serde_json::to_value(new_session).unwrap()["todos"],
-        serde_json::json!([])
-    );
-    assert_eq!(
-        runtime.store().read(records[1].id()).unwrap().session,
-        continued
     );
 }
 
